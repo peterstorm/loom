@@ -502,7 +502,17 @@ export async function recordPiSpawnCorrelators(
 }
 
 /** The task an extraction-only Pi child is dispatched with: the engine's issued
- *  bytes, once the fresh render proves they are the engine's own. */
+ *  bytes, once the fresh render proves they are the engine's own.
+ *
+ *  `standalone` selects which render the issued head is compared against. It is
+ *  read from the issued text's own marker because that is the fact publication
+ *  composed the head from: a registration-derived value would compare the issued
+ *  bytes against a DIFFERENT program's render and refuse a correct issuance (the
+ *  fixture runs register a wave-gate program and publish on the standalone
+ *  transport label). It narrows the comparison, never grants authority —
+ *  `issuedTaskForDispatch` still requires the render to reproduce the issued head
+ *  byte for byte. Making the registration the one source is slice 1d: it needs
+ *  the fixtures to register the program they publish as. */
 function extractionOnlyDispatch(handle: RunDirHandle, request: AgentRequestAuthority, issuedTask: string): string {
   const rendered = renderExtractionOnlyTask({
     handle,
