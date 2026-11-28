@@ -10,6 +10,7 @@ import {
   standaloneRetryAppendix,
   waveReviewerRetryAppendix,
   refutationRetryAppendix,
+  securityVerifierRetryAppendix,
   WAVE_RETRY_FIXED_TAIL,
   WAVE_RETRY_PREAMBLE,
   waveRetryDiagnostic,
@@ -184,5 +185,19 @@ describe("refutationRetryAppendix", () => {
 
   it("degrades to the unparseable-verdict notice when no diagnostic survived", () => {
     expect(refutationRetryAppendix(null)).toContain("its verdict payload could not be parsed.");
+  });
+});
+
+describe("securityVerifierRetryAppendix", () => {
+  it("names the rejection it was given and closes with the verifier's one-object contract", () => {
+    const named = securityVerifierRetryAppendix("verdict payload had no fingerprint");
+    expect(named.startsWith("\n")).toBe(true);
+    expect(named).toContain("Your previous attempt was rejected:");
+    expect(named).toContain("verdict payload had no fingerprint");
+    expect(named).toContain("Your FINAL message must be exactly one security-verification-result JSON object");
+  });
+
+  it("degrades to the inadmissible-result notice when no diagnostic survived", () => {
+    expect(securityVerifierRetryAppendix(null)).toContain("its result could not be admitted");
   });
 });

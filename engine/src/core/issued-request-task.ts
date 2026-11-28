@@ -29,6 +29,7 @@ import type { AgentRequestAuthority } from "./orchestration-contract";
 import type { IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import {
   refutationRetryAppendix,
+  securityVerifierRetryAppendix,
   specCheckRetryDiagnostic,
   standaloneRetryAppendix,
   waveReviewerRetryAppendix,
@@ -114,6 +115,7 @@ export type RetryAppendix =
   | Readonly<{ kind: "wave-reviewer-retry"; diagnostic: WaveReviewerRetryDiagnostic }>
   | Readonly<{ kind: "spec-check-retry"; reason: string }>
   | Readonly<{ kind: "refutation-retry"; diagnostic: string | null }>
+  | Readonly<{ kind: "security-verifier-retry"; diagnostic: string | null }>
   | Readonly<{
     kind: "standalone-retry";
     diagnostic: string | null;
@@ -133,6 +135,7 @@ export function appendixText(route: IssuedSpawnEmissionRoute, appendix: RetryApp
     .with({ kind: "wave-reviewer-retry" }, ({ diagnostic }) => waveReviewerRetryAppendix(route, diagnostic))
     .with({ kind: "spec-check-retry" }, ({ reason }) => specCheckRetryDiagnostic(reason))
     .with({ kind: "refutation-retry" }, ({ diagnostic }) => refutationRetryAppendix(diagnostic))
+    .with({ kind: "security-verifier-retry" }, ({ diagnostic }) => securityVerifierRetryAppendix(diagnostic))
     .with({ kind: "standalone-retry" }, ({ diagnostic, schemaVersion }) =>
       standaloneRetryAppendix(route, diagnostic, schemaVersion))
     .exhaustive();

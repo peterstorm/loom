@@ -331,13 +331,15 @@ function completedResult(
 
 // --- The driver ---
 
-/** One spawn task: the extraction-only render, plus the retry's diagnostic. */
+/** One spawn task: the extraction-only render, plus `appendixText`'s retry block. */
 function verifierTask(handle: RunDirHandle, authority: AgentRequestAuthority, diagnostic: string | null): string {
-  const task = renderExtractionOnlyTask({ handle, authority }).task;
-  return authority.attempt === 1 ? task : [
-    task, "", "Your previous attempt was rejected:", "", diagnostic ?? "its result could not be admitted", "",
-    `Your FINAL message must be exactly one ${VERIFICATION_RESULT_KIND} JSON object and nothing else, with one verdict per fingerprint in the brief.`,
-  ].join("\n");
+  return renderExtractionOnlyTask({
+    handle,
+    authority,
+    appendix: authority.attempt === 1
+      ? { kind: 'none' }
+      : { kind: 'security-verifier-retry', diagnostic },
+  }).task;
 }
 
 const spawnRequest = <R extends Readonly<{ authority: AgentRequestAuthority; context: SpawnRequest["context"] }>>(

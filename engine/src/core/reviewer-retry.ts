@@ -13,6 +13,7 @@
 import { canonicalRecord, type DomainResult } from "./orchestration-contract";
 import type { PersistentRefutationPanelEvent } from "./persistent-panel";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "./issued-emission-capability";
+import { VERIFICATION_RESULT_KIND } from "./security-verification";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
 
 /**
@@ -123,6 +124,24 @@ export function refutationRetryAppendix(diagnostic: string | null): string {
 /** Deterministic rejection detail recovered from the Refutation Panel event prefix. */
 export function refutationRejectionDiagnostic(event: PersistentRefutationPanelEvent | undefined): string | null {
   return event !== undefined && event.type === "refutation-verdict-rejected" ? event.message : null;
+}
+
+/**
+ * The security verification retry appendix: the refutation retry's shape,
+ * closing on the verifier's own one-JSON-object contract instead of the
+ * reviewer's final-payload rule. The verifier program used to compose this
+ * block itself — the last hand-authored appendix — so its retry sentence and
+ * the admission gate's wording could drift apart.
+ */
+export function securityVerifierRetryAppendix(diagnostic: string | null): string {
+  return [
+    "",
+    "Your previous attempt was rejected:",
+    "",
+    diagnostic ?? "its result could not be admitted",
+    "",
+    `Your FINAL message must be exactly one ${VERIFICATION_RESULT_KIND} JSON object and nothing else, with one verdict per fingerprint in the brief.`,
+  ].join("\n");
 }
 
 export type RefutationTranscriptReadDecision =
