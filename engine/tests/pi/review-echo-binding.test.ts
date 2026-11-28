@@ -16,11 +16,12 @@
 import { describe, expect, it } from "vitest";
 import { classifyMissingReservedResults } from "../../../pi/reserved-results";
 import {
-  canonicalSpawnTaskText,
+  issuedTaskForDispatch,
   renderSpawnTaskText,
   REVIEWER_RESULT_INSTRUCTION,
   type SpawnTaskFacts,
 } from "../../src/core/spawn-task-text";
+import { withTaskBinding } from "../../src/core/issued-request-task";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 
 const DIGEST = "c".repeat(64);
@@ -41,10 +42,15 @@ const facts = (overrides: Partial<SpawnTaskFacts> = {}): SpawnTaskFacts => ({
   ...overrides,
 });
 
-/** The fresh extraction-only render, exactly as Pi's re-render composes it. */
-const renderedTask = renderSpawnTaskText(facts());
-/** The issued task: publication appends the Task binding after the render. */
-const issuedTask = `${renderedTask}\nReview Task T1.`;
+/** The fresh extraction-only render, exactly as Pi's re-render composes it:
+ *  the pure text plus the packet's Task binding. */
+const renderedTask = withTaskBinding(renderSpawnTaskText(facts()), { kind: "task", taskId: "T1" });
+/** The issued attempt-1 task: the render itself, binding included. */
+const issuedTask = renderedTask;
+/** An issued attempt-2 task: the same head, then the retry's own appendix. */
+const issuedRetry = `${issuedTask}\n\nYour previous attempt was rejected by the engine's admission check.`;
+/** What a render that lost the binding produces — the fugue-dags defect. */
+const unboundTask = renderSpawnTaskText(facts());
 
 const reservation = Object.freeze({
   agentType: "code-reviewer",
@@ -61,15 +67,13 @@ const retryReservation = Object.freeze({
 const result = (task: string): unknown =>
   ({ agent: "code-reviewer", task, exitCode: 0, messages: [] });
 
-const canonical = canonicalSpawnTaskText(renderedTask, issuedTask);
-
 describe("the Pi extraction-only canonical re-render keeps the echo binding", () => {
-  it("keeps the issued task: the publication's binding suffix extends the fresh render", () => {
-    expect(canonical).toEqual({ kind: "issued-kept", task: issuedTask });
+  it("dispatches the issued task itself: the publication's binding is inside the render", () => {
+    expect(issuedTaskForDispatch(renderedTask, issuedTask, 1)).toEqual({ kind: "issued", task: issuedTask });
   });
 
   it("the capture matcher accepts a reserved T1 slot whose echo carries the canonical task", () => {
-    const missing = classifyMissingReservedResults([reservation], [result(canonical.task)], false);
+    const missing = classifyMissingReservedResults([reservation], [result(issuedTask)], false);
     expect(missing.reviews).toEqual([]);
   });
 
@@ -77,25 +81,29 @@ describe("the Pi extraction-only canonical re-render keeps the echo binding", ()
     // The drifted echo PARSES fine — the rejection is the binding semantics
     // (`extractTaskId` finds no Task-ID token in the fresh render), not an
     // envelope shape rejection.
-    const missing = classifyMissingReservedResults([reservation], [result(renderedTask)], false);
+    const missing = classifyMissingReservedResults([reservation], [result(unboundTask)], false);
     expect(missing.reviews).toHaveLength(1);
     expect(missing.reviews[0]?.index).toBe(0);
   });
 
-  it("the fresh-render fallback matches an attempt-2-shaped reservation (no Task binding)", () => {
-    // The tolerance the canonicalSpawnTaskText comment asserts, proved: the
-    // attempt-2 retry reservation derives no Task binding from its task text,
-    // so the fallback render's null extraction still matches.
-    const missing = classifyMissingReservedResults([retryReservation], [result(renderedTask)], false);
+  it("refuses a bare render where the issued task is an attempt-2 retry, instead of dispatching it", () => {
+    // The old fallback dispatched the appendix-less render here, prompting the
+    // child for a first attempt it had already failed. Refusing names the shape.
+    expect(issuedTaskForDispatch(renderedTask, issuedTask, 2)).toEqual({
+      kind: "refused",
+      reason: "an attempt-2 issued task carries no retry appendix after the render",
+    });
+    expect(issuedTaskForDispatch(renderedTask, issuedRetry, 2)).toEqual({ kind: "issued", task: issuedRetry });
+    const missing = classifyMissingReservedResults([retryReservation], [result(issuedRetry)], false);
     expect(missing.reviews).toEqual([]);
   });
 
   it("the standalone route keeps its marker and binding through the same composition", () => {
-    const standaloneRendered = renderSpawnTaskText(facts({ standalone: true }));
-    const standaloneIssued = `${standaloneRendered}\nReview Task T1.`;
-    const standaloneCanonical = canonicalSpawnTaskText(standaloneRendered, standaloneIssued);
-    expect(standaloneCanonical).toEqual({ kind: "issued-kept", task: standaloneIssued });
-    const missing = classifyMissingReservedResults([reservation], [result(standaloneCanonical.task)], false);
+    const standaloneRendered = withTaskBinding(renderSpawnTaskText(facts({ standalone: true })), { kind: "task", taskId: "T1" });
+    const standaloneDispatch = issuedTaskForDispatch(standaloneRendered, standaloneRendered, 1);
+    expect(standaloneDispatch).toEqual({ kind: "issued", task: standaloneRendered });
+    expect(standaloneRendered.startsWith("LOOM_REVIEW_CONTEXT: standalone\n")).toBe(true);
+    const missing = classifyMissingReservedResults([reservation], [result(standaloneRendered)], false);
     expect(missing.reviews).toEqual([]);
   });
 });

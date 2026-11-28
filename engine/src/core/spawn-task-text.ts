@@ -74,30 +74,57 @@ export function requiredSkillMarker(requiredSkill: string | null): string {
 export const REVIEWER_RESULT_INSTRUCTION =
   "Read the immutable context packet at LOOM_CONTEXT_PATH and emit only the required reviewer result.";
 
-/** Which task text the extraction-only canonical re-render dispatched. The
- *  closed union makes the two-outcome decision explicit and assertable at the
- *  seam instead of a bare string whose fallback arm hides behind the caller. */
-export type CanonicalSpawnTask =
-  | Readonly<{ kind: "issued-kept"; task: string }>
-  | Readonly<{ kind: "render-fallback"; task: string }>;
+/** Which task text the extraction-only canonical re-render dispatches: the
+ *  engine's own issued bytes, or a named refusal. */
+export type IssuedTaskDispatch =
+  | Readonly<{ kind: "issued"; task: string }>
+  | Readonly<{ kind: "refused"; reason: string }>;
 
 /**
- * The extraction-only canonical re-render must not erase what publication
- * composes AFTER the rendered task: the `Review Task T1.` / `Spec-check Wave N.`
- * binding line (wave-review-requests.ts) the capture matcher re-derives from the
- * child's echoed task (pi/reserved-results.ts). When the issued task extends the
- * fresh render verbatim, the extension IS the publication suffix and the issued
- * task stays canonical; any other issued shape falls back to the fresh render —
- * which the attempt-2 retry flow tolerates, because its reservation derives no
- * Task binding from the retry task text. The caller names the fallback
- * (`loom(pi):` stderr diagnostic in pi/review-run-authority.ts), so a render-fact
- * drift between publication and Pi admission is visible at dispatch instead of
- * surfacing later as the capture matcher's missing-or-mismatched rejection.
+ * The task Pi dispatches for an issued extraction-only request: the engine's
+ * own bytes, or a refusal naming the shape that did not hold.
+ *
+ * The issued task (the durable reservation's) is ground truth; the fresh render
+ * proves the admission path resolved the same request facts. The render is the
+ * HEAD of the issued task — publication appends the Task/Wave binding, and an
+ * attempt-2 retry appends its appendix after that — so the check is a prefix
+ * plus the shape the attempt licenses:
+ *
+ *  - attempt 1: nothing follows the render (its binding is already inside it);
+ *  - attempt 2: a retry appendix must follow, so a bare render — the old silent
+ *    fallback — is refused instead of dispatched.
+ *
+ * Substituting the fresh render for a divergent issued task was the defect: it
+ * prompted the child with text the engine never reserved, and the mismatch
+ * surfaced later as an unattributable capture rather than at dispatch.
  */
-export function canonicalSpawnTaskText(rendered: string, issuedTask: string): CanonicalSpawnTask {
-  return issuedTask.startsWith(rendered)
-    ? Object.freeze({ kind: "issued-kept" as const, task: issuedTask })
-    : Object.freeze({ kind: "render-fallback" as const, task: rendered });
+export function issuedTaskForDispatch(
+  rendered: string,
+  issuedTask: string,
+  attempt: 1 | 2,
+): IssuedTaskDispatch {
+  if (!issuedTask.startsWith(rendered)) {
+    return canonicalRecord({ kind: "refused" as const,
+      reason: `the issued task does not begin with the fresh render (${firstDivergence(rendered, issuedTask)})` });
+  }
+  const tail = issuedTask.slice(rendered.length);
+  if (attempt === 1 && tail !== "") {
+    return canonicalRecord({ kind: "refused" as const, reason: `an attempt-1 issued task carries ${JSON.stringify(tail)} after the render` });
+  }
+  if (attempt === 2 && (tail.length < 2 || !tail.startsWith("\n"))) {
+    return canonicalRecord({ kind: "refused" as const, reason: "an attempt-2 issued task carries no retry appendix after the render" });
+  }
+  return canonicalRecord({ kind: "issued" as const, task: issuedTask });
+}
+
+/** The first line where two texts disagree, as `line N: fresh … / issued …`,
+ *  so a dispatch refusal names the divergence instead of two opaque digests. */
+function firstDivergence(rendered: string, issuedTask: string): string {
+  const fresh = rendered.split("\n");
+  const issued = issuedTask.split("\n");
+  const index = fresh.findIndex((line, at) => line !== issued[at]);
+  const at = index < 0 ? Math.min(fresh.length, issued.length) : index;
+  return `line ${at + 1}: fresh ${JSON.stringify(fresh[at] ?? "<end>")} / issued ${JSON.stringify(issued[at] ?? "<end>")}`;
 }
 
 /**

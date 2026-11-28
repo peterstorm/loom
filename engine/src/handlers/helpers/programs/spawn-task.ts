@@ -337,7 +337,7 @@ function observeTaskBinding(handle: RunDirHandle, authority: AgentRequestAuthori
  * Composition order: the render's facts, then the binding line, then the
  * attempt-2 appendix. The appendix is last because it is the retry's own tail,
  * not part of the request's text — so the head of an issued task stays
- * prefix-comparable against a re-render (`canonicalSpawnTaskText`).
+ * prefix-comparable against a re-render (`issuedTaskForDispatch`).
  */
 export function renderIssuedRequestTask(input: IssuedTaskRenderInput): ReviewProgramSpawn {
   const { handle, authority, emissionAuthority, appendix, options } = input;

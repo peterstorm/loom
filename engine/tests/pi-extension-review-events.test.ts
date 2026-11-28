@@ -7,7 +7,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 import { recordedSubagentEvent, replayRecordedEvent } from "./fixtures/pi-recorded/recorded-subagent-result";
 import { evaluateTaskProof } from "../src/core/proof-obligations";
-import { REVIEWER_RESULT_INSTRUCTION } from "../src/core/spawn-task-text";
 import {
   createImplementationAttemptAuthority,
   type ImplementationAttemptAuthority,
@@ -384,11 +383,22 @@ const FIXTURE_ISSUANCE = Object.freeze({
 });
 type FixtureIssuance = keyof typeof FIXTURE_ISSUANCE;
 
-async function piCaptureRun(runSuffix: string, contextText = "Pi capture context", issuance: FixtureIssuance = "catalog"): Promise<Readonly<{
+async function piCaptureRun(
+  runSuffix: string,
+  contextText = "Pi capture context",
+  issuance: FixtureIssuance = "catalog",
+  /** The program the fixture publishes as: a standalone reviewer run by default
+   *  (the marker the fixtures' prompts used to hand-write), or an archived
+   *  wave-gate run for the few tests that need its non-standalone shape. */
+  standalone = true,
+): Promise<Readonly<{
   runsRoot: string;
   runDir: string;
   request: AgentRequestAuthority;
   handle: RunDirHandle;
+  /** The task publication issued for this request — the bytes Pi dispatches. */
+  task: string;
+  standalone: boolean;
 }>> {
   const runsRoot = join(temp, `orchestration-runs-${runSuffix}`);
   const runDir = join(runsRoot, `run.${runSuffix}`);
@@ -442,8 +452,8 @@ async function piCaptureRun(runSuffix: string, contextText = "Pi capture context
       contextDigest: packet.value.digest,
       outputSlot: { kind: "fixed-artifact-slot", path: "transcripts/slot-1/attempt-1.raw" },
     } as AgentRequestAuthority;
-    await publishPiFixtureRequest(opened.value, request, issuance);
-    return { runsRoot, runDir, request, handle: opened.value };
+    const task = await publishPiFixtureRequest(opened.value, request, issuance, standalone);
+    return { runsRoot, runDir, request, handle: opened.value, task, standalone };
   } finally {
     process.chdir(previousCwd);
   }
@@ -453,17 +463,27 @@ async function publishPiFixtureRequest(
   handle: RunDirHandle,
   raw: AgentRequestAuthority,
   issuance: FixtureIssuance = "catalog",
-): Promise<void> {
+  standalone = true,
+): Promise<string> {
   const request = FIXTURE_ISSUANCE[issuance].parse(raw);
   if (!request.ok) throw new Error(JSON.stringify(request.error));
   const packet = handle.readContext(request.value.contextDigest);
   if (!packet.ok) throw new Error(packet.error.message);
+  // The fixture dispatches what it published: Pi dispatches the issued task
+  // verbatim, and a hand-written stand-in is refused at admission.
   const published = await publishLegacyInitialBatch(handle, [{ authority: request.value,
-    context: { digest: packet.value.digest, slot: `contexts/${packet.value.digest}.json` } }], [packet.value], "pi-transport-fixture");
+    context: { digest: packet.value.digest, slot: `contexts/${packet.value.digest}.json` } }], [packet.value],
+    standalone ? "standalone-pi-transport-fixture" : "pi-transport-fixture");
   if (!published.ok) throw new Error(published.message);
+  const issued = published.action.requests[0];
+  if (issued === undefined) throw new Error("the fixture publication issued no request");
+  return issued.task;
 }
 
-async function additionalPiFixtureRequest(staged: Awaited<ReturnType<typeof piCaptureRun>>, text: string): Promise<AgentRequestAuthority> {
+async function additionalPiFixtureRequest(staged: Awaited<ReturnType<typeof piCaptureRun>>, text: string): Promise<Readonly<{
+  request: AgentRequestAuthority;
+  task: string;
+}>> {
   const source = staged.handle.readContext(staged.request.contextDigest);
   if (!source.ok) throw new Error(source.error.message);
   const section = encodeByteSection("test", text);
@@ -477,8 +497,8 @@ async function additionalPiFixtureRequest(staged: Awaited<ReturnType<typeof piCa
   const request = parseAgentRequestAuthority({ ...staged.request, requestId, slotId: "slot-2", contextDigest: packet.value.digest,
     outputSlot: { kind: "fixed-artifact-slot", path: "transcripts/slot-2/attempt-1.raw" } });
   if (!request.ok) throw new Error(JSON.stringify(request.error));
-  await publishPiFixtureRequest(staged.handle, request.value);
-  return request.value;
+  const task = await publishPiFixtureRequest(staged.handle, request.value, "catalog", staged.standalone);
+  return Object.freeze({ request: request.value, task });
 }
 
 /** The Pi tool-input and review-capture modules, merged, resolved by dynamic
@@ -2078,7 +2098,7 @@ describe("Pi extension review tool_result integration", () => {
         toolCallId,
         input: {
           agent: "code-reviewer",
-          task: `LOOM_REVIEW_CONTEXT: standalone\nLOOM_REQUEST_ID: ${staged.request.requestId}\nLOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}\nReview the exact issued request`,
+          task: `${staged.task}`,
           agentScope: "user",
         },
       }, { sessionManager: { getSessionId: () => session } });
@@ -2377,12 +2397,7 @@ describe("Pi extension review tool_result integration", () => {
     const staged = await piCaptureRun("pi-session-binding-reload");
     const session = "019fca39-f989-7510-8e62-50dadbcad43e";
     const toolCallId = "call-session-binding-reload";
-    const prompt = [
-      "LOOM_REVIEW_CONTEXT: standalone",
-      `LOOM_REQUEST_ID: ${staged.request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}`,
-      "Review the exact issued request",
-    ].join("\n");
+    const prompt = staged.task;
     expect((await bindSession(session, staged)).ok).toBe(true);
     expect(await beforeReload.emit("tool_call", {
       toolName: "subagent",
@@ -2411,12 +2426,7 @@ describe("Pi extension review tool_result integration", () => {
     for (const staged of [stale, current]) {
       expect((await bindSession(session, staged)).ok).toBe(true);
     }
-    const prompt = [
-      "LOOM_REVIEW_CONTEXT: standalone",
-      `LOOM_REQUEST_ID: ${current.request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${current.request.contextDigest}`,
-      "Review the current issued request",
-    ].join("\n");
+    const prompt = current.task;
     expect(await beforeReload.emit("tool_call", {
       toolName: "subagent", toolCallId,
       input: { agent: "code-reviewer", task: prompt, agentScope: "user" },
@@ -2442,13 +2452,10 @@ describe("Pi extension review tool_result integration", () => {
     const second = await additionalPiFixtureRequest(staged, "second same-role context");
     const session = "019fca39-f989-7510-8e62-50dadbcad445";
     const toolCallId = "call-session-binding-reload-same-role";
-    expect((await bindSession(session, staged, [staged.request.requestId, second.requestId])).ok).toBe(true);
-    const prompts = [staged.request, second].map((request, index) => [
-      "LOOM_REVIEW_CONTEXT: standalone",
-      `LOOM_REQUEST_ID: ${request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${request.contextDigest}`,
-      `Review same-role item ${index + 1}`,
-    ].join("\n"));
+    expect((await bindSession(session, staged, [staged.request.requestId, second.request.requestId])).ok).toBe(true);
+    // The issued tasks themselves, in the batch's own order: Pi dispatches them
+    // verbatim and binds each item by its request marker, not by position.
+    const prompts = [staged.task, second.task];
     expect(await beforeReload.emit("tool_call", {
       toolName: "subagent", toolCallId,
       input: { agentScope: "user", tasks: prompts.map((task) => ({ agent: "code-reviewer", task })) },
@@ -2474,12 +2481,7 @@ describe("Pi extension review tool_result integration", () => {
     const staged = await piCaptureRun("pi-session-binding-reload-missing");
     const session = "019fca39-f989-7510-8e62-50dadbcad443";
     const toolCallId = "call-session-binding-reload-missing";
-    const prompt = [
-      "LOOM_REVIEW_CONTEXT: standalone",
-      `LOOM_REQUEST_ID: ${staged.request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}`,
-      "Review the exact issued request",
-    ].join("\n");
+    const prompt = staged.task;
     expect((await bindSession(session, staged)).ok).toBe(true);
     expect(await beforeReload.emit("tool_call", {
       toolName: "subagent", toolCallId,
@@ -2503,12 +2505,7 @@ describe("Pi extension review tool_result integration", () => {
     const staged = await piCaptureRun("pi-session-binding-failed-child");
     const session = "019fca39-f989-7510-8e62-50dadbcad43f";
     const toolCallId = "call-session-binding-failed-child";
-    const prompt = [
-      "LOOM_REVIEW_CONTEXT: standalone",
-      `LOOM_REQUEST_ID: ${staged.request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}`,
-      "Review the exact issued request",
-    ].join("\n");
+    const prompt = staged.task;
     expect((await bindSession(session, staged)).ok).toBe(true);
     expect(await pi.emit("tool_call", {
       toolName: "subagent",
@@ -2553,12 +2550,7 @@ describe("Pi extension review tool_result integration", () => {
     const staged = await piCaptureRun("pi-session-binding-rejection-journal-failure");
     const session = "019fca39-f989-7510-8e62-50dadbcad441";
     const toolCallId = "call-session-binding-rejection-journal-failure";
-    const prompt = [
-      "LOOM_REVIEW_CONTEXT: standalone",
-      `LOOM_REQUEST_ID: ${staged.request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}`,
-      "Review the exact issued request",
-    ].join("\n");
+    const prompt = staged.task;
     expect((await bindSession(session, staged)).ok).toBe(true);
     expect(await pi.emit("tool_call", {
       toolName: "subagent",
@@ -2591,12 +2583,7 @@ describe("Pi extension review tool_result integration", () => {
     const staged = await piCaptureRun("pi-session-binding-missing-result");
     const session = "019fca39-f989-7510-8e62-50dadbcad440";
     const toolCallId = "call-session-binding-missing-result";
-    const prompt = [
-      "LOOM_REVIEW_CONTEXT: standalone",
-      `LOOM_REQUEST_ID: ${staged.request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}`,
-      "Review the exact issued request",
-    ].join("\n");
+    const prompt = staged.task;
     expect((await bindSession(session, staged)).ok).toBe(true);
     rmSync(statePath, { force: true });
     expect(await pi.emit("tool_call", {
@@ -2719,15 +2706,10 @@ describe("Pi extension review tool_result integration", () => {
       plan_file: planPath,
     });
     const pi = await extension();
-    const staged = await piCaptureRun("pi-run-bound-missing-wave-result");
+    const staged = await piCaptureRun("pi-run-bound-missing-wave-result", "Pi capture context", "catalog", false);
     const session = "019fca39-f989-7510-8e62-50dadbcad442";
     const toolCallId = "call-run-bound-missing-wave-result";
-    const prompt = [
-      "Task ID: T1",
-      `LOOM_REQUEST_ID: ${staged.request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}`,
-      "Review the exact issued Wave request",
-    ].join("\n");
+    const prompt = staged.task;
     expect((await bindSession(session, staged)).ok).toBe(true);
     const before = readFileSync(statePath, "utf-8");
     expect(await pi.emit("tool_call", {
@@ -2782,12 +2764,7 @@ describe("Pi extension review tool_result integration", () => {
     for (const staged of [first, second]) {
       expect((await bindSession(session, staged)).ok).toBe(true);
     }
-    const prompt = [
-      "LOOM_REVIEW_CONTEXT: standalone",
-      `LOOM_REQUEST_ID: ${second.request.requestId}`,
-      `LOOM_CONTEXT_DIGEST: ${second.request.contextDigest}`,
-      "Review the second issued request",
-    ].join("\n");
+    const prompt = second.task;
 
     const call = await pi.emit("tool_call", {
       toolName: "subagent",
@@ -2805,7 +2782,10 @@ describe("Pi extension review tool_result integration", () => {
     rmSync(join(subagentDir, `${session}.active`), { force: true });
   });
 
-  it("replaces caller-authored request-bound instructions with the issued context task", async () => {
+  it("refuses a caller-authored request-bound instruction instead of dispatching it", async () => {
+    // The caller's own sentence about an issued request is never prompt
+    // material: the engine's issued bytes are, and a divergent body is refused
+    // at admission rather than repaired into text nobody issued.
     const pi = await extension();
     const staged = await piCaptureRun("pi-canonical-request-task");
     const session = "019fca39-f989-7510-8e62-50dadbcad4a2";
@@ -2822,15 +2802,20 @@ describe("Pi extension review tool_result integration", () => {
     };
 
     try {
-      expect(await pi.emit("tool_call", {
+      const call = await pi.emit("tool_call", {
         toolName: "subagent",
         toolCallId: "call-canonical-request-task",
         input,
-      }, { sessionManager: { getSessionId: () => session } })).toEqual([undefined]);
+      }, { sessionManager: { getSessionId: () => session } });
 
-      expect(input.task).not.toContain("manufacture a clean review");
-      expect(input.task).toContain(`LOOM_CONTEXT_PATH: ${join(staged.runDir, "contexts", `${staged.request.contextDigest}.json`)}`);
-      expect(input.task).toContain(REVIEWER_RESULT_INSTRUCTION);
+      expect(call).toContainEqual(expect.objectContaining({
+        block: true,
+        reason: expect.stringContaining(`cannot dispatch issued request ${staged.request.requestId}`),
+      }));
+      expect(call).toContainEqual(expect.objectContaining({
+        reason: expect.stringContaining("does not begin with the fresh render"),
+      }));
+      expect(input.task).toContain("manufacture a clean review");
     } finally {
       rmSync(join(subagentDir, `${session}.active`), { force: true });
     }
@@ -2882,8 +2867,8 @@ describe("Pi extension review tool_result integration", () => {
         input: {
           agentScope: "user",
           tasks: [
-            { agent: "code-reviewer", task: `LOOM_REVIEW_CONTEXT: standalone\nLOOM_REQUEST_ID: ${second.requestId}\nLOOM_CONTEXT_DIGEST: ${second.contextDigest}\nReview second` },
-            { agent: "code-reviewer", task: `LOOM_REVIEW_CONTEXT: standalone\nLOOM_REQUEST_ID: ${staged.request.requestId}\nLOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}\nReview first` },
+            { agent: "code-reviewer", task: second.task },
+            { agent: "code-reviewer", task: staged.task },
           ],
         },
       }, { sessionManager: { getSessionId: () => session } });
@@ -2897,7 +2882,7 @@ describe("Pi extension review tool_result integration", () => {
         "pi",
         await rosterId(toolCallId, 1, "code-reviewer"),
       );
-      expect(firstBinding.ok && firstBinding.value?.requestId).toBe(second.requestId);
+      expect(firstBinding.ok && firstBinding.value?.requestId).toBe(second.request.requestId);
       expect(secondBinding.ok && secondBinding.value?.requestId).toBe(staged.request.requestId);
 
       const output = ["### Machine Summary", "CRITICAL_COUNT: 0", "ADVISORY_COUNT: 0", "```findings", "[]", "```"].join("\n");
@@ -2906,12 +2891,12 @@ describe("Pi extension review tool_result integration", () => {
         details: { results: [
           {
             agent: "code-reviewer", exitCode: 0,
-            task: `LOOM_REVIEW_CONTEXT: standalone\nLOOM_REQUEST_ID: ${staged.request.requestId}\nLOOM_CONTEXT_DIGEST: ${staged.request.contextDigest}\nReview first`,
+            task: staged.task,
             messages: [{ role: "assistant", content: [{ type: "text", text: output }] }],
           },
           {
             agent: "code-reviewer", exitCode: 0,
-            task: `LOOM_REVIEW_CONTEXT: standalone\nLOOM_REQUEST_ID: ${second.requestId}\nLOOM_CONTEXT_DIGEST: ${second.contextDigest}\nReview second`,
+            task: second.task,
             messages: [{ role: "assistant", content: [{ type: "text", text: output }] }],
           },
         ] },

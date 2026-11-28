@@ -13,6 +13,7 @@
  */
 
 import type { AdmittedSpawnItem, SpawnAdmissionPorts } from "../engine/src/core/spawn-admission";
+import { createHash } from "node:crypto";
 import {
   issuedReviewerPayloadClaim,
   qualifyIssuedSpawnEmissionRoute,
@@ -37,7 +38,7 @@ import {
   renderExtractionOnlyTask,
 } from "../engine/src/handlers/helpers/programs";
 import {
-  canonicalSpawnTaskText,
+  issuedTaskForDispatch,
   parseIssuedTaskIdentity,
   type TaskIdentity,
 } from "../engine/src/core/spawn-task-text";
@@ -98,6 +99,10 @@ function openPiRun(run: RunLocation): BindingResult<PiOpenedRun> {
 }
 
 const runKey = ({ runsRoot, runDirectory }: RunLocation): string => `${runsRoot}\0${runDirectory}`;
+
+/** A short, stable digest of one task text, for a refusal that must name which
+ *  side differs without pasting two prompts into a log line. */
+const textDigest = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16);
 
 /**
  * The run that issued every one of `identities`, opened once: `explicit` when
@@ -458,10 +463,25 @@ export async function recordPiSpawnCorrelators(
     }
     const nativeId = rosterIds[index];
     if (nativeId === undefined) throw new Error(`Pi spawn item ${index + 1} has no native correlator`);
+    // Emission admission already authenticated this exact task's issuance
+    // markers and descriptor. Re-rendering through the durable fallback here
+    // could erase a descriptor selected by an explicit transport-route adapter;
+    // extraction-only tasks retain the canonical re-render, and the engine's own
+    // issued bytes are dispatched VERBATIM when the render reproduces their head
+    // — publication's `Review Task T1.` binding (which the capture matcher
+    // re-derives from the child's echo) sits inside that head, and an attempt-2
+    // retry appendix follows it. A divergence is REFUSED here, never silently
+    // substituted: dispatching the fresh render would prompt the child with text
+    // the engine never reserved, surfacing later as an unattributable capture.
+    // The decision precedes the correlator write: a child the engine refuses to
+    // dispatch must leave no admission evidence claiming it spawned.
+    const expectation = admission.emissionExpectation;
+    const dispatched = expectation.kind === "emission-enabled"
+      ? item.task
+      : extractionOnlyDispatch(handle, request, item.task);
     // The admission decision is recorded beside the correlator, so capture
     // judges this child by the route it was dispatched on, not by whatever the
     // routing context resolves to when the result arrives.
-    const expectation = admission.emissionExpectation;
     const recorded = await handle.recordHarnessCorrelator({
       schemaVersion: 1,
       harness: "pi",
@@ -474,39 +494,29 @@ export async function recordPiSpawnCorrelators(
         : { kind: "not-enabled" },
     });
     if (!recorded.ok) throw new Error(recorded.error.message);
-    // Emission admission already authenticated this exact task's issuance
-    // markers and descriptor. Re-rendering through the durable fallback here
-    // could erase a descriptor selected by an explicit transport-route adapter;
-    // extraction-only tasks retain the established canonical re-render —
-    // composed through `canonicalSpawnTaskText` so the publication suffix (the
-    // `Review Task T1.` binding line the capture matcher re-derives from the
-    // child's echoed task) survives the re-render instead of terminal-rejecting
-    // every attempt-1 capture. A fallback is named, never silent: the next
-    // render-fact drift between publication and admission surfaces here at
-    // dispatch, not later as a capture rejection.
-    if (admission.emissionExpectation.kind === "emission-enabled") {
-      canonicalTasks[index] = item.task;
-    } else {
-      const canonical = canonicalSpawnTaskText(
-        renderExtractionOnlyTask({
-          handle,
-          authority: request,
-          options: { standalone: hasStandaloneReviewContext(item.task) },
-        }).task,
-        item.task,
-      );
-      if (canonical.kind === "render-fallback") {
-        process.stderr.write(
-          `loom(pi): extraction-only re-render fell back to the fresh render for ${request.role} ${request.requestId}` +
-            " — the issued task was not a verbatim extension of it\n",
-        );
-      }
-      canonicalTasks[index] = canonical.task;
-    }
+    canonicalTasks[index] = dispatched;
     consumed.add(request.requestId);
   }
   for (const [index, task] of canonicalTasks.entries()) replacePiSpawnTask(rawInput, index, task);
   return runBinding;
+}
+
+/** The task an extraction-only Pi child is dispatched with: the engine's issued
+ *  bytes, once the fresh render proves they are the engine's own. */
+function extractionOnlyDispatch(handle: RunDirHandle, request: AgentRequestAuthority, issuedTask: string): string {
+  const rendered = renderExtractionOnlyTask({
+    handle,
+    authority: request,
+    options: { standalone: hasStandaloneReviewContext(issuedTask) },
+  }).task;
+  const dispatch = issuedTaskForDispatch(rendered, issuedTask, request.attempt);
+  if (dispatch.kind === "refused") {
+    throw new Error(
+      `cannot dispatch issued request ${request.requestId} (${request.role}, attempt ${request.attempt}): ` +
+      `${dispatch.reason} (fresh render ${textDigest(rendered)}, issued task ${textDigest(issuedTask)})`,
+    );
+  }
+  return dispatch.task;
 }
 
 /** Resolve one Pi result through the shared harness correlation protocol. */
