@@ -131,3 +131,17 @@ describe("both attempt-1 emission sites render through the one function", () => 
     }
   });
 });
+
+/** Every retry appendix opens with this notice, whoever writes its closing
+ *  contract. A program that composes its own tail spells it — which is exactly
+ *  how the security verifier's retry block stayed hand-written while the six
+ *  instruction sites migrated. */
+const APPENDIX_FINGERPRINT = "Your previous attempt was rejected";
+
+describe("the retry appendix has one writer", () => {
+  it("is never spelled outside the core retry writers", () => {
+    const offenders = sources.filter((relative) => read(relative).includes(APPENDIX_FINGERPRINT) &&
+      relative !== "core/reviewer-retry.ts");
+    expect(offenders).toEqual([]);
+  });
+});
