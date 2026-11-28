@@ -167,8 +167,11 @@ describe("issuedTaskForDispatch", () => {
   it("refuses an attempt-2 issued task with no retry appendix — the old silent fallback", () => {
     expect(issuedTaskForDispatch(rendered, rendered, 2))
       .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
-    // A bare newline is not an appendix either: the tail must carry words.
+    // A newline with no words is not an appendix either: the tail must start
+    // with a newline and carry at least one non-whitespace character.
     expect(issuedTaskForDispatch(rendered, `${rendered}\n`, 2))
+      .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
+    expect(issuedTaskForDispatch(rendered, `${rendered}\n\n`, 2))
       .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
   });
 

@@ -34,7 +34,7 @@ import {
   type ReviewerDelivery,
   type SpawnTaskFacts,
 } from '../../../core/spawn-task-text';
-import { appendixText, issuedRequestInstruction, withTaskBinding, type IssuedTaskBinding, type RetryAppendix } from '../../../core/issued-request-task';
+import { appendixText, issuedRequestInstruction, refuseInconsistentAppendix, withTaskBinding, type IssuedTaskBinding, type RetryAppendix } from '../../../core/issued-request-task';
 import { readWaveReviewContext } from '../../../core/wave-review-authority';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { parseRegisteredFacadeProgram, readObligated, type RegisteredReviewProgram } from './registration';
@@ -247,30 +247,36 @@ function observePanelView(handle: RunDirHandle, request: AgentRequestAuthority):
  * it to a default; `options.standalone` is the one remaining caller-supplied
  * render fact, naming the program the batch belongs to.
  */
-type SpawnTaskRenderOptions = Readonly<{ standalone?: boolean }>;
+type SpawnTaskRenderOptions = Readonly<{ standalone: boolean }>;
 
-/** What one render is given: the run, the request, the emission authority the
- *  caller joined, and the rejection facts of an attempt-2 retry. No field is
- *  text, so a caller cannot author the task. */
-export type IssuedTaskRenderInput = Readonly<{
+/**
+ * What one render is given: the run, the request, the emission authority the
+ * caller joined, and the rejection facts of an attempt-2 retry. No field is
+ * task prose: the instruction, binding and appendix wording are the core's; a
+ * caller passes only rejection facts. `options.standalone` names the program
+ * the batch belongs to — required, so "unspecified" is not a representable
+ * render fact.
+ */
+type IssuedTaskRenderInput = Readonly<{
   handle: RunDirHandle;
   authority: AgentRequestAuthority;
   /** The joined emission authority; null is the archived/durable-compatibility route. */
   emissionAuthority: RegisteredReviewProgram | null;
   /** What attempt 1 was rejected for; absent is `none` (an attempt-1 spawn). */
   appendix?: RetryAppendix;
-  options?: SpawnTaskRenderOptions;
+  options: SpawnTaskRenderOptions;
 }>;
 
 /** The extraction-only render the curated public surface admits: the emission
- *  authority is unrepresentable, so a parent caller cannot select a route (the
- *  descriptor decision stays inside the programs volume — FR-001/FR-020). */
-export type ExtractionOnlyRenderInput = Omit<IssuedTaskRenderInput, "emissionAuthority">;
+ *  authority is unrepresentable, so a parent caller cannot select or supply the
+ *  route (the descriptor decision stays inside the programs volume —
+ *  FR-001/FR-020). */
+type ExtractionOnlyRenderInput = Omit<IssuedTaskRenderInput, "emissionAuthority">;
 
 /** One rendered review-program spawn: the task text and the issued route it
  *  was rendered from, so a retry closes on the route as data rather than
  *  re-parsing it out of the task. */
-export type ReviewProgramSpawn = Readonly<{ task: string; route: IssuedSpawnEmissionRoute }>;
+type ReviewProgramSpawn = Readonly<{ task: string; route: IssuedSpawnEmissionRoute }>;
 
 /** What the one observation step yields: the pure render's facts plus the
  *  issued route those facts were projected from. */
@@ -342,11 +348,22 @@ function observeTaskBinding(handle: RunDirHandle, authority: AgentRequestAuthori
  */
 export function renderIssuedRequestTask(input: IssuedTaskRenderInput): ReviewProgramSpawn {
   const { handle, authority, emissionAuthority, appendix, options } = input;
-  const { facts, route } = observeSpawnTaskFacts(
-    handle, authority, emissionAuthority ?? undefined, options ?? {},
-  );
+  const chosen = appendix ?? { kind: 'none' as const };
+  refuseInconsistentAppendix(authority, chosen);
+  return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, options, chosen);
+}
+
+/** The one composition, after every guard has run. */
+function composeIssuedTask(
+  handle: RunDirHandle,
+  authority: AgentRequestAuthority,
+  emissionAuthority: RegisteredReviewProgram | undefined,
+  options: SpawnTaskRenderOptions,
+  appendix: RetryAppendix,
+): ReviewProgramSpawn {
+  const { facts, route } = observeSpawnTaskFacts(handle, authority, emissionAuthority, options);
   const bound = withTaskBinding(renderSpawnTaskText(facts), observeTaskBinding(handle, authority));
-  const retry = appendixText(route, appendix ?? { kind: 'none' });
+  const retry = appendixText(route, appendix);
   return Object.freeze({
     task: retry === '' ? bound : `${bound}\n${retry}`,
     route,
@@ -354,14 +371,30 @@ export function renderIssuedRequestTask(input: IssuedTaskRenderInput): ReviewPro
 }
 
 /**
- * The durable-compatibility render: an emission-eligible request derives its
- * issued claim from the durable registration alone, and an ineligible one
- * carries no descriptor at all. Its production caller is Pi's extraction-only
- * dispatch check (pi/review-run-authority.ts), which re-derives the same route
- * from the same durable registration and dispatches the issued task only when
- * this render reproduces its head (`issuedTaskForDispatch`); the ineligible
- * panel, spec-check and security-verifier paths call `renderIssuedRequestTask`
- * with null.
+ * The head of an issued attempt-2 task: the request's render WITHOUT its retry
+ * appendix — the comparison value of Pi's extraction-only dispatch check, which
+ * requires the issued retry task to begin with this render and carry the
+ * appendix after it. A head is never a dispatchable attempt-2 task: the dispatch
+ * boundary (`issuedTaskForDispatch`) refuses an appendix-less attempt-2 task, so
+ * the appendix-less render of an attempt-2 request exists only through this
+ * named door, never as a silent omission. The publication core renders the same
+ * head for a retry batch, whose facade replaces it with the appendix render
+ * before dispatch. For an attempt-1 request the head IS the complete issued
+ * task.
+ */
+export function renderIssuedRequestHead(input: Omit<IssuedTaskRenderInput, "appendix">): ReviewProgramSpawn {
+  const { handle, authority, emissionAuthority, options } = input;
+  return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, options, { kind: 'none' });
+}
+
+/**
+ * The extraction-only render: an emission-eligible request derives its issued
+ * claim from the durable registration alone, and an ineligible one carries no
+ * descriptor at all. Production callers: Pi's extraction-only dispatch check
+ * (pi/review-run-authority.ts, through `renderIssuedRequestHead`) and the
+ * engine's ineligible panel, spec-check-retry and security-verifier paths
+ * (refutation-requests.ts, wave-review-retries.ts, security-verification.ts) —
+ * all through this wrapper.
  */
 export function renderExtractionOnlyTask(input: ExtractionOnlyRenderInput): ReviewProgramSpawn {
   return renderIssuedRequestTask({ ...input, emissionAuthority: null });

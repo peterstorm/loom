@@ -21,7 +21,7 @@ import type { ContextPacket, StandaloneReviewerContextPacketV3 } from '../../../
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { parseRegisteredFacadeProgram, type FacadeRegistrationParse, type RegisteredReviewProgram } from './registration';
 import { publicationFile } from './durable-requests';
-import { renderIssuedRequestTask } from './spawn-task';
+import { renderIssuedRequestHead } from './spawn-task';
 import { reviewerEmissionEligible } from '../../../core/reviewer-emission-route';
 import type { FacadePublishedSpawnBatch } from './program-result';
 
@@ -101,11 +101,16 @@ async function publishInitialBatch(
   const action = spawnBatchAction(issuance.value, requests);
   if (!action.ok) return { ok: false, message: action.error.message };
   const options = { standalone: route === "standalone" };
+  // The action's task is each request's HEAD (`renderIssuedRequestHead`): for
+  // an attempt-1 batch that IS the complete issued task (nothing follows the
+  // render), and for an attempt-2 retry publication it is the provisional head
+  // the retry facade replaces with its appendix render before dispatch — never
+  // a dispatchable attempt-2 task itself.
   return { ok: true, requests: action.value.requests, action: Object.freeze({
     ...action.value,
     requests: Object.freeze(action.value.requests.map((request) => Object.freeze({
       ...request,
-      task: renderIssuedRequestTask({ handle, authority: request.authority, emissionAuthority, options }).task,
+      task: renderIssuedRequestHead({ handle, authority: request.authority, emissionAuthority, options }).task,
     }))),
   }) };
 }

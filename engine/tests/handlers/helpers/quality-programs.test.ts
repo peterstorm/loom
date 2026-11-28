@@ -208,6 +208,7 @@ describe("quality-program helper boundaries", () => {
       "readStandaloneReviewedSource",
       "recoverOrphanedWaveGateFacade",
       "renderExtractionOnlyTask",
+      "renderIssuedRequestHead",
       "replayStandaloneCapturedEvidence",
       "replayStandaloneResultFromEvidence",
       "replayVerificationOutcome",

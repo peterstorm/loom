@@ -91,8 +91,8 @@ export type IssuedTaskDispatch =
  * plus the shape the attempt licenses:
  *
  *  - attempt 1: nothing follows the render (its binding is already inside it);
- *  - attempt 2: a retry appendix must follow, so a bare render — the old silent
- *    fallback — is refused instead of dispatched.
+ *  - attempt 2: a retry appendix must follow — a newline, then words — so a
+ *    bare or wordless tail is refused instead of dispatched.
  *
  * Substituting the fresh render for a divergent issued task was the defect: it
  * prompted the child with text the engine never reserved, and the mismatch
@@ -111,7 +111,7 @@ export function issuedTaskForDispatch(
   if (attempt === 1 && tail !== "") {
     return canonicalRecord({ kind: "refused" as const, reason: `an attempt-1 issued task carries ${JSON.stringify(tail)} after the render` });
   }
-  if (attempt === 2 && (tail.length < 2 || !tail.startsWith("\n"))) {
+  if (attempt === 2 && !/^\n\s*\S/.test(tail)) {
     return canonicalRecord({ kind: "refused" as const, reason: "an attempt-2 issued task carries no retry appendix after the render" });
   }
   return canonicalRecord({ kind: "issued" as const, task: issuedTask });

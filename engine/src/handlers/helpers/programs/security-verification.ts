@@ -336,6 +336,7 @@ function verifierTask(handle: RunDirHandle, authority: AgentRequestAuthority, di
   return renderExtractionOnlyTask({
     handle,
     authority,
+    options: { standalone: false },
     appendix: authority.attempt === 1
       ? { kind: 'none' }
       : { kind: 'security-verifier-retry', diagnostic },

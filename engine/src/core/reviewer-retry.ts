@@ -67,8 +67,8 @@ const SUCCESSOR_STANDALONE_RETRY_RULE = [
  * `### Machine Summary` block told the reviewer to fix its scope — the retried
  * agent then re-emitted the same unparseable shape and exhausted the slot. Both
  * failure classes are now stated, with the engine's own diagnostic first
- * whenever one survived to here. `route` is the issued route the render of
- * `task` decided; it selects the closing final action.
+ * whenever one survived to here. `route` is the issued route the attempt-2
+ * render was handed; it selects the closing final action.
  *
  * Returns the appendix only — the bytes a render appends after one newline — so
  * the task text and this diagnostic cannot be joined in two different shapes.

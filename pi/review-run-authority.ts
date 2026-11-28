@@ -35,7 +35,7 @@ import { openRegisteredRunDirectory, type RunDirHandle } from "../engine/src/orc
 import {
   parseRegisteredFacadeProgram,
   publishedReviewerRequest,
-  renderExtractionOnlyTask,
+  renderIssuedRequestHead,
 } from "../engine/src/handlers/helpers/programs";
 import {
   issuedTaskForDispatch,
@@ -435,7 +435,12 @@ export async function recordPiSpawnCorrelators(
   );
   const consumed = new Set<string>();
   const canonicalTasks: string[] = [];
+  const resolved: { request: AgentRequestAuthority; expectation: AdmittedSpawnItem["emissionExpectation"] }[] = [];
 
+  // PASS 1 — resolve and dispatch-check every item. Every refusal below throws
+  // BEFORE any correlator is written, so a refused batch leaves no partial
+  // admission evidence: a correlator names a child the tool call actually
+  // dispatched, and the tool-call guard rolls the whole call back on any throw.
   for (const [index, admission] of itemAdmissions.entries()) {
     const { item } = admission;
     const markers = parsedMarkers[index];
@@ -461,8 +466,7 @@ export async function recordPiSpawnCorrelators(
     if (request.contextDigest !== markers.contextDigest) {
       throw new Error(`issued request ${exactRequestId} context digest does not match the Pi spawn marker`);
     }
-    const nativeId = rosterIds[index];
-    if (nativeId === undefined) throw new Error(`Pi spawn item ${index + 1} has no native correlator`);
+    if (rosterIds[index] === undefined) throw new Error(`Pi spawn item ${index + 1} has no native correlator`);
     // Emission admission already authenticated this exact task's issuance
     // markers and descriptor. Re-rendering through the durable fallback here
     // could erase a descriptor selected by an explicit transport-route adapter;
@@ -473,15 +477,21 @@ export async function recordPiSpawnCorrelators(
     // retry appendix follows it. A divergence is REFUSED here, never silently
     // substituted: dispatching the fresh render would prompt the child with text
     // the engine never reserved, surfacing later as an unattributable capture.
-    // The decision precedes the correlator write: a child the engine refuses to
-    // dispatch must leave no admission evidence claiming it spawned.
     const expectation = admission.emissionExpectation;
     const dispatched = expectation.kind === "emission-enabled"
       ? item.task
       : extractionOnlyDispatch(handle, request, item.task);
-    // The admission decision is recorded beside the correlator, so capture
-    // judges this child by the route it was dispatched on, not by whatever the
-    // routing context resolves to when the result arrives.
+    resolved.push({ request, expectation });
+    canonicalTasks.push(dispatched);
+    consumed.add(request.requestId);
+  }
+  // PASS 2 — every dispatch decision held: record the admission decisions. The
+  // correlator sits beside the reservation, so capture judges this child by the
+  // route it was dispatched on, not by whatever the routing context resolves to
+  // when the result arrives.
+  for (const [index, { request, expectation }] of resolved.entries()) {
+    const nativeId = rosterIds[index];
+    if (nativeId === undefined) throw new Error(`Pi spawn item ${index + 1} has no native correlator`);
     const recorded = await handle.recordHarnessCorrelator({
       schemaVersion: 1,
       harness: "pi",
@@ -494,8 +504,6 @@ export async function recordPiSpawnCorrelators(
         : { kind: "not-enabled" },
     });
     if (!recorded.ok) throw new Error(recorded.error.message);
-    canonicalTasks[index] = dispatched;
-    consumed.add(request.requestId);
   }
   for (const [index, task] of canonicalTasks.entries()) replacePiSpawnTask(rawInput, index, task);
   return runBinding;
@@ -503,6 +511,11 @@ export async function recordPiSpawnCorrelators(
 
 /** The task an extraction-only Pi child is dispatched with: the engine's issued
  *  bytes, once the fresh render proves they are the engine's own.
+ *
+ *  The comparison render is the request's HEAD (`renderIssuedRequestHead`) —
+ *  the render without its appendix — because the check's shape is prefix plus
+ *  licensed tail, not equality; equality needs the appendix observable from
+ *  protected state, which is slice 1c.
  *
  *  `standalone` selects which render the issued head is compared against. It is
  *  read from the issued text's own marker because that is the fact publication
@@ -514,9 +527,10 @@ export async function recordPiSpawnCorrelators(
  *  byte for byte. Making the registration the one source is slice 1d: it needs
  *  the fixtures to register the program they publish as. */
 function extractionOnlyDispatch(handle: RunDirHandle, request: AgentRequestAuthority, issuedTask: string): string {
-  const rendered = renderExtractionOnlyTask({
+  const rendered = renderIssuedRequestHead({
     handle,
     authority: request,
+    emissionAuthority: null,
     options: { standalone: hasStandaloneReviewContext(issuedTask) },
   }).task;
   const dispatch = issuedTaskForDispatch(rendered, issuedTask, request.attempt);

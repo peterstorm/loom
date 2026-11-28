@@ -105,7 +105,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const { runsRoot, handle } = await stagedRun(request);
     // The issued task is what publication renders and reserves; Pi dispatches
     // those bytes verbatim.
-    const issued = renderExtractionOnlyTask({ handle, authority: request }).task;
+    const issued = renderExtractionOnlyTask({ handle, authority: request, options: { standalone: false } }).task;
     const admitted: AdmittedSpawnItem = {
       item: { agent: "review-verifier-agent", task: issued },
       taskExecutionSpawn: { kind: "non-implementation" },
@@ -145,6 +145,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const issued = renderExtractionOnlyTask({
       handle,
       authority: attemptTwo,
+      options: { standalone: false },
       appendix: { kind: "refutation-retry", diagnostic },
     }).task;
     const admitted: AdmittedSpawnItem = {
@@ -188,6 +189,50 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     // A refused dispatch leaves no correlator behind: admission evidence must
     // never claim a child the engine declined to spawn.
     expect(opened.value.readHarnessCorrelator("pi", rosterId)).toMatchObject({ ok: true, value: null });
+  });
+
+  it("a refused batch item leaves no correlator for its admitted sibling either", async () => {
+    const first = catalogAuthority({
+      role: "review-verifier-agent",
+      program: "refutation-panel",
+      requestId: "request:panel-verifier:1",
+      runId: RUN,
+    });
+    const second = catalogAuthority({
+      role: "review-verifier-agent",
+      program: "refutation-panel",
+      requestId: "request:panel-verifier:2",
+      runId: RUN,
+    });
+    const { runsRoot, handle } = await stagedRun(first);
+    const secondReserved = await handle.reserveRequest(second);
+    if (!secondReserved.ok) throw new Error(secondReserved.error.message);
+    const firstIssued = renderExtractionOnlyTask({ handle, authority: first, options: { standalone: false } }).task;
+    const items: AdmittedSpawnItem[] = [
+      { item: { agent: "review-verifier-agent", task: firstIssued }, taskExecutionSpawn: { kind: "non-implementation" }, emissionExpectation: { kind: "no-emission-tool" } },
+      { item: { agent: "review-verifier-agent", task: task(second) }, taskExecutionSpawn: { kind: "non-implementation" }, emissionExpectation: { kind: "no-emission-tool" } },
+    ];
+    const rosterIds = [
+      piSpawnRosterId("call-batch-refused", 0, "review-verifier-agent"),
+      piSpawnRosterId("call-batch-refused", 1, "review-verifier-agent"),
+    ];
+    const rawInput = { agentScope: "user", tasks: [
+      { agent: "review-verifier-agent", task: firstIssued },
+      { agent: "review-verifier-agent", task: task(second) },
+    ] };
+
+    await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
+      recordPiSpawnCorrelators(items, rosterIds, "session-batch-refused", rawInput)))
+      .rejects.toThrow(/does not begin with the fresh render/);
+
+    const opened = openRegisteredRunDirectory(runsRoot, RUN);
+    if (!opened.ok) throw new Error(opened.error.message);
+    // Dispatch decisions are made for the whole batch before any correlator is
+    // written: the sibling the engine WOULD have dispatched carries no admission
+    // evidence either, because the tool call that would have spawned it was
+    // refused as a whole.
+    expect(opened.value.readHarnessCorrelator("pi", rosterIds[0])).toMatchObject({ ok: true, value: null });
+    expect(opened.value.readHarnessCorrelator("pi", rosterIds[1])).toMatchObject({ ok: true, value: null });
   });
 });
 

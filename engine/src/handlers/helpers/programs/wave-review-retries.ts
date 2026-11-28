@@ -223,6 +223,7 @@ export async function driveWaveReviewRetries(
           handle,
           authority: request.authority,
           emissionAuthority: registration,
+          options: { standalone: false },
           appendix: {
             kind: 'wave-reviewer-retry',
             diagnostic: retry === undefined
@@ -368,6 +369,7 @@ export async function driveWaveSpecCheckRetry(
         task: renderExtractionOnlyTask({
           handle,
           authority: durable.authority,
+          options: { standalone: false },
           appendix: { kind: 'spec-check-retry', reason: attemptOneFailure },
         }).task,
       }],

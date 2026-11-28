@@ -123,6 +123,45 @@ export type RetryAppendix =
   }>;
 
 /**
+ * Which retry appendix one render may carry: the request's attempt and its own
+ * program (and, for a Wave gate, the slot's role) decide it. A render cannot
+ * hand a reviewer another program's rejection block, and an attempt-2 retry
+ * cannot be rendered without the rejection fact that justifies it — the state
+ * those callers would otherwise mint exists only to be refused at dispatch
+ * (`issuedTaskForDispatch`). `architecture-panel` licenses no retry machinery,
+ * so no attempt-2 render of one is representable. Total over the program
+ * vocabulary: a new program is a compile error here, not a request that
+ * silently inherits another program's rejection block.
+ */
+export function refuseInconsistentAppendix(authority: AgentRequestAuthority, appendix: RetryAppendix): void {
+  if (authority.attempt === 1) {
+    if (appendix.kind !== "none") {
+      throw new Error(`request ${authority.requestId} is attempt 1: a retry appendix has no representation on a first spawn`);
+    }
+    return;
+  }
+  const licensed = licensedAppendixKinds(authority);
+  if (appendix.kind === "none" || !licensed.has(appendix.kind)) {
+    const licensedText = licensed.size === 0
+      ? "no retry appendix"
+      : `only the ${[...licensed].sort().join(" or ")} appendix`;
+    throw new Error(`request ${authority.requestId} (attempt 2, ${authority.program}) cannot carry the ${appendix.kind} appendix: its program licenses ${licensedText}`);
+  }
+}
+
+/** The appendix kinds the request's own program and slot license. */
+function licensedAppendixKinds(authority: AgentRequestAuthority): ReadonlySet<RetryAppendix["kind"]> {
+  return match(authority)
+    .with({ program: "standalone-review" }, () => new Set(["standalone-retry"] as const))
+    .with({ program: "wave-gate", role: "spec-check-invoker" }, () => new Set(["spec-check-retry"] as const))
+    .with({ program: "wave-gate" }, () => new Set(["wave-reviewer-retry"] as const))
+    .with({ program: "refutation-panel" }, () => new Set(["refutation-retry"] as const))
+    .with({ program: "security-verification" }, () => new Set(["security-verifier-retry"] as const))
+    .with({ program: "architecture-panel" }, () => new Set([] as const))
+    .exhaustive();
+}
+
+/**
  * The words one retry appendix adds after the issued task: empty for `none`,
  * otherwise the block a render appends after exactly one newline. The writers
  * live in `reviewer-retry.ts`, and this is their only production caller, so a

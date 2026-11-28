@@ -21,15 +21,18 @@ export type { FacadeAction, FacadeDriveResult, ProgramParse } from './program-re
 export { publishedReviewerRequest } from './durable-requests';
 export { reviewerProtocolResolver } from './reviewer-protocol-resolution';
 // `renderExtractionOnlyTask` is the durable-compatibility/extraction-only
-// render: its input type has no emission authority at all, so it never carries
-// an issued emission descriptor and a caller cannot select a route. The
-// program-path seam (`renderIssuedRequestTask`, whose `emissionAuthority` is a
-// required `RegisteredReviewProgram | null`, and `publishReviewInitialBatch`)
-// is deliberately NOT on this surface — descriptor/route projection is internal
+// render: its input type has no emission authority at all, so a caller cannot
+// select or supply the route — whether a render carries a descriptor is decided
+// by the durable registration and the Pi-parent environment, never by caller
+// input. `renderIssuedRequestHead` is that render's appendix-less head, the
+// comparison value of Pi's dispatch check. The program-path seam
+// (`renderIssuedRequestTask`, whose `emissionAuthority` is a required
+// `RegisteredReviewProgram | null`, and `publishReviewInitialBatch`) is
+// deliberately NOT on this surface — descriptor/route projection is internal
 // to the programs volume, and publication without an explicit route decision is
 // unrepresentable for callers (FR-001/FR-020; the curated surface stays
 // parent-caller operations).
-export { renderExtractionOnlyTask } from './spawn-task';
+export { renderExtractionOnlyTask, renderIssuedRequestHead } from './spawn-task';
 export {
   inspectStandaloneFacade,
   prepareStandaloneSuccessorFacadeStart,

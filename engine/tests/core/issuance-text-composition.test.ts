@@ -118,7 +118,9 @@ describe("both attempt-1 emission sites render through the one function", () => 
 
   it.each(sites)("%s renders the issued task rather than composing one", (site) => {
     const text = read(site);
-    expect(text).toContain("renderIssuedRequestTask(");
+    // Publication composes the head render (the facade appends nothing); the
+    // collection re-emission renders the complete task. Both through the core.
+    expect(text).toMatch(/renderIssuedRequest(Task|Head)\(/);
     expect(text).not.toContain("Review Task ");
     expect(text).not.toContain("Spec-check Wave ");
   });
@@ -132,16 +134,34 @@ describe("both attempt-1 emission sites render through the one function", () => 
   });
 });
 
-/** Every retry appendix opens with this notice, whoever writes its closing
- *  contract. A program that composes its own tail spells it — which is exactly
- *  how the security verifier's retry block stayed hand-written while the six
- *  instruction sites migrated. */
-const APPENDIX_FINGERPRINT = "Your previous attempt was rejected";
+/** Every retry appendix opens with one of these notices, whoever writes its
+ *  closing contract: the mixed-case admission notice (standalone, refutation
+ *  and security-verifier writers), the all-caps Wave preamble (Wave reviewer
+ *  and spec-check retries, whose diagnostics are byte-revalidated), and the
+ *  unattributed Wave fallback. Their only home is `core/reviewer-retry.ts`;
+ *  anywhere else is a second composer — which is exactly how the security
+ *  verifier's hand-joined tail survived six instruction migrations. */
+const APPENDIX_OPENINGS = [
+  "Your previous attempt was rejected",
+  "YOUR PREVIOUS ATTEMPT WAS REJECTED",
+  "Attempt 1 was rejected; correct the packet evidence contract.",
+];
+
+const spellsAppendix = (text: string): boolean => APPENDIX_OPENINGS.some((opening) => text.includes(opening));
 
 describe("the retry appendix has one writer", () => {
   it("is never spelled outside the core retry writers", () => {
-    const offenders = sources.filter((relative) => read(relative).includes(APPENDIX_FINGERPRINT) &&
+    const offenders = sources.filter((relative) => spellsAppendix(read(relative)) &&
       relative !== "core/reviewer-retry.ts");
+    expect(offenders).toEqual([]);
+  });
+
+  it("is not spelled by the Pi adapter either", () => {
+    const piRoot = join(engineRoot, "..", "pi");
+    const offenders = readdirSync(piRoot, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
+      .filter((entry) => spellsAppendix(readFileSync(join(piRoot, entry.name), "utf8")))
+      .map((entry) => entry.name);
     expect(offenders).toEqual([]);
   });
 });
