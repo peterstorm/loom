@@ -236,15 +236,16 @@ function observePanelView(handle: RunDirHandle, request: AgentRequestAuthority):
  * (when `options.standalone` is set), the authority markers, the packet path,
  * the required-Skill marker, the issued emission descriptor when the route is
  * emission-enabled (absent otherwise, so extraction-only requests advertise no
- * tool — FR-001), the per-version delivery, then the program-specific
- * instruction (tool-primary on the emission route, verbatim otherwise).
+ * tool — FR-001), the per-version delivery, then the instruction.
  *
- * The instruction is not a parameter: `issuedRequestInstruction` selects it
- * from the request authority, which is total over the program vocabulary. The
- * emission authority is a separate, explicitly required parameter, so a caller
- * decides the route and cannot leave it to a default. The attempt-2 appendix is
- * a closed union of rejection facts (`RetryAppendix`), whose words
- * `appendixText` writes.
+ * That instruction is never a caller's sentence: `renderIssuedRequestTask`
+ * derives it from the request authority (`issuedRequestInstruction`, total over
+ * the program vocabulary), appends the durable Task/Wave binding, then the
+ * attempt-2 appendix — a closed union of rejection facts (`RetryAppendix`)
+ * whose words `appendixText` writes. The emission authority is a separate,
+ * explicitly required parameter, so a caller decides the route and cannot leave
+ * it to a default; `options.standalone` is the one remaining caller-supplied
+ * render fact, naming the program the batch belongs to.
  */
 type SpawnTaskRenderOptions = Readonly<{ standalone?: boolean }>;
 
@@ -356,9 +357,11 @@ export function renderIssuedRequestTask(input: IssuedTaskRenderInput): ReviewPro
  * The durable-compatibility render: an emission-eligible request derives its
  * issued claim from the durable registration alone, and an ineligible one
  * carries no descriptor at all. Its production caller is Pi's extraction-only
- * canonical re-render (pi/review-run-authority.ts), which re-derives the same
- * route from the same durable registration; the ineligible panel, spec-check
- * and security-verifier paths call `renderIssuedRequestTask` with null.
+ * dispatch check (pi/review-run-authority.ts), which re-derives the same route
+ * from the same durable registration and dispatches the issued task only when
+ * this render reproduces its head (`issuedTaskForDispatch`); the ineligible
+ * panel, spec-check and security-verifier paths call `renderIssuedRequestTask`
+ * with null.
  */
 export function renderExtractionOnlyTask(input: ExtractionOnlyRenderInput): ReviewProgramSpawn {
   return renderIssuedRequestTask({ ...input, emissionAuthority: null });

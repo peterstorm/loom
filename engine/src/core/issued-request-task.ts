@@ -1,7 +1,8 @@
 /**
  * The one composition of an issued request's task text: the instruction its
- * program, role and attempt select, and the Task/Wave binding line the capture
- * matcher re-derives from the child's echoed task.
+ * program, role and attempt select, the Task/Wave binding line the capture
+ * matcher re-derives from the child's echoed task, and the appendix a rejected
+ * attempt earns.
  *
  * `renderSpawnTaskText` (spawn-task-text.ts) writes the authority markers, the
  * packet path and the delivery bootstrap, and takes the instruction from its
@@ -13,12 +14,14 @@
  * its capture matcher requires (`pi/reserved-results.ts`) — the fugue-dags
  * wave-gate failure the echo-binding suite records.
  *
- * Here both facts are functions of the request authority and its durable
- * context, so any render through this module — issuance and re-render alike —
- * cannot disagree about them. The attempt-2 appendix is a third such fact: a
- * closed union of what was rejected (`RetryAppendix`), whose words this module
- * writes through `appendixText`, so a program supplies the rejection and never
- * the sentence about it.
+ * Here every sentence is a function of the request authority and its durable
+ * context: `renderIssuedRequestTask` (the programs volume) supplies the render
+ * with `issuedRequestInstruction` and appends `withTaskBinding` and
+ * `appendixText`, so no render through it — issuance and re-render alike — can
+ * disagree about them, and no caller can spell one. A caller that composed its
+ * own sentence would be composing outside this module; the composition-equality
+ * suite (`tests/core/issuance-text-composition.test.ts`) fails the build if such
+ * a sentence appears anywhere in `engine/src` or `pi/`.
  * Pure module: no I/O, no clock, no randomness.
  */
 import { match } from "ts-pattern";
