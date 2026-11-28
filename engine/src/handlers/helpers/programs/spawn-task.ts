@@ -10,6 +10,12 @@
  * child must echo is read separately, from the request's own Context Packet,
  * by `observeTaskBinding` — a second read that can still throw after the route
  * has been projected.
+ *
+ * NO CALLER SUPPLIES TEXT. The instruction is the request authority's
+ * (`issuedRequestInstruction`), the Task/Wave binding is the Context Packet's,
+ * the retry appendix is a union of rejection facts (`appendixText`), and the
+ * emission authority is joined against the durable registration — the four
+ * facts a code path used to author for itself.
  */
 import { LOOM_PACKAGE_ROOT } from "../../../utils/loom-package-root";
 import { describeChildLaunchRouteRefusal, routedChildLaunchRoute } from "../../../utils/child-launch-route";
@@ -28,7 +34,7 @@ import {
   type ReviewerDelivery,
   type SpawnTaskFacts,
 } from '../../../core/spawn-task-text';
-import { issuedRequestInstruction, withTaskBinding, type IssuedTaskBinding } from '../../../core/issued-request-task';
+import { appendixText, issuedRequestInstruction, refuseInconsistentAppendix, withTaskBinding, type IssuedTaskBinding, type RetryAppendix } from '../../../core/issued-request-task';
 import { readWaveReviewContext } from '../../../core/wave-review-authority';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { parseRegisteredFacadeProgram, readObligated, type RegisteredReviewProgram } from './registration';
@@ -230,20 +236,47 @@ function observePanelView(handle: RunDirHandle, request: AgentRequestAuthority):
  * (when `options.standalone` is set), the authority markers, the packet path,
  * the required-Skill marker, the issued emission descriptor when the route is
  * emission-enabled (absent otherwise, so extraction-only requests advertise no
- * tool — FR-001), the per-version delivery, then the program-specific
- * instruction (tool-primary on the emission route, verbatim otherwise).
+ * tool — FR-001), the per-version delivery, then the instruction.
  *
- * Active review programs use `renderReviewProgramSpawn`, whose registered
- * emission authority is a required parameter. `renderSpawnTask` is the
- * distinct durable-compatibility/ineligible interface and therefore cannot
- * accidentally accept a program authority in an optional property.
+ * That instruction is never a caller's sentence: `renderIssuedRequestTask`
+ * derives it from the request authority (`issuedRequestInstruction`, total over
+ * the program vocabulary), appends the durable Task/Wave binding, then the
+ * attempt-2 appendix — a closed union of rejection facts (`RetryAppendix`)
+ * whose words `appendixText` writes. The emission authority is a separate,
+ * explicitly required parameter, so a caller decides the route and cannot leave
+ * it to a default; `options.standalone` is the one remaining caller-supplied
+ * render fact, naming the program the batch belongs to.
  */
-type SpawnTaskRenderOptions = Readonly<{ standalone?: boolean }>;
+type SpawnTaskRenderOptions = Readonly<{ standalone: boolean }>;
+
+/**
+ * What one render is given: the run, the request, the emission authority the
+ * caller joined, and the rejection facts of an attempt-2 retry. No field is
+ * task prose: the instruction, binding and appendix wording are the core's; a
+ * caller passes only rejection facts. `options.standalone` names the program
+ * the batch belongs to — required, so "unspecified" is not a representable
+ * render fact.
+ */
+type IssuedTaskRenderInput = Readonly<{
+  handle: RunDirHandle;
+  authority: AgentRequestAuthority;
+  /** The joined emission authority; null is the archived/durable-compatibility route. */
+  emissionAuthority: RegisteredReviewProgram | null;
+  /** What attempt 1 was rejected for; absent is `none` (an attempt-1 spawn). */
+  appendix?: RetryAppendix;
+  options: SpawnTaskRenderOptions;
+}>;
+
+/** The extraction-only render the curated public surface admits: the emission
+ *  authority is unrepresentable, so a parent caller cannot select or supply the
+ *  route (the descriptor decision stays inside the programs volume —
+ *  FR-001/FR-020). */
+type ExtractionOnlyRenderInput = Omit<IssuedTaskRenderInput, "emissionAuthority">;
 
 /** One rendered review-program spawn: the task text and the issued route it
  *  was rendered from, so a retry closes on the route as data rather than
  *  re-parsing it out of the task. */
-export type ReviewProgramSpawn = Readonly<{ task: string; route: IssuedSpawnEmissionRoute }>;
+type ReviewProgramSpawn = Readonly<{ task: string; route: IssuedSpawnEmissionRoute }>;
 
 /** What the one observation step yields: the pure render's facts plus the
  *  issued route those facts were projected from. */
@@ -253,10 +286,10 @@ type ObservedSpawnTask = Readonly<{ facts: SpawnTaskFacts; route: IssuedSpawnEmi
 function observeSpawnTaskFacts(
   handle: RunDirHandle,
   authority: AgentRequestAuthority,
-  instruction: string,
   emissionAuthority: RegisteredReviewProgram | undefined,
   options: SpawnTaskRenderOptions,
 ): ObservedSpawnTask {
+  const instruction = issuedRequestInstruction(authority);
   const reviewer = reviewerEmissionEligible(authority)
     ? observeReviewerDelivery(handle, authority, instruction, emissionAuthority)
     : null;
@@ -297,58 +330,72 @@ function observeTaskBinding(handle: RunDirHandle, authority: AgentRequestAuthori
 }
 
 /**
- * The durable-compatibility render: an emission-eligible request derives its
- * issued claim from the durable registration alone. Its production callers are
- * the ineligible panel/spec-check paths and Pi's extraction-only canonical
- * re-render (pi/review-run-authority.ts), which re-derives the same route from
- * the same durable registration. Active review programs use
- * `renderReviewProgramSpawn`, whose registered emission authority is a
- * required parameter, so this interface cannot accidentally accept one.
- */
-export function renderSpawnTask(
-  handle: RunDirHandle,
-  authority: AgentRequestAuthority,
-  instruction: string,
-  options: SpawnTaskRenderOptions = {},
-): string {
-  return renderSpawnTaskText(observeSpawnTaskFacts(handle, authority, instruction, undefined, options).facts);
-}
-
-/** The review-program render seam: issued emission authority is required by
- *  the compiler rather than remembered in a comment or recovered implicitly. */
-export function renderReviewProgramSpawn(
-  handle: RunDirHandle,
-  authority: AgentRequestAuthority,
-  instruction: string,
-  emissionAuthority: RegisteredReviewProgram,
-  options: SpawnTaskRenderOptions = {},
-): ReviewProgramSpawn {
-  const { facts, route } = observeSpawnTaskFacts(handle, authority, instruction, emissionAuthority, options);
-  return Object.freeze({ task: renderSpawnTaskText(facts), route });
-}
-
-/**
  * The one render of an issued request: its program's instruction, its durable
  * Wave binding, and the verified delivery — so no caller supplies either fact.
  * A caller that composed its own instruction or appended its own binding made
- * the text a property of the code path rather than of the request. The
- * attempt-1 Wave emission sites (initial publication and the collection
- * re-emission) render through this function alone; the attempt-2 retry and
- * verifier seams still compose their own text and are migrated by the next
- * slice. `emissionAuthority` is null for the archived extraction-only route,
- * matching the publication core's convention.
+ * the text a property of the code path rather than of the request, and the
+ * paths disagreed: an attempt-1 Wave request read "complete the exact Wave
+ * review request" from one site and "emit only the required reviewer result"
+ * from another, and only one appended the Task binding, so a re-emitted request
+ * lost the binding its capture matcher requires. `emissionAuthority` is null
+ * for the archived extraction-only route, matching the publication core's
+ * convention.
+ *
+ * Composition order: the render's facts, then the binding line, then the
+ * attempt-2 appendix. The appendix is last because it is the retry's own tail,
+ * not part of the request's text — so the head of an issued task stays
+ * prefix-comparable against a re-render (`issuedTaskForDispatch`).
  */
-export function renderIssuedRequestTask(
+export function renderIssuedRequestTask(input: IssuedTaskRenderInput): ReviewProgramSpawn {
+  const { handle, authority, emissionAuthority, appendix, options } = input;
+  const chosen = appendix ?? { kind: 'none' as const };
+  refuseInconsistentAppendix(authority, chosen);
+  return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, options, chosen);
+}
+
+/** The one composition, after every guard has run. */
+function composeIssuedTask(
   handle: RunDirHandle,
   authority: AgentRequestAuthority,
-  emissionAuthority: RegisteredReviewProgram | null,
-  options: SpawnTaskRenderOptions = {},
+  emissionAuthority: RegisteredReviewProgram | undefined,
+  options: SpawnTaskRenderOptions,
+  appendix: RetryAppendix,
 ): ReviewProgramSpawn {
-  const { facts, route } = observeSpawnTaskFacts(
-    handle, authority, issuedRequestInstruction(authority), emissionAuthority ?? undefined, options,
-  );
+  const { facts, route } = observeSpawnTaskFacts(handle, authority, emissionAuthority, options);
+  const bound = withTaskBinding(renderSpawnTaskText(facts), observeTaskBinding(handle, authority));
+  const retry = appendixText(route, appendix);
   return Object.freeze({
-    task: withTaskBinding(renderSpawnTaskText(facts), observeTaskBinding(handle, authority)),
+    task: retry === '' ? bound : `${bound}\n${retry}`,
     route,
   });
+}
+
+/**
+ * The head of an issued attempt-2 task: the request's render WITHOUT its retry
+ * appendix — the comparison value of Pi's extraction-only dispatch check, which
+ * requires the issued retry task to begin with this render and carry the
+ * appendix after it. A head is never a dispatchable attempt-2 task: the dispatch
+ * boundary (`issuedTaskForDispatch`) refuses an appendix-less attempt-2 task, so
+ * the appendix-less render of an attempt-2 request exists only through this
+ * named door, never as a silent omission. The publication core renders the same
+ * head for a retry batch, whose facade replaces it with the appendix render
+ * before dispatch. For an attempt-1 request the head IS the complete issued
+ * task.
+ */
+export function renderIssuedRequestHead(input: Omit<IssuedTaskRenderInput, "appendix">): ReviewProgramSpawn {
+  const { handle, authority, emissionAuthority, options } = input;
+  return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, options, { kind: 'none' });
+}
+
+/**
+ * The extraction-only render: an emission-eligible request derives its issued
+ * claim from the durable registration alone, and an ineligible one carries no
+ * descriptor at all. Production callers: Pi's extraction-only dispatch check
+ * (pi/review-run-authority.ts, through `renderIssuedRequestHead`) and the
+ * engine's ineligible panel, spec-check-retry and security-verifier paths
+ * (refutation-requests.ts, wave-review-retries.ts, security-verification.ts) —
+ * all through this wrapper.
+ */
+export function renderExtractionOnlyTask(input: ExtractionOnlyRenderInput): ReviewProgramSpawn {
+  return renderIssuedRequestTask({ ...input, emissionAuthority: null });
 }

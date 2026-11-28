@@ -41,12 +41,11 @@ import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority }
 import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, reviewBaseline } from './changed-paths';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
-import { decideRefutationTranscriptRead, refutationRejectionDiagnostic, standaloneRetryTask } from '../../../core/reviewer-retry';
+import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, durableRefutationRequests, publicationResolver } from './durable-requests';
 import { executableRefutationRequests, recoverOrPublishRefutationRetry } from './refutation-requests';
 import { failed, type FacadeDriveResult, type ProgramParse } from './program-result';
-import { renderReviewProgramSpawn } from './spawn-task';
-import { REVIEWER_RESULT_INSTRUCTION } from '../../../core/spawn-task-text';
+import { renderIssuedRequestTask } from './spawn-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
 import { type RegisteredStandaloneProgram } from './registration';
 import { CURRENT_PI_CATALOG, type PiCatalog } from '../../../core/model-profiles';
@@ -784,19 +783,24 @@ async function resumeAwaitingResults(
       idempotencyKey: { runId: handle.runId, effectId: effectId.value },
       receipt: publication.receipt,
       requests: missing.map((request) => {
-        const spawn = renderReviewProgramSpawn(
+        // Rendering the extraction-only route with the CALLER's instruction was
+        // the second composer: the same sentence lived here and in the core, so
+        // the two could disagree. The authority selects it now, and an attempt 2
+        // passes the rejection it heard as an appendix FACT rather than a block.
+        const spawn = renderIssuedRequestTask({
           handle,
-          request.authority,
-          REVIEWER_RESULT_INSTRUCTION,
-          registration,
-          { standalone: true },
-        );
-        return {
-          ...request,
-          task: request.authority.attempt === 2
-            ? standaloneRetryTask(spawn.task, spawn.route, rejectedDiagnostics.get(request.authority.slotId) ?? null, activeAuthority)
-            : spawn.task,
-        };
+          authority: request.authority,
+          emissionAuthority: registration,
+          appendix: request.authority.attempt === 2
+            ? {
+              kind: 'standalone-retry',
+              diagnostic: rejectedDiagnostics.get(request.authority.slotId) ?? null,
+              schemaVersion: activeAuthority.schemaVersion,
+            }
+            : { kind: 'none' },
+          options: { standalone: true },
+        });
+        return { ...request, task: spawn.task };
       }),
     } };
   }

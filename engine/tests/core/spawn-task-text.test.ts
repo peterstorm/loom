@@ -8,8 +8,8 @@ import { describe, expect, it } from "vitest";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import {
   archivedReviewerInstructionPaths,
-  canonicalSpawnTaskText,
   contextPacketReaderPath,
+  issuedTaskForDispatch,
   renderSpawnTaskText,
   requiredSkillMarker,
   REVIEWER_RESULT_INSTRUCTION,
@@ -145,27 +145,44 @@ describe("REVIEWER_RESULT_INSTRUCTION", () => {
   });
 });
 
-describe("canonicalSpawnTaskText", () => {
+describe("issuedTaskForDispatch", () => {
   const rendered = renderSpawnTaskText(facts({ instruction: REVIEWER_RESULT_INSTRUCTION }));
+  const appendix = "SPEC_CHECK_VERDICT missing";
 
-  it("keeps the publication's Task binding: the issued task extends the fresh render", () => {
-    const issued = `${rendered}\nReview Task T1.`;
-    expect(canonicalSpawnTaskText(rendered, issued)).toEqual({ kind: "issued-kept", task: issued });
+  it("dispatches an attempt-1 issued task that is the render itself", () => {
+    expect(issuedTaskForDispatch(rendered, rendered, 1)).toEqual({ kind: "issued", task: rendered });
   });
 
-  it("keeps the spec-check binding the same way", () => {
-    const issued = `${rendered}\nSpec-check Wave 1.`;
-    expect(canonicalSpawnTaskText(rendered, issued)).toEqual({ kind: "issued-kept", task: issued });
+  it("dispatches an attempt-2 issued task that extends the render with its retry appendix", () => {
+    const issued = `${rendered}\n${appendix}`;
+    expect(issuedTaskForDispatch(rendered, issued, 2)).toEqual({ kind: "issued", task: issued });
   });
 
-  it("keeps the issued task when it adds nothing", () => {
-    expect(canonicalSpawnTaskText(rendered, rendered)).toEqual({ kind: "issued-kept", task: rendered });
+  it("refuses an attempt-1 issued task carrying anything after the render", () => {
+    // The binding is inside the render, so a tail means a second composer ran.
+    expect(issuedTaskForDispatch(rendered, `${rendered}\nReview Task T1.`, 1))
+      .toEqual({ kind: "refused", reason: 'an attempt-1 issued task carries "\\nReview Task T1." after the render' });
   });
 
-  it("falls back to the fresh render when the issued task diverges (attempt-2 retry text)", () => {
+  it("refuses an attempt-2 issued task with no retry appendix — the old silent fallback", () => {
+    expect(issuedTaskForDispatch(rendered, rendered, 2))
+      .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
+    // A newline with no words is not an appendix either: the tail must start
+    // with a newline and carry at least one non-whitespace character.
+    expect(issuedTaskForDispatch(rendered, `${rendered}\n`, 2))
+      .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
+    expect(issuedTaskForDispatch(rendered, `${rendered}\n\n`, 2))
+      .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
+  });
+
+  it("refuses a divergent head instead of substituting the fresh render, and names where they differ", () => {
     const retry = renderSpawnTaskText(facts({
       instruction: "Read the immutable context packet at LOOM_CONTEXT_PATH, then retry the exact current Wave Review Packet slot.",
     }));
-    expect(canonicalSpawnTaskText(rendered, retry)).toEqual({ kind: "render-fallback", task: rendered });
+    const dispatch = issuedTaskForDispatch(rendered, retry, 1);
+    expect(dispatch.kind).toBe("refused");
+    if (dispatch.kind !== "refused") return;
+    expect(dispatch.reason).toContain("does not begin with the fresh render");
+    expect(dispatch.reason).toContain(`line 4: fresh ${JSON.stringify(REVIEWER_RESULT_INSTRUCTION)}`);
   });
 });

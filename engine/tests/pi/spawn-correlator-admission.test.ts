@@ -12,15 +12,16 @@ import { issueEmissionBinding } from "../../src/core/emission-tool";
 import { issuedReviewerPayloadClaim } from "../../src/core/issued-emission-capability";
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
-import { REVIEWER_RESULT_INSTRUCTION } from "../../src/core/spawn-task-text";
+import { issuedRequestInstruction } from "../../src/core/issued-request-task";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import type { AdmittedSpawnItem } from "../../src/core/spawn-admission";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
-import { createRunDirectory, openRegisteredRunDirectory } from "../../src/orchestration/run-directory-handle";
-import { renderSpawnTask } from "../../src/handlers/helpers/programs";
+import { createRunDirectory, openRegisteredRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
+import { renderExtractionOnlyTask } from "../../src/handlers/helpers/programs";
 import { classifyPiIssuedReviewRequest, qualifyPiIssuedReviewRequest, recordPiSpawnCorrelators } from "../../../pi/review-run-authority";
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
+import { catalogAuthority } from "../fixtures/reviewer-request";
 import { withEnvOverlay, withEnvOverlaySync } from "../fixtures/env-overlay";
 import { hostileServedRouting } from "../fixtures/hostile-served-routing";
 
@@ -32,8 +33,8 @@ afterEach(() => {
 const RUN = "run.spawn-correlator";
 
 /** A minimal parsed registration, as the spawn-task render requires: the
- *  extraction-only arm re-renders through `renderSpawnTask`, whose reviewer
- *  bootstrap reads the run's program registration. */
+ *  extraction-only arm re-renders through `renderExtractionOnlyTask`, whose
+ *  reviewer bootstrap reads the run's program registration. */
 const WAVE_REGISTRATION = Object.freeze({
   schemaVersion: 1 as const,
   kind: "wave-gate" as const,
@@ -42,7 +43,10 @@ const WAVE_REGISTRATION = Object.freeze({
   authorityDigest: "b".repeat(64),
 });
 
-async function stagedRun(request: AgentRequestAuthority): Promise<string> {
+async function stagedRun(request: AgentRequestAuthority): Promise<Readonly<{
+  runsRoot: string;
+  handle: RunDirHandle;
+}>> {
   const runsRoot = mkdtempSync(join(tmpdir(), "loom-spawn-correlator-"));
   cleanups.push(() => rmSync(runsRoot, { recursive: true, force: true }));
   const created = createRunDirectory(runsRoot, RUN);
@@ -51,7 +55,7 @@ async function stagedRun(request: AgentRequestAuthority): Promise<string> {
   if (!registered.ok) throw new Error(registered.error.message);
   const reserved = await created.value.reserveRequest(request);
   if (!reserved.ok) throw new Error(reserved.error.message);
-  return runsRoot;
+  return Object.freeze({ runsRoot, handle: created.value });
 }
 
 const task = (request: AgentRequestAuthority): string =>
@@ -60,7 +64,7 @@ const task = (request: AgentRequestAuthority): string =>
 describe("recording the admission decision with a Pi spawn correlator", () => {
   it("records an emission-enabled child with the route it was admitted on", async () => {
     const request = agentRequestAuthority(RUN);
-    const runsRoot = await stagedRun(request);
+    const { runsRoot } = await stagedRun(request);
     const claim = issuedReviewerPayloadClaim({ schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2 }, request);
     const binding = issueEmissionBinding({ requestId: claim.requestId, kind: claim.producerKind, version: claim.version, schemaDigest: claim.schemaDigest });
     if (!binding.ok) throw new Error(binding.error.message);
@@ -90,20 +94,25 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
   });
 
   it("records a child admitted without the emission tool as not-enabled", async () => {
-    // A spec-check request carries no reviewer contract, so its canonical re-render needs no registration.
-    const request = agentRequestAuthority(RUN, {
-      requestId: "request:spec-check:1",
-      role: "spec-check-invoker",
-      modelProfile: "spec-check-review",
+    // A Refutation Panel verifier is outside the reviewer emission gate and
+    // carries no Wave subject, so its canonical re-render reads no packet.
+    const request = catalogAuthority({
+      role: "review-verifier-agent",
+      program: "refutation-panel",
+      requestId: "request:panel-verifier:1",
+      runId: RUN,
     });
-    const runsRoot = await stagedRun(request);
+    const { runsRoot, handle } = await stagedRun(request);
+    // The issued task is what publication renders and reserves; Pi dispatches
+    // those bytes verbatim.
+    const issued = renderExtractionOnlyTask({ handle, authority: request, options: { standalone: false } }).task;
     const admitted: AdmittedSpawnItem = {
-      item: { agent: "spec-check-invoker", task: task(request) },
+      item: { agent: "review-verifier-agent", task: issued },
       taskExecutionSpawn: { kind: "non-implementation" },
       emissionExpectation: { kind: "no-emission-tool" },
     };
-    const rosterId = piSpawnRosterId("call-not-enabled", 0, "spec-check-invoker");
-    const rawInput = { agent: "spec-check-invoker", task: task(request) };
+    const rosterId = piSpawnRosterId("call-not-enabled", 0, "review-verifier-agent");
+    const rawInput = { agent: "review-verifier-agent", task: issued };
 
     await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
       recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled", rawInput));
@@ -112,12 +121,118 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     if (!opened.ok) throw new Error(opened.error.message);
     expect(opened.value.readHarnessCorrelator("pi", rosterId))
       .toMatchObject({ ok: true, value: { requestId: request.requestId, admittedEmission: { kind: "not-enabled" } } });
-    // The extraction-only arm re-renders: the caller-authored instruction is
-    // replaced by the issued fresh render (this task is not a verbatim
-    // extension, so the fallback arm dispatches it, with the fallback named on
-    // stderr).
-    expect(rawInput.task).toBe(renderSpawnTask(opened.value, request, REVIEWER_RESULT_INSTRUCTION, { standalone: false }));
+    // The extraction-only arm dispatches the engine's own bytes VERBATIM once
+    // the fresh render reproduces their head; it never re-prompts the child with
+    // a render the engine did not issue.
+    expect(rawInput.task).toBe(issued);
+    expect(rawInput.task).toContain(issuedRequestInstruction(request));
     expect(rawInput.task).not.toContain("Review the issued request");
+  });
+
+  it("dispatches an issued attempt-2 extraction-only retry verbatim, appendix included", async () => {
+    // The defect C3 closes: the old fallback re-rendered an attempt-2 request
+    // with the ATTEMPT-1 instruction and dispatched it, dropping the retry
+    // appendix the child needed. The issued retry text is now what is sent.
+    const retry = catalogAuthority({
+      role: "review-verifier-agent",
+      program: "refutation-panel",
+      requestId: "request:panel-verifier:1",
+      runId: RUN,
+    });
+    const attemptTwo = { ...retry, attempt: 2 as const };
+    const { runsRoot, handle } = await stagedRun(attemptTwo);
+    const diagnostic = "REFUTATION_VERDICT payload could not be parsed";
+    const issued = renderExtractionOnlyTask({
+      handle,
+      authority: attemptTwo,
+      options: { standalone: false },
+      appendix: { kind: "refutation-retry", diagnostic },
+    }).task;
+    const admitted: AdmittedSpawnItem = {
+      item: { agent: "review-verifier-agent", task: issued },
+      taskExecutionSpawn: { kind: "non-implementation" },
+      emissionExpectation: { kind: "no-emission-tool" },
+    };
+    const rosterId = piSpawnRosterId("call-not-enabled-retry", 0, "review-verifier-agent");
+    const rawInput = { agent: "review-verifier-agent", task: issued };
+
+    await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled-retry", rawInput));
+
+    expect(rawInput.task).toBe(issued);
+    expect(rawInput.task).toContain(diagnostic);
+    expect(rawInput.task).toContain(issuedRequestInstruction(attemptTwo));
+  });
+
+  it("refuses a caller-authored body for an issued extraction-only request, leaving no correlator", async () => {
+    const request = catalogAuthority({
+      role: "review-verifier-agent",
+      program: "refutation-panel",
+      requestId: "request:panel-verifier:1",
+      runId: RUN,
+    });
+    const { runsRoot } = await stagedRun(request);
+    const admitted: AdmittedSpawnItem = {
+      item: { agent: "review-verifier-agent", task: task(request) },
+      taskExecutionSpawn: { kind: "non-implementation" },
+      emissionExpectation: { kind: "no-emission-tool" },
+    };
+    const rosterId = piSpawnRosterId("call-not-enabled-refused", 0, "review-verifier-agent");
+    const rawInput = { agent: "review-verifier-agent", task: task(request) };
+
+    await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled-refused", rawInput)))
+      .rejects.toThrow(/does not begin with the fresh render/);
+
+    const opened = openRegisteredRunDirectory(runsRoot, RUN);
+    if (!opened.ok) throw new Error(opened.error.message);
+    // A refused dispatch leaves no correlator behind: admission evidence must
+    // never claim a child the engine declined to spawn.
+    expect(opened.value.readHarnessCorrelator("pi", rosterId)).toMatchObject({ ok: true, value: null });
+  });
+
+  it("a refused batch item leaves no correlator for its admitted sibling either", async () => {
+    const first = catalogAuthority({
+      role: "review-verifier-agent",
+      program: "refutation-panel",
+      requestId: "request:panel-verifier:1",
+      runId: RUN,
+    });
+    const second = catalogAuthority({
+      role: "review-verifier-agent",
+      program: "refutation-panel",
+      requestId: "request:panel-verifier:2",
+      runId: RUN,
+    });
+    const { runsRoot, handle } = await stagedRun(first);
+    const secondReserved = await handle.reserveRequest(second);
+    if (!secondReserved.ok) throw new Error(secondReserved.error.message);
+    const firstIssued = renderExtractionOnlyTask({ handle, authority: first, options: { standalone: false } }).task;
+    const items: AdmittedSpawnItem[] = [
+      { item: { agent: "review-verifier-agent", task: firstIssued }, taskExecutionSpawn: { kind: "non-implementation" }, emissionExpectation: { kind: "no-emission-tool" } },
+      { item: { agent: "review-verifier-agent", task: task(second) }, taskExecutionSpawn: { kind: "non-implementation" }, emissionExpectation: { kind: "no-emission-tool" } },
+    ];
+    const rosterIds = [
+      piSpawnRosterId("call-batch-refused", 0, "review-verifier-agent"),
+      piSpawnRosterId("call-batch-refused", 1, "review-verifier-agent"),
+    ];
+    const rawInput = { agentScope: "user", tasks: [
+      { agent: "review-verifier-agent", task: firstIssued },
+      { agent: "review-verifier-agent", task: task(second) },
+    ] };
+
+    await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
+      recordPiSpawnCorrelators(items, rosterIds, "session-batch-refused", rawInput)))
+      .rejects.toThrow(/does not begin with the fresh render/);
+
+    const opened = openRegisteredRunDirectory(runsRoot, RUN);
+    if (!opened.ok) throw new Error(opened.error.message);
+    // Dispatch decisions are made for the whole batch before any correlator is
+    // written: the sibling the engine WOULD have dispatched carries no admission
+    // evidence either, because the tool call that would have spawned it was
+    // refused as a whole.
+    expect(opened.value.readHarnessCorrelator("pi", rosterIds[0])).toMatchObject({ ok: true, value: null });
+    expect(opened.value.readHarnessCorrelator("pi", rosterIds[1])).toMatchObject({ ok: true, value: null });
   });
 });
 

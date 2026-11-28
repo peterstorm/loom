@@ -1,7 +1,8 @@
 /**
  * The one composition of an issued request's task text: the instruction its
- * program, role and attempt select, and the Task/Wave binding line the capture
- * matcher re-derives from the child's echoed task.
+ * program, role and attempt select, the Task/Wave binding line the capture
+ * matcher re-derives from the child's echoed task, and the appendix a rejected
+ * attempt earns.
  *
  * `renderSpawnTaskText` (spawn-task-text.ts) writes the authority markers, the
  * packet path and the delivery bootstrap, and takes the instruction from its
@@ -13,14 +14,27 @@
  * its capture matcher requires (`pi/reserved-results.ts`) — the fugue-dags
  * wave-gate failure the echo-binding suite records.
  *
- * Here both facts are functions of the request authority and its durable
- * context, so any render through this module — issuance and re-render alike —
- * cannot disagree about them. The attempt-2 retry and verifier seams still
- * compose their own text and are migrated by the next slice.
+ * Here every sentence is a function of the request authority and its durable
+ * context: `renderIssuedRequestTask` (the programs volume) supplies the render
+ * with `issuedRequestInstruction` and appends `withTaskBinding` and
+ * `appendixText`, so no render through it — issuance and re-render alike — can
+ * disagree about them, and no caller can spell one. A caller that composed its
+ * own sentence would be composing outside this module; the composition-equality
+ * suite (`tests/core/issuance-text-composition.test.ts`) fails the build if such
+ * a sentence appears anywhere in `engine/src` or `pi/`.
  * Pure module: no I/O, no clock, no randomness.
  */
 import { match } from "ts-pattern";
 import type { AgentRequestAuthority } from "./orchestration-contract";
+import type { IssuedSpawnEmissionRoute } from "./issued-emission-capability";
+import {
+  refutationRetryAppendix,
+  securityVerifierRetryAppendix,
+  specCheckRetryDiagnostic,
+  standaloneRetryAppendix,
+  waveReviewerRetryAppendix,
+  type WaveReviewerRetryDiagnostic,
+} from "./reviewer-retry";
 import { REVIEWER_RESULT_INSTRUCTION } from "./spawn-task-text";
 import { VERIFICATION_BRIEF_SECTION, VERIFICATION_RESULT_KIND } from "./security-verification";
 
@@ -88,4 +102,80 @@ export function taskBindingLine(binding: IssuedTaskBinding): string {
 /** The complete task text: the render, then the subject binding it reviews. */
 export function withTaskBinding(rendered: string, binding: IssuedTaskBinding): string {
   return rendered + taskBindingLine(binding);
+}
+
+/**
+ * What a retry tells its child about attempt 1, as facts: the rejection the
+ * engine read, and nothing about how to phrase it. Every field is data the
+ * program observed — a reason, a persisted diagnostic, a protocol version — so
+ * a program cannot pass a sentence, a suffix, or a half-composed block.
+ */
+export type RetryAppendix =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "wave-reviewer-retry"; diagnostic: WaveReviewerRetryDiagnostic }>
+  | Readonly<{ kind: "spec-check-retry"; reason: string }>
+  | Readonly<{ kind: "refutation-retry"; diagnostic: string | null }>
+  | Readonly<{ kind: "security-verifier-retry"; diagnostic: string | null }>
+  | Readonly<{
+    kind: "standalone-retry";
+    diagnostic: string | null;
+    schemaVersion: 1 | 2 | 3;
+  }>;
+
+/**
+ * Which retry appendix one render may carry: the request's attempt and its own
+ * program (and, for a Wave gate, the slot's role) decide it. A render cannot
+ * hand a reviewer another program's rejection block, and an attempt-2 retry
+ * cannot be rendered without the rejection fact that justifies it — the state
+ * those callers would otherwise mint exists only to be refused at dispatch
+ * (`issuedTaskForDispatch`). `architecture-panel` licenses no retry machinery,
+ * so no attempt-2 render of one is representable. Total over the program
+ * vocabulary: a new program is a compile error here, not a request that
+ * silently inherits another program's rejection block.
+ */
+export function refuseInconsistentAppendix(authority: AgentRequestAuthority, appendix: RetryAppendix): void {
+  if (authority.attempt === 1) {
+    if (appendix.kind !== "none") {
+      throw new Error(`request ${authority.requestId} is attempt 1: a retry appendix has no representation on a first spawn`);
+    }
+    return;
+  }
+  const licensed = licensedAppendixKinds(authority);
+  if (appendix.kind === "none" || !licensed.has(appendix.kind)) {
+    const licensedText = licensed.size === 0
+      ? "no retry appendix"
+      : `only the ${[...licensed].sort().join(" or ")} appendix`;
+    throw new Error(`request ${authority.requestId} (attempt 2, ${authority.program}) cannot carry the ${appendix.kind} appendix: its program licenses ${licensedText}`);
+  }
+}
+
+/** The appendix kinds the request's own program and slot license. */
+function licensedAppendixKinds(authority: AgentRequestAuthority): ReadonlySet<RetryAppendix["kind"]> {
+  return match(authority)
+    .with({ program: "standalone-review" }, () => new Set(["standalone-retry"] as const))
+    .with({ program: "wave-gate", role: "spec-check-invoker" }, () => new Set(["spec-check-retry"] as const))
+    .with({ program: "wave-gate" }, () => new Set(["wave-reviewer-retry"] as const))
+    .with({ program: "refutation-panel" }, () => new Set(["refutation-retry"] as const))
+    .with({ program: "security-verification" }, () => new Set(["security-verifier-retry"] as const))
+    .with({ program: "architecture-panel" }, () => new Set([] as const))
+    .exhaustive();
+}
+
+/**
+ * The words one retry appendix adds after the issued task: empty for `none`,
+ * otherwise the block a render appends after exactly one newline. The writers
+ * live in `reviewer-retry.ts`, and this is their only production caller, so a
+ * program that passes a rejection fact cannot choose the shape of the text
+ * about it.
+ */
+export function appendixText(route: IssuedSpawnEmissionRoute, appendix: RetryAppendix): string {
+  return match(appendix)
+    .with({ kind: "none" }, () => "")
+    .with({ kind: "wave-reviewer-retry" }, ({ diagnostic }) => waveReviewerRetryAppendix(route, diagnostic))
+    .with({ kind: "spec-check-retry" }, ({ reason }) => specCheckRetryDiagnostic(reason))
+    .with({ kind: "refutation-retry" }, ({ diagnostic }) => refutationRetryAppendix(diagnostic))
+    .with({ kind: "security-verifier-retry" }, ({ diagnostic }) => securityVerifierRetryAppendix(diagnostic))
+    .with({ kind: "standalone-retry" }, ({ diagnostic, schemaVersion }) =>
+      standaloneRetryAppendix(route, diagnostic, schemaVersion))
+    .exhaustive();
 }

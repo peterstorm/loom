@@ -9,8 +9,10 @@
  * that removed the second composer:
  *
  *  - no handler spells a binding line (a hand-appended suffix is the regression);
- *  - the two attempt-1 emission sites both render through the one function, so a
- *    re-emission cannot differ from the first emission;
+ *  - no source spells an instruction sentence outside the core composer, so a
+ *    code path cannot author what its child is told to do;
+ *  - the attempt-1 emission sites and the Pi re-render both render through the
+ *    one function, so a re-emission cannot differ from the first emission;
  *  - exactly one function in the tree appends a binding.
  *
  * A source scan, not a runtime assertion: the defect is text composed in the
@@ -72,6 +74,42 @@ describe("the Task/Wave binding has one writer", () => {
   });
 });
 
+/** The instruction the child reads: the composer, plus the one shared constant
+ *  it reads. A handler spelling one of these sentences is a second composer,
+ *  which is how the emission paths came to tell the same request two different
+ *  things. */
+const INSTRUCTION_FINGERPRINTS = [
+  "Read the immutable context packet at LOOM_CONTEXT_PATH and emit only the required reviewer result.",
+  "Read the immutable context packet at LOOM_CONTEXT_PATH, then retry the exact current Wave Review Packet slot.",
+  "Read the immutable context packet at LOOM_CONTEXT_PATH, then retry the exact current Wave spec-check slot.",
+  "Read the immutable context packet at LOOM_CONTEXT_PATH, then complete the exact pending Refutation Panel request.",
+  "Read your brief with LOOM_CONTEXT_SECTION_COMMAND",
+];
+
+/** The only files allowed to spell an instruction: the composer, and the core
+ *  module that owns the reviewer-result constant it reads. */
+const INSTRUCTION_HOMES = ["core/issued-request-task.ts", "core/spawn-task-text.ts"];
+
+const spellsInstruction = (text: string): boolean =>
+  INSTRUCTION_FINGERPRINTS.some((fingerprint) => text.includes(fingerprint));
+
+describe("the instruction has one composer", () => {
+  it("is never spelled outside the core composer", () => {
+    const offenders = sources.filter((relative) => spellsInstruction(read(relative)) &&
+      !INSTRUCTION_HOMES.includes(relative));
+    expect(offenders).toEqual([]);
+  });
+
+  it("is not spelled by the Pi adapter either", () => {
+    const piRoot = join(engineRoot, "..", "pi");
+    const offenders = readdirSync(piRoot, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
+      .filter((entry) => spellsInstruction(readFileSync(join(piRoot, entry.name), "utf8")))
+      .map((entry) => entry.name);
+    expect(offenders).toEqual([]);
+  });
+});
+
 describe("both attempt-1 emission sites render through the one function", () => {
   const sites = [
     "handlers/helpers/programs/request-publication.ts",
@@ -80,7 +118,9 @@ describe("both attempt-1 emission sites render through the one function", () => 
 
   it.each(sites)("%s renders the issued task rather than composing one", (site) => {
     const text = read(site);
-    expect(text).toContain("renderIssuedRequestTask(");
+    // Publication composes the head render (the facade appends nothing); the
+    // collection re-emission renders the complete task. Both through the core.
+    expect(text).toMatch(/renderIssuedRequest(Task|Head)\(/);
     expect(text).not.toContain("Review Task ");
     expect(text).not.toContain("Spec-check Wave ");
   });
@@ -91,5 +131,37 @@ describe("both attempt-1 emission sites render through the one function", () => 
     for (const site of sites) {
       expect(read(site), site).not.toContain("complete the exact Wave review request");
     }
+  });
+});
+
+/** Every retry appendix opens with one of these notices, whoever writes its
+ *  closing contract: the mixed-case admission notice (standalone, refutation
+ *  and security-verifier writers), the all-caps Wave preamble (Wave reviewer
+ *  and spec-check retries, whose diagnostics are byte-revalidated), and the
+ *  unattributed Wave fallback. Their only home is `core/reviewer-retry.ts`;
+ *  anywhere else is a second composer — which is exactly how the security
+ *  verifier's hand-joined tail survived six instruction migrations. */
+const APPENDIX_OPENINGS = [
+  "Your previous attempt was rejected",
+  "YOUR PREVIOUS ATTEMPT WAS REJECTED",
+  "Attempt 1 was rejected; correct the packet evidence contract.",
+];
+
+const spellsAppendix = (text: string): boolean => APPENDIX_OPENINGS.some((opening) => text.includes(opening));
+
+describe("the retry appendix has one writer", () => {
+  it("is never spelled outside the core retry writers", () => {
+    const offenders = sources.filter((relative) => spellsAppendix(read(relative)) &&
+      relative !== "core/reviewer-retry.ts");
+    expect(offenders).toEqual([]);
+  });
+
+  it("is not spelled by the Pi adapter either", () => {
+    const piRoot = join(engineRoot, "..", "pi");
+    const offenders = readdirSync(piRoot, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
+      .filter((entry) => spellsAppendix(readFileSync(join(piRoot, entry.name), "utf8")))
+      .map((entry) => entry.name);
+    expect(offenders).toEqual([]);
   });
 });

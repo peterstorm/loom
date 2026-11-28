@@ -5,12 +5,11 @@
  * terminal capture rejection back to the panel as data.
  */
 import { sameAgentRequestAuthority, type AgentRequestAuthority, type PublicationAuthorityResolver, type SpawnRequest } from '../../../core/orchestration-contract';
-import { refutationRetryTask } from '../../../core/reviewer-retry';
 import type { PreparedVerifierRequest } from '../../../core/refutation-verifiers';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { durableCaptureRejection, durableRefutationRequests } from './durable-requests';
 import { publishLegacyInitialBatch } from './request-publication';
-import { renderSpawnTask } from './spawn-task';
+import { renderExtractionOnlyTask } from './spawn-task';
 
 export function executableRefutationRequests(
   handle: RunDirHandle,
@@ -18,18 +17,19 @@ export function executableRefutationRequests(
   standalone: boolean,
   retryDiagnostic: string | null = null,
 ): readonly Readonly<SpawnRequest & { task: string }>[] {
-  return requests.map((request) => {
-    const task = renderSpawnTask(
+  return requests.map((request) => Object.freeze({
+    ...request,
+    // Attempt 2 names its rejection as an appendix FACT: `appendixText` writes
+    // the words, so the panel request and its retry cannot disagree about them.
+    task: renderExtractionOnlyTask({
       handle,
-      request.authority,
-      "Read the immutable context packet at LOOM_CONTEXT_PATH, then complete the exact pending Refutation Panel request.",
-      { standalone },
-    );
-    return Object.freeze({
-      ...request,
-      task: request.authority.attempt === 2 ? refutationRetryTask(task, retryDiagnostic) : task,
-    });
-  });
+      authority: request.authority,
+      appendix: request.authority.attempt === 2
+        ? { kind: 'refutation-retry', diagnostic: retryDiagnostic }
+        : { kind: 'none' },
+      options: { standalone },
+    }).task,
+  }));
 }
 
 /**
