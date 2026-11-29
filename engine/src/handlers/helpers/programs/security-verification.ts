@@ -44,6 +44,7 @@ import {
   VERIFICATION_RESULT_KIND,
   type AttemptEvidence,
   type AuditBinding,
+  type OwedVerificationAttempt,
   type RegisteredSecurityVerificationProgram,
   type SecurityVerificationResult,
   type SecurityVerificationStart,
@@ -59,6 +60,7 @@ import { durableCaptureRejection, durablePublishedReceipt, durableRefutationRequ
 import { recoverOrPublishRefutationRetry } from "./refutation-requests";
 import { publishLegacyInitialBatch } from "./request-publication";
 import { renderExtractionOnlyTask } from "./spawn-task";
+import type { RetryAppendix } from "../../../core/issued-request-task";
 import { failed, type FacadeDriveResult, type FacadeSpawnRequest, type ProgramParse } from "./program-result";
 
 /** The durable effect label every verification batch is published under. */
@@ -263,7 +265,7 @@ async function attemptEvidence(
 /** Where a run stands, decided by the pure core from durable evidence. */
 type VerificationOutcome =
   | Readonly<{ kind: "unpublished"; slots: readonly PreparedSlot[] }>
-  | Readonly<{ kind: "awaiting"; slots: readonly Readonly<{ slot: PreparedSlot; attempt: 1 | 2; diagnostic: string | null }>[]; requests: readonly SpawnRequest[] }>
+  | Readonly<{ kind: "awaiting"; slots: readonly OwedVerificationAttempt<PreparedSlot>[]; requests: readonly SpawnRequest[] }>
   | Readonly<{ kind: "blocked"; messages: readonly string[] }>
   | Readonly<{ kind: "complete"; result: SecurityVerificationResult }>;
 
@@ -331,29 +333,30 @@ function completedResult(
 
 // --- The driver ---
 
-/** One spawn task: the extraction-only render, plus `appendixText`'s retry block. */
-function verifierTask(handle: RunDirHandle, authority: AgentRequestAuthority, diagnostic: string | null): string {
+/** One spawn task: the extraction-only render, plus `appendixText`'s retry
+ *  block. The appendix is a value, and the awaiting union has already made a
+ *  diagnostic-less attempt-2 retry unrepresentable, so this function cannot be
+ *  handed a retry with nothing to say. */
+function verifierTask(handle: RunDirHandle, authority: AgentRequestAuthority, appendix: RetryAppendix): string {
   return renderExtractionOnlyTask({
     handle,
     authority,
     options: { standalone: false },
-    appendix: authority.attempt === 1
-      ? { kind: 'none' }
-      : { kind: 'security-verifier-retry', diagnostic },
+    appendix,
   }).task;
 }
 
 const spawnRequest = <R extends Readonly<{ authority: AgentRequestAuthority; context: SpawnRequest["context"] }>>(
-  handle: RunDirHandle, request: R, diagnostic: string | null,
+  handle: RunDirHandle, request: R, appendix: RetryAppendix,
 ): R & FacadeSpawnRequest =>
-  Object.freeze({ ...request, task: verifierTask(handle, request.authority, diagnostic) });
+  Object.freeze({ ...request, task: verifierTask(handle, request.authority, appendix) });
 
 /** Publish the attempt-1 batch and emit it with verifier tasks. */
 async function publishFirstBatch(handle: RunDirHandle, slots: readonly PreparedSlot[]): Promise<FacadeDriveResult> {
   const published = await publishLegacyInitialBatch(handle, slots.map(({ first }) => first.input), slots.map(({ first }) => first.packet), LABEL);
   if (!published.ok) return failed(published.message);
   return { ok: true, action: { ...published.action,
-    requests: Object.freeze(published.action.requests.map((request) => spawnRequest(handle, request, null))) } };
+    requests: Object.freeze(published.action.requests.map((request) => spawnRequest(handle, request, { kind: "none" }))) } };
 }
 
 /** Emit every owed spawn: an attempt-1 request from its batch, an attempt-2
@@ -368,12 +371,12 @@ async function emitOwedSpawns(
     if (attempt === 1) {
       const request = outcome.requests.find(({ authority }) => authority.requestId === slot.first.input.authority.requestId);
       if (request === undefined) return failed(`verification batch lacks request ${slot.first.input.authority.requestId}`);
-      owed.push(spawnRequest(handle, request, null));
+      owed.push(spawnRequest(handle, request, { kind: "none" }));
       continue;
     }
     const retry = await recoverOrPublishRefutationRetry(handle, slot.retry.input.authority, [slot.retry], resolver, LABEL);
     if (!retry.ok) return blocked(handle, [retry.message]);
-    owed.push(spawnRequest(handle, retry.request, diagnostic));
+    owed.push(spawnRequest(handle, retry.request, { kind: "security-verifier-retry", diagnostic }));
   }
   return { ok: true, action: { kind: "spawn-batch", runId: handle.runId, requests: Object.freeze(owed) } };
 }

@@ -661,9 +661,12 @@ export type AttemptEvidence =
   | Readonly<{ kind: "capture-rejected"; diagnostic: string }>
   | Readonly<{ kind: "captured"; text: string; digest: string }>;
 
-/** What one slot needs next. */
+/** What one slot needs next. An attempt-2 retry exists only because attempt 1
+ *  was refused, so its diagnostic is present by construction: the awaiting
+ *  cases are the two attempts, not one case with a nullable field. */
 export type SlotDecision =
-  | Readonly<{ kind: "awaiting"; attempt: 1 | 2; diagnostic: string | null }>
+  | Readonly<{ kind: "awaiting"; attempt: 1; diagnostic: null }>
+  | Readonly<{ kind: "awaiting"; attempt: 2; diagnostic: string }>
   | Readonly<{ kind: "admitted"; attempt: 1 | 2; votes: readonly VerifierVote[]; digest: string }>
   | Readonly<{ kind: "blocked"; message: string }>;
 
@@ -696,11 +699,17 @@ export function decideVerificationSlot(brief: VerificationBrief, first: AttemptE
     : { kind: "blocked", message: `brief ${brief.slotId} exhausted its retry: ${judgedRetry.error}` };
 }
 
+/** One slot still owed a spawn: an attempt-1 spawn has no rejection to name,
+ *  an attempt-2 spawn always has the one that justifies it. */
+export type OwedVerificationAttempt<Slot> =
+  | Readonly<{ slot: Slot; attempt: 1; diagnostic: null }>
+  | Readonly<{ slot: Slot; attempt: 2; diagnostic: string }>;
+
 /** Where a whole run stands: spawns still owed, a terminal block, or every
  *  brief admitted. A blocked brief blocks the run — its claims can never be
  *  ballotted by this run — so it takes precedence over spawns still owed. */
 export type VerificationProgress<Slot> =
-  | Readonly<{ kind: "awaiting"; slots: readonly Readonly<{ slot: Slot; attempt: 1 | 2; diagnostic: string | null }>[] }>
+  | Readonly<{ kind: "awaiting"; slots: readonly OwedVerificationAttempt<Slot>[] }>
   | Readonly<{ kind: "blocked"; messages: readonly string[] }>
   | Readonly<{ kind: "complete"; admitted: readonly Readonly<{ slot: Slot; attempt: 1 | 2; votes: readonly VerifierVote[]; digest: string }>[] }>;
 
@@ -709,8 +718,12 @@ export function foldVerificationProgress<Slot>(
 ): VerificationProgress<Slot> {
   const blocked = decisions.flatMap(({ decision }) => decision.kind === "blocked" ? [decision.message] : []);
   if (blocked.length > 0) return { kind: "blocked", messages: blocked };
-  const awaiting = decisions.flatMap(({ slot, decision }) =>
-    decision.kind === "awaiting" ? [{ slot, attempt: decision.attempt, diagnostic: decision.diagnostic }] : []);
+  const awaiting = decisions.flatMap(({ slot, decision }): OwedVerificationAttempt<Slot>[] => {
+    if (decision.kind !== "awaiting") return [];
+    return decision.attempt === 1
+      ? [{ slot, attempt: 1, diagnostic: null }]
+      : [{ slot, attempt: 2, diagnostic: decision.diagnostic }];
+  });
   if (awaiting.length > 0) return { kind: "awaiting", slots: awaiting };
   return {
     kind: "complete",

@@ -24,6 +24,7 @@ import {
 import type { LoomAgentName } from "./model-profiles";
 import { SECURITY_VERIFIER_ROLE } from "./security-adjudication";
 import { FROZEN_DIFF_PAGE_UNITS, type FrozenDiff } from "./standalone-read-coverage";
+import type { DiagnosticFrame } from "./retry-appendix-frame";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
 
 /** The issued reviewer delivery of one emission-eligible request, by registered schema version. */
@@ -81,41 +82,96 @@ export type IssuedTaskDispatch =
   | Readonly<{ kind: "refused"; reason: string }>;
 
 /**
+ * What a dispatch check may prove about the retry appendix the issued request
+ * licenses.
+ *
+ *  - `none`: nothing may follow the render (a first attempt, or a program that
+ *    licenses no retry machinery);
+ *  - `words`: the appendix's whole bytes, composed from the rejection record the
+ *    run directory holds — the check is then byte equality with the issued task;
+ *  - `frame-only`: the fixed block only, for the two programs whose rejection is
+ *    not a run-directory fact a reader may re-derive (a spec-check rejection is
+ *    a decision under the Wave's epoch floor; a security verifier's is a parse of
+ *    its parent-supplied brief). The check proves the exact frame around ONE
+ *    non-empty line of facts; it cannot prove which facts.
+ */
+export type LicensedAppendixTail =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "words"; text: string }>
+  | Readonly<{ kind: "frame-only"; frame: DiagnosticFrame }>;
+
+/**
  * The task Pi dispatches for an issued extraction-only request: the engine's
- * own bytes, or a refusal naming the shape that did not hold.
+ * own bytes, or a refusal naming the first line that did not hold.
  *
  * The issued task (the durable reservation's) is ground truth; the fresh render
  * proves the admission path resolved the same request facts. The render is the
  * HEAD of the issued task — publication appends the Task/Wave binding, and an
- * attempt-2 retry appends its appendix after that — so the check is a prefix
- * plus the shape the attempt licenses:
+ * attempt-2 retry appends its appendix after that — so the check is prefix plus
+ * the ONE tail the request licenses:
  *
- *  - attempt 1: nothing follows the render (its binding is already inside it);
- *  - attempt 2: a retry appendix must follow — a newline, then words — so a
- *    bare or wordless tail is refused instead of dispatched.
+ *  - `none`: the head alone;
+ *  - `words`: a newline and those exact bytes, so a rewritten tail is refused;
+ *  - `frame-only`: a newline, the licensed frame's opening, one non-empty line
+ *    of facts, and its closing — so another program's appendix is refused.
  *
  * Substituting the fresh render for a divergent issued task was the defect: it
  * prompted the child with text the engine never reserved, and the mismatch
- * surfaced later as an unattributable capture rather than at dispatch.
+ * surfaced later as an unattributable capture rather than at dispatch. So is
+ * accepting an attempt-2 task by shape alone: "a newline then something"
+ * dispatches whatever the tail says.
  */
-export function issuedTaskForDispatch(
-  rendered: string,
-  issuedTask: string,
-  attempt: 1 | 2,
-): IssuedTaskDispatch {
+export function issuedTaskForDispatch(input: Readonly<{
+  rendered: string;
+  issuedTask: string;
+  licensed: LicensedAppendixTail;
+}>): IssuedTaskDispatch {
+  const { rendered, issuedTask, licensed } = input;
   if (!issuedTask.startsWith(rendered)) {
     return canonicalRecord({ kind: "refused" as const,
       reason: `the issued task does not begin with the fresh render (${firstDivergence(rendered, issuedTask)})` });
   }
-  const tail = issuedTask.slice(rendered.length);
-  if (attempt === 1 && tail !== "") {
-    return canonicalRecord({ kind: "refused" as const, reason: `an attempt-1 issued task carries ${JSON.stringify(tail)} after the render` });
-  }
-  if (attempt === 2 && !/^\n\s*\S/.test(tail)) {
-    return canonicalRecord({ kind: "refused" as const, reason: "an attempt-2 issued task carries no retry appendix after the render" });
-  }
-  return canonicalRecord({ kind: "issued" as const, task: issuedTask });
+  const problem = tailProblem(issuedTask.slice(rendered.length), licensed);
+  return problem === null
+    ? canonicalRecord({ kind: "issued" as const, task: issuedTask })
+    : canonicalRecord({ kind: "refused" as const, reason: problem });
 }
+
+/** Why `tail` is not the appendix `licensed` names, or null when it is. */
+function tailProblem(tail: string, licensed: LicensedAppendixTail): string | null {
+  const { kind } = licensed;
+  if (kind === "none") {
+    return tail === "" ? null : `the request licenses no retry appendix, but ${JSON.stringify(firstContentLine(tail))} follows the render`;
+  }
+  if (kind === "words") {
+    // Equality, not shape: the appendix is composed from the rejection record
+    // this run holds, so any other bytes are words the engine never issued.
+    return tail === renderedTail(licensed.text) ? null : `the retry appendix after the render is not the one the request licenses ` +
+      `(${firstDivergence(renderedTail(licensed.text), tail)})`;
+  }
+  return frameOnlyHolds(tail, licensed.frame) ? null : `the retry appendix after the render is not the licensed frame: ` +
+    `expected ${JSON.stringify(firstLine(licensed.frame.before))} … ${JSON.stringify(lastLine(licensed.frame.after))} ` +
+    `around one non-empty line of facts, got ${JSON.stringify(firstContentLine(tail))}`;
+}
+
+/** The appendix as a task's tail spells it: the render separates it by exactly
+ *  one newline, so every tail comparison is against this one shape. */
+const renderedTail = (appendix: string): string => `\n${appendix}`;
+
+function frameOnlyHolds(tail: string, frame: DiagnosticFrame): boolean {
+  const opening = renderedTail(frame.before);
+  if (!tail.startsWith(opening) || !tail.endsWith(frame.after)) return false;
+  if (tail.length <= opening.length + frame.after.length) return false;
+  const facts = tail.slice(opening.length, tail.length - frame.after.length);
+  return facts.trim() !== "" && !facts.includes("\n");
+}
+
+const firstLine = (text: string): string => text.split("\n")[0];
+/** The first line that says anything: every tail begins with the separating
+ *  newline (and a line frame's opening blank line), so the refusal must quote
+ *  the first CONTENT line or it names the separator instead of the offence. */
+const firstContentLine = (text: string): string => text.split("\n").find((line) => line.trim() !== "") ?? "";
+const lastLine = (text: string): string => text.slice(text.lastIndexOf("\n") + 1);
 
 /** The first line where two texts disagree, as `line N: fresh … / issued …`,
  *  so a dispatch refusal names the divergence instead of two opaque digests. */

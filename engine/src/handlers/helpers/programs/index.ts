@@ -19,6 +19,15 @@ export type { RegisteredRemediationProgram, RemediationStartInputV2 } from './re
 export type { FacadeAction, FacadeDriveResult, ProgramParse } from './program-result';
 // Parent-side spawn admission must prove publication, not trust prompt markers.
 export { publishedReviewerRequest } from './durable-requests';
+// The retry appendix observers: the one reading of each program's durable
+// rejection record, shared by the drives that re-issue a retry and by Pi's
+// dispatch check, so both name the same defect the same way.
+export {
+  observeRefutationRetry,
+  observeSpecCheckRetry,
+  observeStandaloneRetry,
+  observeWaveReviewerRetry,
+} from './retry-appendix-observation';
 export { reviewerProtocolResolver } from './reviewer-protocol-resolution';
 // `renderExtractionOnlyTask` is the durable-compatibility/extraction-only
 // render: its input type has no emission authority at all, so a caller cannot

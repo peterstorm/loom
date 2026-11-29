@@ -21,6 +21,7 @@ import {
   waveAttemptTwoRequestId,
 } from "../../src/core/wave-gate-membership";
 import { parseWaveRetryDiagnosticSection, WAVE_RETRY_PREAMBLE, WAVE_RETRY_FIXED_TAIL } from "../../src/core/reviewer-retry";
+import { observeWaveReviewerRetry } from "../../src/handlers/helpers/programs/retry-appendix-observation";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { buildContextPacket, buildReviewerContextPacket, contextPacketDigest, parseContextPacket, encodeByteSection, type ContextPacket } from "../../src/orchestration/context-packets";
@@ -206,5 +207,41 @@ describe("deriveWaveAttemptTwoAuthority", () => {
     const drifted = { ...published, modelProfile: "mechanical" } as typeof published;
     expect(persistedWaveAttemptTwoCompatibilityProblem(attemptOne, drifted, packet, derived.packet))
       .toBe("persisted attempt-2 request envelope does not derive from attempt 1");
+  });
+});
+
+/** The retry appendix of a re-issued retry is re-observed from the packet that
+ *  recorded the rejection, never remembered in a caller or replaced by a notice. */
+describe("observeWaveReviewerRetry", () => {
+  it("re-observes the rejection reason from the durable retry packet a later resume re-issues", async () => {
+    const policy = value(resolveAgentPolicy(ROLE));
+    const { handle, attemptOne } = await publishedAttemptOne("loom-observe-wave-", policy.profile, "a1", "b1");
+    const reason = "attempt 1 omitted REVIEW_GENERATION";
+    const retry = deriveWaveAttemptTwo(handle, attemptOne, reason);
+    const published = await handle.publishContext(retry.packet);
+    expect(published.ok).toBe(true);
+    expect(observeWaveReviewerRetry(handle, value(parseStoredAgentRequestAuthority(retry.request.authority)))).toEqual({
+      ok: true,
+      value: { kind: "wave-reviewer-retry", reason, protocolVersion: 1 },
+    });
+  });
+
+  it("refuses a retry packet that predates the diagnostic section instead of inventing a notice", async () => {
+    const policy = value(resolveAgentPolicy(ROLE));
+    const { handle, attemptOne, packet } = await publishedAttemptOne("loom-observe-legacy-", policy.profile, "c1", "d1");
+    // The legacy shape `persistedWaveAttemptTwoCompatibilityProblem` still
+    // tolerates for v1: the attempt-1 envelope with only the retry identity
+    // changed, and therefore no rejection record of any kind.
+    const requestId = value(waveAttemptTwoRequestId(attemptOne));
+    const legacyBody = { ...packet, requestId, variableContext: packet.variableContext };
+    const legacy = value(parseContextPacket({ ...legacyBody, digest: contextPacketDigest(legacyBody) }));
+    const published = await handle.publishContext(legacy);
+    expect(published.ok).toBe(true);
+    const authority = value(deriveWaveAttemptTwoAuthority(attemptOne, legacy.digest));
+    const observed = observeWaveReviewerRetry(handle, authority);
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("wave-review-attempt-1-rejection");
+    expect(observed.error).toContain("must not be re-issued");
   });
 });

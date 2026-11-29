@@ -22,18 +22,31 @@
  * own sentence would be composing outside this module; the composition-equality
  * suite (`tests/core/issuance-text-composition.test.ts`) fails the build if such
  * a sentence appears anywhere in `engine/src` or `pi/`.
+ *
+ * ONE OBSERVATION, ONE COMPOSITION. The appendix's facts are observations of
+ * durable records, never remembered sentences (`retry-appendix-observation.ts`:
+ * the run journal's rejection event, the frozen retry packet, the protected
+ * spec-check record), and this module only writes the words those facts select.
+ * That is what makes Pi's dispatch check an equality rather than a guess for the
+ * words-licensed programs: the tail Pi proves is composed from the same record
+ * the engine composed it from. The two frame-only licenses (spec-check, security
+ * verifier) are the deliberate exception — their rejection is a decision under
+ * state a spawn boundary may not re-read, so Pi proves the licensed frame around
+ * one line of facts instead of the record's words.
+ *
  * Pure module: no I/O, no clock, no randomness.
  */
 import { match } from "ts-pattern";
 import type { AgentRequestAuthority } from "./orchestration-contract";
 import type { IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import {
-  refutationRetryAppendix,
-  securityVerifierRetryAppendix,
-  specCheckRetryDiagnostic,
-  standaloneRetryAppendix,
-  waveReviewerRetryAppendix,
-  type WaveReviewerRetryDiagnostic,
+  frameText,
+  refutationRetryAppendixFrame,
+  securityVerifierRetryAppendixFrame,
+  specCheckRetryAppendixFrame,
+  standaloneRetryAppendixFrame,
+  waveReviewerRetryAppendixFrame,
+  type DiagnosticFrame,
 } from "./reviewer-retry";
 import { REVIEWER_RESULT_INSTRUCTION } from "./spawn-task-text";
 import { VERIFICATION_BRIEF_SECTION, VERIFICATION_RESULT_KIND } from "./security-verification";
@@ -108,17 +121,20 @@ export function withTaskBinding(rendered: string, binding: IssuedTaskBinding): s
  * What a retry tells its child about attempt 1, as facts: the rejection the
  * engine read, and nothing about how to phrase it. Every field is data the
  * program observed — a reason, a persisted diagnostic, a protocol version — so
- * a program cannot pass a sentence, a suffix, or a half-composed block.
+ * a program cannot pass a sentence, a suffix, or a half-composed block. A
+ * diagnostic-bearing arm requires the diagnostic: a request with no durable
+ * rejection record is refused at observation (`retry-appendix-observation.ts`),
+ * never rendered with a generic notice standing in for a cause it does not know.
  */
 export type RetryAppendix =
   | Readonly<{ kind: "none" }>
-  | Readonly<{ kind: "wave-reviewer-retry"; diagnostic: WaveReviewerRetryDiagnostic }>
+  | Readonly<{ kind: "wave-reviewer-retry"; reason: string; protocolVersion: 1 | 2 }>
   | Readonly<{ kind: "spec-check-retry"; reason: string }>
-  | Readonly<{ kind: "refutation-retry"; diagnostic: string | null }>
-  | Readonly<{ kind: "security-verifier-retry"; diagnostic: string | null }>
+  | Readonly<{ kind: "refutation-retry"; diagnostic: string }>
+  | Readonly<{ kind: "security-verifier-retry"; diagnostic: string }>
   | Readonly<{
     kind: "standalone-retry";
-    diagnostic: string | null;
+    diagnostic: string;
     schemaVersion: 1 | 2 | 3;
   }>;
 
@@ -140,27 +156,56 @@ export function refuseInconsistentAppendix(authority: AgentRequestAuthority, app
     }
     return;
   }
-  const licensed = licensedAppendixKinds(authority);
-  if (appendix.kind === "none" || !licensed.has(appendix.kind)) {
-    const licensedText = licensed.size === 0
-      ? "no retry appendix"
-      : `only the ${[...licensed].sort().join(" or ")} appendix`;
+  const licensed = licensedAppendixKind(authority);
+  if (licensed === null || appendix.kind !== licensed) {
+    const licensedText = licensed === null ? "no retry appendix" : `only the ${licensed} appendix`;
     throw new Error(`request ${authority.requestId} (attempt 2, ${authority.program}) cannot carry the ${appendix.kind} appendix: its program licenses ${licensedText}`);
   }
 }
 
-/** The appendix kinds the request's own program and slot license. */
-function licensedAppendixKinds(authority: AgentRequestAuthority): ReadonlySet<RetryAppendix["kind"]> {
+/** The ONE retry appendix kind the request's program and slot license, or null
+ *  when it licenses none. Every program licenses exactly one, so a set here
+ *  would be a state the license cannot have, and `none` is never a license — it
+ *  is the absence of one. */
+export function licensedAppendixKind(authority: AgentRequestAuthority): Exclude<RetryAppendix["kind"], "none"> | null {
   return match(authority)
-    .with({ program: "standalone-review" }, () => new Set(["standalone-retry"] as const))
-    .with({ program: "wave-gate", role: "spec-check-invoker" }, () => new Set(["spec-check-retry"] as const))
-    .with({ program: "wave-gate" }, () => new Set(["wave-reviewer-retry"] as const))
-    .with({ program: "refutation-panel" }, () => new Set(["refutation-retry"] as const))
-    .with({ program: "security-verification" }, () => new Set(["security-verifier-retry"] as const))
-    .with({ program: "architecture-panel" }, () => new Set([] as const))
+    .with({ program: "standalone-review" }, () => "standalone-retry" as const)
+    .with({ program: "wave-gate", role: SPEC_CHECK_ROLE }, () => "spec-check-retry" as const)
+    .with({ program: "wave-gate" }, () => "wave-reviewer-retry" as const)
+    .with({ program: "refutation-panel" }, () => "refutation-retry" as const)
+    .with({ program: "security-verification" }, () => "security-verifier-retry" as const)
+    .with({ program: "architecture-panel" }, () => null)
     .exhaustive();
 }
 
+/**
+ * One retry appendix's words: the fixed frame that is the same for every child
+ * of this license, and the single variable fact the frame holds. `null` for
+ * `none`, which adds no bytes at all. Module-private: the words path is the
+ * only consumer — `appendixText` composes through it, and a frame-only reader
+ * takes its frame straight from the frame constructors — so the export was a
+ * seam with one adapter. A diagnostic-bearing arm with an empty fact refuses
+ * here: the generic-notice shape this module exists to prevent is then
+ * unrenderable, not merely unobserved.
+ */
+function appendixWords(
+  route: IssuedSpawnEmissionRoute,
+  appendix: RetryAppendix,
+): Readonly<{ frame: DiagnosticFrame; diagnostic: string }> | null {
+  return match(appendix)
+    .with({ kind: "none" }, () => null)
+    .with({ kind: "wave-reviewer-retry" }, ({ reason, protocolVersion }) =>
+      ({ frame: waveReviewerRetryAppendixFrame(route, protocolVersion), diagnostic: reason }))
+    .with({ kind: "spec-check-retry" }, ({ reason }) =>
+      ({ frame: specCheckRetryAppendixFrame(), diagnostic: reason }))
+    .with({ kind: "refutation-retry" }, ({ diagnostic }) =>
+      ({ frame: refutationRetryAppendixFrame(), diagnostic }))
+    .with({ kind: "security-verifier-retry" }, ({ diagnostic }) =>
+      ({ frame: securityVerifierRetryAppendixFrame(), diagnostic }))
+    .with({ kind: "standalone-retry" }, ({ diagnostic, schemaVersion }) =>
+      ({ frame: standaloneRetryAppendixFrame(route, schemaVersion), diagnostic }))
+    .exhaustive();
+}
 /**
  * The words one retry appendix adds after the issued task: empty for `none`,
  * otherwise the block a render appends after exactly one newline. The writers
@@ -169,13 +214,10 @@ function licensedAppendixKinds(authority: AgentRequestAuthority): ReadonlySet<Re
  * about it.
  */
 export function appendixText(route: IssuedSpawnEmissionRoute, appendix: RetryAppendix): string {
-  return match(appendix)
-    .with({ kind: "none" }, () => "")
-    .with({ kind: "wave-reviewer-retry" }, ({ diagnostic }) => waveReviewerRetryAppendix(route, diagnostic))
-    .with({ kind: "spec-check-retry" }, ({ reason }) => specCheckRetryDiagnostic(reason))
-    .with({ kind: "refutation-retry" }, ({ diagnostic }) => refutationRetryAppendix(diagnostic))
-    .with({ kind: "security-verifier-retry" }, ({ diagnostic }) => securityVerifierRetryAppendix(diagnostic))
-    .with({ kind: "standalone-retry" }, ({ diagnostic, schemaVersion }) =>
-      standaloneRetryAppendix(route, diagnostic, schemaVersion))
-    .exhaustive();
+  const words = appendixWords(route, appendix);
+  if (words === null) return "";
+  if (words.diagnostic.trim() === "") {
+    throw new Error(`a ${appendix.kind} appendix may not render an empty diagnostic`);
+  }
+  return frameText(words.frame, words.diagnostic);
 }

@@ -19,6 +19,7 @@ import {
   issuedTaskForDispatch,
   renderSpawnTaskText,
   REVIEWER_RESULT_INSTRUCTION,
+  type LicensedAppendixTail,
   type SpawnTaskFacts,
 } from "../../src/core/spawn-task-text";
 import { withTaskBinding } from "../../src/core/issued-request-task";
@@ -67,9 +68,13 @@ const retryReservation = Object.freeze({
 const result = (task: string): unknown =>
   ({ agent: "code-reviewer", task, exitCode: 0, messages: [] });
 
+/** The dispatch check for this head, against the tail the request licenses. */
+const dispatchOf = (task: string, licensed: LicensedAppendixTail) =>
+  issuedTaskForDispatch({ rendered: renderedTask, issuedTask: task, licensed });
+
 describe("the Pi extraction-only canonical re-render keeps the echo binding", () => {
   it("dispatches the issued task itself: the publication's binding is inside the render", () => {
-    expect(issuedTaskForDispatch(renderedTask, issuedTask, 1)).toEqual({ kind: "issued", task: issuedTask });
+    expect(dispatchOf(issuedTask, { kind: "none" })).toEqual({ kind: "issued", task: issuedTask });
   });
 
   it("the capture matcher accepts a reserved T1 slot whose echo carries the canonical task", () => {
@@ -88,19 +93,22 @@ describe("the Pi extraction-only canonical re-render keeps the echo binding", ()
 
   it("refuses a bare render where the issued task is an attempt-2 retry, instead of dispatching it", () => {
     // The old fallback dispatched the appendix-less render here, prompting the
-    // child for a first attempt it had already failed. Refusing names the shape.
-    expect(issuedTaskForDispatch(renderedTask, issuedTask, 2)).toEqual({
-      kind: "refused",
-      reason: "an attempt-2 issued task carries no retry appendix after the render",
-    });
-    expect(issuedTaskForDispatch(renderedTask, issuedRetry, 2)).toEqual({ kind: "issued", task: issuedRetry });
+    // child for a first attempt it had already failed. Refusing names what is
+    // missing instead.
+    const licensed: LicensedAppendixTail = {
+      kind: "words", text: "\nYour previous attempt was rejected by the engine's admission check.",
+    };
+    expect(dispatchOf(issuedTask, licensed)).toMatchObject({ kind: "refused" });
+    expect(dispatchOf(issuedRetry, licensed)).toEqual({ kind: "issued", task: issuedRetry });
     const missing = classifyMissingReservedResults([retryReservation], [result(issuedRetry)], false);
     expect(missing.reviews).toEqual([]);
   });
 
   it("the standalone route keeps its marker and binding through the same composition", () => {
     const standaloneRendered = withTaskBinding(renderSpawnTaskText(facts({ standalone: true })), { kind: "task", taskId: "T1" });
-    const standaloneDispatch = issuedTaskForDispatch(standaloneRendered, standaloneRendered, 1);
+    const standaloneDispatch = issuedTaskForDispatch({
+      rendered: standaloneRendered, issuedTask: standaloneRendered, licensed: { kind: "none" },
+    });
     expect(standaloneDispatch).toEqual({ kind: "issued", task: standaloneRendered });
     expect(standaloneRendered.startsWith("LOOM_REVIEW_CONTEXT: standalone\n")).toBe(true);
     const missing = classifyMissingReservedResults([reservation], [result(standaloneRendered)], false);

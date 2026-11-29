@@ -4,7 +4,9 @@
  * and recovery-or-publication of one verifier's attempt-2 retry, routing a
  * terminal capture rejection back to the panel as data.
  */
-import { sameAgentRequestAuthority, type AgentRequestAuthority, type PublicationAuthorityResolver, type SpawnRequest } from '../../../core/orchestration-contract';
+import { createHash } from "node:crypto";
+import { sameAgentRequestAuthority, type AgentRequestAuthority, type DomainResult, type PublicationAuthorityResolver, type SpawnRequest } from '../../../core/orchestration-contract';
+import { observeRefutationRetry } from './retry-appendix-observation';
 import type { PreparedVerifierRequest } from '../../../core/refutation-verifiers';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { durableCaptureRejection, durableRefutationRequests } from './durable-requests';
@@ -15,7 +17,7 @@ export function executableRefutationRequests(
   handle: RunDirHandle,
   requests: readonly SpawnRequest[],
   standalone: boolean,
-  retryDiagnostic: string | null = null,
+  retryDiagnostics: RefutationRetryDiagnostics,
 ): readonly Readonly<SpawnRequest & { task: string }>[] {
   return requests.map((request) => Object.freeze({
     ...request,
@@ -25,11 +27,80 @@ export function executableRefutationRequests(
       handle,
       authority: request.authority,
       appendix: request.authority.attempt === 2
-        ? { kind: 'refutation-retry', diagnostic: retryDiagnostic }
+        ? { kind: 'refutation-retry', diagnostic: observedRetryDiagnostic(request.authority, retryDiagnostics) }
         : { kind: 'none' },
       options: { standalone },
     }).task,
   }));
+}
+
+/** What each attempt-2 `request` must name, by the retry's own request id. */
+export type RefutationRetryDiagnostics = ReadonlyMap<AgentRequestAuthority["requestId"], string>;
+
+/** One retry's observed diagnostic. A retry with none is a programming or
+ *  durability error, never a reason to render a notice: the appendix is a fact
+ *  the drive observed before it called here. */
+function observedRetryDiagnostic(
+  authority: AgentRequestAuthority,
+  diagnostics: RefutationRetryDiagnostics,
+): string {
+  const diagnostic = diagnostics.get(authority.requestId);
+  if (diagnostic === undefined) {
+    throw new Error(`refutation retry ${authority.requestId} reached issuance with no observed rejection diagnostic`);
+  }
+  return diagnostic;
+}
+
+/**
+ * Record the panel's rejection of a verifier attempt in the run journal, BEFORE
+ * the retry it licenses is published.
+ *
+ * The panel's own event prefix lives in memory until the whole panel completes,
+ * so a published retry had no durable record of why it was owed and a later
+ * drive re-issued it with a fixed notice. This is that record: written by the
+ * pass that heard the rejection, read back by `observeRefutationRetry` on every
+ * drive and by Pi's dispatch check, idempotently (the dedup key is the retry's
+ * own request, and re-discovering the same rejection re-appends nothing).
+ */
+export async function appendRefutationRejection(
+  handle: RunDirHandle,
+  retry: AgentRequestAuthority,
+  diagnostic: string,
+): Promise<void> {
+  await handle.appendEvent({
+    schemaVersion: 1,
+    sequence: 0,
+    dedupKey: `refutation-result-rejected:${createHash("sha256").update(retry.requestId).digest("hex")}`,
+    recordedAtMs: Date.now(),
+    event: {
+      kind: "refutation-result-rejected",
+      runId: handle.runId,
+      requestId: retry.requestId,
+      slotId: retry.slotId,
+      attempt: retry.attempt,
+      diagnostic,
+    },
+  });
+}
+
+/**
+ * The rejection each re-issued attempt-2 request must name, read back from the
+ * run journal — the record the discovering pass appended before it published
+ * the retry. A retry with no record has no fact to name, so this refuses and
+ * the drive blocks: a notice is not an observation.
+ */
+export async function observedRefutationRetryDiagnostics(
+  handle: RunDirHandle,
+  requests: readonly SpawnRequest[],
+): Promise<DomainResult<RefutationRetryDiagnostics, string>> {
+  const diagnostics = new Map<AgentRequestAuthority["requestId"], string>();
+  for (const request of requests) {
+    if (request.authority.attempt !== 2) continue;
+    const observed = await observeRefutationRetry({ handle, authority: request.authority });
+    if (!observed.ok) return { ok: false, error: observed.error };
+    diagnostics.set(request.authority.requestId, observed.value.diagnostic);
+  }
+  return { ok: true, value: diagnostics };
 }
 
 /**
