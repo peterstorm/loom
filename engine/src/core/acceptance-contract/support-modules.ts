@@ -27,20 +27,31 @@ function supportRootOf(acceptancePath: string): string | null {
   return TEST_DIRECTORY.test(directory) ? directory : null;
 }
 
-/** `text` with its comments blanked and its string literals kept, scanned
- *  left to right so a `//` inside a string is not a comment. */
-const withoutComments = (text: string): string => text.replace(
-  /('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
-  (_match, literal: string | undefined) => literal ?? " ",
-);
+/** A relative module specifier: `.`, `..`, or one starting `./` or `../`. */
+const SPECIFIER = String.raw`\.\.?(?:\/[^'"\n]*)?`;
 
-/** `… from "./x"`, `import("./x")` and `import "./x"`, relative specifiers only. */
-const RELATIVE_IMPORT =
-  /\bfrom\s*(['"])(\.\.?\/[^'"\n]*)\1|\bimport\s*\(\s*(['"])(\.\.?\/[^'"\n]*)\3\s*\)|\bimport\s+(['"])(\.\.?\/[^'"\n]*)\5/g;
+/**
+ * One left-to-right scan over the tokens that matter: the import forms
+ * (`… from "./x"`, `import("./x")`, `import "./x"`, which capture their
+ * specifier), then string literals and comments, which capture nothing. A
+ * string or comment is consumed whole, so text inside one shaped like an
+ * import is never followed. A regex literal is not recognised (the same
+ * C-family approximation the seam check makes).
+ */
+const IMPORT_TOKENS = new RegExp([
+  String.raw`\bfrom\s*(['"])(${SPECIFIER})\1`,
+  String.raw`\bimport\s*\(\s*(['"])(${SPECIFIER})\3\s*\)`,
+  String.raw`\bimport\s+(['"])(${SPECIFIER})\5`,
+  String.raw`'(?:\\.|[^'\\\n])*'`,
+  String.raw`"(?:\\.|[^"\\\n])*"`,
+  String.raw`\x60(?:\\.|[^\x60\\])*\x60`,
+  String.raw`\/\*[\s\S]*?\*\/`,
+  String.raw`\/\/[^\n]*`,
+].join("|"), "g");
 
 /** Every relative module specifier the code of `text` imports, in source order. */
 function relativeSpecifiers(text: string): readonly string[] {
-  return [...withoutComments(text).matchAll(RELATIVE_IMPORT)].flatMap((found) => {
+  return [...text.matchAll(IMPORT_TOKENS)].flatMap((found) => {
     const specifier = found[2] ?? found[4] ?? found[6];
     return specifier === undefined ? [] : [specifier];
   });
@@ -68,8 +79,8 @@ function candidatesOf(target: string): readonly string[] {
 /**
  * Each support module of `acceptancePath`, in breadth-first discovery order,
  * without repeats and never the acceptance file itself. An import resolves to
- * its first readable candidate; one that resolves to nothing, or outside the
- * support root, is not followed.
+ * its first readable candidate strictly inside the support root; one with no
+ * such candidate is not followed.
  */
 export function acceptanceSupportModules(acceptancePath: string, textOf: ModuleText): readonly string[] {
   const root = supportRootOf(acceptancePath);
@@ -84,8 +95,8 @@ export function acceptanceSupportModules(acceptancePath: string, textOf: ModuleT
     if (text === null) continue;
     for (const specifier of relativeSpecifiers(text)) {
       const target = posix.normalize(posix.join(posix.dirname(from), specifier));
-      if (!target.startsWith(`${root}/`)) continue;
-      const module = candidatesOf(target).find((candidate) => textOf(candidate) !== null);
+      const module = candidatesOf(target)
+        .find((candidate) => candidate.startsWith(`${root}/`) && textOf(candidate) !== null);
       if (module === undefined || seen.has(module)) continue;
       seen.add(module);
       order.push(module);

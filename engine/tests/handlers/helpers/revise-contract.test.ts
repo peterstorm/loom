@@ -70,7 +70,7 @@ function write(root: string, path: string, text: string): void {
 
 /** A Git repository holding the frozen files and a TaskGraph whose Wave 1
  *  froze them and whose current Wave 2 holds the implemented claimant T2. */
-function fixture(): Fixture {
+function fixture(contract: AcceptanceContract = CONTRACT): Fixture {
   const root = canonicalTempDir("loom-revise-contract-");
   cleanup.push(root);
   execFileSync("git", ["init", "-q"], { cwd: root });
@@ -91,7 +91,7 @@ function fixture(): Fixture {
     tasks: [task("T1", 1, "completed", [], [TYPES, ACCEPTANCE]), task("T2", 2, "implemented", ["AS-001"], ["src/payload.ts"])],
     wave_gates: { "1": newWaveGate(), "2": { ...newWaveGate(), impl_complete: true } },
     wave_gate_history: [completedWaveGateFixture({ runId: "run.wave-1", wave: 1 })],
-    acceptance_contracts: [CONTRACT],
+    acceptance_contracts: [contract],
   }));
   chmodSync(statePath, 0o444);
   process.env.LOOM_STATE_PATH = statePath;
@@ -137,6 +137,25 @@ describe("revise-contract helper", () => {
     const result = await reviseContract("", ARGS);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("unchanged") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("reads the revised acceptance file with its support modules from disk, refusing without writing while they bypass a runtime seam (ADR-0109)", async () => {
+    const WORLD = "tests/support/world.ts";
+    const { root, statePath } = fixture({ ...CONTRACT, runtimeSeams: [{ symbol: "proxyToWorker", source: "uds-proxy" }] });
+    write(root, ACCEPTANCE, 'import { buildWorld } from "./support/world.js";\nit("AS-001: one call wins", () => buildWorld());\n');
+    write(root, WORLD, "export const buildWorld = () => 1;\n");
+    const before = readFileSync(statePath, "utf8");
+
+    expect(await reviseContract("", ARGS)).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining(`and its support modules ('${WORLD}') do not reference runtime seam proxyToWorker (uds-proxy)`),
+    });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+
+    write(root, WORLD, "export const buildWorld = () => proxyToWorker(request);\n");
+    const result = await reviseContract("", ARGS);
+    expect(result.kind, result.kind === "error" ? result.message : "").toBe("passthrough");
+    expect(new StateManager(statePath).load().acceptance_contracts?.[0]?.freeze.state).toBe("revised");
   });
 
   it("refuses without writing while a project-bound subagent is active", async () => {

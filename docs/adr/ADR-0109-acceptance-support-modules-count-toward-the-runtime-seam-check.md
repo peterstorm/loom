@@ -33,8 +33,9 @@ contract's acceptance tests naming no seam at all.
    - Pros: the shared world stays shared. Production code never lives under a test directory, so importing a
      production module never counts as naming the seams that module references. An acceptance file outside a test
      directory is read alone, exactly as before.
-   - Cons: a support module can name a seam on a path the acceptance file never calls. ADR-0088 already accepts
-     that a test can name a seam without exercising it, and spec-check remains the judgement layer.
+   - Cons: a support module's seams count for every acceptance file that imports it, even one that imports a single
+     constant from it and never calls the world it builds. ADR-0088 already accepts that a test can name a seam
+     without exercising it, and spec-check, which reads the support modules too, remains the judgement layer.
 2. **Follow every relative import, transitively.**
    - Cons: the acceptance file reaches production code, and production code names every seam. The check would
      pass for any test that imports anything.
@@ -44,8 +45,11 @@ contract's acceptance tests naming no seam at all.
 
 ## Decision
 - `acceptanceSupportModules` in `engine/src/core/acceptance-contract/support-modules.ts` is pure. It takes the
-  acceptance path and a `ModuleText` lookup. It reads the relative specifiers of `… from`, `import(…)` and bare
-  `import` forms, ignoring comments. It resolves each specifier as a TypeScript resolver would: an emitted `.js`,
+  acceptance path and a `ModuleText` lookup. It reads the relative specifiers (`.`, `..`, `./…`, `../…`) of
+  `… from`, `import(…)` and bare `import` forms in one left-to-right scan that consumes string literals and
+  comments whole, so neither a comment nor a string shaped like an import is followed. `require(…)` and a
+  template-literal specifier are not read: an acceptance file that loads its world that way names its seams
+  itself. It resolves each specifier as a TypeScript resolver would: an emitted `.js`,
   `.jsx`, `.mjs` or `.cjs` tries its source extensions first, and an extensionless one tries `.ts`, `.tsx`, `.js`
   and then `index` files. It follows the first readable candidate inside the support root, in breadth-first
   order, without repeats, and never lists the acceptance file itself.
@@ -63,12 +67,20 @@ contract's acceptance tests naming no seam at all.
   - `reviseAcceptanceContract`, which refuses a revision as `runtime-seam-bypassed` before recording it;
   - the green re-stamp after a revision, which refuses as the first freeze does, because a support module may have
     changed since the revision.
-- Support modules are not frozen. A later change to one is not drift. The next check that runs against it is the
-  next revision's, and spec-check reads the harness at every Wave Gate.
+- Support modules are not frozen, and any Task may edit one. A later change to one is not drift. For a revised
+  contract, the green re-stamp re-checks it, at the completion commit after the advisory decision. For a contract
+  that stays frozen, no engine check reads it again until a revision, and spec-check, which reads the harness at
+  every Wave Gate, is the guard. The asymmetry is deliberate: the seam check runs only where the engine settles
+  acceptance bytes, and a frozen contract's bytes are already settled.
 
 ## Consequences
 - Contracts can share a world builder under a test directory and still pass the seam check.
 - A Contract Revision can no longer remove a contract's last reference to a seam.
-- An acceptance file outside a test directory, and every existing freeze, is judged exactly as before.
+- A freeze of an awaiting-red contract whose acceptance file lies outside a test directory is judged exactly as
+  before, and a frozen contract is not re-checked.
+- A contract that is in the revised state when this lands is now seam-checked at its green re-stamp, which it was
+  not before. If its revision dropped a seam, that completion commit is refused after the advisory decision. The
+  remedy is the ordinary one: restore the seam reference, in the acceptance file or a support module, then retry
+  the decision, or record another revision.
 - The check reads a few more files at the freeze and at a revision: the support modules, read once each per
   observation.

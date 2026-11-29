@@ -83,6 +83,25 @@ describe("acceptanceSupportModules", () => {
     expect(acceptanceSupportModules(ACCEPTANCE, textOf)).toEqual([WORLD, FAKES]);
   });
 
+  it("resolves `.` and `..` to an index module, and follows neither a specifier that climbs out nor a string shaped like an import", () => {
+    const SUPPORT_INDEX = `${DIR}/support/index.ts`;
+    const ROOT_INDEX = `${DIR}/index.ts`;
+    const textOf = textsOf({
+      [ACCEPTANCE]: [
+        'import { w } from "./support/world.js";',
+        'import { s } from "./support/../../../http/serve.js";',
+        "const quoted = \"import './support/fakes.js'\";",
+        'const templated = `export * from "./support/fakes.js"`;',
+      ].join("\n"),
+      [WORLD]: 'import { index } from ".";\nimport { up } from "..";',
+      [SUPPORT_INDEX]: "",
+      [ROOT_INDEX]: "",
+      [FAKES]: "",
+      "packages/host/src/http/serve.ts": "",
+    });
+    expect(acceptanceSupportModules(ACCEPTANCE, textOf)).toEqual([WORLD, SUPPORT_INDEX, ROOT_INDEX]);
+  });
+
   describe("over any import graph of modules inside and outside the test directory", () => {
     const MODULES = [
       `${DIR}/support/world.ts`,
@@ -127,6 +146,32 @@ describe("acceptanceSupportModules", () => {
         const sorted = (files: Record<string, string>) => [...acceptanceSupportModules(ACCEPTANCE, textsOf(files))].sort();
         expect(sorted(filesOf(reversed))).toEqual(sorted(filesOf(imports)));
       }));
+    });
+
+    it("property: the shell observes exactly the support modules the core walk finds, over the observations and over the tree", () => {
+      const contracts = [
+        { types: { kind: "none", reason: "behaviour only" }, acceptance: [{ path: ACCEPTANCE, anchors: ["AS-001"] }] },
+      ] as const;
+      fc.assert(fc.property(graph, (imports) => {
+        const files = filesOf(imports);
+        const root = canonicalTempDir("loom-support-agreement-");
+        try {
+          for (const [path, text] of Object.entries(files)) {
+            mkdirSync(dirname(join(root, path)), { recursive: true });
+            writeFileSync(join(root, path), text);
+          }
+          const observed = observeAcceptanceContracts(root as CanonicalRepositoryRoot, contracts);
+          const textOf = (path: string): string | null => {
+            const observation = observed.get(path);
+            return observation?.kind === "digest" ? observation.text : null;
+          };
+          const walked = acceptanceSupportModules(ACCEPTANCE, textOf);
+          expect([...observed.keys()]).toEqual([ACCEPTANCE, ...walked]);
+          expect(walked).toEqual(acceptanceSupportModules(ACCEPTANCE, textsOf(files)));
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }), { numRuns: 30 });
     });
   });
 });
