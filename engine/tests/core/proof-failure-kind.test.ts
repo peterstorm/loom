@@ -53,6 +53,10 @@ const CASES: { readonly [Kind in ProofFailure["kind"]]: Case } = {
     failure: { kind: "implementation-files-changed", artifacts: ["src/order.ts"] },
     label: "proof:implementation-files-changed",
   },
+  "test-files-pass-unproven": {
+    failure: { kind: "test-files-pass-unproven", gap: { kind: "test-file-failed", run: { index: 3, command: "run" }, file: "src/order.test.ts", failed: 1 } },
+    label: "proof:test-files-pass-unproven:test-file-failed",
+  },
 };
 
 describe("proofFailureKind", () => {
@@ -63,6 +67,11 @@ describe("proofFailureKind", () => {
   it("names an I6 failure by its unmet step", () => {
     expect(proofFailureKind({ kind: "red-then-green-unproven", gap: { kind: "ledger-unavailable" } }))
       .toBe("proof:red-then-green-unproven:ledger-unavailable");
+  });
+
+  it("names a test-files-pass failure by its gap", () => {
+    expect(proofFailureKind({ kind: "test-files-pass-unproven", gap: { kind: "run-missing", untrustedOnly: true } }))
+      .toBe("proof:test-files-pass-unproven:run-missing");
   });
 
   it("carries a contract-violated failure's artifact and violations behind its label prefix", () => {

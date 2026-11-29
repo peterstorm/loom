@@ -25,7 +25,7 @@ import type { DeclaredArtifactBaseline } from "./artifact-baseline";
 import { parseDeclaredArtifactBaseline } from "./artifact-baseline";
 import { nonEmpty, type DomainResult } from "./orchestration-contract";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
-import { frozenRedThenGreenEra, type TestsOnlyScope } from "./proof-obligations";
+import { frozenRedThenGreenEra, type TestsOnlyPassProof, type TestsOnlyScope } from "./proof-obligations";
 import { classifyTaskFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 
@@ -116,10 +116,34 @@ const bullets = (paths: readonly string[], none: string): string =>
   paths.length === 0 ? `- ${none}` : paths.map((path) => `- \`${path}\``).join("\n");
 
 /**
+ * What proves a tests-only attempt's tests pass, as its dispatch states it
+ * (ADR-0093, ADR-0106): the regression run, or under a regression waiver a
+ * passing engine run of the test files after the last edit to them.
+ */
+export function testsOnlyPassLine(passProof: TestsOnlyPassProof): string {
+  switch (passProof.kind) {
+    case "regression-test-pass":
+      return "your tests pass, by your final verification run (regression).";
+    case "test-files-pass":
+      return `your test files pass (\`test-files-pass\`). Regression is waived (\`${passProof.waiver}\`), so the full suite is not owed, ` +
+        "but a trusted test run after your last edit to your test files must collect every one of them, run at least one test in each, " +
+        "fail none and exit 0. Make that run, over exactly your test files, the last thing you do.";
+    default:
+      return assertNever(passProof);
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`unreachable tests-only pass proof: ${JSON.stringify(value)}`);
+}
+
+/**
  * What a tests-only attempt is told with its dispatch: the spawn gate binds
  * it, status prints it in the dispatch it owes, and the brief renders it.
+ * `passProof` is `testsOnlyPassProof` of the Task's policy, the one answer the
+ * Proof derivation reads too.
  */
-export function testsOnlyDispatchAppendix(scope: TestsOnlyScope): string {
+export function testsOnlyDispatchAppendix(scope: TestsOnlyScope, passProof: TestsOnlyPassProof): string {
   return [
     "## Tests-only reopening (BINDING, ADR-0093)",
     "This Task was reopened for tests only: the Finding it fixes needs new or strengthened tests, not new production code. " +
@@ -128,7 +152,7 @@ export function testsOnlyDispatchAppendix(scope: TestsOnlyScope): string {
     "1. at least one of your test files changed;",
     "2. none of your implementation files changed: any implementation file whose bytes differ from the reopening's when you finish " +
       "fails the attempt as `implementation-files-changed`. A write you fully revert leaves no difference;",
-    "3. your tests pass, by your final verification run (regression).",
+    `3. ${testsOnlyPassLine(passProof)}`,
     "No red-then-green order is owed, so no production edit is ever needed. If the Finding cannot be closed without changing production code, " +
       "stop and say so in your report: the orchestrator reopens the Task for a full re-implementation.",
     "",

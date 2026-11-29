@@ -1,8 +1,8 @@
 /**
  * A reopening names what the Finding needs (ADR-0093): `reopen-task --needs
  * tests` reopens a Task whose Finding new test rows close. Its Proof owes
- * changed test files, unchanged implementation files and regression, and no
- * I6 order. Pinned here: the argument grammar, the decision and its
+ * changed test files, unchanged implementation files and regression (under a
+ * regression waiver, `test-files-pass`, ADR-0106), and no I6 order. Pinned here: the argument grammar, the decision and its
  * refusals, the State File boundary (the scope proven against the reopening
  * audit it names and the frozen classification), the Proof derivation and
  * evaluation, the baseline the first attempt captures, the settlement
@@ -41,7 +41,15 @@ import {
   type SatisfiedTaskProof,
   type TaskProof,
 } from "../../src/core/proof-obligations";
-import { parseReopenBaseline, reopeningNeedsOf } from "../../src/core/reopen-scope";
+import type { TestFileResult } from "../../src/core/red-then-green-types";
+import { parseReopenBaseline, reopeningNeedsOf, testsOnlyDispatchAppendix } from "../../src/core/reopen-scope";
+import { parseReportSummary } from "../../src/core/structured-test-report";
+import {
+  settleExactImplementation,
+  type ExactImplementationSettlementPorts,
+  type ExactImplementationTransportFacts,
+} from "../../src/handlers/helpers/exact-implementation-settlement";
+import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
 import { retroFacts } from "../../src/core/retro-facts";
 import { renderWaveDigest } from "../../src/core/retro-status";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
@@ -65,7 +73,7 @@ import { reconcileTaskFromStoredEvidence } from "../../src/handlers/helpers/reco
 import { observeTaskLocalCompletion, REAL_TASK_LOCAL_PORTS } from "../../src/handlers/helpers/task-local-completion";
 import { IMPLEMENTATION_BRIEF_TEMPLATE } from "../../src/orchestration/implementation-brief";
 import { parseStoredTask, parseTaskGraph } from "../../src/state-file-wire";
-import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence, type Task, type TaskGraph } from "../../src/types";
+import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
 import { captureDeclaredArtifactBaseline } from "../../src/utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../../src/utils/repository-change-baseline";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
@@ -166,6 +174,25 @@ const TESTS_ONLY_OBLIGATIONS: readonly ProofObligation[] = [
   { kind: "implementation-files-unchanged", implementationFiles: [IMPL] },
 ];
 
+/** A Task under the acceptance red window: regression waived, so its tests-only Proof owes test-files-pass (ADR-0106). */
+const WAIVED_REGRESSION: StoredVerificationPolicy = {
+  regression: { kind: "waived", reason: "acceptance-red-window" }, new_tests: { kind: "required" },
+};
+const WAIVED_TESTS_ONLY_OBLIGATIONS: readonly ProofObligation[] = [
+  { kind: "task-completed" },
+  { kind: "test-files-pass", testFiles: [TEST] },
+  { kind: "test-files-changed", testFiles: [TEST], reopening: 0 },
+  { kind: "implementation-files-unchanged", implementationFiles: [IMPL] },
+];
+/** `graph`, with T1 implemented under `WAIVED_REGRESSION`. */
+const waivedGraph = (): TaskGraph => graph([
+  i6PlanTask("T1", 1, FILES, {
+    status: "implemented", verification_policy: WAIVED_REGRESSION, review_status: "passed", review_generation: 2,
+    proof: satisfiedUnder(WAIVED_REGRESSION, FILES),
+  }),
+  implemented("T2", ["src/pay.ts", "src/pay.test.ts"]),
+]);
+
 describe("parseTaskReopeningArgs --needs", () => {
   it("defaults to a full re-implementation and accepts tests in any position", () => {
     expect(request().needs).toBe("implementation");
@@ -251,21 +278,20 @@ describe("reopenImplementedTasks --needs tests", () => {
     expect(roundTrip(second).ok).toBe(true);
   });
 
-  const waivedRegression: StoredVerificationPolicy = {
-    regression: { kind: "waived", reason: "documentation-only" }, new_tests: { kind: "required" },
-  };
   const legacyGraph = (tasks: readonly Task[]): TaskGraph => protectedGraphFixture({
     spec_trace_version: 2, current_phase: "execute", verification_manifest: preI6DefaultVerificationManifest(), phase_artifacts: {}, skipped_phases: [],
     spec_file: null, plan_file: null, current_wave: 1, executing_tasks: [], tasks, wave_gates: { "1": newWaveGate() },
   });
   const legacyImplemented = (id: string): Task =>
     siblingTaskFixture({ id, wave: 1, status: "implemented", spec_anchors: [], spec_contributions: [], review_status: "passed" });
+  it("scopes a Task whose policy waives regression, owing a passing run of its test files instead (ADR-0106)", () => {
+    const t1 = byId(committed(waivedGraph()), "T1");
+    expect(t1.reopen_scope).toEqual(SCOPE);
+    expect(t1.proof).toMatchObject({ state: "pending", obligations: WAIVED_TESTS_ONLY_OBLIGATIONS });
+    expect(kinds(t1)).not.toContain("regression-test-pass");
+  });
+
   it.each<[string, () => TaskGraph, string, TaskReopeningRefusal["kind"], string]>([
-    ["a Task whose policy waives regression", () => graph([
-      i6PlanTask("T1", 1, FILES, {
-        status: "implemented", verification_policy: waivedRegression, review_status: "passed", proof: satisfiedUnder(waivedRegression, FILES),
-      }),
-    ]), "T1", "tests-only-regression-waived", "documentation-only"],
     ["a Task with no test file", () => graph([
       i6PlanTask("T1", 1, [IMPL], {
         status: "implemented", verification_policy: NEW_TESTS_WAIVED, review_status: "passed", proof: satisfiedUnder(NEW_TESTS_WAIVED, [IMPL]),
@@ -421,9 +447,9 @@ describe("the State File proves a tests-only Task", () => {
       return { ...rest, reopen_baseline: ATTEMPT_BASELINE };
     }, "cannot stand without one"],
     ["attestation mode", (task) => ({ ...task, implementation_attestation: true }), "attestation"],
-    ["a waived regression", (task) => ({
+    ["a regression-run Proof under a waived regression (ADR-0106 owes test-files-pass)", (task) => ({
       ...task, verification_policy: { regression: { kind: "waived", reason: "documentation-only" }, new_tests: { kind: "required" } },
-    }), "regression"],
+    }), "proof obligations do not exactly match"],
     ["the scope's Proof without the scope", (task) => {
       const { reopen_scope: _dropped, ...rest } = task;
       return rest;
@@ -535,9 +561,14 @@ const settle = (state: TaskGraph, attempt: ImplementationAttemptAuthority, bytes
 
 /** Settle T1's registered attempt, which left the files at `after`. */
 function settled(state: TaskGraph, attempt: ImplementationAttemptAuthority, before: Bytes, after: Bytes) {
+  return settle(state, attempt, observedBytes(state, before, after));
+}
+
+/** What the shell observes of T1's registered attempt, which left the files at `after`. */
+function observedBytes(state: TaskGraph, before: Bytes, after: Bytes): TaskLocalByteObservation {
   const t1 = byId(state, "T1");
   const written = FILES.filter((file) => before[file] !== after[file]);
-  return settle(state, attempt, buildTaskLocalByteObservation({
+  return buildTaskLocalByteObservation({
     attemptBaseline: snapshot(before),
     currentAttemptScope: snapshot(after),
     proofBaseline: t1.artifact_baseline,
@@ -548,7 +579,7 @@ function settled(state: TaskGraph, attempt: ImplementationAttemptAuthority, befo
     repositoryChangedPaths: [],
     siblingOwnedPaths: [],
     engineSkeletons: NO_ENGINE_SKELETONS,
-  }));
+  });
 }
 
 describe("a tests-only attempt from reopening to settlement", () => {
@@ -693,6 +724,119 @@ describe("a tests-only attempt settled against a repository", () => {
   });
 });
 
+describe("a tests-only reopening under a waived regression, from reopening to settlement (ADR-0106)", () => {
+  const passingFile = (file: string, failed = 0): TestFileResult => ({ file, executed: 2, failed, skipped: 0, collectionError: false });
+  const testRun = (results: readonly TestFileResult[], exit: number): Evidence => {
+    const report = parseReportSummary(
+      results.reduce((sum, { executed }) => sum + executed, 0), results.reduce((sum, file) => sum + file.failed, 0),
+      "junit-xml", { kind: "recorded", results },
+    );
+    if (report === null) throw new Error("fixture report must reconcile");
+    return { kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "npx vitest run src/order.test.ts", exit, report };
+  };
+  const GREEN = testRun([passingFile(TEST)], 0);
+  const RED = testRun([passingFile(TEST, 1)], 1);
+  const WRITE_TEST: Evidence = { kind: "FileWrite", path: TEST, via: "tool" };
+  const TESTED: Bytes = { ...REOPENED, [TEST]: "3" };
+
+  /** T1 reopened for tests only under the waiver, its first attempt registered at the reopening's bytes. */
+  const attempt = authority(1, REOPENED);
+  const registeredWaived = () => registered(committed(waivedGraph()), attempt, snapshot(REOPENED));
+
+  /** Settle through the shell every transport settles through, judging `ledger` as the attempt's epoch. */
+  function settleThroughShell(
+    ledger: ExactImplementationTransportFacts["ledger"],
+    after: Bytes = TESTED,
+    testResult: TaskTestResult = { verdict: "trusted-fail" },
+  ) {
+    const state = registeredWaived();
+    const ports: ExactImplementationSettlementPorts = {
+      repository: {
+        root: "/repo",
+        authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
+        observeTaskLocal: () => observedBytes(state, REOPENED, after),
+      },
+      newTests: { collect: () => ({ ok: true, value: NEW_TEST_EVIDENCE_NOT_WRITTEN }) },
+    };
+    const facts: ExactImplementationTransportFacts = {
+      transport: "Claude", authority: attempt, observedAt: "2026-11-18T00:05:01.000Z" as never,
+      parserModifiedPaths: FILES.filter((file) => REOPENED[file] !== after[file]), parserPathLabel: "fixture paths",
+      taskCompleted: true, test: { result: testResult, evidence: "full suite red by design" },
+      proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY, ledger,
+    };
+    const settledShell = settleExactImplementation(state, facts, ports);
+    if (settledShell.application.kind !== "applied") throw new Error(`expected an applied settlement, got ${settledShell.application.kind}`);
+    return { ...settledShell, application: settledShell.application };
+  }
+
+  it("tells the implementer the waiver leaves a passing run of its test files owed, and the brief says the same", () => {
+    const t1 = byId(committed(waivedGraph()), "T1");
+    const derivation = deriveTaskImplementationDispatch(t1, undefined);
+    if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
+    const appendix = derivation.dispatch.promptAppendix ?? "";
+    expect(appendix).toContain("3. your test files pass (`test-files-pass`). Regression is waived (`acceptance-red-window`)");
+    expect(appendix).toContain("fail none and exit 0");
+    expect(appendix).not.toContain("by your final verification run (regression)");
+    expect(testsOnlyDispatchAppendix(t1.reopen_scope!, { kind: "regression-test-pass" }))
+      .toContain("3. your tests pass, by your final verification run (regression).");
+  });
+
+  it("round-trips the scoped Task and its test-files-pass Proof through the State File", () => {
+    const state = committed(waivedGraph());
+    const parsed = roundTrip(state);
+    expect(parsed.ok, parsed.ok ? "" : parsed.error).toBe(true);
+    if (parsed.ok) expect(byId(parsed.value, "T1").proof).toEqual(byId(state, "T1").proof);
+  });
+
+  it("refuses a stored test-files-pass obligation over other files than the scope's", () => {
+    const document = JSON.parse(JSON.stringify(committed(waivedGraph())));
+    const t1 = document.tasks.find((task: { id: string }) => task.id === "T1");
+    t1.proof.obligations[1].testFiles = [IMPL];
+    t1.proof.results[1].obligation.testFiles = [IMPL];
+    expect(parseTaskGraph(document)).toMatchObject({ ok: false });
+  });
+
+  it("settles implemented on a passing run of the test files after the last edit, the red full suite notwithstanding", () => {
+    const { application } = settleThroughShell({ kind: "read", events: [WRITE_TEST, GREEN] });
+    expect(application.transition.kind).toBe("implemented");
+    const t1 = byId(application.state, "T1");
+    expect(t1.reopen_scope).toBeUndefined();
+    expect(t1.proof).toMatchObject({
+      state: "satisfied",
+      obligations: WAIVED_TESTS_ONLY_OBLIGATIONS,
+      evidence: expect.arrayContaining([{ kind: "test-files-pass", run: { index: 1, command: "npx vitest run src/order.test.ts" }, lastTestWrite: TEST }]),
+    });
+    const parsed = roundTrip(application.state);
+    expect(parsed.ok, parsed.ok ? "" : parsed.error).toBe(true);
+  });
+
+  it.each<[string, readonly Evidence[], string]>([
+    ["no run at all", [WRITE_TEST], "proof:test-files-pass-unproven:run-missing"],
+    ["a run before the last test edit", [GREEN, WRITE_TEST], "proof:test-files-pass-unproven:run-before-last-test-write"],
+    ["a failing test file", [WRITE_TEST, RED], "proof:test-files-pass-unproven:test-file-failed"],
+    ["a run that did not collect the test file", [WRITE_TEST, testRun([passingFile("src/other.test.ts")], 0)], "proof:test-files-pass-unproven:test-file-not-collected"],
+  ])("fails an attempt with %s by that gap, keeping the scope for the retry", (_name, events, failureKind) => {
+    const { application } = settleThroughShell({ kind: "read", events });
+    expect(application.transition).toMatchObject({ kind: "retry-required", receipt: { failureKinds: [failureKind] } });
+    expect(byId(application.state, "T1").reopen_scope).toEqual(SCOPE);
+    expect(roundTrip(application.state).ok).toBe(true);
+  });
+
+  it("names every failure of an attempt that also wrote production code", () => {
+    const { application } = settleThroughShell({ kind: "read", events: [WRITE_TEST, RED] }, { [IMPL]: "4", [TEST]: "3" });
+    expect(application.transition).toMatchObject({
+      kind: "retry-required",
+      receipt: { failureKinds: ["proof:implementation-files-changed", "proof:test-files-pass-unproven:test-file-failed"] },
+    });
+  });
+
+  it("holds an unreadable ledger as infrastructure, consuming no attempt", () => {
+    const settledShell = settleThroughShell({ kind: "unreadable", reason: "ledger torn" });
+    expect(settledShell.application.transition.kind).toBe("infrastructure-blocked");
+    expect(settledShell.infrastructureReason).toContain("ledger torn");
+  });
+});
+
 describe("operations beside a tests-only Task", () => {
   it("refuses to arm attestation", () => {
     expect(armImplementationAttestation(byId(committed(graph()), "T1"), { executing: false }))
@@ -773,6 +917,15 @@ describe("the brief for a tests-only attempt", () => {
     expect(prompt).toContain("Reopened for tests only (ADR-0093) — BINDING.");
     expect(prompt).toContain("Tests-only reopening (BINDING, ADR-0093)");
     expect(prompt).not.toContain("I6 red-then-green — BINDING");
+    expect(prompt).toContain("and your tests pass (regression).");
+  });
+
+  it("states the test-files-pass obligation in place of regression under a regression waiver (ADR-0106)", () => {
+    const prompt = render(byId(committed(waivedGraph()), "T1"));
+    expect(prompt).toContain("Reopened for tests only (ADR-0093) — BINDING.");
+    expect(prompt).toContain("and your test files pass (`test-files-pass`): regression is waived (`acceptance-red-window`)");
+    expect(prompt).toContain("The waiver never excuses that run.");
+    expect(prompt).not.toContain("and your tests pass (regression)");
   });
 
   it("keeps the I6 section on a default reopening", () => {

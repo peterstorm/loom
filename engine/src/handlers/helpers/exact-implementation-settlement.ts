@@ -24,11 +24,12 @@ import type {
   IsoInstant,
 } from "../../core/implementation-completion";
 import type { NonEmpty } from "../../core/orchestration-contract";
-import type { ProofEvaluationPolicy } from "../../core/proof-obligations";
+import { owedTestFilesPass, type ProofEvaluationPolicy } from "../../core/proof-obligations";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestration/distill-snapshot";
 import { judgeRedThenGreen } from "../../core/red-then-green";
 import type { LedgerObservation, RedThenGreenObservation } from "../../core/red-then-green-types";
 import { classifyTaskFiles } from "../../core/test-file-classification";
+import { judgeTestFilesPass, type TestFilesPassObservation } from "../../core/test-files-pass";
 import { testEvidencePolicyAt } from "../../utils/test-evidence-policy-at";
 import { taskVerificationPolicy, type NewTestWaiverReason, type VerificationRequirement } from "../../core/verification-policy";
 import { observeContractTask } from "../../orchestration/contract-task-observation";
@@ -151,12 +152,22 @@ function unavailable(
   });
 }
 
-/** I6 for one settlement: nothing owed, the judge's verdict, or why the
- *  ledger could not be judged (an infrastructure reason). */
-type RedThenGreenJudgment =
+/** One ledger judgment for one settlement (I6, or test-files-pass): nothing
+ *  owed, the judge's verdict, or why the ledger could not be judged (an
+ *  infrastructure reason). */
+type LedgerJudgment<Observation> =
   | Readonly<{ kind: "not-owed" }>
-  | Readonly<{ kind: "judged"; observation: RedThenGreenObservation }>
+  | Readonly<{ kind: "judged"; observation: Observation }>
   | Readonly<{ kind: "unavailable"; reason: string }>;
+
+const unreadableLedger = (task: Task, facts: ExactImplementationTransportFacts, reason: string): LedgerJudgment<never> =>
+  ({ kind: "unavailable", reason: `${facts.transport} evidence ledger unreadable for ${task.id}: ${reason}` });
+
+/** Whether the transport's test result is a Pi-structured verdict: tests ran, but no ledger run backs them. */
+const piStructuredTestResult = (facts: ExactImplementationTransportFacts): boolean => {
+  const result = facts.test?.result;
+  return result?.verdict === "untrusted" && result.provenance === "pi-structured";
+};
 
 /**
  * The one place both harnesses split a Task's `file_list` for I6 (INV-2):
@@ -172,7 +183,7 @@ function judgeAttemptRedThenGreen(
   facts: ExactImplementationTransportFacts,
   repositoryRoot: string,
   testEvidence: TaskGraph["test_evidence"],
-): RedThenGreenJudgment {
+): LedgerJudgment<RedThenGreenObservation> {
   switch (duty.kind) {
     case "not-owed":
       return { kind: "not-owed" };
@@ -180,19 +191,37 @@ function judgeAttemptRedThenGreen(
       return { kind: "unavailable", reason: duty.reason };
     case "owed": {
       const { ledger } = facts;
-      if (ledger.kind === "unreadable") {
-        return { kind: "unavailable", reason: `${facts.transport} evidence ledger unreadable for ${task.id}: ${ledger.reason}` };
-      }
-      const result = facts.test?.result;
-      const piStructured = result?.verdict === "untrusted" && result.provenance === "pi-structured";
+      if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
       const classification = classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline);
-      return { kind: "judged", observation: judgeRedThenGreen(ledger.events, classification, repositoryRoot, piStructured, testEvidencePolicyAt(testEvidence, repositoryRoot)) };
+      return { kind: "judged", observation: judgeRedThenGreen(ledger.events, classification, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot)) };
     }
     default: {
       const unreachable: never = duty;
       return unreachable;
     }
   }
+}
+
+/**
+ * test-files-pass for one settlement (ADR-0106): only a Task whose frozen
+ * Proof owes it consults the ledger, judged over the obligation's own test
+ * files in the epoch this attempt's transport observed. An unreadable ledger
+ * is infrastructure, as it is for I6.
+ */
+function judgeAttemptTestFilesPass(
+  task: Task,
+  facts: ExactImplementationTransportFacts,
+  repositoryRoot: string,
+  testEvidence: TaskGraph["test_evidence"],
+): LedgerJudgment<TestFilesPassObservation> {
+  const owed = owedTestFilesPass(task.proof.obligations);
+  if (owed === null) return { kind: "not-owed" };
+  const { ledger } = facts;
+  if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
+  return {
+    kind: "judged",
+    observation: judgeTestFilesPass(ledger.events, owed.testFiles, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot)),
+  };
 }
 
 /** One live attempt, proven current and owed a settlement: what every observation below reads. */
@@ -253,10 +282,10 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
     : observed(bytes);
 }
 
-/** What the transport did not carry and the shell observes: new tests, I6 and the contract observation. */
-type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "contractTask">;
+/** What the transport did not carry and the shell observes: new tests, I6, test-files-pass and the contract observation. */
+type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "testFilesPass" | "contractTask">;
 
-/** New-test evidence, the I6 judgment and the Task's contract observation (conformance and freeze holds). */
+/** New-test evidence, the I6 and test-files-pass judgments and the Task's contract observation (conformance and freeze holds). */
 function observeAttemptEvidence(
   context: SettlementContext,
   bytes: TaskLocalByteObservation,
@@ -277,6 +306,8 @@ function observeAttemptEvidence(
   }
   const redThenGreen = judgeAttemptRedThenGreen(task, duty, facts, ports.repository.root, state.test_evidence);
   if (redThenGreen.kind === "unavailable") return withheld(unavailable(state, facts, redThenGreen.reason, bytes));
+  const testFilesPass = judgeAttemptTestFilesPass(task, facts, ports.repository.root, state.test_evidence);
+  if (testFilesPass.kind === "unavailable") return withheld(unavailable(state, facts, testFilesPass.reason, bytes));
   // Conformance against the frozen contracts (AD-5, INV-5) and the frozen
   // paths a contract writer holds (ADR-0104), in one read; a read failure is infrastructure.
   const contractTask = observeContractTask(ports.repository.root, state, task);
@@ -284,6 +315,7 @@ function observeAttemptEvidence(
   return observed({
     newTests: newTests.value,
     ...(redThenGreen.kind === "judged" ? { redThenGreen: redThenGreen.observation } : {}),
+    ...(testFilesPass.kind === "judged" ? { testFilesPass: testFilesPass.observation } : {}),
     contractTask: contractTask.value,
   });
 }

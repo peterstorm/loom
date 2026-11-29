@@ -9,6 +9,7 @@ import {
   type ContractConformance,
 } from "./skeleton/conformance-verdict";
 import type { FrozenTestFiles } from "./test-file-classification";
+import type { TestFileGap, TestFilesPassGap, TestFilesPassObservation } from "./test-files-pass";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import {
   COVERED_BY_ACCEPTANCE_CONTRACT,
@@ -17,6 +18,7 @@ import {
   requiresRegression,
   verificationPolicyFromLegacy,
   type NewTestWaiverReason,
+  type RegressionWaiverReason,
   type VerificationPolicy,
 } from "./verification-policy";
 
@@ -57,7 +59,32 @@ export type ProofObligation =
    *  the reopening the TaskGraph audits at `reopening` in `task_reopening_history`. */
   | Readonly<{ kind: "test-files-changed"; testFiles: NonEmpty<string>; reopening: number }>
   /** A tests-only attempt (ADR-0093): none of `implementationFiles` changed since the reopening. */
-  | Readonly<{ kind: "implementation-files-unchanged"; implementationFiles: readonly string[] }>;
+  | Readonly<{ kind: "implementation-files-unchanged"; implementationFiles: readonly string[] }>
+  /** A tests-only attempt whose policy waives regression (ADR-0106): a trusted
+   *  run after its last write to `testFiles` ran each of them and passed. */
+  | Readonly<{ kind: "test-files-pass"; testFiles: NonEmpty<string> }>;
+
+type TestFilesPassObligation = Extract<ProofObligation, { kind: "test-files-pass" }>;
+
+/**
+ * Which obligation proves that a tests-only attempt's tests pass (ADR-0093,
+ * ADR-0106): the regression pass its policy requires, or, under a regression
+ * waiver, a passing run of the scope's own test files. The waiver takes away
+ * the full suite, never the proof. One answer, read by the Proof derivation,
+ * the dispatch's tests-only appendix and the brief, so the three cannot
+ * disagree.
+ */
+export type TestsOnlyPassProof =
+  | Readonly<{ kind: "regression-test-pass" }>
+  | Readonly<{ kind: "test-files-pass"; waiver: RegressionWaiverReason }>;
+
+const REGRESSION_PASS_PROOF: TestsOnlyPassProof = Object.freeze({ kind: "regression-test-pass" });
+
+export function testsOnlyPassProof(policy: VerificationPolicy): TestsOnlyPassProof {
+  return policy.regression.kind === "required"
+    ? REGRESSION_PASS_PROOF
+    : Object.freeze({ kind: "test-files-pass", waiver: policy.regression.reason });
+}
 
 /**
  * A tests-only reopening (ADR-0093): the reopened Task's `file_list` split by
@@ -338,6 +365,13 @@ export interface ObservedProofFacts {
    */
   readonly redThenGreen?: RedThenGreenObservation;
   /**
+   * The test-files-pass judgment over the attempt epoch's ledger (ADR-0106),
+   * present when the Task's Proof owes `test-files-pass` and the settlement
+   * shell judged its ledger. Absent, that obligation fails as
+   * `ledger-unavailable`.
+   */
+  readonly testFilesPass?: TestFilesPassObservation;
+  /**
    * What the settlement shell observed of the Task against the Acceptance
    * Contracts. Required: both settlement paths (the exact settlement and
    * reconcile) decide it through one call to `observeContractTask`, so no path
@@ -402,7 +436,9 @@ export type ProofFailure =
   | Readonly<{ kind: "declared-artifact-contract-violated"; artifact: string; violations: NonEmpty<ConformanceViolation> }>
   | Readonly<{ kind: "declared-artifact-drifted"; artifact: string }>
   | Readonly<{ kind: "test-files-not-changed" }>
-  | Readonly<{ kind: "implementation-files-changed"; artifacts: NonEmpty<string> }>;
+  | Readonly<{ kind: "implementation-files-changed"; artifacts: NonEmpty<string> }>
+  /** No trusted run after the last test-file write passed the scope's test files (ADR-0106). */
+  | Readonly<{ kind: "test-files-pass-unproven"; gap: TestFilesPassGap }>;
 
 /** The base ProofFailure kinds whose minted `proof:` labels mark a retry
  *  receipt as terminal attestation drift. `satisfies` binds each entry to a
@@ -535,7 +571,10 @@ export type ProofEvidence =
   | Readonly<{ kind: "behaviour-preserved"; basis: BehaviourPreservedBasis }>
   /** The declared test files that changed since the reopening, in obligation order. */
   | Readonly<{ kind: "test-files-changed"; changed: NonEmpty<string> }>
-  | Readonly<{ kind: "implementation-files-unchanged" }>;
+  | Readonly<{ kind: "implementation-files-unchanged" }>
+  /** The first passing run after the epoch's last write to a scope test file,
+   *  and that file, or null when the epoch wrote none (ADR-0106). */
+  | Readonly<{ kind: "test-files-pass"; run: RunRef; lastTestWrite: string | null }>;
 
 /**
  * Why a Distill Task's attempt is known to have preserved behaviour
@@ -620,24 +659,18 @@ const normalizedPaths = (paths: readonly string[]): readonly string[] =>
  *
  * A tests-only scope (ADR-0093) replaces the new-test, I6 and declared-artifact
  * obligations with its two: a test file changed and no implementation file
- * changed since the reopening. The regression requirement still follows the
- * policy; Task Reopening refuses a tests-only reopening whose policy waives it.
+ * changed since the reopening. Its passing-tests proof is
+ * `testsOnlyPassProof`'s: `regression-test-pass` when the policy requires
+ * regression, `test-files-pass` over the scope's test files when it waives it
+ * (ADR-0106), never both.
  */
 export function deriveProofObligations(input: ProofObligationInput): NonEmpty<ProofObligation> {
   const artifacts = normalizedPaths(input.declaredArtifacts);
   const policy = input.verificationPolicy ?? verificationPolicyFromLegacy(input.newTestsRequired);
   const regression: readonly ProofObligation[] = requiresRegression(policy)
-    ? [Object.freeze({ kind: "regression-test-pass" as const })]
+    ? [REGRESSION_OBLIGATION]
     : [];
-  if (input.testsOnly !== undefined) {
-    const { testFiles, implementationFiles, reopening } = input.testsOnly;
-    return nonEmptyOf<ProofObligation>(
-      Object.freeze({ kind: "task-completed" }),
-      ...regression,
-      Object.freeze({ kind: "test-files-changed", testFiles: mapNonEmpty(testFiles, (file) => file), reopening }),
-      Object.freeze({ kind: "implementation-files-unchanged", implementationFiles: Object.freeze([...implementationFiles]) }),
-    );
-  }
+  if (input.testsOnly !== undefined) return testsOnlyObligations(input.testsOnly, policy);
   const expectation = input.declaredArtifactExpectation;
   const tail: ProofObligation[] = [
     ...regression,
@@ -651,6 +684,21 @@ export function deriveProofObligations(input: ProofObligationInput): NonEmpty<Pr
     ...scopeObligations(expectation, artifacts),
   ];
   return nonEmptyOf(Object.freeze({ kind: "task-completed" }), ...tail);
+}
+
+/** A tests-only scope's Proof: completion, its passing-tests proof, then its two scope obligations. */
+function testsOnlyObligations(scope: TestsOnlyScope, policy: VerificationPolicy): NonEmpty<ProofObligation> {
+  const testFiles = mapNonEmpty(scope.testFiles, (file) => file);
+  const passProof = testsOnlyPassProof(policy);
+  const passes: ProofObligation = passProof.kind === "regression-test-pass"
+    ? REGRESSION_OBLIGATION
+    : Object.freeze({ kind: "test-files-pass", testFiles });
+  return nonEmptyOf<ProofObligation>(
+    Object.freeze({ kind: "task-completed" }),
+    passes,
+    Object.freeze({ kind: "test-files-changed", testFiles, reopening: scope.reopening }),
+    Object.freeze({ kind: "implementation-files-unchanged", implementationFiles: Object.freeze([...scope.implementationFiles]) }),
+  );
 }
 
 /** The obligations the declared artifacts owe under one expectation, in artifact order. */
@@ -903,6 +951,43 @@ const evaluateImplementationFilesUnchanged = (
       });
 };
 
+const TEST_FILES_PASS_LEDGER_UNAVAILABLE: TestFilesPassObservation = Object.freeze({
+  kind: "unproven",
+  gap: Object.freeze({ kind: "ledger-unavailable" }),
+});
+
+/**
+ * The `test-files-pass` arm (ADR-0106): the shell's judgment of the attempt
+ * epoch over the obligation's test files (`judgeTestFilesPass`). A passing run
+ * is the evidence; any gap is the failure, named. No observation at all is
+ * `ledger-unavailable`.
+ */
+const evaluateTestFilesPass = (
+  obligation: TestFilesPassObligation,
+  observation: TestFilesPassObservation = TEST_FILES_PASS_LEDGER_UNAVAILABLE,
+): EvaluatedProofResult => {
+  switch (observation.kind) {
+    case "passed":
+      return Object.freeze({
+        state: "satisfied",
+        obligation,
+        evidence: Object.freeze({ kind: "test-files-pass", run: observation.run, lastTestWrite: observation.lastTestWrite }),
+      });
+    case "unproven":
+      return Object.freeze({
+        state: "failed",
+        obligation,
+        failure: Object.freeze({ kind: "test-files-pass-unproven", gap: observation.gap }),
+      });
+    default:
+      return assertNever(observation);
+  }
+};
+
+function assertNever(value: never): never {
+  throw new Error(`unreachable proof variant: ${JSON.stringify(value)}`);
+}
+
 const evaluateOne = (
   obligation: ProofObligation,
   observed: ObservedProofEvidence,
@@ -976,6 +1061,10 @@ const evaluateOne = (
       return evaluateTestFilesChanged(obligation, observed);
     case "implementation-files-unchanged":
       return evaluateImplementationFilesUnchanged(obligation, observed);
+    case "test-files-pass":
+      return evaluateTestFilesPass(obligation, observed.testFilesPass);
+    default:
+      return assertNever(obligation);
   }
 };
 
@@ -993,6 +1082,11 @@ export function testsOnlyScopeOfProof(obligations: readonly ProofObligation[]): 
   return tests === undefined || implementations === undefined
     ? null
     : Object.freeze({ testFiles: tests.testFiles, implementationFiles: implementations, reopening: tests.reopening });
+}
+
+/** The `test-files-pass` obligation a Proof owes (ADR-0106), or null: what the settlement shell judges the ledger for. */
+export function owedTestFilesPass(obligations: readonly ProofObligation[]): TestFilesPassObligation | null {
+  return obligations.find((obligation): obligation is TestFilesPassObligation => obligation.kind === "test-files-pass") ?? null;
 }
 
 /** Whether a Proof was derived under a tests-only scope (ADR-0093). */
@@ -1118,7 +1212,13 @@ export function parseProofObligation(raw: unknown, path = "obligation"): ProofPa
         : implementationFiles;
     });
   }
-  return fail([`${path}.kind must be task-completed, regression-test-pass, new-tests, red-then-green, attempt-scope-attested, declared-artifact-changed, declared-artifact-attested, behaviour-preserved, test-files-changed, or implementation-files-unchanged`]);
+  if (raw.kind === "test-files-pass") {
+    return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "testFiles"], () => {
+      const testFiles = parseNonEmptyDistinctPaths(raw.testFiles, `${path}.testFiles`);
+      return testFiles.ok ? ok(Object.freeze({ kind: "test-files-pass", testFiles: testFiles.value })) : testFiles;
+    });
+  }
+  return fail([`${path}.kind must be task-completed, regression-test-pass, new-tests, red-then-green, attempt-scope-attested, declared-artifact-changed, declared-artifact-attested, behaviour-preserved, test-files-changed, implementation-files-unchanged, or test-files-pass`]);
 }
 
 /** An array of distinct non-empty paths, in the order given (possibly empty). */
@@ -1337,6 +1437,91 @@ function parseRedThenGreenObservation(
   return fail([`${path}.kind must be shown or unproven`]);
 }
 
+type TestFilesPassFacts = Readonly<{ run: RunRef; lastTestWrite: string | null }>;
+
+/** The passing run and the last test write it followed (null: the epoch wrote no scope test file). */
+function parseTestFilesPassFacts(raw: Record<string, unknown>, path: string): ProofParseResult<TestFilesPassFacts> {
+  const run = parseRunRef(raw.run, `${path}.run`);
+  const lastTestWrite = raw.lastTestWrite === null ? ok(null) : parseNonEmptyString(raw.lastTestWrite, `${path}.lastTestWrite`);
+  if (!run.ok || !lastTestWrite.ok) {
+    return fail([
+      ...(run.ok ? [] : run.errors),
+      ...(lastTestWrite.ok ? [] : [`${path}.lastTestWrite must be a non-empty string or null`]),
+    ]);
+  }
+  return ok(Object.freeze({ run: run.value, lastTestWrite: lastTestWrite.value }));
+}
+
+/** A gap that names one scope test file in one run, with the facts the parse below it adds. */
+function parseTestFileGap(
+  raw: Record<string, unknown>,
+  path: string,
+  extraKeys: readonly string[],
+  build: (run: RunRef, file: string) => ProofParseResult<TestFileGap>,
+): ProofParseResult<TestFilesPassGap> {
+  return parseExactRecordArm<TestFilesPassGap>(raw, path, ["kind", "run", "file", ...extraKeys], () => {
+    const run = parseRunRef(raw.run, `${path}.run`);
+    const file = parseNonEmptyString(raw.file, `${path}.file`);
+    return run.ok && file.ok ? build(run.value, file.value) : fail([...(run.ok ? [] : run.errors), ...(file.ok ? [] : file.errors)]);
+  });
+}
+
+const isNonNegativeSafeInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function parseTestFilesPassGap(raw: unknown, path = "gap"): ProofParseResult<TestFilesPassGap> {
+  if (!isRecord(raw)) return fail([`${path} must be an object`]);
+  // `raw.kind` is wire data, an open domain: `.otherwise` names the unknown kind.
+  return match(raw.kind)
+    .returnType<ProofParseResult<TestFilesPassGap>>()
+    .with("ledger-unavailable", (kind) =>
+      parseExactRecordArm<TestFilesPassGap>(raw, path, ["kind"], () => ok(Object.freeze({ kind }))))
+    .with("run-missing", (kind) =>
+      parseExactRecordArm<TestFilesPassGap>(raw, path, ["kind", "untrustedOnly"], () =>
+        typeof raw.untrustedOnly === "boolean"
+          ? ok(Object.freeze({ kind, untrustedOnly: raw.untrustedOnly }))
+          : fail([`${path}.untrustedOnly must be a boolean`])))
+    .with("run-before-last-test-write", (kind) =>
+      parseExactRecordArm<TestFilesPassGap>(raw, path, ["kind", "lastTestWrite"], () => {
+        const lastTestWrite = parseNonEmptyString(raw.lastTestWrite, `${path}.lastTestWrite`);
+        return lastTestWrite.ok ? ok(Object.freeze({ kind, lastTestWrite: lastTestWrite.value })) : lastTestWrite;
+      }))
+    .with(P.union("test-file-not-collected", "test-file-collection-error", "test-file-ran-no-tests"), (kind) =>
+      parseTestFileGap(raw, path, [], (run, file) => ok(Object.freeze({ kind, run, file }))))
+    .with("test-file-failed", (kind) =>
+      parseTestFileGap(raw, path, ["failed"], (run, file) =>
+        isNonNegativeSafeInteger(raw.failed) && raw.failed > 0
+          ? ok(Object.freeze({ kind, run, file, failed: raw.failed }))
+          : fail([`${path}.failed must be a positive safe integer`])))
+    .with("runner-exit-nonzero", (kind) =>
+      parseExactRecordArm<TestFilesPassGap>(raw, path, ["kind", "run", "exit"], () => {
+        const run = parseRunRef(raw.run, `${path}.run`);
+        const exitValid = typeof raw.exit === "number" && Number.isSafeInteger(raw.exit) && raw.exit !== 0;
+        if (!run.ok || !exitValid) {
+          return fail([...(run.ok ? [] : run.errors), ...(exitValid ? [] : [`${path}.exit must be a non-zero safe integer`])]);
+        }
+        return ok(Object.freeze({ kind, run: run.value, exit: raw.exit as number }));
+      }))
+    .otherwise(() => fail([`${path}.kind is not a recognized test-files-pass gap`]));
+}
+
+function parseTestFilesPassObservation(raw: unknown, path = "testFilesPass"): ProofParseResult<TestFilesPassObservation> {
+  if (!isRecord(raw)) return fail([`${path} must be an object`]);
+  if (raw.kind === "passed") {
+    return parseExactRecordArm<TestFilesPassObservation>(raw, path, ["kind", "run", "lastTestWrite"], () => {
+      const facts = parseTestFilesPassFacts(raw, path);
+      return facts.ok ? ok(Object.freeze({ kind: "passed", ...facts.value })) : facts;
+    });
+  }
+  if (raw.kind === "unproven") {
+    return parseExactRecordArm<TestFilesPassObservation>(raw, path, ["kind", "gap"], () => {
+      const gap = parseTestFilesPassGap(raw.gap, `${path}.gap`);
+      return gap.ok ? ok(Object.freeze({ kind: "unproven", gap: gap.value })) : gap;
+    });
+  }
+  return fail([`${path}.kind must be passed or unproven`]);
+}
+
 function parseConformanceViolation(raw: unknown, path: string): ProofParseResult<ConformanceViolation> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
   return parseExactRecordArm(raw, path, ["subject", "reason", "remedy"], () => {
@@ -1469,7 +1654,7 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     "observed proof evidence",
     [
       "taskCompleted", "testResult", "filesModified", "newTestsWritten", "newTestEvidence", "redThenGreen",
-      "contractTask", "restoredAfter",
+      "testFilesPass", "contractTask", "restoredAfter",
     ],
     () => ok(true),
   );
@@ -1483,6 +1668,8 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
   }
   const redThenGreen = raw.redThenGreen === undefined ? undefined : parseRedThenGreenObservation(raw.redThenGreen);
   if (redThenGreen !== undefined && !redThenGreen.ok) errors.push(...redThenGreen.errors);
+  const testFilesPass = raw.testFilesPass === undefined ? undefined : parseTestFilesPassObservation(raw.testFilesPass);
+  if (testFilesPass !== undefined && !testFilesPass.ok) errors.push(...testFilesPass.errors);
   const contractTask = parseContractTaskObservation(raw.contractTask);
   if (!contractTask.ok) errors.push(...contractTask.errors);
 
@@ -1504,6 +1691,7 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     ...(typeof raw.newTestsWritten === "boolean" ? { newTestsWritten: raw.newTestsWritten } : {}),
     ...(typeof raw.newTestEvidence === "string" ? { newTestEvidence: raw.newTestEvidence } : {}),
     ...(redThenGreen?.ok ? { redThenGreen: redThenGreen.value } : {}),
+    ...(testFilesPass?.ok ? { testFilesPass: testFilesPass.value } : {}),
     contractTask: contractTask.value,
     ...changes.value,
   }));
@@ -1546,6 +1734,11 @@ export function parseProofFailure(raw: unknown, path = "failure"): ProofParseRes
       return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "gap"], () => {
         const gap = parseRedThenGreenGap(raw.gap, `${path}.gap`);
         return gap.ok ? ok(Object.freeze({ kind: "red-then-green-unproven", gap: gap.value })) : gap;
+      });
+    case "test-files-pass-unproven":
+      return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "gap"], () => {
+        const gap = parseTestFilesPassGap(raw.gap, `${path}.gap`);
+        return gap.ok ? ok(Object.freeze({ kind: "test-files-pass-unproven", gap: gap.value })) : gap;
       });
     default:
       return parseArtifactProofFailure(raw, path);
@@ -1690,6 +1883,12 @@ export function parseProofEvidence(raw: unknown, path = "evidence"): ProofParseR
       return basis.ok ? ok(Object.freeze({ kind: "behaviour-preserved", basis: basis.value })) : basis;
     });
   }
+  if (raw.kind === "test-files-pass") {
+    return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "run", "lastTestWrite"], () => {
+      const facts = parseTestFilesPassFacts(raw, path);
+      return facts.ok ? ok(Object.freeze({ kind: "test-files-pass", ...facts.value })) : facts;
+    });
+  }
   return fail([`${path}.kind is not recognized proof evidence`]);
 }
 
@@ -1701,49 +1900,83 @@ const REGRESSION_FAILURE_KINDS: readonly ProofFailure["kind"][] = Object.freeze(
   "untrusted-regression-pass",
 ]);
 
+/** Whether every scope test file a test-files-pass gap names is one of the obligation's. */
+function testFilesPassGapWithin(gap: TestFilesPassGap, testFiles: readonly string[]): boolean {
+  switch (gap.kind) {
+    case "test-file-not-collected":
+    case "test-file-collection-error":
+    case "test-file-failed":
+    case "test-file-ran-no-tests":
+      return testFiles.includes(gap.file);
+    case "run-before-last-test-write":
+      return testFiles.includes(gap.lastTestWrite);
+    case "run-missing":
+    case "runner-exit-nonzero":
+    case "ledger-unavailable":
+      return true;
+    default:
+      return assertNever(gap);
+  }
+}
+
+/** Whether a failed result's failure is one its obligation can produce, over that obligation's own files. */
+function failureMatchesObligation(result: Extract<EvaluatedProofResult, { state: "failed" }>): boolean {
+  switch (result.obligation.kind) {
+    case "task-completed":
+      return result.failure.kind === "task-not-completed";
+    case "regression-test-pass":
+      return REGRESSION_FAILURE_KINDS.includes(result.failure.kind);
+    case "new-tests":
+      return result.failure.kind === "new-tests-not-observed";
+    case "red-then-green":
+      return result.failure.kind === "red-then-green-unproven";
+    case "attempt-scope-attested":
+      return result.failure.kind === "attempt-scope-drifted";
+    case "declared-artifact-changed":
+      return (result.failure.kind === "declared-artifact-not-changed" ||
+          result.failure.kind === "declared-artifact-contract-violated")
+        && result.failure.artifact === result.obligation.artifact;
+    case "declared-artifact-attested":
+      return result.failure.kind === "declared-artifact-drifted"
+        && result.failure.artifact === result.obligation.artifact;
+    case "behaviour-preserved":
+      return REGRESSION_FAILURE_KINDS.includes(result.failure.kind) ||
+        result.failure.kind === "declared-artifact-contract-violated";
+    case "test-files-changed":
+      return result.failure.kind === "test-files-not-changed";
+    case "implementation-files-unchanged": {
+      const { implementationFiles } = result.obligation;
+      return result.failure.kind === "implementation-files-changed" &&
+        result.failure.artifacts.every((artifact) => implementationFiles.includes(artifact));
+    }
+    case "test-files-pass":
+      return result.failure.kind === "test-files-pass-unproven" &&
+        testFilesPassGapWithin(result.failure.gap, result.obligation.testFiles);
+    default:
+      return assertNever(result.obligation);
+  }
+}
+
+/** Whether a satisfied result's evidence is its obligation's kind, over that obligation's own files. */
+function evidenceMatchesObligation(result: Extract<EvaluatedProofResult, { state: "satisfied" }>): boolean {
+  if (result.obligation.kind !== result.evidence.kind) return false;
+  if (result.obligation.kind === "test-files-changed" && result.evidence.kind === "test-files-changed") {
+    const { testFiles } = result.obligation;
+    return result.evidence.changed.every((file) => testFiles.includes(file));
+  }
+  if (result.obligation.kind === "test-files-pass" && result.evidence.kind === "test-files-pass") {
+    const write = result.evidence.lastTestWrite;
+    return write === null || result.obligation.testFiles.includes(write);
+  }
+  return (result.obligation.kind !== "declared-artifact-changed" &&
+      result.obligation.kind !== "declared-artifact-attested")
+    || (result.evidence.kind === result.obligation.kind
+      && result.obligation.artifact === result.evidence.artifact);
+}
+
 const resultMatchesObligation = (result: ProofObligationResult): boolean => {
-  if (result.state === "failed") {
-    switch (result.obligation.kind) {
-      case "task-completed":
-        return result.failure.kind === "task-not-completed";
-      case "regression-test-pass":
-        return REGRESSION_FAILURE_KINDS.includes(result.failure.kind);
-      case "new-tests":
-        return result.failure.kind === "new-tests-not-observed";
-      case "red-then-green":
-        return result.failure.kind === "red-then-green-unproven";
-      case "attempt-scope-attested":
-        return result.failure.kind === "attempt-scope-drifted";
-      case "declared-artifact-changed":
-        return (result.failure.kind === "declared-artifact-not-changed" ||
-            result.failure.kind === "declared-artifact-contract-violated")
-          && result.failure.artifact === result.obligation.artifact;
-      case "declared-artifact-attested":
-        return result.failure.kind === "declared-artifact-drifted"
-          && result.failure.artifact === result.obligation.artifact;
-      case "behaviour-preserved":
-        return REGRESSION_FAILURE_KINDS.includes(result.failure.kind) ||
-          result.failure.kind === "declared-artifact-contract-violated";
-      case "test-files-changed":
-        return result.failure.kind === "test-files-not-changed";
-      case "implementation-files-unchanged": {
-        const { implementationFiles } = result.obligation;
-        return result.failure.kind === "implementation-files-changed" &&
-          result.failure.artifacts.every((artifact) => implementationFiles.includes(artifact));
-      }
-    }
-  }
-  if (result.state === "satisfied") {
-    if (result.obligation.kind !== result.evidence.kind) return false;
-    if (result.obligation.kind === "test-files-changed" && result.evidence.kind === "test-files-changed") {
-      const { testFiles } = result.obligation;
-      return result.evidence.changed.every((file) => testFiles.includes(file));
-    }
-    return (result.obligation.kind !== "declared-artifact-changed" &&
-        result.obligation.kind !== "declared-artifact-attested")
-      || (result.evidence.kind === result.obligation.kind
-        && result.obligation.artifact === result.evidence.artifact);
-  }
+  if (result.state === "failed") return failureMatchesObligation(result);
+  if (result.state === "satisfied") return evidenceMatchesObligation(result);
   // `pending` — no evidence and no failure to disagree with the obligation, so
   // the pair matches vacuously. Named explicitly: as a bare trailing `return
   // true` this also caught any `failed` result whose obligation kind the switch

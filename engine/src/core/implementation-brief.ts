@@ -44,6 +44,7 @@ import type { OwnerObligation } from "./owner-verification/types";
 import { contractRole, coveredAnchors, frozenPaths, type AcceptanceContract } from "./acceptance-contract";
 import { redThenGreenDuty } from "./implementation-application";
 import { deriveImplementationRetryDisposition } from "./implementation-retry";
+import { testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
 import { isRedThenGreenFailureKind } from "./red-then-green";
 import type { RedThenGreenFailureKind, TestFileClassification } from "./red-then-green-types";
 import { restoreScope, type RestoreScope } from "./i6-restore-scope";
@@ -258,14 +259,25 @@ const DISTILL_PASS_WAIVER =
 
 /**
  * What a tests-only reopening (ADR-0093) does to the policy lines above it:
- * the Proof it derived owes no `new_tests` observation and no I6 order. The
- * files and the full statement are in the dispatch's tests-only appendix.
+ * the Proof it derived owes no `new_tests` observation and no I6 order, and
+ * its passing-tests proof is `testsOnlyPassProof`'s: the regression run, or,
+ * under a regression waiver, a passing engine run of its test files
+ * (ADR-0106). The files and the full statement are in the dispatch's
+ * tests-only appendix.
  */
-const TESTS_ONLY_REOPENING =
-  "**Reopened for tests only (ADR-0093) — BINDING.** This attempt's Proof replaces `new_tests` and I6 with three obligations: " +
-  "at least one of your test files changed since the reopening, none of your implementation files changed since it, and your " +
-  "tests pass (regression). No red-then-green order is owed, and any write to an implementation file fails the attempt. The " +
-  "Implementation Retry Context lists both sets of files.";
+function testsOnlyReopeningLine(passProof: TestsOnlyPassProof): string {
+  const passes = match(passProof)
+    .with({ kind: "regression-test-pass" }, () => "your tests pass (regression)")
+    .with({ kind: "test-files-pass" }, ({ waiver }) =>
+      `your test files pass (\`test-files-pass\`): regression is waived (\`${waiver}\`), so the full suite is not owed, but a ` +
+      "trusted test run after your last edit to your test files must collect each of them, run at least one test in each, fail " +
+      "none and exit 0. The waiver never excuses that run")
+    .exhaustive();
+  return "**Reopened for tests only (ADR-0093) — BINDING.** This attempt's Proof replaces `new_tests` and I6 with three obligations: " +
+    `at least one of your test files changed since the reopening, none of your implementation files changed since it, and ${passes}. ` +
+    "No red-then-green order is owed, and any write to an implementation file fails the attempt. The " +
+    "Implementation Retry Context lists both sets of files.";
+}
 
 /** The Verification Policy section: each arm, then what an engine-only waiver or a tests-only reopening means for this Task. */
 function verificationPolicyLines(policy: VerificationPolicy, testsOnly: boolean): readonly string[] {
@@ -274,7 +286,7 @@ function verificationPolicyLines(policy: VerificationPolicy, testsOnly: boolean)
     `- regression: ${requirementRendering(policy.regression)}`,
     `- new_tests: ${requirementRendering(policy.newTests)}`,
     ...(distillPass ? ["", DISTILL_PASS_WAIVER] : []),
-    ...(testsOnly ? ["", TESTS_ONLY_REOPENING] : []),
+    ...(testsOnly ? ["", testsOnlyReopeningLine(testsOnlyPassProof(policy))] : []),
   ];
 }
 

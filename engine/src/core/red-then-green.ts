@@ -54,7 +54,13 @@ type EpochReading = Readonly<{
   holdsUntrustedRun: boolean;
 }>;
 
-function attributedResults(
+/**
+ * A run's recorded per-file results attributed to the declared `testFiles`
+ * (INV-5), keyed by the declared file, or null for a run whose report records
+ * no per-file results. A declared file the report did not list has no entry.
+ * The test-files-pass judge (`test-files-pass.ts`) reads runs through it too.
+ */
+export function attributedResults(
   run: TestRunFact,
   testFiles: readonly string[],
   repositoryRoot: string,
