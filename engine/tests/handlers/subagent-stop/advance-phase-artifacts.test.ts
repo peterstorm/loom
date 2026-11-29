@@ -101,9 +101,11 @@ describe("advance-phase artifact authority", () => {
     });
   });
 
-  it("records the run's own spec.md and advances on it", async () => {
+  it("records the run's own spec.md by its project-relative path and advances on it", async () => {
     const session = `artifact-own-${process.pid}-${Date.now()}`;
     const specDir = ".claude/specs/2026-08-29-own";
+    // The transcript names the write by its absolute path; the graph must not
+    // keep that spelling, or the run cannot move to another checkout (ADR-0107).
     const specPath = plantSpec(specDir);
     const transcript = join(tmpDir, "transcript.jsonl");
     writeFileSync(transcript, writeLine(specPath));
@@ -113,7 +115,35 @@ describe("advance-phase artifact authority", () => {
       expect(result).toMatchObject({ kind: "passthrough" });
       expect(JSON.parse(readFileSync(join(tmpDir, `${session}.json`), "utf-8"))).toMatchObject({
         current_phase: "architecture",
-        spec_file: specPath,
+        spec_file: `${specDir}/spec.md`,
+        phase_artifacts: { specify: `${specDir}/spec.md` },
+      });
+    });
+  });
+
+  it("records an architecture agent's absolute plan write project-relative in plan_file and phase_artifacts", async () => {
+    const session = `artifact-plan-${process.pid}-${Date.now()}`;
+    const specDir = ".claude/specs/2026-11-26-thing";
+    // Not the slug name: only the transcript can name this plan.
+    const plan = ".claude/plans/2026-11-26-thing-no-mail.md";
+    mkdirSync(join(tmpDir, ".claude/plans"), { recursive: true });
+    writeFileSync(join(tmpDir, plan), "# plan\n");
+    const transcript = join(tmpDir, "transcript.jsonl");
+    writeFileSync(transcript, writeLine(join(tmpDir, plan)));
+    const state = mkState({ current_phase: "architecture", spec_dir: specDir, skipped_phases: ["plan-alignment"] });
+
+    await withPhaseState(session, state, async () => {
+      const result = await advancePhaseHandler(JSON.stringify({
+        session_id: session,
+        agent_id: "architecture-artifact-agent",
+        agent_type: "architecture-agent",
+        agent_transcript_path: transcript,
+      }), []);
+      expect(result).toMatchObject({ kind: "passthrough" });
+      expect(JSON.parse(readFileSync(join(tmpDir, `${session}.json`), "utf-8"))).toMatchObject({
+        current_phase: "decompose",
+        plan_file: plan,
+        phase_artifacts: { architecture: plan },
       });
     });
   });

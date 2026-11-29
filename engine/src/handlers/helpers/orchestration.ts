@@ -33,6 +33,7 @@
  *   helper orchestration add-dependency --task <task-id> --on <task-id> [--on <task-id>]... --reason <text>
  *   helper orchestration amend-export-binding --task <task-id> --file <path> --export <name>
  *                               (--drop | --rebind <newName>) --reason <text>
+ *   helper orchestration relocate-phase-artifacts --from <former project root> --reason <text>
  *   helper orchestration add-task --file <path>... [--sealed-file <path>]... [--depends-on <task-id>]...
  *                               [--before <task-id>]... --description <text> --reason <text>
  *                               [--agent <agent>] [--new-tests required|existing-tests-sufficient]
@@ -220,6 +221,7 @@ import { reopenTaskOperation } from "./reopen-task";
 import { rescopeTaskOperation } from "./rescope-task";
 import { addDependencyOperation } from "./add-dependency";
 import { amendExportBindingOperation } from "./amend-export-binding";
+import { relocatePhaseArtifactsOperation } from "./relocate-phase-artifacts";
 import { adoptEngineRunTestsOperation } from "./adopt-engine-run-tests";
 import { adoptEngineRevisionOperation } from "./adopt-engine-revision";
 import { addTaskOperation, withdrawTaskOperation } from "./task-addition-operations";
@@ -259,6 +261,10 @@ const OPERATOR_OPERATIONS_USAGE: readonly string[] = [
   "          (drops one export of the Export Binding of a file a pending Task lists, or renames it keeping its frozen alias,",
   "          when the plan bound something the design cannot implement; a dropped export owes no conformance, and dropping",
   "          the last one unbinds the file, whose engine skeleton is then the Task's own code to replace; audited and idempotent)",
+  "  relocate-phase-artifacts --from <former project root> --reason <text>",
+  "          (re-anchors the spec, plan and phase artifact paths a TaskGraph recorded as absolute paths under another checkout",
+  "          or machine, as paths relative to this one; each must name a file here; refused while a Wave Gate run is live;",
+  "          audited and idempotent)",
   "  add-task --file <path> [--file <path>]... [--sealed-file <path>]... [--depends-on <task-id>]... [--before <task-id>]...",
   "          --description <text> --reason <text> [--agent <implementation agent>] [--new-tests required|existing-tests-sufficient]",
   "          (appends a Task to the active Wave; it waits for each --depends-on Task, and each pending --before Task of the Wave waits for it;",
@@ -1943,6 +1949,7 @@ const TASK_GRAPH_OPERATIONS = Object.freeze({
   "rescope-task": rescopeTaskOperation,
   "add-dependency": addDependencyOperation,
   "amend-export-binding": amendExportBindingOperation,
+  "relocate-phase-artifacts": relocatePhaseArtifactsOperation,
   "add-task": addTaskOperation,
   "withdraw-task": withdrawTaskOperation,
   "adopt-engine-run-tests": adoptEngineRunTestsOperation,

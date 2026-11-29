@@ -207,15 +207,18 @@ again, the I6 red-then-green order included. When new or strengthened tests
 close the Finding (a surviving mutant, an uncovered case), reopen with `--needs
 tests`. That attempt's Proof owes three things measured from the bytes the
 Task's files held at the reopening: a changed test file, no changed
-implementation file, and passing tests. It owes no red-then-green order, and an
+implementation file, and passing tests: the regression run, or, when the Task's
+policy waives regression, `test-files-pass`, a trusted run after the last test
+edit that collects every scope test file, runs at least one test in each, fails
+none and exits 0 (ADR-0106). It owes no red-then-green order, and an
 implementation file whose bytes differ from the reopening's when the attempt
 finishes fails it as `implementation-files-changed`. The dispatch tells the
 implementer which files are off limits. The reviewers and the
 Owner Verification that raised the Finding re-check it at the fresh Wave Gate.
 
 `--needs tests` refuses a Distill Task, an Acceptance Contract writer, a Task
-whose policy waives regression or whose `file_list` names no test file, and a
-TaskGraph frozen before the Test-File Classification. Repeating the reopening
+whose `file_list` names no test file, and a TaskGraph frozen before the
+Test-File Classification. Repeating the reopening
 with other `--needs` while its Tasks still await their attempt is refused
 (`needs-conflict`). The scope lasts through a retry and ends when the lineage
 settles `implemented` or escalates. An escalated tests-only Task becomes a full

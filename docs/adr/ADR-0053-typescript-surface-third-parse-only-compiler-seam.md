@@ -8,6 +8,8 @@ INV-1 now names three TypeScript compiler API seams instead of two. Everything e
 the parse-only contract, one seam list with three enforcement points, the exact-specifier grant, the test
 exemption and the `^5.9.0` runtime dependency.
 
+Amended by [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) (2026-11-29): a TypeScript alias whose type is a type literal of call signatures only (overloads) binds, and only an alias's own type parameters make it generic; a call signature's own do not. Where this record says generic TypeScript function aliases are refused, read ADR-0108.
+
 ## Context
 G2 has to read the declarations in TypeScript files, which neither existing seam does:
 

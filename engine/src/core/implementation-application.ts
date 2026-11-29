@@ -42,6 +42,7 @@ import {
   type RedThenGreenEra,
 } from "./proof-obligations";
 import type { RedThenGreenObservation } from "./red-then-green-types";
+import type { TestFilesPassObservation } from "./test-files-pass";
 import { invalidateTaskReview } from "./review-output";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { isUntouchedSkeleton } from "./skeleton/outcomes";
@@ -353,6 +354,10 @@ export type IncomingImplementationEvidence = Readonly<{
   /** The I6 judgment over the attempt epoch, present exactly when the Task
    *  owes `red-then-green` and the settlement shell judged its ledger. */
   redThenGreen?: RedThenGreenObservation;
+  /** The test-files-pass judgment over the attempt epoch (ADR-0106), present
+   *  exactly when the Task's Proof owes `test-files-pass` and the settlement
+   *  shell judged its ledger. */
+  testFilesPass?: TestFilesPassObservation;
   /** The settlement shell's one observation of the Task against the
    *  Acceptance Contracts: its conformance verdict (AD-5) and the frozen
    *  paths of the contracts it writes that hold a regular file (ADR-0104).
@@ -767,6 +772,7 @@ export function settleObservedImplementation(
       newTestsWritten: normalized.newTests.written,
       newTestEvidence: normalized.newTests.evidence,
       ...(incoming.redThenGreen === undefined ? {} : { redThenGreen: incoming.redThenGreen }),
+      ...(incoming.testFilesPass === undefined ? {} : { testFilesPass: incoming.testFilesPass }),
       contractTask: incoming.contractTask,
       ...(incoming.restoredAfter === undefined ? {} : { restoredAfter: incoming.restoredAfter }),
     },
