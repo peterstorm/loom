@@ -1106,7 +1106,7 @@ export type PhaseArtifactRewrite = Readonly<{
 
 /**
  * Immutable audit of one Phase Artifact relocation
- * (`helper orchestration relocate-phase-artifacts`, ADR-0106): the absolute
+ * (`helper orchestration relocate-phase-artifacts`, ADR-0107): the absolute
  * root the TaskGraph's artifact paths were recorded under, the operator's
  * reason, and every path rewritten to its project-relative form. Not a plan
  * edit: it names no Wave or Task. Kept by re-population, whose plan and spec
@@ -1636,7 +1636,7 @@ export interface TaskGraph {
   /** Operator-authored spec text changes (`helper amend-spec`, ADR-0087). Dropped by re-population. */
   readonly spec_amendments?: readonly SpecAmendment[];
   /** Phase Artifact paths re-anchored after the checkout moved
-   *  (`orchestration relocate-phase-artifacts`, ADR-0106), oldest first. Kept
+   *  (`orchestration relocate-phase-artifacts`, ADR-0107), oldest first. Kept
    *  by re-population. */
   readonly phase_artifact_relocations?: readonly PhaseArtifactRelocation[];
   /**

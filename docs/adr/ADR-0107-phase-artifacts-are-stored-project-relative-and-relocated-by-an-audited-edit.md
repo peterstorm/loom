@@ -1,4 +1,4 @@
-# ADR-0106: Phase Artifacts are stored project-relative, and relocated by an audited edit
+# ADR-0107: Phase Artifacts are stored project-relative, and relocated by an audited edit
 
 ## Status
 Accepted (2026-11-29). Enforces the rule `core/phase-artifact-paths.ts` already documented ("phase artifacts

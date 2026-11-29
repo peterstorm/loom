@@ -28,6 +28,7 @@ import {
   taskVerificationPolicy,
 } from "./verification-policy";
 import type { ProofFailure } from "./proof-obligations";
+import { describeTestFilesPassGap } from "./test-files-pass";
 import { renderProjectVerificationCoverage } from "./verification-manifest";
 import { deriveWaveCompletionSuiteReadiness } from "./wave-completion-suite-readiness";
 import type { ManifestedTaskGraph } from "./manifested-task-graph";
@@ -49,6 +50,7 @@ function proofFailureMessage(failure: ProofFailure): string {
     .with({ kind: P.union("untrusted-regression-tests-failed", "untrusted-regression-pass") },
       ({ kind, label }) => `${kind}:${label}`)
     .with({ kind: "implementation-files-changed" }, ({ kind, artifacts }) => `${kind}:${artifacts.join(",")}`)
+    .with({ kind: "test-files-pass-unproven" }, ({ kind, gap }) => `${kind}:${describeTestFilesPassGap(gap)}`)
     .with({
       kind: P.union(
         "task-not-completed", "test-result-missing", "regression-tests-failed", "new-tests-not-observed",

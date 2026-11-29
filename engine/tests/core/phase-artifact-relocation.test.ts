@@ -1,5 +1,5 @@
 /**
- * The relocation decision (ADR-0106), pure: which absolute Phase Artifact
+ * The relocation decision (ADR-0107), pure: which absolute Phase Artifact
  * paths a moved TaskGraph re-anchors, every refusal, the audit and its stored
  * grammar, and the brief's discovery message. The shell and the State File
  * round trip are pinned in tests/handlers/helpers/relocate-phase-artifacts.test.ts.

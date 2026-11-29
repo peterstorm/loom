@@ -78,7 +78,7 @@ describe("parsePhaseArtifact", () => {
 
   it("stores an absolute write inside the boundary as its project-relative path", () => {
     // An architecture agent that names its plan by absolute path must not bind
-    // the run to this checkout's location (ADR-0106).
+    // the run to this checkout's location (ADR-0107).
     expect(parsePhaseArtifact("/worktree-b/.claude/plans/2026-11-26-thing.md", SPEC_ARTIFACT_DIR, BOUNDARY))
       .toEqual({ kind: "plan", path: ".claude/plans/2026-11-26-thing.md" });
     expect(parsePhaseArtifact("/worktree-b/.claude/specs/run/spec.md", SPEC_ARTIFACT_DIR, BOUNDARY))

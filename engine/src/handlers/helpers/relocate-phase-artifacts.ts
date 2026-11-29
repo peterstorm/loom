@@ -1,5 +1,5 @@
 /**
- * `helper orchestration relocate-phase-artifacts` (ADR-0106): re-anchor the
+ * `helper orchestration relocate-phase-artifacts` (ADR-0107): re-anchor the
  * Phase Artifact paths a TaskGraph recorded as absolute paths under a former
  * checkout. A thin shell over the pure `relocatePhaseArtifacts`: observe the
  * Project Boundary, refuse while a subagent is active, then decide and commit

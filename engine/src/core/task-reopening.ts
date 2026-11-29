@@ -36,7 +36,6 @@ import type { DomainResult, NonEmpty } from "./orchestration-contract";
 import { redThenGreenScope, writtenContract, type TestsOnlyScope } from "./proof-obligations";
 import { classifyTestsOnlyScope, REOPEN_NEEDS, reopeningNeedsOf, type ReopenNeeds } from "./reopen-scope";
 import { parseTaskId, type TaskId } from "./task-id";
-import { taskVerificationPolicy } from "./verification-policy";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
 import {
   NO_TESTS_ONLY_SCOPES,
@@ -78,8 +77,7 @@ export type TaskReopeningRefusalKind =
   | "tests-only-distill-task"
   | "tests-only-contract-task"
   | "tests-only-unclassified"
-  | "tests-only-no-test-files"
-  | "tests-only-regression-waived";
+  | "tests-only-no-test-files";
 
 export type TaskReopeningRefusal = Readonly<{ kind: TaskReopeningRefusalKind; message: string }>;
 
@@ -262,10 +260,12 @@ function targetRefusal(graph: TaskGraph, request: TaskReopeningRequest): DomainR
  * first target, in request order, whose Proof could not be tests-only:
  * a Distill Task (its Proof is `behaviour-preserved`), an Acceptance Contract
  * writer (its tests stay red by contract), a TaskGraph with no frozen
- * Test-File Classification, a `file_list` with no test file, or a policy that
- * waives regression (nothing would prove the tests pass). Swept Distill Tasks
- * take no scope: they are dispatched again as distill passes. Each scope names
- * the audit this reopening appends, at the end of `task_reopening_history`.
+ * Test-File Classification, or a `file_list` with no test file. A policy that
+ * waives regression is no refusal (ADR-0106): its tests-only Proof owes
+ * `test-files-pass`, a passing run of the scope's test files, instead. Swept
+ * Distill Tasks take no scope: they are dispatched again as distill passes.
+ * Each scope names the audit this reopening appends, at the end of
+ * `task_reopening_history`.
  */
 function testsOnlyScopes(graph: TaskGraph, request: TaskReopeningRequest): DomainResult<TestsOnlyScopes, TaskReopeningRefusal> {
   if (request.needs === "implementation") return freeze({ ok: true as const, value: NO_TESTS_ONLY_SCOPES });
@@ -281,10 +281,6 @@ function testsOnlyScopes(graph: TaskGraph, request: TaskReopeningRequest): Domai
     const contract = writtenContract(writers, id);
     if (contract !== undefined) {
       return refuse("tests-only-contract-task", `${id} writes Acceptance Contract ${contract}, whose tests stay red by contract; reopen it without --needs tests`);
-    }
-    const regression = taskVerificationPolicy(task).regression;
-    if (regression.kind === "waived") {
-      return refuse("tests-only-regression-waived", `${id} waives regression (${regression.reason}), so nothing would prove the tests it adds pass; reopen it without --needs tests`);
     }
     const scope = classifyTestsOnlyScope(task.file_list ?? [], graph.verification_manifest, reopening);
     if (!scope.ok) {

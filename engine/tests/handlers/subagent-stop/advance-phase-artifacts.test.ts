@@ -105,7 +105,7 @@ describe("advance-phase artifact authority", () => {
     const session = `artifact-own-${process.pid}-${Date.now()}`;
     const specDir = ".claude/specs/2026-08-29-own";
     // The transcript names the write by its absolute path; the graph must not
-    // keep that spelling, or the run cannot move to another checkout (ADR-0106).
+    // keep that spelling, or the run cannot move to another checkout (ADR-0107).
     const specPath = plantSpec(specDir);
     const transcript = join(tmpDir, "transcript.jsonl");
     writeFileSync(transcript, writeLine(specPath));

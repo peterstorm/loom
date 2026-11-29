@@ -2620,15 +2620,16 @@ function distillTaskPerWaveError(tasks: readonly ParsedTask[]): string | null {
  * `reopen_baseline` once an attempt has registered; or, once the lineage
  * settled implemented, the scope its tests-only Proof records. Either way the
  * Task must be one a tests-only reopening could scope: no attestation, no
- * Distill Task, no Acceptance Contract writer, regression required. That the
- * scope names a tests-only reopening of this Task and matches the frozen
- * classification is proven against the TaskGraph (`testsOnlyLinkError`).
+ * Distill Task, no Acceptance Contract writer. A waived regression is allowed
+ * (ADR-0106): the obligation match below then requires `test-files-pass` in
+ * place of `regression-test-pass`. That the scope names a tests-only
+ * reopening of this Task and matches the frozen classification is proven
+ * against the TaskGraph (`testsOnlyLinkError`).
  */
 function taskTestsOnlyScope(
   t: Readonly<Record<string, unknown>>,
   proof: TaskProof,
   task: Readonly<{ id: TaskId; status: TaskStatus; fileList: readonly string[] }>,
-  verification: ParsedTaskVerificationPolicy,
   scope: RedThenGreenScope,
   label: string,
 ): ParseResult<TestsOnlyReading> {
@@ -2641,7 +2642,6 @@ function taskTestsOnlyScope(
   if (t.implementation_attestation === true) return refused("a tests-only Task cannot be in attestation mode");
   if (isDistillTask(t)) return refused("a Distill Task cannot be reopened for tests only");
   if (writtenContract(scope, task.id) !== undefined) return refused("an Acceptance Contract writer cannot be reopened for tests only");
-  if (verification.policy.regression.kind !== "required") return refused("a tests-only Task requires regression verification");
   return reading;
 }
 
@@ -2752,7 +2752,7 @@ function parseStoredLifecycle(
   }
   const proof = toParseResult(parseTaskProof(t.proof));
   if (!proof.ok) return parseErr(`${label}: invalid proof: ${proof.error}`);
-  const testsOnly = taskTestsOnlyScope(t, proof.value, { id, status, fileList }, verification, scope, label);
+  const testsOnly = taskTestsOnlyScope(t, proof.value, { id, status, fileList }, scope, label);
   if (!testsOnly.ok) return testsOnly;
   // The one expectation rule (`taskArtifactScope`): a Distill Task's stored
   // Proof must be exactly task-completed and behaviour-preserved, and a
@@ -2848,7 +2848,8 @@ function proofObligationsMatch(actual: readonly ProofObligation[], expected: rea
   return actual.length === expected.length && actual.every((obligation, obligationIndex) => {
     const derived = expected[obligationIndex];
     if (derived === undefined || obligation.kind !== derived.kind) return false;
-    if (obligation.kind === "test-files-changed" || obligation.kind === "implementation-files-unchanged") {
+    if (obligation.kind === "test-files-changed" || obligation.kind === "implementation-files-unchanged" ||
+        obligation.kind === "test-files-pass") {
       return canonicalStructuralEquals(obligation, derived);
     }
     return obligation.kind === "declared-artifact-changed" || obligation.kind === "declared-artifact-attested"

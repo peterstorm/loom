@@ -1,5 +1,5 @@
 /**
- * `orchestration relocate-phase-artifacts` (ADR-0106): re-anchor the Phase
+ * `orchestration relocate-phase-artifacts` (ADR-0107): re-anchor the Phase
  * Artifact paths a TaskGraph recorded as absolute paths under a former
  * checkout, so a run handed to another worktree or machine reads its spec and
  * plan again instead of failing every brief and gate on a path that does not
@@ -214,7 +214,7 @@ function parseRewrite(raw: unknown, label: string): DomainResult<PhaseArtifactRe
   return freeze({ ok: true as const, value: freeze({ field, before: raw.before, after }) });
 }
 
-/** One stored relocation audit (ADR-0106), rebuilt through its one constructor. */
+/** One stored relocation audit (ADR-0107), rebuilt through its one constructor. */
 export function parsePhaseArtifactRelocation(raw: unknown, label: string): DomainResult<PhaseArtifactRelocation, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${label} ${problem}` });
   if (!isExactRecord(raw, RELOCATION_FIELDS)) {

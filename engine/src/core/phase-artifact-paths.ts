@@ -158,7 +158,7 @@ export type PhaseArtifact = Readonly<{ kind: PhaseArtifactKind; path: ProjectRel
  *
  * An agent may name its write by an absolute path. Recording that verbatim
  * binds the run to one checkout's location on one machine: a run handed to
- * another machine then reads none of its artifacts (ADR-0106). The parsed
+ * another machine then reads none of its artifacts (ADR-0107). The parsed
  * path is therefore always relative to `baseDir`, whatever form was written.
  *
  * `specDir` is the run's own spec directory when it has one — a run scoped to

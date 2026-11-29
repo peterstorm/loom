@@ -67,7 +67,7 @@ The TaskGraph's single persisted form (`active_task_graph.json`), the source of 
 _Avoid_: Config, manifest, plan file
 
 **Phase Artifact**:
-A document a phase agent wrote that the TaskGraph records by path (`spec_file`, `plan_file`, a `phase_artifacts` entry). Always project-relative and resolved against the TaskGraph Project Boundary, so a run never binds to one checkout's location (ADR-0106).
+A document a phase agent wrote that the TaskGraph records by path (`spec_file`, `plan_file`, a `phase_artifacts` entry). Always project-relative and resolved against the TaskGraph Project Boundary, so a run never binds to one checkout's location (ADR-0107).
 _Avoid_: Output file, plan path (bare), deliverable
 
 **TaskGraph Population**:

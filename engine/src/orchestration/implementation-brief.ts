@@ -142,7 +142,7 @@ export function renderTaskImplementationBrief(
     }
     const projectRoot = observeTaskGraphProjectBoundary(graphPath).root;
     // A run moved from another checkout names documents that are not here;
-    // say how to re-anchor them rather than fail on the first read (ADR-0106).
+    // say how to re-anchor them rather than fail on the first read (ADR-0107).
     const foreign = foreignDocumentsRefusal(graph, projectRoot);
     if (foreign !== null) return { ok: false, error: `Task ${taskId}: ${foreign}` };
     const inProject = (path: string | null | undefined): string | null =>

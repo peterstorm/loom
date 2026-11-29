@@ -1,5 +1,5 @@
 /**
- * The `helper orchestration relocate-phase-artifacts` shell (ADR-0106) on the
+ * The `helper orchestration relocate-phase-artifacts` shell (ADR-0107) on the
  * skeleton fixture repository, end to end: the real case of a run handed to
  * another machine whose TaskGraph names its plan by the old machine's
  * absolute path. The brief refuses and names the relocation; the operator
