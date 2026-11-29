@@ -15,6 +15,9 @@ import type { PersistentRefutationPanelEvent } from "./persistent-panel";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import { VERIFICATION_RESULT_KIND } from "./security-verification";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
+import { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
+
+export { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
 
 /**
  * The extraction-only final-action wording for a reviewer retry whose route
@@ -60,43 +63,65 @@ const SUCCESSOR_STANDALONE_RETRY_RULE = [
 ].join("\n");
 
 /**
- * The admission diagnostic, surfaced on the retry spawn task.
+ * One retry appendix's fixed frame and its one joiner live in the leaf module
+ * `retry-appendix-frame.ts` — shared with the dispatch reader that may not
+ * import this module (the emission-capability seam would close a cycle). This
+ * module owns the WRITERS: every frame a retry appendix can carry.
+ */
+const rawDiagnostic = (diagnostic: string): string => diagnostic;
+const jsonDiagnostic = (diagnostic: string): string => JSON.stringify(diagnostic);
+
+/** A frame from the line blocks on either side of the diagnostic's own line:
+ *  each block joins by newline and the diagnostic sits between them after
+ *  exactly one newline, so a block's leading blank line is the blank line the
+ *  appendix opens with. */
+const lineFrame = (
+  before: readonly string[],
+  after: readonly string[],
+  encode: (diagnostic: string) => string = rawDiagnostic,
+): DiagnosticFrame => Object.freeze({
+  before: `${before.join("\n")}\n`,
+  after: `\n${after.join("\n")}`,
+  encode,
+});
+
+/**
+ * The standalone retry appendix: a current attempt states the rules the
+ *  admission enforces, an archived v1 one restates the Machine Summary and
+ *  scope contract.
  *
- * The text must NOT presume which admission rule failed. It used to name the
+ * The frame must NOT presume which admission rule failed. It used to name the
  * frozen-scope validator unconditionally, so a transcript refused for a missing
  * `### Machine Summary` block told the reviewer to fix its scope — the retried
  * agent then re-emitted the same unparseable shape and exhausted the slot. Both
- * failure classes are now stated, with the engine's own diagnostic first
- * whenever one survived to here. `route` is the issued route the attempt-2
- * render was handed; it selects the closing final action.
- *
- * Returns the appendix only — the bytes a render appends after one newline — so
- * the task text and this diagnostic cannot be joined in two different shapes.
+ * failure classes are now stated, with the engine's own diagnostic always
+ * present: the caller re-observes it from the run's durable rejection record
+ * before rendering, so an appendix with no cause is unrepresentable. `route` is
+ * the issued route the attempt-2 render was handed; it selects the closing
+ * final action.
  */
-export function standaloneRetryAppendix(
+export function standaloneRetryAppendixFrame(
   route: IssuedSpawnEmissionRoute,
-  diagnostic: string | null,
   schemaVersion: 1 | 2 | 3,
-): string {
-  if (schemaVersion !== 1) {
-    return ["", "Your previous attempt was rejected by the engine's admission check.",
-      ...(diagnostic === null ? [] : [JSON.stringify(diagnostic)]), "",
-      CURRENT_STANDALONE_RETRY_RULES, "",
-      ...(schemaVersion === 3 ? [SUCCESSOR_STANDALONE_RETRY_RULE, ""] : []),
-      `This is your final attempt. ${reviewerRetryInstruction(route)}`].join("\n");
+): DiagnosticFrame {
+  if (schemaVersion === 1) {
+    return lineFrame([
+      "", "Your previous attempt was rejected by the engine's admission check:", "",
+    ], [
+      "",
+      "Re-emit the exact required reviewer result. It must satisfy BOTH admission rules:",
+      "1. End with a `### Machine Summary` block carrying literal `CRITICAL_COUNT:` and",
+      "   `ADVISORY_COUNT:` lines and a fenced ```findings``` block — even when both counts are 0.",
+      "2. Every structured finding must name a path strictly inside the frozen scope.",
+    ]);
   }
-  const marker = diagnostic === null
-    ? ["Your previous attempt was rejected by the engine's admission check."]
-    : ["Your previous attempt was rejected by the engine's admission check:", "", diagnostic];
-  return [
-    "",
-    ...marker,
-    "",
-    "Re-emit the exact required reviewer result. It must satisfy BOTH admission rules:",
-    "1. End with a `### Machine Summary` block carrying literal `CRITICAL_COUNT:` and",
-    "   `ADVISORY_COUNT:` lines and a fenced ```findings``` block — even when both counts are 0.",
-    "2. Every structured finding must name a path strictly inside the frozen scope.",
-  ].join("\n");
+  return lineFrame([
+    "", "Your previous attempt was rejected by the engine's admission check.",
+  ], [
+    "", CURRENT_STANDALONE_RETRY_RULES, "",
+    ...(schemaVersion === 3 ? [SUCCESSOR_STANDALONE_RETRY_RULE, ""] : []),
+    `This is your final attempt. ${reviewerRetryInstruction(route)}`,
+  ], jsonDiagnostic);
 }
 
 /**
@@ -106,19 +131,15 @@ export function standaloneRetryAppendix(
  * notice that anything was refused, no reason. The engine re-asked the identical
  * question and got the identical malformed shape back, exhausting the slot and
  * terminal-blocking whole runs. Naming the defect is what makes the retry worth
- * spending. Appendix bytes only, like every other retry writer here.
+ * spending.
  */
-export function refutationRetryAppendix(diagnostic: string | null): string {
-  return [
-    "",
-    ...(diagnostic === null
-      ? ["Your previous attempt was rejected: its verdict payload could not be parsed."]
-      : ["Your previous attempt was rejected:", "", diagnostic]),
+export function refutationRetryAppendixFrame(): DiagnosticFrame {
+  return lineFrame(["", "Your previous attempt was rejected:", ""], [
     "",
     "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
     "no postscript, no code fences, no second object. Re-emit the verdict for the same",
     "criterion covering every finding id you were given.",
-  ].join("\n");
+  ]);
 }
 
 /** Deterministic rejection detail recovered from the Refutation Panel event prefix. */
@@ -133,15 +154,11 @@ export function refutationRejectionDiagnostic(event: PersistentRefutationPanelEv
  * block itself — the last hand-authored appendix — so its retry sentence and
  * the admission gate's wording could drift apart.
  */
-export function securityVerifierRetryAppendix(diagnostic: string | null): string {
-  return [
-    "",
-    "Your previous attempt was rejected:",
-    "",
-    diagnostic ?? "its result could not be admitted",
+export function securityVerifierRetryAppendixFrame(): DiagnosticFrame {
+  return lineFrame(["", "Your previous attempt was rejected:", ""], [
     "",
     `Your FINAL message must be exactly one ${VERIFICATION_RESULT_KIND} JSON object and nothing else, with one verdict per fingerprint in the brief.`,
-  ].join("\n");
+  ], boundedRetryReason);
 }
 
 export type RefutationTranscriptReadDecision =
@@ -207,17 +224,22 @@ export const WAVE_RETRY_FIXED_TAIL = [
 
 const CURRENT_WAVE_RETRY_TAIL = REVIEWER_EXTRACTION_RETRY_INSTRUCTION;
 
+/** The bounded JSON escape of a retry reason: raw characters are admitted
+ *  while their escape fits the 2048-byte budget, then the collected prefix is
+ *  encoded whole. The stored bytes are therefore ALWAYS one valid JSON string
+ *  — the old escape-then-truncate could cut mid-escape and store bytes no
+ *  parse could invert — and `parseWaveRetryDiagnosticSection` inverts them
+ *  exactly. */
 function boundedRetryReason(reason: string): string {
-  const escaped = JSON.stringify(reason);
   let bounded = "";
   let length = 0;
-  for (const character of escaped) {
-    const size = new TextEncoder().encode(character).length;
-    if (length + size > 2048) break;
+  for (const character of reason) {
+    const escapedSize = new TextEncoder().encode(JSON.stringify(character).slice(1, -1)).length;
+    if (length + escapedSize > 2048) break;
     bounded += character;
-    length += size;
+    length += escapedSize;
   }
-  return bounded;
+  return JSON.stringify(bounded);
 }
 
 /** The fixed footer contract a rejected spec-check must follow on retry: the
@@ -234,59 +256,57 @@ export const SPEC_CHECK_RETRY_TAIL = [
 /** The attempt-2 instruction a rejected spec-check sees. Like the reviewer
  *  retry, it names the exact complaint: without it the final attempt is a
  *  blind repeat that reproduces the same defect. */
-export function specCheckRetryDiagnostic(reason: string): string {
-  return `${WAVE_RETRY_PREAMBLE}${boundedRetryReason(reason)}\n\n${SPEC_CHECK_RETRY_TAIL}`;
+export function specCheckRetryAppendixFrame(): DiagnosticFrame {
+  return Object.freeze({
+    before: WAVE_RETRY_PREAMBLE,
+    after: `\n\n${SPEC_CHECK_RETRY_TAIL}`,
+    encode: boundedRetryReason,
+  });
 }
 
-/** The diagnostic body of a v2 Wave reviewer retry: the fixed preamble and the
- *  bounded parser rejection reason, before its closing final action. */
-const currentWaveRetryLead = (reason: string): string => `${WAVE_RETRY_PREAMBLE}${boundedRetryReason(reason)}`;
+/** The persisted Wave reviewer retry diagnostic's frame for an issued protocol
+ *  version: archived v1 restates the review_lifecycle schema verbatim; current
+ *  v2 bounds the reason and closes with the unchanged extraction instruction. */
+export function waveRetryDiagnosticFrame(protocolVersion: 1 | 2): DiagnosticFrame {
+  return Object.freeze({
+    before: WAVE_RETRY_PREAMBLE,
+    after: `\n\n${protocolVersion === 1 ? WAVE_RETRY_FIXED_TAIL : CURRENT_WAVE_RETRY_TAIL}`,
+    encode: protocolVersion === 1 ? rawDiagnostic : boundedRetryReason,
+  });
+}
 
-/** The persisted Wave reviewer retry diagnostic for an issued protocol version:
- *  archived v1 restates the review_lifecycle schema verbatim; current v2 bounds
- *  the reason and closes with the unchanged extraction instruction. */
+/** The persisted Wave reviewer retry diagnostic for an issued protocol version. */
 export function waveRetryDiagnostic(reason: string, protocolVersion: 1 | 2): string {
-  return protocolVersion === 2
-    ? `${currentWaveRetryLead(reason)}\n\n${CURRENT_WAVE_RETRY_TAIL}`
-    : `${WAVE_RETRY_PREAMBLE}${reason}\n\n${WAVE_RETRY_FIXED_TAIL}`;
+  return frameText(waveRetryDiagnosticFrame(protocolVersion), reason);
 }
 
-/** The fallback diagnostic of a retry spawn no outstanding retry names. */
-const UNATTRIBUTED_WAVE_RETRY_DIAGNOSTIC = "Attempt 1 was rejected; correct the packet evidence contract.";
-
 /**
- * What a Wave reviewer retry spawn tells the reviewer about attempt 1: the
- * parser rejection reason under the slot's issued protocol version, or — for
- * a retry spawn no outstanding retry names — the fixed unattributed notice.
+ * Compose the attempt-2 appendix for the request's issued route from the
+ * rejection reason the retry packet durably carries. An extraction route
+ * carries the canonical diagnostic unchanged. An emission route closes with the
+ * fresh-spawn tool rule instead of the extraction instruction: a current (v2)
+ * rejection keeps its preamble and bounded reason and swaps only the closing
+ * action; a v1 rejection gains the tool rule after its archived schema tail.
+ *
+ * There is no fallback diagnostic. A retry spawn no outstanding retry named
+ * used to close with a fixed notice; that arm existed only because the caller
+ * could not observe the reason it had already persisted, and a generic notice
+ * on a final attempt is a blind repeat with extra words. A caller with no
+ * rejection record refuses instead (`retry-appendix-observation.ts`).
  */
-export type WaveReviewerRetryDiagnostic =
-  | Readonly<{ kind: "rejected"; reason: string; protocolVersion: 1 | 2 }>
-  | Readonly<{ kind: "unattributed" }>;
-
-/** The diagnostic exactly as an extraction-route retry carries it: for a
- *  rejected attempt, the bytes `waveRetryDiagnostic` persists. */
-const extractionWaveRetryDiagnostic = (diagnostic: WaveReviewerRetryDiagnostic): string =>
-  diagnostic.kind === "rejected"
-    ? waveRetryDiagnostic(diagnostic.reason, diagnostic.protocolVersion)
-    : UNATTRIBUTED_WAVE_RETRY_DIAGNOSTIC;
-
-/**
- * Compose the attempt-2 appendix for the request's issued route. An extraction
- * route carries the canonical extraction diagnostic unchanged. An emission
- * route closes with the fresh-spawn tool rule instead of the extraction
- * instruction: a current (v2) rejection keeps its preamble and bounded reason
- * and swaps only the closing action; any other diagnostic gains the tool rule
- * after it.
- */
-export function waveReviewerRetryAppendix(
+export function waveReviewerRetryAppendixFrame(
   route: IssuedSpawnEmissionRoute,
-  diagnostic: WaveReviewerRetryDiagnostic,
-): string {
-  if (route.kind !== "emission") return extractionWaveRetryDiagnostic(diagnostic);
-  const lead = diagnostic.kind === "rejected" && diagnostic.protocolVersion === 2
-    ? currentWaveRetryLead(diagnostic.reason)
-    : extractionWaveRetryDiagnostic(diagnostic);
-  return `${lead}\n\n${reviewerRetryInstruction(route)}`;
+  protocolVersion: 1 | 2,
+): DiagnosticFrame {
+  const canonical = waveRetryDiagnosticFrame(protocolVersion);
+  if (route.kind !== "emission") return canonical;
+  return Object.freeze({
+    before: WAVE_RETRY_PREAMBLE,
+    after: protocolVersion === 2
+      ? `\n\n${reviewerRetryInstruction(route)}`
+      : `\n\n${WAVE_RETRY_FIXED_TAIL}\n\n${reviewerRetryInstruction(route)}`,
+    encode: canonical.encode,
+  });
 }
 
 /**
@@ -294,7 +314,15 @@ export function waveReviewerRetryAppendix(
  * canonical shape. The label alone is not authority — an attacker who can write
  * to the run directory could reuse it — so compatibility with a persisted
  * attempt-2 context requires the section bytes to be exactly
- * `<fixed preamble><non-empty reason>\n\n<fixed schema tail>`.
+ * `<fixed preamble><encoded reason>\n\n<fixed schema tail>`, where the encoded
+ * reason is what `waveRetryDiagnostic` writes for that protocol version.
+ *
+ * Parse is the encode's inverse: an archived v1 section carries the raw reason
+ * behind the fixed tail, and a current v2 section carries its bounded JSON
+ * escape, so v2 returns the DECODED reason — re-rendering it through the same
+ * frame must reproduce the persisted bytes exactly. Reading the escape verbatim
+ * instead made a re-observation escape the reason a second time, and the words
+ * Pi's dispatch check derived never equalled the bytes the drive issued.
  */
 export function parseWaveRetryDiagnosticSection(
   bytes: Iterable<number>,
@@ -310,17 +338,32 @@ export function parseWaveRetryDiagnosticSection(
     return { ok: false, message: "wave attempt-1 rejection section lacks the canonical retry preamble" };
   }
   const remainder = text.slice(WAVE_RETRY_PREAMBLE.length);
-  const tailMarker = `\n\n${protocolVersion === 1 ? WAVE_RETRY_FIXED_TAIL : CURRENT_WAVE_RETRY_TAIL}`;
+  const tailMarker = waveRetryDiagnosticFrame(protocolVersion).after;
   const markerIndex = remainder.indexOf(tailMarker);
   if (markerIndex < 0 || remainder.slice(markerIndex + tailMarker.length) !== "") {
     return { ok: false, message: "wave attempt-1 rejection section is not one canonical diagnostic-rich retry" };
   }
-  const reason = remainder.slice(0, markerIndex);
-  if (protocolVersion === 2 && new TextEncoder().encode(reason).length > 2048) {
-    return { ok: false, message: "current Wave retry diagnostic exceeds its byte bound" };
+  const encoded = remainder.slice(0, markerIndex);
+  if (protocolVersion === 1) {
+    if (encoded.trim().length === 0) {
+      return { ok: false, message: "wave attempt-1 rejection section carries an empty parser rejection reason" };
+    }
+    return { ok: true, reason: encoded };
   }
-  if (reason.trim().length === 0) {
+  // The v2 section bytes are the bounded JSON escape of the raw reason; the
+  // canonical form is the one string whose re-encode is byte-identical, which
+  // also enforces the 2048-byte bound without a separate length check.
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(encoded);
+  } catch {
+    return { ok: false, message: "current Wave retry diagnostic is not one bounded JSON escape" };
+  }
+  if (typeof decoded !== "string" || boundedRetryReason(decoded) !== encoded) {
+    return { ok: false, message: "current Wave retry diagnostic is not one canonical bounded JSON escape" };
+  }
+  if (decoded.trim().length === 0) {
     return { ok: false, message: "wave attempt-1 rejection section carries an empty parser rejection reason" };
   }
-  return { ok: true, reason };
+  return { ok: true, reason: decoded };
 }

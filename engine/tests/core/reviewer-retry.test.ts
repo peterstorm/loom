@@ -2,19 +2,22 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
   decideRefutationTranscriptRead,
+  frameText,
   parseWaveRetryDiagnosticSection,
+  refutationRetryAppendixFrame,
   REVIEWER_EXTRACTION_RETRY_INSTRUCTION,
   reviewerRetryInstruction,
+  securityVerifierRetryAppendixFrame,
   SPEC_CHECK_RETRY_TAIL,
-  specCheckRetryDiagnostic,
-  standaloneRetryAppendix,
-  waveReviewerRetryAppendix,
-  refutationRetryAppendix,
-  securityVerifierRetryAppendix,
+  specCheckRetryAppendixFrame,
+  standaloneRetryAppendixFrame,
   WAVE_RETRY_FIXED_TAIL,
   WAVE_RETRY_PREAMBLE,
   waveRetryDiagnostic,
+  waveRetryDiagnosticFrame,
+  waveReviewerRetryAppendixFrame,
 } from "../../src/core/reviewer-retry";
+import { appendixText } from "../../src/core/issued-request-task";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "../../src/core/issued-emission-capability";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import { emissionRouteFor, REVIEWER_V2 } from "../fixtures/issued-emission";
@@ -33,15 +36,18 @@ describe("waveRetryDiagnostic ↔ parseWaveRetryDiagnosticSection", () => {
     }));
   });
 
-  it("bounds a current v2 reason to 2048 bytes of its JSON escape and parses it back", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 3000 }), (reason) => {
+  it("inverts a current v2 reason's bounded JSON escape and re-renders it byte-exactly", () => {
+    fc.assert(fc.property(fc.string({ maxLength: 3000 }).filter((reason) => reason.trim().length > 0), (reason) => {
       const diagnostic = waveRetryDiagnostic(reason, 2);
       expect(diagnostic.endsWith(REVIEWER_EXTRACTION_RETRY_INSTRUCTION)).toBe(true);
       const parsed = parseWaveRetryDiagnosticSection(bytes(diagnostic), 2);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      expect(new TextEncoder().encode(parsed.reason).length).toBeLessThanOrEqual(2048);
-      expect(JSON.stringify(reason).startsWith(parsed.reason)).toBe(true);
+      // Parse is the encode's inverse: the observed reason is the RAW text the
+      // discovering pass composed from, and re-rendering it through the same
+      // frame reproduces the persisted bytes exactly — the property Pi's
+      // dispatch equality needs, and the bound without a separate length check.
+      expect(frameText(waveRetryDiagnosticFrame(2), parsed.reason)).toBe(diagnostic);
     }));
   });
 
@@ -49,12 +55,27 @@ describe("waveRetryDiagnostic ↔ parseWaveRetryDiagnosticSection", () => {
     expect(parseWaveRetryDiagnosticSection(bytes(waveRetryDiagnostic("bad finding_id", 1)), 2).ok).toBe(false);
     expect(parseWaveRetryDiagnosticSection(bytes(waveRetryDiagnostic("bad finding_id", 2)), 1).ok).toBe(false);
   });
+
+  it("a re-observed v2 retry composes the words the drive composed from the raw reason", () => {
+    // The defect this repairs: the section stores the bounded JSON escape, and
+    // a parse that returned the escape verbatim made the appendix Pi derives
+    // escape the reason a SECOND time — never equal to the bytes the drive
+    // issued, so every v2 extraction-only Wave reviewer retry was refused at
+    // dispatch and the gate could never complete that slot.
+    const raw = 'attempt 1 emitted "id" instead of "finding_id"';
+    const parsed = parseWaveRetryDiagnosticSection(bytes(waveRetryDiagnostic(raw, 2)), 2);
+    expect(parsed).toEqual({ ok: true, reason: raw });
+    if (!parsed.ok) return;
+    const observed = { kind: "wave-reviewer-retry" as const, reason: parsed.reason, protocolVersion: 2 as const };
+    expect(appendixText(EXTRACTION_ROUTE, observed))
+      .toBe(appendixText(EXTRACTION_ROUTE, { kind: "wave-reviewer-retry", reason: raw, protocolVersion: 2 }));
+  });
 });
 
-describe("specCheckRetryDiagnostic", () => {
+describe("specCheckRetryAppendixFrame", () => {
   it("frames every reason between the shared preamble and the spec-check footer contract", () => {
     fc.assert(fc.property(fc.string({ maxLength: 200 }), (reason) => {
-      const diagnostic = specCheckRetryDiagnostic(reason);
+      const diagnostic = frameText(specCheckRetryAppendixFrame(), reason);
       expect(diagnostic.startsWith(WAVE_RETRY_PREAMBLE)).toBe(true);
       expect(diagnostic.endsWith(`\n\n${SPEC_CHECK_RETRY_TAIL}`)).toBe(true);
     }));
@@ -99,9 +120,9 @@ describe("reviewerRetryInstruction", () => {
   });
 });
 
-describe("standaloneRetryAppendix", () => {
+describe("standaloneRetryAppendixFrame", () => {
   it("writes the route-aware final action for a current standalone request", () => {
-    const emission = standaloneRetryAppendix(EMISSION_ROUTE, "bad payload", 2);
+    const emission = frameText(standaloneRetryAppendixFrame(EMISSION_ROUTE, 2), "bad payload");
     expect(emission).toContain(`calling the exact tool ${REVIEWER_V2.toolName} exactly once`);
     expect(emission).toContain("fresh one-call budget");
     expect(emission.endsWith(REVIEWER_EXTRACTION_RETRY_INSTRUCTION)).toBe(false);
@@ -119,13 +140,13 @@ describe("standaloneRetryAppendix", () => {
         "When the evidence lies outside the frozen scope, name the frozen file that should have carried\n" +
         "the assertion, or emit an honest null location — never an unfrozen path.",
       "", `This is your final attempt. ${FRESH_SPAWN_TOOL_RULE}`].join("\n"));
-    expect(standaloneRetryAppendix(EXTRACTION_ROUTE, null, 2))
+    expect(frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad payload"))
       .toContain(`This is your final attempt. ${REVIEWER_EXTRACTION_RETRY_INSTRUCTION}`);
   });
 
   it("tells a successor retry the v3 envelope and the roster rule, and no other version (issue #185)", () => {
-    const successor = standaloneRetryAppendix(EXTRACTION_ROUTE, "bad assessment", 3);
-    const current = standaloneRetryAppendix(EXTRACTION_ROUTE, "bad assessment", 2);
+    const successor = frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 3), "bad assessment");
+    const current = frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad assessment");
     // The roster rule is the one wording every successor prompt surface shares, verbatim.
     for (const phrase of ['"schemaVersion": 3', '"kind": "standalone-successor-review"', STANDALONE_SUCCESSOR_ROSTER_RULE,
       "in roster order", "repairablePaths"]) {
@@ -138,17 +159,17 @@ describe("standaloneRetryAppendix", () => {
   });
 
   it("keeps the archived schema-1 retry wording whatever the route", () => {
-    const archived = standaloneRetryAppendix(EMISSION_ROUTE, "missing summary", 1);
-    expect(archived).toBe(standaloneRetryAppendix(EXTRACTION_ROUTE, "missing summary", 1));
+    const archived = frameText(standaloneRetryAppendixFrame(EMISSION_ROUTE, 1), "missing summary");
+    expect(archived).toBe(frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 1), "missing summary"));
     expect(archived).toContain("### Machine Summary");
     expect(archived).not.toContain(REVIEWER_V2.toolName);
   });
 });
 
-describe("waveReviewerRetryAppendix", () => {
+describe("waveReviewerRetryAppendixFrame", () => {
   it("carries the canonical extraction diagnostic unchanged on an extraction route", () => {
     fc.assert(fc.property(fc.string({ maxLength: 300 }), fc.constantFrom(1 as const, 2 as const), (reason, protocolVersion) => {
-      expect(waveReviewerRetryAppendix(EXTRACTION_ROUTE, { kind: "rejected", reason, protocolVersion }))
+      expect(frameText(waveReviewerRetryAppendixFrame(EXTRACTION_ROUTE, protocolVersion), reason))
         .toBe(waveRetryDiagnostic(reason, protocolVersion));
     }));
   });
@@ -157,47 +178,89 @@ describe("waveReviewerRetryAppendix", () => {
     fc.assert(fc.property(fc.string({ maxLength: 3000 }), (reason) => {
       const persisted = waveRetryDiagnostic(reason, 2);
       const lead = persisted.slice(0, -REVIEWER_EXTRACTION_RETRY_INSTRUCTION.length);
-      const appendix = waveReviewerRetryAppendix(EMISSION_ROUTE, { kind: "rejected", reason, protocolVersion: 2 });
+      const appendix = frameText(waveReviewerRetryAppendixFrame(EMISSION_ROUTE, 2), reason);
       expect(appendix).toBe(`${lead}${FRESH_SPAWN_TOOL_RULE}`);
       expect(appendix.endsWith(REVIEWER_EXTRACTION_RETRY_INSTRUCTION)).toBe(false);
       expect(appendix).toContain(`calling the exact tool ${REVIEWER_V2.toolName} exactly once`);
     }));
   });
 
-  it("appends the tool rule after an archived v1 diagnostic and after the unattributed notice", () => {
-    expect(waveReviewerRetryAppendix(EMISSION_ROUTE, { kind: "rejected", reason: "bad finding_id", protocolVersion: 1 }))
+  it("appends the tool rule after an archived v1 diagnostic", () => {
+    expect(frameText(waveReviewerRetryAppendixFrame(EMISSION_ROUTE, 1), "bad finding_id"))
       .toBe(`${waveRetryDiagnostic("bad finding_id", 1)}\n\n${FRESH_SPAWN_TOOL_RULE}`);
-    const unattributed = "Attempt 1 was rejected; correct the packet evidence contract.";
-    expect(waveReviewerRetryAppendix(EMISSION_ROUTE, { kind: "unattributed" }))
-      .toBe(`${unattributed}\n\n${FRESH_SPAWN_TOOL_RULE}`);
-    expect(waveReviewerRetryAppendix(EXTRACTION_ROUTE, { kind: "unattributed" })).toBe(unattributed);
   });
 });
 
-describe("refutationRetryAppendix", () => {
+describe("refutationRetryAppendixFrame", () => {
   it("names the rejection it was given and closes with the one-object final-action contract", () => {
-    const named = refutationRetryAppendix("verdict payload had no criterion");
+    const named = frameText(refutationRetryAppendixFrame(), "verdict payload had no criterion");
     expect(named).toContain("Your previous attempt was rejected:");
     expect(named).toContain("verdict payload had no criterion");
     expect(named).toContain("Your FINAL message must be exactly one JSON object and nothing else");
     expect(named.startsWith("\n")).toBe(true);
   });
 
-  it("degrades to the unparseable-verdict notice when no diagnostic survived", () => {
-    expect(refutationRetryAppendix(null)).toContain("its verdict payload could not be parsed.");
+  it("renders exactly the fixed frame around the diagnostic: no notice arm exists", () => {
+    // A diagnostic-less refutation retry is unrepresentable, so this pins the
+    // whole block rather than a substring: the frame is what a dispatch check
+    // proves when the diagnostic itself is not the reader's to know.
+    expect(frameText(refutationRetryAppendixFrame(), "verdict payload had no criterion")).toBe(["",
+      "Your previous attempt was rejected:", "", "verdict payload had no criterion", "",
+      "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
+      "no postscript, no code fences, no second object. Re-emit the verdict for the same",
+      "criterion covering every finding id you were given."].join("\n"));
   });
 });
 
-describe("securityVerifierRetryAppendix", () => {
+describe("securityVerifierRetryAppendixFrame", () => {
   it("names the rejection it was given and closes with the verifier's one-object contract", () => {
-    const named = securityVerifierRetryAppendix("verdict payload had no fingerprint");
+    const named = frameText(securityVerifierRetryAppendixFrame(), "verdict payload had no fingerprint");
     expect(named.startsWith("\n")).toBe(true);
     expect(named).toContain("Your previous attempt was rejected:");
     expect(named).toContain("verdict payload had no fingerprint");
     expect(named).toContain("Your FINAL message must be exactly one security-verification-result JSON object");
   });
 
-  it("degrades to the inadmissible-result notice when no diagnostic survived", () => {
-    expect(securityVerifierRetryAppendix(null)).toContain("its result could not be admitted");
+  it("renders exactly the fixed frame around the diagnostic: the program has no notice arm", () => {
+    // `decideVerificationSlot` returns an attempt-2 awaiting slot with a
+    // diagnostic or none at all, so the notice that used to stand in for it
+    // cannot be produced by the program — nor represented in the appendix.
+    expect(frameText(securityVerifierRetryAppendixFrame(), "verdict payload had no fingerprint")).toBe(["",
+      "Your previous attempt was rejected:", "", JSON.stringify("verdict payload had no fingerprint"), "",
+      "Your FINAL message must be exactly one security-verification-result JSON object and nothing else, " +
+      "with one verdict per fingerprint in the brief."].join("\n"));
+  });
+
+  it("encodes the diagnostic single-line-safe, so a multi-line rejection still dispatches", () => {
+    // The frame-only dispatch check admits exactly one non-empty line of
+    // facts; the bounded JSON encode makes that a property of the produced
+    // bytes rather than of today's diagnostic sources.
+    const fixed = frameText(securityVerifierRetryAppendixFrame(), "single line").split("\n").length;
+    expect(frameText(securityVerifierRetryAppendixFrame(), "line one\nline two").split("\n").length).toBe(fixed);
+  });
+});
+
+describe("appendix spacing: the joiner's one newline, and what each arm adds to it", () => {
+  // `composeIssuedTask` separates the task from its appendix with exactly one
+  // newline; an appendix owns any separation beyond that. Three arms open with
+  // a blank line, so a child reads a paragraph break before the notice; the
+  // Wave and spec-check arms open an instruction block with no gap. The
+  // difference is deliberate bytes — unifying it would change the final-attempt
+  // prompt every live child reads — so each arm pins its own opening.
+  it.each([
+    ["a current standalone retry", frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad payload"), ["",
+      "Your previous attempt was rejected by the engine's admission check.", JSON.stringify("bad payload")]],
+    ["an archived standalone retry", frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 1), "missing summary"), ["",
+      "Your previous attempt was rejected by the engine's admission check:", ""]],
+    ["a refutation retry", frameText(refutationRetryAppendixFrame(), "no verdict object"), ["",
+      "Your previous attempt was rejected:", ""]],
+    ["a security verifier retry", frameText(securityVerifierRetryAppendixFrame(), "no fingerprint"), ["",
+      "Your previous attempt was rejected:", ""]],
+    ["a Wave reviewer retry", frameText(waveReviewerRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad finding_id"),
+      [WAVE_RETRY_PREAMBLE.split("\n")[0], "", `Parser rejection reason: ${JSON.stringify("bad finding_id")}`]],
+    ["a spec-check retry", frameText(specCheckRetryAppendixFrame(), "SPEC_CHECK_VERDICT missing"),
+      [WAVE_RETRY_PREAMBLE.split("\n")[0], "", `Parser rejection reason: ${JSON.stringify("SPEC_CHECK_VERDICT missing")}`]],
+  ] as const)("%s opens with exactly the separation it owns", (_label, appendix, opening) => {
+    expect(appendix.split("\n").slice(0, opening.length)).toEqual(opening);
   });
 });

@@ -8,7 +8,9 @@ import { parseAgentRosterSlot, type AgentRequestAuthority, type AgentRosterSlot 
 import { parseRefutationPanelAuthority, type RefutationPanelAuthority } from "../../../../src/core/panel-authority";
 import { decideRefutationVerifiers, type RefutationVerifierPlan } from "../../../../src/core/refutation-verifiers";
 import { parseWaveFindingId, type BriefFinding, type ReviewLens } from "../../../../src/core/review-panel";
-import { publicationFile, refutationBatchEffectId } from "../../../../src/handlers/helpers/programs/durable-requests";
+import { publicationFile, publicationResolver, refutationBatchEffectId } from "../../../../src/handlers/helpers/programs/durable-requests";
+import { appendRefutationRejection, executableRefutationRequests, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from "../../../../src/handlers/helpers/programs/refutation-requests";
+import { frameText, refutationRetryAppendixFrame } from "../../../../src/core/reviewer-retry";
 import { prepareRefutationVerifiers } from "../../../../src/handlers/helpers/programs/refutation-verifiers";
 import { publishLegacyInitialBatch } from "../../../../src/handlers/helpers/programs/request-publication";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
@@ -131,5 +133,65 @@ describe("prepareRefutationVerifiers: the record the shell reads", () => {
     expect(() => prepareRefutationVerifiers({ handle, label: LABEL, checkpointed: null }, {
       ...PANEL, packet: () => ({ ok: false, error: { message: "no packet today" } }),
     })).toThrow("no packet today");
+  });
+});
+
+/**
+ * A re-issued refutation retry's words are the rejection the discovering pass
+ * journaled, never a notice. The record is appended BEFORE the retry it
+ * licenses is published, so a drive that only finds the published retry still
+ * has the fact — this is the ordering that made the panel's in-memory event
+ * prefix enough for the discovering pass and for no later one.
+ */
+describe("a re-issued refutation retry names its journaled rejection", () => {
+  const PANEL_REJECTION = "refutation verdict is not valid JSON: unexpected token at position 1";
+
+  async function publishedRetry() {
+    const handle = runDirectory();
+    const prepared = prepareRefutationVerifiers({ handle, label: LABEL, checkpointed: null }, PANEL);
+    await publishAttemptOne(handle, prepared.refutationAuthority);
+    const retry = await recoverOrPublishRefutationRetry(
+      handle, prepared.retryInputs[0].input.authority, prepared.retryInputs, publicationResolver(handle), LABEL,
+    );
+    if (!retry.ok) throw new Error(retry.message);
+    return { handle, retry: retry.request };
+  }
+
+  it("renders the recorded diagnostic and refuses when the record is absent", async () => {
+    const { handle, retry } = await publishedRetry();
+    expect(retry.authority.attempt).toBe(2);
+
+    // Before the record exists the drive cannot name the defect, so it refuses.
+    const absent = await observedRefutationRetryDiagnostics(handle, [retry]);
+    expect(absent.ok).toBe(false);
+    if (absent.ok) return;
+    expect(absent.error).toContain("no refutation-result-rejected journal event");
+
+    await appendRefutationRejection(handle, retry.authority, PANEL_REJECTION);
+    const observed = await observedRefutationRetryDiagnostics(handle, [retry]);
+    expect(observed.ok).toBe(true);
+    if (!observed.ok) return;
+    const [task] = executableRefutationRequests(handle, [retry], false, observed.value);
+    expect(task?.task.endsWith(`\n${frameText(refutationRetryAppendixFrame(), PANEL_REJECTION)}`)).toBe(true);
+    expect(task?.task).toContain(PANEL_REJECTION);
+    expect(task?.task).not.toContain("its verdict payload could not be parsed");
+  });
+
+  it("refuses to render a retry whose diagnostic the caller never observed", async () => {
+    const { handle, retry } = await publishedRetry();
+    expect(() => executableRefutationRequests(handle, [retry], false, new Map()))
+      .toThrow(/no observed rejection diagnostic/);
+  });
+
+  it("re-recording the same rejection is a no-op: one dedup key per retry", async () => {
+    // The dedup key is the retry's own request, so a replayed discovery (the
+    // append→checkpoint crash window the drives recover through) cannot mint a
+    // second record — which would make the next drive refuse "exactly one
+    // rejection is expected" and block the run it was supposed to heal.
+    const { handle, retry } = await publishedRetry();
+    await appendRefutationRejection(handle, retry.authority, PANEL_REJECTION);
+    await appendRefutationRejection(handle, retry.authority, PANEL_REJECTION);
+    const observed = await observedRefutationRetryDiagnostics(handle, [retry]);
+    expect(observed).toEqual({ ok: true, value: new Map([[retry.authority.requestId, PANEL_REJECTION]]) });
   });
 });

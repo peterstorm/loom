@@ -353,7 +353,16 @@ export function renderIssuedRequestTask(input: IssuedTaskRenderInput): ReviewPro
   return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, options, chosen);
 }
 
-/** The one composition, after every guard has run. */
+/** The one composition, after every guard has run.
+ *
+ *  SPACING RULE: the joiner adds exactly one newline, and an appendix owns any
+ *  separation beyond it. That is why the standalone, refutation and security
+ *  appendices open with a blank line while the Wave and spec-check ones (whose
+ *  preamble opens an instruction block) do not: the difference is deliberate
+ *  bytes, pinned per arm by the reviewer-retry goldens, and unifying it would
+ *  change the retry prompt every live child reads. The rule therefore lives
+ *  here, where the join happens, not in each writer.
+ */
 function composeIssuedTask(
   handle: RunDirHandle,
   authority: AgentRequestAuthority,
@@ -372,15 +381,16 @@ function composeIssuedTask(
 
 /**
  * The head of an issued attempt-2 task: the request's render WITHOUT its retry
- * appendix — the comparison value of Pi's extraction-only dispatch check, which
- * requires the issued retry task to begin with this render and carry the
- * appendix after it. A head is never a dispatchable attempt-2 task: the dispatch
- * boundary (`issuedTaskForDispatch`) refuses an appendix-less attempt-2 task, so
- * the appendix-less render of an attempt-2 request exists only through this
- * named door, never as a silent omission. The publication core renders the same
- * head for a retry batch, whose facade replaces it with the appendix render
- * before dispatch. For an attempt-1 request the head IS the complete issued
- * task.
+ * appendix — the comparison value of Pi's extraction-only dispatch check. That
+ * check requires the issued task to be this render followed by the ONE tail the
+ * request licenses (`issuedTaskForDispatch`): the words a durable rejection
+ * record produces, or — where that record is not the spawn boundary's to
+ * re-read — the licensed frame around one line of facts. A head is never a
+ * dispatchable attempt-2 task, so the appendix-less render of one exists only
+ * through this named door, never as a silent omission. The publication core
+ * renders the same head for a retry batch, whose facade replaces it with the
+ * appendix render before dispatch. For an attempt-1 request the head IS the
+ * complete issued task.
  */
 export function renderIssuedRequestHead(input: Omit<IssuedTaskRenderInput, "appendix">): ReviewProgramSpawn {
   const { handle, authority, emissionAuthority, options } = input;

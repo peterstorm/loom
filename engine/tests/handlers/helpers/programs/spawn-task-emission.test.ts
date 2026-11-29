@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { EMISSION_DESCRIPTOR_MARKER } from "../../../../src/core/issued-emission-capability";
 import { issuedRequestInstruction } from "../../../../src/core/issued-request-task";
-import { refutationRetryAppendix } from "../../../../src/core/reviewer-retry";
+import { frameText, refutationRetryAppendixFrame } from "../../../../src/core/reviewer-retry";
 import { REVIEWER_PROTOCOL_V2 } from "../../../../src/core/reviewer-contract";
 import { type RegisteredWaveGateProgram } from "../../../../src/core/wave-gate-program";
 import { renderIssuedRequestTask } from "../../../../src/handlers/helpers/programs/spawn-task";
@@ -83,7 +83,7 @@ describe("renderIssuedRequestTask emission projection wiring", () => {
       appendix: { kind: "refutation-retry", diagnostic: "no verdict object" },
       options: { standalone: false },
     });
-    expect(task).toBe(`${base}\n${refutationRetryAppendix("no verdict object")}`);
+    expect(task).toBe(`${base}\n${frameText(refutationRetryAppendixFrame(), "no verdict object")}`);
     expect(task).toContain("no verdict object");
   });
 });

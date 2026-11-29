@@ -23,7 +23,7 @@ import { parseRequestId } from "../../../../src/core/orchestration-contract";
 import { renderIssuedRequestTask } from "../../../../src/handlers/helpers/programs/spawn-task";
 import { publishReviewInitialBatch } from "../../../../src/handlers/helpers/programs/request-publication";
 import { REVIEWER_RESULT_INSTRUCTION } from "../../../../src/core/spawn-task-text";
-import { specCheckRetryDiagnostic } from "../../../../src/core/reviewer-retry";
+import { frameText, specCheckRetryAppendixFrame } from "../../../../src/core/reviewer-retry";
 import { issuedRequestInstruction } from "../../../../src/core/issued-request-task";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import {
@@ -110,7 +110,7 @@ describe("renderIssuedRequestTask binds the packet's Wave subject", () => {
       appendix: { kind: "spec-check-retry", reason: "SPEC_CHECK_VERDICT missing" },
       options: { standalone: false },
     });
-    const appendix = specCheckRetryDiagnostic("SPEC_CHECK_VERDICT missing");
+    const appendix = frameText(specCheckRetryAppendixFrame(), "SPEC_CHECK_VERDICT missing");
     // The retry's own tail is appended last: markers, the retry instruction and
     // the binding are untouched, so the issued head a re-render reproduces is
     // everything before the appendix.

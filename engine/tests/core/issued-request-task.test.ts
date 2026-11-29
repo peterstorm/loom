@@ -12,11 +12,13 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  appendixText,
   issuedRequestInstruction,
   taskBindingLine,
   withTaskBinding,
   type IssuedTaskBinding,
 } from "../../src/core/issued-request-task";
+import { emissionRouteFor, REVIEWER_V2 } from "../fixtures/issued-emission";
 import { REVIEWER_RESULT_INSTRUCTION } from "../../src/core/spawn-task-text";
 import { VERIFICATION_RESULT_KIND } from "../../src/core/security-verification";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
@@ -107,5 +109,27 @@ describe("withTaskBinding", () => {
   it("is idempotent in the sense the renderer needs: binding a render cannot change the render", () => {
     const render = "line one\nline two";
     expect(withTaskBinding(render, { kind: "spec-check", wave: 1 }).startsWith(render)).toBe(true);
+  });
+});
+
+describe("appendixText", () => {
+  const route = emissionRouteFor(REVIEWER_V2);
+
+  it("refuses to render an empty diagnostic: the generic-notice shape is unrenderable, not merely unobserved", () => {
+    // The observers refuse an empty record already; this pins the composition
+    // itself, so no caller can hand a blank fact through the one writer.
+    for (const appendix of [
+      { kind: "refutation-retry", diagnostic: "" },
+      { kind: "security-verifier-retry", diagnostic: "   " },
+      { kind: "wave-reviewer-retry", reason: "", protocolVersion: 2 },
+    ] as const) {
+      expect(() => appendixText(route, appendix)).toThrow(/may not render an empty diagnostic/);
+    }
+  });
+
+  it("adds no bytes for none, and the retry arms compose through their frames", () => {
+    expect(appendixText(route, { kind: "none" })).toBe("");
+    expect(appendixText(route, { kind: "refutation-retry", diagnostic: "no verdict object" }))
+      .toContain("no verdict object");
   });
 });

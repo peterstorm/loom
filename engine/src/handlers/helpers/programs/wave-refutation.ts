@@ -17,7 +17,7 @@ import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '.
 import { waveRefutationCommitProblem } from '../../../core/wave-gate-membership';
 import { durableCaptureRejection, durableRefutationRequests, publicationResolver } from './durable-requests';
 import { failed } from './program-result';
-import { executableRefutationRequests, recoverOrPublishRefutationRetry } from './refutation-requests';
+import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
 import { prepareRefutationVerifiers } from './refutation-verifiers';
 import type { PiCatalog } from '../../../core/model-profiles';
 import { publishLegacyInitialBatch } from './request-publication';
@@ -104,9 +104,14 @@ export async function driveWaveRefutation(
   }
   const reissues = missing.filter((request) => !rejectionReceipts.has(request.authority.slotId));
   if (reissues.length > 0) {
+    // A re-issued retry names the rejection the discovering pass journaled
+    // before it published this request. No record means no fact to name, so
+    // the drive refuses instead of rendering a notice as if it knew one.
+    const diagnostics = await observedRefutationRetryDiagnostics(handle, reissues);
+    if (!diagnostics.ok) return settled(waveBlocked(handle, diagnostics.error));
     return settled({
       ok: true,
-      action: { kind: "spawn-batch", runId: handle.runId, requests: executableRefutationRequests(handle, reissues, false) },
+      action: { kind: "spawn-batch", runId: handle.runId, requests: executableRefutationRequests(handle, reissues, false, diagnostics.value) },
     });
   }
   let panelState = startPersistentRefutationPanel(preparation.refutationAuthority).state;
@@ -128,6 +133,14 @@ export async function driveWaveRefutation(
     panelState = submitted.value.state;
     if (submitted.value.action?.kind === "spawn-refutation-verifiers") {
       const retryAuthority = submitted.value.action.requests[0];
+      // The retry's words become durable BEFORE the retry is published: the
+      // panel's own event prefix is memory-only until the panel completes, so
+      // this append is what a later re-issue drive reads back.
+      const rejection = refutationRejectionDiagnostic(submitted.value.recordedEvent);
+      if (rejection === null) {
+        return settled(waveBlocked(handle, `refutation panel recorded a retry for ${retryAuthority.requestId} without a rejection`));
+      }
+      await appendRefutationRejection(handle, retryAuthority, rejection);
       const retry = await recoverOrPublishRefutationRetry(
         handle, retryAuthority, preparation.retryInputs, resolver, "wave-refutation",
       );
@@ -151,11 +164,11 @@ export async function driveWaveRefutation(
       const attempts = handle.readCapturedAttempts();
       if (!attempts.ok) return settled(waveBlocked(handle, attempts.error.message));
       if (!attempts.value.has(captureKey(retry.request.authority.slotId, retry.request.authority.attempt))) {
+        const observed = await observedRefutationRetryDiagnostics(handle, [retry.request]);
+        if (!observed.ok) return settled(waveBlocked(handle, observed.error));
         return settled({ ok: true, action: {
           kind: "spawn-batch", runId: handle.runId,
-          requests: executableRefutationRequests(
-            handle, [retry.request], false, refutationRejectionDiagnostic(submitted.value.recordedEvent),
-          ),
+          requests: executableRefutationRequests(handle, [retry.request], false, observed.value),
         } });
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);
