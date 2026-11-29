@@ -13,11 +13,13 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { value } from "../fixtures/parse-result";
-import { createRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
+import { createRunDirectory, openRegisteredRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
+import { appendixText } from "../../src/core/issued-request-task";
+import type { IssuedSpawnEmissionRoute } from "../../src/core/issued-emission-capability";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../src/core/spec-check";
 import { parseSettledFloor, unprojectedFloor } from "../../src/core/requirement-coverage";
@@ -359,5 +361,38 @@ describe("observeRefutationRetry", () => {
     expect(observed.ok).toBe(false);
     if (observed.ok) return;
     expect(observed.error).toContain("is not a refutation verifier retry");
+  });
+});
+
+describe("a fresh handle over the same run derives the same bytes", () => {
+  // Acceptance 1: the observation is a fact of the RUN, not of the process that
+  // happened to discover the rejection. A second handle — the fresh process a
+  // resume is — reads the same record and must compose the same appendix.
+  const EXTRACTION: IssuedSpawnEmissionRoute = Object.freeze({
+    kind: "extraction-only",
+    reason: "issued Pi route is not the explicitly trusted qualified route",
+  });
+
+  it("the standalone retry's words survive a re-open", async () => {
+    const { handle, attemptOne, attemptTwo } = await stagedStandalone();
+    await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION));
+    const first = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    if (!first.ok) throw new Error(first.error);
+    const reopened = value(openRegisteredRunDirectory(handle.identity.runsRoot, basename(handle.runDirectory)));
+    const second = await observeStandaloneRetry({ handle: reopened, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    if (!second.ok) throw new Error(second.error);
+    expect(appendixText(EXTRACTION, second.value)).toBe(appendixText(EXTRACTION, first.value));
+  });
+
+  it("the refutation retry's words survive a re-open", async () => {
+    const { handle, retry } = await stagedRefutation();
+    await appendRefutationRejection(handle, retry, PANEL_REJECTION);
+    const first = await observeRefutationRetry({ handle, authority: retry });
+    if (!first.ok) throw new Error(first.error);
+    const reopened = value(openRegisteredRunDirectory(handle.identity.runsRoot, basename(handle.runDirectory)));
+    const second = await observeRefutationRetry({ handle: reopened, authority: retry });
+    if (!second.ok) throw new Error(second.error);
+    expect(appendixText(EXTRACTION, second.value)).toBe(appendixText(EXTRACTION, first.value));
+    expect(appendixText(EXTRACTION, second.value)).toContain(PANEL_REJECTION);
   });
 });
