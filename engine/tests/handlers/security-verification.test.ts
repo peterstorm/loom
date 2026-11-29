@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PERSISTENT_SUBAGENT_STORES } from "../../src/config";
 import { parseVerificationVerdicts, type VerificationVerdict } from "../../src/core/security-adjudication";
 import { parseVerificationResult } from "../../src/core/security-verification";
+import { securityVerifierRetryAppendixFrame } from "../../src/core/reviewer-retry";
 import { registeredSecurityAuditRuns } from "../../src/orchestration/security-audit-run-registry";
 import { aConfirmedFinding } from "../security/fixtures";
 import {
@@ -175,6 +176,16 @@ describe("security verification, end to end (ADR-0067)", () => {
     const [second] = retry.action!.requests!;
     expect(second!.authority.attempt).toBe(2);
     expect(second!.task).toContain("not in this brief");
+    // The facts line is exactly the admission's diagnostic inside the licensed
+    // frame, single-line by the frame's encode: the frame-only dispatch check
+    // proves the frame around it, so the wiring that picks the diagnostic is
+    // the only thing that can put the wrong words in the final attempt.
+    const frame = securityVerifierRetryAppendixFrame();
+    const start = second!.task.indexOf(frame.before) + frame.before.length;
+    const end = second!.task.indexOf(frame.after, start);
+    const facts = second!.task.slice(start, end);
+    expect(facts).not.toContain("\n");
+    expect(JSON.parse(facts) as string).toContain("not in this brief");
     expect((await deliver(plan, second!, verifierResult([vote(SQLI, { vote: "advisory", missingFact: "whether the WAF strips the quote" })]))).ok).toBe(true);
     const done = await resumeVerification(plan);
     expect(done.action?.kind).toBe("done");

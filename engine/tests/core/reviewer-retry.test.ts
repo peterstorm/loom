@@ -14,8 +14,10 @@ import {
   WAVE_RETRY_FIXED_TAIL,
   WAVE_RETRY_PREAMBLE,
   waveRetryDiagnostic,
+  waveRetryDiagnosticFrame,
   waveReviewerRetryAppendixFrame,
 } from "../../src/core/reviewer-retry";
+import { appendixText } from "../../src/core/issued-request-task";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "../../src/core/issued-emission-capability";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import { emissionRouteFor, REVIEWER_V2 } from "../fixtures/issued-emission";
@@ -34,21 +36,39 @@ describe("waveRetryDiagnostic ↔ parseWaveRetryDiagnosticSection", () => {
     }));
   });
 
-  it("bounds a current v2 reason to 2048 bytes of its JSON escape and parses it back", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 3000 }), (reason) => {
+  it("inverts a current v2 reason's bounded JSON escape and re-renders it byte-exactly", () => {
+    fc.assert(fc.property(fc.string({ maxLength: 3000 }).filter((reason) => reason.trim().length > 0), (reason) => {
       const diagnostic = waveRetryDiagnostic(reason, 2);
       expect(diagnostic.endsWith(REVIEWER_EXTRACTION_RETRY_INSTRUCTION)).toBe(true);
       const parsed = parseWaveRetryDiagnosticSection(bytes(diagnostic), 2);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
-      expect(new TextEncoder().encode(parsed.reason).length).toBeLessThanOrEqual(2048);
-      expect(JSON.stringify(reason).startsWith(parsed.reason)).toBe(true);
+      // Parse is the encode's inverse: the observed reason is the RAW text the
+      // discovering pass composed from, and re-rendering it through the same
+      // frame reproduces the persisted bytes exactly — the property Pi's
+      // dispatch equality needs, and the bound without a separate length check.
+      expect(frameText(waveRetryDiagnosticFrame(2), parsed.reason)).toBe(diagnostic);
     }));
   });
 
   it("refuses a diagnostic rendered for the other protocol version", () => {
     expect(parseWaveRetryDiagnosticSection(bytes(waveRetryDiagnostic("bad finding_id", 1)), 2).ok).toBe(false);
     expect(parseWaveRetryDiagnosticSection(bytes(waveRetryDiagnostic("bad finding_id", 2)), 1).ok).toBe(false);
+  });
+
+  it("a re-observed v2 retry composes the words the drive composed from the raw reason", () => {
+    // The defect this repairs: the section stores the bounded JSON escape, and
+    // a parse that returned the escape verbatim made the appendix Pi derives
+    // escape the reason a SECOND time — never equal to the bytes the drive
+    // issued, so every v2 extraction-only Wave reviewer retry was refused at
+    // dispatch and the gate could never complete that slot.
+    const raw = 'attempt 1 emitted "id" instead of "finding_id"';
+    const parsed = parseWaveRetryDiagnosticSection(bytes(waveRetryDiagnostic(raw, 2)), 2);
+    expect(parsed).toEqual({ ok: true, reason: raw });
+    if (!parsed.ok) return;
+    const observed = { kind: "wave-reviewer-retry" as const, reason: parsed.reason, protocolVersion: 2 as const };
+    expect(appendixText(EXTRACTION_ROUTE, observed))
+      .toBe(appendixText(EXTRACTION_ROUTE, { kind: "wave-reviewer-retry", reason: raw, protocolVersion: 2 }));
   });
 });
 
@@ -206,9 +226,17 @@ describe("securityVerifierRetryAppendixFrame", () => {
     // diagnostic or none at all, so the notice that used to stand in for it
     // cannot be produced by the program — nor represented in the appendix.
     expect(frameText(securityVerifierRetryAppendixFrame(), "verdict payload had no fingerprint")).toBe(["",
-      "Your previous attempt was rejected:", "", "verdict payload had no fingerprint", "",
+      "Your previous attempt was rejected:", "", JSON.stringify("verdict payload had no fingerprint"), "",
       "Your FINAL message must be exactly one security-verification-result JSON object and nothing else, " +
       "with one verdict per fingerprint in the brief."].join("\n"));
+  });
+
+  it("encodes the diagnostic single-line-safe, so a multi-line rejection still dispatches", () => {
+    // The frame-only dispatch check admits exactly one non-empty line of
+    // facts; the bounded JSON encode makes that a property of the produced
+    // bytes rather than of today's diagnostic sources.
+    const fixed = frameText(securityVerifierRetryAppendixFrame(), "single line").split("\n").length;
+    expect(frameText(securityVerifierRetryAppendixFrame(), "line one\nline two").split("\n").length).toBe(fixed);
   });
 });
 

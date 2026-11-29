@@ -46,7 +46,7 @@ import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDig
 import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
 import { failed, type FacadeDriveResult, type ProgramParse } from './program-result';
 import { renderIssuedRequestTask } from './spawn-task';
-import { observeRefutationRetry, observeStandaloneRetry } from './retry-appendix-observation';
+import { observeStandaloneRetry } from './retry-appendix-observation';
 import type { RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
 import { type RegisteredStandaloneProgram } from './registration';
@@ -574,13 +574,11 @@ async function resumeAwaitingRefutation(
       const attempts = handle.readCapturedAttempts();
       if (!attempts.ok) return failed(attempts.error.message);
       if (!attempts.value.has(captureKey(retry.request.authority.slotId, retry.request.authority.attempt))) {
-        const observed = await observeRefutationRetry({ handle, authority: retry.request.authority });
+        const observed = await observedRefutationRetryDiagnostics(handle, [retry.request]);
         if (!observed.ok) return failed(observed.error);
         return { ok: true, action: {
           kind: "spawn-batch", runId: handle.runId,
-          requests: executableRefutationRequests(
-            handle, [retry.request], true, new Map([[retry.request.authority.requestId, observed.value.diagnostic]]),
-          ),
+          requests: executableRefutationRequests(handle, [retry.request], true, observed.value),
         } };
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);

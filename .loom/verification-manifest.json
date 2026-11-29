@@ -31,6 +31,21 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/issued-request-binding-repair.xml"
       }
+    },
+    {
+      "id": "project:retry-appendix-roundtrip",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "tests/retry-appendix-roundtrip-junit.ts",
+        ".loom/completion-reports/retry-appendix-roundtrip.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 120000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/retry-appendix-roundtrip.xml"
+      }
     }
   ],
   "acceptanceRunner": {

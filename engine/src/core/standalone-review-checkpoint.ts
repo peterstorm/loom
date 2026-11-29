@@ -108,10 +108,21 @@ function parsePersistedStandaloneProgress(
       return { ok: false, message: "checkpoint pending slot does not match frozen roster authority" };
     }
     // A checkpoint carries no retry prose. An older checkpoint may still hold
-    // a rejectionDiagnostic field for this slot; it is not read, because the
+    // a rejectionDiagnostic field for this slot; its VALUE is not read — the
     // attempt-2 appendix is re-observed from the run's durable rejection
     // journal (`observeStandaloneRetry`) and a stored copy could name a
-    // different defect than the one the discovering pass recorded.
+    // different defect than the one the discovering pass recorded — but its
+    // SHAPE is still audited, so a corrupt projection refuses at parse instead
+    // of surfacing later as a missing-record refusal that points the debugger
+    // at the journal when the corruption is in this checkpoint.
+    const rawDiagnostic = record.rejectionDiagnostic;
+    if (rawDiagnostic !== undefined && rawDiagnostic !== null && typeof rawDiagnostic !== "string") {
+      return { ok: false, message: "checkpoint pending slot rejection diagnostic must be a string or null" };
+    }
+    const legacyDiagnostic = typeof rawDiagnostic === "string" ? rawDiagnostic.trim() : "";
+    if (legacyDiagnostic !== "" && record.expectedAttempt !== 2) {
+      return { ok: false, message: "checkpoint pending slot carries a rejection diagnostic without an attempt-2 expectation" };
+    }
     observed.add(slot.slotId);
     pending.push(canonicalRecord({
       slotId: slot.slotId,

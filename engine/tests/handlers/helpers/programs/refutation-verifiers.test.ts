@@ -182,4 +182,16 @@ describe("a re-issued refutation retry names its journaled rejection", () => {
     expect(() => executableRefutationRequests(handle, [retry], false, new Map()))
       .toThrow(/no observed rejection diagnostic/);
   });
+
+  it("re-recording the same rejection is a no-op: one dedup key per retry", async () => {
+    // The dedup key is the retry's own request, so a replayed discovery (the
+    // append→checkpoint crash window the drives recover through) cannot mint a
+    // second record — which would make the next drive refuse "exactly one
+    // rejection is expected" and block the run it was supposed to heal.
+    const { handle, retry } = await publishedRetry();
+    await appendRefutationRejection(handle, retry.authority, PANEL_REJECTION);
+    await appendRefutationRejection(handle, retry.authority, PANEL_REJECTION);
+    const observed = await observedRefutationRetryDiagnostics(handle, [retry]);
+    expect(observed).toEqual({ ok: true, value: new Map([[retry.authority.requestId, PANEL_REJECTION]]) });
+  });
 });

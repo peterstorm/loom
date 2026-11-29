@@ -178,7 +178,8 @@ describe("Wave attempt-2 derivation from stored attempt-1 authority", () => {
 
 /** The one canonical attempt-2 envelope both retry issuance and the
  *  persisted-retry compatibility check derive. */
-describe("deriveWaveAttemptTwoAuthority", () => {  it("is exactly the envelope retry issuance publishes", async () => {
+describe("deriveWaveAttemptTwoAuthority", () => {
+  it("is exactly the envelope retry issuance publishes", async () => {
     const policy = value(resolveAgentPolicy(ROLE));
     const { handle, attemptOne } = await publishedAttemptOne("loom-envelope-attempt2-", policy.profile, "3", "4");
     const derived = deriveWaveAttemptTwo(handle, attemptOne, "attempt 1 was malformed");

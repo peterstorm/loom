@@ -141,18 +141,17 @@ export function issuedTaskForDispatch(input: Readonly<{
 function tailProblem(tail: string, licensed: LicensedAppendixTail): string | null {
   const { kind } = licensed;
   if (kind === "none") {
-    return tail === "" ? null : `the request licenses no retry appendix, but ${JSON.stringify(firstLine(tail))} follows the render`;
+    return tail === "" ? null : `the request licenses no retry appendix, but ${JSON.stringify(firstContentLine(tail))} follows the render`;
   }
   if (kind === "words") {
     // Equality, not shape: the appendix is composed from the rejection record
     // this run holds, so any other bytes are words the engine never issued.
-    const expected = `\n${licensed.text}`;
-    return tail === expected ? null : `the retry appendix after the render is not the one the request licenses ` +
+    return tail === renderedTail(licensed.text) ? null : `the retry appendix after the render is not the one the request licenses ` +
       `(${firstDivergence(renderedTail(licensed.text), tail)})`;
   }
   return frameOnlyHolds(tail, licensed.frame) ? null : `the retry appendix after the render is not the licensed frame: ` +
     `expected ${JSON.stringify(firstLine(licensed.frame.before))} … ${JSON.stringify(lastLine(licensed.frame.after))} ` +
-    `around one non-empty line of facts, got ${JSON.stringify(firstLine(tail))}`;
+    `around one non-empty line of facts, got ${JSON.stringify(firstContentLine(tail))}`;
 }
 
 /** The appendix as a task's tail spells it: the render separates it by exactly
@@ -168,6 +167,10 @@ function frameOnlyHolds(tail: string, frame: DiagnosticFrame): boolean {
 }
 
 const firstLine = (text: string): string => text.split("\n")[0];
+/** The first line that says anything: every tail begins with the separating
+ *  newline (and a line frame's opening blank line), so the refusal must quote
+ *  the first CONTENT line or it names the separator instead of the offence. */
+const firstContentLine = (text: string): string => text.split("\n").find((line) => line.trim() !== "") ?? "";
 const lastLine = (text: string): string => text.slice(text.lastIndexOf("\n") + 1);
 
 /** The first line where two texts disagree, as `line N: fresh … / issued …`,

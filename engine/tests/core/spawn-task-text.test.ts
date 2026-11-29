@@ -178,9 +178,10 @@ describe("issuedTaskForDispatch", () => {
   });
 
   it("refuses a tail on a request that licenses no appendix — the old silent fallback", () => {
-    // The binding is inside the render, so a tail means a second composer ran.
+    // The binding is inside the render, so a tail means a second composer ran;
+    // the refusal names the offending CONTENT line, not the separator newline.
     expect(dispatchOf(`${rendered}\nReview Task T1.`, { kind: "none" }))
-      .toEqual({ kind: "refused", reason: 'the request licenses no retry appendix, but "" follows the render' });
+      .toEqual({ kind: "refused", reason: 'the request licenses no retry appendix, but "Review Task T1." follows the render' });
   });
 
   it("refuses a head-only task on a request that licenses words, naming the missing tail", () => {

@@ -18,7 +18,6 @@ import { waveRefutationCommitProblem } from '../../../core/wave-gate-membership'
 import { durableCaptureRejection, durableRefutationRequests, publicationResolver } from './durable-requests';
 import { failed } from './program-result';
 import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
-import { observeRefutationRetry } from './retry-appendix-observation';
 import { prepareRefutationVerifiers } from './refutation-verifiers';
 import type { PiCatalog } from '../../../core/model-profiles';
 import { publishLegacyInitialBatch } from './request-publication';
@@ -165,13 +164,11 @@ export async function driveWaveRefutation(
       const attempts = handle.readCapturedAttempts();
       if (!attempts.ok) return settled(waveBlocked(handle, attempts.error.message));
       if (!attempts.value.has(captureKey(retry.request.authority.slotId, retry.request.authority.attempt))) {
-        const observed = await observeRefutationRetry({ handle, authority: retry.request.authority });
+        const observed = await observedRefutationRetryDiagnostics(handle, [retry.request]);
         if (!observed.ok) return settled(waveBlocked(handle, observed.error));
         return settled({ ok: true, action: {
           kind: "spawn-batch", runId: handle.runId,
-          requests: executableRefutationRequests(
-            handle, [retry.request], false, new Map([[retry.request.authority.requestId, observed.value.diagnostic]]),
-          ),
+          requests: executableRefutationRequests(handle, [retry.request], false, observed.value),
         } });
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);

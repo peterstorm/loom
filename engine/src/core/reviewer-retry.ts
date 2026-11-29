@@ -135,22 +135,6 @@ export function standaloneRetryAppendixFrame(
 }
 
 /**
- * The admission diagnostic, surfaced on the retry spawn task.
- *
- * The text must NOT presume which admission rule failed. It used to name the
- * frozen-scope validator unconditionally, so a transcript refused for a missing
- * `### Machine Summary` block told the reviewer to fix its scope — the retried
- * agent then re-emitted the same unparseable shape and exhausted the slot. Both
- * failure classes are now stated, with the engine's own diagnostic always
- * present: the caller re-observes it from the run's durable rejection record
- * before rendering, so an appendix with no cause is unrepresentable. `route` is
- * the issued route the attempt-2 render was handed; it selects the closing
- * final action.
- *
- * Returns the appendix only — the bytes a render appends after one newline — so
- * the task text and this diagnostic cannot be joined in two different shapes.
- */
-/**
  * The verdict-parse diagnostic, surfaced on a Refutation Panel retry task.
  *
  * A verifier's attempt-2 prompt used to be BYTE-IDENTICAL to attempt 1 — no
@@ -184,7 +168,7 @@ export function securityVerifierRetryAppendixFrame(): DiagnosticFrame {
   return lineFrame(["", "Your previous attempt was rejected:", ""], [
     "",
     `Your FINAL message must be exactly one ${VERIFICATION_RESULT_KIND} JSON object and nothing else, with one verdict per fingerprint in the brief.`,
-  ]);
+  ], boundedRetryReason);
 }
 
 export type RefutationTranscriptReadDecision =
@@ -250,17 +234,22 @@ export const WAVE_RETRY_FIXED_TAIL = [
 
 const CURRENT_WAVE_RETRY_TAIL = REVIEWER_EXTRACTION_RETRY_INSTRUCTION;
 
+/** The bounded JSON escape of a retry reason: raw characters are admitted
+ *  while their escape fits the 2048-byte budget, then the collected prefix is
+ *  encoded whole. The stored bytes are therefore ALWAYS one valid JSON string
+ *  — the old escape-then-truncate could cut mid-escape and store bytes no
+ *  parse could invert — and `parseWaveRetryDiagnosticSection` inverts them
+ *  exactly. */
 function boundedRetryReason(reason: string): string {
-  const escaped = JSON.stringify(reason);
   let bounded = "";
   let length = 0;
-  for (const character of escaped) {
-    const size = new TextEncoder().encode(character).length;
-    if (length + size > 2048) break;
+  for (const character of reason) {
+    const escapedSize = new TextEncoder().encode(JSON.stringify(character).slice(1, -1)).length;
+    if (length + escapedSize > 2048) break;
     bounded += character;
-    length += size;
+    length += escapedSize;
   }
-  return bounded;
+  return JSON.stringify(bounded);
 }
 
 /** The fixed footer contract a rejected spec-check must follow on retry: the
@@ -321,9 +310,6 @@ export function waveReviewerRetryAppendixFrame(
 ): DiagnosticFrame {
   const canonical = waveRetryDiagnosticFrame(protocolVersion);
   if (route.kind !== "emission") return canonical;
-  // A current rejection keeps its preamble and bounded reason and swaps only
-  // the closing action; a v1 rejection gains the tool rule after its archived
-  // schema tail.
   return Object.freeze({
     before: WAVE_RETRY_PREAMBLE,
     after: protocolVersion === 2
@@ -338,7 +324,15 @@ export function waveReviewerRetryAppendixFrame(
  * canonical shape. The label alone is not authority — an attacker who can write
  * to the run directory could reuse it — so compatibility with a persisted
  * attempt-2 context requires the section bytes to be exactly
- * `<fixed preamble><non-empty reason>\n\n<fixed schema tail>`.
+ * `<fixed preamble><encoded reason>\n\n<fixed schema tail>`, where the encoded
+ * reason is what `waveRetryDiagnostic` writes for that protocol version.
+ *
+ * Parse is the encode's inverse: an archived v1 section carries the raw reason
+ * behind the fixed tail, and a current v2 section carries its bounded JSON
+ * escape, so v2 returns the DECODED reason — re-rendering it through the same
+ * frame must reproduce the persisted bytes exactly. Reading the escape verbatim
+ * instead made a re-observation escape the reason a second time, and the words
+ * Pi's dispatch check derived never equalled the bytes the drive issued.
  */
 export function parseWaveRetryDiagnosticSection(
   bytes: Iterable<number>,
@@ -359,12 +353,27 @@ export function parseWaveRetryDiagnosticSection(
   if (markerIndex < 0 || remainder.slice(markerIndex + tailMarker.length) !== "") {
     return { ok: false, message: "wave attempt-1 rejection section is not one canonical diagnostic-rich retry" };
   }
-  const reason = remainder.slice(0, markerIndex);
-  if (protocolVersion === 2 && new TextEncoder().encode(reason).length > 2048) {
-    return { ok: false, message: "current Wave retry diagnostic exceeds its byte bound" };
+  const encoded = remainder.slice(0, markerIndex);
+  if (protocolVersion === 1) {
+    if (encoded.trim().length === 0) {
+      return { ok: false, message: "wave attempt-1 rejection section carries an empty parser rejection reason" };
+    }
+    return { ok: true, reason: encoded };
   }
-  if (reason.trim().length === 0) {
+  // The v2 section bytes are the bounded JSON escape of the raw reason; the
+  // canonical form is the one string whose re-encode is byte-identical, which
+  // also enforces the 2048-byte bound without a separate length check.
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(encoded);
+  } catch {
+    return { ok: false, message: "current Wave retry diagnostic is not one bounded JSON escape" };
+  }
+  if (typeof decoded !== "string" || boundedRetryReason(decoded) !== encoded) {
+    return { ok: false, message: "current Wave retry diagnostic is not one canonical bounded JSON escape" };
+  }
+  if (decoded.trim().length === 0) {
     return { ok: false, message: "wave attempt-1 rejection section carries an empty parser rejection reason" };
   }
-  return { ok: true, reason };
+  return { ok: true, reason: decoded };
 }

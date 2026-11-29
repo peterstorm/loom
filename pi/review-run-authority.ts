@@ -518,15 +518,19 @@ export async function recordPiSpawnCorrelators(
 }
 
 /** The task an extraction-only Pi child is dispatched with: the engine's issued
- *  bytes, once the fresh render and the run's own rejection record prove they
- *  are the engine's own.
+ *  bytes, once the fresh render and the licensed tail proof establish they are
+ *  the engine's own.
  *
  *  The comparison render is the request's HEAD (`renderIssuedRequestHead`) —
  *  the render without its appendix — because the appendix is a composition of a
  *  rejection FACT rather than of the request's render facts: attempt 2 appends
  *  the words a durable record produces. So the head is proved by the render and
- *  the tail by the record (`licensedDispatchAppendix`), never by re-rendering
- *  attempt 2 and hoping both sides remembered the same reason.
+ *  the tail by `licensedDispatchAppendix`, never by re-rendering attempt 2 and
+ *  hoping both sides remembered the same reason. The tail proof differs by
+ *  license: the journal-backed and packet-backed programs prove the record's
+ *  WORDS; the two frame-only licenses (spec-check, security verifier) prove the
+ *  licensed frame around one line instead, because their rejection is a
+ *  decision under state this boundary may not re-read.
  *
  *  `standalone` selects which render the issued head is compared against. It is
  *  read from the issued text's own marker because that is the fact publication

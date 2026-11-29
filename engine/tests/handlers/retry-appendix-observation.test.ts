@@ -382,6 +382,10 @@ describe("a fresh handle over the same run derives the same bytes", () => {
     const second = await observeStandaloneRetry({ handle: reopened, authority: attemptTwo, attemptOne, schemaVersion: 2 });
     if (!second.ok) throw new Error(second.error);
     expect(appendixText(EXTRACTION, second.value)).toBe(appendixText(EXTRACTION, first.value));
+    // The composed words are the journal's sentence, not merely equal to a
+    // second observation of it: a composition that dropped or mangled the
+    // diagnostic would still pass an equality between two identical copies.
+    expect(appendixText(EXTRACTION, second.value)).toContain(RECORDED_REJECTION);
   });
 
   it("the refutation retry's words survive a re-open", async () => {

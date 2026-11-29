@@ -27,8 +27,12 @@
  * durable records, never remembered sentences (`retry-appendix-observation.ts`:
  * the run journal's rejection event, the frozen retry packet, the protected
  * spec-check record), and this module only writes the words those facts select.
- * That is what makes Pi's dispatch check an equality rather than a guess: the
- * tail Pi proves is composed from the same record the engine composed it from.
+ * That is what makes Pi's dispatch check an equality rather than a guess for the
+ * words-licensed programs: the tail Pi proves is composed from the same record
+ * the engine composed it from. The two frame-only licenses (spec-check, security
+ * verifier) are the deliberate exception — their rejection is a decision under
+ * state a spawn boundary may not re-read, so Pi proves the licensed frame around
+ * one line of facts instead of the record's words.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -177,11 +181,14 @@ export function licensedAppendixKind(authority: AgentRequestAuthority): Exclude<
 /**
  * One retry appendix's words: the fixed frame that is the same for every child
  * of this license, and the single variable fact the frame holds. `null` for
- * `none`, which adds no bytes at all. This is the one function both the full
- * text (`appendixText`) and a reader that may not know the diagnostic (Pi's
- * dispatch check) go through, so the frame cannot drift from the text.
+ * `none`, which adds no bytes at all. Module-private: the words path is the
+ * only consumer — `appendixText` composes through it, and a frame-only reader
+ * takes its frame straight from the frame constructors — so the export was a
+ * seam with one adapter. A diagnostic-bearing arm with an empty fact refuses
+ * here: the generic-notice shape this module exists to prevent is then
+ * unrenderable, not merely unobserved.
  */
-export function appendixWords(
+function appendixWords(
   route: IssuedSpawnEmissionRoute,
   appendix: RetryAppendix,
 ): Readonly<{ frame: DiagnosticFrame; diagnostic: string }> | null {
@@ -199,7 +206,6 @@ export function appendixWords(
       ({ frame: standaloneRetryAppendixFrame(route, schemaVersion), diagnostic }))
     .exhaustive();
 }
-
 /**
  * The words one retry appendix adds after the issued task: empty for `none`,
  * otherwise the block a render appends after exactly one newline. The writers
@@ -209,5 +215,9 @@ export function appendixWords(
  */
 export function appendixText(route: IssuedSpawnEmissionRoute, appendix: RetryAppendix): string {
   const words = appendixWords(route, appendix);
-  return words === null ? "" : frameText(words.frame, words.diagnostic);
+  if (words === null) return "";
+  if (words.diagnostic.trim() === "") {
+    throw new Error(`a ${appendix.kind} appendix may not render an empty diagnostic`);
+  }
+  return frameText(words.frame, words.diagnostic);
 }

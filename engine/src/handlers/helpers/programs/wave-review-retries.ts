@@ -379,8 +379,9 @@ export async function driveWaveSpecCheckRetry(
         ...durable,
         // Extraction-only render: the spec-check slot carries no emission
         // descriptor, so the render takes no emission authority at all; the
-        // appendix is the protected rejection record, proven against its own
-        // durable transcript (`observeSpecCheckRetry`).
+        // appendix is the protected rejection record — proven against its own
+        // durable transcript when the record's cause is a transcript parse,
+        // used as recorded for the decision causes (`observeSpecCheckRetry`).
         task: renderExtractionOnlyTask({
           handle,
           authority: durable.authority,
