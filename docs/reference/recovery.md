@@ -58,6 +58,24 @@ It requires no active subagent (checked before and under the lock) and a non-bla
 
 A settlement refused for a revision mismatch leaves its attempt unsettled: adopt (or restore the engine), then dispatch the Task again from its brief.
 
+## A run moved to another checkout
+
+The TaskGraph names its Phase Artifacts (`spec_file`, `plan_file`, `phase_artifacts`) project-relative, resolved against the TaskGraph Project Boundary. A graph written before that rule may hold an absolute path from the checkout it was written in, for example an architecture agent that wrote its plan as `/Users/<user>/dev/<repo>/.claude/plans/….md` ([ADR-0107](../adr/ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md)). When the run moves to another worktree or machine, that path names nothing there, and `helper orchestration brief` refuses, naming the field and the relocation:
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration relocate-phase-artifacts \
+  --from /Users/<user>/dev/<repo> \
+  --reason "run handed from the laptop to the workstation mid-Wave"
+```
+
+`--from` is the root of the checkout the graph was written in. The engine never guesses it; the brief's suggestion is only the path before its `.claude/` segment. Under the TaskGraph lock, with no active subagent (checked before and under the lock) and no live Wave Gate run (complete or abandon it first; an abandoned run's tombstone does not block, because the successor install retires its epoch), every absolute Phase Artifact path:
+
+- must lie under `--from` or inside this checkout (`outside-former-root`);
+- is rewritten as its project-relative path, and the rewritten `spec_file` must still be a spec under the run's `spec_dir`, the rewritten `plan_file` a plan under `.claude/plans/` (`not-a-phase-artifact`);
+- must name a regular file in this checkout, reached without following a symlink (`missing-in-checkout`).
+
+Any refusal changes nothing. On success one `phase-artifacts-relocated` audit (`from`, `reason`, and each `{field, before, after}`) is appended to `phase_artifact_relocations`, which the State File parser checks and re-population keeps. Relative paths, the `task_graph` sentinel and historic evidence (review packets, Run Directories) are untouched. A graph with no absolute artifact path is unchanged, so a replay writes nothing. Then re-read status and dispatch from the brief. A run moved to another machine usually also needs `adopt-engine-revision` (above) at its first write.
+
 ## A run that replays its own failure
 
 A run replays the results it recorded: resuming it after an engine fix shows the same blocked diagnostic, because the fix never re-judges what the run already holds. Abandon it (`helper orchestration abandon`) and start a fresh run with a new `--run` id; resuming an abandoned run says which (`advance <successor>` when it names one, otherwise start a fresh run).

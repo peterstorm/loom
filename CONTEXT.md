@@ -66,6 +66,10 @@ _Avoid_: Task list, DAG (the authored dependency graph is only its input), state
 The TaskGraph's single persisted form (`active_task_graph.json`), the source of truth for orchestration progress. Write-protected: only the engine's state manager writes it, reached from Hooks and from explicitly whitelisted CLI helpers.
 _Avoid_: Config, manifest, plan file
 
+**Phase Artifact**:
+A document a phase agent wrote that the TaskGraph records by path (`spec_file`, `plan_file`, a `phase_artifacts` entry). Always project-relative and resolved against the TaskGraph Project Boundary, so a run never binds to one checkout's location (ADR-0107).
+_Avoid_: Output file, plan path (bare), deliverable
+
 **TaskGraph Population**:
 The transition that replaces a TaskGraph's Tasks with the roster decompose authored, freezing the **Verification Manifest** and adding each Wave's **Distill Task**.
 _Avoid_: Populate hook policy, task merge, graph initializer

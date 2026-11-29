@@ -122,8 +122,44 @@ export function resolvesWithin(
 /** The two artifacts a phase agent's writes can produce. */
 export type PhaseArtifactKind = "spec" | "plan";
 
+declare const PROJECT_RELATIVE_PATH: unique symbol;
 /**
- * Which artifact `filePath` is, or `null` when it is neither.
+ * A path relative to the TaskGraph Project Boundary, `/`-separated, never
+ * escaping it: the only form a TaskGraph stores a Phase Artifact in, so a run
+ * survives its checkout moving (another worktree, another machine). Minted
+ * only by `projectRelativePath`.
+ */
+export type ProjectRelativePath = string & { readonly [PROJECT_RELATIVE_PATH]: true };
+
+/**
+ * `candidate` (absolute, or relative to `baseDir`) as a path relative to
+ * `baseDir`, or `null` when it does not resolve strictly inside it. Path math
+ * only: whether the file exists is the shell's question.
+ */
+export function projectRelativePath(candidate: string, baseDir: string): ProjectRelativePath | null {
+  if (candidate.length === 0) return null;
+  const root = resolve(baseDir);
+  const fromRoot = relative(root, isAbsolute(candidate) ? resolve(candidate) : resolve(root, candidate));
+  if (fromRoot === "" || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) return null;
+  return fromRoot.split(sep).join("/") as ProjectRelativePath;
+}
+
+/** `raw` normalized, when it is an absolute path; `null` for a relative one. */
+export function absolutePath(raw: string): string | null {
+  return isAbsolute(raw) ? resolve(raw) : null;
+}
+
+/** A written path parsed as a Phase Artifact: what it is, and where it is under the project. */
+export type PhaseArtifact = Readonly<{ kind: PhaseArtifactKind; path: ProjectRelativePath }>;
+
+/**
+ * Which artifact `filePath` is, in the project-relative form the TaskGraph
+ * stores, or `null` when it is neither.
+ *
+ * An agent may name its write by an absolute path. Recording that verbatim
+ * binds the run to one checkout's location on one machine: a run handed to
+ * another machine then reads none of its artifacts (ADR-0107). The parsed
+ * path is therefore always relative to `baseDir`, whatever form was written.
  *
  * `specDir` is the run's own spec directory when it has one — a run scoped to
  * `.claude/specs/2026-08-16-thing` must not adopt a `spec.md` from a sibling
@@ -136,11 +172,18 @@ export type PhaseArtifactKind = "spec" | "plan";
  * `notspec.md`, while `endsWith("/spec.md")` rejects a bare relative `spec.md`
  * that has no directory component at all.
  */
-export function classifyPhaseArtifact(
+export function parsePhaseArtifact(
   filePath: string,
   specDir: string,
   baseDir: string,
-): PhaseArtifactKind | null {
+): PhaseArtifact | null {
+  const kind = phaseArtifactKindOf(filePath, specDir, baseDir);
+  if (kind === null) return null;
+  const path = projectRelativePath(filePath, baseDir);
+  return path === null ? null : Object.freeze({ kind, path });
+}
+
+function phaseArtifactKindOf(filePath: string, specDir: string, baseDir: string): PhaseArtifactKind | null {
   if (filePath.length === 0) return null;
   if (basename(filePath) === "spec.md" && resolvesWithin(filePath, specDir, baseDir)) return "spec";
   if (extname(filePath) === ".md" && resolvesWithin(filePath, PLAN_ARTIFACT_DIR, baseDir)) return "plan";
@@ -149,14 +192,15 @@ export function classifyPhaseArtifact(
 
 /** The `spec_file`/`plan_file` fields a batch of written paths justifies. */
 export type PhaseArtifactUpdates = Readonly<{
-  spec_file?: string;
-  plan_file?: string;
+  spec_file?: ProjectRelativePath;
+  plan_file?: ProjectRelativePath;
 }>;
 
 /**
  * Fold written paths into the artifact fields they justify, last write winning
  * per kind — the harness applies them in transcript order, so the final write
- * is the one the agent left behind.
+ * is the one the agent left behind. Each field holds the parsed
+ * project-relative path, never the written spelling.
  *
  * Returns a fresh frozen record with only the fields that were actually
  * classified, so a caller can spread it over state and leave everything else
@@ -169,11 +213,11 @@ export function phaseArtifactUpdates(
   specDir: string,
   baseDir: string,
 ): PhaseArtifactUpdates {
-  const updates: { spec_file?: string; plan_file?: string } = {};
-  for (const path of writtenPaths) {
-    const kind = classifyPhaseArtifact(path, specDir, baseDir);
-    if (kind === "spec") updates.spec_file = path;
-    if (kind === "plan") updates.plan_file = path;
+  const updates: { spec_file?: ProjectRelativePath; plan_file?: ProjectRelativePath } = {};
+  for (const written of writtenPaths) {
+    const artifact = parsePhaseArtifact(written, specDir, baseDir);
+    if (artifact?.kind === "spec") updates.spec_file = artifact.path;
+    if (artifact?.kind === "plan") updates.plan_file = artifact.path;
   }
   return Object.freeze(updates);
 }

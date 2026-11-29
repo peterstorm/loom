@@ -22,10 +22,11 @@ import { findFile } from "../../utils/find-file";
 import { resolveAgentTranscriptPath, resolveAgentType } from "../../utils/agent-transcript-path";
 import {
   PLAN_ARTIFACT_DIR,
-  classifyPhaseArtifact,
+  parsePhaseArtifact,
   parseSpecArtifactDirectory,
   projectRootForStateFile,
   resolvesWithin,
+  type ProjectRelativePath,
   type SpecArtifactDirectory,
 } from "../../core/phase-artifact-paths";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
@@ -444,18 +445,20 @@ const handler: HookHandler = async (stdin) => {
     }
 
     // Observe candidate artifact readability before taking the TaskGraph lock.
-    // Classification precedes every probe, so an out-of-scope path is never stat'd.
-    const updates: { spec_file?: string; plan_file?: string } = {};
+    // Classification precedes every probe, so an out-of-scope path is never
+    // stat'd, and what is stored is the parsed project-relative path, never the
+    // transcript's spelling (an absolute path would bind the run to this checkout).
+    const updates: { spec_file?: ProjectRelativePath; plan_file?: ProjectRelativePath } = {};
     try {
-      if (artifacts.spec_file &&
-          classifyPhaseArtifact(artifacts.spec_file, initialSpecDir.value, artifactBaseDir) === "spec" &&
-          phaseArtifactExists(artifacts.spec_file, artifactBaseDir)) {
-        updates.spec_file = artifacts.spec_file;
+      const spec = artifacts.spec_file ? parsePhaseArtifact(artifacts.spec_file, initialSpecDir.value, artifactBaseDir) : null;
+      if (spec?.kind === "spec" && phaseArtifactExists(spec.path, artifactBaseDir)) {
+        updates.spec_file = spec.path;
       }
-      if (currentState.plan_file === null && artifacts.plan_file &&
-          classifyPhaseArtifact(artifacts.plan_file, initialSpecDir.value, artifactBaseDir) === "plan" &&
-          phaseArtifactExists(artifacts.plan_file, artifactBaseDir)) {
-        updates.plan_file = artifacts.plan_file;
+      const plan = currentState.plan_file === null && artifacts.plan_file
+        ? parsePhaseArtifact(artifacts.plan_file, initialSpecDir.value, artifactBaseDir)
+        : null;
+      if (plan?.kind === "plan" && phaseArtifactExists(plan.path, artifactBaseDir)) {
+        updates.plan_file = plan.path;
       }
     } catch (e) {
       return {

@@ -134,6 +134,7 @@ import {
   type RawExportBindingChange,
 } from "./core/wave-plan-edit";
 import { retroRecordEntry, retroScopeKnown } from "./core/retro-record";
+import { parsePhaseArtifactRelocation } from "./core/phase-artifact-relocation";
 import { parseAdvisoryDispositions } from "./core/advisory-disposition";
 import { dependencyCycles } from "./core/task-dependencies";
 import {
@@ -3603,6 +3604,7 @@ type TaskGraphHistory = Pick<TaskGraph,
   | "wave_reopening_history" | "task_reopening_history" | "forward_fix_history" | "forward_fix_withdrawals"
   | "retro_records" | "advisory_dispositions" | "orphaned_wave_gate_history" | "spec_trace_wave_gate_retirements"
   | "retired_wave_review_runs" | "spec_trace_amendments" | "spec_amendments" | "wave_plan_edits"
+  | "phase_artifact_relocations"
 >;
 
 function activeWaveGateRetirementConflict(
@@ -3673,10 +3675,10 @@ function parseTaskGraphLinkedHistory(
   return testsOnlyLink === null ? parseOk({ ...audits.value, ...retirements.value }) : parseErr(testsOnlyLink);
 }
 
-/** The reopening, plan-edit, Forward Fix, retro and advisory logs, each against the roster it names. */
+/** The reopening, plan-edit, Forward Fix, retro, advisory and Phase Artifact relocation logs, each against the roster it names. */
 function parseTaskGraphAuditLogs(obj: Record<string, unknown>, tasks: readonly ParsedTask[]): ParseResult<Pick<TaskGraph,
   | "wave_reopening_history" | "task_reopening_history" | "wave_plan_edits" | "forward_fix_history"
-  | "forward_fix_withdrawals" | "retro_records" | "advisory_dispositions"
+  | "forward_fix_withdrawals" | "retro_records" | "advisory_dispositions" | "phase_artifact_relocations"
 >> {
   const reopeningHistory = parseWaveReopeningHistory(obj.wave_reopening_history);
   if (!reopeningHistory.ok) return reopeningHistory;
@@ -3692,6 +3694,9 @@ function parseTaskGraphAuditLogs(obj: Record<string, unknown>, tasks: readonly P
   if (!retroRecords.ok) return retroRecords;
   const advisoryDispositions = parseAdvisoryDispositions(obj.advisory_dispositions);
   if (!advisoryDispositions.ok) return parseErr(advisoryDispositions.error);
+  const relocations = parseOptionalLog(obj.phase_artifact_relocations, "phase_artifact_relocations",
+    (entry, label) => parsePhaseArtifactRelocation(entry, label));
+  if (!relocations.ok) return relocations;
   return parseOk({
     ...present("wave_reopening_history", reopeningHistory.value),
     ...present("task_reopening_history", taskReopeningHistory.value),
@@ -3700,6 +3705,7 @@ function parseTaskGraphAuditLogs(obj: Record<string, unknown>, tasks: readonly P
     ...present("forward_fix_withdrawals", forwardFixWithdrawals.value),
     ...present("retro_records", retroRecords.value),
     ...present("advisory_dispositions", advisoryDispositions.value),
+    ...present("phase_artifact_relocations", relocations.value),
   });
 }
 
@@ -4295,7 +4301,7 @@ const STORED_TASK_GRAPH_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   wave_gate_history: true, wave_reopening_history: true, task_reopening_history: true, forward_fix_history: true,
   forward_fix_withdrawals: true, orphaned_wave_gate_history: true, spec_trace_wave_gate_retirements: true,
   retired_wave_review_runs: true, spec_trace_amendments: true, spec_amendments: true, acceptance_contracts: true,
-  owner_obligations: true, export_bindings: true, skeletons: true, updated_at: true,
+  owner_obligations: true, export_bindings: true, skeletons: true, phase_artifact_relocations: true, updated_at: true,
 } as const satisfies { readonly [Field in keyof TaskGraph]-?: true }));
 
 /** Task fields only an engine older than the current shapes wrote (ADR-0098). */
