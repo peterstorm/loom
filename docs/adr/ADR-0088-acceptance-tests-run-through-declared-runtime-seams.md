@@ -1,7 +1,9 @@
 # ADR-0088: Acceptance tests run through declared runtime seams
 
 ## Status
-Accepted (2026-11-18). Implements loom#199, Cause 5.
+Accepted (2026-11-18). Implements loom#199, Cause 5. Amended by
+[ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) (2026-11-29): an acceptance
+file is read together with its Acceptance Support Modules, and a Contract Revision is checked too.
 
 ## Context
 In the fugue-dags host-memory run, a DAG change put a symbol-keyed value in the output one node hands to the next.

@@ -511,6 +511,46 @@ describe("stampAcceptanceFreezes — the Acceptance Freeze", () => {
       value: [contract({ state: "frozen", wave: 3, paths: FROZEN_PATHS, roster: ROSTER })],
     });
   });
+
+  it("refuses to re-record a revised contract green while its acceptance file bypasses a runtime seam (ADR-0109)", () => {
+    const revised: AcceptanceContract = {
+      ...contract({ state: "revised", paths: FROZEN_PATHS }),
+      runtimeSeams: [{ symbol: "encodeNodeCheckpoint", source: null }],
+    };
+    const expectation = acceptanceExpectation([revised], TASKS, 3);
+    const green = [testcase(ROSTER[0].name, "passed"), testcase(ROSTER[1].name, "passed")];
+    const bypassing = observations([[TYPES, seen(digest("a"))], [ACCEPTANCE, seen(digest("b"), "const out = dag.run(input);")]]);
+    expect(stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], bypassing)).toEqual({
+      ok: false,
+      error: `CT-1: acceptance tests must run through the production path; '${ACCEPTANCE}' does not reference runtime seam ` +
+        "encodeNodeCheckpoint",
+    });
+    const through = observations([[TYPES, seen(digest("a"))], [ACCEPTANCE, seen(digest("b"), "restore(encodeNodeCheckpoint(output))")]]);
+    const stamped = stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], through);
+    expect(stamped.ok && stamped.value[0]?.freeze.state).toBe("frozen");
+  });
+
+  it("re-records a revised contract green when a support module its acceptance file imports names the seam (ADR-0109)", () => {
+    const SUPPORT = "engine/tests/acceptance/support/world.ts";
+    const revised: AcceptanceContract = {
+      ...contract({ state: "revised", paths: FROZEN_PATHS }),
+      runtimeSeams: [{ symbol: "encodeNodeCheckpoint", source: null }],
+    };
+    const expectation = acceptanceExpectation([revised], TASKS, 3);
+    const green = [testcase(ROSTER[0].name, "passed"), testcase(ROSTER[1].name, "passed")];
+    const world = (text: string) => observations([
+      [TYPES, seen(digest("a"))],
+      [ACCEPTANCE, seen(digest("b"), 'import { runWorld } from "./support/world.js";\nrunWorld();')],
+      [SUPPORT, seen(digest("f"), text)],
+    ]);
+    const stamped = stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], world("restore(encodeNodeCheckpoint(output))"));
+    expect(stamped.ok && stamped.value[0]?.freeze.state).toBe("frozen");
+    expect(stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], world("// encodeNodeCheckpoint\nrestore(output)"))).toEqual({
+      ok: false,
+      error: `CT-1: acceptance tests must run through the production path; '${ACCEPTANCE}' and its support modules ('${SUPPORT}') ` +
+        "do not reference runtime seam encodeNodeCheckpoint",
+    });
+  });
 });
 
 describe("frozenPathDrift — bytes that changed outside any Task", () => {

@@ -35,6 +35,8 @@ import {
   contractWave,
   frozenPathDigests,
   renderFrozenPathProblems,
+  renderRuntimeSeamGaps,
+  runtimeSeamGaps,
   type AcceptanceContract,
   type ContractRevision,
   type FrozenPathObservations,
@@ -71,7 +73,8 @@ export type ContractRevisionRefusalKind =
   | "claimant-completed"
   | "unreadable-path"
   | "observation-stale"
-  | "unchanged";
+  | "unchanged"
+  | "runtime-seam-bypassed";
 
 export type ContractRevisionRefusal = Readonly<{ kind: ContractRevisionRefusalKind; message: string }>;
 
@@ -248,6 +251,12 @@ export function reviseAcceptanceContract(
   }
   if (canonicalStructuralEquals(contract.freeze.paths, observed.value)) {
     return refuse("unchanged", `${contract.id}'s frozen bytes are unchanged; edit them before recording a revision`);
+  }
+  // A revision settles acceptance bytes as the freeze does, so it is held to
+  // the same runtime seams (ADR-0109).
+  const bypassed = runtimeSeamGaps(contract, observations);
+  if (bypassed.length > 0) {
+    return refuse("runtime-seam-bypassed", `${contract.id}'s revised ${renderRuntimeSeamGaps(bypassed)}`);
   }
 
   // The current Wave's suite receipt and reviews judged the old bytes, and its

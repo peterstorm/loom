@@ -92,6 +92,12 @@
           ],
           "reason": "normalizes panel/spec-artifact targets with pure path math (posix.normalize) before the prefix test"
         },
+        "engine/src/core/acceptance-contract/support-modules.ts": {
+          "allow": [
+            "node:path"
+          ],
+          "reason": "resolves an acceptance file's relative import specifiers with pure posix path math (dirname/join/normalize/extname); it reads no file"
+        },
         "engine/src/core/emission-ingestion.ts": {
           "allow": [
             "node:crypto"

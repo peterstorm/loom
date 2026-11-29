@@ -5,7 +5,13 @@
 # exists at all, which is nearly every call; the engine filters by session.
 set -u
 dir="${LOOM_SUBAGENT_DIR:-/tmp/claude-subagents}"
-if ! compgen -G "${dir}/*.stop-check-note.json" >/dev/null 2>&1; then
+# A nullglob array, not `compgen -G`: compgen exists only in a bash built with
+# programmable completion, and without it the fast path exited on every call,
+# so no note ever surfaced (the NixOS default bash is built without it).
+shopt -s nullglob
+notes=("${dir}"/*.stop-check-note.json)
+shopt -u nullglob
+if (( ${#notes[@]} == 0 )); then
   exit 0
 fi
 if [[ -z "${CLAUDE_PLUGIN_ROOT:-}" ]] || ! command -v bun >/dev/null 2>&1; then
