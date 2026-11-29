@@ -107,7 +107,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0090](ADR-0090-advisory-decisions-are-recorded-on-the-taskgraph.md) | Advisory decisions are recorded on the TaskGraph and suppress reissue while their bytes hold | Accepted (2026-11-18) | — |
 | [ADR-0091](ADR-0091-a-fresh-wave-gate-carries-unchanged-tasks-accepted-reviews.md) | A fresh Wave Gate carries unchanged Tasks' accepted reviews | Accepted (2026-11-18) | amends ADR-0089; extended by ADR-0094 |
 | [ADR-0092](ADR-0092-owner-verification-runs-at-the-stop-of-a-task-that-writes-the-family.md) | Owner Verification runs at the stop of a Task that writes the family | Accepted (2026-11-18) | — |
-| [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md) | A reopen names what the Finding needs | Accepted (2026-11-18) | — |
+| [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md) | A reopen names what the Finding needs | Accepted (2026-11-18) | amended by ADR-0106 |
 | [ADR-0094](ADR-0094-a-re-reviewed-tasks-roster-follows-what-changed.md) | A re-reviewed Task's roster follows what changed | Accepted (2026-11-18) | extends ADR-0091 |
 | [ADR-0095](ADR-0095-the-linter-measures-functions-through-a-lazy-compiler-seam.md) | The linter measures functions through a lazy compiler seam | Accepted (2026-11-18) | amends ADR-0042 |
 | [ADR-0096](ADR-0096-each-panel-has-one-driver-and-the-manual-review-helpers-retire.md) | Each panel has one driver, and the manual review helpers retire | Accepted (2026-11-20) | partly supersedes ADR-0030; amends ADR-0004, ADR-0018, ADR-0029; amended by ADR-0098 |
@@ -119,3 +119,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0103](ADR-0103-a-junit-suite-is-counted-from-its-testcases.md) | A JUnit suite is counted from its testcases | Accepted (2026-11-26) | amends ADR-0100 |
 | [ADR-0104](ADR-0104-a-contract-writer-may-hold-frozen-bytes.md) | A contract writer may hold frozen bytes | Accepted (2026-11-26) | amends ADR-0052 |
 | [ADR-0105](ADR-0105-an-export-binding-is-amended-in-place-by-an-audited-plan-edit.md) | An Export Binding is amended in place by an audited plan edit | Accepted (2026-11-28) | amends ADR-0051 |
+| [ADR-0106](ADR-0106-a-tests-only-reopening-under-a-waived-regression-owes-a-passing-run-of-its-test-files.md) | A tests-only reopening under a waived regression owes a passing run of its test files | Accepted (2026-11-29) | amends ADR-0093 |
