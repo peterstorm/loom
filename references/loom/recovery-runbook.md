@@ -52,6 +52,17 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-engine-revision --re
 
 Then re-read status; a Task whose settlement was refused is dispatched again from its brief. The full contract is in `docs/reference/recovery.md` (The engine changed under a live orchestration).
 
+## A run moved to another checkout
+
+A brief refused with "`plan_file` … was recorded under another checkout" means the TaskGraph names its spec or plan by an absolute path from the checkout it was written in. Tell the user. With their approval, re-anchor the paths under this checkout:
+
+```bash
+bun {LOOM_DIR}/engine/src/cli.ts helper orchestration relocate-phase-artifacts \
+  --from <root of the former checkout> --reason "<why the run moved>"
+```
+
+It refuses while a Wave Gate run is live (abandon it first), and when a path lies outside `--from` or names no file here; a refusal changes nothing. Then re-read status. The full contract is in `docs/reference/recovery.md` (A run moved to another checkout).
+
 ## A pending Task's file list cannot satisfy its policy
 
 A pending Task that owes red-then-green but lists no test file can only fail I6 with `no-test-files`; its agent reports that instead of finishing. Do not spend its retry and do not re-populate. With the user's approval, add the test file it needs (or move a file between pending Tasks) in place:
@@ -163,7 +174,7 @@ The guard's list also holds `store-test-evidence`, `reconcile-implementation-pro
 - `orchestration status`, `contract-status`, `retro-facts` and `stop-check-plan --task <id>`: pure reads of the State File that write only to stdout. `retro-facts [--wave <N>] [--graph <path>]` prints the friction the run recorded, for `/retro`. `contract-status` takes no arguments and prints each Acceptance Contract's freeze state, roster and due Waves. `stop-check-plan` prints what the Acceptance Stop Check would do at that Task's stop, or the one reason the check is off; it refuses an unknown Task id with a non-zero exit. See `docs/reference/helpers.md`.
 - `panel-contract` (the architecture panel): it writes only into a run directory under the runs root it is given (`.claude/specs/{date_slug}/panel-runs/`). Invoked against a guarded path it is blocked like anything else.
 - `accept-plan-design-review` (Phase 3.6): its arguments name only a runs root under `.claude/reviews/`, and its one State File write goes through the engine's locked writer.
-- The audited plan edits `orchestration rescope-task`, `add-dependency`, `amend-export-binding`, `add-task` and `withdraw-task`. Each writes the State File through the engine's locked writer, only when the section above that names it applies.
+- The audited plan edits `orchestration rescope-task`, `add-dependency`, `amend-export-binding`, `add-task` and `withdraw-task`, and the audited relocation `orchestration relocate-phase-artifacts`. Each writes the State File through the engine's locked writer, only when the section above that names it applies.
 
 Everything else is driven by hooks.
 

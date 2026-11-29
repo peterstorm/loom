@@ -37,6 +37,7 @@ import type { SiblingEntryPoint } from "./core/sibling-entry-point";
 import type { InvariantId } from "./core/invariant-id";
 import type { TaskId } from "./core/task-id";
 import type { AdvisoryDisposition } from "./core/advisory-disposition-shape";
+import type { ProjectRelativePath } from "./core/phase-artifact-paths";
 // The G2 values (AD-4) are owned by their dependency-free leaf, which imports
 // nothing from this file, so the canonical Task and TaskGraph declare them.
 import type { BoundExport, ExportBinding, ExportBindingChange, PathSkeletonOutcome, SkeletonRecord } from "./core/skeleton/persisted";
@@ -1092,6 +1093,35 @@ export type SpecTraceAmendment = Readonly<{
   specIndexObservation: SpecIndexObservation;
 }>;
 
+/** A TaskGraph field that names a Phase Artifact by path. */
+export type PhaseArtifactField = "spec_file" | "plan_file" | `phase_artifacts.${Phase}`;
+
+/** One Phase Artifact path a relocation rewrote: the absolute path recorded under
+ *  the former checkout, and the project-relative path that replaced it. */
+export type PhaseArtifactRewrite = Readonly<{
+  field: PhaseArtifactField;
+  before: string;
+  after: ProjectRelativePath;
+}>;
+
+/**
+ * Immutable audit of one Phase Artifact relocation
+ * (`helper orchestration relocate-phase-artifacts`, ADR-0106): the absolute
+ * root the TaskGraph's artifact paths were recorded under, the operator's
+ * reason, and every path rewritten to its project-relative form. Not a plan
+ * edit: it names no Wave or Task. Kept by re-population, whose plan and spec
+ * pointers are the ones it rewrote.
+ */
+export type PhaseArtifactRelocation = Readonly<{
+  schemaVersion: 1;
+  kind: "phase-artifacts-relocated";
+  /** The former project root, absolute and normalized. */
+  from: string;
+  /** The operator's non-blank reason, at most 500 characters. */
+  reason: string;
+  rewrites: OrchestrationNonEmpty<PhaseArtifactRewrite>;
+}>;
+
 export type StatusFact<T> =
   | Readonly<{ kind: "known"; value: T }>
   | Readonly<{ kind: "unavailable"; reasons: OrchestrationNonEmpty<StatusReason> }>;
@@ -1605,6 +1635,10 @@ export interface TaskGraph {
   readonly spec_trace_amendments?: readonly SpecTraceAmendment[];
   /** Operator-authored spec text changes (`helper amend-spec`, ADR-0087). Dropped by re-population. */
   readonly spec_amendments?: readonly SpecAmendment[];
+  /** Phase Artifact paths re-anchored after the checkout moved
+   *  (`orchestration relocate-phase-artifacts`, ADR-0106), oldest first. Kept
+   *  by re-population. */
+  readonly phase_artifact_relocations?: readonly PhaseArtifactRelocation[];
   /**
    * The plan's Contracts, stamped at population: each one's contract Task,
    * frozen paths and covered Requirements, and its Acceptance Freeze. Absent

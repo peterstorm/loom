@@ -20,6 +20,7 @@ export type QuiescentOperation =
   | "task re-scope"
   | "dependency edit"
   | "export binding amendment"
+  | "phase artifact relocation"
   | "adding a Task"
   | "withdrawing a Task"
   | "engine-run test evidence adoption"
@@ -36,6 +37,7 @@ const SETTLE: Readonly<Record<QuiescentOperation, string>> = Object.freeze({
   "task re-scope": "wait for it to settle and retry",
   "dependency edit": "wait for it to settle and retry",
   "export binding amendment": "wait for it to settle and retry",
+  "phase artifact relocation": "wait for it to settle and retry",
   "adding a Task": "wait for it to settle and retry",
   "withdrawing a Task": "wait for it to settle and retry",
   "engine-run test evidence adoption": "wait for it to settle and retry",

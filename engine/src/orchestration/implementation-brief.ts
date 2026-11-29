@@ -34,6 +34,7 @@ import type { DomainResult } from "../core/orchestration-contract";
 import { bindingStampAgreement, replayExportBindingAmendments } from "../core/skeleton/bindings";
 import { deriveTaskImplementationDispatch } from "../core/task-implementation-dispatch";
 import { taskOwnerDuty } from "../core/owner-verification/obligations";
+import { foreignDocumentsRefusal } from "../core/phase-artifact-relocation";
 import { parsePlanExportBindings, parsePlanModels } from "../core/parse-plan-models";
 import { StateManager } from "../state-manager";
 import type { PlanInvariant, Task, TaskGraph } from "../types";
@@ -140,6 +141,10 @@ export function renderTaskImplementationBrief(
       return { ok: false, error: `Task ${taskId} cannot derive its attestation context: ${derivation.error}` };
     }
     const projectRoot = observeTaskGraphProjectBoundary(graphPath).root;
+    // A run moved from another checkout names documents that are not here;
+    // say how to re-anchor them rather than fail on the first read (ADR-0106).
+    const foreign = foreignDocumentsRefusal(graph, projectRoot);
+    if (foreign !== null) return { ok: false, error: `Task ${taskId}: ${foreign}` };
     const inProject = (path: string | null | undefined): string | null =>
       path === null || path === undefined ? null : isAbsolute(path) ? path : resolve(projectRoot, path);
     const specFile = inProject(graph.spec_file);
