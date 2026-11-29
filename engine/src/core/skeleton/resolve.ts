@@ -3,8 +3,9 @@
  * FR-004). Each bound alias is looked up in the language-tagged surface read
  * from the frozen types file, and only there: a signature never comes from the
  * plan's free-form `**Interface:**` blocks. A bindable alias is a non-generic
- * function type or overload set (TypeScript, ADR-0108) or single-abstract-method
- * interface (Java); the surface readers already decided that shape, so this
+ * function type or overload set with no type-predicate signature (TypeScript,
+ * ADR-0108) or single-abstract-method interface (Java); the surface readers
+ * already decided that shape, so this
  * module never re-reads source text and never classifies a path.
  *
  * Every problem of every binding is listed, in plan order, each naming the
@@ -42,12 +43,13 @@ function partition<T, E>(results: NonEmpty<DomainResult<T, E>>): DomainResult<No
 }
 
 function resolveExport(shapes: Shapes, typesFile: string, path: string, bound: BoundExport): DomainResult<ResolvedExport, ResolutionProblem> {
-  const refused = (kind: "missing-alias" | "not-a-function" | "generic-alias"): DomainResult<ResolvedExport, ResolutionProblem> =>
+  const refused = (kind: "missing-alias" | "not-a-function" | "generic-alias" | "predicate-alias"): DomainResult<ResolvedExport, ResolutionProblem> =>
     ({ ok: false, error: Object.freeze({ kind, alias: bound.alias, path, typesFile }) });
   const shape = shapes.get(bound.alias);
   if (shape === undefined) return refused("missing-alias");
   return match(shape)
     .with({ kind: "not-a-function" }, () => refused("not-a-function"))
+    .with({ kind: "type-predicate" }, () => refused("predicate-alias"))
     .with({ kind: "function", generic: true }, () => refused("generic-alias"))
     .with({ kind: "function", generic: false }, ({ parameterCount }): DomainResult<ResolvedExport, ResolutionProblem> =>
       ({ ok: true, value: Object.freeze({ name: bound.name, alias: bound.alias, parameterCount }) }))

@@ -18,8 +18,9 @@
  *   acceptance tests' style (extensionless when null); then per export
  *   `export const name: Alias = () => { throw … }`. A zero-parameter throwing
  *   arrow is assignable to every function type and overload set, a generic
- *   call signature included, and stage two refuses an alias with type
- *   parameters of its own, which a bare annotation cannot name (ADR-0108). The imported aliases and the declared names
+ *   call signature or an assertion included. Stage two refuses an alias with
+ *   type parameters of its own, which a bare annotation cannot name, and one
+ *   with a type-predicate signature, which no throwing arrow is (ADR-0108). The imported aliases and the declared names
  *   never share a name: the binding grammar refuses a name equal to an alias
  *   of its line (`name-collides-with-alias`), so the import cannot conflict
  *   with a declaration (TS2440).

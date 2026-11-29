@@ -88,6 +88,24 @@ describe("readTsTypesSurface: aliases", () => {
     ]);
   });
 
+  it("reads a function alias with a type-predicate signature as type-predicate, and an assertion signature as a function (loom#274)", () => {
+    const surface = typesOf([
+      "export type Guard = (x: unknown) => x is string;",
+      "export type GuardOverloads = { (x: number): number; (x: unknown): x is string };",
+      "export type ThisGuard = { (this: object): this is Date };",
+      "export type Assert = (x: unknown) => asserts x is string;",
+      "export type AssertBare = (x: unknown) => asserts x;",
+      "",
+    ].join("\n"));
+    expect(surface.aliases).toEqual([
+      { name: "Guard", shape: { kind: "type-predicate" } },
+      { name: "GuardOverloads", shape: { kind: "type-predicate" } },
+      { name: "ThisGuard", shape: { kind: "type-predicate" } },
+      { name: "Assert", shape: { kind: "function", generic: false, parameterCount: 1 } },
+      { name: "AssertBare", shape: { kind: "function", generic: false, parameterCount: 1 } },
+    ]);
+  });
+
   it("reads a union, an object, a Readonly-wrapped function, a constructor type and an interface as not-a-function", () => {
     const surface = typesOf([
       "export type Maybe = ((x: number) => void) | null;",
@@ -98,9 +116,10 @@ describe("readTsTypesSurface: aliases", () => {
       "export type Mixed = { (x: number): void; size: number };",
       "export type Newable = { new (x: number): object };",
       "export type Empty = {};",
+      "export type FrozenOverloads = Readonly<{ (x: number): void; (x: string): void }>;",
       "",
     ].join("\n"));
-    for (const name of ["Maybe", "Port", "Frozen", "Ctor", "Callable", "Mixed", "Newable", "Empty"]) {
+    for (const name of ["Maybe", "Port", "Frozen", "Ctor", "Callable", "Mixed", "Newable", "Empty", "FrozenOverloads"]) {
       expect(aliasNamed(surface, name)?.shape, name).toEqual({ kind: "not-a-function" });
     }
   });

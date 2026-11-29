@@ -30,7 +30,7 @@
  */
 
 import ts from "typescript";
-import type { DomainResult } from "../orchestration-contract";
+import { isNonEmpty, type DomainResult, type NonEmpty } from "../orchestration-contract";
 import { moduleEdges, parseModule, syntaxErrorsOf } from "../owner-verification/import-graph";
 import { directoryOf, within } from "../owner-verification/repo-path";
 import type {
@@ -180,25 +180,32 @@ const exportedNamesOf = (source: ts.SourceFile): ReadonlyMap<string, readonly st
 /** A function alias's call signatures: a function type's one, or every member
  *  of a non-empty type literal whose members are all call signatures
  *  (overloads); null for any other type. */
-const callSignaturesOf = (type: ts.TypeNode): readonly ts.SignatureDeclarationBase[] | null => {
+const callSignaturesOf = (type: ts.TypeNode): NonEmpty<ts.SignatureDeclarationBase> | null => {
   if (ts.isFunctionTypeNode(type)) return [type];
-  if (!ts.isTypeLiteralNode(type) || type.members.length === 0) return null;
+  if (!ts.isTypeLiteralNode(type)) return null;
   const signatures = type.members.filter(ts.isCallSignatureDeclaration);
-  return signatures.length === type.members.length ? signatures : null;
+  return isNonEmpty(signatures) && signatures.length === type.members.length ? signatures : null;
 };
+
+/** Whether a signature returns a type predicate (`x is T`, `this is T`); an
+ *  assertion (`asserts x`, `asserts x is T`) is not one. */
+const returnsTypePredicate = ({ type }: ts.SignatureDeclarationBase): boolean =>
+  type !== undefined && ts.isTypePredicateNode(type) && type.assertsModifier === undefined;
 
 /**
  * An interface is never a function alias, callable or not: a later declaration
  * of the same name merges members into it. Only the alias's own type
  * parameters make it generic, since a bare `: Alias` cannot name it without
  * type arguments; a call signature's own are bound at each call, and the
- * skeleton's throwing arrow is assignable to it (ADR-0108). An overloaded
- * alias's arity is its widest signature's.
+ * skeleton's throwing arrow is assignable to it (ADR-0108). No throwing arrow
+ * is a type predicate, so one predicate signature makes the alias a
+ * `type-predicate`. An overloaded alias's arity is its widest signature's.
  */
 const aliasShapeOf = (declaration: LocalType): AliasShape => {
   if (ts.isInterfaceDeclaration(declaration)) return { kind: "not-a-function" };
   const signatures = callSignaturesOf(withoutParentheses(declaration.type));
   if (signatures === null) return { kind: "not-a-function" };
+  if (signatures.some(returnsTypePredicate)) return { kind: "type-predicate" };
   const generic = (declaration.typeParameters?.length ?? 0) > 0;
   return { kind: "function", generic, parameterCount: Math.max(...signatures.map(({ parameters }) => parameters.length)) };
 };

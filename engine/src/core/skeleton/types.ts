@@ -159,9 +159,12 @@ export type UnsupportedTarget = Readonly<{ kind: "unsupported"; path: string; re
  *  interface with exactly one abstract method, is a `function`. `generic` is
  *  whether a skeleton cannot bind it: a TypeScript alias's own type parameters
  *  (ADR-0108), a Java interface's or its method's. `parameterCount` is its
- *  arity: the widest overload's, the single abstract method's. */
+ *  arity: the widest overload's, the single abstract method's. A TypeScript
+ *  function alias with any type-predicate signature (`x is T`, not `asserts`)
+ *  is a `type-predicate`: no throwing arrow is a type predicate (TS2322). */
 export type AliasShape =
   | Readonly<{ kind: "function"; generic: boolean; parameterCount: number }>
+  | Readonly<{ kind: "type-predicate" }>
   | Readonly<{ kind: "not-a-function" }>;
 
 /** One type the frozen types file declares (TypeScript: an exported type
@@ -293,6 +296,7 @@ export type ResolutionProblem =
   | Readonly<{ kind: "missing-alias"; alias: string; path: string; typesFile: string }>
   | Readonly<{ kind: "not-a-function"; alias: string; path: string; typesFile: string }>
   | Readonly<{ kind: "generic-alias"; alias: string; path: string; typesFile: string }>
+  | Readonly<{ kind: "predicate-alias"; alias: string; path: string; typesFile: string }>
   | Readonly<{ kind: "unsupported-holder-shape"; typesFile: string; detail: string }>
   | Readonly<{ kind: "types-unparseable"; typesFile: string; detail: string }>
   | Readonly<{ kind: "types-drifted"; typesFile: string }>;

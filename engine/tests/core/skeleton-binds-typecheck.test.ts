@@ -1,9 +1,10 @@
 /**
  * What a TypeScript skeleton can bind, proved by the compiler (loom#274,
- * ADR-0108): every alias `resolveBindings` accepts yields a skeleton that
- * typechecks against its frozen types file under the strictest project gates,
- * and the one shape it still refuses, an alias that declares type parameters
- * itself, is refused because the skeleton's bare annotation cannot name it.
+ * ADR-0108): each function shape below that `resolveBindings` accepts yields a
+ * skeleton that typechecks against its frozen types file under the strictest
+ * project gates, and each shape it refuses (an alias that declares type
+ * parameters itself, a type-predicate signature) is refused because the
+ * skeleton written anyway does not compile.
  *
  * Tests are exempt from INV-1, so this file may build a full Program; the
  * engine's readers stay parse-only.
@@ -37,7 +38,9 @@ export type ClassifyFn = {
 };
 export type RefusalOfFn = <F extends Fault>(fault: F) => Readonly<{ reason: ReasonOf[F["kind"]] }>;
 export type IdentityFn = <T>(value: T) => T;
+export type AssertGrantFn = (value: unknown) => asserts value is Grant;
 export type Mapper<T> = (value: T) => T;
+export type IsGrantFn = (value: unknown) => value is Grant;
 `;
 
 const STRICTEST: ts.CompilerOptions = {
@@ -85,13 +88,14 @@ const diagnosticsOf = (skeletonText: string): readonly string[] => {
 };
 
 describe("a resolvable TypeScript alias yields a skeleton the compiler accepts (loom#274)", () => {
-  it("FR-003: plain, zero-arity, overloaded and generic-signature aliases resolve, and their skeleton typechecks under the strictest gates", () => {
+  it("FR-003: plain, zero-arity, overloaded, generic-signature and assertion aliases resolve, and their skeleton typechecks under the strictest gates", () => {
     const [resolved] = unwrap(resolveBindings(surface(), [binding(SKELETON, "CT-1",
       ["parseOrder", "ParseOrderFn"],
       ["now", "NowFn"],
       ["classify", "ClassifyFn"],
       ["refusalOf", "RefusalOfFn"],
       ["identity", "IdentityFn"],
+      ["assertGrant", "AssertGrantFn"],
     )]));
     if (resolved === undefined) throw new Error("expected one resolved binding");
     const skeleton = skeletonOf(resolved.exports);
@@ -108,5 +112,15 @@ describe("a resolvable TypeScript alias yields a skeleton the compiler accepts (
     // The control: written anyway, that skeleton does not compile (TS2314).
     const forced = skeletonOf([{ name: identifier("map"), alias: identifier("Mapper"), parameterCount: 1 }]);
     expect(diagnosticsOf(forced).some((line) => line.startsWith("TS2314:"))).toBe(true);
+  });
+
+  it("FR-003: an alias with a type-predicate signature is refused, because the throwing arrow is no type predicate", () => {
+    expect(resolveBindings(surface(), [binding(SKELETON, "CT-1", ["isGrant", "IsGrantFn"])])).toEqual({
+      ok: false,
+      error: [{ kind: "predicate-alias", alias: "IsGrantFn", path: SKELETON, typesFile: TYPES }],
+    });
+    // The control: written anyway, that skeleton does not compile (TS2322).
+    const forced = skeletonOf([{ name: identifier("isGrant"), alias: identifier("IsGrantFn"), parameterCount: 1 }]);
+    expect(diagnosticsOf(forced).some((line) => line.startsWith("TS2322:"))).toBe(true);
   });
 });

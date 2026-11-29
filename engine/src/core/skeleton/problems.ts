@@ -28,6 +28,8 @@ export const renderResolutionProblem = (problem: ResolutionProblem): string =>
       `${path} binds ${alias}, but ${alias} in the frozen types file ${typesFile} is not a function type`)
     .with({ kind: "generic-alias" }, ({ path, alias, typesFile }) =>
       `${path} binds ${alias}, but ${alias} in the frozen types file ${typesFile} is a generic function type, which no skeleton can bind`)
+    .with({ kind: "predicate-alias" }, ({ path, alias, typesFile }) =>
+      `${path} binds ${alias}, but ${alias} in the frozen types file ${typesFile} declares a type-predicate signature, which no throwing skeleton satisfies`)
     .with({ kind: "unsupported-holder-shape" }, ({ typesFile, detail }) =>
       `the frozen types file ${typesFile} has an unsupported holder shape (${detail})`)
     .with({ kind: "types-unparseable" }, ({ typesFile, detail }) =>

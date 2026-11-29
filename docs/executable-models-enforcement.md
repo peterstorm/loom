@@ -163,8 +163,10 @@ the brief refuses to render while the plan's bindings drift from the stamp.
    path, and in its owning Wave it is a skeleton like any other.
 2. **Skeletons at spawn.** When a Task is admitted, the engine resolves its
    bindings against the frozen types file (stage two: the bytes must equal the
-   freeze stamp, and each alias must be a declared function type, or overloaded call
-   signatures, with no type parameters of its own),
+   freeze stamp, and each alias must be declared bindable: in TypeScript a
+   function type or a type literal of call signatures only, with no type
+   parameters on the alias itself and no type-predicate signature; in Java a
+   non-generic interface with one non-generic abstract method),
    then writes a skeleton at each bound path that does not exist yet, before
    the attempt baselines are captured — engine bytes are never the
    implementer's write. A stage-two problem blocks the spawn

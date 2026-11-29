@@ -32,6 +32,7 @@ export type ShipOrderFn = (order: Order) => void;
 export type IdentityFn = <T>(value: T) => T;
 export type Mapper<T> = (value: T) => T;
 export type ClassifyFn = { (raw: string): Order; (raw: string, strict: boolean): Price };
+export type IsOrderFn = (raw: unknown) => raw is Order;
 `;
 
 const JAVA_TYPES_TEXT = `package com.acme.order;
@@ -95,6 +96,13 @@ describe("resolveBindings — TypeScript surface", () => {
     const path = "src/order/pricing.ts";
     expect(problemsOf(resolveBindings(tsSurface(), [binding(path, "CT-1", ["identity", "IdentityFn"], ["map", "Mapper"])]))).toEqual([
       { kind: "generic-alias", alias: "Mapper", path, typesFile: TS_TYPES },
+    ]);
+  });
+
+  it("FR-003: an alias with a type-predicate signature is a predicate-alias, naming alias, binding file and types file (loom#274)", () => {
+    const path = "src/order/pricing.ts";
+    expect(problemsOf(resolveBindings(tsSurface(), [binding(path, "CT-1", ["isOrder", "IsOrderFn"])]))).toEqual([
+      { kind: "predicate-alias", alias: "IsOrderFn", path, typesFile: TS_TYPES },
     ]);
   });
 
@@ -188,7 +196,7 @@ describe("resolveBindings — Java surface", () => {
 
 describe("resolveBindings — laws", () => {
   const RESOLVABLE = ["ParseOrderFn", "PriceOrderFn", "NowFn", "ShipOrderFn", "IdentityFn", "ClassifyFn"] as const;
-  const REFUSED = ["Order", "Ledger", "Mapper", "RefundFn", "Missing"] as const;
+  const REFUSED = ["Order", "Ledger", "Mapper", "IsOrderFn", "RefundFn", "Missing"] as const;
 
   const exportsArb = (aliases: readonly string[]) =>
     fc.uniqueArray(fc.tuple(fc.stringMatching(/^[a-z][A-Za-z0-9]{0,8}$/), fc.constantFrom(...aliases)), {
