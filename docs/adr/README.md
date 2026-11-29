@@ -102,7 +102,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | — |
 | [ADR-0086](ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md) | A Task joins the active Wave through a plan edit | Accepted (2026-11-18) | supersedes the Forward Fix fallback of ADR-0077 |
 | [ADR-0087](ADR-0087-the-spec-is-amended-by-an-audited-operation.md) | The spec is amended by an audited operation | Accepted (2026-11-18) | — |
-| [ADR-0088](ADR-0088-acceptance-tests-run-through-declared-runtime-seams.md) | Acceptance tests run through declared runtime seams | Accepted (2026-11-18) | — |
+| [ADR-0088](ADR-0088-acceptance-tests-run-through-declared-runtime-seams.md) | Acceptance tests run through declared runtime seams | Accepted (2026-11-18) | amended by ADR-0109 |
 | [ADR-0089](ADR-0089-wave-gate-restart-carries-accepted-review-evidence.md) | Wave Gate restart carries accepted review evidence and reissues only exhausted slots | Accepted (2026-11-18) | partly supersedes ADR-0084; amended by ADR-0091 |
 | [ADR-0090](ADR-0090-advisory-decisions-are-recorded-on-the-taskgraph.md) | Advisory decisions are recorded on the TaskGraph and suppress reissue while their bytes hold | Accepted (2026-11-18) | — |
 | [ADR-0091](ADR-0091-a-fresh-wave-gate-carries-unchanged-tasks-accepted-reviews.md) | A fresh Wave Gate carries unchanged Tasks' accepted reviews | Accepted (2026-11-18) | amends ADR-0089; extended by ADR-0094 |
@@ -122,3 +122,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0106](ADR-0106-a-tests-only-reopening-under-a-waived-regression-owes-a-passing-run-of-its-test-files.md) | A tests-only reopening under a waived regression owes a passing run of its test files | Accepted (2026-11-29) | amends ADR-0093 |
 | [ADR-0107](ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md) | Phase Artifacts are stored project-relative, and relocated by an audited edit | Accepted (2026-11-29) | — |
 | [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) | A TypeScript skeleton binds overloaded and generic call signatures | Accepted (2026-11-29) | amends ADR-0049, ADR-0053, ADR-0055 |
+| [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088 |

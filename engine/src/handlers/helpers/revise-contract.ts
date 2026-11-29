@@ -21,9 +21,8 @@ import type { HookHandler } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { anyActiveSubagent } from "../../machine/ledger";
-import { frozenPathsToObserve } from "../../core/acceptance-contract";
 import { parseContractRevisionArgs, reviseAcceptanceContract, revisionOutcomeMessage } from "../../core/contract-revision";
-import { observeFrozenDigests } from "../../orchestration/frozen-path-observation";
+import { observeAcceptanceContracts } from "../../orchestration/frozen-path-observation";
 import { refreshRevisedSkeletons } from "../../orchestration/skeleton-revision";
 import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
 import { describeCause } from "../../utils/describe-cause";
@@ -50,9 +49,10 @@ export function createReviseContractHandler(subagentActive: SubagentActivity = a
     try {
       // Observed before the lock, like the Wave Gate's stamp: the locked
       // transform reads no mutable bytes, and refuses as stale if the contracts
-      // under the lock name a path this observation never read.
+      // under the lock name a path this observation never read. The support
+      // modules beside the frozen paths answer the runtime-seam check (ADR-0109).
       const loaded = manager.load();
-      const observations = observeFrozenDigests(repository.value, frozenPathsToObserve(loaded.acceptance_contracts ?? []));
+      const observations = observeAcceptanceContracts(repository.value, loaded.acceptance_contracts ?? []);
       // A refused revision must not touch a skeleton: decide admissibility
       // first, then write, then commit under the lock (which decides again).
       const admissible = reviseAcceptanceContract(loaded, request.value, observations);

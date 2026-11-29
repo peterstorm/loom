@@ -36,6 +36,10 @@ _Avoid_: Shared type (says nothing about the freeze), domain enum
 The production file an **Acceptance Contract**'s tests reach the code through (a route, a handler, a CLI command), declared by the plan and never a frozen path. A claimant of a covered Requirement must write it or depend on a Task that does, because its tests could not pass before it exists. The **Contract Task** never counts as its writer.
 _Avoid_: Entry point (alone — collides with **Sibling Entry Point**)
 
+**Acceptance Support Module**:
+A module an acceptance file imports, directly or through another support module, by a relative path that resolves inside the acceptance file's own directory, when that directory lies under a test directory: a shared world builder, a fake. The runtime-seam check reads an acceptance file with its support modules, so a seam either names in code counts. A production module the acceptance file imports is never one. Support modules are not frozen paths (ADR-0109).
+_Avoid_: Helper, fixture (a fixture is data), harness (spec-check's word for the whole test path)
+
 ### Freeze and change
 
 **Acceptance Freeze**:
@@ -51,7 +55,7 @@ At a claimant's stop, the engine runs the frozen acceptance files that decide it
 _Avoid_: Stop gate, pre-gate (it gates nothing the Wave Gate owns)
 
 **Contract Revision**:
-The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. Refused while a Wave Gate is live, before the freeze, and while any claimant sits in a completed Wave.
+The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. Refused while a Wave Gate is live, before the freeze, while any claimant sits in a completed Wave, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam.
 _Avoid_: Unfreeze, test fix, override
 
 **Contract Status**:
@@ -68,3 +72,4 @@ _Avoid_: Contract report, freeze dump, contract list
 - An **Acceptance Contract** has exactly one **Acceptance Freeze** state and exactly one **Red Window**
 - Only an accepted Wave Gate stamps an **Acceptance Freeze**; only a **Contract Revision** changes one
 - A claimant in a completed Wave blocks a **Contract Revision** until that Wave is reopened
+- An acceptance file has zero or more **Acceptance Support Modules**; the freeze, a **Contract Revision** and the re-stamp after it each check runtime seams against the file and its support modules together

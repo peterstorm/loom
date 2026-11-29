@@ -251,6 +251,17 @@ describe("reviseAcceptanceContract", () => {
     });
   });
 
+  it("refuses a revision whose acceptance file, with its support modules, bypasses a runtime seam (ADR-0109)", () => {
+    const seamed: AcceptanceContract = { ...CONTRACT, runtimeSeams: [{ symbol: "proxyToWorker", source: "uds-proxy" }] };
+    const graph = populated({ acceptance_contracts: [seamed] });
+    expect(refusal(graph, observed(seen(digest("c")), seen(digest("b"), "buildWorld();")))).toEqual({
+      kind: "runtime-seam-bypassed",
+      message: "CT-1's revised acceptance tests must run through the production path; " +
+        `'${ACCEPTANCE}' does not reference runtime seam proxyToWorker (uds-proxy)`,
+    });
+    expect(revised(graph, observed(seen(digest("c")), seen(digest("b"), "proxyToWorker(request);"))).revision.revision).toBe(1);
+  });
+
   it("refuses when the bytes did not change", () => {
     const digests = observed(seen(digest("a")), seen(digest("b")));
     expect(refusal(populated(), digests)).toMatchObject({ kind: "unchanged" });

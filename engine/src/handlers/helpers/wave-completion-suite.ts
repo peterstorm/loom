@@ -29,7 +29,7 @@ import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import { sha256Bytes } from "../../core/digest";
 import type { ArtifactDigest, DomainResult } from "../../core/orchestration-contract";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
-import { observeFrozenDigests } from "../../orchestration/frozen-path-observation";
+import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestration/frozen-path-observation";
 import {
   FULL_TIER_LINT_CHECK_ID_TEXT,
   boundedFailureMessage,
@@ -531,17 +531,20 @@ function observeAcceptance(
 }
 
 /**
- * The bytes of every frozen path, for the completion commit to stamp the
- * Acceptance Freeze from (`GateDeps.currentFrozenPaths`). A repository that
- * cannot be resolved leaves every path unreadable, which refuses a stamp that
- * needs one. Readiness callers take it through `observeWaveCompletionWorkspace`,
- * which orders it before the workspace observation.
+ * The bytes of every frozen path, and of each acceptance file's support
+ * modules for the runtime-seam check (ADR-0109), for the completion commit to
+ * stamp the Acceptance Freeze from (`GateDeps.currentFrozenPaths`). A
+ * repository that cannot be resolved leaves every frozen path unreadable,
+ * which refuses a stamp that needs one. Readiness callers take it through
+ * `observeWaveCompletionWorkspace`, which orders it before the workspace
+ * observation.
  */
 export function observeCompletionFrozenPaths(graph: TaskGraph, authorityStartPath: string): FrozenPathObservations {
-  const paths = frozenPathsToObserve(graph.acceptance_contracts ?? []);
+  const contracts = graph.acceptance_contracts ?? [];
+  const paths = frozenPathsToObserve(contracts);
   if (paths.length === 0) return new Map();
   const repository = resolveCanonicalGitRepositoryRoot(authorityStartPath);
-  if (repository.ok) return observeFrozenDigests(repository.value, paths);
+  if (repository.ok) return observeAcceptanceContracts(repository.value, contracts);
   const reason = `repository authority is unavailable: ${workspaceFailureMessage(repository.error)}`;
   return new Map(paths.map((path) => [path, freeze({ kind: "unreadable" as const, reason })]));
 }

@@ -91,6 +91,7 @@ export {
   type FrozenPathObservation,
   type FrozenPathObservations,
 } from "./freeze";
+export { acceptanceSupportModules, type ModuleText } from "./support-modules";
 export { parseAcceptanceContracts, parseAcceptanceExpectation, parseAcceptanceReportFacts } from "./wire";
 export { contractBindingErrors, type ContractBindingTask } from "./binding";
 export {
