@@ -927,9 +927,9 @@ function asConformanceViolation(value: unknown): ConformanceViolation | null {
   return remedy === undefined ? null : { subject: value.subject, reason: value.reason, remedy };
 }
 
-const RESOLUTION_KINDS = ["missing-alias", "not-a-function", "generic-alias"] as const;
+const RESOLUTION_KINDS = ["missing-alias", "not-a-function", "generic-alias", "predicate-alias"] as const;
 
-/** An alias-level `ResolutionProblem` (missing, not a function, generic), or null. */
+/** An alias-level `ResolutionProblem` (missing, not a function, generic, type predicate), or null. */
 function asAliasProblem(value: unknown): Extract<ResolutionProblem, { alias: string }> | null {
   if (!isRecord(value) || !oneOf(RESOLUTION_KINDS, value.kind)) return null;
   const { alias, path, typesFile } = value;

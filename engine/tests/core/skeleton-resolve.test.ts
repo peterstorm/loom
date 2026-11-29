@@ -31,6 +31,8 @@ export type NowFn = () => number;
 export type ShipOrderFn = (order: Order) => void;
 export type IdentityFn = <T>(value: T) => T;
 export type Mapper<T> = (value: T) => T;
+export type ClassifyFn = { (raw: string): Order; (raw: string, strict: boolean): Price };
+export type IsOrderFn = (raw: unknown) => raw is Order;
 `;
 
 const JAVA_TYPES_TEXT = `package com.acme.order;
@@ -90,19 +92,37 @@ describe("resolveBindings — TypeScript surface", () => {
     ]);
   });
 
-  it("FR-003: a function type with its own or its alias's type parameters is a generic-alias", () => {
+  it("FR-003: an alias's own type parameters make it a generic-alias; a call signature's own do not (loom#274)", () => {
     const path = "src/order/pricing.ts";
     expect(problemsOf(resolveBindings(tsSurface(), [binding(path, "CT-1", ["identity", "IdentityFn"], ["map", "Mapper"])]))).toEqual([
-      { kind: "generic-alias", alias: "IdentityFn", path, typesFile: TS_TYPES },
       { kind: "generic-alias", alias: "Mapper", path, typesFile: TS_TYPES },
     ]);
+  });
+
+  it("FR-003: an alias with a type-predicate signature is a predicate-alias, naming alias, binding file and types file (loom#274)", () => {
+    const path = "src/order/pricing.ts";
+    expect(problemsOf(resolveBindings(tsSurface(), [binding(path, "CT-1", ["isOrder", "IsOrderFn"])]))).toEqual([
+      { kind: "predicate-alias", alias: "IsOrderFn", path, typesFile: TS_TYPES },
+    ]);
+  });
+
+  it("FR-003: a generic call signature and an overloaded type literal resolve, the overload with its widest arity (loom#274)", () => {
+    const path = "src/order/pricing.ts";
+    expect(unwrap(resolveBindings(tsSurface(), [binding(path, "CT-1", ["identity", "IdentityFn"], ["classify", "ClassifyFn"])]))).toEqual([{
+      path,
+      contract: "CT-1",
+      exports: [
+        { name: "identity", alias: "IdentityFn", parameterCount: 1 },
+        { name: "classify", alias: "ClassifyFn", parameterCount: 2 },
+      ],
+    }]);
   });
 
   it("FR-003: every problem of every binding is listed, in plan order, and one resolvable binding does not hide them", () => {
     const result = resolveBindings(tsSurface(), [
       binding("src/order/a.ts", "CT-1", ["priceOrder", "PriceOrderFn"]),
       binding("src/order/b.ts", "CT-1", ["refund", "RefundFn"], ["parseOrder", "ParseOrderFn"], ["order", "Order"]),
-      binding("src/order/c.ts", "CT-1", ["identity", "IdentityFn"]),
+      binding("src/order/c.ts", "CT-1", ["map", "Mapper"]),
     ]);
     expect(problemsOf(result).map(({ kind }) => kind)).toEqual(["missing-alias", "not-a-function", "generic-alias"]);
   });
@@ -175,8 +195,8 @@ describe("resolveBindings — Java surface", () => {
 });
 
 describe("resolveBindings — laws", () => {
-  const RESOLVABLE = ["ParseOrderFn", "PriceOrderFn", "NowFn", "ShipOrderFn"] as const;
-  const REFUSED = ["Order", "Ledger", "IdentityFn", "Mapper", "RefundFn", "Missing"] as const;
+  const RESOLVABLE = ["ParseOrderFn", "PriceOrderFn", "NowFn", "ShipOrderFn", "IdentityFn", "ClassifyFn"] as const;
+  const REFUSED = ["Order", "Ledger", "Mapper", "IsOrderFn", "RefundFn", "Missing"] as const;
 
   const exportsArb = (aliases: readonly string[]) =>
     fc.uniqueArray(fc.tuple(fc.stringMatching(/^[a-z][A-Za-z0-9]{0,8}$/), fc.constantFrom(...aliases)), {
