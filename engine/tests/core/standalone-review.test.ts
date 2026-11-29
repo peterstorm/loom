@@ -1691,17 +1691,44 @@ describe("LC-2 standalone lifecycle machine", () => {
     it("replays a pre-1c checkpoint that still carries the retired diagnostic field, discarding it", () => {
       const { state } = rejectedAtAttemptOne("marker not found");
       const legacy = JSON.parse(serializeStandaloneReviewMachineState(state));
+      // The retired writer's exact shape: the retried slot carried its
+      // rejection sentence, every other slot carried null — never a string on
+      // an attempt-1 expectation.
       legacy.pending = legacy.pending.map((entry: Record<string, unknown>) =>
-        ({ ...entry, rejectionDiagnostic: "marker not found" }));
+        ({ ...entry, rejectionDiagnostic: entry.expectedAttempt === 2 ? "marker not found" : null }));
       const restored = parseStandaloneReviewMachineState(
         legacy, resolver(), legacyFixtureReviewerProtocols(preparedAuthority(), resolver(), []), registeredFixtureAuthority(preparedAuthority()),
       );
       expect(restored.ok).toBe(true);
       if (!restored.ok) return;
-      // The field is not authenticated by the codec, so it is ignored rather
-      // than promoted into state; re-issuing re-reads the run journal instead.
+      // The field is not authenticated by the codec, so its VALUE is ignored
+      // rather than promoted into state; re-issuing re-reads the run journal
+      // instead. Its SHAPE is still audited (below), so corruption refuses at
+      // parse instead of surfacing as a missing-record refusal later.
       expect(restored.value.pending).toEqual(state.pending);
       expect(serializeStandaloneReviewMachineState(restored.value)).not.toContain("rejectionDiagnostic");
+    });
+
+    it("fails closed on a legacy diagnostic field of the wrong shape or beside an attempt-1 expectation", () => {
+      const { state } = rejectedAtAttemptOne("marker not found");
+      const base = JSON.parse(serializeStandaloneReviewMachineState(state));
+      const corrupt = (mutate: (pending: Record<string, unknown>[]) => void) => {
+        const legacy = structuredClone(base);
+        mutate(legacy.pending as Record<string, unknown>[]);
+        return parseStandaloneReviewMachineState(
+          legacy, resolver(), legacyFixtureReviewerProtocols(preparedAuthority(), resolver(), []), registeredFixtureAuthority(preparedAuthority()),
+        );
+      };
+      const nonString = corrupt((pending) => { pending[0]!.rejectionDiagnostic = 7; });
+      expect(nonString.ok).toBe(false);
+      if (!nonString.ok) expect(nonString.error.message).toContain("must be a string or null");
+      const besideAttemptOne = corrupt((pending) => {
+        const attemptOne = pending.find((entry) => entry.expectedAttempt === 1);
+        if (attemptOne === undefined) throw new Error("fixture requires an attempt-1 slot");
+        attemptOne.rejectionDiagnostic = "marker not found";
+      });
+      expect(besideAttemptOne.ok).toBe(false);
+      if (!besideAttemptOne.ok) expect(besideAttemptOne.error.message).toContain("without an attempt-2 expectation");
     });
   });
 

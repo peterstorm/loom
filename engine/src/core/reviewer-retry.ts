@@ -15,6 +15,9 @@ import type { PersistentRefutationPanelEvent } from "./persistent-panel";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import { VERIFICATION_RESULT_KIND } from "./security-verification";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
+import { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
+
+export { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
 
 /**
  * The extraction-only final-action wording for a reviewer retry whose route
@@ -60,24 +63,11 @@ const SUCCESSOR_STANDALONE_RETRY_RULE = [
 ].join("\n");
 
 /**
- * One retry appendix's fixed frame around its single variable fact: the bytes
- * before the diagnostic, the bytes after it, and how the diagnostic itself
- * becomes bytes (`encode`). A writer is exactly `before + encode(diagnostic) +
- * after`, so the full text and the frame are ONE definition — never two — and a
- * reader that must not know the diagnostic (Pi's dispatch check) can still
- * prove the frame around it.
+ * One retry appendix's fixed frame and its one joiner live in the leaf module
+ * `retry-appendix-frame.ts` — shared with the dispatch reader that may not
+ * import this module (the emission-capability seam would close a cycle). This
+ * module owns the WRITERS: every frame a retry appendix can carry.
  */
-export type DiagnosticFrame = Readonly<{
-  before: string;
-  after: string;
-  encode: (diagnostic: string) => string;
-}>;
-
-/** The appendix text one frame produces for `diagnostic`. */
-export function frameText(frame: DiagnosticFrame, diagnostic: string): string {
-  return frame.before + frame.encode(diagnostic) + frame.after;
-}
-
 const rawDiagnostic = (diagnostic: string): string => diagnostic;
 const jsonDiagnostic = (diagnostic: string): string => JSON.stringify(diagnostic);
 

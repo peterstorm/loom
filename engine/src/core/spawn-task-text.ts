@@ -24,7 +24,7 @@ import {
 import type { LoomAgentName } from "./model-profiles";
 import { SECURITY_VERIFIER_ROLE } from "./security-adjudication";
 import { FROZEN_DIFF_PAGE_UNITS, type FrozenDiff } from "./standalone-read-coverage";
-import type { DiagnosticFrame } from "./reviewer-retry";
+import type { DiagnosticFrame } from "./retry-appendix-frame";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
 
 /** The issued reviewer delivery of one emission-eligible request, by registered schema version. */

@@ -33,15 +33,13 @@ import {
 } from "../engine/src/orchestration/harness-capture-runtime";
 import { openRegisteredRunDirectory, type RunDirHandle } from "../engine/src/orchestration/run-directory-handle";
 import {
+  observeRefutationRetry,
+  observeStandaloneRetry,
+  observeWaveReviewerRetry,
   parseRegisteredFacadeProgram,
   publishedReviewerRequest,
   renderIssuedRequestHead,
 } from "../engine/src/handlers/helpers/programs";
-import {
-  observeRefutationRetry,
-  observeStandaloneRetry,
-  observeWaveReviewerRetry,
-} from "../engine/src/handlers/helpers/programs/retry-appendix-observation";
 import { appendixText, licensedAppendixKind, type RetryAppendix } from "../engine/src/core/issued-request-task";
 import { securityVerifierRetryAppendixFrame, specCheckRetryAppendixFrame } from "../engine/src/core/reviewer-retry";
 import {
