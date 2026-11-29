@@ -18,6 +18,7 @@ import type { AdmittedSpawnItem } from "../../src/core/spawn-admission";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
 import { createRunDirectory, openRegisteredRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { renderExtractionOnlyTask } from "../../src/handlers/helpers/programs";
+import { appendRefutationRejection } from "../../src/handlers/helpers/programs/refutation-requests";
 import { classifyPiIssuedReviewRequest, qualifyPiIssuedReviewRequest, recordPiSpawnCorrelators } from "../../../pi/review-run-authority";
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
@@ -132,7 +133,8 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
   it("dispatches an issued attempt-2 extraction-only retry verbatim, appendix included", async () => {
     // The defect C3 closes: the old fallback re-rendered an attempt-2 request
     // with the ATTEMPT-1 instruction and dispatched it, dropping the retry
-    // appendix the child needed. The issued retry text is now what is sent.
+    // appendix the child needed. The issued retry text is now what is sent, and
+    // it is proved against the rejection the run journaled before publication.
     const retry = catalogAuthority({
       role: "review-verifier-agent",
       program: "refutation-panel",
@@ -142,6 +144,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const attemptTwo = { ...retry, attempt: 2 as const };
     const { runsRoot, handle } = await stagedRun(attemptTwo);
     const diagnostic = "REFUTATION_VERDICT payload could not be parsed";
+    await appendRefutationRejection(handle, attemptTwo, diagnostic);
     const issued = renderExtractionOnlyTask({
       handle,
       authority: attemptTwo,
@@ -162,6 +165,72 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     expect(rawInput.task).toBe(issued);
     expect(rawInput.task).toContain(diagnostic);
     expect(rawInput.task).toContain(issuedRequestInstruction(attemptTwo));
+  });
+
+  it("refuses an issued attempt-2 retry the run holds no rejection record for", async () => {
+    // A retry published by an engine that recorded nothing cannot be proved
+    // against the run: dispatching it would prompt the child with text no
+    // durable fact justifies, so the boundary refuses instead.
+    const attemptTwo = {
+      ...catalogAuthority({
+        role: "review-verifier-agent",
+        program: "refutation-panel",
+        requestId: "request:panel-verifier:1",
+        runId: RUN,
+      }),
+      attempt: 2 as const,
+    };
+    const { runsRoot, handle } = await stagedRun(attemptTwo);
+    const issued = renderExtractionOnlyTask({
+      handle,
+      authority: attemptTwo,
+      options: { standalone: false },
+      appendix: { kind: "refutation-retry", diagnostic: "no verdict object" },
+    }).task;
+    const admitted: AdmittedSpawnItem = {
+      item: { agent: "review-verifier-agent", task: issued },
+      taskExecutionSpawn: { kind: "non-implementation" },
+      emissionExpectation: { kind: "no-emission-tool" },
+    };
+    const rosterId = piSpawnRosterId("call-unrecorded-retry", 0, "review-verifier-agent");
+
+    await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-unrecorded-retry", { agent: "review-verifier-agent", task: issued })))
+      .rejects.toThrow(/has no durable rejection record/);
+
+    const opened = openRegisteredRunDirectory(runsRoot, RUN);
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(opened.value.readHarnessCorrelator("pi", rosterId)).toMatchObject({ ok: true, value: null });
+  });
+
+  it("refuses an issued attempt-2 tail that is not the journaled rejection's words", async () => {
+    const attemptTwo = {
+      ...catalogAuthority({
+        role: "review-verifier-agent",
+        program: "refutation-panel",
+        requestId: "request:panel-verifier:1",
+        runId: RUN,
+      }),
+      attempt: 2 as const,
+    };
+    const { runsRoot, handle } = await stagedRun(attemptTwo);
+    await appendRefutationRejection(handle, attemptTwo, "no verdict object");
+    const issued = renderExtractionOnlyTask({
+      handle,
+      authority: attemptTwo,
+      options: { standalone: false },
+      appendix: { kind: "refutation-retry", diagnostic: "its verdict payload could not be parsed" },
+    }).task;
+    const admitted: AdmittedSpawnItem = {
+      item: { agent: "review-verifier-agent", task: issued },
+      taskExecutionSpawn: { kind: "non-implementation" },
+      emissionExpectation: { kind: "no-emission-tool" },
+    };
+    const rosterId = piSpawnRosterId("call-rewritten-tail", 0, "review-verifier-agent");
+
+    await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-rewritten-tail", { agent: "review-verifier-agent", task: issued })))
+      .rejects.toThrow(/is not the one the request licenses[\s\S]*its verdict payload could not be parsed/);
   });
 
   it("refuses a caller-authored body for an issued extraction-only request, leaving no correlator", async () => {

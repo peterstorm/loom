@@ -153,8 +153,9 @@ export function refuseInconsistentAppendix(authority: AgentRequestAuthority, app
 
 /** The ONE retry appendix kind the request's program and slot license, or null
  *  when it licenses none. Every program licenses exactly one, so a set here
- *  would be a state the license cannot have. */
-export function licensedAppendixKind(authority: AgentRequestAuthority): RetryAppendix["kind"] | null {
+ *  would be a state the license cannot have, and `none` is never a license — it
+ *  is the absence of one. */
+export function licensedAppendixKind(authority: AgentRequestAuthority): Exclude<RetryAppendix["kind"], "none"> | null {
   return match(authority)
     .with({ program: "standalone-review" }, () => "standalone-retry" as const)
     .with({ program: "wave-gate", role: SPEC_CHECK_ROLE }, () => "spec-check-retry" as const)

@@ -13,8 +13,10 @@ import {
   renderSpawnTaskText,
   requiredSkillMarker,
   REVIEWER_RESULT_INSTRUCTION,
+  type LicensedAppendixTail,
   type SpawnTaskFacts,
 } from "../../src/core/spawn-task-text";
+import type { DiagnosticFrame } from "../../src/core/reviewer-retry";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import { FROZEN_DIFF_PAGE_UNITS, freezeDiff } from "../../src/core/standalone-read-coverage";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
@@ -148,38 +150,72 @@ describe("REVIEWER_RESULT_INSTRUCTION", () => {
 describe("issuedTaskForDispatch", () => {
   const rendered = renderSpawnTaskText(facts({ instruction: REVIEWER_RESULT_INSTRUCTION }));
   const appendix = "SPEC_CHECK_VERDICT missing";
+  const RETRY_FRAME: DiagnosticFrame = Object.freeze({
+    before: "YOUR PREVIOUS ATTEMPT WAS REJECTED.\n\nParser rejection reason: ",
+    after: "\n\nEmit the spec-check footer.",
+    encode: (diagnostic) => JSON.stringify(diagnostic),
+  });
+  const dispatchOf = (issuedTask: string, licensed: LicensedAppendixTail) =>
+    issuedTaskForDispatch({ rendered, issuedTask, licensed });
 
-  it("dispatches an attempt-1 issued task that is the render itself", () => {
-    expect(issuedTaskForDispatch(rendered, rendered, 1)).toEqual({ kind: "issued", task: rendered });
+  it("dispatches a first attempt that is the render itself", () => {
+    expect(dispatchOf(rendered, { kind: "none" })).toEqual({ kind: "issued", task: rendered });
   });
 
-  it("dispatches an attempt-2 issued task that extends the render with its retry appendix", () => {
+  it("dispatches an attempt-2 issued task whose tail is exactly the licensed words", () => {
     const issued = `${rendered}\n${appendix}`;
-    expect(issuedTaskForDispatch(rendered, issued, 2)).toEqual({ kind: "issued", task: issued });
+    expect(dispatchOf(issued, { kind: "words", text: appendix })).toEqual({ kind: "issued", task: issued });
   });
 
-  it("refuses an attempt-1 issued task carrying anything after the render", () => {
+  it("refuses a rewritten tail: equality, not shape", () => {
+    // The words come from the run's rejection record; anything else is text the
+    // engine never issued, however appendix-shaped it looks.
+    const dispatch = dispatchOf(`${rendered}\n${appendix} (retry harder)`, { kind: "words", text: appendix });
+    expect(dispatch.kind).toBe("refused");
+    if (dispatch.kind !== "refused") return;
+    expect(dispatch.reason).toContain("is not the one the request licenses");
+    expect(dispatch.reason).toContain('fresh "SPEC_CHECK_VERDICT missing" / issued "SPEC_CHECK_VERDICT missing (retry harder)"');
+  });
+
+  it("refuses a tail on a request that licenses no appendix — the old silent fallback", () => {
     // The binding is inside the render, so a tail means a second composer ran.
-    expect(issuedTaskForDispatch(rendered, `${rendered}\nReview Task T1.`, 1))
-      .toEqual({ kind: "refused", reason: 'an attempt-1 issued task carries "\\nReview Task T1." after the render' });
+    expect(dispatchOf(`${rendered}\nReview Task T1.`, { kind: "none" }))
+      .toEqual({ kind: "refused", reason: 'the request licenses no retry appendix, but "" follows the render' });
   });
 
-  it("refuses an attempt-2 issued task with no retry appendix — the old silent fallback", () => {
-    expect(issuedTaskForDispatch(rendered, rendered, 2))
-      .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
-    // A newline with no words is not an appendix either: the tail must start
-    // with a newline and carry at least one non-whitespace character.
-    expect(issuedTaskForDispatch(rendered, `${rendered}\n`, 2))
-      .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
-    expect(issuedTaskForDispatch(rendered, `${rendered}\n\n`, 2))
-      .toEqual({ kind: "refused", reason: "an attempt-2 issued task carries no retry appendix after the render" });
+  it("refuses a head-only task on a request that licenses words, naming the missing tail", () => {
+    const dispatch = dispatchOf(rendered, { kind: "words", text: appendix });
+    expect(dispatch.kind).toBe("refused");
+    if (dispatch.kind !== "refused") return;
+    expect(dispatch.reason).toContain("<end>");
+  });
+
+  it("dispatches an unobservable diagnostic inside the licensed frame, and only one line of it", () => {
+    const licensed: LicensedAppendixTail = { kind: "frame-only", frame: RETRY_FRAME };
+    const issued = `${rendered}\n${RETRY_FRAME.before}${JSON.stringify(appendix)}${RETRY_FRAME.after}`;
+    expect(dispatchOf(issued, licensed)).toEqual({ kind: "issued", task: issued });
+    // A two-line fact, a blank one, and none at all are all refusals.
+    expect(dispatchOf(`${rendered}\n${RETRY_FRAME.before}"a\nb"${RETRY_FRAME.after}`, licensed).kind).toBe("refused");
+    expect(dispatchOf(`${rendered}\n${RETRY_FRAME.before}   ${RETRY_FRAME.after}`, licensed).kind).toBe("refused");
+    expect(dispatchOf(`${rendered}\n${RETRY_FRAME.before}${RETRY_FRAME.after}`, licensed).kind).toBe("refused");
+  });
+
+  it("refuses another program's appendix inside the licensed frame", () => {
+    // A standalone retry's block on a spec-check request: the idea is identical,
+    // the frame is not — so shape alone would have dispatched it.
+    const foreign = `${rendered}\n\nYour previous attempt was rejected by the engine's admission check.\n"marker not found"`;
+    const dispatch = dispatchOf(foreign, { kind: "frame-only", frame: RETRY_FRAME });
+    expect(dispatch.kind).toBe("refused");
+    if (dispatch.kind !== "refused") return;
+    expect(dispatch.reason).toContain("is not the licensed frame");
+    expect(dispatch.reason).toContain(JSON.stringify("YOUR PREVIOUS ATTEMPT WAS REJECTED."));
   });
 
   it("refuses a divergent head instead of substituting the fresh render, and names where they differ", () => {
     const retry = renderSpawnTaskText(facts({
       instruction: "Read the immutable context packet at LOOM_CONTEXT_PATH, then retry the exact current Wave Review Packet slot.",
     }));
-    const dispatch = issuedTaskForDispatch(rendered, retry, 1);
+    const dispatch = dispatchOf(retry, { kind: "none" });
     expect(dispatch.kind).toBe("refused");
     if (dispatch.kind !== "refused") return;
     expect(dispatch.reason).toContain("does not begin with the fresh render");

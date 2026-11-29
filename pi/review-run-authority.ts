@@ -38,8 +38,16 @@ import {
   renderIssuedRequestHead,
 } from "../engine/src/handlers/helpers/programs";
 import {
+  observeRefutationRetry,
+  observeStandaloneRetry,
+  observeWaveReviewerRetry,
+} from "../engine/src/handlers/helpers/programs/retry-appendix-observation";
+import { appendixText, licensedAppendixKind } from "../engine/src/core/issued-request-task";
+import { securityVerifierRetryAppendixFrame, specCheckRetryAppendixFrame } from "../engine/src/core/reviewer-retry";
+import {
   issuedTaskForDispatch,
   parseIssuedTaskIdentity,
+  type LicensedAppendixTail,
   type TaskIdentity,
 } from "../engine/src/core/spawn-task-text";
 import {
@@ -480,7 +488,7 @@ export async function recordPiSpawnCorrelators(
     const expectation = admission.emissionExpectation;
     const dispatched = expectation.kind === "emission-enabled"
       ? item.task
-      : extractionOnlyDispatch(handle, request, item.task);
+      : await extractionOnlyDispatch(handle, request, issued, item.task);
     resolved.push({ request, expectation });
     canonicalTasks.push(dispatched);
     consumed.add(request.requestId);
@@ -510,37 +518,134 @@ export async function recordPiSpawnCorrelators(
 }
 
 /** The task an extraction-only Pi child is dispatched with: the engine's issued
- *  bytes, once the fresh render proves they are the engine's own.
+ *  bytes, once the fresh render and the run's own rejection record prove they
+ *  are the engine's own.
  *
  *  The comparison render is the request's HEAD (`renderIssuedRequestHead`) —
- *  the render without its appendix — because the check's shape is prefix plus
- *  licensed tail, not equality; equality needs the appendix observable from
- *  protected state, which is slice 1c.
+ *  the render without its appendix — because the appendix is a composition of a
+ *  rejection FACT rather than of the request's render facts: attempt 2 appends
+ *  the words a durable record produces. So the head is proved by the render and
+ *  the tail by the record (`licensedDispatchAppendix`), never by re-rendering
+ *  attempt 2 and hoping both sides remembered the same reason.
  *
  *  `standalone` selects which render the issued head is compared against. It is
  *  read from the issued text's own marker because that is the fact publication
  *  composed the head from: a registration-derived value would compare the issued
  *  bytes against a DIFFERENT program's render and refuse a correct issuance (the
  *  fixture runs register a wave-gate program and publish on the standalone
- *  transport label). It narrows the comparison, never grants authority —
- *  `issuedTaskForDispatch` still requires the render to reproduce the issued head
- *  byte for byte. Making the registration the one source is slice 1d: it needs
- *  the fixtures to register the program they publish as. */
-function extractionOnlyDispatch(handle: RunDirHandle, request: AgentRequestAuthority, issuedTask: string): string {
+ *  transport label). It narrows the comparison, never grants authority. Making
+ *  the registration the one source is slice 1d: it needs the fixtures to
+ *  register the program they publish as. The retry appendix's schema version has
+ *  no such shortcut — it is a registration fact, so it is read from there. */
+async function extractionOnlyDispatch(
+  handle: RunDirHandle,
+  request: AgentRequestAuthority,
+  issued: readonly AgentRequestAuthority[],
+  issuedTask: string,
+): Promise<string> {
   const rendered = renderIssuedRequestHead({
     handle,
     authority: request,
     emissionAuthority: null,
     options: { standalone: hasStandaloneReviewContext(issuedTask) },
-  }).task;
-  const dispatch = issuedTaskForDispatch(rendered, issuedTask, request.attempt);
+  });
+  const licensed = await licensedDispatchAppendix(handle, request, issued, rendered.route);
+  if (!licensed.ok) {
+    throw new Error(`cannot dispatch issued request ${request.requestId} (${request.role}, attempt ${request.attempt}): ` +
+      `${licensed.error} (issued task ${textDigest(issuedTask)})`);
+  }
+  const dispatch = issuedTaskForDispatch({ rendered: rendered.task, issuedTask, licensed: licensed.value });
   if (dispatch.kind === "refused") {
     throw new Error(
       `cannot dispatch issued request ${request.requestId} (${request.role}, attempt ${request.attempt}): ` +
-      `${dispatch.reason} (fresh render ${textDigest(rendered)}, issued task ${textDigest(issuedTask)})`,
+      `${dispatch.reason} (fresh render ${textDigest(rendered.task)}, issued task ${textDigest(issuedTask)})`,
     );
   }
   return dispatch.task;
+}
+
+/**
+ * The retry appendix an issued request licenses, observed from the run's own
+ * durable records — the same reading the drive that re-issues the retry makes,
+ * so dispatch equality is equality with the engine's record rather than with a
+ * second render.
+ *
+ * A first attempt (and a program with no retry machinery) licenses nothing.
+ * The three programs whose rejections are run-directory facts license their
+ * WORDS: the standalone reviewer's journal event, the Wave reviewer's frozen
+ * retry packet, the Refutation Panel's journal event. A spec-check rejection is
+ * a decision under the Wave's epoch floor (the project state file) and a
+ * security verifier's is a parse of its parent-supplied brief — neither is a
+ * fact this spawn boundary may re-read — so those two license their FRAME, and
+ * the check proves the frame around one line of facts it cannot name.
+ *
+ * Absence is a refusal, never a weaker check: a retry with no durable rejection
+ * record was published by an engine that could not have named the defect, and
+ * dispatching it anyway would prompt the child with text no record justifies.
+ */
+async function licensedDispatchAppendix(
+  handle: RunDirHandle,
+  request: AgentRequestAuthority,
+  issued: readonly AgentRequestAuthority[],
+  route: Parameters<typeof appendixText>[0],
+): Promise<DomainResult<LicensedAppendixTail, string>> {
+  if (request.attempt === 1) return success({ kind: "none" });
+  const licensed = licensedAppendixKind(request);
+  switch (licensed) {
+    case null:
+      return success({ kind: "none" });
+    case "spec-check-retry":
+      return success({ kind: "frame-only", frame: specCheckRetryAppendixFrame() });
+    case "security-verifier-retry":
+      return success({ kind: "frame-only", frame: securityVerifierRetryAppendixFrame() });
+    case "wave-reviewer-retry": {
+      const observed = observeWaveReviewerRetry(handle, request);
+      return observed.ok ? composedAppendix(route, observed.value) : failure(observed.error);
+    }
+    case "refutation-retry": {
+      const observed = await observeRefutationRetry({ handle, authority: request });
+      return observed.ok ? composedAppendix(route, observed.value) : failure(observed.error);
+    }
+    case "standalone-retry": {
+      const attemptOne = issued.find((candidate) =>
+        candidate.slotId === request.slotId && candidate.attempt === 1);
+      if (attemptOne === undefined) {
+        return failure(`standalone attempt-1 request ${request.slotId} is not among the run's issued requests`);
+      }
+      const schemaVersion = registeredStandaloneSchemaVersion(handle);
+      if (!schemaVersion.ok) return schemaVersion;
+      const observed = await observeStandaloneRetry({ handle, authority: request, attemptOne, schemaVersion: schemaVersion.value });
+      return observed.ok ? composedAppendix(route, observed.value) : failure(observed.error);
+    }
+    default: {
+      // A new appendix kind is a compile error here, never a request that
+      // silently dispatches without a tail check.
+      const exhaustive: never = licensed;
+      throw new Error(`unhandled retry appendix license ${String(exhaustive)}`);
+    }
+  }
+}
+
+/** The appendix's whole bytes, from the words the run's record produced: Pi
+ *  passes the observed FACT and the core composes the text (`appendixText`), so
+ *  this boundary cannot spell an appendix of its own. */
+function composedAppendix(
+  route: Parameters<typeof appendixText>[0],
+  appendix: Parameters<typeof appendixText>[1],
+): DomainResult<LicensedAppendixTail, string> {
+  return success({ kind: "words", text: appendixText(route, appendix) });
+}
+
+/** The registered standalone program's schema version, which selects the retry
+ *  appendix a v1 lineage restates and a current one states fresh. */
+function registeredStandaloneSchemaVersion(handle: RunDirHandle): DomainResult<1 | 2 | 3, string> {
+  const stored = handle.readProgramRegistration(16_777_216);
+  if (!stored.ok) return failure(`the run's program registration is unreadable: ${stored.error.message}`);
+  const parsed = parseRegisteredFacadeProgram(stored.value);
+  if (parsed.kind === "invalid") return failure(`the run's program registration is invalid: ${parsed.message}`);
+  return parsed.kind === "registered" && parsed.program.kind === "standalone-review"
+    ? success(parsed.program.schemaVersion)
+    : failure("the run's registration is not a standalone-review program, so its retry appendix has no registered schema version");
 }
 
 /** Resolve one Pi result through the shared harness correlation protocol. */
