@@ -18,14 +18,14 @@ import {
 } from '../../../core/wave-gate-membership';
 import { reviewerRejectionReason } from '../../../core/wave-reviewer-transcript';
 import { markWaveSpecCheckRetryIssuedTransition, markWaveTaskReviewRetriesIssuedTransition, type WaveTaskReviewRetry } from '../../../core/wave-review-issuance';
-import { waveRunRosterProblem } from '../../../core/wave-review-authority';
+import { epochSettledFloor, waveRunRosterProblem } from '../../../core/wave-review-authority';
 import { registeredIssuance } from '../../../core/wave-review-carry-plan';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
 import { durableCaptureRejection, durableRefutationRequests, isCaptureRejectionOf, publicationResolver } from './durable-requests';
 import { failed, type FacadeSpawnRequest } from './program-result';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
 import { renderExtractionOnlyTask, renderIssuedRequestTask } from './spawn-task';
-import { observeWaveReviewerRetry } from './retry-appendix-observation';
+import { observeWaveReviewerRetry, observeSpecCheckRetry } from './retry-appendix-observation';
 import { proceed, rederive, settled, waveBlocked, type WavePhase, type WaveResumeContext } from './wave-gate-outcome';
 import { applyWaveFacadeSubmission } from './wave-gate-submission';
 import { issuedWaveProtocol, readWaveRequestContext } from './wave-review-context';
@@ -364,22 +364,28 @@ export async function driveWaveSpecCheckRetry(
       }
       return rederive;
     }
-    const attemptOneFailure = refreshed.spec_check?.wave === wave &&
-      refreshed.spec_check.verdict === "EVIDENCE_CAPTURE_FAILED"
-      ? refreshed.spec_check.error
-      : "attempt 1 produced no accepted current-wave spec-check evidence";
+    const appendix = observeSpecCheckRetry({
+      handle,
+      record: refreshed.spec_check,
+      floor: epochSettledFloor(refreshed.wave_review_epoch),
+      authority: durable.authority,
+      attemptOne,
+      wave,
+    });
+    if (!appendix.ok) return settled(waveBlocked(handle, appendix.error));
     return settled({ ok: true, action: {
       kind: "spawn-batch", runId: handle.runId,
       requests: [{
         ...durable,
         // Extraction-only render: the spec-check slot carries no emission
-        // descriptor, so the render takes no emission authority at all, and the
-        // retry's diagnostic is the appendix the render writes.
+        // descriptor, so the render takes no emission authority at all; the
+        // appendix is the protected rejection record, proven against its own
+        // durable transcript (`observeSpecCheckRetry`).
         task: renderExtractionOnlyTask({
           handle,
           authority: durable.authority,
           options: { standalone: false },
-          appendix: { kind: 'spec-check-retry', reason: attemptOneFailure },
+          appendix: appendix.value,
         }).task,
       }],
     } });

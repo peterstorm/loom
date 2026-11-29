@@ -26,6 +26,9 @@ import type { AgentRequestAuthority, DomainResult } from "../../../core/orchestr
 import type { RetryAppendix } from "../../../core/issued-request-task";
 import type { ContextPacket } from "../../../core/context-packets";
 import { parseWaveRetryDiagnosticSection } from "../../../core/reviewer-retry";
+import { parseSpecCheckOutput, reconcileSpecCheck } from "../../../core/spec-check";
+import type { SpecCheckFloorAuthority } from "../../../core/requirement-coverage";
+import type { SpecCheck } from "../../../types";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
 
 /** The packet section `deriveWaveAttemptTwo` appends to a retry packet: the
@@ -74,4 +77,60 @@ export function observeWaveReviewerRetry(
   return parsed.ok
     ? { ok: true, value: { kind: "wave-reviewer-retry", reason: parsed.reason, protocolVersion } }
     : { ok: false, error: `Wave reviewer retry packet ${packet.value.digest} carries a non-canonical rejection diagnostic: ${parsed.message}` };
+}
+
+/**
+ * The Wave spec-check retry appendix, from the protected rejection record.
+ *
+ * The spec-check slot's rejection is not a sentence about bytes alone: only the
+ * `transcript` cause is re-derivable from the captured attempt-1 output, and
+ * the protected record says which cause it is (`specCheckNeedsReapplication`
+ * draws the same line). So this PROVES the record instead of replacing it:
+ *
+ *  - `transcript` — re-parse the durable attempt-1 transcript under the same
+ *    epoch floor and require the re-derivation to refuse with the recorded
+ *    error. The issued text therefore stays the bytes the discovering pass
+ *    wrote, and the record cannot drift from the evidence it claims.
+ *  - `settled-floor` / `projection-unavailable` — the error is a decision under
+ *    the epoch's authority, not a parse of these bytes; the protected record is
+ *    the fact, so it is used as recorded.
+ *
+ * A transcript that is now ACCEPTED evidence beside a record that names a
+ * rejection is a contradiction, and it refuses: the appendix must not tell a
+ * child to fix a defect its own bytes do not have.
+ */
+export function observeSpecCheckRetry(input: {
+  handle: RunDirHandle;
+  record: SpecCheck | undefined;
+  floor: SpecCheckFloorAuthority;
+  authority: AgentRequestAuthority;
+  attemptOne: AgentRequestAuthority;
+  wave: number;
+}): DomainResult<Extract<RetryAppendix, { kind: "spec-check-retry" }>, string> {
+  const { handle, record, floor, authority, attemptOne, wave } = input;
+  if (authority.program !== "wave-gate" || authority.role !== SPEC_CHECK_ROLE || authority.attempt !== 2) {
+    return { ok: false, error: `request ${authority.requestId} is not a Wave spec-check retry` };
+  }
+  if (record === undefined || record.wave !== wave || record.verdict !== "EVIDENCE_CAPTURE_FAILED") {
+    return { ok: false, error: `Wave ${wave} has no recorded spec-check rejection to name` };
+  }
+  if (record.cause !== "transcript") {
+    return { ok: true, value: { kind: "spec-check-retry", reason: record.error } };
+  }
+  const bytes = handle.readTranscriptBytes(attemptOne);
+  if (!bytes.ok) {
+    return { ok: false, error:
+      `Wave spec-check attempt-1 transcript, which the protected record names as the rejection's source, is unreadable: ${bytes.error.message}` };
+  }
+  const parsed = parseSpecCheckOutput(Buffer.from(bytes.value).toString("utf8"));
+  const resolution = reconcileSpecCheck(parsed, wave, record.run_at, floor);
+  if (resolution.kind !== "evidence-failed") {
+    return { ok: false, error:
+      `Wave spec-check attempt-1 transcript is accepted evidence, not the rejection the protected record (${record.run_at}) names, so attempt 2 must not be re-issued` };
+  }
+  if (resolution.specCheck.error !== record.error) {
+    return { ok: false, error:
+      `Wave spec-check attempt-1 transcript refuses for "${resolution.specCheck.error}" but the protected record says "${record.error}"; the retry cannot name both` };
+  }
+  return { ok: true, value: { kind: "spec-check-retry", reason: record.error } };
 }
