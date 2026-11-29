@@ -15,8 +15,7 @@
  * diagnostic, and none accepts one from a caller. The module owns only "which
  * durable record, and what does its absence mean": the derivations themselves
  * live in core (`parseWaveRetryDiagnosticSection`, `reconcileSpecCheck`,
- * `admitStandaloneReviewerResult`, `refutationRejectionDiagnostic`) so the
- * render stays a pure function of facts.
+ * `refutationRejectionDiagnostic`) so the render stays a pure function of facts.
  *
  * Pure-read volume: it reads the Run Directory and returns values. It never
  * writes, never spawns, and never throws for a missing record — absence is a
@@ -30,6 +29,7 @@ import { parseSpecCheckOutput, reconcileSpecCheck } from "../../../core/spec-che
 import type { SpecCheckFloorAuthority } from "../../../core/requirement-coverage";
 import type { SpecCheck } from "../../../types";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
+import { durableCaptureRejection } from "./durable-requests";
 
 /** The packet section `deriveWaveAttemptTwo` appends to a retry packet: the
  *  attempt-1 parser rejection, in the exact bytes `waveRetryDiagnostic`
@@ -133,4 +133,91 @@ export function observeSpecCheckRetry(input: {
       `Wave spec-check attempt-1 transcript refuses for "${resolution.specCheck.error}" but the protected record says "${record.error}"; the retry cannot name both` };
   }
   return { ok: true, value: { kind: "spec-check-retry", reason: record.error } };
+}
+
+/**
+ * The standalone reviewer retry appendix, from the record the discovering pass
+ * itself wrote: the run journal's `standalone-result-rejected` event for the
+ * rejected attempt 1.
+ *
+ * That event is appended before the drive commits the attempt-2 transition, so
+ * it is present for every retry any engine version issued, and it carries the
+ * exact diagnostic the discovering pass used — including the `problems.join`
+ * the reviewer was told. Reading it back is therefore byte-exact across engine
+ * revisions, which re-running the admission against the transcript is not.
+ *
+ * The checkpoint used to carry this text in a rejectionDiagnostic field, and
+ * the codec's own header says no checkpoint field authenticates itself: the
+ * copy is what could drift from the journal. That field is gone; this is the
+ * one record the retry's words come from.
+ *
+ * A run whose journal predates the event may still carry the capture runtime's
+ * tombstone for the attempt (`durableCaptureRejection`), which is the same
+ * evidence Phase A judges a tombstoned slot by. With neither record there is no
+ * fact to name, and the drive refuses instead of inventing a reason to retry.
+ */
+export async function observeStandaloneRetry(input: {
+  handle: RunDirHandle;
+  authority: AgentRequestAuthority;
+  attemptOne: AgentRequestAuthority;
+  schemaVersion: 1 | 2 | 3;
+}): Promise<DomainResult<Extract<RetryAppendix, { kind: "standalone-retry" }>, string>> {
+  const { handle, authority, attemptOne, schemaVersion } = input;
+  if (authority.program !== "standalone-review" || authority.attempt !== 2) {
+    return { ok: false, error: `request ${authority.requestId} is not a standalone reviewer retry` };
+  }
+  const journal = await durableStandaloneRejection(handle, attemptOne);
+  if (journal.kind === "malformed") return { ok: false, error: journal.message };
+  if (journal.kind === "recorded") {
+    return { ok: true, value: { kind: "standalone-retry", diagnostic: journal.diagnostic, schemaVersion } };
+  }
+  const tombstone = await durableCaptureRejection(handle, attemptOne);
+  if (tombstone !== null) {
+    return { ok: true, value: { kind: "standalone-retry", diagnostic: tombstone, schemaVersion } };
+  }
+  return { ok: false, error:
+    `standalone attempt-1 request ${attemptOne.requestId} has no durable rejection record ` +
+    "(no standalone-result-rejected journal event and no capture-rejection tombstone), " +
+    "so attempt 2 cannot name the defect" };
+}
+
+/**
+ * One durable record of a refused standalone attempt. Absence is distinct from
+ * corruption: a legacy run with no journal record may still carry a capture
+ * tombstone, while a record that exists and cannot be read is a refusal — a
+ * readable-looking fallback around a corrupt record would name a different
+ * defect than the one the pass recorded.
+ */
+type StandaloneRejectionRecord =
+  | Readonly<{ kind: "recorded"; diagnostic: string }>
+  | Readonly<{ kind: "absent" }>
+  | Readonly<{ kind: "malformed"; message: string }>;
+
+/** The journal record a standalone attempt-1 rejection wrote, if any. The
+ *  dedup key is the request's own attempt, so one request has at most one. */
+function isStandaloneRejectionOf(event: unknown, authority: AgentRequestAuthority): boolean {
+  if (typeof event !== "object" || event === null || Array.isArray(event)) return false;
+  const record = event as Record<string, unknown>;
+  return record.kind === "standalone-result-rejected" && record.requestId === authority.requestId &&
+    record.slotId === authority.slotId && record.attempt === authority.attempt;
+}
+
+async function durableStandaloneRejection(
+  handle: RunDirHandle,
+  attemptOne: AgentRequestAuthority,
+): Promise<StandaloneRejectionRecord> {
+  const [record, ...surplus] = (await handle.readEvents())
+    .filter(({ event }) => isStandaloneRejectionOf(event, attemptOne));
+  if (record === undefined) return { kind: "absent" };
+  if (surplus.length > 0) {
+    return { kind: "malformed", message:
+      `run journal holds ${surplus.length + 1} rejection records for request ${attemptOne.requestId}; exactly one rejection is expected` };
+  }
+  // The record's shape was parsed by the journal; its domain payload is not
+  // authenticated by it, so the diagnostic is read as untrusted data.
+  const diagnostic = (record.event as Record<string, unknown>).diagnostic;
+  return typeof diagnostic === "string" && diagnostic.trim() !== ""
+    ? { kind: "recorded", diagnostic }
+    : { kind: "malformed", message:
+      `the run journal's rejection record for request ${attemptOne.requestId} carries no diagnostic` };
 }

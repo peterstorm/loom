@@ -119,7 +119,7 @@ describe("standaloneRetryAppendix", () => {
         "When the evidence lies outside the frozen scope, name the frozen file that should have carried\n" +
         "the assertion, or emit an honest null location — never an unfrozen path.",
       "", `This is your final attempt. ${FRESH_SPAWN_TOOL_RULE}`].join("\n"));
-    expect(standaloneRetryAppendix(EXTRACTION_ROUTE, null, 2))
+    expect(standaloneRetryAppendix(EXTRACTION_ROUTE, "bad payload", 2))
       .toContain(`This is your final attempt. ${REVIEWER_EXTRACTION_RETRY_INSTRUCTION}`);
   });
 

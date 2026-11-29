@@ -614,7 +614,7 @@ describe("issued v1 retry history and derived unfinished test prefixes", () => {
     expect(unpublished.kind).toBe("awaiting-results");
     expect(unpublished.accepted).toEqual(acceptedSibling.accepted);
     expect(unpublished.pending.find(({ slotId }) => slotId === slot.slotId)).toMatchObject({
-      expectedAttempt: 2, rejectionDiagnostic: admission.problems.join("; "),
+      expectedAttempt: 2,
     });
     const partiallyPublished = copyFiles(pendingFiles);
     partiallyPublished.set(`requests/${retry.authority.requestId}.json`, Uint8Array.from(bytesAt(files, `requests/${retry.authority.requestId}.json`)));

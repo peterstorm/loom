@@ -1028,20 +1028,18 @@ type AcceptedStandaloneSlot = Readonly<{
   payloadFingerprint: string;
 }>;
 
+/**
+ * One outstanding slot: which attempt the frozen roster expects next, and
+ * nothing about why. A rejection's WORDS are not machine state — the pass that
+ * discovers a rejection appends them to the run's durable journal
+ * (`standalone-result-rejected`), and every later resume that re-issues the
+ * retry re-observes them there (`observeStandaloneRetry`). Carrying a copy on
+ * the checkpoint is what let a re-issue name a defect other than the one the
+ * discovering pass found; the codec itself authenticates no field it holds.
+ */
 type PendingStandaloneSlot = Readonly<{
   slotId: SlotId;
   expectedAttempt: 1 | 2;
-  /**
-   * Why attempt 1 was refused, carried durably so the attempt-2 spawn prompt can
-   * name the ACTUAL defect. The rejection diagnostic used to live only in the
-   * pass-local `rejected` set of `resumeStandaloneFacade`, so a resume that
-   * merely re-issued an already-recorded retry lost it and fell back to a
-   * generic message — telling the reviewer to fix its scope when the real defect
-   * was a missing Machine Summary block. Always null while `expectedAttempt` is
-   * 1; null selects the supported generic fallback when no non-empty diagnostic
-   * survived, including but not limited to legacy checkpoints.
-   */
-  rejectionDiagnostic: string | null;
 }>;
 
 interface StandaloneStateBase {
@@ -1388,7 +1386,6 @@ function stateBase(authority: FrozenStandaloneReviewAuthority): StandaloneStateB
     pending: Object.freeze(authority.roster.orderedSlots.map((slot) => canonicalRecord({
       slotId: slot.slotId,
       expectedAttempt: 1 as const,
-      rejectionDiagnostic: null,
     }))),
   });
 }
@@ -1503,16 +1500,14 @@ function withRejected(
       }),
     }));
   }
+  // The discovering pass appends the rejection's diagnostic to the run's
+  // durable journal before the drive commits this transition, so the machine
+  // records only the fact that attempt 2 is owed — never a copy of the words.
+  // A resume that re-issues the retry re-observes the journal record.
   return machineSuccess(canonicalRecord({
     ...state,
     pending: Object.freeze(state.pending.map((entry, index) => index === pendingIndex
-      ? canonicalRecord({
-          slotId: entry.slotId,
-          expectedAttempt: 2 as const,
-          // Durable so EVERY later resume that re-issues this retry can name the
-          // real defect, not just the pass that recorded the rejection.
-          rejectionDiagnostic: message || null,
-        })
+      ? canonicalRecord({ slotId: entry.slotId, expectedAttempt: 2 as const })
       : entry)),
   }));
 }

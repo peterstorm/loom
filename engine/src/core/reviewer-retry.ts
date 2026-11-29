@@ -66,31 +66,32 @@ const SUCCESSOR_STANDALONE_RETRY_RULE = [
  * frozen-scope validator unconditionally, so a transcript refused for a missing
  * `### Machine Summary` block told the reviewer to fix its scope — the retried
  * agent then re-emitted the same unparseable shape and exhausted the slot. Both
- * failure classes are now stated, with the engine's own diagnostic first
- * whenever one survived to here. `route` is the issued route the attempt-2
- * render was handed; it selects the closing final action.
+ * failure classes are now stated, with the engine's own diagnostic always
+ * present: the caller re-observes it from the run's durable rejection record
+ * before rendering, so an appendix with no cause is unrepresentable. `route` is
+ * the issued route the attempt-2 render was handed; it selects the closing
+ * final action.
  *
  * Returns the appendix only — the bytes a render appends after one newline — so
  * the task text and this diagnostic cannot be joined in two different shapes.
  */
 export function standaloneRetryAppendix(
   route: IssuedSpawnEmissionRoute,
-  diagnostic: string | null,
+  diagnostic: string,
   schemaVersion: 1 | 2 | 3,
 ): string {
   if (schemaVersion !== 1) {
     return ["", "Your previous attempt was rejected by the engine's admission check.",
-      ...(diagnostic === null ? [] : [JSON.stringify(diagnostic)]), "",
+      JSON.stringify(diagnostic), "",
       CURRENT_STANDALONE_RETRY_RULES, "",
       ...(schemaVersion === 3 ? [SUCCESSOR_STANDALONE_RETRY_RULE, ""] : []),
       `This is your final attempt. ${reviewerRetryInstruction(route)}`].join("\n");
   }
-  const marker = diagnostic === null
-    ? ["Your previous attempt was rejected by the engine's admission check."]
-    : ["Your previous attempt was rejected by the engine's admission check:", "", diagnostic];
   return [
     "",
-    ...marker,
+    "Your previous attempt was rejected by the engine's admission check:",
+    "",
+    diagnostic,
     "",
     "Re-emit the exact required reviewer result. It must satisfy BOTH admission rules:",
     "1. End with a `### Machine Summary` block carrying literal `CRITICAL_COUNT:` and",

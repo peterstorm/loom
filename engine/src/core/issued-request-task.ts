@@ -107,7 +107,10 @@ export function withTaskBinding(rendered: string, binding: IssuedTaskBinding): s
  * What a retry tells its child about attempt 1, as facts: the rejection the
  * engine read, and nothing about how to phrase it. Every field is data the
  * program observed — a reason, a persisted diagnostic, a protocol version — so
- * a program cannot pass a sentence, a suffix, or a half-composed block.
+ * a program cannot pass a sentence, a suffix, or a half-composed block. A
+ * diagnostic-bearing arm requires the diagnostic: a request with no durable
+ * rejection record is refused at observation (`retry-appendix-observation.ts`),
+ * never rendered with a generic notice standing in for a cause it does not know.
  */
 export type RetryAppendix =
   | Readonly<{ kind: "none" }>
@@ -117,7 +120,7 @@ export type RetryAppendix =
   | Readonly<{ kind: "security-verifier-retry"; diagnostic: string | null }>
   | Readonly<{
     kind: "standalone-retry";
-    diagnostic: string | null;
+    diagnostic: string;
     schemaVersion: 1 | 2 | 3;
   }>;
 

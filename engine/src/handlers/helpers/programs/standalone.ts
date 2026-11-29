@@ -46,6 +46,8 @@ import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDig
 import { executableRefutationRequests, recoverOrPublishRefutationRetry } from './refutation-requests';
 import { failed, type FacadeDriveResult, type ProgramParse } from './program-result';
 import { renderIssuedRequestTask } from './spawn-task';
+import { observeStandaloneRetry } from './retry-appendix-observation';
+import type { RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
 import { type RegisteredStandaloneProgram } from './registration';
 import { CURRENT_PI_CATALOG, type PiCatalog } from '../../../core/model-profiles';
@@ -701,12 +703,6 @@ async function resumeAwaitingResults(
   // (freshly rejected here or retried in an earlier resume) come from the
   // per-slot retry batch, published now if a crash left it unpublished.
   const rejectedSlotIds = new Set(rejected.map(({ slot }) => slot.slotId));
-  // Read the diagnostic off the REDUCED machine, not off this pass's `rejected`
-  // set: a resume that merely re-issues an already-recorded retry has an empty
-  // `rejected` set, and reading from it there silently degraded the attempt-2
-  // prompt to the generic fallback.
-  const rejectedDiagnostics = new Map(machine.pending.flatMap(({ slotId, rejectionDiagnostic }) =>
-    rejectionDiagnostic === null ? [] : [[slotId, rejectionDiagnostic] as const]));
   const issued: SpawnRequest[] = [];
   for (const slot of activeAuthority.roster.orderedSlots) {
     const expected = rejectedSlotIds.has(slot.slotId) ? 2 : (pendingBySlot.get(slot.slotId) ?? 1);
@@ -776,32 +772,44 @@ async function resumeAwaitingResults(
     const publication = durablePublishedReceipt(handle, effectId.value);
     if (publication.kind === "absent") return failed("initial reviewer publication receipt is absent; roster re-spawn cannot proceed");
     if (publication.kind === "corrupt") return failed(publication.message);
+    // The retry appendix is RE-OBSERVED from the durable rejection record — the
+    // discovering pass's own journal event, or the capture runtime's tombstone —
+    // never read from a remembered field: a resume that only re-issues an
+    // already-recorded retry must name the same defect, and the checkpoint
+    // authenticates nothing it carries.
+    const spawnable: (SpawnRequest & Readonly<{ task: string }>)[] = [];
+    for (const request of missing) {
+      let appendix: RetryAppendix = { kind: 'none' };
+      if (request.authority.attempt === 2) {
+        const attemptOne = attemptOneBySlot.get(request.authority.slotId);
+        if (attemptOne === undefined) {
+          return failed(`standalone attempt-1 issuance authority is missing for ${request.authority.slotId}`);
+        }
+        const observed = await observeStandaloneRetry({
+          handle,
+          authority: request.authority,
+          attemptOne: attemptOne.authority,
+          schemaVersion: activeAuthority.schemaVersion,
+        });
+        if (!observed.ok) return failed(observed.error);
+        appendix = observed.value;
+      }
+      const spawn = renderIssuedRequestTask({
+        handle,
+        authority: request.authority,
+        emissionAuthority: registration,
+        appendix,
+        options: { standalone: true },
+      });
+      spawnable.push({ ...request, task: spawn.task });
+    }
     return { ok: true, action: {
       kind: "spawn-batch",
       runId: handle.runId,
       publicationIdentity: batchPublicationIdentity(publication.receipt),
       idempotencyKey: { runId: handle.runId, effectId: effectId.value },
       receipt: publication.receipt,
-      requests: missing.map((request) => {
-        // Rendering the extraction-only route with the CALLER's instruction was
-        // the second composer: the same sentence lived here and in the core, so
-        // the two could disagree. The authority selects it now, and an attempt 2
-        // passes the rejection it heard as an appendix FACT rather than a block.
-        const spawn = renderIssuedRequestTask({
-          handle,
-          authority: request.authority,
-          emissionAuthority: registration,
-          appendix: request.authority.attempt === 2
-            ? {
-              kind: 'standalone-retry',
-              diagnostic: rejectedDiagnostics.get(request.authority.slotId) ?? null,
-              schemaVersion: activeAuthority.schemaVersion,
-            }
-            : { kind: 'none' },
-          options: { standalone: true },
-        });
-        return { ...request, task: spawn.task };
-      }),
+      requests: spawnable,
     } };
   }
   const completion = proveStandaloneRosterCompletion(activeAuthority, resolver, accepted, reviewerProtocols);

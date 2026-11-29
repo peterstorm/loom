@@ -1643,13 +1643,13 @@ describe("LC-2 standalone lifecycle machine", () => {
   });
 
   /**
-   * Regression: a rejected slot's diagnostic used to live only in the pass-local
-   * `rejected` set of `resumeStandaloneFacade`. Any LATER resume re-issued the
-   * attempt-2 prompt with no diagnostic, so the reviewer was told to fix its
-   * frozen scope when the real defect was a missing Machine Summary block. It is
-   * now durable on the pending record and must survive a checkpoint round trip.
+   * The retry's WORDS are not machine state. The discovering pass appends the
+   * diagnostic to the run journal — where every later re-issue re-reads it
+   * through `observeStandaloneRetry` — and the checkpoint records only that
+   * attempt 2 is owed. A copy on the checkpoint is what let a re-issue name a
+   * defect other than the one the pass recorded.
    */
-  describe("pending rejection diagnostic durability", () => {
+  describe("retry expectation durability", () => {
     const resolver = () => createPublicationAuthorityResolver(() => ({ ok: true, value: [] }));
     const rejectedAtAttemptOne = (message: string) => {
       const authority = preparedAuthority();
@@ -1666,59 +1666,42 @@ describe("LC-2 standalone lifecycle machine", () => {
       return { slot, state: retry.value };
     };
 
-    it("carries the rejection diagnostic on the retried slot and leaves siblings null", () => {
+    it("advances only the retried slot and carries none of the rejection's words", () => {
       const { slot, state } = rejectedAtAttemptOne("CRITICAL_COUNT marker not found");
       const retried = state.pending.find(({ slotId }) => slotId === slot.slotId);
       expect(retried?.expectedAttempt).toBe(2);
-      expect(retried?.rejectionDiagnostic).toBe("CRITICAL_COUNT marker not found");
       for (const entry of state.pending) {
         if (entry.slotId === slot.slotId) continue;
         expect(entry.expectedAttempt).toBe(1);
-        expect(entry.rejectionDiagnostic).toBeNull();
       }
+      expect(serializeStandaloneReviewMachineState(state)).not.toContain("CRITICAL_COUNT marker not found");
     });
 
     it("survives the checkpoint round trip a later resume replays from", () => {
-      const { slot, state } = rejectedAtAttemptOne("ADVISORY_COUNT marker not found");
+      const { state } = rejectedAtAttemptOne("ADVISORY_COUNT marker not found");
       const restored = parseStandaloneReviewMachineState(
         JSON.parse(serializeStandaloneReviewMachineState(state)), resolver(),
         legacyFixtureReviewerProtocols(preparedAuthority(), resolver(), []), registeredFixtureAuthority(preparedAuthority()),
       );
       expect(restored.ok).toBe(true);
       if (!restored.ok) return;
-      expect(restored.value.pending.find(({ slotId }) => slotId === slot.slotId)?.rejectionDiagnostic)
-        .toBe("ADVISORY_COUNT marker not found");
       expect(restored.value.pending).toEqual(state.pending);
     });
 
-    it("replays a legacy checkpoint that predates the field as a null diagnostic", () => {
-      const { slot, state } = rejectedAtAttemptOne("marker not found");
+    it("replays a pre-1c checkpoint that still carries the retired diagnostic field, discarding it", () => {
+      const { state } = rejectedAtAttemptOne("marker not found");
       const legacy = JSON.parse(serializeStandaloneReviewMachineState(state));
-      legacy.pending = legacy.pending.map((entry: Record<string, unknown>) => {
-        const { rejectionDiagnostic: _dropped, ...rest } = entry;
-        return rest;
-      });
-      const restored = parseStandaloneReviewMachineState(legacy, resolver(), legacyFixtureReviewerProtocols(preparedAuthority(), resolver(), []), registeredFixtureAuthority(preparedAuthority()));
+      legacy.pending = legacy.pending.map((entry: Record<string, unknown>) =>
+        ({ ...entry, rejectionDiagnostic: "marker not found" }));
+      const restored = parseStandaloneReviewMachineState(
+        legacy, resolver(), legacyFixtureReviewerProtocols(preparedAuthority(), resolver(), []), registeredFixtureAuthority(preparedAuthority()),
+      );
       expect(restored.ok).toBe(true);
       if (!restored.ok) return;
-      const retried = restored.value.pending.find(({ slotId }) => slotId === slot.slotId);
-      expect(retried?.expectedAttempt).toBe(2);
-      expect(retried?.rejectionDiagnostic).toBeNull();
-    });
-
-    it("fails closed on a non-string diagnostic and on one attached to an attempt-1 slot", () => {
-      const { slot, state } = rejectedAtAttemptOne("marker not found");
-      const illTyped = JSON.parse(serializeStandaloneReviewMachineState(state));
-      illTyped.pending = illTyped.pending.map((entry: Record<string, unknown>) =>
-        entry.slotId === slot.slotId ? { ...entry, rejectionDiagnostic: { message: "nope" } } : entry);
-      expect(parseStandaloneReviewMachineState(illTyped, resolver(), legacyFixtureReviewerProtocols(preparedAuthority(), resolver(), []), registeredFixtureAuthority(preparedAuthority())).ok).toBe(false);
-
-      const misplaced = JSON.parse(serializeStandaloneReviewMachineState(state));
-      misplaced.pending = misplaced.pending.map((entry: Record<string, unknown>) =>
-        entry.slotId === slot.slotId
-          ? { ...entry, rejectionDiagnostic: null }
-          : { ...entry, rejectionDiagnostic: "smuggled onto an attempt-1 slot" });
-      expect(parseStandaloneReviewMachineState(misplaced, resolver(), legacyFixtureReviewerProtocols(preparedAuthority(), resolver(), []), registeredFixtureAuthority(preparedAuthority())).ok).toBe(false);
+      // The field is not authenticated by the codec, so it is ignored rather
+      // than promoted into state; re-issuing re-reads the run journal instead.
+      expect(restored.value.pending).toEqual(state.pending);
+      expect(serializeStandaloneReviewMachineState(restored.value)).not.toContain("rejectionDiagnostic");
     });
   });
 

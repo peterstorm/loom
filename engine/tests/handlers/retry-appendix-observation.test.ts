@@ -1,13 +1,14 @@
 /**
- * The spec-check retry appendix is the PROTECTED rejection record, proven
- * against the durable transcript that the record itself names as its source.
+ * A retry appendix is the words a DURABLE rejection record produces when it is
+ * re-observed — never a sentence a later resume remembered, and never a generic
+ * notice standing in for a record that exists.
  *
- * The defect this pins: the appendix used to be the State File's `error` field
- * read at re-issue time — protected, but a current-state read with no proof
- * that the bytes still produce it. The observation keeps the recorded text
- * (byte stability for an already-issued retry) and refuses when the record and
- * the transcript disagree, so a child is never told to fix a defect its own
- * bytes do not have.
+ * The defect this pins: the standalone retry diagnostic lived on the checkpoint
+ * (a copy the codec itself authenticates nothing about) and the Wave reviewer
+ * retry fell back to a fixed unattributed notice. Both are remembered prose
+ * where the journal and the frozen retry packet hold the discovering pass's own
+ * words, byte-exact across engine revisions. Each arm here names its record, or
+ * refuses and says which record is missing.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -21,7 +22,8 @@ import type { AgentRequestAuthority } from "../../src/core/orchestration-contrac
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../src/core/spec-check";
 import { parseSettledFloor, unprojectedFloor } from "../../src/core/requirement-coverage";
 import type { SpecCheckFloorAuthority } from "../../src/core/requirement-coverage";
-import { observeSpecCheckRetry } from "../../src/handlers/helpers/programs/retry-appendix-observation";
+import { observeSpecCheckRetry, observeStandaloneRetry } from "../../src/handlers/helpers/programs/retry-appendix-observation";
+import type { ProgramEventRecord } from "../../src/orchestration/program-journal";
 import type { EvidenceFailedSpecCheck, SpecCheck } from "../../src/types";
 
 const cleanup: string[] = [];
@@ -160,5 +162,119 @@ describe("observeSpecCheckRetry", () => {
     expect(observed.ok).toBe(false);
     if (observed.ok) return;
     expect(observed.error).toContain("is not a Wave spec-check retry");
+  });
+});
+
+/** One standalone reviewer's attempt-1/attempt-2 authorities, both reserved. */
+async function stagedStandalone(): Promise<Readonly<{
+  handle: RunDirHandle;
+  attemptOne: AgentRequestAuthority;
+  attemptTwo: AgentRequestAuthority;
+}>> {
+  const runsRoot = mkdtempSync(join(tmpdir(), "loom-standalone-observation-"));
+  cleanup.push(runsRoot);
+  const directory = join(runsRoot, "run.standalone-observation");
+  mkdirSync(directory, { recursive: true });
+  const handle = value(createRunDirectory(runsRoot, directory));
+  const request = (attempt: 1 | 2) => agentRequestAuthority(handle.runId, {
+    requestId: `request:standalone:${attempt}`,
+    slotId: "slot-standalone",
+    program: "standalone-review",
+    role: "code-reviewer",
+    attempt,
+    contextDigest: digest(`standalone-context:${attempt}`),
+  });
+  const attemptOne = request(1);
+  const attemptTwo = request(2);
+  for (const authority of [attemptOne, attemptTwo]) value(await handle.reserveRequest(authority));
+  return { handle, attemptOne, attemptTwo };
+}
+
+/** The journal append `appendStandaloneRejection` makes before the drive commits
+ *  the attempt-2 transition: the reviewing pass's own sentence for the refusal. */
+function rejectionEvent(
+  handle: RunDirHandle,
+  authority: AgentRequestAuthority,
+  diagnostic: unknown,
+  ordinal = 0,
+): ProgramEventRecord {
+  return {
+    schemaVersion: 1,
+    sequence: 0,
+    dedupKey: `standalone-result-rejected:${digest(`${authority.requestId}:${String(ordinal)}`)}`,
+    recordedAtMs: Date.now(),
+    event: {
+      kind: "standalone-result-rejected",
+      runId: handle.runId,
+      requestId: authority.requestId,
+      slotId: authority.slotId,
+      attempt: authority.attempt,
+      diagnostic,
+    },
+  };
+}
+
+const RECORDED_REJECTION = "code-reviewer: CRITICAL_COUNT marker not found";
+
+describe("observeStandaloneRetry", () => {
+  it("names the defect the discovering pass appended to the run journal", async () => {
+    const { handle, attemptOne, attemptTwo } = await stagedStandalone();
+    await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION));
+    expect(await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 }))
+      .toEqual({ ok: true, value: { kind: "standalone-retry", diagnostic: RECORDED_REJECTION, schemaVersion: 2 } });
+  });
+
+  it("prefers the journal record over the capture runtime's tombstone", async () => {
+    const { handle, attemptOne, attemptTwo } = await stagedStandalone();
+    await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION));
+    value(await handle.rejectCapture(attemptOne, "no-final-payload: result carried no final text payload"));
+    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 3 });
+    expect(observed).toEqual({ ok: true, value: {
+      kind: "standalone-retry", diagnostic: RECORDED_REJECTION, schemaVersion: 3,
+    } });
+  });
+
+  it("falls back to the capture tombstone for a run whose journal predates the event", async () => {
+    const { handle, attemptOne, attemptTwo } = await stagedStandalone();
+    const tombstone = "no-final-payload: result carried no final text payload";
+    value(await handle.rejectCapture(attemptOne, tombstone));
+    expect(await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 1 }))
+      .toEqual({ ok: true, value: { kind: "standalone-retry", diagnostic: tombstone, schemaVersion: 1 } });
+  });
+
+  it("refuses two rejection records for one request rather than choosing between them", async () => {
+    const { handle, attemptOne, attemptTwo } = await stagedStandalone();
+    await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION, 0));
+    await handle.appendEvent(rejectionEvent(handle, attemptOne, "a different defect", 1));
+    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("exactly one rejection is expected");
+  });
+
+  it("refuses a rejection record that carries no diagnostic", async () => {
+    const { handle, attemptOne, attemptTwo } = await stagedStandalone();
+    await handle.appendEvent(rejectionEvent(handle, attemptOne, "   "));
+    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("carries no diagnostic");
+  });
+
+  it("refuses when neither durable record exists, naming both that were read", async () => {
+    const { handle, attemptOne, attemptTwo } = await stagedStandalone();
+    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("no standalone-result-rejected journal event");
+    expect(observed.error).toContain("no capture-rejection tombstone");
+  });
+
+  it("refuses a request that is not a standalone reviewer retry", async () => {
+    const { handle, attemptOne } = await stagedStandalone();
+    const observed = await observeStandaloneRetry({ handle, authority: attemptOne, attemptOne, schemaVersion: 2 });
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("is not a standalone reviewer retry");
   });
 });
