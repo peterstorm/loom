@@ -28,11 +28,13 @@ import { match } from "ts-pattern";
 import type { AgentRequestAuthority } from "./orchestration-contract";
 import type { IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import {
-  refutationRetryAppendix,
-  securityVerifierRetryAppendix,
-  specCheckRetryDiagnostic,
-  standaloneRetryAppendix,
-  waveReviewerRetryAppendix,
+  frameText,
+  refutationRetryAppendixFrame,
+  securityVerifierRetryAppendixFrame,
+  specCheckRetryAppendixFrame,
+  standaloneRetryAppendixFrame,
+  waveReviewerRetryAppendixFrame,
+  type DiagnosticFrame,
 } from "./reviewer-retry";
 import { REVIEWER_RESULT_INSTRUCTION } from "./spawn-task-text";
 import { VERIFICATION_BRIEF_SECTION, VERIFICATION_RESULT_KIND } from "./security-verification";
@@ -117,7 +119,7 @@ export type RetryAppendix =
   | Readonly<{ kind: "wave-reviewer-retry"; reason: string; protocolVersion: 1 | 2 }>
   | Readonly<{ kind: "spec-check-retry"; reason: string }>
   | Readonly<{ kind: "refutation-retry"; diagnostic: string }>
-  | Readonly<{ kind: "security-verifier-retry"; diagnostic: string | null }>
+  | Readonly<{ kind: "security-verifier-retry"; diagnostic: string }>
   | Readonly<{
     kind: "standalone-retry";
     diagnostic: string;
@@ -142,24 +144,50 @@ export function refuseInconsistentAppendix(authority: AgentRequestAuthority, app
     }
     return;
   }
-  const licensed = licensedAppendixKinds(authority);
-  if (appendix.kind === "none" || !licensed.has(appendix.kind)) {
-    const licensedText = licensed.size === 0
-      ? "no retry appendix"
-      : `only the ${[...licensed].sort().join(" or ")} appendix`;
+  const licensed = licensedAppendixKind(authority);
+  if (licensed === null || appendix.kind !== licensed) {
+    const licensedText = licensed === null ? "no retry appendix" : `only the ${licensed} appendix`;
     throw new Error(`request ${authority.requestId} (attempt 2, ${authority.program}) cannot carry the ${appendix.kind} appendix: its program licenses ${licensedText}`);
   }
 }
 
-/** The appendix kinds the request's own program and slot license. */
-function licensedAppendixKinds(authority: AgentRequestAuthority): ReadonlySet<RetryAppendix["kind"]> {
+/** The ONE retry appendix kind the request's program and slot license, or null
+ *  when it licenses none. Every program licenses exactly one, so a set here
+ *  would be a state the license cannot have. */
+export function licensedAppendixKind(authority: AgentRequestAuthority): RetryAppendix["kind"] | null {
   return match(authority)
-    .with({ program: "standalone-review" }, () => new Set(["standalone-retry"] as const))
-    .with({ program: "wave-gate", role: "spec-check-invoker" }, () => new Set(["spec-check-retry"] as const))
-    .with({ program: "wave-gate" }, () => new Set(["wave-reviewer-retry"] as const))
-    .with({ program: "refutation-panel" }, () => new Set(["refutation-retry"] as const))
-    .with({ program: "security-verification" }, () => new Set(["security-verifier-retry"] as const))
-    .with({ program: "architecture-panel" }, () => new Set([] as const))
+    .with({ program: "standalone-review" }, () => "standalone-retry" as const)
+    .with({ program: "wave-gate", role: SPEC_CHECK_ROLE }, () => "spec-check-retry" as const)
+    .with({ program: "wave-gate" }, () => "wave-reviewer-retry" as const)
+    .with({ program: "refutation-panel" }, () => "refutation-retry" as const)
+    .with({ program: "security-verification" }, () => "security-verifier-retry" as const)
+    .with({ program: "architecture-panel" }, () => null)
+    .exhaustive();
+}
+
+/**
+ * One retry appendix's words: the fixed frame that is the same for every child
+ * of this license, and the single variable fact the frame holds. `null` for
+ * `none`, which adds no bytes at all. This is the one function both the full
+ * text (`appendixText`) and a reader that may not know the diagnostic (Pi's
+ * dispatch check) go through, so the frame cannot drift from the text.
+ */
+export function appendixWords(
+  route: IssuedSpawnEmissionRoute,
+  appendix: RetryAppendix,
+): Readonly<{ frame: DiagnosticFrame; diagnostic: string }> | null {
+  return match(appendix)
+    .with({ kind: "none" }, () => null)
+    .with({ kind: "wave-reviewer-retry" }, ({ reason, protocolVersion }) =>
+      ({ frame: waveReviewerRetryAppendixFrame(route, protocolVersion), diagnostic: reason }))
+    .with({ kind: "spec-check-retry" }, ({ reason }) =>
+      ({ frame: specCheckRetryAppendixFrame(), diagnostic: reason }))
+    .with({ kind: "refutation-retry" }, ({ diagnostic }) =>
+      ({ frame: refutationRetryAppendixFrame(), diagnostic }))
+    .with({ kind: "security-verifier-retry" }, ({ diagnostic }) =>
+      ({ frame: securityVerifierRetryAppendixFrame(), diagnostic }))
+    .with({ kind: "standalone-retry" }, ({ diagnostic, schemaVersion }) =>
+      ({ frame: standaloneRetryAppendixFrame(route, schemaVersion), diagnostic }))
     .exhaustive();
 }
 
@@ -171,13 +199,6 @@ function licensedAppendixKinds(authority: AgentRequestAuthority): ReadonlySet<Re
  * about it.
  */
 export function appendixText(route: IssuedSpawnEmissionRoute, appendix: RetryAppendix): string {
-  return match(appendix)
-    .with({ kind: "none" }, () => "")
-    .with({ kind: "wave-reviewer-retry" }, ({ reason, protocolVersion }) => waveReviewerRetryAppendix(route, reason, protocolVersion))
-    .with({ kind: "spec-check-retry" }, ({ reason }) => specCheckRetryDiagnostic(reason))
-    .with({ kind: "refutation-retry" }, ({ diagnostic }) => refutationRetryAppendix(diagnostic))
-    .with({ kind: "security-verifier-retry" }, ({ diagnostic }) => securityVerifierRetryAppendix(diagnostic))
-    .with({ kind: "standalone-retry" }, ({ diagnostic, schemaVersion }) =>
-      standaloneRetryAppendix(route, diagnostic, schemaVersion))
-    .exhaustive();
+  const words = appendixWords(route, appendix);
+  return words === null ? "" : frameText(words.frame, words.diagnostic);
 }

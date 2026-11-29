@@ -10,7 +10,7 @@ import { decideRefutationVerifiers, type RefutationVerifierPlan } from "../../..
 import { parseWaveFindingId, type BriefFinding, type ReviewLens } from "../../../../src/core/review-panel";
 import { publicationFile, publicationResolver, refutationBatchEffectId } from "../../../../src/handlers/helpers/programs/durable-requests";
 import { appendRefutationRejection, executableRefutationRequests, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from "../../../../src/handlers/helpers/programs/refutation-requests";
-import { refutationRetryAppendix } from "../../../../src/core/reviewer-retry";
+import { frameText, refutationRetryAppendixFrame } from "../../../../src/core/reviewer-retry";
 import { prepareRefutationVerifiers } from "../../../../src/handlers/helpers/programs/refutation-verifiers";
 import { publishLegacyInitialBatch } from "../../../../src/handlers/helpers/programs/request-publication";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
@@ -172,7 +172,7 @@ describe("a re-issued refutation retry names its journaled rejection", () => {
     expect(observed.ok).toBe(true);
     if (!observed.ok) return;
     const [task] = executableRefutationRequests(handle, [retry], false, observed.value);
-    expect(task?.task.endsWith(`\n${refutationRetryAppendix(PANEL_REJECTION)}`)).toBe(true);
+    expect(task?.task.endsWith(`\n${frameText(refutationRetryAppendixFrame(), PANEL_REJECTION)}`)).toBe(true);
     expect(task?.task).toContain(PANEL_REJECTION);
     expect(task?.task).not.toContain("its verdict payload could not be parsed");
   });
