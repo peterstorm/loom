@@ -22,6 +22,14 @@
  * own sentence would be composing outside this module; the composition-equality
  * suite (`tests/core/issuance-text-composition.test.ts`) fails the build if such
  * a sentence appears anywhere in `engine/src` or `pi/`.
+ *
+ * ONE OBSERVATION, ONE COMPOSITION. The appendix's facts are observations of
+ * durable records, never remembered sentences (`retry-appendix-observation.ts`:
+ * the run journal's rejection event, the frozen retry packet, the protected
+ * spec-check record), and this module only writes the words those facts select.
+ * That is what makes Pi's dispatch check an equality rather than a guess: the
+ * tail Pi proves is composed from the same record the engine composed it from.
+ *
  * Pure module: no I/O, no clock, no randomness.
  */
 import { match } from "ts-pattern";
