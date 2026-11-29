@@ -42,7 +42,7 @@ import {
   observeStandaloneRetry,
   observeWaveReviewerRetry,
 } from "../engine/src/handlers/helpers/programs/retry-appendix-observation";
-import { appendixText, licensedAppendixKind } from "../engine/src/core/issued-request-task";
+import { appendixText, licensedAppendixKind, type RetryAppendix } from "../engine/src/core/issued-request-task";
 import { securityVerifierRetryAppendixFrame, specCheckRetryAppendixFrame } from "../engine/src/core/reviewer-retry";
 import {
   issuedTaskForDispatch,
@@ -590,6 +590,10 @@ async function licensedDispatchAppendix(
   route: Parameters<typeof appendixText>[0],
 ): Promise<DomainResult<LicensedAppendixTail, string>> {
   if (request.attempt === 1) return success({ kind: "none" });
+  /** The observed rejection FACT becomes the licensed words through the core's
+   *  one composition, so this boundary cannot spell an appendix itself. */
+  const words = (observed: DomainResult<RetryAppendix, string>): DomainResult<LicensedAppendixTail, string> =>
+    observed.ok ? success({ kind: "words", text: appendixText(route, observed.value) }) : failure(observed.error);
   const licensed = licensedAppendixKind(request);
   switch (licensed) {
     case null:
@@ -598,14 +602,10 @@ async function licensedDispatchAppendix(
       return success({ kind: "frame-only", frame: specCheckRetryAppendixFrame() });
     case "security-verifier-retry":
       return success({ kind: "frame-only", frame: securityVerifierRetryAppendixFrame() });
-    case "wave-reviewer-retry": {
-      const observed = observeWaveReviewerRetry(handle, request);
-      return observed.ok ? composedAppendix(route, observed.value) : failure(observed.error);
-    }
-    case "refutation-retry": {
-      const observed = await observeRefutationRetry({ handle, authority: request });
-      return observed.ok ? composedAppendix(route, observed.value) : failure(observed.error);
-    }
+    case "wave-reviewer-retry":
+      return words(observeWaveReviewerRetry(handle, request));
+    case "refutation-retry":
+      return words(await observeRefutationRetry({ handle, authority: request }));
     case "standalone-retry": {
       const attemptOne = issued.find((candidate) =>
         candidate.slotId === request.slotId && candidate.attempt === 1);
@@ -614,8 +614,7 @@ async function licensedDispatchAppendix(
       }
       const schemaVersion = registeredStandaloneSchemaVersion(handle);
       if (!schemaVersion.ok) return schemaVersion;
-      const observed = await observeStandaloneRetry({ handle, authority: request, attemptOne, schemaVersion: schemaVersion.value });
-      return observed.ok ? composedAppendix(route, observed.value) : failure(observed.error);
+      return words(await observeStandaloneRetry({ handle, authority: request, attemptOne, schemaVersion: schemaVersion.value }));
     }
     default: {
       // A new appendix kind is a compile error here, never a request that
@@ -624,16 +623,6 @@ async function licensedDispatchAppendix(
       throw new Error(`unhandled retry appendix license ${String(exhaustive)}`);
     }
   }
-}
-
-/** The appendix's whole bytes, from the words the run's record produced: Pi
- *  passes the observed FACT and the core composes the text (`appendixText`), so
- *  this boundary cannot spell an appendix of its own. */
-function composedAppendix(
-  route: Parameters<typeof appendixText>[0],
-  appendix: Parameters<typeof appendixText>[1],
-): DomainResult<LicensedAppendixTail, string> {
-  return success({ kind: "words", text: appendixText(route, appendix) });
 }
 
 /** The registered standalone program's schema version, which selects the retry
