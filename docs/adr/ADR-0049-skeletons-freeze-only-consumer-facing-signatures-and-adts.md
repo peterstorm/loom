@@ -5,6 +5,8 @@ Accepted (2026-11-07). Shipped with the G2 skeletons feature
 (`.claude/specs/2026-11-02-g2-skeletons/spec.md`, FR-004, FR-008, FR-022, FR-043, OOS-002, OOS-003, OOS-004;
 plan `.claude/plans/2026-11-02-g2-skeletons.md`, AD-2). This ADR refines ADR-0020. It does not supersede it.
 
+Amended by [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) (2026-11-29): a TypeScript alias whose type is a type literal of call signatures only (overloads) binds, and only an alias's own type parameters make it generic; a call signature's own do not. Where this record says generic TypeScript function aliases are refused, read ADR-0108.
+
 ## Context
 G1's contract Wave freezes a types file that holds only declarations. The Acceptance Freeze stamps its bytes
 (ADR-0044), and the compiler checks it, because the frozen acceptance tests import it. Implementers were still

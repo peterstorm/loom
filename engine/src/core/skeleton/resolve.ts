@@ -3,9 +3,9 @@
  * FR-004). Each bound alias is looked up in the language-tagged surface read
  * from the frozen types file, and only there: a signature never comes from the
  * plan's free-form `**Interface:**` blocks. A bindable alias is a non-generic
- * function type (TypeScript) or single-abstract-method interface (Java); the
- * surface readers already decided that shape, so this module never re-reads
- * source text and never classifies a path.
+ * function type or overload set (TypeScript, ADR-0108) or single-abstract-method
+ * interface (Java); the surface readers already decided that shape, so this
+ * module never re-reads source text and never classifies a path.
  *
  * Every problem of every binding is listed, in plan order, each naming the
  * alias, the binding file and the types file; a problem repeated by two

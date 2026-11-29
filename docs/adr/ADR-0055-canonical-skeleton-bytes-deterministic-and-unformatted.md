@@ -4,6 +4,8 @@
 Accepted (2026-11-07). Shipped by the G2 skeletons run (plan `.claude/plans/2026-11-02-g2-skeletons.md`, AD-8;
 interview Q8a, Q16c). Builds on ADR-0042 (the TypeScript compiler API enters only through pure seams).
 
+Amended by [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) (2026-11-29): a TypeScript alias whose type is a type literal of call signatures only (overloads) binds, and only an alias's own type parameters make it generic; a call signature's own do not. Where this record says generic TypeScript function aliases are refused, read ADR-0108.
+
 ## Context
 G2 has the engine write a skeleton file for each export binding when a Task spawns. Each file is a compiling
 placeholder that implements a frozen contract alias and throws `unimplemented`. Contract stubs are also written

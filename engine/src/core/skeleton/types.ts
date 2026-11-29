@@ -154,9 +154,12 @@ export type UnsupportedTarget = Readonly<{ kind: "unsupported"; path: string; re
 // Frozen types surfaces (AD-6, AD-7)
 // ---------------------------------------------------------------------------
 
-/** What a declared alias is, as far as binding goes. A TypeScript function
- *  type alias, or a Java interface with exactly one abstract method, is a
- *  `function`; `parameterCount` is its (single abstract method's) arity. */
+/** What a declared alias is, as far as binding goes. A TypeScript type alias
+ *  of a function type or of call signatures only (overloads), or a Java
+ *  interface with exactly one abstract method, is a `function`. `generic` is
+ *  whether a skeleton cannot bind it: a TypeScript alias's own type parameters
+ *  (ADR-0108), a Java interface's or its method's. `parameterCount` is its
+ *  arity: the widest overload's, the single abstract method's. */
 export type AliasShape =
   | Readonly<{ kind: "function"; generic: boolean; parameterCount: number }>
   | Readonly<{ kind: "not-a-function" }>;

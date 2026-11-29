@@ -17,8 +17,9 @@
  *   the specifier relative to the skeleton's directory in the frozen
  *   acceptance tests' style (extensionless when null); then per export
  *   `export const name: Alias = () => { throw … }`. A zero-parameter throwing
- *   arrow is assignable to any non-generic function type, and stage two
- *   refuses generic aliases. The imported aliases and the declared names
+ *   arrow is assignable to every function type and overload set, a generic
+ *   call signature included, and stage two refuses an alias with type
+ *   parameters of its own, which a bare annotation cannot name (ADR-0108). The imported aliases and the declared names
  *   never share a name: the binding grammar refuses a name equal to an alias
  *   of its line (`name-collides-with-alias`), so the import cannot conflict
  *   with a declaration (TS2440).

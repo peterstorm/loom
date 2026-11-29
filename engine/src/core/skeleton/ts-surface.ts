@@ -8,9 +8,10 @@
  * type checker. Every reading is syntactic.
  *
  * - `readTsTypesSurface` — every exported type alias and interface, with its
- *   function shape (a type alias whose type is a function type; generic when
- *   the alias or the function type has type parameters). Interfaces, callable
- *   ones included, are never function aliases. Frozen ADTs: an exported union
+ *   function shape (a type alias whose type is a function type, or a type
+ *   literal of call signatures only; generic when the alias itself has type
+ *   parameters, ADR-0108). Interfaces, callable ones included, are never
+ *   function aliases. Frozen ADTs: an exported union
  *   of two or more object-shaped members sharing a string-literal-typed key
  *   (the discriminant), and an exported brand — a primitive intersected with
  *   an object carrying a computed (unique-symbol) or `…brand…` key.
@@ -176,12 +177,30 @@ const exportedNamesOf = (source: ts.SourceFile): ReadonlyMap<string, readonly st
   return names;
 };
 
+/** A function alias's call signatures: a function type's one, or every member
+ *  of a non-empty type literal whose members are all call signatures
+ *  (overloads); null for any other type. */
+const callSignaturesOf = (type: ts.TypeNode): readonly ts.SignatureDeclarationBase[] | null => {
+  if (ts.isFunctionTypeNode(type)) return [type];
+  if (!ts.isTypeLiteralNode(type) || type.members.length === 0) return null;
+  const signatures = type.members.filter(ts.isCallSignatureDeclaration);
+  return signatures.length === type.members.length ? signatures : null;
+};
+
+/**
+ * An interface is never a function alias, callable or not: a later declaration
+ * of the same name merges members into it. Only the alias's own type
+ * parameters make it generic, since a bare `: Alias` cannot name it without
+ * type arguments; a call signature's own are bound at each call, and the
+ * skeleton's throwing arrow is assignable to it (ADR-0108). An overloaded
+ * alias's arity is its widest signature's.
+ */
 const aliasShapeOf = (declaration: LocalType): AliasShape => {
   if (ts.isInterfaceDeclaration(declaration)) return { kind: "not-a-function" };
-  const type = withoutParentheses(declaration.type);
-  if (!ts.isFunctionTypeNode(type)) return { kind: "not-a-function" };
-  const generic = (declaration.typeParameters?.length ?? 0) > 0 || (type.typeParameters?.length ?? 0) > 0;
-  return { kind: "function", generic, parameterCount: type.parameters.length };
+  const signatures = callSignaturesOf(withoutParentheses(declaration.type));
+  if (signatures === null) return { kind: "not-a-function" };
+  const generic = (declaration.typeParameters?.length ?? 0) > 0;
+  return { kind: "function", generic, parameterCount: Math.max(...signatures.map(({ parameters }) => parameters.length)) };
 };
 
 /** The discriminant: a key string-literal-typed in every member; among several, the first whose tags are distinct, else the first. */

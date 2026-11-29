@@ -59,7 +59,7 @@ describe("readTsTypesSurface: aliases", () => {
       { name: "ParseOrderFn", shape: { kind: "function", generic: false, parameterCount: 1 } },
       { name: "PriceOrderFn", shape: { kind: "function", generic: false, parameterCount: 2 } },
       { name: "ShipOrderFn", shape: { kind: "function", generic: false, parameterCount: 1 } },
-      { name: "IdentityFn", shape: { kind: "function", generic: true, parameterCount: 1 } },
+      { name: "IdentityFn", shape: { kind: "function", generic: false, parameterCount: 1 } },
       { name: "Mapper", shape: { kind: "function", generic: true, parameterCount: 1 } },
     ]);
   });
@@ -70,6 +70,24 @@ describe("readTsTypesSurface: aliases", () => {
     expect(aliasNamed(surface, "Run")?.shape).toEqual({ kind: "function", generic: false, parameterCount: 0 });
   });
 
+  it("reads a type literal of call signatures only as a function alias, generic only by the alias's own type parameters, with the widest overload's arity (loom#274)", () => {
+    const surface = typesOf([
+      "export type Classify = { (x: number): string; (x: string, retry: number): number };",
+      "export type Single = { (x: number): void };",
+      "export type Generic = { <T>(value: T): T; (a: number, b: number, c: number): number };",
+      "export type Owned<T> = { (value: T): T };",
+      "export type Wrapped = ({ (x: number): void });",
+      "",
+    ].join("\n"));
+    expect(surface.aliases).toEqual([
+      { name: "Classify", shape: { kind: "function", generic: false, parameterCount: 2 } },
+      { name: "Single", shape: { kind: "function", generic: false, parameterCount: 1 } },
+      { name: "Generic", shape: { kind: "function", generic: false, parameterCount: 3 } },
+      { name: "Owned", shape: { kind: "function", generic: true, parameterCount: 1 } },
+      { name: "Wrapped", shape: { kind: "function", generic: false, parameterCount: 1 } },
+    ]);
+  });
+
   it("reads a union, an object, a Readonly-wrapped function, a constructor type and an interface as not-a-function", () => {
     const surface = typesOf([
       "export type Maybe = ((x: number) => void) | null;",
@@ -77,9 +95,12 @@ describe("readTsTypesSurface: aliases", () => {
       "export type Frozen = Readonly<(x: number) => void>;",
       "export type Ctor = new (x: number) => object;",
       "export interface Callable { (x: number): void }",
+      "export type Mixed = { (x: number): void; size: number };",
+      "export type Newable = { new (x: number): object };",
+      "export type Empty = {};",
       "",
     ].join("\n"));
-    for (const name of ["Maybe", "Port", "Frozen", "Ctor", "Callable"]) {
+    for (const name of ["Maybe", "Port", "Frozen", "Ctor", "Callable", "Mixed", "Newable", "Empty"]) {
       expect(aliasNamed(surface, name)?.shape, name).toEqual({ kind: "not-a-function" });
     }
   });

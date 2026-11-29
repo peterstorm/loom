@@ -315,7 +315,6 @@ describe("stage-two resolution", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect([...result.error].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))).toEqual([
-      { kind: "generic-alias", alias: "IdentityFn", path: "src/order/shipping.ts", typesFile: TS_TYPES },
       { kind: "generic-alias", alias: "Mapper", path: "src/order/shipping.ts", typesFile: TS_TYPES },
       { kind: "missing-alias", alias: "RefundFn", path: "src/order/pricing.ts", typesFile: TS_TYPES },
       { kind: "not-a-function", alias: "Order", path: "src/order/shipping.ts", typesFile: TS_TYPES },

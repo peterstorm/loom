@@ -1,0 +1,112 @@
+/**
+ * What a TypeScript skeleton can bind, proved by the compiler (loom#274,
+ * ADR-0108): every alias `resolveBindings` accepts yields a skeleton that
+ * typechecks against its frozen types file under the strictest project gates,
+ * and the one shape it still refuses, an alias that declares type parameters
+ * itself, is refused because the skeleton's bare annotation cannot name it.
+ *
+ * Tests are exempt from INV-1, so this file may build a full Program; the
+ * engine's readers stay parse-only.
+ */
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+import type { NonEmpty } from "../../src/core/orchestration-contract";
+import { generateSkeleton } from "../../src/core/skeleton/generate";
+import { skeletonLanguageOf } from "../../src/core/skeleton/language";
+import { resolveBindings } from "../../src/core/skeleton/resolve";
+import { readTsTypesSurface } from "../../src/core/skeleton/ts-surface";
+import type { ResolvedExport, TsSkeletonTarget, TsTypesSurface } from "../../src/core/skeleton/types";
+import { binding, identifier, unwrap } from "../fixtures/skeleton-builders";
+
+const TYPES = "src/order/order-contract.ts";
+const SKELETON = "src/order/pricing.ts";
+const ROOT = "/virtual";
+
+const TYPES_TEXT = `export type Grant = "client_credentials" | "on-behalf-of";
+export type Failure<G extends Grant> = Readonly<{ grant: G; code: string }>;
+export type AppFault = Readonly<{ kind: "grant-missing" }>;
+export type DelegatedFault = Readonly<{ kind: "reauthorization-required" }>;
+export type Fault = Readonly<{ kind: "a" }> | Readonly<{ kind: "b" }>;
+export type ReasonOf = { readonly a: "x"; readonly b: "y" };
+
+export type ParseOrderFn = (raw: string, strict?: boolean) => number;
+export type NowFn = () => number;
+export type ClassifyFn = {
+  (failure: Failure<"client_credentials">): AppFault;
+  (failure: Failure<"on-behalf-of">, retry: number): DelegatedFault;
+};
+export type RefusalOfFn = <F extends Fault>(fault: F) => Readonly<{ reason: ReasonOf[F["kind"]] }>;
+export type IdentityFn = <T>(value: T) => T;
+export type Mapper<T> = (value: T) => T;
+`;
+
+const STRICTEST: ts.CompilerOptions = {
+  strict: true,
+  noEmit: true,
+  noUnusedLocals: true,
+  noUnusedParameters: true,
+  noImplicitReturns: true,
+  exactOptionalPropertyTypes: true,
+  noUncheckedIndexedAccess: true,
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  types: [],
+};
+
+const surface = (): TsTypesSurface => unwrap(readTsTypesSurface(TYPES, TYPES_TEXT));
+
+const target = (): TsSkeletonTarget => {
+  const supported = skeletonLanguageOf(SKELETON);
+  if (supported.kind !== "supported" || supported.language !== "typescript") throw new Error(`${SKELETON} is no TypeScript target`);
+  return supported;
+};
+
+const skeletonOf = (exports: NonEmpty<ResolvedExport>): string =>
+  generateSkeleton({ language: "typescript", target: target(), surface: surface(), contract: "CT-1", exports, specifierStyle: null }).bytes;
+
+/** Every diagnostic the compiler reports for the skeleton against the types file, as `TS<code>: <message>`. */
+const diagnosticsOf = (skeletonText: string): readonly string[] => {
+  const files = new Map([[`${ROOT}/${TYPES}`, TYPES_TEXT], [`${ROOT}/${SKELETON}`, skeletonText]]);
+  const host = ts.createCompilerHost(STRICTEST);
+  const libSourceFile = host.getSourceFile.bind(host);
+  host.getCurrentDirectory = () => ROOT;
+  host.fileExists = (name) => files.has(name) || ts.sys.fileExists(name);
+  host.readFile = (name) => files.get(name) ?? ts.sys.readFile(name);
+  host.directoryExists = (name) => [...files.keys()].some((file) => file.startsWith(`${name}/`)) || ts.sys.directoryExists(name);
+  host.realpath = (name) => name;
+  host.getSourceFile = (name, version) => {
+    const text = files.get(name);
+    return text === undefined ? libSourceFile(name, version) : ts.createSourceFile(name, text, version, true);
+  };
+  const program = ts.createProgram([...files.keys()], STRICTEST, host);
+  return ts.getPreEmitDiagnostics(program).map((diagnostic) =>
+    `TS${diagnostic.code}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`);
+};
+
+describe("a resolvable TypeScript alias yields a skeleton the compiler accepts (loom#274)", () => {
+  it("FR-003: plain, zero-arity, overloaded and generic-signature aliases resolve, and their skeleton typechecks under the strictest gates", () => {
+    const [resolved] = unwrap(resolveBindings(surface(), [binding(SKELETON, "CT-1",
+      ["parseOrder", "ParseOrderFn"],
+      ["now", "NowFn"],
+      ["classify", "ClassifyFn"],
+      ["refusalOf", "RefusalOfFn"],
+      ["identity", "IdentityFn"],
+    )]));
+    if (resolved === undefined) throw new Error("expected one resolved binding");
+    const skeleton = skeletonOf(resolved.exports);
+    expect(skeleton).toContain("export const classify: ClassifyFn = () => {");
+    expect(skeleton).toContain("export const refusalOf: RefusalOfFn = () => {");
+    expect(diagnosticsOf(skeleton)).toEqual([]);
+  });
+
+  it("FR-003: an alias that declares type parameters itself stays refused, because the skeleton's bare annotation cannot name it", () => {
+    expect(resolveBindings(surface(), [binding(SKELETON, "CT-1", ["map", "Mapper"])])).toEqual({
+      ok: false,
+      error: [{ kind: "generic-alias", alias: "Mapper", path: SKELETON, typesFile: TYPES }],
+    });
+    // The control: written anyway, that skeleton does not compile (TS2314).
+    const forced = skeletonOf([{ name: identifier("map"), alias: identifier("Mapper"), parameterCount: 1 }]);
+    expect(diagnosticsOf(forced).some((line) => line.startsWith("TS2314:"))).toBe(true);
+  });
+});
