@@ -211,3 +211,28 @@ describe("securityVerifierRetryAppendixFrame", () => {
       "with one verdict per fingerprint in the brief."].join("\n"));
   });
 });
+
+describe("appendix spacing: the joiner's one newline, and what each arm adds to it", () => {
+  // `composeIssuedTask` separates the task from its appendix with exactly one
+  // newline; an appendix owns any separation beyond that. Three arms open with
+  // a blank line, so a child reads a paragraph break before the notice; the
+  // Wave and spec-check arms open an instruction block with no gap. The
+  // difference is deliberate bytes — unifying it would change the final-attempt
+  // prompt every live child reads — so each arm pins its own opening.
+  it.each([
+    ["a current standalone retry", frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad payload"), ["",
+      "Your previous attempt was rejected by the engine's admission check.", JSON.stringify("bad payload")]],
+    ["an archived standalone retry", frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 1), "missing summary"), ["",
+      "Your previous attempt was rejected by the engine's admission check:", ""]],
+    ["a refutation retry", frameText(refutationRetryAppendixFrame(), "no verdict object"), ["",
+      "Your previous attempt was rejected:", ""]],
+    ["a security verifier retry", frameText(securityVerifierRetryAppendixFrame(), "no fingerprint"), ["",
+      "Your previous attempt was rejected:", ""]],
+    ["a Wave reviewer retry", frameText(waveReviewerRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad finding_id"),
+      [WAVE_RETRY_PREAMBLE.split("\n")[0], "", `Parser rejection reason: ${JSON.stringify("bad finding_id")}`]],
+    ["a spec-check retry", frameText(specCheckRetryAppendixFrame(), "SPEC_CHECK_VERDICT missing"),
+      [WAVE_RETRY_PREAMBLE.split("\n")[0], "", `Parser rejection reason: ${JSON.stringify("SPEC_CHECK_VERDICT missing")}`]],
+  ] as const)("%s opens with exactly the separation it owns", (_label, appendix, opening) => {
+    expect(appendix.split("\n").slice(0, opening.length)).toEqual(opening);
+  });
+});
