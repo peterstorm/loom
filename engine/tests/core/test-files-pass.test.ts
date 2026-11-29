@@ -31,6 +31,7 @@ import {
   describeTestFilesPassGap,
   judgeTestFilesPass,
   testFilesPassFailureKind,
+  type JudgedTestFilesPassGap,
   type TestFilesPassGap,
   type TestFilesPassObservation,
 } from "../../src/core/test-files-pass";
@@ -132,7 +133,7 @@ describe("the tests-only passing-tests proof", () => {
       expect(owesTestFiles).toBe(policy.regression.kind === "waived");
       expect(owesRegression && owesTestFiles).toBe(false);
       expect(kinds).not.toContain("red-then-green");
-      expect(kinds).not.toContain("new-tests-written");
+      expect(kinds).not.toContain("new-tests");
     }));
   });
 
@@ -306,7 +307,7 @@ const evaluate = (testFilesPass?: TestFilesPassObservation, filesModified?: read
   evaluateProofObligations(OBLIGATIONS, observed(testFilesPass, filesModified), TRUSTED_LEDGER_ONLY_POLICY);
 
 const PASSED: TestFilesPassObservation = { kind: "passed", run: runRef(3), lastTestWrite: TEST_A };
-const GAPS: readonly TestFilesPassGap[] = [
+const GAPS: readonly JudgedTestFilesPassGap[] = [
   { kind: "run-missing", untrustedOnly: true },
   { kind: "run-before-last-test-write", lastTestWrite: TEST_B },
   { kind: "test-file-not-collected", run: runRef(2), file: TEST_B },
@@ -390,6 +391,11 @@ describe("test-files-pass on the wire", () => {
     expect(parseObservedProofEvidence({ ...wire(observed(PASSED)), testFilesPass: { kind: "passed" } })).toMatchObject({ ok: false });
     expect(parseObservedProofEvidence({ ...wire(observed(PASSED)), testFilesPass: { kind: "unproven", gap: { kind: "ledger-unavailable", extra: 1 } } }))
       .toMatchObject({ ok: false });
+  });
+
+  it("refuses an observed ledger-unavailable judgment: only proof evaluation mints that gap", () => {
+    expect(parseObservedProofEvidence({ ...wire(observed(PASSED)), testFilesPass: { kind: "unproven", gap: { kind: "ledger-unavailable" } } }))
+      .toEqual({ ok: false, errors: ["testFilesPass.gap.kind ledger-unavailable is minted by proof evaluation, never by the judge"] });
   });
 
   it("states every obligation kind it parses", () => {

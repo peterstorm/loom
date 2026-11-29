@@ -118,7 +118,7 @@ const bullets = (paths: readonly string[], none: string): string =>
 /**
  * What proves a tests-only attempt's tests pass, as its dispatch states it
  * (ADR-0093, ADR-0106): the regression run, or under a regression waiver a
- * passing engine run of the test files after the last edit to them.
+ * passing trusted run of the test files after the last edit to them.
  */
 export function testsOnlyPassLine(passProof: TestsOnlyPassProof): string {
   switch (passProof.kind) {

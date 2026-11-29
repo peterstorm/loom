@@ -261,9 +261,9 @@ const DISTILL_PASS_WAIVER =
  * What a tests-only reopening (ADR-0093) does to the policy lines above it:
  * the Proof it derived owes no `new_tests` observation and no I6 order, and
  * its passing-tests proof is `testsOnlyPassProof`'s: the regression run, or,
- * under a regression waiver, a passing engine run of its test files
- * (ADR-0106). The files and the full statement are in the dispatch's
- * tests-only appendix.
+ * under a regression waiver, a passing trusted run of its test files after
+ * the last edit to them (ADR-0106). The files and the full statement are in
+ * the dispatch's tests-only appendix.
  */
 function testsOnlyReopeningLine(passProof: TestsOnlyPassProof): string {
   const passes = match(passProof)

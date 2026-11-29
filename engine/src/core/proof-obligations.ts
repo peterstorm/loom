@@ -9,7 +9,7 @@ import {
   type ContractConformance,
 } from "./skeleton/conformance-verdict";
 import type { FrozenTestFiles } from "./test-file-classification";
-import type { TestFileGap, TestFilesPassGap, TestFilesPassObservation } from "./test-files-pass";
+import type { JudgedTestFilesPassGap, TestFileGap, TestFilesPassGap, TestFilesPassObservation } from "./test-files-pass";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import {
   COVERED_BY_ACCEPTANCE_CONTRACT,
@@ -81,9 +81,10 @@ export type TestsOnlyPassProof =
 const REGRESSION_PASS_PROOF: TestsOnlyPassProof = Object.freeze({ kind: "regression-test-pass" });
 
 export function testsOnlyPassProof(policy: VerificationPolicy): TestsOnlyPassProof {
-  return policy.regression.kind === "required"
-    ? REGRESSION_PASS_PROOF
-    : Object.freeze({ kind: "test-files-pass", waiver: policy.regression.reason });
+  if (requiresRegression(policy)) return REGRESSION_PASS_PROOF;
+  // `requiresRegression` decides, as it does for every Proof; the discriminant below only reads the waiver's reason.
+  const { regression } = policy;
+  return regression.kind === "waived" ? Object.freeze({ kind: "test-files-pass", waiver: regression.reason }) : REGRESSION_PASS_PROOF;
 }
 
 /**
@@ -667,13 +668,10 @@ const normalizedPaths = (paths: readonly string[]): readonly string[] =>
 export function deriveProofObligations(input: ProofObligationInput): NonEmpty<ProofObligation> {
   const artifacts = normalizedPaths(input.declaredArtifacts);
   const policy = input.verificationPolicy ?? verificationPolicyFromLegacy(input.newTestsRequired);
-  const regression: readonly ProofObligation[] = requiresRegression(policy)
-    ? [REGRESSION_OBLIGATION]
-    : [];
   if (input.testsOnly !== undefined) return testsOnlyObligations(input.testsOnly, policy);
   const expectation = input.declaredArtifactExpectation;
   const tail: ProofObligation[] = [
-    ...regression,
+    ...(requiresRegression(policy) ? [REGRESSION_OBLIGATION] : []),
     ...(requiresNewTests(policy)
       ? [Object.freeze({ kind: "new-tests" as const })]
       : []),
@@ -951,21 +949,22 @@ const evaluateImplementationFilesUnchanged = (
       });
 };
 
-const TEST_FILES_PASS_LEDGER_UNAVAILABLE: TestFilesPassObservation = Object.freeze({
-  kind: "unproven",
+const TEST_FILES_PASS_LEDGER_UNAVAILABLE: ProofFailure = Object.freeze({
+  kind: "test-files-pass-unproven",
   gap: Object.freeze({ kind: "ledger-unavailable" }),
 });
 
 /**
  * The `test-files-pass` arm (ADR-0106): the shell's judgment of the attempt
  * epoch over the obligation's test files (`judgeTestFilesPass`). A passing run
- * is the evidence; any gap is the failure, named. No observation at all is
- * `ledger-unavailable`.
+ * is the evidence; any judged gap is the failure, named. No judgment at all is
+ * `ledger-unavailable`, which only this arm mints.
  */
 const evaluateTestFilesPass = (
   obligation: TestFilesPassObligation,
-  observation: TestFilesPassObservation = TEST_FILES_PASS_LEDGER_UNAVAILABLE,
+  observation: TestFilesPassObservation | undefined,
 ): EvaluatedProofResult => {
+  if (observation === undefined) return Object.freeze({ state: "failed", obligation, failure: TEST_FILES_PASS_LEDGER_UNAVAILABLE });
   switch (observation.kind) {
     case "passed":
       return Object.freeze({
@@ -1466,9 +1465,6 @@ function parseTestFileGap(
   });
 }
 
-const isNonNegativeSafeInteger = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-
 function parseTestFilesPassGap(raw: unknown, path = "gap"): ProofParseResult<TestFilesPassGap> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
   // `raw.kind` is wire data, an open domain: `.otherwise` names the unknown kind.
@@ -1490,7 +1486,7 @@ function parseTestFilesPassGap(raw: unknown, path = "gap"): ProofParseResult<Tes
       parseTestFileGap(raw, path, [], (run, file) => ok(Object.freeze({ kind, run, file }))))
     .with("test-file-failed", (kind) =>
       parseTestFileGap(raw, path, ["failed"], (run, file) =>
-        isNonNegativeSafeInteger(raw.failed) && raw.failed > 0
+        typeof raw.failed === "number" && Number.isSafeInteger(raw.failed) && raw.failed > 0
           ? ok(Object.freeze({ kind, run, file, failed: raw.failed }))
           : fail([`${path}.failed must be a positive safe integer`])))
     .with("runner-exit-nonzero", (kind) =>
@@ -1505,6 +1501,16 @@ function parseTestFilesPassGap(raw: unknown, path = "gap"): ProofParseResult<Tes
     .otherwise(() => fail([`${path}.kind is not a recognized test-files-pass gap`]));
 }
 
+/** A gap the judge can name: every test-files-pass gap but `ledger-unavailable`, which only proof evaluation mints. */
+function parseJudgedTestFilesPassGap(raw: unknown, path: string): ProofParseResult<JudgedTestFilesPassGap> {
+  const parsed = parseTestFilesPassGap(raw, path);
+  if (!parsed.ok) return parsed;
+  const gap = parsed.value;
+  return gap.kind === "ledger-unavailable"
+    ? fail([`${path}.kind ledger-unavailable is minted by proof evaluation, never by the judge`])
+    : ok(gap);
+}
+
 function parseTestFilesPassObservation(raw: unknown, path = "testFilesPass"): ProofParseResult<TestFilesPassObservation> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
   if (raw.kind === "passed") {
@@ -1515,7 +1521,7 @@ function parseTestFilesPassObservation(raw: unknown, path = "testFilesPass"): Pr
   }
   if (raw.kind === "unproven") {
     return parseExactRecordArm<TestFilesPassObservation>(raw, path, ["kind", "gap"], () => {
-      const gap = parseTestFilesPassGap(raw.gap, `${path}.gap`);
+      const gap = parseJudgedTestFilesPassGap(raw.gap, `${path}.gap`);
       return gap.ok ? ok(Object.freeze({ kind: "unproven", gap: gap.value })) : gap;
     });
   }

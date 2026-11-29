@@ -26,7 +26,7 @@ import { repositoryRelative } from "./report-file-attribution";
 import { admitsTestRun, type TestEvidencePolicy } from "./test-evidence-policy";
 
 /**
- * Why no run proved the scope's test files pass, one named step:
+ * Why the judge found no run proving the scope's test files pass, one named step:
  *
  * - `run-missing`: no qualifying run after the last scope test-file write.
  *   `untrustedOnly` is true when a non-qualifying TestRun followed that write
@@ -40,21 +40,25 @@ import { admitsTestRun, type TestEvidencePolicy } from "./test-evidence-policy";
  *   first file that has one. `file` is a scope test file.
  * - `runner-exit-nonzero`: that run passed every scope test file, but its
  *   runner exited `exit`.
- * - `ledger-unavailable`: minted by proof evaluation, never by the judge: no
- *   observation reached it.
  */
-export type TestFilesPassGap =
+export type JudgedTestFilesPassGap =
   | Readonly<{ kind: "run-missing"; untrustedOnly: boolean }>
   | Readonly<{ kind: "run-before-last-test-write"; lastTestWrite: string }>
   | Readonly<{ kind: "test-file-not-collected"; run: RunRef; file: string }>
   | Readonly<{ kind: "test-file-collection-error"; run: RunRef; file: string }>
   | Readonly<{ kind: "test-file-failed"; run: RunRef; file: string; failed: number }>
   | Readonly<{ kind: "test-file-ran-no-tests"; run: RunRef; file: string }>
-  | Readonly<{ kind: "runner-exit-nonzero"; run: RunRef; exit: number }>
-  | Readonly<{ kind: "ledger-unavailable" }>;
+  | Readonly<{ kind: "runner-exit-nonzero"; run: RunRef; exit: number }>;
+
+/**
+ * Why a `test-files-pass` obligation failed, as its stored failure carries it:
+ * a judged gap, or `ledger-unavailable`, which proof evaluation adds when no
+ * judgment reached it.
+ */
+export type TestFilesPassGap = JudgedTestFilesPassGap | Readonly<{ kind: "ledger-unavailable" }>;
 
 /** The gaps that name one scope test file. */
-export type TestFileGap = Extract<TestFilesPassGap, { file: string }>;
+export type TestFileGap = Extract<JudgedTestFilesPassGap, { file: string }>;
 
 /**
  * The verdict over one epoch. `passed` names the first passing run after the
@@ -63,7 +67,7 @@ export type TestFileGap = Extract<TestFilesPassGap, { file: string }>;
  */
 export type TestFilesPassObservation =
   | Readonly<{ kind: "passed"; run: RunRef; lastTestWrite: string | null }>
-  | Readonly<{ kind: "unproven"; gap: TestFilesPassGap }>;
+  | Readonly<{ kind: "unproven"; gap: JudgedTestFilesPassGap }>;
 
 /** The settlement receipt failure kind a test-files-pass gap mints. */
 export type TestFilesPassFailureKind = `proof:test-files-pass-unproven:${TestFilesPassGap["kind"]}`;
@@ -140,7 +144,7 @@ function fileGap(run: QualifyingRun, file: string): TestFileGap | null {
 }
 
 /** Why one run is no pass of the scope's test files, or null when it is one. */
-function runGap(run: QualifyingRun, scopeTestFiles: readonly string[]): TestFilesPassGap | null {
+function runGap(run: QualifyingRun, scopeTestFiles: readonly string[]): JudgedTestFilesPassGap | null {
   for (const file of scopeTestFiles) {
     const gap = fileGap(run, file);
     if (gap !== null) return gap;
@@ -148,7 +152,7 @@ function runGap(run: QualifyingRun, scopeTestFiles: readonly string[]): TestFile
   return run.exit === 0 ? null : Object.freeze({ kind: "runner-exit-nonzero", run: run.ref, exit: run.exit });
 }
 
-const unproven = (gap: TestFilesPassGap): TestFilesPassObservation => Object.freeze({ kind: "unproven", gap });
+const unproven = (gap: JudgedTestFilesPassGap): TestFilesPassObservation => Object.freeze({ kind: "unproven", gap });
 
 /**
  * Judge test-files-pass over one epoch's ordered events, for a tests-only

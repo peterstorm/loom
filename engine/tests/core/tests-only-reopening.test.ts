@@ -450,6 +450,15 @@ describe("the State File proves a tests-only Task", () => {
     ["a regression-run Proof under a waived regression (ADR-0106 owes test-files-pass)", (task) => ({
       ...task, verification_policy: { regression: { kind: "waived", reason: "documentation-only" }, new_tests: { kind: "required" } },
     }), "proof obligations do not exactly match"],
+    ["a test-files-pass Proof under a required regression (ADR-0106 owes regression-test-pass)", (task) => {
+      const proof = task.proof as { obligations: Record<string, unknown>[]; results: { obligation: Record<string, unknown> }[] };
+      const swapped = (obligation: Record<string, unknown>) =>
+        obligation.kind === "regression-test-pass" ? { kind: "test-files-pass", testFiles: [TEST] } : obligation;
+      return {
+        ...task,
+        proof: { ...proof, obligations: proof.obligations.map(swapped), results: proof.results.map((result) => ({ ...result, obligation: swapped(result.obligation) })) },
+      };
+    }, "proof obligations do not exactly match"],
     ["the scope's Proof without the scope", (task) => {
       const { reopen_scope: _dropped, ...rest } = task;
       return rest;
@@ -820,6 +829,21 @@ describe("a tests-only reopening under a waived regression, from reopening to se
     expect(application.transition).toMatchObject({ kind: "retry-required", receipt: { failureKinds: [failureKind] } });
     expect(byId(application.state, "T1").reopen_scope).toEqual(SCOPE);
     expect(roundTrip(application.state).ok).toBe(true);
+  });
+
+  it("hands the judge a Pi-structured test result: a ledger with only a test edit is a missing run of untrusted tests", () => {
+    const piStructured: TaskTestResult = { verdict: "untrusted", passed: true, label: "pi-structured", provenance: "pi-structured" };
+    const { application } = settleThroughShell({ kind: "read", events: [WRITE_TEST] }, TESTED, piStructured);
+    expect(application.transition).toMatchObject({
+      kind: "retry-required", receipt: { failureKinds: ["proof:test-files-pass-unproven:run-missing"] },
+    });
+    expect(byId(application.state, "T1").proof).toMatchObject({
+      state: "failed", failures: [{ kind: "test-files-pass-unproven", gap: { kind: "run-missing", untrustedOnly: true } }],
+    });
+    // The same ledger under a trusted result is a missing run, not an untrusted one: the flag is the shell's wiring.
+    expect(byId(settleThroughShell({ kind: "read", events: [WRITE_TEST] }).application.state, "T1").proof).toMatchObject({
+      state: "failed", failures: [{ kind: "test-files-pass-unproven", gap: { kind: "run-missing", untrustedOnly: false } }],
+    });
   });
 
   it("names every failure of an attempt that also wrote production code", () => {
