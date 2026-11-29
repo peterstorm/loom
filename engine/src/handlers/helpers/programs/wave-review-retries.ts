@@ -22,9 +22,10 @@ import { waveRunRosterProblem } from '../../../core/wave-review-authority';
 import { registeredIssuance } from '../../../core/wave-review-carry-plan';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
 import { durableCaptureRejection, durableRefutationRequests, isCaptureRejectionOf, publicationResolver } from './durable-requests';
-import { failed, type FacadeDriveResult } from './program-result';
+import { failed, type FacadeSpawnRequest } from './program-result';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
 import { renderExtractionOnlyTask, renderIssuedRequestTask } from './spawn-task';
+import { observeWaveReviewerRetry } from './retry-appendix-observation';
 import { proceed, rederive, settled, waveBlocked, type WavePhase, type WaveResumeContext } from './wave-gate-outcome';
 import { applyWaveFacadeSubmission } from './wave-gate-submission';
 import { issuedWaveProtocol, readWaveRequestContext } from './wave-review-context';
@@ -215,25 +216,33 @@ export async function driveWaveReviewRetries(
       durableRequests.push(...published.requests);
     }
     await markWaveTaskReviewRetriesIssued(manager, retries);
-    const spawnRetries = (requests: readonly SpawnRequest[]): FacadeDriveResult => ({ ok: true, action: {
-      kind: "spawn-batch", runId: handle.runId,
-      requests: requests.map((request) => {
+    // Every request's appendix comes from a durable rejection record: the retry
+    // this pass derived, or — for a retry an earlier pass already recorded — the
+    // frozen packet section that same derivation wrote. A request whose packet
+    // carries neither is refused rather than re-issued with a generic notice.
+    const spawnRetries = (requests: readonly SpawnRequest[]): WavePhase => {
+      const rendered: FacadeSpawnRequest[] = [];
+      for (const request of requests) {
         const retry = retries.find(({ slotId }) => slotId === request.authority.slotId);
+        const appendix = retry === undefined
+          ? observeWaveReviewerRetry(handle, request.authority)
+          : { ok: true as const, value: {
+            kind: 'wave-reviewer-retry' as const,
+            reason: retry.retryReason,
+            protocolVersion: retry.protocol.protocolVersion,
+          } };
+        if (!appendix.ok) return settled(waveBlocked(handle, appendix.error));
         const spawn = renderIssuedRequestTask({
           handle,
           authority: request.authority,
           emissionAuthority: registration,
           options: { standalone: false },
-          appendix: {
-            kind: 'wave-reviewer-retry',
-            diagnostic: retry === undefined
-              ? { kind: 'unattributed' }
-              : { kind: 'rejected', reason: retry.retryReason, protocolVersion: retry.protocol.protocolVersion },
-          },
+          appendix: appendix.value,
         });
-        return { ...request, task: spawn.task };
-      }),
-    } });
+        rendered.push({ ...request, task: spawn.task });
+      }
+      return settled({ ok: true, action: { kind: "spawn-batch", runId: handle.runId, requests: rendered } });
+    };
     const captureRejected: { request: SpawnRequest; rejection: string }[] = [];
     for (const request of durableRequests) {
       const rejection = await durableCaptureRejection(handle, request.authority);
@@ -262,7 +271,7 @@ export async function driveWaveReviewRetries(
     // that is still safely spawnable in another. Drain every pending slot
     // before reporting exhaustion, so restart sees one coherent terminal
     // reviewer generation rather than a mixed exhausted/pending state.
-    if (pendingRetries.length > 0) return settled(spawnRetries(pendingRetries));
+    if (pendingRetries.length > 0) return spawnRetries(pendingRetries);
     if (captureRejected.length > 0) {
       return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted after capture rejection: ${captureRejected[0].rejection}`));
     }

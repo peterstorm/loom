@@ -33,7 +33,6 @@ import {
   specCheckRetryDiagnostic,
   standaloneRetryAppendix,
   waveReviewerRetryAppendix,
-  type WaveReviewerRetryDiagnostic,
 } from "./reviewer-retry";
 import { REVIEWER_RESULT_INSTRUCTION } from "./spawn-task-text";
 import { VERIFICATION_BRIEF_SECTION, VERIFICATION_RESULT_KIND } from "./security-verification";
@@ -112,7 +111,7 @@ export function withTaskBinding(rendered: string, binding: IssuedTaskBinding): s
  */
 export type RetryAppendix =
   | Readonly<{ kind: "none" }>
-  | Readonly<{ kind: "wave-reviewer-retry"; diagnostic: WaveReviewerRetryDiagnostic }>
+  | Readonly<{ kind: "wave-reviewer-retry"; reason: string; protocolVersion: 1 | 2 }>
   | Readonly<{ kind: "spec-check-retry"; reason: string }>
   | Readonly<{ kind: "refutation-retry"; diagnostic: string | null }>
   | Readonly<{ kind: "security-verifier-retry"; diagnostic: string | null }>
@@ -171,7 +170,7 @@ function licensedAppendixKinds(authority: AgentRequestAuthority): ReadonlySet<Re
 export function appendixText(route: IssuedSpawnEmissionRoute, appendix: RetryAppendix): string {
   return match(appendix)
     .with({ kind: "none" }, () => "")
-    .with({ kind: "wave-reviewer-retry" }, ({ diagnostic }) => waveReviewerRetryAppendix(route, diagnostic))
+    .with({ kind: "wave-reviewer-retry" }, ({ reason, protocolVersion }) => waveReviewerRetryAppendix(route, reason, protocolVersion))
     .with({ kind: "spec-check-retry" }, ({ reason }) => specCheckRetryDiagnostic(reason))
     .with({ kind: "refutation-retry" }, ({ diagnostic }) => refutationRetryAppendix(diagnostic))
     .with({ kind: "security-verifier-retry" }, ({ diagnostic }) => securityVerifierRetryAppendix(diagnostic))

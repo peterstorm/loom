@@ -251,41 +251,28 @@ export function waveRetryDiagnostic(reason: string, protocolVersion: 1 | 2): str
     : `${WAVE_RETRY_PREAMBLE}${reason}\n\n${WAVE_RETRY_FIXED_TAIL}`;
 }
 
-/** The fallback diagnostic of a retry spawn no outstanding retry names. */
-const UNATTRIBUTED_WAVE_RETRY_DIAGNOSTIC = "Attempt 1 was rejected; correct the packet evidence contract.";
-
 /**
- * What a Wave reviewer retry spawn tells the reviewer about attempt 1: the
- * parser rejection reason under the slot's issued protocol version, or — for
- * a retry spawn no outstanding retry names — the fixed unattributed notice.
- */
-export type WaveReviewerRetryDiagnostic =
-  | Readonly<{ kind: "rejected"; reason: string; protocolVersion: 1 | 2 }>
-  | Readonly<{ kind: "unattributed" }>;
-
-/** The diagnostic exactly as an extraction-route retry carries it: for a
- *  rejected attempt, the bytes `waveRetryDiagnostic` persists. */
-const extractionWaveRetryDiagnostic = (diagnostic: WaveReviewerRetryDiagnostic): string =>
-  diagnostic.kind === "rejected"
-    ? waveRetryDiagnostic(diagnostic.reason, diagnostic.protocolVersion)
-    : UNATTRIBUTED_WAVE_RETRY_DIAGNOSTIC;
-
-/**
- * Compose the attempt-2 appendix for the request's issued route. An extraction
- * route carries the canonical extraction diagnostic unchanged. An emission
- * route closes with the fresh-spawn tool rule instead of the extraction
- * instruction: a current (v2) rejection keeps its preamble and bounded reason
- * and swaps only the closing action; any other diagnostic gains the tool rule
- * after it.
+ * Compose the attempt-2 appendix for the request's issued route from the
+ * rejection reason the retry packet durably carries. An extraction route
+ * carries the canonical diagnostic unchanged. An emission route closes with the
+ * fresh-spawn tool rule instead of the extraction instruction: a current (v2)
+ * rejection keeps its preamble and bounded reason and swaps only the closing
+ * action; a v1 rejection gains the tool rule after its archived schema tail.
+ *
+ * There is no fallback diagnostic. A retry spawn no outstanding retry named
+ * used to close with a fixed notice; that arm existed only because the caller
+ * could not observe the reason it had already persisted, and a generic notice
+ * on a final attempt is a blind repeat with extra words. A caller with no
+ * rejection record refuses instead (`retry-appendix-observation.ts`).
  */
 export function waveReviewerRetryAppendix(
   route: IssuedSpawnEmissionRoute,
-  diagnostic: WaveReviewerRetryDiagnostic,
+  reason: string,
+  protocolVersion: 1 | 2,
 ): string {
-  if (route.kind !== "emission") return extractionWaveRetryDiagnostic(diagnostic);
-  const lead = diagnostic.kind === "rejected" && diagnostic.protocolVersion === 2
-    ? currentWaveRetryLead(diagnostic.reason)
-    : extractionWaveRetryDiagnostic(diagnostic);
+  const canonical = waveRetryDiagnostic(reason, protocolVersion);
+  if (route.kind !== "emission") return canonical;
+  const lead = protocolVersion === 2 ? currentWaveRetryLead(reason) : canonical;
   return `${lead}\n\n${reviewerRetryInstruction(route)}`;
 }
 

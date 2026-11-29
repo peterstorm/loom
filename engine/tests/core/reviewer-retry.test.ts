@@ -148,7 +148,7 @@ describe("standaloneRetryAppendix", () => {
 describe("waveReviewerRetryAppendix", () => {
   it("carries the canonical extraction diagnostic unchanged on an extraction route", () => {
     fc.assert(fc.property(fc.string({ maxLength: 300 }), fc.constantFrom(1 as const, 2 as const), (reason, protocolVersion) => {
-      expect(waveReviewerRetryAppendix(EXTRACTION_ROUTE, { kind: "rejected", reason, protocolVersion }))
+      expect(waveReviewerRetryAppendix(EXTRACTION_ROUTE, reason, protocolVersion))
         .toBe(waveRetryDiagnostic(reason, protocolVersion));
     }));
   });
@@ -157,20 +157,16 @@ describe("waveReviewerRetryAppendix", () => {
     fc.assert(fc.property(fc.string({ maxLength: 3000 }), (reason) => {
       const persisted = waveRetryDiagnostic(reason, 2);
       const lead = persisted.slice(0, -REVIEWER_EXTRACTION_RETRY_INSTRUCTION.length);
-      const appendix = waveReviewerRetryAppendix(EMISSION_ROUTE, { kind: "rejected", reason, protocolVersion: 2 });
+      const appendix = waveReviewerRetryAppendix(EMISSION_ROUTE, reason, 2);
       expect(appendix).toBe(`${lead}${FRESH_SPAWN_TOOL_RULE}`);
       expect(appendix.endsWith(REVIEWER_EXTRACTION_RETRY_INSTRUCTION)).toBe(false);
       expect(appendix).toContain(`calling the exact tool ${REVIEWER_V2.toolName} exactly once`);
     }));
   });
 
-  it("appends the tool rule after an archived v1 diagnostic and after the unattributed notice", () => {
-    expect(waveReviewerRetryAppendix(EMISSION_ROUTE, { kind: "rejected", reason: "bad finding_id", protocolVersion: 1 }))
+  it("appends the tool rule after an archived v1 diagnostic", () => {
+    expect(waveReviewerRetryAppendix(EMISSION_ROUTE, "bad finding_id", 1))
       .toBe(`${waveRetryDiagnostic("bad finding_id", 1)}\n\n${FRESH_SPAWN_TOOL_RULE}`);
-    const unattributed = "Attempt 1 was rejected; correct the packet evidence contract.";
-    expect(waveReviewerRetryAppendix(EMISSION_ROUTE, { kind: "unattributed" }))
-      .toBe(`${unattributed}\n\n${FRESH_SPAWN_TOOL_RULE}`);
-    expect(waveReviewerRetryAppendix(EXTRACTION_ROUTE, { kind: "unattributed" })).toBe(unattributed);
   });
 });
 
