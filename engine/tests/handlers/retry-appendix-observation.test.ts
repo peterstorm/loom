@@ -22,7 +22,8 @@ import type { AgentRequestAuthority } from "../../src/core/orchestration-contrac
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../src/core/spec-check";
 import { parseSettledFloor, unprojectedFloor } from "../../src/core/requirement-coverage";
 import type { SpecCheckFloorAuthority } from "../../src/core/requirement-coverage";
-import { observeSpecCheckRetry, observeStandaloneRetry } from "../../src/handlers/helpers/programs/retry-appendix-observation";
+import { observeRefutationRetry, observeSpecCheckRetry, observeStandaloneRetry } from "../../src/handlers/helpers/programs/retry-appendix-observation";
+import { appendRefutationRejection } from "../../src/handlers/helpers/programs/refutation-requests";
 import type { ProgramEventRecord } from "../../src/orchestration/program-journal";
 import type { EvidenceFailedSpecCheck, SpecCheck } from "../../src/types";
 
@@ -276,5 +277,87 @@ describe("observeStandaloneRetry", () => {
     expect(observed.ok).toBe(false);
     if (observed.ok) return;
     expect(observed.error).toContain("is not a standalone reviewer retry");
+  });
+});
+
+/** One refutation verifier's attempt-1/attempt-2 authorities, both reserved. */
+async function stagedRefutation(): Promise<Readonly<{
+  handle: RunDirHandle;
+  attemptOne: AgentRequestAuthority;
+  retry: AgentRequestAuthority;
+}>> {
+  const runsRoot = mkdtempSync(join(tmpdir(), "loom-refutation-observation-"));
+  cleanup.push(runsRoot);
+  const directory = join(runsRoot, "run.refutation-observation");
+  mkdirSync(directory, { recursive: true });
+  const handle = value(createRunDirectory(runsRoot, directory));
+  const request = (attempt: 1 | 2) => agentRequestAuthority(handle.runId, {
+    requestId: `request:refutation:${attempt}`,
+    slotId: "slot-refutation",
+    program: "refutation-panel",
+    role: "review-verifier-agent",
+    attempt,
+    contextDigest: digest(`refutation-context:${attempt}`),
+  });
+  const attemptOne = request(1);
+  const retry = request(2);
+  for (const authority of [attemptOne, retry]) value(await handle.reserveRequest(authority));
+  return { handle, attemptOne, retry };
+}
+
+const PANEL_REJECTION = "refutation verdict is not valid JSON: unexpected token";
+
+describe("observeRefutationRetry", () => {
+  it("names the rejection the panel recorded before publishing the retry", async () => {
+    const { handle, retry } = await stagedRefutation();
+    await appendRefutationRejection(handle, retry, PANEL_REJECTION);
+    expect(await observeRefutationRetry({ handle, authority: retry }))
+      .toEqual({ ok: true, value: { kind: "refutation-retry", diagnostic: PANEL_REJECTION } });
+  });
+
+  it("refuses a retry with no recorded rejection instead of naming a notice", async () => {
+    const { handle, retry } = await stagedRefutation();
+    const observed = await observeRefutationRetry({ handle, authority: retry });
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("no refutation-result-rejected journal event");
+  });
+
+  it("refuses two records for one retry rather than choosing between them", async () => {
+    const { handle, retry } = await stagedRefutation();
+    await appendRefutationRejection(handle, retry, PANEL_REJECTION);
+    // A conflicting append cannot overwrite the first (the dedup key is the
+    // retry's request), so a second record can only come from another writer.
+    await handle.appendEvent({
+      schemaVersion: 1,
+      sequence: 0,
+      dedupKey: `refutation-result-rejected:${digest("second writer")}`,
+      recordedAtMs: Date.now(),
+      event: {
+        kind: "refutation-result-rejected", runId: handle.runId, requestId: retry.requestId,
+        slotId: retry.slotId, attempt: retry.attempt, diagnostic: "a different defect",
+      },
+    });
+    const observed = await observeRefutationRetry({ handle, authority: retry });
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("exactly one rejection is expected");
+  });
+
+  it("refuses a record that carries no diagnostic", async () => {
+    const { handle, retry } = await stagedRefutation();
+    await appendRefutationRejection(handle, retry, "");
+    const observed = await observeRefutationRetry({ handle, authority: retry });
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("carries no diagnostic");
+  });
+
+  it("refuses a request that is not a refutation verifier retry", async () => {
+    const { handle, attemptOne } = await stagedRefutation();
+    const observed = await observeRefutationRetry({ handle, authority: attemptOne });
+    expect(observed.ok).toBe(false);
+    if (observed.ok) return;
+    expect(observed.error).toContain("is not a refutation verifier retry");
   });
 });

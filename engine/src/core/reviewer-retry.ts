@@ -109,12 +109,12 @@ export function standaloneRetryAppendix(
  * terminal-blocking whole runs. Naming the defect is what makes the retry worth
  * spending. Appendix bytes only, like every other retry writer here.
  */
-export function refutationRetryAppendix(diagnostic: string | null): string {
+export function refutationRetryAppendix(diagnostic: string): string {
   return [
     "",
-    ...(diagnostic === null
-      ? ["Your previous attempt was rejected: its verdict payload could not be parsed."]
-      : ["Your previous attempt was rejected:", "", diagnostic]),
+    "Your previous attempt was rejected:",
+    "",
+    diagnostic,
     "",
     "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
     "no postscript, no code fences, no second object. Re-emit the verdict for the same",

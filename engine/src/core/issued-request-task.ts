@@ -116,7 +116,7 @@ export type RetryAppendix =
   | Readonly<{ kind: "none" }>
   | Readonly<{ kind: "wave-reviewer-retry"; reason: string; protocolVersion: 1 | 2 }>
   | Readonly<{ kind: "spec-check-retry"; reason: string }>
-  | Readonly<{ kind: "refutation-retry"; diagnostic: string | null }>
+  | Readonly<{ kind: "refutation-retry"; diagnostic: string }>
   | Readonly<{ kind: "security-verifier-retry"; diagnostic: string | null }>
   | Readonly<{
     kind: "standalone-retry";

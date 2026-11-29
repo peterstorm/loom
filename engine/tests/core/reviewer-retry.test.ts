@@ -179,8 +179,15 @@ describe("refutationRetryAppendix", () => {
     expect(named.startsWith("\n")).toBe(true);
   });
 
-  it("degrades to the unparseable-verdict notice when no diagnostic survived", () => {
-    expect(refutationRetryAppendix(null)).toContain("its verdict payload could not be parsed.");
+  it("renders exactly the fixed frame around the diagnostic: no notice arm exists", () => {
+    // A diagnostic-less refutation retry is unrepresentable, so this pins the
+    // whole block rather than a substring: the frame is what a dispatch check
+    // proves when the diagnostic itself is not the reader's to know.
+    expect(refutationRetryAppendix("verdict payload had no criterion")).toBe(["",
+      "Your previous attempt was rejected:", "", "verdict payload had no criterion", "",
+      "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
+      "no postscript, no code fences, no second object. Re-emit the verdict for the same",
+      "criterion covering every finding id you were given."].join("\n"));
   });
 });
 

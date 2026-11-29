@@ -166,7 +166,7 @@ export async function observeStandaloneRetry(input: {
   if (authority.program !== "standalone-review" || authority.attempt !== 2) {
     return { ok: false, error: `request ${authority.requestId} is not a standalone reviewer retry` };
   }
-  const journal = await durableStandaloneRejection(handle, attemptOne);
+  const journal = await durableJournalRejection(handle, STANDALONE_REJECTION_KIND, attemptOne);
   if (journal.kind === "malformed") return { ok: false, error: journal.message };
   if (journal.kind === "recorded") {
     return { ok: true, value: { kind: "standalone-retry", diagnostic: journal.diagnostic, schemaVersion } };
@@ -182,36 +182,72 @@ export async function observeStandaloneRetry(input: {
 }
 
 /**
- * One durable record of a refused standalone attempt. Absence is distinct from
- * corruption: a legacy run with no journal record may still carry a capture
- * tombstone, while a record that exists and cannot be read is a refusal — a
- * readable-looking fallback around a corrupt record would name a different
- * defect than the one the pass recorded.
+ * The refutation verifier retry appendix, from the record the panel itself
+ * wrote when it refused the attempt: the `refutation-result-rejected` journal
+ * event, keyed by the retry it licenses.
+ *
+ * The panel's own rejection event is in memory only until the whole panel
+ * completes, so a run that published a retry and then stopped had no durable
+ * record of why — the re-issue path substituted a fixed notice ("its verdict
+ * payload could not be parsed") for the panel's actual sentence. Each drive
+ * appends this record BEFORE it publishes the retry (`appendRefutationRejection`),
+ * so a retry that exists always has the rejection that licensed it, and reading
+ * it back is byte-exact across engine revisions.
  */
-type StandaloneRejectionRecord =
+export async function observeRefutationRetry(input: {
+  handle: RunDirHandle;
+  authority: AgentRequestAuthority;
+}): Promise<DomainResult<Extract<RetryAppendix, { kind: "refutation-retry" }>, string>> {
+  const { handle, authority } = input;
+  if (authority.program !== "refutation-panel" || authority.attempt !== 2) {
+    return { ok: false, error: `request ${authority.requestId} is not a refutation verifier retry` };
+  }
+  const record = await durableJournalRejection(handle, REFUTATION_REJECTION_KIND, authority);
+  if (record.kind === "malformed") return { ok: false, error: record.message };
+  if (record.kind === "recorded") {
+    return { ok: true, value: { kind: "refutation-retry", diagnostic: record.diagnostic } };
+  }
+  return { ok: false, error:
+    `refutation verifier retry ${authority.requestId} has no durable rejection record ` +
+    `(no ${REFUTATION_REJECTION_KIND} journal event), so attempt 2 cannot name the defect` };
+}
+
+/**
+ * One durable rejection record in the run journal, keyed by the request whose
+ * attempt the pass refused. Absence is distinct from corruption: a legacy run
+ * with no journal record may still carry a capture tombstone, while a record
+ * that exists and cannot be read is a refusal — a readable-looking fallback
+ * around a corrupt record would name a different defect than the pass recorded.
+ */
+type JournalRejection =
   | Readonly<{ kind: "recorded"; diagnostic: string }>
   | Readonly<{ kind: "absent" }>
   | Readonly<{ kind: "malformed"; message: string }>;
 
-/** The journal record a standalone attempt-1 rejection wrote, if any. The
- *  dedup key is the request's own attempt, so one request has at most one. */
-function isStandaloneRejectionOf(event: unknown, authority: AgentRequestAuthority): boolean {
+/** Whether one journal event is `kind`'s rejection record of `authority`'s
+ *  attempt. The dedup key is that attempt's own request, so one attempt has at
+ *  most one record. */
+function isRejectionOf(event: unknown, kind: string, authority: AgentRequestAuthority): boolean {
   if (typeof event !== "object" || event === null || Array.isArray(event)) return false;
   const record = event as Record<string, unknown>;
-  return record.kind === "standalone-result-rejected" && record.requestId === authority.requestId &&
+  return record.kind === kind && record.requestId === authority.requestId &&
     record.slotId === authority.slotId && record.attempt === authority.attempt;
 }
 
-async function durableStandaloneRejection(
+/** The one reading of a journal rejection record, shared by every program that
+ *  records one (a second copy of this rule is how two arms start to disagree
+ *  about what "exactly one record" means). */
+async function durableJournalRejection(
   handle: RunDirHandle,
-  attemptOne: AgentRequestAuthority,
-): Promise<StandaloneRejectionRecord> {
+  kind: string,
+  authority: AgentRequestAuthority,
+): Promise<JournalRejection> {
   const [record, ...surplus] = (await handle.readEvents())
-    .filter(({ event }) => isStandaloneRejectionOf(event, attemptOne));
+    .filter(({ event }) => isRejectionOf(event, kind, authority));
   if (record === undefined) return { kind: "absent" };
   if (surplus.length > 0) {
     return { kind: "malformed", message:
-      `run journal holds ${surplus.length + 1} rejection records for request ${attemptOne.requestId}; exactly one rejection is expected` };
+      `run journal holds ${surplus.length + 1} rejection records for request ${authority.requestId}; exactly one rejection is expected` };
   }
   // The record's shape was parsed by the journal; its domain payload is not
   // authenticated by it, so the diagnostic is read as untrusted data.
@@ -219,5 +255,11 @@ async function durableStandaloneRejection(
   return typeof diagnostic === "string" && diagnostic.trim() !== ""
     ? { kind: "recorded", diagnostic }
     : { kind: "malformed", message:
-      `the run journal's rejection record for request ${attemptOne.requestId} carries no diagnostic` };
+      `the run journal's rejection record for request ${authority.requestId} carries no diagnostic` };
 }
+
+const STANDALONE_REJECTION_KIND = "standalone-result-rejected" as const;
+
+/** The journal event `appendRefutationRejection` writes for the retry a panel
+ *  rejection licenses. */
+const REFUTATION_REJECTION_KIND = "refutation-result-rejected" as const;
