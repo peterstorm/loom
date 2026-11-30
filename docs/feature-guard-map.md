@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 632 src files / ~174.2k lines TS; `engine/tests/` holds 978 TS files / ~270.0k lines (fixtures and helpers included), of which 854 test files are executed (830 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 632 src files / ~174.3k lines TS; `engine/tests/` holds 978 TS files / ~270.1k lines (fixtures and helpers included), of which 854 test files are executed (830 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
@@ -416,9 +416,15 @@ security-hunter). Key mechanics:
   fires SubagentStop, so its `.active` roster entry stayed forever and blocked
   adopt-engine-revision, reopen-task, rescope-task and sole-agent attribution until
   removed by hand. `core/roster-liveness.ts` judges a typed TranscriptObservation:
-  never-started (no transcript past a grace period — #207) or aborted (last transcript
-  record is the API-error record and the transcript has gone quiet), so a dead entry is
-  dead by evidence, and a retried agent that writes again is alive. #207 also fixed the
+  never-started (no transcript past a grace period — #207 — or a transcript that holds no
+  record and has gone quiet: a spawn interrupted before its first record), aborted (last
+  transcript record is the API-error record and the transcript has gone quiet) or stopped
+  (last record is the agent's SubagentStop hook record and the transcript has gone quiet:
+  the agent finished but its line outlived the stop), so a dead entry is dead by evidence,
+  and a retried, unblocked or resumed agent that writes again is alive. Every roster read
+  and rewrite goes through one line codec that drops NUL bytes, so a line damaged by a run
+  of NULs glued to its front still reads, matches its agent's removal and is persisted
+  clean, instead of parsing as a placeholder no rule judges. #207 also fixed the
   CLI exiting before pipe output drained (`utils/exit-after-flush.ts`: an immediate exit
   delivered 128 KiB of 1 MiB under a paused reader) — set the code, let the process end.
 - **Settlement**: the engine's single decision on one piece of submitted work, in one
@@ -911,7 +917,7 @@ per-mechanism *why it works* and *what remains*.
 | 30 | Sibling's in-flight test file fails my Task | Regression attribution (ADR-0080, #210) | Per-file results + in-flight owner check; the label names each excusal | Pi verdicts stay untrusted by design |
 | 31 | Reviewer payload asserts its own packet identity | Protocol v4: engine binds packet id + generation (#214, ADR-0084) | A mistyped hash can no longer exhaust a final attempt | — |
 | 32 | Restart re-runs reviewers who already passed | Carry plan decided once under the restart lock (ADR-0089, #222) | Accepted slots carry by reference; admissibility pre-checked | — |
-| 33 | Dead roster entry blocks operators forever | Roster liveness judged from transcript evidence (#211, #207) | never-started / aborted are typed observations, not guesses | — |
+| 33 | Dead roster entry blocks operators forever | Roster liveness judged from transcript evidence (#211, #207) | never-started / aborted / stopped are typed observations, not guesses | — |
 | 34 | Two observers keep two engine-path lists (#192/#196) | `engine-owned-paths.ts` is the one owner (#204) | Every consumer reads one classifier; a second site is the bug | — |
 | 35 | Engine switches under a live run | TaskGraph engine-revision pin + audited adoption (#205) | Write boundary refuses a foreign pin; adoption chain is append-only and parser-checked | Self-hosted graphs exempt by design |
 | 36 | A live TaskGraph cannot be repaired, only suffered | Audited mutation operations: add-dependency, rescope-task, add-task/withdraw-task, amend-spec, amend-export-binding, relocate-phase-artifacts (#212/#203/#217/#220, ADR-0105, ADR-0107) | Each is a pure decision core + an audit record; cycles and illegal edits refused at write time | — |
@@ -962,7 +968,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **854 executed test files / ~270.0k lines** — 830 under `engine/tests/` (978 TS files there
+- **854 executed test files / ~270.1k lines** — 830 under `engine/tests/` (978 TS files there
   including fixtures and helpers; core 323 test files, handlers 192, pi 50,
   linter 47, orchestration 40, utils 35, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
@@ -1106,8 +1112,8 @@ attempt authority settles nothing: every executing Task carries an attempt
 Narrowed since the first scan: a trusted failing run whose every failing file belongs
 to another in-flight Task of the same Wave is now attributed to that owner instead of
 failing the settling Task (ADR-0080, #210 — with per-file results and one passing test
-outside them required); and dead roster entries (never-started, or aborted on an API
-error) no longer stand attribution and quiescence checks forever (#211/#207). The
+outside them required); and dead roster entries (never-started, aborted on an API
+error, or stopped with the line left behind) no longer stand attribution and quiescence checks forever (#211/#207). The
 no-`agent_id`-under-contention stand-down itself is unchanged.
 
 ### 8.9 Small drift-prone surfaces
@@ -1382,7 +1388,7 @@ option-words.ts — shared option-word reading for the read-only classifiers ·
 read-only-filters.ts / read-only-gh.ts — audited read-only classifiers for sort/uniq/find and gh (#206) ·
 regression-attribution.ts — sibling in-flight test failures attributed to their owner (ADR-0080) ·
 retro-facts/-record/-status/-triggers.ts — friction facts, audit, report, triggers (ADR-0083) ·
-roster-liveness.ts — never-started/aborted roster entries judged from transcripts (#211) ·
+roster-liveness.ts — never-started/aborted/stopped roster entries judged from transcripts (#211) ·
 runner-presets.ts — known runners as affectedRunner presets (#202) ·
 spec-amendment.ts / spec-rejudgement.ts — audited spec amendment and claim re-judgement (ADR-0087) ·
 task-addition.ts — add/withdraw a Task through an audited plan edit (ADR-0086) ·

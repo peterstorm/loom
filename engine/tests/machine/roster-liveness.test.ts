@@ -1,24 +1,38 @@
 /**
  * loom#198, Cause 5: a roster entry with no running agent behind it no longer
- * vetoes quiescence forever, and the next SubagentStart removes it. Two kinds
- * are dead: an agent that never started (a spawn the harness refused after
- * SubagentStart: no transcript anywhere under the configuration directory's
- * projects, on a roster older than the grace period), and an agent an API
- * error aborted (a usage limit: its transcript ends in Claude Code's API error
- * record and has been quiet for the grace period). Only Claude Code ids are
- * judged; everything unknown stays active.
+ * vetoes quiescence forever, and the next SubagentStart removes it. Three
+ * kinds are dead: an agent that never started (a spawn the harness refused
+ * after SubagentStart: no transcript anywhere under the configuration
+ * directory's projects, on a roster older than the grace period; or a
+ * transcript that holds no record and has been quiet for the grace period),
+ * an agent an API error aborted (a usage limit: its transcript ends in Claude
+ * Code's API error record and has been quiet for the grace period), and an
+ * agent that stopped but whose line outlived the stop (its transcript ends in
+ * the SubagentStop hook record and has been quiet for the grace period). Only
+ * Claude Code ids are judged; everything unknown stays active. A roster line
+ * damaged by a run of NUL bytes still reads, matches and is removed as the
+ * line its agent wrote.
  */
 import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DEAD_ENTRY_GRACE_MS,
   deadEntryReason,
   isClaudeCodeAgentId,
   lastTranscriptRecord,
+  type TranscriptEnding,
   type TranscriptObservation,
 } from "../../src/core/roster-liveness";
-import { deadRosterEntries, markAgentActive, observeAnyActiveSubagent, rosterAgentId } from "../../src/machine/ledger";
+import {
+  deadRosterEntries,
+  markAgentActive,
+  observeAnyActiveSubagent,
+  readActiveAgentRoles,
+  removeActiveAgent,
+  rosterAgentId,
+} from "../../src/machine/ledger";
 import { parseSessionId } from "../../src/machine/evidence";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
@@ -29,10 +43,17 @@ const GRACE = DEAD_ENTRY_GRACE_MS;
 
 const API_ERROR_RECORD = JSON.stringify({ type: "assistant", isApiErrorMessage: true, message: { content: [{ type: "text", text: "weekly limit" }] } });
 const ASSISTANT_RECORD = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "working" }] } });
+/** The record Claude Code appends to a finished subagent's transcript once its SubagentStop hooks ran. */
+const SUBAGENT_STOP_RECORD = JSON.stringify({
+  type: "attachment",
+  attachment: { type: "hook_success", hookName: "SubagentStop", hookEvent: "SubagentStop", stdout: "", stderr: "" },
+  timestamp: "2026-11-30T07:01:44.656Z",
+});
+const HANDBACK_RECORD = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "Report delivered to your caller." }] } });
 
 const ABSENT: TranscriptObservation = { kind: "absent" };
 const UNKNOWN: TranscriptObservation = { kind: "unknown" };
-const present = (lastRecord: "api-error" | "other", idleMs: number): TranscriptObservation => ({ kind: "present", lastRecord, idleMs });
+const present = (lastRecord: TranscriptEnding, idleMs: number): TranscriptObservation => ({ kind: "present", lastRecord, idleMs });
 
 describe("deadEntryReason", () => {
   it.each<[string, string, number, TranscriptObservation, ReturnType<typeof deadEntryReason>]>([
@@ -41,9 +62,14 @@ describe("deadEntryReason", () => {
     ["a quiet transcript ending in an API error", PHANTOM, 0, present("api-error", GRACE), "aborted"],
     ["a transcript that ended in an API error moments ago", PHANTOM, GRACE * 10, present("api-error", GRACE - 1), null],
     ["a quiet transcript ending in an ordinary record", PHANTOM, GRACE * 10, present("other", GRACE * 10), null],
+    ["a quiet transcript with no record", PHANTOM, 0, present("none", GRACE), "never-started"],
+    ["a transcript with no record, created moments ago", PHANTOM, GRACE * 10, present("none", GRACE - 1), null],
+    ["a quiet transcript ending in its SubagentStop record", PHANTOM, 0, present("subagent-stop", GRACE), "stopped"],
+    ["a transcript whose SubagentStop record is moments old", PHANTOM, GRACE * 10, present("subagent-stop", GRACE - 1), null],
     ["an unknown transcript", PHANTOM, GRACE * 10, UNKNOWN, null],
     ["a non-Claude Code id with no transcript", "pi-grant-7", GRACE * 10, ABSENT, null],
     ["a non-Claude Code id ending in an API error", "pi-grant-7", GRACE * 10, present("api-error", GRACE * 10), null],
+    ["a non-Claude Code id that stopped", "pi-grant-7", GRACE * 10, present("subagent-stop", GRACE * 10), null],
   ])("%s", (_case, agentId, rosterAgeMs, transcript, expected) => {
     expect(deadEntryReason(agentId, rosterAgeMs, transcript)).toBe(expected);
   });
@@ -56,7 +82,7 @@ describe("deadEntryReason", () => {
 });
 
 describe("lastTranscriptRecord", () => {
-  it.each<[string, string, "api-error" | "other"]>([
+  it.each<[string, string, TranscriptEnding]>([
     ["an API error last", `${ASSISTANT_RECORD}\n${API_ERROR_RECORD}\n`, "api-error"],
     ["an API error last, before blank lines", `${API_ERROR_RECORD}\n\n  \n`, "api-error"],
     ["an API error followed by more work", `${API_ERROR_RECORD}\n${ASSISTANT_RECORD}\n`, "other"],
@@ -64,7 +90,13 @@ describe("lastTranscriptRecord", () => {
     ["isApiErrorMessage that is not exactly true", `${JSON.stringify({ isApiErrorMessage: "true" })}\n`, "other"],
     ["an unparseable last line", `${API_ERROR_RECORD}\n{"type":`, "other"],
     ["a last line that is not an object", "true\n", "other"],
-    ["nothing", "", "other"],
+    ["a finished agent's handback, then its SubagentStop record", `${HANDBACK_RECORD}\n${SUBAGENT_STOP_RECORD}\n`, "subagent-stop"],
+    ["a SubagentStop record followed by more work (a blocked stop, a resume)", `${SUBAGENT_STOP_RECORD}\n${ASSISTANT_RECORD}\n`, "other"],
+    ["an attachment from another hook event", `${JSON.stringify({ type: "attachment", attachment: { hookEvent: "PostToolUse" } })}\n`, "other"],
+    ["a SubagentStop hook event outside an attachment record", `${JSON.stringify({ type: "user", attachment: { hookEvent: "SubagentStop" } })}\n`, "other"],
+    ["an attachment record whose attachment is not an object", `${JSON.stringify({ type: "attachment", attachment: "SubagentStop" })}\n`, "other"],
+    ["nothing", "", "none"],
+    ["only blank lines", "\n  \n\n", "none"],
   ])("%s: %s", (_case, wholeLines, expected) => {
     expect(lastTranscriptRecord(wholeLines)).toBe(expected);
   });
@@ -197,10 +229,92 @@ describe("the ledger ignores and removes dead roster entries", () => {
     const path = roster([PHANTOM, REAL, "aeeeeeeeeeeeeeee0"], OLD);
     transcriptFor(REAL);
     transcriptFor("aeeeeeeeeeeeeeee0", `${API_ERROR_RECORD}\n`, OLD);
-    const session = parseSessionId(SESSION);
-    if (session === null) throw new Error("fixture session id");
-    await markAgentActive(session, rosterAgentId("afffffffffffffff0"));
+    await markAgentActive(parsedSession(), rosterAgentId("afffffffffffffff0"));
     expect(readFileSync(path, "utf8").split("\n").filter((line) => line !== "").map((line) => line.split("\t")[0]))
       .toEqual([REAL, "afffffffffffffff0"]);
+  });
+
+  const STOPPED = "a332014c4dcd20b0c";
+  const parsedSession = () => {
+    const session = parseSessionId(SESSION);
+    if (session === null) throw new Error("fixture session id");
+    return session;
+  };
+  /** A roster written byte for byte, so a test can lay down damage no writer would. */
+  const rawRoster = (bytes: string, ageMs: number) => {
+    const path = join(subagents, `${SESSION}.active`);
+    writeFileSync(path, bytes);
+    backdate(path, ageMs);
+    return path;
+  };
+  /** One line of NUL bytes as long as a lost `<id>\t<role>\n` roster line. */
+  const LOST_LINE = "\u0000".repeat(35);
+
+  it("does not count agents whose transcript holds no record or ends in their SubagentStop record, once quiet", () => {
+    roster([PHANTOM, STOPPED], OLD);
+    transcriptFor(PHANTOM, "", OLD);
+    transcriptFor(STOPPED, `${ASSISTANT_RECORD}\n${HANDBACK_RECORD}\n${SUBAGENT_STOP_RECORD}\n`, OLD);
+    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+    expect(deadRosterEntries(SESSION, Date.now())).toEqual({
+      entries: [{ agentId: PHANTOM, reason: "never-started" }, { agentId: STOPPED, reason: "stopped" }],
+      all: true,
+    });
+  });
+
+  it("counts an agent whose transcript was created or stopped moments ago", () => {
+    roster([PHANTOM], OLD);
+    transcriptFor(PHANTOM, "", 1_000);
+    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    transcriptFor(PHANTOM, `${SUBAGENT_STOP_RECORD}\n`, 1_000);
+    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    transcriptFor(PHANTOM, `${SUBAGENT_STOP_RECORD}\n${ASSISTANT_RECORD}\n`, OLD);
+    expect(active()).toMatchObject({ anyActiveForGraph: true });
+  });
+
+  it("frees a session wedged by two interrupted spawns and a NUL-damaged line of a stopped agent", () => {
+    // The roster a real session was left with: two agents interrupted at a
+    // usage limit before their first record, and a finished agent whose line
+    // sits behind the NUL bytes of a lost line, so its SubagentStop removal
+    // never matched it.
+    rawRoster(`${PHANTOM}\tcode-reviewer\n${REAL}\tsilent-failure-hunter\n${LOST_LINE}${STOPPED}\tcomment-analyzer\n`, OLD);
+    transcriptFor(PHANTOM, "", OLD);
+    transcriptFor(REAL, "", OLD);
+    transcriptFor(STOPPED, `${HANDBACK_RECORD}\n${SUBAGENT_STOP_RECORD}\n`, OLD);
+    expect(readActiveAgentRoles(parsedSession())).toEqual([
+      { agentId: PHANTOM, agentType: "code-reviewer" },
+      { agentId: REAL, agentType: "silent-failure-hunter" },
+      { agentId: STOPPED, agentType: "comment-analyzer" },
+    ]);
+    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+  });
+
+  it("removes a NUL-damaged line by its agent's id and writes the survivors back clean", async () => {
+    const path = rawRoster(`${PHANTOM}\tcode-reviewer\n${LOST_LINE}${STOPPED}\tcomment-analyzer\n${LOST_LINE}`, OLD);
+    await removeActiveAgent(parsedSession(), rosterAgentId(STOPPED));
+    expect(readFileSync(path, "utf8")).toBe(`${PHANTOM}\tcode-reviewer\n`);
+  });
+
+  it("recognises a re-marked agent behind NUL damage as already on the roster", async () => {
+    const path = rawRoster(`${LOST_LINE}${STOPPED}\tcomment-analyzer\n`, 1_000);
+    transcriptFor(STOPPED);
+    await expect(markAgentActive(parsedSession(), rosterAgentId(STOPPED))).resolves.toBe("already-owned");
+    expect(readFileSync(path, "utf8")).toBe(`${LOST_LINE}${STOPPED}\tcomment-analyzer\n`);
+  });
+
+  it("reads every roster line as written, wherever runs of NUL bytes fall", () => {
+    const agentIdArb = fc.stringMatching(/^a[0-9a-f]{16}$/u);
+    const roleArb = fc.constantFrom("code-reviewer", "comment-analyzer", "code-implementer-agent");
+    const nulRunArb = fc.integer({ min: 0, max: 40 }).map((n) => "\u0000".repeat(n));
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(fc.tuple(agentIdArb, roleArb, nulRunArb), { selector: ([id]) => id, minLength: 1, maxLength: 6 }),
+        nulRunArb,
+        (lines, trailing) => {
+          rawRoster(lines.map(([id, role, nuls]) => `${nuls}${id}\t${role}\n`).join("") + trailing, 1_000);
+          expect(readActiveAgentRoles(parsedSession())).toEqual(lines.map(([agentId, agentType]) => ({ agentId, agentType })));
+        },
+      ),
+      { numRuns: 200 },
+    );
   });
 });
