@@ -256,6 +256,22 @@ export function readBindingAuthority(
  */
 export type ActiveAgent = Readonly<{ agentId: AgentId; agentType: AgentType | null }>;
 
+/**
+ * The roster's lines as their writers wrote them: NUL bytes dropped, blanks
+ * skipped. NUL is never part of a roster line, but a damaged roster has been
+ * observed with a run of NULs where an earlier line stood, glued to the front
+ * of the next line. Read raw, that line parses as a placeholder id, which no
+ * liveness rule judges and no SubagentStop removal ever matches, so it vetoes
+ * quiescence forever. Every reader and writer of the roster goes through this
+ * one codec, so the damaged line reads, matches and is removed as the line
+ * its agent wrote, and the next rewrite persists it clean.
+ */
+const rosterLines = (content: string): readonly string[] =>
+  content
+    .split("\n")
+    .map((line) => line.replaceAll("\u0000", "").trim())
+    .filter((line) => line !== "");
+
 /** Column 0 of a roster line — the identity every existing reader means. */
 const rosterLineAgentId = (line: string): AgentId => rosterAgentId(line.split("\t")[0].trim());
 
@@ -263,10 +279,7 @@ function readActiveAgentEntries(sessionId: SessionId): ActiveAgent[] {
   const path = activeFlagPath(sessionId);
   const content = readOptionalTextFile(path, "active roster");
   if (content === null) return [];
-  return content
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l !== "")
+  return rosterLines(content)
     .map((line) => {
       const [, rawType] = line.split("\t");
       const trimmedType = rawType?.trim() ?? "";
@@ -356,8 +369,9 @@ export type DeadRosterEntry = Readonly<{ agentId: AgentId; reason: DeadEntryReas
 
 /**
  * The roster entries of `rawSession` with no running agent behind them
- * (`deadEntryReason`: never started, or aborted by an API error), and whether
- * that is every entry. Null when nothing is judged: the session id does not
+ * (`deadEntryReason`: never started, aborted by an API error, or stopped with
+ * its line left behind), and whether that is every entry. Null when nothing
+ * is judged: the session id does not
  * parse, the roster is empty, or its age or entries cannot be read (named on
  * stderr, since that keeps a dead entry in place). No other side effect: the
  * callers that act on it say so.
@@ -421,8 +435,9 @@ export type ActiveSubagentObservation =
 
 /**
  * Whether a roster bound to the graph is activity: a roster holding only dead
- * entries (agents that never started, or that an API error aborted) is not,
- * and is named on stderr when skipped.
+ * entries (agents that never started, that an API error aborted, or that
+ * stopped with their line left behind) is not, and is named on stderr when
+ * skipped.
  */
 function rosterServesGraph(session: string): boolean {
   const dead = deadRosterEntries(session, Date.now());
@@ -620,10 +635,7 @@ export async function markAgentActive(
     if (roster !== null) {
       // Identity is column 0: a re-marked agent must be recognised as a
       // duplicate whether or not the earlier line recorded a type.
-      const already = roster
-        .split("\n")
-        .filter((l) => l.trim() !== "")
-        .some((l) => rosterLineAgentId(l) === agentId);
+      const already = rosterLines(roster).some((l) => rosterLineAgentId(l) === agentId);
       if (already) {
         process.stderr.write(
           `markAgentActive: ${agentId} already on the roster for ${sessionId} — duplicate SubagentStart ignored\n`,
@@ -631,9 +643,9 @@ export async function markAgentActive(
         return "already-owned";
       }
     }
-    // Dead entries (core/roster-liveness.ts: never started, or aborted by an
-    // API error) leave first: each would otherwise veto quiescence and
-    // sole-agent attribution forever.
+    // Dead entries (core/roster-liveness.ts: never started, aborted by an API
+    // error, or stopped with the line left behind) leave first: each would
+    // otherwise veto quiescence and sole-agent attribution forever.
     const dead = roster === null ? null : deadRosterEntries(sessionId, Date.now());
     for (const entry of dead?.entries ?? []) {
       removeActiveRosterEntry(path, entry.agentId);
@@ -650,13 +662,11 @@ export async function markAgentActive(
 function removeActiveRosterEntry(path: string, agentId: AgentId): void {
   // Match on column 0 so an entry that recorded a type is still removed by
   // its id alone — markAgentActive/removeActiveAgent must stay symmetric
-  // across the agent's start and stop hooks.
-  const remaining = readFileSync(path, "utf-8")
-    .split("\n")
-    .filter((line) => line.trim() !== "" && rosterLineAgentId(line) !== agentId)
-    .join("\n");
-  if (remaining.trim() === "") unlinkSync(path);
-  else rewriteFileAtomic(path, remaining + "\n");
+  // across the agent's start and stop hooks. The survivors are written back
+  // through the codec, so a damaged roster is persisted clean.
+  const remaining = rosterLines(readFileSync(path, "utf-8")).filter((line) => rosterLineAgentId(line) !== agentId);
+  if (remaining.length === 0) unlinkSync(path);
+  else rewriteFileAtomic(path, remaining.join("\n") + "\n");
 }
 
 /**
