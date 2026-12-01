@@ -80,9 +80,11 @@ export const reviewerDraftV2Schema = z.discriminatedUnion("severity", [
 export type ReviewerDraftV2 = z.infer<typeof reviewerDraftV2Schema>;
 
 const findings = z.array(reviewerDraftV2Schema).max(REVIEWER_PAYLOAD_LIMITS.findings).readonly();
-const priorFindings = z.array(z.strictObject({
+/** One reviewer-judged prior assessment, as the Wave payload carries it. */
+export const priorFindingAssessmentSchema = z.strictObject({
   finding_id: reference, verdict: z.enum(["resolved_by_remediation", "still_present"]), reason: narrative,
-}).readonly()).max(REVIEWER_PAYLOAD_LIMITS.priorFindings).readonly()
+}).readonly();
+const priorFindings = z.array(priorFindingAssessmentSchema).max(REVIEWER_PAYLOAD_LIMITS.priorFindings).readonly()
   .describe("Every issued prior Finding ID exactly once in packet order; empty roster requires empty array. Ingress checks the issued roster.");
 const standaloneSchema = z.strictObject({ schemaVersion: z.literal(2), kind: z.literal(STANDALONE_REVIEW_SUBJECT), findings }).readonly();
 const waveSchema = z.strictObject({

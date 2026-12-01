@@ -12,6 +12,7 @@ import {
   type StandaloneReviewerPayloadV3,
 } from "./standalone-lineage-contract";
 import { canonicalRecord, failure, success, type DomainResult } from "./orchestration-contract/identity";
+import { isRecord } from "./plain-record";
 
 const encoder = new TextEncoder();
 const pointer = (path: readonly PropertyKey[]): string =>
@@ -289,6 +290,28 @@ export function renderReviewerPayloadDiagnostic(
   return `${located} (payload ${payloadByteLength} bytes; ${guidance})`;
 }
 
+/**
+ * An advisory draft whose `basis` is null, read as one without a basis
+ * (ADR-0110). An advisory's basis is optional, and a null one says "none" as
+ * plainly as an absent key; refusing the whole payload over it discarded every
+ * finding beside it. A critical's basis is its evidence, so a null one is left
+ * for the schema to refuse. The transcript bytes stay the immutable record of
+ * what the reviewer wrote.
+ */
+function withoutNullAdvisoryBasis(draft: unknown): unknown {
+  if (!isRecord(draft) || draft.severity !== "advisory" || draft.basis !== null) return draft;
+  const { basis: _none, ...rest } = draft;
+  return rest;
+}
+
+/** The decoded payload with each findings entry's draft (the entry itself, or its `draft`) normalized. */
+function withNormalizedDrafts(payload: unknown, draftOf: "entry" | "entry.draft"): unknown {
+  if (!isRecord(payload) || !Array.isArray(payload.findings)) return payload;
+  const entries: unknown[] = payload.findings;
+  return { ...payload, findings: entries.map((entry) => draftOf === "entry" ? withoutNullAdvisoryBasis(entry)
+    : isRecord(entry) && Object.hasOwn(entry, "draft") ? { ...entry, draft: withoutNullAdvisoryBasis(entry.draft) } : entry) };
+}
+
 export function parseStandaloneReviewerPayloadV3(rawBytes: Uint8Array): DomainResult<StandaloneReviewerPayloadV3, ReviewerProtocolFailure> {
   const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
   if (!decoded.ok) return decoded;
@@ -298,7 +321,7 @@ export function parseStandaloneReviewerPayloadV3(rawBytes: Uint8Array): DomainRe
     ("findings" in value && Array.isArray(value.findings) && value.findings.length > REVIEWER_PAYLOAD_LIMITS.findings))) {
     return rejected("invalid-payload", "Standalone v3 inventory exceeds its pre-copy count budget.");
   }
-  const parsed = standaloneReviewerPayloadV3Schema.safeParse(value);
+  const parsed = standaloneReviewerPayloadV3Schema.safeParse(withNormalizedDrafts(value, "entry.draft"));
   if (parsed.success) return success(parsed.data);
   return schemaRefusal("standalone v3", parsed.error.issues[0]);
 }
@@ -307,7 +330,7 @@ export function parseReviewerPayloadV2(rawBytes: Uint8Array): DomainResult<Revie
   const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
   if (!decoded.ok) return decoded;
   try {
-    const parsed = reviewerPayloadV2Schema.safeParse(decoded.value);
+    const parsed = reviewerPayloadV2Schema.safeParse(withNormalizedDrafts(decoded.value, "entry"));
     if (!parsed.success) return schemaRefusal("v2", parsed.error.issues[0]);
     return success(parsed.data);
   } catch {
@@ -321,7 +344,7 @@ export function parseWaveReviewerPayloadV4(rawBytes: Uint8Array): DomainResult<W
   const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
   if (!decoded.ok) return decoded;
   try {
-    const parsed = waveReviewerPayloadV4Schema.safeParse(decoded.value);
+    const parsed = waveReviewerPayloadV4Schema.safeParse(withNormalizedDrafts(decoded.value, "entry"));
     if (!parsed.success) return schemaRefusal("Wave v4", parsed.error.issues[0]);
     return success(parsed.data);
   } catch {
@@ -368,7 +391,7 @@ export function renderReviewerWireContract(): string {
 const WAVE_V4_WIRE_SECTION = [
   "## Wave review v4 (wave-review, schemaVersion 4)",
   "Only when your task says the Wave payload is schemaVersion 4. Then copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.",
-  "- `\"schemaVersion\": 4` and `\"kind\": \"wave-review\"`.\n- `prior_findings` assesses every issued prior Finding ID exactly once, in packet order; an empty roster takes an empty array.\n- `findings` holds only new Findings, each one v2 `findings` entry.",
+  "- `\"schemaVersion\": 4` and `\"kind\": \"wave-review\"`.\n- `prior_findings` assesses every issued prior Finding ID once, in packet order; an empty roster takes an empty array. An ID you omit is recorded as not assessed, which never retires it; an unissued or repeated ID is refused.\n- `findings` holds only new Findings, each one v2 `findings` entry.",
   `\`\`\`json\n${JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, null, 2)}\n\`\`\``,
 ].join("\n\n");
 

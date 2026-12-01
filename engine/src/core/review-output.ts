@@ -51,6 +51,7 @@ import {
   type CurrentReviewRunEvidence,
   type LegacyReviewRunEvidence,
   type FindingSeverity,
+  type JudgedPriorFindingAssessment,
   type PriorFindingAssessment,
   type ReviewRun,
   type ReviewRunSlotAuthority,
@@ -67,12 +68,14 @@ import {
 import { parseReviewPath } from "./review-packet";
 import { parseContextPacket, type ContextPacket, type LegacyContextPacket, type ReviewerContextPacketV2 } from "./context-packets";
 import { parseReviewerPayloadV2, parseWaveReviewerPayloadV4, renderReviewerPayloadDiagnostic } from "./reviewer-protocol";
+import { readRejectedAttemptFindings, rejectedAttemptFindingsOf, withRejectedAttemptFindings } from "./rejected-attempt-findings";
 import { parseReviewerProtocolDescriptorFor, REVIEWER_PAYLOAD_LIMITS, type ReviewerDraftV2, type ReviewerProtocolDescriptor, type ReviewerProtocolFailure, type WaveReviewerPayloadV4 } from "./reviewer-contract";
 import { acceptedAgentResult, boundedThrownCause, canonicalStructuralEquals, type AgentRequestAuthority, type DomainResult, type OrchestrationRunId, type SpawnRequest } from "./orchestration-contract";
 import { readWaveReviewContext } from "./wave-review-authority";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { isStandaloneReviewAgent } from "./agent-catalog-projections";
 import { scopeCovers } from "./path-coverage";
+import { completePriorAssessmentLedger, priorLedgerDefectMessage } from "./prior-assessment-ledger";
 
 export type ReviewerSubjectBinding =
   | Readonly<{ kind: "standalone-review"; runId: OrchestrationRunId; scope: readonly string[] }>
@@ -299,12 +302,16 @@ function parseCurrentReviewerEvidence(
     if (stated !== null && (stated.packetId !== subject.packetId || stated.generation !== subject.generation)) {
       return protocolFailure("binding-mismatch", "/packetId", "payload packet and generation must match issuance");
     }
-    if (payload.prior_findings.length !== subject.priorFindingIds.length ||
-        payload.prior_findings.some(({ finding_id }, index) => finding_id !== subject.priorFindingIds[index])) {
-      return protocolFailure("invalid-prior-assessments", "/prior_findings", "every issued prior ID must be assessed exactly once in order");
+    // The engine owns the Prior Assessment Ledger (ADR-0110): an omitted or
+    // reordered prior ID never refuses the payload, and so never discards its
+    // new findings. Only an assessment that cannot be bound refuses.
+    const ledger = completePriorAssessmentLedger(subject.priorFindingIds, payload.prior_findings);
+    if (!ledger.ok) {
+      return protocolFailure("invalid-prior-assessments", `/prior_findings/${ledger.error.index}/finding_id`,
+        priorLedgerDefectMessage(ledger.error, subject.priorFindingIds));
     }
     return Object.freeze({ ok: true, value: Object.freeze({ kind: "wave-review", protocolVersion: 2, findings,
-      bound: Object.freeze({ packetId: subject.packetId, generation: subject.generation, priorAssessments: payload.prior_findings }),
+      bound: Object.freeze({ packetId: subject.packetId, generation: subject.generation, priorAssessments: ledger.value }),
     }) });
   }
   return Object.freeze({ ok: true, value: Object.freeze({ kind: "standalone-review", protocolVersion: 2, findings }) });
@@ -345,7 +352,13 @@ export function resolveIssuedTaskReviewFindings(authority: IssuedWaveReviewerPro
   if (!issuedReviewerProtocols.has(authority)) return { kind: "evidence-failed", agent: "unissued-reviewer", message: "reviewer evidence requires minted authority" };
   const agent = authority.request.role;
   if (!admitted.ok) {
-    return { kind: "evidence-failed", agent, message: renderReviewerPayloadDiagnostic(admitted.error, rawBytes.byteLength) };
+    const diagnostic = renderReviewerPayloadDiagnostic(admitted.error, rawBytes.byteLength);
+    // ADR-0110: the refusal names every finding the refused attempt reported,
+    // so neither the retry nor the operator loses one to an unrelated defect.
+    // Archived v1 keeps its byte-exact historical diagnostic.
+    return { kind: "evidence-failed", agent, message: authority.protocolVersion === 2
+      ? withRejectedAttemptFindings(diagnostic, readRejectedAttemptFindings(rawBytes))
+      : diagnostic };
   }
   if (admitted.value.kind !== "wave-review") return { kind: "evidence-failed", agent, message: "Task evidence requires issued Wave authority" };
   return admitted.value.protocolVersion === 2
@@ -916,7 +929,7 @@ function parsePriorAssessments(
   if (rootFieldsError !== null) return { ok: false, error: rootFieldsError };
   const entries = root.prior_findings;
   if (!Array.isArray(entries)) return { ok: false, error: "review_lifecycle.prior_findings must be an array" };
-  const assessments: PriorFindingAssessment[] = [];
+  const assessments: JudgedPriorFindingAssessment[] = [];
   for (const [index, entry] of entries.entries()) {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
       return { ok: false, error: `review_lifecycle.prior_findings[${index}] must be an object` };
@@ -930,15 +943,11 @@ function parsePriorAssessments(
     if (fieldsError !== null) return { ok: false, error: fieldsError };
     const findingId = typeof record.finding_id === "string" ? record.finding_id.trim() : "";
     const reason = typeof record.reason === "string" ? record.reason.trim() : "";
-    if (findingId === "" || reason === "" ||
-        !(PRIOR_FINDING_VERDICTS as readonly unknown[]).includes(record.verdict)) {
+    const verdict = PRIOR_FINDING_VERDICTS.find((candidate) => candidate === record.verdict);
+    if (findingId === "" || reason === "" || verdict === undefined) {
       return { ok: false, error: `review_lifecycle.prior_findings[${index}] is malformed` };
     }
-    assessments.push({
-      finding_id: findingId,
-      verdict: record.verdict as PriorFindingAssessment["verdict"],
-      reason,
-    });
+    assessments.push({ finding_id: findingId, verdict, reason });
   }
   const ids = assessments.map((assessment) => assessment.finding_id);
   if (ids.length !== priorIds.length || ids.some((id, index) => id !== priorIds[index])) {
@@ -1097,41 +1106,53 @@ export function applyReviewResolution(
       return markReviewEvidenceFailed(task, r.agent, r.message);
     })
     .with({ kind: "findings" }, (r): Task => mergeFindings(task, r.findings, r.agent))
-    .with({ kind: "bound-findings" }, (r): Task => {
-      let evidence: CurrentReviewRunEvidence | LegacyReviewRunEvidence;
-      if (r.findings.protocolVersion === 2) {
-        if (r.issuedSlot === undefined) return markReviewEvidenceFailed(task, r.agent, "current findings require issued request/context authority");
-        evidence = {
-          protocolVersion: 2, agent: r.agent, prior_assessments: r.bound.priorAssessments,
-          new_findings: r.findings.drafts, ...r.issuedSlot,
-        };
-      } else {
-        const baseEvidence = { agent: r.agent, prior_assessments: r.bound.priorAssessments, new_findings: r.findings.drafts };
-        evidence = slotAuthority === undefined ? baseEvidence : {
-          ...baseEvidence, slot_id: slotAuthority.slot_id, attempted: slotAuthority.attempted,
-        };
-      }
-      const transition = recordReviewRunEvidence(
-        task,
-        r.bound.packetId,
-        r.bound.generation,
-        evidence,
-      );
-      if (transition.ok) return transition.task;
-
-      // A result resolved against an older snapshot must not poison the current
-      // packet. For the still-active matching packet, however, losing the
-      // transition error would let the shell report evidence as staged when no
-      // state was written. Preserve that failure in the same typed review
-      // record used for transcript parse failures.
-      const currentRun = task.review_run;
-      if (currentRun === undefined ||
-          currentRun.packet_id !== r.bound.packetId ||
-          currentRun.generation !== r.bound.generation ||
-          currentRun.evidence.some((evidence) => evidence.agent === r.agent)) return task;
-      return markReviewEvidenceFailed(task, r.agent, transition.error);
-    })
+    .with({ kind: "bound-findings" }, (r): Task => applyBoundFindings(task, r, slotAuthority))
     .exhaustive();
+}
+
+/** Stage packet-bound evidence on its Review Run, or record why the transition refused it. */
+function applyBoundFindings(
+  task: Task,
+  r: Extract<ReviewResolution, { kind: "bound-findings" }>,
+  slotAuthority: ReviewRunSlotAuthority | undefined,
+): Task {
+  let evidence: CurrentReviewRunEvidence | LegacyReviewRunEvidence;
+  // ADR-0110: a current refusal names the admitted findings it discards, as
+  // a payload refusal does; archived v1 keeps its historical wording.
+  const refused = (message: string): Task => markReviewEvidenceFailed(task, r.agent, r.findings.protocolVersion === 2
+    ? withRejectedAttemptFindings(message, rejectedAttemptFindingsOf(r.findings.drafts))
+    : message);
+  if (r.findings.protocolVersion === 2) {
+    if (r.issuedSlot === undefined) return refused("current findings require issued request/context authority");
+    evidence = {
+      protocolVersion: 2, agent: r.agent, prior_assessments: r.bound.priorAssessments,
+      new_findings: r.findings.drafts, ...r.issuedSlot,
+    };
+  } else {
+    const baseEvidence = { agent: r.agent, prior_assessments: r.bound.priorAssessments, new_findings: r.findings.drafts };
+    evidence = slotAuthority === undefined ? baseEvidence : {
+      ...baseEvidence, slot_id: slotAuthority.slot_id, attempted: slotAuthority.attempted,
+    };
+  }
+  const transition = recordReviewRunEvidence(
+    task,
+    r.bound.packetId,
+    r.bound.generation,
+    evidence,
+  );
+  if (transition.ok) return transition.task;
+
+  // A result resolved against an older snapshot must not poison the current
+  // packet. For the still-active matching packet, however, losing the
+  // transition error would let the shell report evidence as staged when no
+  // state was written. Preserve that failure in the same typed review
+  // record used for transcript parse failures.
+  const currentRun = task.review_run;
+  if (currentRun === undefined ||
+      currentRun.packet_id !== r.bound.packetId ||
+      currentRun.generation !== r.bound.generation ||
+      currentRun.evidence.some((evidence) => evidence.agent === r.agent)) return task;
+  return refused(transition.error);
 }
 
 /**

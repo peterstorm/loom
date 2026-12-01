@@ -236,6 +236,26 @@ describe("standalone registered protocol delivery and publication", () => {
     expect(replayStandaloneResultFromEvidence(handle, registration, wrong).ok).toBe(false);
   }, 60_000);
 
+  it("names a refused attempt's findings in its standalone retry (ADR-0110)", async () => {
+    const p = project();
+    const initial = (await runCli(p.root, ["start", "standalone-review", "--runs-root", p.runsRoot, "--run", "run.current"], JSON.stringify({ kind: "all", files: p.scope, dryRun: false })));
+    const handle = value(openRunDirectory(p.runsRoot, "run.current"));
+    const first = initial.requests![0]!.authority;
+    // One in-scope advisory beside one outside the frozen scope: the scope
+    // refusal discards both, and the retry is told about both.
+    const refused = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [
+      { severity: "advisory", file: "src/a.ts", line: 1, claim: "the kept advisory", reason: "clearer" },
+      { severity: "advisory", file: "src/elsewhere.ts", line: null, claim: "the outside advisory", reason: "clearer" },
+    ] });
+    const rejected = await submit(p.root, handle, first, refused);
+    const retry = rejected.requests![0]!;
+    expect(retry.authority.attempt).toBe(2);
+    expect(retry.task).toContain("findings[1].file is outside the frozen review scope: src/elsewhere.ts");
+    expect(retry.task).toContain(JSON.stringify("The refused attempt also reported 2 finding(s) (2 advisory)").slice(1, -1));
+    expect(retry.task).toContain("1. [advisory] src/a.ts:1 — the kept advisory");
+    expect((await resume(p.root, handle)).requests).toEqual(rejected.requests);
+  }, 60_000);
+
   it("delivers the archived contract for all seven historical roles at all four issuance/recovery prefixes without rewriting frozen bytes", async () => {
     const p = project();
     const { handle, initial } = await legacyPrefix(p);

@@ -12,12 +12,14 @@ import {
 } from "../../src/core/orchestration-contract";
 import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../../src/core/model-profiles";
 import {
+  applyReviewResolution,
   parseIssuedReviewerProtocol,
   type IssuedWaveReviewerProtocol,
   type ReviewerProtocolRegistration,
   type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
 import { attributeFindings } from "../../src/core/findings";
+import { rejectedAttemptFindingsNote } from "../../src/core/rejected-attempt-findings";
 import { resolveWaveReviewerTranscript, reviewerRejectionReason } from "../../src/core/wave-reviewer-transcript";
 import type { Finding, ReviewRun, Task } from "../../src/types";
 import { taskFixture } from "../fixtures/task-lifecycle";
@@ -194,11 +196,39 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
     // unactionable: it named neither WHICH finding nor WHICH path, so attempt 2
     // re-emitted the same payload. Index, file and JSON pointer are facts the
     // parse already held.
+    // ADR-0110: the in-scope finding the refusal discarded is named too, so the
+    // retry and the operator still see it.
     expect(resolveWaveReviewerTranscript(task, ROLE, bytes, v2)).toEqual({
       kind: "evidence-failed", agent: ROLE,
       message: "findings[1].file is outside the frozen review scope: src/outside.ts at /findings/1/file " +
-        `(payload ${bytes.byteLength} bytes; validate the emitted JSON with JSON.parse before finalizing)`,
+        `(payload ${bytes.byteLength} bytes; validate the emitted JSON with JSON.parse before finalizing)` +
+        rejectedAttemptFindingsNote([
+          { severity: "critical", file: "src/a.ts", line: 4, claim: "new defect" },
+          { severity: "critical", file: "src/outside.ts", line: 4, claim: "new defect" },
+        ]),
     });
+  });
+
+  it("names every finding a refused attempt reported, in the evidence failure, the operator's review_error and the retry reason (issue #247)", () => {
+    // The live shape: a reviewer reported a real critical but its payload was
+    // refused for an unrelated defect. The finding used to exist only in the
+    // refused transcript; the retry was told about the defect and nothing else.
+    const bytes = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION,
+      prior_findings: [{ finding_id: "T9:invented", verdict: "still_present", reason: "guessed" }], findings: [critical] });
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, bytes, v2);
+    if (resolution.kind !== "evidence-failed") throw new Error(`refusal expected: ${JSON.stringify(resolution)}`);
+    expect(resolution.message).toMatch(/^prior_findings\[0\]\.finding_id "T9:invented" was not issued to this review/u);
+    expect(resolution.message).toContain("The refused attempt also reported 1 finding(s) (1 critical)");
+    expect(resolution.message).toContain("1. [critical] src/a.ts:4 — new defect");
+    expect(reviewerRejectionReason(task, ROLE, bytes, v2)).toBe(resolution.message);
+    expect(applyReviewResolution(task, resolution).review_error).toBe(resolution.message);
+  });
+
+  it("adds nothing to a refusal whose attempt reported no finding", () => {
+    const bytes = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: "x", findings: [] });
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, bytes, v2);
+    if (resolution.kind !== "evidence-failed") throw new Error("refusal expected");
+    expect(resolution.message).not.toContain("also reported");
   });
 
   it("names the JSON pointer and the schema defect for a payload that fails the issued schema", () => {
@@ -285,6 +315,12 @@ describe("reviewerRejectionReason", () => {
   it("reports the transition error when the issued request does not match the slot authority", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2, { request_id: "request:code-reviewer:2" })]));
     expect(reviewerRejectionReason(task, ROLE, currentPayload(), v2)).toBe("current evidence does not match issued request/context");
+  });
+
+  it("names the admitted findings a refused transition discarded (ADR-0110)", () => {
+    const task = reviewTask(currentRun([ROLE], [currentSlot(v2, { request_id: "request:code-reviewer:2" })]));
+    expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2)).toBe("current evidence does not match issued request/context" +
+      rejectedAttemptFindingsNote([{ severity: "critical", file: "src/a.ts", line: 4, claim: "new defect" }]));
   });
 
   it("reports the transition error when a reviewer resolves a prior Finding it re-emits", () => {

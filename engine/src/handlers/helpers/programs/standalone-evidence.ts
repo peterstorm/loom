@@ -26,6 +26,7 @@ import { bindStandaloneCaptureAuthority, captureStandaloneReviewerBytes, complet
 import { serializeAdjudicatedStandaloneReview } from '../../../core/standalone-review-records';
 import { renderReviewerPayloadDiagnostic } from '../../../core/reviewer-protocol';
 import { admitStandaloneTranscript, type StandaloneTranscriptAdmission } from '../../../core/standalone-transcript-admission';
+import { namingRejectedAttemptFindings, readRejectedAttemptFindings } from '../../../core/rejected-attempt-findings';
 import { freezeStandaloneRefutationPanelAuthority, parseStandaloneRefutationCompletion } from '../../../core/standalone-refutation-completion';
 import { buildStandaloneFindingBrief, defaultRefutationThreshold, REVIEW_LENSES_DEFAULT, reviewSignals, selectReviewLenses } from '../../../core/review-panel';
 import type { PersistentPanelResult, RefutationPanelAuthority } from '../../../core/panel-authority';
@@ -690,7 +691,9 @@ export function replayStandaloneCliCaptures(handle: RunDirHandle, registration: 
  * the issued payload contract first, then — for a Run carrying the read
  * obligation (ADR-0022) — the engine-observed read coverage of the attempt.
  * A refusal of either is a semantic rejection that consumes the bounded retry;
- * unreadable coverage evidence throws as infrastructure.
+ * unreadable coverage evidence throws as infrastructure. A current refusal
+ * names every finding the refused attempt reported (ADR-0110), so the retry
+ * is told what it would otherwise lose; archived v1 keeps its exact wording.
  */
 export function admitStandaloneReviewerResult(
   handle: RunDirHandle,
@@ -698,10 +701,16 @@ export function admitStandaloneReviewerResult(
   request: AgentRequestAuthority,
   bytes: Uint8Array,
 ): Pick<Extract<StandaloneTranscriptAdmission, { ok: true }>, "ok"> | Extract<StandaloneTranscriptAdmission, { ok: false }> {
+  const refused = (problems: readonly string[]): Extract<StandaloneTranscriptAdmission, { ok: false }> => {
+    const protocol = reviewerProtocols(request);
+    return { ok: false, problems: protocol.ok && protocol.value.protocolVersion !== 1
+      ? namingRejectedAttemptFindings(problems, readRejectedAttemptFindings(bytes))
+      : problems };
+  };
   const payload = admitCapturedStandaloneTranscript(reviewerProtocols, request, bytes);
-  if (!payload.ok) return payload;
+  if (!payload.ok) return refused(payload.problems);
   const coverage = admitRecordedReadCoverage(handle, request);
-  return coverage.kind === "refused" ? { ok: false, problems: [coverage.problem] } : { ok: true };
+  return coverage.kind === "refused" ? refused([coverage.problem]) : { ok: true };
 }
 
 export function admitCapturedStandaloneTranscript(

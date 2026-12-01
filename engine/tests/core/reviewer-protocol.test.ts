@@ -144,18 +144,27 @@ describe("current reviewer codec", () => {
   it.each(["evidence", "violatedContract", "consequence", "truthConfidence", "severityRationale"])("requires complete basis.%s", (key) => {
     refuseValue(standalone([{ ...critical, basis: Object.fromEntries(Object.entries(basis).filter(([field]) => field !== key)) }]));
   });
-  it("rejects unknown fields at every actual nested schema and null optional basis", () => {
+  it("rejects unknown fields at every actual nested schema, an incomplete optional basis and a critical's null basis", () => {
     const nested = [
       { ...critical, extra: 1 }, { ...critical, reason: "not a critical key" },
       { ...critical, basis: { ...basis, extra: 1 } },
       { ...critical, basis: { ...basis, evidence: { ...basis.evidence, extra: 1 } } },
       { ...critical, basis: { ...basis, violatedContract: { ...basis.violatedContract, extra: 1 } } },
       { ...critical, basis: { ...basis, consequence: { ...basis.consequence, extra: 1 } } },
-      { ...advisory, basis: null }, { ...advisory, basis: {} }, { ...advisory, reason: undefined },
+      { ...critical, basis: null }, { ...advisory, basis: {} }, { ...advisory, reason: undefined },
       { ...critical, protocolVersion: 2 },
     ];
     nested.forEach((entry) => refuseValue(standalone([entry])));
     refuseValue({ ...wave(), prior_findings: [{ finding_id: "id", verdict: "still_present", reason: "r", extra: 1 }] });
+  });
+
+  it("reads an advisory's null basis as absent (ADR-0110), never as an incomplete basis", () => {
+    const decoded = decode(standalone([{ ...advisory, basis: null }]));
+    expect(decoded).toMatchObject({ ok: true, value: { findings: [advisory] } });
+    if (decoded.ok) expect(Object.hasOwn(decoded.value.findings[0]!, "basis")).toBe(false);
+    const successor = parseStandaloneReviewerPayloadV3(bytes(JSON.stringify({ ...REVIEWER_WIRE_CONTRACT_EXAMPLE_V3,
+      findings: [{ draft: { ...advisory, basis: null }, relation: { kind: "independent" } }] })));
+    expect(successor).toMatchObject({ ok: true, value: { findings: [{ draft: advisory }] } });
   });
 
   it.each(["", " ", "\n\t", "a\0b", "\ud800", "\udfff", "x\ud800y", "\udfff\ud800"])("rejects invalid strings exactly: %j", (claim) => refuseValue(standalone([{ ...advisory, claim }]), "/findings/0/claim"));

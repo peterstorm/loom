@@ -262,6 +262,15 @@ function readObligationDelivery(diff: FrozenDiff): string {
 }
 
 /**
+ * What a Wave reviewer owes the prior roster (ADR-0110): the engine completes
+ * the Prior Assessment Ledger, so an omission is admitted and recorded as not
+ * assessed rather than refusing the payload and its findings with it.
+ */
+const WAVE_PRIOR_ROSTER_SENTENCE =
+  "Assess every issued prior Finding in \"prior_findings\", each at most once; " +
+  "one you omit is recorded as not assessed, and your vote never retires it.";
+
+/**
  * The payload a Wave v4 reviewer must emit (ADR-0084): the engine binds the
  * Review Packet ID and Review Generation from the issued request, so the
  * reviewer copies neither, and the v2 Wave envelope is refused.
@@ -269,7 +278,7 @@ function readObligationDelivery(diff: FrozenDiff): string {
 export const WAVE_V4_PAYLOAD_LINE =
   "Your payload's \"schemaVersion\" is 4 and its \"kind\" is \"wave-review\": follow your wire contract's \"Wave review v4\" section. " +
   "Do not copy \"packetId\" or \"generation\"; the engine binds both from this request, and a payload that carries them is refused. " +
-  "Assess every issued prior Finding in \"prior_findings\".\n";
+  `${WAVE_PRIOR_ROSTER_SENTENCE}\n`;
 
 /**
  * The payload kind a current v2 reviewer must emit. The issued schema admits
@@ -280,7 +289,8 @@ export const WAVE_V4_PAYLOAD_LINE =
 export function reviewerPayloadKindLine(standalone: boolean): string {
   return standalone
     ? "Your payload's \"kind\" is \"standalone-review\".\n"
-    : "Your payload's \"kind\" is \"wave-review\": copy \"packetId\" and \"generation\" from the Review Packet and assess every issued prior Finding in \"prior_findings\". A \"standalone-review\" payload is refused for this request.\n";
+    : "Your payload's \"kind\" is \"wave-review\": copy \"packetId\" and \"generation\" from the Review Packet. " +
+      `${WAVE_PRIOR_ROSTER_SENTENCE} A "standalone-review" payload is refused for this request.\n`;
 }
 
 /** The exact per-version reviewer delivery bootstrap. */

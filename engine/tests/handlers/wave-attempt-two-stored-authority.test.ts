@@ -20,7 +20,7 @@ import {
   persistedWaveAttemptTwoCompatibilityProblem,
   waveAttemptTwoRequestId,
 } from "../../src/core/wave-gate-membership";
-import { parseWaveRetryDiagnosticSection, WAVE_RETRY_PREAMBLE, WAVE_RETRY_FIXED_TAIL } from "../../src/core/reviewer-retry";
+import { parseWaveRetryDiagnosticSection, WAVE_RETRY_PREAMBLE, WAVE_RETRY_FIXED_TAIL, WAVE_REVIEWER_RETRY_REASON_BYTES } from "../../src/core/reviewer-retry";
 import { observeWaveReviewerRetry } from "../../src/handlers/helpers/programs/retry-appendix-observation";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
@@ -140,7 +140,9 @@ describe("Wave attempt-2 derivation from stored attempt-1 authority", () => {
     const section = retry.packet.variableContext[0]!;
     const parsed = parseWaveRetryDiagnosticSection(section.bytes, 2);
     expect(parsed.ok).toBe(true);
-    if (parsed.ok) expect(Buffer.byteLength(parsed.reason)).toBeLessThanOrEqual(2048);
+    // The bound is on the reason's JSON escape, as the section stores it.
+    if (parsed.ok) expect(Buffer.byteLength(JSON.stringify(parsed.reason).slice(1, -1))).toBeLessThanOrEqual(WAVE_REVIEWER_RETRY_REASON_BYTES);
+    if (parsed.ok) expect(parsed.reason.length).toBeLessThan("bad input\n".repeat(2000).length);
     expect(Buffer.from(section.bytes).toString()).toContain("unchanged reviewer-payload-schema");
     expect(Buffer.from(section.bytes).toString()).not.toContain("review_lifecycle");
     expect(persistedWaveAttemptTwoCompatibilityProblem(attemptOne, authority, packet, retry.packet)).toBeNull();

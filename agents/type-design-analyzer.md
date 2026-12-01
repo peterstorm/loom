@@ -147,7 +147,7 @@ A Wave request is refused this shape: its payload is `"kind": "wave-review"` wit
 Only when your task says the Wave payload is schemaVersion 4. Then copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.
 
 - `"schemaVersion": 4` and `"kind": "wave-review"`.
-- `prior_findings` assesses every issued prior Finding ID exactly once, in packet order; an empty roster takes an empty array.
+- `prior_findings` assesses every issued prior Finding ID once, in packet order; an empty roster takes an empty array. An ID you omit is recorded as not assessed, which never retires it; an unissued or repeated ID is refused.
 - `findings` holds only new Findings, each one v2 `findings` entry.
 
 ```json

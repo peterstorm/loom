@@ -3,10 +3,11 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema } from "../../src/core/reviewer-contract";
 import { attributeFindings, claimsOfSeverity, preserveAcceptedReviewRunFindings } from "../../src/core/findings";
+import { notAssessed } from "../../src/core/prior-assessment-ledger";
 import type { CurrentReviewRun, CurrentReviewRunEvidence } from "../../src/types";
 
-function currentLifecycleTask(generation: number): Task {
-  const findings = attributeFindings([{ protocolVersion: 2, ...reviewerDraftV2Schema.parse({ ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0], file: "src/x.ts", claim: "  original\n assertion " }) }], "old-reviewer");
+function currentLifecycleTask(generation: number, owner = "old-reviewer"): Task {
+  const findings = attributeFindings([{ protocolVersion: 2, ...reviewerDraftV2Schema.parse({ ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0], file: "src/x.ts", claim: "  original\n assertion " }) }], owner);
   const run: CurrentReviewRun = { reviewer_protocol: REVIEWER_PROTOCOL_V2, generation, packet_id: PACKET, head_sha: HEAD,
     expected_agents: AGENTS, prior_finding_ids: findings.map(({ id }) => id), evidence: [],
     slot_authority: [{ agent: AGENTS[0], slot_id: "slot:first", attempted: 1, request_id: "request:first:1", context_digest: "c".repeat(64) },
@@ -26,6 +27,63 @@ function currentEvidence(task: Task, agent: string, verdict: "still_present" | "
     new_findings: Array.from({ length: count }, () => ({ protocolVersion: 2, severity: "advisory", file: null, line: null, claim: "  new\n assertion ", reason: " exact benefit " })),
   };
 }
+
+/** A slot's evidence whose ledger the engine completed: every prior ID recorded as not assessed (ADR-0110). */
+function notAssessedEvidence(task: Task, agent: string): CurrentReviewRunEvidence {
+  const judged = currentEvidence(task, agent, "still_present", 0);
+  return { ...judged, prior_assessments: judged.prior_assessments.map(({ finding_id }) => notAssessed(finding_id)) };
+}
+
+function reload(task: Task): Task {
+  const parsed = parseTaskGraph(JSON.parse(JSON.stringify(graph(task))));
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed));
+  return parsed.value.tasks[0]!;
+}
+
+describe("a not_assessed ledger entry through staging, finalization and reload (ADR-0110)", () => {
+  it("retires a Finding its owner resolved when another reviewer left it unassessed, and keeps the record in the resolution", () => {
+    const task = currentLifecycleTask(3, AGENTS[0]);
+    const staged = recordReviewRunEvidence(task, PACKET, 3, notAssessedEvidence(task, AGENTS[1]));
+    if (!staged.ok) throw new Error(staged.error);
+    const last = recordReviewRunEvidence(reload(staged.task), PACKET, 3, currentEvidence(staged.task, AGENTS[0], "resolved_by_remediation", 0));
+    if (!last.ok) throw new Error(last.error);
+    expect(last.task.findings).toEqual([]);
+    const assessments = last.task.resolved_findings?.[0]?.resolution.assessments;
+    expect(assessments?.map(({ agent, verdict }) => [agent, verdict])).toEqual([[AGENTS[0], "resolved_by_remediation"], [AGENTS[1], "not_assessed"]]);
+    expect(reload(last.task).resolved_findings).toEqual(last.task.resolved_findings);
+  });
+
+  it("keeps a Finding active when its owner left it unassessed, however the rest voted", () => {
+    const task = currentLifecycleTask(3, AGENTS[0]);
+    const staged = recordReviewRunEvidence(task, PACKET, 3, notAssessedEvidence(task, AGENTS[0]));
+    if (!staged.ok) throw new Error(staged.error);
+    const last = recordReviewRunEvidence(staged.task, PACKET, 3, currentEvidence(staged.task, AGENTS[1], "resolved_by_remediation", 0));
+    if (!last.ok) throw new Error(last.error);
+    expect(last.task.findings?.map(({ id }) => id)).toEqual(task.findings?.map(({ id }) => id));
+    expect(last.task.resolved_findings).toEqual([]);
+    expect(last.task.review_status).toBe("blocked");
+  });
+
+  it("refuses at load a stored not_assessed record without the engine's own sentence, or in a historical run", () => {
+    const task = currentLifecycleTask(3, AGENTS[0]);
+    const staged = recordReviewRunEvidence(task, PACKET, 3, notAssessedEvidence(task, AGENTS[1]));
+    if (!staged.ok) throw new Error(staged.error);
+    const raw = JSON.parse(JSON.stringify(graph(staged.task)));
+    raw.tasks[0].review_run.evidence[0].prior_assessments[0].reason = "skipped";
+    expect(parseTaskGraph(raw).ok).toBe(false);
+
+    const historical = start();
+    const legacy = recordReviewRunEvidence(historical, PACKET, 1, {
+      agent: AGENTS[0], new_findings: [],
+      prior_assessments: (historical.review_run?.prior_finding_ids ?? []).map((finding_id) => ({ finding_id, verdict: "still_present", reason: "checked" })),
+    });
+    if (!legacy.ok) throw new Error(legacy.error);
+    const rawLegacy = JSON.parse(JSON.stringify(graph(legacy.task)));
+    expect(parseTaskGraph(structuredClone(rawLegacy)).ok).toBe(true);
+    rawLegacy.tasks[0].review_run.evidence[0].prior_assessments[0] = notAssessed(rawLegacy.tasks[0].review_run.prior_finding_ids[0]);
+    expect(parseTaskGraph(rawLegacy).ok).toBe(false);
+  });
+});
 
 describe("current stored review lifecycle properties", () => {
   it("does not claim a failure-state mutation when an unrelated reviewer failure is ignored", () => {

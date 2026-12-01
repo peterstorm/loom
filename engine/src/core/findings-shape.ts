@@ -61,15 +61,40 @@ export type FindingIdentity = Readonly<{ id: FindingId; agent: string }> & (
 /** `attributeFindings` mints identity; stored parsers rehydrate it without changing current evidence. */
 export type Finding = DraftFinding & FindingIdentity;
 
+/** The verdicts a reviewer can judge a prior Finding with. */
 export const PRIOR_FINDING_VERDICTS = ["resolved_by_remediation", "still_present"] as const;
 export type PriorFindingVerdict = (typeof PRIOR_FINDING_VERDICTS)[number];
 
 /** One reviewer's explicit assessment of one finding that pre-dates the run. */
-export interface PriorFindingAssessment {
+export interface JudgedPriorFindingAssessment {
   readonly finding_id: string;
   readonly verdict: PriorFindingVerdict;
   readonly reason: string;
 }
+
+/**
+ * The engine's sentence on a prior Finding a reviewer's payload left out. It is
+ * the only reason a `not_assessed` record may carry, so a stored record can
+ * never pass off a reviewer's words as the engine's default or the reverse.
+ */
+export const NOT_ASSESSED_REASON =
+  "The reviewer's payload did not assess this prior Finding; the engine recorded it as not assessed, so this vote never retires it.";
+
+/**
+ * A prior Finding the reviewer's payload omitted (ADR-0110). The engine owns the
+ * Prior Assessment Ledger: it records the omission instead of refusing the
+ * payload, and the record says it was defaulted, not judged. For retirement it
+ * weighs as a `still_present` with no counter-evidence: an owner's omission
+ * keeps its Finding active, another reviewer's never blocks the owner.
+ */
+export interface NotAssessedPriorFinding {
+  readonly finding_id: string;
+  readonly verdict: "not_assessed";
+  readonly reason: typeof NOT_ASSESSED_REASON;
+}
+
+/** One entry of a reviewer's Prior Assessment Ledger: judged, or recorded as not assessed. */
+export type PriorFindingAssessment = JudgedPriorFindingAssessment | NotAssessedPriorFinding;
 
 interface ReviewRunEvidenceBase {
   readonly agent: string;
@@ -266,9 +291,8 @@ export type CurrentAcceptedReviewAuthority = Readonly<AcceptedReviewAuthorityBas
 }>;
 export type AcceptedReviewAuthority = LegacyAcceptedReviewAuthority | CurrentAcceptedReviewAuthority;
 
-export interface FindingResolutionAssessment extends PriorFindingAssessment {
-  readonly agent: string;
-}
+/** One reviewer's ledger entry for a retired Finding, as its resolution keeps it. */
+export type FindingResolutionAssessment = PriorFindingAssessment & Readonly<{ agent: string }>;
 
 export type NonEmptyPriorAssessments = readonly [
   FindingResolutionAssessment,

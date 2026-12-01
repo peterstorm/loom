@@ -74,27 +74,49 @@ export function deriveWaveAttemptTwo(
   });
 }
 
+type AttemptTwo = ReturnType<typeof deriveWaveAttemptTwo>;
+
+/** A slot's retry and the rejection reason its packet carries. */
+type ResolvedWaveReviewerRetry = Readonly<{ retry: AttemptTwo; retryReason: string }>;
+
+/**
+ * The slot's retry: the one this pass derived, or the compatible one an earlier
+ * pass stored. A current stored retry must carry the diagnostic this pass
+ * derives, with one exception (ADR-0110): once protected state binds the slot
+ * to exactly that stored attempt-2 request, the retry is the engine's own
+ * recorded decision, so it is re-observed with the reason its packet carries.
+ * Re-derivation cannot be trusted there: an attempt 1 refused at the
+ * transition re-reads differently once its slot moved to attempt 2, and an
+ * engine upgrade may word or bound a diagnostic differently.
+ */
 function persistedWaveReviewerRetry(
   handle: RunDirHandle,
   taskId: string,
   protocol: IssuedWaveReviewerProtocol,
-  derived: ReturnType<typeof deriveWaveAttemptTwo>,
+  derived: ResolvedWaveReviewerRetry,
   storedRequests: readonly AgentRequestAuthority[],
-): ReturnType<typeof deriveWaveAttemptTwo> {
+  slot: Readonly<{ attempted: 1 | 2; request_id?: string; context_digest?: string }>,
+): ResolvedWaveReviewerRetry {
   const first = protocol.request;
   const stored = storedRequests.filter((request) => request.program === "wave-gate" &&
     request.slotId === first.slotId && request.role === first.role && request.attempt === 2);
   if (stored.length > 1) throw new Error(`Task ${taskId}/${first.role} has multiple stored retry authorities`);
-  if (stored[0] === undefined) return derived;
-  const second = handle.readContext(stored[0].contextDigest);
+  const [issued] = stored;
+  if (issued === undefined) return derived;
+  const second = handle.readContext(issued.contextDigest);
   if (!second.ok) throw new Error(second.error.message);
-  const problem = persistedWaveAttemptTwoCompatibilityProblem(first, stored[0], protocol.packet, second.value);
+  const problem = persistedWaveAttemptTwoCompatibilityProblem(first, issued, protocol.packet, second.value);
   if (problem !== null) throw new Error(problem);
-  if (protocol.protocolVersion === 2 && derived.packet.digest !== second.value.digest) {
-    throw new Error("current retry diagnostic differs from the captured attempt-1 rejection");
-  }
-  return { request: { authority: stored[0], context: { digest: second.value.digest,
+  const retry: AttemptTwo = { request: { authority: issued, context: { digest: second.value.digest,
     slot: { kind: "fixed-artifact-slot", path: `contexts/${second.value.digest}.json` } } }, packet: second.value };
+  if (protocol.protocolVersion !== 2 || derived.retry.packet.digest === second.value.digest) {
+    return { retry, retryReason: derived.retryReason };
+  }
+  const recorded = slot.attempted === 2 && slot.request_id === issued.requestId && slot.context_digest === issued.contextDigest;
+  if (!recorded) throw new Error("current retry diagnostic differs from the captured attempt-1 rejection");
+  const observed = observeWaveReviewerRetry(handle, issued);
+  if (!observed.ok) throw new Error(observed.error);
+  return { retry, retryReason: observed.value.reason };
 }
 
 export async function currentWaveTaskReviewRetries(
@@ -145,17 +167,17 @@ export async function currentWaveTaskReviewRetries(
             "attempt 1 was accepted but did not close this outstanding slot"
           : rejectionReason(attemptOne) ?? task.review_error ?? captured.error.message;
         const protocol = issuedWaveProtocol(handle, registration, attemptOne);
-        const derived = deriveWaveAttemptTwo(handle, attemptOne, retryReason);
-        const retry = persistedWaveReviewerRetry(handle, task.id, protocol, derived, storedRequests.value);
+        const derived = { retry: deriveWaveAttemptTwo(handle, attemptOne, retryReason), retryReason };
+        const resolved = persistedWaveReviewerRetry(handle, task.id, protocol, derived, storedRequests.value, slot);
         return [Object.freeze({
           taskId: task.id,
           packetId: run.packet_id,
           agent,
           slotId: slot.slot_id,
-          retryReason,
+          retryReason: resolved.retryReason,
           protocol,
-          request: retry.request,
-          packet: retry.packet,
+          request: resolved.retry.request,
+          packet: resolved.retry.packet,
         })];
       });
     });

@@ -239,7 +239,7 @@ export type { TaskTestResult, WaveGate } from "./core/wave-gate-model";
 // core/findings keeps its type-only Task/ReviewStatus edge to this file.
 // Re-exported here so the import surface is unchanged; only the dependency
 // arrow moved. See core/findings-shape.ts and core/findings.ts.
-export { FINDING_SEVERITIES, PRIOR_FINDING_VERDICTS } from "./core/findings-shape";
+export { FINDING_SEVERITIES, NOT_ASSESSED_REASON, PRIOR_FINDING_VERDICTS } from "./core/findings-shape";
 import type {
   AcceptedReviewAuthority,
   CurrentAcceptedReviewAuthority,
@@ -276,6 +276,7 @@ export type {
   FindingResolution,
   FindingResolutionAssessment,
   FindingSeverity,
+  JudgedPriorFindingAssessment,
   LegacyAcceptedReviewAuthority,
   LegacyDraftFinding,
   LegacyReviewRun,
@@ -283,6 +284,7 @@ export type {
   LegacyReviewRunSlotAuthority,
   NonEmptyPriorAssessments,
   NonEmptyRefutations,
+  NotAssessedPriorFinding,
   PriorFindingAssessment,
   PriorFindingVerdict,
   Refutation,
