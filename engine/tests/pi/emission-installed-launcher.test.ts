@@ -152,7 +152,7 @@ const publishedParentSpawnFixture = async (label: string): Promise<PublishedPare
   // under a Pi parent: the render decides the descriptor and the tool-primary
   // instruction, so the fixture cannot drift from what publication emits.
   const rendered = await withEnvOverlay({ PI_CODING_AGENT: "true" }, () =>
-    renderIssuedRequestTask({ handle, authority, emissionAuthority: registration, options: { standalone: true } }));
+    renderIssuedRequestTask({ handle, authority, emissionAuthority: registration }));
   if (rendered.route.kind !== "emission") throw new Error("fixture requires the issued emission route");
   const projected = projectEmissionTaskText(rendered.route, "");
   const toolPrimaryInstruction = emissionToolPrimaryInstruction(binding.value);

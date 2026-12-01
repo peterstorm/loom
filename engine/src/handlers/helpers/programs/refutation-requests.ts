@@ -11,27 +11,22 @@ import type { PreparedVerifierRequest } from '../../../core/refutation-verifiers
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { durableCaptureRejection, durableRefutationRequests } from './durable-requests';
 import { publishLegacyInitialBatch } from './request-publication';
-import { renderExtractionOnlyTask } from './spawn-task';
+import { renderExtractionOnlyBatch } from './spawn-task';
 
 export function executableRefutationRequests(
   handle: RunDirHandle,
   requests: readonly SpawnRequest[],
-  standalone: boolean,
   retryDiagnostics: RefutationRetryDiagnostics,
 ): readonly Readonly<SpawnRequest & { task: string }>[] {
-  return requests.map((request) => Object.freeze({
-    ...request,
-    // Attempt 2 names its rejection as an appendix FACT: `appendixText` writes
-    // the words, so the panel request and its retry cannot disagree about them.
-    task: renderExtractionOnlyTask({
-      handle,
-      authority: request.authority,
-      appendix: request.authority.attempt === 2
-        ? { kind: 'refutation-retry', diagnostic: observedRetryDiagnostic(request.authority, retryDiagnostics) }
-        : { kind: 'none' },
-      options: { standalone },
-    }).task,
-  }));
+  // Attempt 2 names its rejection as an appendix FACT: `appendixText` writes
+  // the words, so the panel request and its retry cannot disagree about them.
+  const spawns = renderExtractionOnlyBatch(handle, requests.map(({ authority }) => ({
+    authority,
+    appendix: authority.attempt === 2
+      ? { kind: 'refutation-retry' as const, diagnostic: observedRetryDiagnostic(authority, retryDiagnostics) }
+      : { kind: 'none' as const },
+  })));
+  return requests.map((request, index) => Object.freeze({ ...request, task: spawns[index].task }));
 }
 
 /** What each attempt-2 `request` must name, by the retry's own request id. */

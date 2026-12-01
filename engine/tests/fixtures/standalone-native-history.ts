@@ -1,11 +1,46 @@
-import type { ContextPacket } from "../../src/core/context-packets";
+import type { ByteSection, ContextPacket } from "../../src/core/context-packets";
 import type { RunDirHandle } from "../../src/orchestration/run-directory-handle";
+import { canonicalTempDir } from "./canonical-temp-dir";
+import { committedRepository } from "./git-repository";
 import { value } from "./parse-result";
+
+/** The explicit scope `startNativeLegacyReview` freezes, with the contents a
+ *  fixture repository commits for it. A repository that also serves another
+ *  fixture commits these files beside its own. */
+export const NATIVE_LEGACY_SCOPE_FILES: Readonly<Record<string, string>> = Object.freeze({
+  "src/repair.mjs": "export const repair = 1;\n",
+  "src/types.ts": "export type Fixture = string;\n",
+  "README.md": "# Fixture\n",
+});
+
+/** A repository the native legacy fixture can freeze: the explicit scope's three
+ *  files, committed. Run a preparation with this repository as the process cwd —
+ *  it reads HEAD from the ambient repository. */
+export function nativeLegacyRepository(suffix: string): string {
+  return committedRepository(canonicalTempDir(`loom-native-legacy-${suffix}-`), NATIVE_LEGACY_SCOPE_FILES, "fixture legacy scope");
+}
+
+/** `startNativeLegacyReview` with `repository` (a `nativeLegacyRepository`) as
+ *  the process cwd for exactly the issuance, restored however it ends. */
+export async function startNativeLegacyReviewIn(repository: string, handle: RunDirHandle) {
+  const previousCwd = process.cwd();
+  try {
+    process.chdir(repository);
+    return await startNativeLegacyReview(handle);
+  } finally {
+    process.chdir(previousCwd);
+  }
+}
 
 /** Genuine owned legacy issuance, never a relocated history pack or downgraded current Run.
  *  Each reviewer is issued under its catalog profile, so the archived v1
- *  contract carries the same local Pi binding a current request does. */
-export async function startNativeLegacyReview(handle: RunDirHandle) {
+ *  contract carries the same local Pi binding a current request does.
+ *
+ *  `extraFixedContext` appends sections to every reviewer packet, so a caller
+ *  can distinguish contexts WITHIN the genuine issuance (a transport fixture
+ *  that needs two runs whose packets differ) instead of hand-building a packet
+ *  the roster would refuse. */
+export async function startNativeLegacyReview(handle: RunDirHandle, extraFixedContext: readonly ByteSection[] = []) {
   const scopePolicy = await import("../../src/core/standalone-review-scope");
   const preparation = await import("../../src/core/standalone-review-preparation");
   const packets = await import("../../src/core/context-packets");
@@ -16,7 +51,7 @@ export async function startNativeLegacyReview(handle: RunDirHandle) {
   const history = await import("./standalone-reviewer-protocol");
   const machine = await import("../../src/core/standalone-review");
   const checkpoint = await import("../../src/core/standalone-review-checkpoint");
-  const scope = ["src/repair.mjs", "src/types.ts", "README.md"];
+  const scope = Object.keys(NATIVE_LEGACY_SCOPE_FILES);
   const head = changedPaths.gitText(["rev-parse", "HEAD"], "refuse");
   const source = standaloneRequests.frozenScopeSection(scope, head);
   const contexts: ContextPacket[] = [];
@@ -27,7 +62,7 @@ export async function startNativeLegacyReview(handle: RunDirHandle) {
       const identity = { runId: handle.runId, requestId: standaloneRequests.standaloneRequestId(handle.runId, role, attempt),
         role, attempt, requiredSkill: policy.requiredSkill };
       const legacy = history.legacyStandaloneContext(identity, scope);
-      const packet = value(packets.buildContextPacket({ ...legacy, fixedContext: [...legacy.fixedContext, source] }));
+      const packet = value(packets.buildContextPacket({ ...legacy, fixedContext: [...legacy.fixedContext, source, ...extraFixedContext] }));
       contexts.push(packet);
       return { ...identity, slotId: `slot:${role}`, program: "standalone-review", modelProfile: profile.id,
         harnessBinding: { pi: models.lowerModelProfile(profile, "pi"), claude: models.lowerModelProfile(profile, "claude-code") },

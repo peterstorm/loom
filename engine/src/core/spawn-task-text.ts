@@ -42,6 +42,9 @@ export type SpawnTaskFacts = Readonly<{
   authority: AgentRequestAuthority;
   runDirectory: string;
   packageRoot: string;
+  /** The task's class, derived by the observer from the run's durable program
+   *  registration (`standalone-review` and nothing else): never a caller's
+   *  claim, so one run renders one class for every task it issues. */
   standalone: boolean;
   /** The issued emission descriptor line; empty unless the route is emission. */
   descriptor: string;
