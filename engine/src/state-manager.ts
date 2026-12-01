@@ -16,8 +16,8 @@
  * StateManager transaction boundary.
  */
 
-import { engineRevisionMismatch, engineRevisionOf, renderEngineRevisionWriteRefusal } from "./core/engine-revision-pin";
-import { recordEngineRevisionRefusal } from "./engine-revision-refusal-record";
+import { engineRevisionMismatch, engineRevisionOf } from "./core/engine-revision-pin";
+import { engineRevisionRefused } from "./engine-revision-refusal";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathExistsFailClosed, taskGraphPath } from "./config";
@@ -441,11 +441,8 @@ export class StateManager {
         // judged under the strict boundary the pin was minted under; a restoring boundary's identity differs by design.
         const pinRevision = this.writeBoundary.kind === "strict" ? identity.revision : runningEngineIdentity().revision;
         const mismatch = engineRevisionMismatch(parsed.value, engineRevisionOf(pinRevision));
-        if (mismatch !== null) {
-          // The hook boundary turns the record into the orchestrator's note (loom#245).
-          recordEngineRevisionRefusal({ statePath: this.path, mismatch });
-          throw new Error(renderEngineRevisionWriteRefusal(mismatch));
-        }
+        // Typed, and kept by the caller's refusal scope, so the hook boundary tells the orchestrator (loom#245).
+        if (mismatch !== null) throw engineRevisionRefused({ statePath: this.path, mismatch });
         writeDirectoryFileAtomicModeNoFollow(
           directory,
           this.authority.leaf,

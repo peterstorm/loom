@@ -2,22 +2,25 @@
  * The hook boundary's half of loom#245: every engine-revision refusal a hook
  * raised becomes a note for the orchestrating model.
  *
- * The CLI calls this once its handler returned (or crashed) on a harness hook
- * route. Each refusal the State File's write boundary recorded in this
- * process becomes one `EngineRevisionRefusalNote` on the stop-check note
- * channel, keyed by the hook's Agent (or the orchestrator), so the
- * orchestrator's next Task/Agent result names both revisions and the
+ * The CLI runs each handler inside a refusal scope
+ * (`collectEngineRevisionRefusals`) and, on a harness hook route, hands this
+ * module what the scope collected, whether the handler returned or threw.
+ * The refusals become `EngineRevisionRefusalNote`s on the stop-check note
+ * channel, one note per Agent (or the orchestrator), the latest winning, so
+ * the orchestrator's next Task/Agent result names both revisions and the
  * recovery. A helper's refusal needs none: its caller reads the refusal on
  * the helper's own stderr.
  *
- * Total: a note that cannot be kept is returned as a fault for stderr.
+ * Total: a note that cannot be kept is returned as a fault for stderr, and so
+ * is any fault while keeping one, so the CLI's exit code is never at stake.
  */
 
-import { materializedEngineRoot, type EngineRevision, type EngineStore } from "./core/engine-store";
+import type { EngineRevision, EngineStore } from "./core/engine-store";
+import { materializedEngineRoot } from "./core/engine-store";
 import type { EngineRevisionRefusalNote, PinnedEngineObservation } from "./core/engine-revision-refusal-note";
 import type { DomainResult } from "./core/orchestration-contract";
-import { engineStore, isMaterialized } from "./engine-launch";
-import { takeEngineRevisionRefusals, type EngineRevisionRefusal } from "./engine-revision-refusal-record";
+import type { EngineRevisionRefusal } from "./engine-revision-refusal";
+import { engineStore, isMaterialized } from "./engine-store-observation";
 import { publishEngineRevisionRefusalNote } from "./stop-check-note-sidecar";
 
 /** The harness identity a hook's stdin carries, as far as the note needs it. */
@@ -45,9 +48,10 @@ export function observePinnedEngine(store: DomainResult<EngineStore, string>, pi
 }
 
 /**
- * Keep one note per refusal for the orchestrator of the hook's session, and
- * return what could not be kept. A stdin with no session id names no
- * orchestrator to tell.
+ * Keep a note per refusal for the orchestrator of the hook's session, and
+ * return what could not be kept. Notes are keyed by Agent, so of several
+ * refusals for one Agent the latest is the one that waits. A stdin with no
+ * session id names no orchestrator to tell.
  */
 export function publishEngineRevisionRefusalNotes(input: Readonly<{
   hook: string;
@@ -75,7 +79,22 @@ export function publishEngineRevisionRefusalNotes(input: Readonly<{
   });
 }
 
-/** The CLI's call: note every refusal this process recorded for the hook `hook`, against the process's store. */
-export function noteRecordedEngineRevisionRefusals(hook: string, stdin: string): readonly string[] {
-  return publishEngineRevisionRefusalNotes({ hook, stdin, refusals: takeEngineRevisionRefusals(), store: engineStore() });
+/**
+ * The CLI's call: note `refusals`, which the hook `hook` raised, against the
+ * store this process's environment names. Never throws: a fault while noting
+ * (naming the store, publishing) is returned for stderr like a note that
+ * could not be kept.
+ */
+export function noteEngineRevisionRefusals(
+  hook: string,
+  stdin: string,
+  refusals: readonly EngineRevisionRefusal[],
+  store: () => DomainResult<EngineStore, string> = engineStore,
+): readonly string[] {
+  if (refusals.length === 0) return [];
+  try {
+    return publishEngineRevisionRefusalNotes({ hook, stdin, refusals, store: store() });
+  } catch (error) {
+    return [`[loom] ${hook} was refused for its engine revision, but the orchestrator could not be told: ${error instanceof Error ? error.message : String(error)}`];
+  }
 }

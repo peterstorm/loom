@@ -35,7 +35,7 @@ The directory holding one Materialized Engine per Runtime Revision: `LOOM_ENGINE
 _Avoid_: Engine cache, plugin cache, install directory
 
 **Materialized Engine**:
-A complete, immutable copy of the Loom package at one Runtime Revision in the Engine Store, published by one rename with its marker written last. Under Claude Code, every invocation whose State File is pinned to that revision runs it, wherever the plugin checkout has moved since.
+A complete, immutable copy of the Loom package at one Runtime Revision in the Engine Store, published by one rename with its marker written last. Under Claude Code, every invocation whose State File is pinned to that revision runs it, except an adoption, wherever the plugin checkout has moved since.
 _Avoid_: Snapshot, cached engine, checkout
 
 **Guarded Skill Machine**:
@@ -127,7 +127,7 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - An engine-issued Agent request has exactly one **Agent Request Authority**
 - An engine-issued spawn task carries exactly one bound **Issued Task Identity**, which names at most one **Issuing Run**
 - A Pi-launched mutating CLI process must match the extension's **Runtime Revision**
-- An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists
+- An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists, unless it is an adoption
 - An Agent run is bound to at most one **Guarded Skill Machine**
 - A spawn batch gets exactly one **Spawn Admission** decision
 - A Pi child holds at most one **Write Grant**; a read-only Agent holds none

@@ -11,23 +11,25 @@
  * loads that engine's routed CLI (`cli-main.ts`), in this process, so stdin,
  * argv and the exit code are that engine's.
  *
- * Never a third engine: no pin, a store switched off, or Pi run this
- * package's own `cli-main.ts`; a pinned graph with no copy runs it too, and
- * says so; a copy that cannot be loaded is named on stderr and this
- * package's engine runs. In every case the State File's write boundary still
- * refuses a graph pinned to another revision.
+ * Never a third engine: Pi, a store unnamed or switched off, an adoption, no
+ * graph and no pin run this package's own `cli-main.ts`; a pinned graph with
+ * no copy runs it too, and says so; so does a fault while choosing, named on
+ * stderr; a copy that cannot be loaded is named on stderr and this package's
+ * engine runs. In every case the State File's write boundary still refuses a
+ * graph pinned to another revision.
  */
 
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ENGINE_LAUNCHER_ROOT_VARIABLE, cliMainModule, resolveEngineLaunch, unmaterializedNotice } from "./engine-launch";
+import { ENGINE_LAUNCHER_ROOT_VARIABLE, cliMainModule, launchNotice, resolveEngineLaunch } from "./engine-launch";
 
 const OWN_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
-const launch = resolveEngineLaunch({ env: process.env, cwd: process.cwd(), ownRoot: OWN_ROOT, args: process.argv.slice(2) });
+const launch = resolveEngineLaunch({ env: process.env, cwd: () => process.cwd(), ownRoot: OWN_ROOT, args: process.argv.slice(2) });
 // The engine that runs prints its adoption command against the package this invocation entered.
 process.env[ENGINE_LAUNCHER_ROOT_VARIABLE] = OWN_ROOT;
 
-if (launch.kind === "unmaterialized") process.stderr.write(`${unmaterializedNotice(launch)}\n`);
+const notice = launchNotice(launch);
+if (notice !== null) process.stderr.write(`${notice}\n`);
 
 if (launch.kind === "materialized") {
   try {

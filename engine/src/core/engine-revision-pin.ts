@@ -79,7 +79,11 @@ export function populationEngineRevision(
   return existing ?? (observation.kind === "observed" ? observation.pin : undefined);
 }
 
-/** A graph pinned to one engine revision, met by another: both revisions, as data (loom#245). */
+/**
+ * A graph pinned to one engine revision, met by another: both revisions, as
+ * data (loom#245). The two always differ: `engineRevisionMismatch` mints one
+ * only then, and the refusal note's parse rejects equal revisions.
+ */
 export type EngineRevisionMismatch = Readonly<{ pinned: EngineRevision; running: EngineRevision }>;
 
 /**
@@ -104,12 +108,6 @@ export function renderEngineRevisionWriteRefusal({ pinned, running }: EngineRevi
     "Restore the engine the run was pinned to, or continue on this one with",
     "`helper orchestration adopt-engine-revision --reason \"<why this engine>\"` (recorded in the graph).",
   ].join(" ");
-}
-
-/** Why the running engine may not persist `state`, or null when it may: `engineRevisionMismatch`, rendered. */
-export function engineRevisionWriteRefusal(state: Pick<TaskGraph, "engine_revision">, runningRevision: EngineRevision): string | null {
-  const mismatch = engineRevisionMismatch(state, runningRevision);
-  return mismatch === null ? null : renderEngineRevisionWriteRefusal(mismatch);
 }
 
 export type EngineRevisionAdoptionOutcome =

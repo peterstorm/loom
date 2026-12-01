@@ -56,10 +56,9 @@ export function surfaceStopCheckNotes(raw: unknown, directory?: string, ports: R
   }
   if (agentId !== undefined && agentId !== null && agentId !== "") return passthroughResult();
   const { notes, refusals, faults } = drainStopCheckNotes(sessionId, directory);
-  const held = refusals.length === 0 ? [] : heldEngineRevisionRefusals(refusals, ports.pinAt);
   const unread = faults.length === 0 ? null : `Loom could not read ${faults.length} stop-check note(s): ${faults.join("; ")}`;
   const parts = [
-    held.length === 0 ? null : renderEngineRevisionRefusals(held, ports.adoptCommand()),
+    renderEngineRevisionRefusals(heldEngineRevisionRefusals(refusals, ports.pinAt), ports.adoptCommand()),
     renderStopCheckNotes(notes),
     unread,
   ].filter((part): part is string => part !== null);

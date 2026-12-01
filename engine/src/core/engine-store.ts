@@ -88,10 +88,14 @@ export const materializationMarkerText = (revision: EngineRevision): string => `
 /** Whether a marker's text names `revision`: the copy beside it is complete and is that revision. */
 export const markerNames = (text: string, revision: EngineRevision): boolean => text.trim() === revision;
 
-/** What the launcher reads of a TaskGraph: the revision it is pinned to, if any. */
-export type LaunchPin = Readonly<{ kind: "unpinned" }> | Readonly<{ kind: "pinned"; revision: EngineRevision }>;
+/** What the launcher reads of a TaskGraph: none governs the invocation, or the revision it is pinned to, if any. */
+export type LaunchPin =
+  | Readonly<{ kind: "no-graph" }>
+  | Readonly<{ kind: "unpinned" }>
+  | Readonly<{ kind: "pinned"; revision: EngineRevision }>;
 
 const UNPINNED: LaunchPin = freeze({ kind: "unpinned" as const });
+export const NO_GRAPH: LaunchPin = freeze({ kind: "no-graph" as const });
 
 /**
  * The pin of a State File's parsed JSON. Self-hosted, absent and malformed
@@ -118,36 +122,63 @@ export const launchInvocationOf = (args: readonly string[]): LaunchInvocation =>
   args[0] === "helper" && args[1] === "orchestration" && args[2] === "adopt-engine-revision" ? "adoption" : "ordinary";
 
 /** Why an invocation runs the engine it was started from. */
-export type OwnEngineReason = "pi" | "store-off" | "adoption" | "unpinned" | "is-pinned-copy";
+export type OwnEngineReason =
+  | "pi"
+  | "store-unnamed"
+  | "store-off"
+  | "adoption"
+  | "no-graph"
+  | "unpinned"
+  | "is-pinned-copy";
 
 /** Which engine an invocation runs: its own, or the copy of the revision its graph is pinned to. */
 export type LaunchTarget =
   | Readonly<{ kind: "own"; reason: OwnEngineReason }>
   | Readonly<{ kind: "pinned"; revision: EngineRevision; root: string }>;
 
+const own = (reason: OwnEngineReason): LaunchTarget => freeze({ kind: "own" as const, reason });
+
 /**
- * The launch choice. Pi runs the engine its extension loaded in process (its
- * CLI handshake binds the package root), so it is never redirected. With the
- * store off the invocation runs its own engine. An adoption moves the graph
- * to the engine it was invoked from, so it runs that one. With no pin the
- * invocation runs its own engine; so does the pinned copy itself. Otherwise
- * it runs the pinned copy, if the shell finds it materialized.
+ * The launch choice, every reason in one place. Pi runs the engine its
+ * extension loaded in process (its CLI handshake binds the package root), so
+ * it is never redirected. A store that cannot be named, or is switched off,
+ * runs the invocation's own engine. An adoption moves the graph to the engine
+ * it was invoked from, so it runs that one. With no governing graph or no pin
+ * the invocation runs its own engine; so does the pinned copy itself.
+ * Otherwise it runs the pinned copy, if the shell finds it materialized.
+ *
+ * `pin` is read only once every reason before it has passed, so Pi, a store
+ * that is unnamed or off, and an adoption never read a State File.
  */
 export function launchTarget(input: Readonly<{
   harness: "claude" | "pi";
-  store: EngineStore;
+  store: DomainResult<EngineStore, string>;
   invocation: LaunchInvocation;
-  pin: LaunchPin;
+  pin: () => LaunchPin;
   ownRoot: string;
 }>): LaunchTarget {
-  if (input.harness === "pi") return freeze({ kind: "own" as const, reason: "pi" as const });
-  if (input.store.kind === "off") return freeze({ kind: "own" as const, reason: "store-off" as const });
-  if (input.invocation === "adoption") return freeze({ kind: "own" as const, reason: "adoption" as const });
-  if (input.pin.kind === "unpinned") return freeze({ kind: "own" as const, reason: "unpinned" as const });
-  const root = materializedEngineRoot(input.store.root, input.pin.revision);
-  return root === input.ownRoot
-    ? freeze({ kind: "own" as const, reason: "is-pinned-copy" as const })
-    : freeze({ kind: "pinned" as const, revision: input.pin.revision, root });
+  if (input.harness === "pi") return own("pi");
+  if (!input.store.ok) return own("store-unnamed");
+  const store = input.store.value;
+  if (store.kind === "off") return own("store-off");
+  if (input.invocation === "adoption") return own("adoption");
+  const pin = input.pin();
+  switch (pin.kind) {
+    case "no-graph":
+      return own("no-graph");
+    case "unpinned":
+      return own("unpinned");
+    case "pinned": {
+      const root = materializedEngineRoot(store.root, pin.revision);
+      return root === input.ownRoot ? own("is-pinned-copy") : freeze({ kind: "pinned" as const, revision: pin.revision, root });
+    }
+    default:
+      return assertNever(pin);
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`unreachable: ${JSON.stringify(value)}`);
 }
 
 /** The harness `env` belongs to, by the same signals the engine's config reads. */

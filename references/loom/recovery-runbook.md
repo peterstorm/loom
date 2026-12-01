@@ -44,7 +44,7 @@ When a Wave Gate is blocked by critical findings, your own Edit and Write are bl
 
 ## The engine changed under a live orchestration
 
-An **Engine revision refused** note on an Agent result, or a write refused with "This TaskGraph is pinned to Loom engine revision …", means a hook ran an engine other than the one the TaskGraph is pinned to. Usually the plugin checkout changed and the pinned engine has no materialized copy. Tell the user. With their approval, continue on the running engine (or have them restore the pinned one):
+A note on an Agent result headed "Loom refused to write the TaskGraph", or a write refused with "This TaskGraph is pinned to Loom engine revision …", means a hook ran an engine other than the one the TaskGraph is pinned to. Usually the plugin checkout changed and the pinned engine has no materialized copy. Tell the user. With their approval, continue on the running engine (or have them restore the pinned one):
 
 ```bash
 bun {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-engine-revision --reason "<why this engine>"

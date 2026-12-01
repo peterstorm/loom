@@ -38,8 +38,8 @@ describe("parseEngineRevisionRefusalNote", () => {
 
   it("property: a note survives its sidecar's JSON round trip", () => {
     fc.assert(fc.property(
-      fc.constantFrom(REV_A, REV_B), fc.constantFrom(REV_A, REV_B), fc.option(fc.stringMatching(/^[a-z0-9-]{1,12}$/), { nil: null }), observations,
-      (pinned, running, agentId, pinnedEngine) => {
+      fc.constantFrom([REV_A, REV_B] as const, [REV_B, REV_A] as const), fc.option(fc.stringMatching(/^[a-z0-9-]{1,12}$/), { nil: null }), observations,
+      ([pinned, running], agentId, pinnedEngine) => {
         const original = note({ mismatch: { pinned, running }, agentId, pinnedEngine });
         expect(parseEngineRevisionRefusalNote(JSON.parse(JSON.stringify(original)))).toEqual(original);
       },
@@ -50,6 +50,7 @@ describe("parseEngineRevisionRefusalNote", () => {
     ["a stop-check note", { taskId: "T2", message: "m" }],
     ["another kind", { ...note(), kind: "stop-check" }],
     ["a revision that is no runtime revision", { ...note(), mismatch: { pinned: "HEAD", running: REV_B } }],
+    ["one revision named twice, which is no mismatch", { ...note(), mismatch: { pinned: REV_A, running: REV_A } }],
     ["an empty hook", { ...note(), hook: "" }],
     ["an empty agent id", { ...note(), agentId: "" }],
     ["an unknown pinned-engine kind", { ...note(), pinnedEngine: { kind: "elsewhere", root: "/x" } }],

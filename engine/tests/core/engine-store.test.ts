@@ -13,6 +13,7 @@ import {
   launchPinOf,
   launchTarget,
   markerNames,
+  NO_GRAPH,
   materializationMarkerText,
   materializedEngineRoot,
   retiredStoreEntries,
@@ -22,6 +23,7 @@ import {
   type LaunchPin,
 } from "../../src/core/engine-store";
 import { engineRevisionOf } from "../../src/core/engine-revision-pin";
+import type { DomainResult } from "../../src/core/orchestration-contract";
 
 const REV_A = engineRevisionOf(`sha256:${"a".repeat(64)}`);
 const REV_B = engineRevisionOf(`sha256:${"b".repeat(64)}`);
@@ -82,7 +84,13 @@ describe("launchInvocationOf", () => {
 });
 
 describe("launchTarget", () => {
-  const base = { harness: "claude", store: STORE, invocation: "ordinary", pin: PINNED_A, ownRoot: "/plugins/loom" } as const;
+  const base = {
+    harness: "claude",
+    store: { ok: true, value: STORE },
+    invocation: "ordinary",
+    pin: () => PINNED_A,
+    ownRoot: "/plugins/loom",
+  } as const;
 
   it("runs the pinned copy of a pinned graph", () => {
     expect(launchTarget(base)).toEqual({ kind: "pinned", revision: REV_A, root: materializedEngineRoot(STORE.root, REV_A) });
@@ -90,12 +98,31 @@ describe("launchTarget", () => {
 
   it.each([
     ["Pi, whose CLI handshake binds the loaded package", { harness: "pi" }, "pi"],
-    ["a store switched off", { store: { kind: "off" } }, "store-off"],
+    ["a store that names no directory", { store: { ok: false, error: "relative" } }, "store-unnamed"],
+    ["a store switched off", { store: { ok: true, value: { kind: "off" } } }, "store-off"],
     ["an adoption, which moves the graph to the engine it was invoked from", { invocation: "adoption" }, "adoption"],
-    ["an unpinned graph", { pin: { kind: "unpinned" } }, "unpinned"],
+    ["no governing graph", { pin: () => NO_GRAPH }, "no-graph"],
+    ["an unpinned graph", { pin: (): LaunchPin => ({ kind: "unpinned" }) }, "unpinned"],
     ["the pinned copy itself", { ownRoot: materializedEngineRoot(STORE.root, REV_A) }, "is-pinned-copy"],
   ] as const)("runs its own engine for %s", (_label, override, reason) => {
     expect(launchTarget({ ...base, ...override })).toEqual({ kind: "own", reason });
+  });
+
+  it("property: reads the graph's pin exactly when no reason before it decided", () => {
+    const stores = fc.constantFrom<DomainResult<EngineStore, string>>(
+      { ok: true, value: STORE }, { ok: true, value: { kind: "off" } }, { ok: false, error: "relative" },
+    );
+    const pins = fc.constantFrom<LaunchPin>(PINNED_A, NO_GRAPH, { kind: "unpinned" });
+    fc.assert(fc.property(
+      fc.constantFrom("claude" as const, "pi" as const), stores, fc.constantFrom("ordinary" as const, "adoption" as const), pins,
+      (harness, store, invocation, pin) => {
+        let reads = 0;
+        const target = launchTarget({ harness, store, invocation, pin: () => { reads += 1; return pin; }, ownRoot: "/plugins/loom" });
+        const decidedBefore = target.kind === "own" && ["pi", "store-unnamed", "store-off", "adoption"].includes(target.reason);
+        expect(reads).toBe(decidedBefore ? 0 : 1);
+        expect(decidedBefore).toBe(harness === "pi" || !store.ok || store.value.kind === "off" || invocation === "adoption");
+      },
+    ));
   });
 });
 

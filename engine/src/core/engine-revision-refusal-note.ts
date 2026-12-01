@@ -17,6 +17,7 @@
 import { match } from "ts-pattern";
 import { RESERVATION_GRACE_MS } from "./validate-task-execution";
 import { isEngineRevision, type EngineRevisionMismatch } from "./engine-revision-pin";
+import type { EngineRevision } from "../types";
 
 /** What the refusing hook knew of the pinned engine's materialized copy (ADR-0115). */
 export type PinnedEngineObservation =
@@ -60,7 +61,8 @@ export function parseEngineRevisionRefusalNote(raw: unknown): EngineRevisionRefu
   const { hook, agentId, statePath, mismatch } = raw;
   if (!nonEmpty(hook) || !nonEmpty(statePath) || !(agentId === null || nonEmpty(agentId)) || !isFields(mismatch)) return null;
   const { pinned, running } = mismatch;
-  if (!isEngineRevision(pinned) || !isEngineRevision(running)) return null;
+  // Equal revisions are no mismatch: no refusal ever wrote one.
+  if (!isEngineRevision(pinned) || !isEngineRevision(running) || pinned === running) return null;
   const pinnedEngine = parsePinnedEngine(raw.pinnedEngine);
   if (pinnedEngine === null) return null;
   return Object.freeze({
@@ -75,7 +77,7 @@ export function parseEngineRevisionRefusalNote(raw: unknown): EngineRevisionRefu
 
 /** The pin a refused graph carries when its note is drained. */
 export type PinAtDrain =
-  | Readonly<{ kind: "pinned"; revision: string }>
+  | Readonly<{ kind: "pinned"; revision: EngineRevision }>
   /** Unpinned, self-hosted, or no graph at the path any more. */
   | Readonly<{ kind: "unpinned" }>
   /** The graph could not be read: keep the note, it may still hold. */

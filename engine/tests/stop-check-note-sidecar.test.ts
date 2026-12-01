@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -78,10 +78,43 @@ describe("stop-check note sidecars", () => {
     expect(publishEngineRevisionRefusalNote("s", refusal, dir)).toEqual({ ok: true });
     expect(readdirSync(dir).sort()).toEqual([
       "s.agent-1.stop-check-note.json",
-      "s.engine-revision-agent-1.stop-check-note.json",
+      "s.engine-revision.agent-agent-1.stop-check-note.json",
     ]);
-    expect(engineRevisionRefusalNotePath("s", null, dir)).toBe(join(dir, "s.engine-revision-orchestrator.stop-check-note.json"));
+    expect(engineRevisionRefusalNotePath("s", null, dir)).toBe(join(dir, "s.engine-revision.orchestrator.stop-check-note.json"));
     expect(drainStopCheckNotes("s", dir)).toEqual({ notes: [{ taskId: "T2", message: "timed out" }], refusals: [refusal], faults: [] });
+  });
+
+  it("never lets an Agent's stop-check note and a refusal note share a sidecar, whatever the Agent is called", () => {
+    const dir = directory();
+    for (const agentId of ["engine-revision-agent-1", "engine-revision.orchestrator", "orchestrator", "agent-orchestrator"]) {
+      expect(stopCheckNotePath("s", agentId, dir)).not.toBe(engineRevisionRefusalNotePath("s", agentId, dir));
+      expect(stopCheckNotePath("s", agentId, dir)).not.toBe(engineRevisionRefusalNotePath("s", null, dir));
+    }
+    expect(engineRevisionRefusalNotePath("s", "orchestrator", dir)).not.toBe(engineRevisionRefusalNotePath("s", null, dir));
+  });
+
+  it("tags each note it writes, and reads a sidecar written before the tag as a stop-check note", () => {
+    const dir = directory();
+    publishStopCheckNote("s", "tagged", { taskId: "T1", message: "now" }, dir);
+    expect(JSON.parse(readFileSync(stopCheckNotePath("s", "tagged", dir), "utf8"))).toEqual({ kind: "stop-check", taskId: "T1", message: "now" });
+    writeFileSync(stopCheckNotePath("s", "untagged", dir), JSON.stringify({ taskId: "T2", message: "before the tag" }));
+    expect(drainStopCheckNotes("s", dir)).toEqual({
+      notes: [{ taskId: "T1", message: "now" }, { taskId: "T2", message: "before the tag" }], refusals: [], faults: [],
+    });
+  });
+
+  it("names a sidecar of a kind it does not know, or a refusal note naming one revision twice, as a fault", () => {
+    const dir = directory();
+    writeFileSync(stopCheckNotePath("s", "future", dir), JSON.stringify({ kind: "a-later-note", taskId: "T1", message: "m" }));
+    const same = engineRevisionOf(`sha256:${"a".repeat(64)}`);
+    writeFileSync(engineRevisionRefusalNotePath("s", "agent-1", dir), JSON.stringify({
+      kind: "engine-revision-refused", hook: "h/x", agentId: "agent-1", statePath: "/g",
+      mismatch: { pinned: same, running: same }, pinnedEngine: { kind: "store-off" },
+    }));
+    const drained = drainStopCheckNotes("s", dir);
+    expect(drained).toMatchObject({ notes: [], refusals: [] });
+    expect(drained.faults).toHaveLength(2);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it("a missing directory drains nothing; an unwritable one refuses the publish with its reason", () => {

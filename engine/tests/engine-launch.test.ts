@@ -3,11 +3,13 @@
  * The choice reads only the governing graph's pin and the copy's marker, and
  * every fault runs the invocation's own engine, never a third.
  */
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
+import { findTaskGraphPathFrom } from "../src/config";
 import { engineRevisionOf } from "../src/core/engine-revision-pin";
 import {
   ENGINE_LAUNCHER_ROOT_VARIABLE,
@@ -17,7 +19,7 @@ import {
   materializedEngineRoot,
 } from "../src/core/engine-store";
 import { canonicalTaskGraphPath } from "../src/core/engine-owned-paths";
-import { cliMainModule, launchTaskGraphPath, resolveEngineLaunch } from "../src/engine-launch";
+import { cliMainModule, launchNotice, launchTaskGraphPath, resolveEngineLaunch } from "../src/engine-launch";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 
 const REV_A = engineRevisionOf(`sha256:${"a".repeat(64)}`);
@@ -60,7 +62,7 @@ function storeWith(revision: typeof REV_A, cliMain = "", markerRevision = revisi
 }
 
 const launch = (env: Record<string, string>, cwd: string, args: readonly string[] = ["subagent-stop", "dispatch"], ownRoot = "/plugins/loom") =>
-  resolveEngineLaunch({ env, cwd, ownRoot, args, nowMs: NOW });
+  resolveEngineLaunch({ env, cwd: () => cwd, ownRoot, args, nowMs: NOW });
 
 describe("launchTaskGraphPath", () => {
   it("takes an existing LOOM_STATE_PATH, and only an existing one", () => {
@@ -88,6 +90,65 @@ describe("launchTaskGraphPath", () => {
     writeFileSync(join(worktree, ".git"), "gitdir: /elsewhere");
     expect(launchTaskGraphPath({}, worktree)).toBeNull();
   });
+
+  it("never skips an unreadable State File for another: it governs, as it does for the engine (fail closed)", () => {
+    if (process.getuid?.() === 0) return; // root reads through any mode
+    const root = project(REV_A);
+    const nested = join(root, "packages", "app");
+    const blocked = join(nested, ".claude");
+    mkdirSync(join(blocked, "state"), { recursive: true });
+    writeFileSync(join(nested, canonicalTaskGraphPath(".claude")), "{}");
+    chmodSync(blocked, 0o000);
+    try {
+      expect(launchTaskGraphPath({}, nested)).toBe(join(nested, canonicalTaskGraphPath(".claude")));
+      expect(launch({ LOOM_ENGINE_STORE: storeWith(REV_A) }, nested)).toEqual({ kind: "own", reason: "unpinned" });
+    } finally {
+      chmodSync(blocked, 0o755);
+    }
+  });
+});
+
+describe("the State File the launcher and the engine govern by", () => {
+  /** Run `body` with the engine's view of the environment the launcher's `{}` stands for: Claude Code, no override. */
+  function asClaudeCodeWithoutOverride<T>(body: () => T): T {
+    const names = ["PI_CODING_AGENT", "PI_CODING_AGENT_DIR", "LOOM_STATE_PATH"] as const;
+    const saved = names.map((name) => [name, process.env[name]] as const);
+    for (const name of names) delete process.env[name];
+    try {
+      return body();
+    } finally {
+      for (const [name, value] of saved) if (value !== undefined) process.env[name] = value;
+    }
+  }
+
+  it("property: over generated trees, the launcher picks the graph config.ts findTaskGraphPathFrom picks, or none where it would create one", () => {
+    const layouts = fc.record({
+      depth: fc.integer({ min: 0, max: 3 }),
+      atCwd: fc.boolean(),
+      between: fc.boolean(),
+      atRoot: fc.boolean(),
+      innerRepository: fc.boolean(),
+    });
+    asClaudeCodeWithoutOverride(() => fc.assert(fc.property(layouts, ({ depth, atCwd, between, atRoot, innerRepository }) => {
+      const root = temp("loom-launch-parity-");
+      execFileSync("git", ["init", "--quiet"], { cwd: root });
+      const chain = Array.from({ length: depth }, (_, index) => `d${index}`);
+      const cwd = join(root, ...chain);
+      mkdirSync(cwd, { recursive: true });
+      if (innerRepository && depth > 0) execFileSync("git", ["init", "--quiet"], { cwd });
+      const plant = (directory: string): void => {
+        const path = join(directory, canonicalTaskGraphPath(".claude"));
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "{}");
+      };
+      if (atCwd) plant(cwd);
+      if (between && depth > 1) plant(join(root, "d0"));
+      if (atRoot) plant(root);
+
+      const engine = findTaskGraphPathFrom(cwd);
+      expect(launchTaskGraphPath({}, cwd)).toBe(existsSync(engine) ? engine : null);
+    }), { numRuns: 40 }));
+  }, 60_000);
 });
 
 describe("resolveEngineLaunch", () => {
@@ -128,17 +189,36 @@ describe("resolveEngineLaunch", () => {
       .toEqual({ kind: "own", reason: "is-pinned-copy" });
   });
 
-  it("refreshes the copy's last use, at most once per refresh interval", () => {
+  it("is its own outcome when choosing fails, carrying the cause, and is never mistaken for no graph", () => {
+    const store = storeWith(REV_A);
+    expect(resolveEngineLaunch({
+      env: { LOOM_ENGINE_STORE: store }, cwd: () => { throw new Error("the working directory is gone"); }, ownRoot: "/plugins/loom", args: [],
+    })).toEqual({ kind: "own", reason: "launch-fault", cause: "the working directory is gone" });
+    const hostile = new Proxy<Record<string, string>>({}, { get: () => { throw new Error("environment unreadable"); } });
+    expect(resolveEngineLaunch({ env: hostile, cwd: () => project(REV_A), ownRoot: "/plugins/loom", args: [] }))
+      .toEqual({ kind: "own", reason: "launch-fault", cause: "environment unreadable" });
+  });
+
+  it("refreshes the copy's last use when it runs it (the throttle is engine-store-observation's)", () => {
     const store = storeWith(REV_A);
     const marker = join(materializedEngineRoot(store, REV_A), ENGINE_MATERIALIZATION_MARKER);
     const old = new Date(NOW - 2 * ENGINE_USE_REFRESH_MS);
     utimesSync(marker, old, old);
     launch({ LOOM_ENGINE_STORE: store }, project(REV_A));
     expect(statSync(marker).mtimeMs).toBe(NOW);
-    const recent = new Date(NOW - ENGINE_USE_REFRESH_MS / 2);
-    utimesSync(marker, recent, recent);
-    launch({ LOOM_ENGINE_STORE: store }, project(REV_A));
-    expect(statSync(marker).mtimeMs).toBe(recent.getTime());
+  });
+});
+
+describe("launchNotice", () => {
+  it("speaks for a missing copy and a fault while choosing, and is silent otherwise", () => {
+    expect(launchNotice({ kind: "unmaterialized", revision: REV_A, root: "/s/a" }))
+      .toContain(`pinned to engine ${REV_A}, but no materialized copy exists at /s/a`);
+    expect(launchNotice({ kind: "own", reason: "launch-fault", cause: "EMFILE" }))
+      .toContain("could not be chosen (EMFILE); running the plugin checkout");
+    expect(launchNotice({ kind: "materialized", revision: REV_A, root: "/s/a" })).toBeNull();
+    for (const reason of ["pi", "store-unnamed", "store-off", "adoption", "no-graph", "unpinned", "is-pinned-copy"] as const) {
+      expect(launchNotice({ kind: "own", reason })).toBeNull();
+    }
   });
 });
 

@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { STOP_CHECK_NOTES_HEADING } from "../../../src/core/stop-check-note";
-import { surfaceStopCheckNotes } from "../../../src/handlers/post-tool-use/surface-stop-check-notes";
+import { graphPinAt, surfaceStopCheckNotes } from "../../../src/handlers/post-tool-use/surface-stop-check-notes";
 import { publishStopCheckNote, stopCheckNotePath } from "../../../src/stop-check-note-sidecar";
 
 const temporary: string[] = [];
@@ -109,5 +109,34 @@ describe("surface-stop-check-notes.sh", () => {
     const { status, stdout } = runShim({ LOOM_SUBAGENT_DIR: dir });
     expect(status).toBe(0);
     expect(JSON.parse(stdout)).toEqual({ systemMessage: expect.stringContaining("runtime unavailable") });
+  });
+});
+
+describe("graphPinAt (loom#245)", () => {
+  const REVISION = `sha256:${"a".repeat(64)}`;
+  const graphAt = (body: string | null): string => {
+    const path = join(directory("loom-pin-at-"), ".claude", "state", "active_task_graph.json");
+    mkdirSync(dirname(path), { recursive: true });
+    if (body !== null) writeFileSync(path, body);
+    return path;
+  };
+  const graph = (engine_revision?: unknown): string => JSON.stringify({
+    current_phase: "specify", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null, tasks: [], wave_gates: {},
+    ...(engine_revision === undefined ? {} : { engine_revision }),
+  });
+
+  it("reads the pin the graph carries now", () => {
+    expect(graphPinAt(graphAt(graph({ schemaVersion: 1, kind: "pinned", revision: REVISION, adoptions: [] }))))
+      .toEqual({ kind: "pinned", revision: REVISION });
+  });
+
+  it("calls a self-hosted, pre-pin or archived graph unpinned", () => {
+    expect(graphPinAt(graphAt(graph({ schemaVersion: 1, kind: "self-hosted" })))).toEqual({ kind: "unpinned" });
+    expect(graphPinAt(graphAt(graph()))).toEqual({ kind: "unpinned" });
+    expect(graphPinAt(graphAt(null))).toEqual({ kind: "unpinned" });
+  });
+
+  it("calls a graph it cannot parse unreadable, so its note is held", () => {
+    expect(graphPinAt(graphAt("{not json"))).toEqual({ kind: "unreadable" });
   });
 });

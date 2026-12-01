@@ -1,12 +1,14 @@
 /**
  * The routed CLI for all loom hooks and helpers. Every invocation enters
  * through `cli.ts`, the engine launcher (ADR-0115), which loads this module
- * from the engine the invocation's TaskGraph is pinned to:
+ * from the pinned graph's materialized engine when one exists, and from the
+ * entered package otherwise:
  * `bun cli.ts <hook-type> <handler-name> [extra-args...]`.
  *
  * Reads stdin (JSON from Claude Code), dynamic-imports handler, maps HookResult to exit code.
- * On a harness hook route, every engine-revision refusal the handler raised
- * also becomes a note for the orchestrating model (loom#245).
+ * The handler runs inside an engine-revision refusal scope; on a harness hook
+ * route every refusal it raised, whether it returned or threw, also becomes a
+ * note for the orchestrating model (loom#245).
  */
 
 import { exitAfterFlush } from "./utils/exit-after-flush";
@@ -20,7 +22,8 @@ import { resolveInitialState } from "./phase-init";
 import { KNOWN_HANDLERS, failureExitCode, piRuntimeHandshakeRequired, routeConsumesStdin } from "./handler-routes";
 import { captureLoomRuntimeIdentity, piCliMutationCompatibility } from "./runtime-compatibility";
 import { assertAnchoredFilesystemPlatformSupported } from "./utils/no-follow-fs";
-import { noteRecordedEngineRevisionRefusals } from "./engine-revision-refusal-notes";
+import { collectEngineRevisionRefusals, type EngineRevisionRefusal } from "./engine-revision-refusal";
+import { noteEngineRevisionRefusals } from "./engine-revision-refusal-notes";
 
 /**
  * Failure polarity for the top-level catch, derived from argv BEFORE
@@ -171,26 +174,24 @@ async function main() {
   const module = await import(modulePath) as { default: HookHandler };
 
   const stdin = await stdinPromise;
-  const result = await module.default(stdin, extraArgs);
-  noteEngineRevisionRefusals(stdin);
-  resultToExit(result);
+  const { settled, refusals } = await collectEngineRevisionRefusals(() => module.default(stdin, extraArgs));
+  if (hookType !== "helper") tellOrchestrator(`${hookType}/${handlerName}`, stdin, refusals);
+  if (!settled.ok) throw settled.error;
+  resultToExit(settled.value);
 }
 
 /**
  * A harness hook the State File refused for its engine revision tells the
- * orchestrator (loom#245); a helper's caller already reads the refusal on
- * its stderr. Total: a note that could not be kept is named on stderr.
+ * orchestrator (loom#245), before the hook's own result or crash is reported;
+ * a helper's caller already reads the refusal on its stderr. Never throws: a
+ * note that could not be kept is named on stderr.
  */
-function noteEngineRevisionRefusals(stdin: string): void {
-  const [hookType, handlerName] = process.argv.slice(2);
-  if (hookType === undefined || handlerName === undefined || hookType === "helper") return;
-  for (const fault of noteRecordedEngineRevisionRefusals(`${hookType}/${handlerName}`, stdin)) {
-    process.stderr.write(`${fault}\n`);
-  }
+function tellOrchestrator(hook: string, stdin: string, refusals: readonly EngineRevisionRefusal[]): void {
+  for (const fault of noteEngineRevisionRefusals(hook, stdin, refusals)) process.stderr.write(`${fault}\n`);
 }
 
-main().catch(async (err) => {
+// The failure exit is the last word: nothing here can throw before it.
+main().catch((err) => {
   process.stderr.write(`Hook error: ${err?.message ?? err}\n`);
-  noteEngineRevisionRefusals(await stdinPromise.catch(() => ""));
   exitAfterFlush(FAILURE_EXIT_CODE);
 });

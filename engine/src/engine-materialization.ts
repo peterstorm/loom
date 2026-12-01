@@ -32,9 +32,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, sep } from "node:path";
@@ -47,10 +45,9 @@ import {
   stagingDirectoryName,
   type EngineRevision,
   type EngineStore,
-  type StoreEntry,
 } from "./core/engine-store";
 import type { DomainResult } from "./core/orchestration-contract";
-import { engineStore, isMaterialized } from "./engine-launch";
+import { engineStore, isMaterialized, refreshLastUse, storeEntries } from "./engine-store-observation";
 import { captureLoomRuntimeIdentity } from "./runtime-compatibility";
 
 /** What one materialization did. */
@@ -97,26 +94,6 @@ function copyTree(source: string, target: string, depth: number, insideNodeModul
   }
 }
 
-/** The store's entries with their last use: a copy's marker mtime, else the directory's own. */
-function storeEntries(storeRoot: string): readonly StoreEntry[] {
-  return readdirSync(storeRoot).flatMap((name): StoreEntry[] => {
-    const path = join(storeRoot, name);
-    try {
-      const marker = join(path, ENGINE_MATERIALIZATION_MARKER);
-      const lastUsedMs = (() => {
-        try {
-          return statSync(marker).mtimeMs;
-        } catch {
-          return lstatSync(path).mtimeMs;
-        }
-      })();
-      return [Object.freeze({ name, lastUsedMs })];
-    } catch {
-      return []; // gone already: a concurrent retirement took it
-    }
-  });
-}
-
 /** Remove what the retirement policy names, keeping `keep`. Best effort: what fails stays for the next pass. */
 function retire(storeRoot: string, keep: string, nowMs: number): readonly string[] {
   try {
@@ -134,26 +111,21 @@ function retire(storeRoot: string, keep: string, nowMs: number): readonly string
   }
 }
 
-/** Refresh a reused copy's last use, as a launch does. Best effort. */
-function touchMarker(root: string, nowMs: number): void {
-  try {
-    const now = new Date(nowMs);
-    utimesSync(join(root, ENGINE_MATERIALIZATION_MARKER), now, now);
-  } catch {
-    // Only the retention clock did not move.
-  }
-}
+/** Publish a staged copy at its revision's root: one rename, which fails while another copy holds the root. */
+export type PublishCopy = (staged: string, root: string) => void;
 
 /**
  * Make the copy of the package at `packageRoot` for `revision` in `store`,
  * or reuse the one there. `revision` is the running engine's own: the copy
- * is proved against it before it is published.
+ * is proved against it before it is published. `publish` is the rename that
+ * makes it visible.
  */
 export function materializeEngine(input: Readonly<{
   packageRoot: string;
   revision: EngineRevision;
   store: DomainResult<EngineStore, string>;
   nowMs?: number;
+  publish?: PublishCopy;
 }>): EngineMaterialization {
   const nowMs = input.nowMs ?? Date.now();
   if (!input.store.ok) return Object.freeze({ kind: "store-unnamed" as const, reason: input.store.error });
@@ -164,7 +136,7 @@ export function materializeEngine(input: Readonly<{
   const retireOthers = (): readonly string[] => retire(storeRoot, revisionDirectoryName(input.revision), nowMs);
 
   if (isMaterialized(root, input.revision)) {
-    touchMarker(root, nowMs);
+    refreshLastUse(root, nowMs);
     return Object.freeze({ kind: "present" as const, root, retired: retireOthers() });
   }
 
@@ -187,7 +159,7 @@ export function materializeEngine(input: Readonly<{
     }
     writeFileSync(join(staged, ENGINE_MATERIALIZATION_MARKER), materializationMarkerText(input.revision), { flag: "wx", mode: 0o444 });
     try {
-      renameSync(staged, root);
+      (input.publish ?? renameSync)(staged, root);
       staged = null;
     } catch (error) {
       const code = errnoCode(error);

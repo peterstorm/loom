@@ -171,6 +171,12 @@
           ],
           "reason": "pure path math: the project root and runs root beside a canonical State File"
         },
+        "engine/src/core/state-file-location.ts": {
+          "allow": [
+            "node:path"
+          ],
+          "reason": "pure path math: State File candidates resolved under a working directory and joined to a repository root; presence and the root are injected probes"
+        },
         "engine/src/core/phase-artifact-paths.ts": {
           "allow": [
             "node:path"
@@ -511,11 +517,12 @@
     },
     {
       "module": "engine/src/cli-main.ts",
-      "description": "The routed CLI: maps argv to a handler through the routing table and leaves the orchestrator a note for every engine-revision refusal a hook raised. Imports the routing table, phase init, runtime compatibility, the refusal notes, the type barrel, the exit that waits for its output to drain, the no-follow filesystem primitives, node builtins and ts-pattern.",
+      "description": "The routed CLI: maps argv to a handler through the routing table, runs the handler inside an engine-revision refusal scope and leaves the orchestrator a note for every refusal a hook raised. Imports the routing table, phase init, runtime compatibility, the refusal scope and its notes, the type barrel, the exit that waits for its output to drain, the no-follow filesystem primitives, node builtins and ts-pattern.",
       "allow": [
         "engine/src/handler-routes",
         "engine/src/phase-init",
         "engine/src/runtime-compatibility",
+        "engine/src/engine-revision-refusal",
         "engine/src/engine-revision-refusal-notes",
         "engine/src/types",
         "engine/src/utils/exit-after-flush",
@@ -527,7 +534,17 @@
     },
     {
       "module": "engine/src/engine-launch.ts",
-      "description": "The engine launcher shell (ADR-0115): finds the TaskGraph an invocation governs, reads its pin and names the materialized engine to run. Runs before any other engine module loads, so it imports only the pure core and node builtins.",
+      "description": "The engine launcher shell (ADR-0115): finds the TaskGraph an invocation governs, reads its pin and names the materialized engine to run. Runs before any other engine module loads, so it imports only the pure core, the store observation (itself core and node builtins only) and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "engine/src/engine-store-observation",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/engine-store-observation.ts",
+      "description": "What the engine store holds, observed (ADR-0115): names the store, reads a copy's completion marker and keeps its last-use clock. The launcher loads it before any other engine module, so it imports only the pure core and node builtins.",
       "allow": [
         "engine/src/core/",
         "node:"
@@ -536,10 +553,10 @@
     },
     {
       "module": "engine/src/engine-materialization.ts",
-      "description": "The engine store shell (ADR-0115): copies the running package into the store under its revision, proves the copy's revision, publishes it whole and retires unused copies. Imports the core, the launcher's store observation, runtime compatibility, node builtins and ts-pattern.",
+      "description": "The engine store's writer (ADR-0115): copies the running package into the store under its revision, proves the copy's revision, publishes it whole and retires unused copies. Imports the core, the store observation, runtime compatibility, node builtins and ts-pattern.",
       "allow": [
         "engine/src/core/",
-        "engine/src/engine-launch",
+        "engine/src/engine-store-observation",
         "engine/src/runtime-compatibility",
         "node:",
         "ts-pattern"
@@ -547,21 +564,22 @@
       "deny": []
     },
     {
-      "module": "engine/src/engine-revision-refusal-record.ts",
-      "description": "The process-scoped record of engine-revision refusals the State File's write boundary raised (loom#245). Imports the core only.",
+      "module": "engine/src/engine-revision-refusal.ts",
+      "description": "The State File write boundary's engine-revision refusal (loom#245): the typed error it throws, and the refusal scope a shell opens around a handler to collect every refusal the handler's writes raised. Imports the core and node builtins.",
       "allow": [
-        "engine/src/core/"
+        "engine/src/core/",
+        "node:"
       ],
       "deny": []
     },
     {
       "module": "engine/src/engine-revision-refusal-notes.ts",
-      "description": "The hook boundary's refusal notes (loom#245): turns each recorded engine-revision refusal into a note on the stop-check note channel. Imports the core, the refusal record, the note sidecar, the launcher's store observation and node builtins.",
+      "description": "The hook boundary's refusal notes (loom#245): turns each engine-revision refusal a hook's scope collected into a note on the stop-check note channel. Imports the core, the refusal type, the note sidecar, the store observation and node builtins.",
       "allow": [
         "engine/src/core/",
-        "engine/src/engine-revision-refusal-record",
+        "engine/src/engine-revision-refusal",
         "engine/src/stop-check-note-sidecar",
-        "engine/src/engine-launch",
+        "engine/src/engine-store-observation",
         "node:"
       ],
       "deny": []
@@ -637,13 +655,13 @@
     },
     {
       "module": "engine/src/state-manager.ts",
-      "description": "The protected state writer: the one module that writes task-graph state. Imports config, the core, the machine, runtime compatibility, the engine-revision refusal record, the wire codec, the type barrel, the no-follow filesystem primitives and node builtins.",
+      "description": "The protected state writer: the one module that writes task-graph state. Imports config, the core, the machine, runtime compatibility, the engine-revision refusal it raises, the wire codec, the type barrel, the no-follow filesystem primitives and node builtins.",
       "allow": [
         "engine/src/config",
         "engine/src/core/",
         "engine/src/machine",
         "engine/src/runtime-compatibility",
-        "engine/src/engine-revision-refusal-record",
+        "engine/src/engine-revision-refusal",
         "engine/src/state-file-wire",
         "engine/src/types",
         "engine/src/utils/no-follow-fs",

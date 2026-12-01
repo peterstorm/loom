@@ -392,6 +392,33 @@ describe("populate-task-graph — protected verification manifest authority", ()
     expect(stderr.join("")).toContain("is materialized at /store/copy");
   });
 
+  it("materializes nothing for a self-hosted graph, which runs the checkout (ADR-0115)", async () => {
+    const dir = tempDir();
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const plan = modelFreePlan(dir);
+    const statePath = writeState(dir, plan, [], { engine_revision: { schemaVersion: 1, kind: "self-hosted" } }, "custom", false);
+    writeManifest(dir);
+    process.chdir(dir);
+    let materializations = 0;
+    const handler = createPopulateTaskGraphHandler(undefined, () => {
+      materializations += 1;
+      return () => ({ kind: "materialized", root: "/store/copy", retired: [] });
+    });
+    const stderr: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    try {
+      expect((await handler(decomposeJson(plan), [])).kind).toBe("passthrough");
+    } finally {
+      spy.mockRestore();
+    }
+    expect((JSON.parse(stateBytes(statePath)) as TaskGraph).engine_revision).toEqual({ schemaVersion: 1, kind: "self-hosted" });
+    expect(materializations).toBe(0);
+    expect(stderr.join("")).not.toContain("materialized");
+  });
+
   it("records self-hosted when the repository holds the engine package, a pin otherwise (loom#198, Cause 4)", () => {
     const revision = `sha256:${"e".repeat(64)}`;
     expect(observeEngineRevision({ kind: "repository", root: "/work/loom" }, { packageRoot: "/work/loom", revision }))

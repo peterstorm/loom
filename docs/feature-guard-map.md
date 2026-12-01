@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 639 src files / ~175.3k lines TS; `engine/tests/` holds 983 TS files / ~271.0k lines (fixtures and helpers included), of which 859 test files are executed (835 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 641 src files / ~175.5k lines TS; `engine/tests/` holds 985 TS files / ~271.5k lines (fixtures and helpers included), of which 861 test files are executed (837 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
@@ -121,12 +121,14 @@ Fail-closed on crash.
 `bun engine/src/cli.ts <hook-type> <handler>`. Facts:
 
 - **It is a launcher (ADR-0115).** Before any other engine module loads it reads the
-  governing Claude Code State File's pin (`engine-launch.ts`: `LOOM_STATE_PATH`, else the
-  working directory's State File, else its repository root's) and, when the Engine Store
+  governing Claude Code State File's pin (`engine-launch.ts`, by the engine's own rule in
+  `core/state-file-location.ts`: `LOOM_STATE_PATH` alone when set, else the working
+  directory's State File, else its repository root's) and, when the Engine Store
   holds a complete copy of that revision, imports that copy's routed CLI
-  (`cli-main.ts`) in process. Pi, the store switched off, an adoption, no pin, a missing
-  copy (said on stderr) and a copy that fails to load (named on stderr) run this
-  package's own `cli-main.ts`. *Why:* the plugin path is a moving checkout; a pinned graph's
+  (`cli-main.ts`) in process. Pi, a store unnamed or switched off, an adoption, no graph,
+  no pin, a missing copy (said on stderr), a fault while choosing (`launch-fault`, named on
+  stderr) and a copy that fails to load (named on stderr) run this package's own
+  `cli-main.ts`. *Why:* the plugin path is a moving checkout; a pinned graph's
   hooks must keep running the engine it was populated on. The facts below are `cli-main.ts`'s.
 
 - **Failure polarity is derived from argv before anything can throw**
@@ -162,10 +164,13 @@ Fail-closed on crash.
   only the operator's terminal. Population and adoption now materialize the running package
   in the Engine Store (`engine-materialization.ts`: staged copy, `node_modules` hardlinked,
   runtime revision proved, marker last, one rename; 14-day retention), and the `cli.ts`
-  launcher runs it for the pinned graph under Claude Code. Every refusal is recorded at the
-  write boundary; after a harness hook `cli-main.ts` publishes it as a note that
+  launcher runs it for the pinned graph under Claude Code. The write boundary throws each
+  refusal as a typed error; `cli-main.ts` runs every handler in a refusal scope that collects
+  them even when the handler swallowed the throw, and after a harness hook publishes them as
+  notes (one per Agent, latest wins) that
   `surface-stop-check-notes` renders on the orchestrator's next Task/Agent result, with both
-  revisions and the exact adoption command. Pi is not redirected (#226, open).
+  revisions and the exact adoption command. Pi is not redirected (#226, open); its refusals
+  reach the parent in the subagent tool result as processing errors.
 
 ### 4.2 The spawn gates (PreToolUse on `Task|Agent|subagent`)
 
@@ -986,8 +991,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **859 executed test files / ~271.0k lines** — 835 under `engine/tests/` (983 TS files there
-  including fixtures and helpers; core 325 test files, handlers 192, pi 50,
+- **861 executed test files / ~271.5k lines** — 837 under `engine/tests/` (985 TS files there
+  including fixtures and helpers; core 326 test files, handlers 192, pi 50,
   linter 47, orchestration 40, utils 35, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).

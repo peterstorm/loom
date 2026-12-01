@@ -4,7 +4,22 @@
  * retires copies no launch has used.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,7 +33,7 @@ import {
 } from "../src/core/engine-store";
 import type { DomainResult } from "../src/core/orchestration-contract";
 import { materializationNotice, materializeEngine } from "../src/engine-materialization";
-import { isMaterialized } from "../src/engine-launch";
+import { isMaterialized } from "../src/engine-store-observation";
 import { captureLoomRuntimeIdentity } from "../src/runtime-compatibility";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 
@@ -112,6 +127,64 @@ describe("materializeEngine", () => {
     const revision = engineRevisionOf(captureLoomRuntimeIdentity(pkg).revision);
     expect(materializeEngine({ packageRoot: pkg, revision, store: at(join(pkg, "store")), nowMs: NOW }))
       .toMatchObject({ kind: "failed", reason: expect.stringContaining("which it would copy into itself") });
+  });
+
+  it("refuses a package inside the store, publishing nothing", () => {
+    const store = temp("loom-materialize-store-");
+    const pkg = join(store, "checkout");
+    cpSync(fakePackage(), pkg, { recursive: true, verbatimSymlinks: true });
+    const revision = engineRevisionOf(captureLoomRuntimeIdentity(pkg).revision);
+    expect(materializeEngine({ packageRoot: pkg, revision, store: at(store), nowMs: NOW }))
+      .toMatchObject({ kind: "failed", reason: expect.stringContaining("lies inside the engine store") });
+    expect(readdirSync(store)).toEqual(["checkout"]);
+  });
+
+  it("yields the copy a concurrent materialization published first, and leaves no staging behind", () => {
+    const pkg = fakePackage();
+    const store = temp("loom-materialize-store-");
+    const revision = engineRevisionOf(captureLoomRuntimeIdentity(pkg).revision);
+    // The race: another process publishes the same revision between this one's staging and its rename.
+    const rival = join(temp("loom-materialize-rival-"), "engines");
+    materializeEngine({ packageRoot: pkg, revision, store: at(rival), nowMs: NOW });
+    const raced = (staged: string, root: string): void => {
+      renameSync(materializedEngineRoot(rival, revision), root);
+      renameSync(staged, root);
+    };
+
+    expect(materializeEngine({ packageRoot: pkg, revision, store: at(store), nowMs: NOW, publish: raced }))
+      .toEqual({ kind: "present", root: materializedEngineRoot(store, revision), retired: [] });
+    expect(readdirSync(store)).toEqual([revision.slice("sha256:".length)]);
+    expect(isMaterialized(materializedEngineRoot(store, revision), revision)).toBe(true);
+  });
+
+  it("fails when the rename fails with no complete copy in its place, and leaves no staging behind", () => {
+    const pkg = fakePackage();
+    const store = temp("loom-materialize-store-");
+    const revision = engineRevisionOf(captureLoomRuntimeIdentity(pkg).revision);
+    const occupied = (staged: string, root: string): void => {
+      mkdirSync(join(root, "half-made"), { recursive: true });
+      renameSync(staged, root);
+    };
+    expect(materializeEngine({ packageRoot: pkg, revision, store: at(store), nowMs: NOW, publish: occupied }))
+      .toMatchObject({ kind: "failed", root: materializedEngineRoot(store, revision) });
+    expect(readdirSync(store)).toEqual([revision.slice("sha256:".length)]);
+    expect(readdirSync(materializedEngineRoot(store, revision))).toEqual(["half-made"]);
+  });
+
+  it("fails on a copy that breaks partway, naming the cause, and leaves no staging behind", () => {
+    if (process.getuid?.() === 0) return; // root reads through any mode
+    const pkg = fakePackage();
+    const store = temp("loom-materialize-store-");
+    const revision = engineRevisionOf(captureLoomRuntimeIdentity(pkg).revision);
+    const unreadable = join(pkg, "agents", "code-reviewer.md");
+    chmodSync(unreadable, 0o000);
+    try {
+      expect(materializeEngine({ packageRoot: pkg, revision, store: at(store), nowMs: NOW }))
+        .toMatchObject({ kind: "failed", reason: expect.stringContaining("code-reviewer.md") });
+    } finally {
+      chmodSync(unreadable, 0o644);
+    }
+    expect(readdirSync(store)).toEqual([]);
   });
 
   it("does nothing with the store off, and names a store it cannot locate", () => {
