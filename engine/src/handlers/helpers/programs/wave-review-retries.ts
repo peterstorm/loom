@@ -236,7 +236,6 @@ export async function driveWaveReviewRetries(
           handle,
           authority: request.authority,
           emissionAuthority: registration,
-          options: { standalone: false },
           appendix: appendix.value,
         });
         rendered.push({ ...request, task: spawn.task });
@@ -385,7 +384,6 @@ export async function driveWaveSpecCheckRetry(
         task: renderExtractionOnlyTask({
           handle,
           authority: durable.authority,
-          options: { standalone: false },
           appendix: appendix.value,
         }).task,
       }],

@@ -25,33 +25,19 @@ import { renderIssuedRequestHead } from './spawn-task';
 import { reviewerEmissionEligible } from '../../../core/reviewer-emission-route';
 import type { FacadePublishedSpawnBatch } from './program-result';
 
-/** Which review run a batch belongs to. A `standalone` batch renders every
- *  task with the `LOOM_REVIEW_CONTEXT: standalone` marker; a `wave-gate`
- *  batch renders none. */
-type PublicationRoute = "standalone" | "wave-gate";
-
-/** The review-program route reads the run from its registration's kind, so
- *  the effect label is durable effect identity only. */
-const reviewProgramRoute = (program: RegisteredReviewProgram): PublicationRoute =>
-  program.kind === "standalone-review" ? "standalone" : "wave-gate";
-
-/** The archived route carries no registration to read, so its run is still
- *  named by the effect label's `standalone` stem (every standalone caller's
- *  label starts with it; no Wave Gate label does). */
-const legacyLabelRoute = (label: string): PublicationRoute =>
-  label.startsWith("standalone") ? "standalone" : "wave-gate";
-
 /** Private publication core: `emissionAuthority` is REQUIRED and typed
  *  `RegisteredReviewProgram | null` — `null` is the explicit archived
  *  extraction-only route, a registration is the issued-descriptor route, and
  *  there is no third (implicit/undefined) state. The exported wrappers below
- *  are honest about which state and which `route` they hand the core. */
+ *  are honest about which state they hand the core. The spawn task's standalone
+ *  classification is not a publication fact: every render reads the run's own
+ *  registration (spawn-task.ts), so `label` is durable effect identity only and
+ *  even the archived route needs no route guess from its stem. */
 async function publishInitialBatch(
   handle: RunDirHandle,
   requests: readonly InitialSpawnRequestInput[],
   packets: readonly (ContextPacket | StandaloneReviewerContextPacketV3)[],
   label: string,
-  route: PublicationRoute,
   emissionAuthority: RegisteredReviewProgram | null,
 ): Promise<Readonly<{ ok: true; requests: readonly SpawnRequest[]; action: FacadePublishedSpawnBatch }> | Readonly<{ ok: false; message: string }>> {
   const effectId = parseEffectId(`effect:${label}:${createHash("sha256").update(requests.map((entry) =>
@@ -100,7 +86,6 @@ async function publishInitialBatch(
   if (!issuance.ok) return { ok: false, message: issuance.error.message };
   const action = spawnBatchAction(issuance.value, requests);
   if (!action.ok) return { ok: false, message: action.error.message };
-  const options = { standalone: route === "standalone" };
   // The action's task is each request's HEAD (`renderIssuedRequestHead`): for
   // an attempt-1 batch that IS the complete issued task (nothing follows the
   // render), and for an attempt-2 retry publication it is the provisional head
@@ -110,7 +95,7 @@ async function publishInitialBatch(
     ...action.value,
     requests: Object.freeze(action.value.requests.map((request) => Object.freeze({
       ...request,
-      task: renderIssuedRequestHead({ handle, authority: request.authority, emissionAuthority, options }).task,
+      task: renderIssuedRequestHead({ handle, authority: request.authority, emissionAuthority }).task,
     }))),
   }) };
 }
@@ -135,11 +120,12 @@ export function legacyPublicationRefusal(registration: FacadeRegistrationParse):
 
 /** Archived route (schema-1 registration, panel verdicts, extraction-only
  *  requests): publishes with NO emission authority, rendering every task
- *  extraction-only, on the label's route (`legacyLabelRoute`). Fails closed before any
- *  durable effect when any request is emission-eligible but the run's durable
- *  program registration does not prove an archived schema-1 review program
- *  (`legacyPublicationRefusal`) — including when that registration cannot be
- *  read. */
+ *  extraction-only. Fails closed before any durable effect when any request is
+ *  emission-eligible but the run's durable program registration does not prove
+ *  an archived schema-1 review program (`legacyPublicationRefusal`) — including
+ *  when that registration cannot be read. The render reads the run's own
+ *  registration for each task's standalone classification, so this route needs
+ *  no route guess from the effect label's stem. */
 export async function publishLegacyInitialBatch(
   handle: RunDirHandle,
   requests: readonly InitialSpawnRequestInput[],
@@ -155,13 +141,14 @@ export async function publishLegacyInitialBatch(
     const refusal = legacyPublicationRefusal(parseRegisteredFacadeProgram(raw.value));
     if (refusal !== null) return { ok: false, message: refusal };
   }
-  return publishInitialBatch(handle, requests, packets, label, legacyLabelRoute(label), null);
+  return publishInitialBatch(handle, requests, packets, label, null);
 }
 
 /** Review-program publication requires issued descriptor authority in its
  *  type: the required `RegisteredReviewProgram` parameter makes publication
- *  without an emission authority unrepresentable on this route, and its kind
- *  fixes the route. */
+ *  without an emission authority unrepresentable on this route. The standalone
+ *  classification is still the run registration's, read by each render; the
+ *  supplied authority is the issued-descriptor join only. */
 export function publishReviewInitialBatch(
   handle: RunDirHandle,
   requests: readonly InitialSpawnRequestInput[],
@@ -169,5 +156,5 @@ export function publishReviewInitialBatch(
   label: string,
   emissionAuthority: RegisteredReviewProgram,
 ): ReturnType<typeof publishInitialBatch> {
-  return publishInitialBatch(handle, requests, packets, label, reviewProgramRoute(emissionAuthority), emissionAuthority);
+  return publishInitialBatch(handle, requests, packets, label, emissionAuthority);
 }

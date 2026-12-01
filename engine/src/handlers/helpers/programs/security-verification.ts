@@ -341,7 +341,6 @@ function verifierTask(handle: RunDirHandle, authority: AgentRequestAuthority, ap
   return renderExtractionOnlyTask({
     handle,
     authority,
-    options: { standalone: false },
     appendix,
   }).task;
 }

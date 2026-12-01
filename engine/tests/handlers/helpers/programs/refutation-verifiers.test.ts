@@ -36,6 +36,18 @@ function runDirectory(): RunDirHandle {
   return handle.value;
 }
 
+/** A run whose durable program is the Wave Gate program a Refutation Panel is a
+ *  child of: every render reads the run's registration, so a program-less run
+ *  publishes nothing (spawn-task.ts). */
+async function registeredRunDirectory(): Promise<RunDirHandle> {
+  const handle = runDirectory();
+  const registered = await handle.registerProgram({
+    schemaVersion: 1, kind: "wave-gate", input: { wave: 1 }, taskIds: ["T1"], authorityDigest: "c".repeat(64),
+  });
+  if (!registered.ok) throw new Error(registered.error.message);
+  return handle;
+}
+
 const findingId = parseWaveFindingId("T1:finding-1");
 if (findingId === null) throw new Error("fixture finding id must parse");
 const FINDINGS: readonly [BriefFinding] = [Object.freeze({
@@ -92,7 +104,7 @@ describe("prepareRefutationVerifiers: the record the shell reads", () => {
   });
 
   it("reads a published attempt-1 receipt as the panel's record when no checkpoint is held", async () => {
-    const handle = runDirectory();
+    const handle = await registeredRunDirectory();
     const minted = prepareRefutationVerifiers({ handle, label: LABEL, checkpointed: null }, PANEL);
     const recorded = recordedOn(minted.refutationAuthority, RETIRED);
     await publishAttemptOne(handle, recorded);
@@ -104,7 +116,7 @@ describe("prepareRefutationVerifiers: the record the shell reads", () => {
   });
 
   it("prefers the checkpointed panel to the receipt: the checkpoint is the earliest record of issuance", async () => {
-    const handle = runDirectory();
+    const handle = await registeredRunDirectory();
     const minted = prepareRefutationVerifiers({ handle, label: LABEL, checkpointed: null }, PANEL).refutationAuthority;
     await publishAttemptOne(handle, minted);
     const checkpoint = recordedOn(minted, RETIRED);
@@ -147,7 +159,7 @@ describe("a re-issued refutation retry names its journaled rejection", () => {
   const PANEL_REJECTION = "refutation verdict is not valid JSON: unexpected token at position 1";
 
   async function publishedRetry() {
-    const handle = runDirectory();
+    const handle = await registeredRunDirectory();
     const prepared = prepareRefutationVerifiers({ handle, label: LABEL, checkpointed: null }, PANEL);
     await publishAttemptOne(handle, prepared.refutationAuthority);
     const retry = await recoverOrPublishRefutationRetry(
@@ -171,7 +183,7 @@ describe("a re-issued refutation retry names its journaled rejection", () => {
     const observed = await observedRefutationRetryDiagnostics(handle, [retry]);
     expect(observed.ok).toBe(true);
     if (!observed.ok) return;
-    const [task] = executableRefutationRequests(handle, [retry], false, observed.value);
+    const [task] = executableRefutationRequests(handle, [retry], observed.value);
     expect(task?.task.endsWith(`\n${frameText(refutationRetryAppendixFrame(), PANEL_REJECTION)}`)).toBe(true);
     expect(task?.task).toContain(PANEL_REJECTION);
     expect(task?.task).not.toContain("its verdict payload could not be parsed");
@@ -179,7 +191,7 @@ describe("a re-issued refutation retry names its journaled rejection", () => {
 
   it("refuses to render a retry whose diagnostic the caller never observed", async () => {
     const { handle, retry } = await publishedRetry();
-    expect(() => executableRefutationRequests(handle, [retry], false, new Map()))
+    expect(() => executableRefutationRequests(handle, [retry], new Map()))
       .toThrow(/no observed rejection diagnostic/);
   });
 

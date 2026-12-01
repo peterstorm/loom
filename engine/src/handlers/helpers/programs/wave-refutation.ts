@@ -111,7 +111,7 @@ export async function driveWaveRefutation(
     if (!diagnostics.ok) return settled(waveBlocked(handle, diagnostics.error));
     return settled({
       ok: true,
-      action: { kind: "spawn-batch", runId: handle.runId, requests: executableRefutationRequests(handle, reissues, false, diagnostics.value) },
+      action: { kind: "spawn-batch", runId: handle.runId, requests: executableRefutationRequests(handle, reissues, diagnostics.value) },
     });
   }
   let panelState = startPersistentRefutationPanel(preparation.refutationAuthority).state;
@@ -168,7 +168,7 @@ export async function driveWaveRefutation(
         if (!observed.ok) return settled(waveBlocked(handle, observed.error));
         return settled({ ok: true, action: {
           kind: "spawn-batch", runId: handle.runId,
-          requests: executableRefutationRequests(handle, [retry.request], false, observed.value),
+          requests: executableRefutationRequests(handle, [retry.request], observed.value),
         } });
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);

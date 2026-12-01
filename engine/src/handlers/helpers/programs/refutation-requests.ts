@@ -16,7 +16,6 @@ import { renderExtractionOnlyTask } from './spawn-task';
 export function executableRefutationRequests(
   handle: RunDirHandle,
   requests: readonly SpawnRequest[],
-  standalone: boolean,
   retryDiagnostics: RefutationRetryDiagnostics,
 ): readonly Readonly<SpawnRequest & { task: string }>[] {
   return requests.map((request) => Object.freeze({
@@ -29,7 +28,6 @@ export function executableRefutationRequests(
       appendix: request.authority.attempt === 2
         ? { kind: 'refutation-retry', diagnostic: observedRetryDiagnostic(request.authority, retryDiagnostics) }
         : { kind: 'none' },
-      options: { standalone },
     }).task,
   }));
 }

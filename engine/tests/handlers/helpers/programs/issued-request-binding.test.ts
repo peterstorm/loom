@@ -88,7 +88,7 @@ describe("renderIssuedRequestTask binds the packet's Wave subject", () => {
 
     // The re-emission (the collection path's shape) recomposes from the same
     // durable state and must not differ by a byte.
-    expect(renderIssuedRequestTask({ handle, authority, emissionAuthority: registration, options: { standalone: false } }).task).toBe(emitted.task);
+    expect(renderIssuedRequestTask({ handle, authority, emissionAuthority: registration }).task).toBe(emitted.task);
   }, 30_000);
 
   it("puts an attempt-2 appendix after the binding, so the request's own text stays its head", async () => {
@@ -102,13 +102,12 @@ describe("renderIssuedRequestTask binds the packet's Wave subject", () => {
       role: "spec-check-invoker",
       slotId: "standalone-slot:1:spec-check-invoker",
     });
-    const attemptOne = renderIssuedRequestTask({ handle, authority, emissionAuthority: null, options: { standalone: false } });
+    const attemptOne = renderIssuedRequestTask({ handle, authority, emissionAuthority: null });
     const attemptTwo = renderIssuedRequestTask({
       handle,
       authority: { ...authority, attempt: 2 },
       emissionAuthority: null,
       appendix: { kind: "spec-check-retry", reason: "SPEC_CHECK_VERDICT missing" },
-      options: { standalone: false },
     });
     const appendix = frameText(specCheckRetryAppendixFrame(), "SPEC_CHECK_VERDICT missing");
     // The retry's own tail is appended last: markers, the retry instruction and
@@ -134,7 +133,7 @@ describe("renderIssuedRequestTask binds the packet's Wave subject", () => {
     });
     orFail(await handle.publishContext(packet), runDirectoryFailure);
 
-    const { task } = renderIssuedRequestTask({ handle, authority, emissionAuthority: null, options: { standalone: false } });
+    const { task } = renderIssuedRequestTask({ handle, authority, emissionAuthority: null });
     expect(task.trimEnd().endsWith("\nSpec-check Wave 1.")).toBe(true);
     expect(task).not.toContain("Review Task");
   }, 30_000);
@@ -146,7 +145,7 @@ describe("renderIssuedRequestTask binds the packet's Wave subject", () => {
       contextDigest: "b".repeat(64),
       slotId: "standalone-slot:1:spec-check-invoker",
     });
-    expect(() => renderIssuedRequestTask({ handle, authority, emissionAuthority: null, options: { standalone: false } }))
+    expect(() => renderIssuedRequestTask({ handle, authority, emissionAuthority: null }))
       .toThrow(new RegExp(`request ${authority.requestId}.*unavailable Context Packet`));
   }, 30_000);
 
@@ -170,7 +169,7 @@ describe("renderIssuedRequestTask binds the packet's Wave subject", () => {
       role: "spec-check-invoker",
       slotId: "standalone-slot:1:spec-check-invoker",
     });
-    expect(() => renderIssuedRequestTask({ handle, authority, emissionAuthority: null, options: { standalone: false } }))
+    expect(() => renderIssuedRequestTask({ handle, authority, emissionAuthority: null }))
       .toThrow(new RegExp(`request ${authority.requestId}.*no usable Wave review subject`));
   }, 30_000);
 });

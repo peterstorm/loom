@@ -20,7 +20,6 @@ import {
   type IssuedSpawnEmissionAuthority,
 } from "../engine/src/core/issued-emission-capability";
 import type { LoomAgentName } from "../engine/src/core/model-profiles";
-import { hasStandaloneReviewContext } from "../engine/src/core/review-output";
 import { subagentDir } from "../engine/src/config";
 import {
   describeCaptureFailure,
@@ -530,15 +529,14 @@ export async function recordPiSpawnCorrelators(
  *  licensed frame around one line instead, because their rejection is a
  *  decision under state this boundary may not re-read.
  *
- *  `standalone` selects which render the issued head is compared against. It is
- *  read from the issued text's own marker because that is the fact publication
- *  composed the head from: a registration-derived value would compare the issued
- *  bytes against a DIFFERENT program's render and refuse a correct issuance (the
- *  fixture runs register a wave-gate program and publish on the standalone
- *  transport label). It narrows the comparison, never grants authority. Making
- *  the registration the one source is slice 1d: it needs the fixtures to
- *  register the program they publish as. The retry appendix's schema version has
- *  no such shortcut — it is a registration fact, so it is read from there. */
+ *  The render's route is the RUN's, not the issued text's: it is read from the
+ *  run directory's program registration (spawn-task.ts), which is immutable once
+ *  written, so issuance and dispatch read one durable fact instead of the
+ *  engine's bytes and a claim about them. A task whose `LOOM_REVIEW_CONTEXT`
+ *  marker was added or removed in flight is therefore refused here — the fresh
+ *  render no longer begins it — instead of being adopted as canonical under a
+ *  classification the registration does not grant. The retry appendix's schema
+ *  version is read from that same registration, for the same reason. */
 async function extractionOnlyDispatch(
   handle: RunDirHandle,
   request: AgentRequestAuthority,
@@ -549,7 +547,6 @@ async function extractionOnlyDispatch(
     handle,
     authority: request,
     emissionAuthority: null,
-    options: { standalone: hasStandaloneReviewContext(issuedTask) },
   });
   const licensed = await licensedDispatchAppendix(handle, request, issued, rendered.route);
   if (!licensed.ok) {

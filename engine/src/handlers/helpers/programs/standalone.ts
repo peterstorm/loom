@@ -510,7 +510,7 @@ async function resumeAwaitingRefutation(
     if (!diagnostics.ok) return failed(diagnostics.error);
     return {
       ok: true,
-      action: { kind: "spawn-batch", runId: handle.runId, requests: executableRefutationRequests(handle, reissues, true, diagnostics.value) },
+      action: { kind: "spawn-batch", runId: handle.runId, requests: executableRefutationRequests(handle, reissues, diagnostics.value) },
     };
   }
   let panelState = startPersistentRefutationPanel(preparation.refutationAuthority).state;
@@ -578,7 +578,7 @@ async function resumeAwaitingRefutation(
         if (!observed.ok) return failed(observed.error);
         return { ok: true, action: {
           kind: "spawn-batch", runId: handle.runId,
-          requests: executableRefutationRequests(handle, [retry.request], true, observed.value),
+          requests: executableRefutationRequests(handle, [retry.request], observed.value),
         } };
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);
@@ -812,7 +812,6 @@ async function resumeAwaitingResults(
         authority: request.authority,
         emissionAuthority: registration,
         appendix,
-        options: { standalone: true },
       });
       spawnable.push({ ...request, task: spawn.task });
     }

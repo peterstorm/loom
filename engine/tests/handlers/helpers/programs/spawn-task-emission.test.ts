@@ -3,9 +3,16 @@
  * handles in temporary runs roots: the ineligible render advertises no tool,
  * and the program-path emission authority is joined against the durable
  * registration before any delivery I/O (AD-7, FR-012). Each handle is the
- * real adapter in a chosen durable state — no registration, an archived
+ * real adapter in a chosen durable state — a registered program, an archived
  * registration, or unreadable registration storage — so the tests pin what the
  * render decides from that state, never which port it happens to read first.
+ *
+ * Every render reads the run's program (it is the task's standalone
+ * classification), so no handle here is program-less: the arms that used to
+ * render an ineligible request against an empty run register the program they
+ * render under, and the fail-closed arms pin the bootstrap refusals that
+ * program-less or unreadable runs raise for EVERY request. Which program kind
+ * paints the marker is spawn-task-route.test.ts's table.
  * The real facade CLI program paths are emission-program-path.integration.test.ts.
  */
 import { rmSync, writeFileSync } from "node:fs";
@@ -50,44 +57,6 @@ const unreadableRegistrationRun = (): RunDirHandle => {
   return handle;
 };
 
-describe("renderIssuedRequestTask emission projection wiring", () => {
-  const panelAuthority = catalogAuthority({
-    role: "arch-judge-agent", program: "refutation-panel",
-    requestId: "request:probe-1", runId: "run-probe", slotId: "slot-probe-1",
-  });
-
-  it("renders no descriptor and the request's own instruction outside the reviewer emission gate (FR-001/FR-020)", () => {
-    const handle = emptyRun();
-    const task = renderIssuedRequestTask({ handle, authority: panelAuthority, emissionAuthority: null, options: { standalone: false } }).task;
-    expect(task).toBe(
-      `LOOM_REQUEST_ID: ${panelAuthority.requestId}\n` +
-      `LOOM_CONTEXT_DIGEST: ${CONTEXT_DIGEST}\n` +
-      `LOOM_CONTEXT_PATH: ${handle.runDirectory}/contexts/${CONTEXT_DIGEST}.json\n` +
-      issuedRequestInstruction(panelAuthority),
-    );
-    expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
-    // `none` is the absence of a retry tail, not an empty block to be appended.
-    expect(renderIssuedRequestTask({ handle, authority: panelAuthority, emissionAuthority: null, appendix: { kind: "none" }, options: { standalone: false } }).task)
-      .toBe(task);
-  });
-
-  it("appends a retry appendix's own words after the task, from facts alone", () => {
-    const handle = emptyRun();
-    const base = renderIssuedRequestTask({ handle, authority: panelAuthority, emissionAuthority: null, options: { standalone: false } }).task;
-    // A retry appendix is an attempt-2 fact: the render refuses one on a first spawn.
-    const retryAuthority = { ...panelAuthority, attempt: 2 as const };
-    const { task } = renderIssuedRequestTask({
-      handle,
-      authority: retryAuthority,
-      emissionAuthority: null,
-      appendix: { kind: "refutation-retry", diagnostic: "no verdict object" },
-      options: { standalone: false },
-    });
-    expect(task).toBe(`${base}\n${frameText(refutationRetryAppendixFrame(), "no verdict object")}`);
-    expect(task).toContain("no verdict object");
-  });
-});
-
 /** The current wave-gate registration shape, exactly as startWaveGateFacade
  *  freezes it — the program-path emission authority the wave program holds. */
 const waveV2Registration: RegisteredWaveGateProgram = Object.freeze({
@@ -118,6 +87,43 @@ const waveV1StoredRegistration = Object.freeze({
   authorityDigest: "legacy-digest",
 });
 
+describe("renderIssuedRequestTask emission projection wiring", () => {
+  const panelAuthority = catalogAuthority({
+    role: "arch-judge-agent", program: "refutation-panel",
+    requestId: "request:probe-1", runId: "run-probe", slotId: "slot-probe-1",
+  });
+
+  it("renders no descriptor and the request's own instruction outside the reviewer emission gate (FR-001/FR-020)", async () => {
+    const handle = await registeredRun(waveV2Registration);
+    const task = renderIssuedRequestTask({ handle, authority: panelAuthority, emissionAuthority: null }).task;
+    expect(task).toBe(
+      `LOOM_REQUEST_ID: ${panelAuthority.requestId}\n` +
+      `LOOM_CONTEXT_DIGEST: ${CONTEXT_DIGEST}\n` +
+      `LOOM_CONTEXT_PATH: ${handle.runDirectory}/contexts/${CONTEXT_DIGEST}.json\n` +
+      issuedRequestInstruction(panelAuthority),
+    );
+    expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
+    // `none` is the absence of a retry tail, not an empty block to be appended.
+    expect(renderIssuedRequestTask({ handle, authority: panelAuthority, emissionAuthority: null, appendix: { kind: "none" } }).task)
+      .toBe(task);
+  });
+
+  it("appends a retry appendix's own words after the task, from facts alone", async () => {
+    const handle = await registeredRun(waveV2Registration);
+    const base = renderIssuedRequestTask({ handle, authority: panelAuthority, emissionAuthority: null }).task;
+    // A retry appendix is an attempt-2 fact: the render refuses one on a first spawn.
+    const retryAuthority = { ...panelAuthority, attempt: 2 as const };
+    const { task } = renderIssuedRequestTask({
+      handle,
+      authority: retryAuthority,
+      emissionAuthority: null,
+      appendix: { kind: "refutation-retry", diagnostic: "no verdict object" },
+    });
+    expect(task).toBe(`${base}\n${frameText(refutationRetryAppendixFrame(), "no verdict object")}`);
+    expect(task).toContain("no verdict object");
+  });
+});
+
 /** The render throws are bounded (Error with a message), never silent. */
 const mustThrow = (render: () => string): string => {
   try {
@@ -137,12 +143,12 @@ describe("program-path emission authority join (T6)", () => {
     // The registration storage is unreadable, so a render that read it first
     // would refuse with the bootstrap refusal instead of the program binding.
     const standaloneMessage = mustThrow(() => renderIssuedRequestTask({
-      handle: unreadableRegistrationRun(), authority: standaloneReviewer, emissionAuthority: waveV2Registration, options: { standalone: false },
+      handle: unreadableRegistrationRun(), authority: standaloneReviewer, emissionAuthority: waveV2Registration,
     }).task);
     expect(standaloneMessage).toContain("not the request's standalone-review program");
     expect(standaloneMessage).toContain("a descriptor binds only its own program's issued contract");
     const waveMessage = mustThrow(() => renderIssuedRequestTask({
-      handle: unreadableRegistrationRun(), authority: waveReviewer, emissionAuthority: standaloneV2Registration, options: { standalone: false },
+      handle: unreadableRegistrationRun(), authority: waveReviewer, emissionAuthority: standaloneV2Registration,
     }).task);
     expect(waveMessage).toContain("not the request's wave-gate program");
   });
@@ -150,7 +156,7 @@ describe("program-path emission authority join (T6)", () => {
   it("refuses a supplied authority whose issued protocol diverges from the durable registration (FR-012)", async () => {
     const handle = await registeredRun(waveV1StoredRegistration);
     const message = mustThrow(() => renderIssuedRequestTask({
-      handle, authority: waveReviewer, emissionAuthority: waveV2Registration, options: { standalone: false },
+      handle, authority: waveReviewer, emissionAuthority: waveV2Registration,
     }).task);
     expect(message).toContain("schema version 2 with issued digest");
     expect(message).toContain("not the durable registration's the archived schema-1 contract");
@@ -162,21 +168,24 @@ describe("program-path emission authority join (T6)", () => {
     const storage = handle.readProgramRegistration();
     if (storage.ok) throw new Error("fixture registration storage must be unreadable");
     const message = mustThrow(() => renderIssuedRequestTask({
-      handle, authority: waveReviewer, emissionAuthority: null, options: { standalone: false },
+      handle, authority: waveReviewer, emissionAuthority: null,
     }).task);
     expect(message).toBe(`reviewer bootstrap registration is unavailable: ${storage.error.message}`);
   });
 
-  it("ignores a supplied authority on an ineligible render: extraction-only requests advertise no tool (FR-001)", () => {
+  it("ignores a supplied authority on an ineligible render: extraction-only requests advertise no tool (FR-001)", async () => {
     const panelJudge = catalogAuthority({
       role: "arch-judge-agent", program: "refutation-panel",
       requestId: "request:panel-wiring-1", slotId: "slot:panel-wiring-1",
     });
-    // Ineligible renders consult no registration: unreadable storage is never read.
+    // An ineligible render consults no emission authority, so the registered
+    // wave program's descriptor never reaches a refutation judge — and a judge
+    // of that program is not painted with the standalone marker.
     const { task, route } = renderIssuedRequestTask({
-      handle: unreadableRegistrationRun(), authority: panelJudge, emissionAuthority: waveV2Registration, options: { standalone: false },
+      handle: await registeredRun(waveV2Registration), authority: panelJudge, emissionAuthority: waveV2Registration,
     });
     expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
+    expect(task).not.toContain("LOOM_REVIEW_CONTEXT: standalone");
     expect(task.endsWith(issuedRequestInstruction(panelJudge))).toBe(true);
     // The render hands its route over as data: an ineligible request is
     // extraction-only by construction, so its retry closes with extraction.

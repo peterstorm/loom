@@ -11,11 +11,14 @@
  * by `observeTaskBinding` — a second read that can still throw after the route
  * has been projected.
  *
- * NO CALLER SUPPLIES TEXT. The instruction is the request authority's
- * (`issuedRequestInstruction`), the Task/Wave binding is the Context Packet's,
- * the retry appendix is a union of rejection facts (`appendixText`), and the
- * emission authority is joined against the durable registration — the four
- * facts a code path used to author for itself.
+ * NO CALLER SUPPLIES TEXT OR CLASSIFICATION. The instruction is the request
+ * authority's (`issuedRequestInstruction`), the Task/Wave binding is the Context
+ * Packet's, the retry appendix is a union of rejection facts (`appendixText`),
+ * and the emission authority is joined against the durable registration — the
+ * four facts a code path used to author for itself. The task's standalone
+ * classification is likewise read from the run's own program registration, so
+ * the `LOOM_REVIEW_CONTEXT: standalone` marker is a projection of durable
+ * program authority rather than a caller's claim.
  */
 import { LOOM_PACKAGE_ROOT } from "../../../utils/loom-package-root";
 import { describeChildLaunchRouteRefusal, routedChildLaunchRoute } from "../../../utils/child-launch-route";
@@ -37,7 +40,7 @@ import {
 import { appendixText, issuedRequestInstruction, refuseInconsistentAppendix, withTaskBinding, type IssuedTaskBinding, type RetryAppendix } from '../../../core/issued-request-task';
 import { readWaveReviewContext } from '../../../core/wave-review-authority';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
-import { parseRegisteredFacadeProgram, readObligated, type RegisteredReviewProgram } from './registration';
+import { parseRegisteredFacadeProgram, readObligated, type RegisteredFacadeProgram, type RegisteredReviewProgram } from './registration';
 import { publishedReviewerRequest } from './durable-requests';
 import { reviewerProtocolResolver } from './reviewer-protocol-resolution';
 import { requestFrozenDiff } from '../../../orchestration/standalone-read-coverage-evidence';
@@ -93,11 +96,25 @@ const reportEmissionRoute = (observation: EmissionRouteObservation): void => {
   process.stderr.write(`${JSON.stringify({ event: "loom-emission-route", ...observation })}\n`);
 };
 
-/** The run's durable program registration, read and parsed once per render. */
-function observedRegistration(handle: RunDirHandle, maximumBytes?: number) {
-  const stored = handle.readProgramRegistration(maximumBytes);
-  if (!stored.ok) return { ok: false as const, message: stored.error.message };
-  return { ok: true as const, parsed: parseRegisteredFacadeProgram(stored.value) };
+/**
+ * The run's registered program, read once per render — the ONE source of the
+ * spawn task's standalone classification. Every produced task is rendered by a
+ * program's drive, so a run that claims no program (or whose registration cannot
+ * be read or parsed) is refused before any text exists: a marker no registration
+ * backs would be a classification the child's harness gates must not trust.
+ *
+ * The refusal wording is the reviewer bootstrap's own: an emission-eligible
+ * request already failed closed on exactly these reads, and an ineligible one
+ * (a refutation verifier, a spec-check slot, a security verifier) now fails the
+ * same way instead of guessing its program.
+ */
+function observeRunProgram(handle: RunDirHandle): RegisteredFacadeProgram {
+  const stored = handle.readProgramRegistration(16_777_216);
+  if (!stored.ok) throw new Error(`reviewer bootstrap registration is unavailable: ${stored.error.message}`);
+  const parsed = parseRegisteredFacadeProgram(stored.value);
+  if (parsed.kind === "invalid") throw new Error(`reviewer bootstrap registration is invalid: ${parsed.message}`);
+  if (parsed.kind !== "registered") throw new Error("reviewer bootstrap requires parsed program registration");
+  return parsed.program;
 }
 
 type ReviewerObservation = Readonly<{
@@ -109,13 +126,13 @@ type ReviewerObservation = Readonly<{
 }>;
 
 /**
- * One eligible reviewer request's observed delivery facts (AD-6/AD-7). A
- * supplied emission authority is bound to the request's own program, the
- * durable registration is read and parsed with the bootstrap's exact refusals,
- * the supply is joined against its protocol projection BEFORE any delivery
- * I/O, and only then are the per-version delivery inputs verified — its throws
- * stay the exact registration/publication refusals callers already fail closed
- * on.
+ * One eligible reviewer request's observed delivery facts (AD-6/AD-7). The
+ * supplied emission authority is joined against the run program's protocol
+ * projection BEFORE any delivery I/O, and only then are the per-version
+ * delivery inputs verified — its throws stay the exact registration/publication
+ * refusals callers already fail closed on. The run program (and with it the
+ * spawn task's classification) is read once by the caller and handed in, so the
+ * classification and the delivery cannot be derived from two different reads.
  *
  * The ISSUED protocol descriptor names the claim — sourced from the required
  * program-path emission authority for active review programs, or from durable
@@ -131,21 +148,11 @@ function observeReviewerDelivery(
   authority: AgentRequestAuthority,
   baseInstruction: string,
   emissionAuthority: RegisteredReviewProgram | undefined,
+  program: RegisteredFacadeProgram,
 ): ReviewerObservation {
-  // The supply's program binding is storage-independent: a descriptor can
-  // only ever name the request's own program's issued contract, so a wrong
-  // supply is refused before any registration read.
-  if (emissionAuthority !== undefined && emissionAuthority.kind !== authority.program) {
-    throw new Error(`the supplied emission authority is the ${emissionAuthority.kind} program, not the request's ${authority.program} program; a descriptor binds only its own program's issued contract`);
-  }
-  const registration = observedRegistration(handle);
-  if (!registration.ok) throw new Error(`reviewer bootstrap registration is unavailable: ${registration.message}`);
-  const { parsed } = registration;
-  if (parsed.kind === "invalid") throw new Error(`reviewer bootstrap registration is invalid: ${parsed.message}`);
-  if (parsed.kind !== "registered" || (parsed.program.kind !== "standalone-review" && parsed.program.kind !== "wave-gate")) {
+  if (program.kind !== "standalone-review" && program.kind !== "wave-gate") {
     throw new Error("reviewer bootstrap requires parsed program registration");
   }
-  const program = parsed.program;
   if (emissionAuthority !== undefined) {
     const supplied = registeredReviewProtocolProjection(emissionAuthority);
     const durable = registeredReviewProtocolProjection(program);
@@ -215,13 +222,9 @@ function observeDeliveryInputs(
 }
 
 /** The verified derived view of a standalone successor Refutation Panel verifier, or null for any other request. */
-function observePanelView(handle: RunDirHandle, request: AgentRequestAuthority): string | null {
+function observePanelView(handle: RunDirHandle, request: AgentRequestAuthority, program: RegisteredFacadeProgram): string | null {
   if (request.program !== "refutation-panel" || request.role !== "review-verifier-agent") return null;
-  const registration = observedRegistration(handle, 16_777_216);
-  if (!registration.ok) throw Error(registration.message);
-  const { parsed } = registration;
-  if (parsed.kind === "invalid") throw Error(parsed.message);
-  if (parsed.kind !== "registered" || parsed.program.kind !== "standalone-review" || parsed.program.schemaVersion !== 3) return null;
+  if (program.kind !== "standalone-review" || program.schemaVersion !== 3) return null;
   const published = publishedReviewerRequest(handle, request, 16_777_216);
   const packet = handle.readContext(request.contextDigest, CONTEXT_PACKET_MAX_BYTES);
   if (!published.ok || !packet.ok) throw Error("current panel requires exact published request and packet");
@@ -233,10 +236,11 @@ function observePanelView(handle: RunDirHandle, request: AgentRequestAuthority):
 /**
  * Every engine-issued spawn task shares one shape (rendered by the pure
  * `renderSpawnTaskText`): an optional `LOOM_REVIEW_CONTEXT: standalone` marker
- * (when `options.standalone` is set), the authority markers, the packet path,
- * the required-Skill marker, the issued emission descriptor when the route is
- * emission-enabled (absent otherwise, so extraction-only requests advertise no
- * tool — FR-001), the per-version delivery, then the instruction.
+ * (when the run's registered program is a standalone review), the authority
+ * markers, the packet path, the required-Skill marker, the issued emission
+ * descriptor when the route is emission-enabled (absent otherwise, so
+ * extraction-only requests advertise no tool — FR-001), the per-version
+ * delivery, then the instruction.
  *
  * That instruction is never a caller's sentence: `renderIssuedRequestTask`
  * derives it from the request authority (`issuedRequestInstruction`, total over
@@ -244,18 +248,8 @@ function observePanelView(handle: RunDirHandle, request: AgentRequestAuthority):
  * attempt-2 appendix — a closed union of rejection facts (`RetryAppendix`)
  * whose words `appendixText` writes. The emission authority is a separate,
  * explicitly required parameter, so a caller decides the route and cannot leave
- * it to a default; `options.standalone` is the one remaining caller-supplied
- * render fact, naming the program the batch belongs to.
- */
-type SpawnTaskRenderOptions = Readonly<{ standalone: boolean }>;
-
-/**
- * What one render is given: the run, the request, the emission authority the
- * caller joined, and the rejection facts of an attempt-2 retry. No field is
- * task prose: the instruction, binding and appendix wording are the core's; a
- * caller passes only rejection facts. `options.standalone` names the program
- * the batch belongs to — required, so "unspecified" is not a representable
- * render fact.
+ * it to a default. Nothing else is caller-supplied: the task's standalone
+ * classification is the run's program's, read inside the render.
  */
 type IssuedTaskRenderInput = Readonly<{
   handle: RunDirHandle;
@@ -264,7 +258,6 @@ type IssuedTaskRenderInput = Readonly<{
   emissionAuthority: RegisteredReviewProgram | null;
   /** What attempt 1 was rejected for; absent is `none` (an attempt-1 spawn). */
   appendix?: RetryAppendix;
-  options: SpawnTaskRenderOptions;
 }>;
 
 /** The extraction-only render the curated public surface admits: the emission
@@ -282,26 +275,35 @@ type ReviewProgramSpawn = Readonly<{ task: string; route: IssuedSpawnEmissionRou
  *  issued route those facts were projected from. */
 type ObservedSpawnTask = Readonly<{ facts: SpawnTaskFacts; route: IssuedSpawnEmissionRoute }>;
 
-/** The one observation step: every fact the pure render reads, gathered and verified here. */
+/** The one observation step: every fact the pure render reads, gathered and verified here.
+ *
+ *  The run's program is read FIRST and once: it is the source of the task's
+ *  standalone classification. The one storage-independent refusal stays ahead of
+ *  that read — a supplied emission authority naming another program can only be
+ *  a caller error, and an unreadable registration must not mask it (AD-7). */
 function observeSpawnTaskFacts(
   handle: RunDirHandle,
   authority: AgentRequestAuthority,
   emissionAuthority: RegisteredReviewProgram | undefined,
-  options: SpawnTaskRenderOptions,
 ): ObservedSpawnTask {
   const instruction = issuedRequestInstruction(authority);
-  const reviewer = reviewerEmissionEligible(authority)
-    ? observeReviewerDelivery(handle, authority, instruction, emissionAuthority)
+  const eligible = reviewerEmissionEligible(authority);
+  if (eligible && emissionAuthority !== undefined && emissionAuthority.kind !== authority.program) {
+    throw new Error(`the supplied emission authority is the ${emissionAuthority.kind} program, not the request's ${authority.program} program; a descriptor binds only its own program's issued contract`);
+  }
+  const program = observeRunProgram(handle);
+  const reviewer = eligible
+    ? observeReviewerDelivery(handle, authority, instruction, emissionAuthority, program)
     : null;
   const facts: SpawnTaskFacts = Object.freeze({
     authority,
     runDirectory: handle.runDirectory,
     packageRoot: LOOM_PACKAGE_ROOT,
-    standalone: options.standalone === true,
+    standalone: program.kind === "standalone-review",
     descriptor: reviewer?.descriptor ?? "",
     instruction: reviewer?.instruction ?? instruction,
     reviewer: reviewer?.delivery ?? null,
-    panelViewPath: observePanelView(handle, authority),
+    panelViewPath: observePanelView(handle, authority, program),
   });
   return Object.freeze({ facts, route: reviewer?.route ?? INELIGIBLE_ROUTE });
 }
@@ -347,10 +349,10 @@ function observeTaskBinding(handle: RunDirHandle, authority: AgentRequestAuthori
  * prefix-comparable against a re-render (`issuedTaskForDispatch`).
  */
 export function renderIssuedRequestTask(input: IssuedTaskRenderInput): ReviewProgramSpawn {
-  const { handle, authority, emissionAuthority, appendix, options } = input;
+  const { handle, authority, emissionAuthority, appendix } = input;
   const chosen = appendix ?? { kind: 'none' as const };
   refuseInconsistentAppendix(authority, chosen);
-  return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, options, chosen);
+  return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, chosen);
 }
 
 /** The one composition, after every guard has run.
@@ -367,10 +369,9 @@ function composeIssuedTask(
   handle: RunDirHandle,
   authority: AgentRequestAuthority,
   emissionAuthority: RegisteredReviewProgram | undefined,
-  options: SpawnTaskRenderOptions,
   appendix: RetryAppendix,
 ): ReviewProgramSpawn {
-  const { facts, route } = observeSpawnTaskFacts(handle, authority, emissionAuthority, options);
+  const { facts, route } = observeSpawnTaskFacts(handle, authority, emissionAuthority);
   const bound = withTaskBinding(renderSpawnTaskText(facts), observeTaskBinding(handle, authority));
   const retry = appendixText(route, appendix);
   return Object.freeze({
@@ -393,8 +394,8 @@ function composeIssuedTask(
  * complete issued task.
  */
 export function renderIssuedRequestHead(input: Omit<IssuedTaskRenderInput, "appendix">): ReviewProgramSpawn {
-  const { handle, authority, emissionAuthority, options } = input;
-  return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, options, { kind: 'none' });
+  const { handle, authority, emissionAuthority } = input;
+  return composeIssuedTask(handle, authority, emissionAuthority ?? undefined, { kind: 'none' });
 }
 
 /**
