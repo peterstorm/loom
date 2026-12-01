@@ -8,6 +8,7 @@ import type { NewTestRunEvidence } from "../../src/core/new-test-observation";
 import { readTestReportText, testRunSummary } from "../../src/core/structured-test-report";
 import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
+import { createdPatch, modifiedPatch } from "../fixtures/git-patch";
 
 const diff = (value: string) => ({ ok: true as const, diff: value });
 
@@ -20,7 +21,7 @@ function fakeDeps(overrides: Partial<DiffDeps> = {}): DiffDeps {
     diffUntracked: (f) => diff(`diff --untracked ${f}\n+new content in ${f}`),
     inspectFilePresence: () => ({ ok: true, kind: "file" }),
     untrackedLeaves: () => ({ ok: true, paths: [] }),
-    jvmAnnotationSources: () => ({ ok: true, sources: [] }),
+    jvmAnnotationSources: () => ({ ok: true, sources: [], unread: [] }),
     ...overrides,
   };
 }
@@ -296,32 +297,24 @@ const SUREFIRE_JQWIK = `<?xml version="1.0" encoding="UTF-8"?>
 </testsuite>
 `;
 
-function surefireRun(xml: string): Evidence {
+/** The same class with one testcase failing. */
+const SUREFIRE_JQWIK_FAILING = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0" name="AlertWindowTest" time="0.087" tests="2" errors="0" skipped="0" failures="1">
+  <testcase name="oneSecondAfterTheWindowIsLate" classname="AlertWindowTest" time="0.021">
+    <failure message="expected: LATE but was: ON_TIME" type="org.opentest4j.AssertionFailedError"/>
+  </testcase>
+  <testcase name="fourSecondsFromFiveIsEarly" classname="AlertWindowTest" time="0.001"/>
+</testsuite>
+`;
+
+function surefireRun(xml: string, exit = 0): Evidence {
   const report = testRunSummary(readTestReportText(xml), "junit-xml");
   if (report === null) throw new Error("fixture must parse");
-  return { kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "mvn -q test", exit: 0, report };
+  return { kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "mvn -q test", exit, report };
 }
 
 const runs = (...events: Evidence[]): NewTestRunEvidence =>
   ({ events, repositoryRoot: ROOT, policy: AGENT_COMMAND_EVIDENCE });
-
-/** The patch a created file gets against the baseline: its old side is /dev/null. */
-const createdPatch = (path: string, ...lines: string[]): string => [
-  `diff --git a/${path} b/${path}`,
-  "new file mode 100644",
-  "--- /dev/null",
-  `+++ b/${path}`,
-  `@@ -0,0 +1,${lines.length} @@`,
-  ...lines.map((line) => `+${line}`),
-].join("\n");
-
-const modifiedPatch = (path: string, ...lines: string[]): string => [
-  `diff --git a/${path} b/${path}`,
-  `--- a/${path}`,
-  `+++ b/${path}`,
-  `@@ -1 +1,${lines.length} @@`,
-  ...lines.map((line) => `+${line}`),
-].join("\n");
 
 /** A created test class whose test carries an annotation no built-in set names and no source declares. */
 const CUSTOM_ANNOTATED_CLASS = [
@@ -353,6 +346,96 @@ describe("collectNewTestEvidence: the run decides first (loom#281, ADR-0112)", (
         kind: "written",
         written: true,
         evidence: `2 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 2), 1 assertions`,
+      },
+    });
+  });
+
+  it("refuses a run-observed created file whose diff adds no assertion", () => {
+    const stub = CUSTOM_ANNOTATED_CLASS.filter((line) => !line.includes("assertThat"));
+    const evidence = collectNewTestEvidence(
+      [WINDOW_TEST],
+      { kind: "required" },
+      "a".repeat(40),
+      fakeDeps({ ...createdWindowTest(), diffUntracked: (f) => diff(createdPatch(f, ...stub)) }),
+      runs(surefireRun(SUREFIRE_JQWIK)),
+    );
+    expect(evidence).toEqual({
+      ok: true,
+      value: {
+        kind: "not-written",
+        written: false,
+        evidence: `2 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 2) but 0 assertions (empty stubs?)`,
+      },
+    });
+  });
+
+  it("falls back to source text when the created file's run failed", () => {
+    const failing = surefireRun(SUREFIRE_JQWIK_FAILING, 1);
+    const builtInClass = CUSTOM_ANNOTATED_CLASS.map((line) => line.replace("@Edge", "@Test"));
+    const evidence = collectNewTestEvidence(
+      [WINDOW_TEST],
+      { kind: "required" },
+      "a".repeat(40),
+      fakeDeps({ ...createdWindowTest(), diffUntracked: (f) => diff(createdPatch(f, ...builtInClass)) }),
+      runs(failing),
+    );
+    expect(evidence).toEqual({
+      ok: true,
+      value: { kind: "written", written: true, evidence: "1 new test methods, 1 assertions (java: 1 test-defining annotations)" },
+    });
+    expect(collectNewTestEvidence([WINDOW_TEST], { kind: "required" }, "a".repeat(40), fakeDeps(createdWindowTest()), runs(failing)))
+      .toMatchObject({ ok: true, value: { kind: "not-written", evidence: "no test declarations found in modified files" } });
+  });
+
+  it("states a run-observed created file and a source-text count of a modified file in one evidence string", () => {
+    const evidence = collectNewTestEvidence(
+      [WINDOW_TEST, ROUTER_TEST],
+      { kind: "required" },
+      "a".repeat(40),
+      fakeDeps({
+        isTracked: (f) => ({ ok: true, tracked: f === ROUTER_TEST }),
+        diffFiles: () => diff(modifiedPatch(ROUTER_TEST, "  @Test", "  void routesByTenant() {", "    assertThat(route).isEqualTo(EU);", "  }")),
+        diffUntracked: (f) => diff(createdPatch(f, ...CUSTOM_ANNOTATED_CLASS)),
+      }),
+      runs(surefireRun(SUREFIRE_JQWIK)),
+    );
+    expect(evidence).toEqual({
+      ok: true,
+      value: {
+        kind: "written",
+        written: true,
+        evidence: `2 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 2); ` +
+          "1 new test methods (java: 1 test-defining annotations), 2 assertions",
+      },
+    });
+  });
+
+  it("names the annotation declarations it left unread when new tests stay unobserved", () => {
+    const evidence = collectNewTestEvidence(
+      [ROUTER_TEST],
+      { kind: "required" },
+      undefined,
+      fakeDeps({
+        diffFiles: () => diff(modifiedPatch(ROUTER_TEST, "  @FastTest", "  void routesByTenant() {", "    assertThat(route).isEqualTo(EU);")),
+        jvmAnnotationSources: () => ({
+          ok: true,
+          sources: [],
+          unread: [
+            { path: "src/test/java/dk/acme/support/Generated.java", reason: "over-read-budget" },
+            { path: "src/test/java/dk/acme/support/FastTest.java", reason: "not-a-regular-file" },
+          ],
+        }),
+      }),
+      null,
+    );
+    expect(evidence).toEqual({
+      ok: true,
+      value: {
+        kind: "not-written",
+        written: false,
+        evidence: "no test declarations found in modified files; annotation declarations left unread, so a test annotation " +
+          "they declare is not counted: src/test/java/dk/acme/support/Generated.java (over the read budget), " +
+          "src/test/java/dk/acme/support/FastTest.java (not a regular file)",
       },
     });
   });
@@ -391,7 +474,7 @@ describe("collectNewTestEvidence: the run decides first (loom#281, ADR-0112)", (
       diffFiles: () => diff(modifiedPatch(ROUTER_TEST, "  @FastTest", "  void routesByTenant() {", "    assertThat(route).isEqualTo(EU);", "  }")),
       jvmAnnotationSources: () => {
         listed += 1;
-        return { ok: true, sources: [{ path: "src/test/java/dk/acme/support/FastTest.java", content: declaration }] };
+        return { ok: true, sources: [{ path: "src/test/java/dk/acme/support/FastTest.java", content: declaration }], unread: [] };
       },
     });
     const metaAnnotated = "@Retention(RUNTIME)\n@Tag(\"fast\")\n@Test\npublic @interface FastTest {}\n";
@@ -408,7 +491,7 @@ describe("collectNewTestEvidence: the run decides first (loom#281, ADR-0112)", (
       diffFiles: () => diff(modifiedPatch(ROUTER_TEST, "  @RepeatedTest(3)", "  void retries() {", "    assertThat(r).isTrue();")),
       jvmAnnotationSources: () => {
         listed += 1;
-        return { ok: true, sources: [] };
+        return { ok: true, sources: [], unread: [] };
       },
     });
     expect(collectNewTestEvidence([ROUTER_TEST], { kind: "required" }, undefined, builtIn, runs()))

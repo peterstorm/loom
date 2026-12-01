@@ -1,40 +1,48 @@
 /**
- * What a Task's new tests are, decided from the run where the run can answer
- * (ADR-0112, loom#281).
+ * New-Test Observation (ADR-0112): how settlement decides the `new-tests`
+ * Proof Obligation.
  *
- * The `new-tests` Proof Obligation used to be decided from source text alone:
- * added lines carrying `@Test`, `@Property` or `@ParameterizedTest`. Every
- * test-defining declaration that list did not name (jqwik `@Example`, JUnit
- * `@RepeatedTest`, `@TestFactory`, `@TestTemplate`, a project's own
- * meta-annotation) cost a semantic attempt. Two rules replace it:
+ * New tests are decided from the run for the test files the Task created,
+ * and from source text for the test files that existed at its baseline:
  *
- * 1. **The run, where it can answer.** A file the Task created has no
- *    testcase at its baseline, so every testcase a trusted run executed from
- *    it is new. `runObservedNewTestFiles` reads that from the attempt epoch's
- *    ledger: the same trusted green the test-files-pass judge requires
- *    (`judgeTestFilesPass`, ADR-0106), after the epoch's last write to the
- *    file. It reads no declaration, so it holds for any runner whose
- *    structured report names the file in a form `attributeReportedFile` maps
- *    to it (Surefire and Gradle by JVM class; Vitest, Bun and Mocha by path),
- *    whatever declared the tests.
- * 2. **Source text, where it cannot.** A test file that existed at the
- *    baseline has testcases the engine never observed (no run of the baseline
- *    bytes exists, and a TestRun fact records per-file counts, not testcase
- *    identities), so its new tests are still read from the diff. For the JVM
- *    that reading takes every JUnit Platform and jqwik test-defining
- *    annotation (`JVM_TEST_ANNOTATIONS`) plus every annotation the repository
- *    meta-annotates with one of them (`testDefiningJvmAnnotations`).
+ * - **The run.** A created file has no testcase at the Task's baseline, so
+ *   every testcase a trusted run executed from it is new
+ *   (`runObservedNewTestFiles`). The rule reads no declaration, so it holds
+ *   for any runner whose structured report names the file in a form
+ *   `attributeReportedFile` maps to it (Surefire and Gradle by JVM class;
+ *   Vitest, Bun and Mocha by path), whatever declared the tests.
+ * - **Source text.** A run cannot tell a pre-existing file's old testcases
+ *   from its new ones, so those are the declarations the diff adds
+ *   (`new-test-source-text.ts`). The JVM's built-in test annotations widen to
+ *   the repository's own meta-annotations of them only when they leave new
+ *   tests unobserved (`decideNewTestEvidence`).
  *
- * Pure.
+ * Either way the diff must add an assertion, so empty stubs are refused.
+ *
+ * Pure, except that `decideNewTestEvidence` calls the annotation-source
+ * supplier its shell passes, at most once.
  */
 
+import { parseNewTestEvidence, type NewTestEvidence } from "../types";
 import type { Evidence } from "../machine/types";
-import { attributedResults } from "./red-then-green";
+import type { DomainResult } from "./orchestration-contract";
 import type { RunRef } from "./red-then-green-types";
-import { judgeTestFilesPass } from "./test-files-pass";
+import { passingTestFilesRun, ranTestcases } from "./test-files-pass";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
+import type { NewTestWaiverReason, VerificationRequirement } from "./verification-policy";
+import {
+  addedJvmAnnotationNames,
+  countAssertions,
+  countNewTests,
+  countUnattributableDiffFiles,
+  JVM_TEST_ANNOTATIONS,
+  testDefiningJvmAnnotations,
+  type CreatedFile,
+  type JvmAnnotationSource,
+  type TestCount,
+} from "./new-test-source-text";
 
-// --- Rule 1: the run ---
+// --- The run ---
 
 /**
  * The attempt epoch's ledger as new-test observation reads it: its ordered
@@ -48,159 +56,206 @@ export type NewTestRunEvidence = Readonly<{
   policy: TestEvidencePolicy;
 }>;
 
+/** How many of one created file's testcases ran in a trusted green run: at least one. */
+export type RanTestcaseCount = number & { readonly __brand: "RanTestcaseCount" };
+
+/** A ran count, or null when it is not a whole number of at least one: no testcase ran, so no new test was observed. */
+export const ranTestcaseCount = (ran: number): RanTestcaseCount | null =>
+  Number.isSafeInteger(ran) && ran >= 1 ? (ran as RanTestcaseCount) : null;
+
 /** A created file a trusted run observed new testcases in: how many ran and passed, and in which run. */
-export type RunObservedTestFile = Readonly<{ file: string; ran: number; run: RunRef }>;
-
-type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
-
-/** How many of `file`'s testcases ran (not skipped) in one TestRun fact the judge found green for it. */
-function ranTestcases(run: TestRunFact, file: string, repositoryRoot: string): number {
-  const results = attributedResults(run, [file], repositoryRoot)?.get(file) ?? [];
-  return results.reduce((sum, { executed, skipped }) => sum + executed - skipped, 0);
-}
+export type RunObservedTestFile = Readonly<{ file: CreatedFile; ran: RanTestcaseCount; run: RunRef }>;
 
 /**
  * The created files whose testcases a trusted run observed, in `createdFiles`
- * order. A file is observed by the first qualifying run after the epoch's last
- * write to it that collected it, ran at least one of its testcases, failed
- * none, and exited 0: `judgeTestFilesPass` over that one file. Every testcase
- * of a created file is new, so `ran` counts them all.
- *
- * `createdFiles` must be files absent at the Task's baseline: a file that
- * existed there may hold only old testcases, which a run cannot tell apart.
+ * order. A file is observed by the run test-files-pass finds passing for that
+ * one file (`passingTestFilesRun`, ADR-0106): the first admitted run after the
+ * epoch's last write to it that collected it, ran at least one of its
+ * testcases, failed none, and exited 0. Every testcase of a created file is
+ * new, so `ran` counts them all.
  */
 export function runObservedNewTestFiles(
   events: readonly Evidence[],
-  createdFiles: readonly string[],
+  createdFiles: readonly CreatedFile[],
   repositoryRoot: string,
   policy: TestEvidencePolicy,
 ): readonly RunObservedTestFile[] {
   return Object.freeze(createdFiles.flatMap((file) => {
-    const observation = judgeTestFilesPass(events, [file], repositoryRoot, false, policy);
-    if (observation.kind !== "passed") return [];
-    const fact = events[observation.run.index];
-    if (fact?.kind !== "TestRun") return [];
-    return [Object.freeze({ file, ran: ranTestcases(fact, file, repositoryRoot), run: observation.run })];
+    const passing = passingTestFilesRun(events, [file], repositoryRoot, policy);
+    if (passing === null) return [];
+    // A passing run ran at least one testcase of every file it judged, so
+    // `ran` is null only if that invariant broke; the file then observes
+    // nothing, which can fail an attempt but never credit a test.
+    const ran = ranTestcaseCount(ranTestcases(passing.results.get(file) ?? []));
+    return ran === null ? [] : [Object.freeze({ file, ran, run: passing.ref })];
   }));
 }
 
-// --- Rule 2: JVM test-defining annotations ---
+// --- The repository's annotation declarations ---
+
+/** A Java source the annotation lookup left unread, and why. */
+export type UnreadJvmAnnotationSource = Readonly<{ path: string; reason: "not-a-regular-file" | "over-read-budget" }>;
 
 /**
- * Every annotation a JUnit Platform engine discovers a test by, by simple
- * name. JUnit Jupiter: `@Test`, `@ParameterizedTest`, `@RepeatedTest`,
- * `@TestFactory`, `@TestTemplate`. JUnit 4 and TestNG: `@Test`, `@Theory`.
- * jqwik: `@Property`, `@Example`. JUnit Pioneer: `@CartesianTest`,
- * `@RetryingTest`. Jazzer: `@FuzzTest`. ArchUnit: `@ArchTest`. The JUnit
- * Platform's own `@Testable`, which an engine puts on its test annotations so
- * tools find them.
+ * What reading the repository's annotation declarations returned: the sources
+ * read and those left unread, or why they could not be listed.
  */
-export const JVM_TEST_ANNOTATIONS: ReadonlySet<string> = Object.freeze(new Set([
-  "Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate",
-  "Theory",
-  "Property", "Example",
-  "CartesianTest", "RetryingTest",
-  "FuzzTest",
-  "ArchTest",
-  "Testable",
-]));
+export type JvmAnnotationSourcesRead =
+  | Readonly<{ ok: true; sources: readonly JvmAnnotationSource[]; unread: readonly UnreadJvmAnnotationSource[] }>
+  | Readonly<{ ok: false; error: string }>;
 
-/** One JVM source file that may declare annotation types. */
-export type JvmAnnotationSource = Readonly<{ path: string; content: string }>;
+const UNREAD_REASON: Readonly<Record<UnreadJvmAnnotationSource["reason"], string>> = Object.freeze({
+  "not-a-regular-file": "not a regular file",
+  "over-read-budget": "over the read budget",
+});
 
-/**
- * Java source with every comment removed and every string, text block and
- * character literal emptied, so no annotation is read out of prose or data.
- * Structure (`@`, parentheses, braces, semicolons) is kept.
- */
-function projectJavaSource(content: string): string {
-  let code = "";
-  let index = 0;
-  while (index < content.length) {
-    if (content.startsWith("//", index)) {
-      const end = content.indexOf("\n", index);
-      index = end === -1 ? content.length : end;
-      continue;
-    }
-    if (content.startsWith("/*", index)) {
-      const end = content.indexOf("*/", index + 2);
-      index = end === -1 ? content.length : end + 2;
-      code += " ";
-      continue;
-    }
-    const quote = content.startsWith('"""', index) ? '"""' : content[index] === '"' || content[index] === "'" ? content[index] : null;
-    if (quote === null) {
-      code += content[index];
-      index += 1;
-      continue;
-    }
-    index += quote.length;
-    while (index < content.length && !content.startsWith(quote, index)) index += content[index] === "\\" ? 2 : 1;
-    index += quote.length;
-    code += `${quote[0]}${quote[0]}`;
+// --- The verdict ---
+
+export type NewTestRequirement = boolean | undefined | VerificationRequirement<NewTestWaiverReason>;
+
+/** The waiver verdict when the Task's Verification Policy waives new tests, else null. */
+export function waivedNewTestEvidence(requirement: NewTestRequirement): NewTestEvidence | null {
+  let reason: NewTestWaiverReason | null = null;
+  if (requirement === false) reason = "legacy-new-tests-required-false";
+  else if (typeof requirement === "object" && requirement.kind === "waived") {
+    reason = requirement.reason;
   }
-  return code;
+  return reason === null
+    ? null
+    : parseNewTestEvidence(false, `verification_policy.new_tests waived: ${reason}`);
 }
 
-const ANNOTATION = /@\s*((?:[A-Za-z_$][\w$]*\s*\.\s*)*)([A-Za-z_$][\w$]*)/g;
+/** What one pass knows besides the diff. */
+type NewTestObservations = Readonly<{
+  runObserved: readonly RunObservedTestFile[];
+  jvmTestAnnotations: ReadonlySet<string>;
+  /** Annotation declarations left unread, named when new tests stay unobserved. */
+  unreadDeclarations: readonly UnreadJvmAnnotationSource[];
+}>;
 
-/** The simple names of the annotations in a projected code fragment, `@interface` excluded. */
-export function annotationNamesIn(code: string): readonly string[] {
-  return [...code.matchAll(ANNOTATION)].map((match) => match[2]).filter((name) => name !== "interface");
-}
+/** No run observed anything, and only the built-in JVM annotations are known. */
+const SOURCE_TEXT_ONLY: NewTestObservations = Object.freeze({
+  runObserved: Object.freeze([]),
+  jvmTestAnnotations: JVM_TEST_ANNOTATIONS,
+  unreadDeclarations: Object.freeze([]),
+});
 
-type AnnotationDeclaration = Readonly<{ name: string; metaAnnotations: readonly string[] }>;
+const sourceTextDetails = (tests: TestCount): string => [
+  tests.java > 0 ? `java: ${tests.java} test-defining annotations` : "",
+  tests.ts > 0 ? `ts: ${tests.ts} it/test` : "",
+  tests.python > 0 ? `python: ${tests.python} test functions` : "",
+  tests.rust > 0 ? `rust: ${tests.rust} test attributes` : "",
+].filter(Boolean).join("; ");
 
-const DECLARATION_TAIL = /@\s*interface\s+([A-Za-z_$][\w$]*)\s*$/;
+const presentParts = (...parts: readonly (string | null)[]): string =>
+  parts.filter((part): part is string => part !== null).join("; ");
 
-/**
- * Every annotation type a Java source declares, with the annotations applied
- * to it. A declaration's header runs from the last `;`, `{` or `}` outside
- * parentheses (an array value such as `@Target({...})` holds braces) to the
- * `{` that opens its body, so nested annotation types are found too.
- */
-function annotationDeclarations(content: string): readonly AnnotationDeclaration[] {
-  const code = projectJavaSource(content);
-  const declarations: AnnotationDeclaration[] = [];
-  let depth = 0;
-  let headerStart = 0;
-  for (let index = 0; index < code.length; index += 1) {
-    const char = code[index];
-    if (char === "(") depth += 1;
-    else if (char === ")") depth = Math.max(0, depth - 1);
-    else if (depth === 0 && (char === ";" || char === "{" || char === "}")) {
-      const header = code.slice(headerStart, index);
-      const declared = char === "{" ? DECLARATION_TAIL.exec(header) : null;
-      if (declared !== null) {
-        declarations.push(Object.freeze({
-          name: declared[1],
-          metaAnnotations: Object.freeze(annotationNamesIn(header.slice(0, declared.index))),
-        }));
-      }
-      headerStart = index + 1;
-    }
-  }
-  return declarations;
-}
+const runObservedDetails = (observed: readonly RunObservedTestFile[]): string =>
+  `${observed.reduce((sum, { ran }) => sum + ran, 0)} new testcases ran and passed in a trusted run ` +
+  `(${observed.map(({ file, ran }) => `${file}: ${ran}`).join("; ")})`;
+
+const unreadDeclarationsNote = (unread: readonly UnreadJvmAnnotationSource[]): string | null =>
+  unread.length === 0
+    ? null
+    : "annotation declarations left unread, so a test annotation they declare is not counted: " +
+      unread.map(({ path, reason }) => `${path} (${UNREAD_REASON[reason]})`).join(", ");
 
 /**
- * The JVM test-defining annotations, by simple name: `JVM_TEST_ANNOTATIONS`
- * and every annotation type `sources` declare that is meta-annotated,
- * directly or through other such types, with one of them (the JUnit Platform
- * finds a test through any depth of meta-annotation). Names are simple, so a
- * declaration in any package counts for every use of its name.
+ * One pass's verdict. New tests are observed when a trusted run ran testcases
+ * of a file the Task created, or the diff adds a test declaration
+ * (`countNewTests` over `observations.jvmTestAnnotations`); either way the
+ * diff must add an assertion.
+ *
+ * The zero arms distinguish "no test declarations" from "test evidence could
+ * not be projected": files with unattributable Git patch paths (malformed or
+ * undecodable, including C-quoted non-UTF-8 names) contribute nothing to any
+ * count, so their absence is named instead of being published as a false
+ * claim about what the modified files contain.
  */
-export function testDefiningJvmAnnotations(sources: readonly JvmAnnotationSource[]): ReadonlySet<string> {
-  const declarations = sources.flatMap(({ content }) => annotationDeclarations(content));
-  const resolved = new Set(JVM_TEST_ANNOTATIONS);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const { name, metaAnnotations } of declarations) {
-      if (resolved.has(name) || !metaAnnotations.some((meta) => resolved.has(meta))) continue;
-      resolved.add(name);
-      grew = true;
+function judgeNewTests(diff: string, observations: NewTestObservations): NewTestEvidence {
+  const tests = countNewTests(diff, observations.jvmTestAnnotations);
+  const unattributable = countUnattributableDiffFiles(diff);
+  const fromRun = observations.runObserved.length > 0 ? runObservedDetails(observations.runObserved) : null;
+  const observed = fromRun !== null || tests.total > 0;
+  const assertions = observed ? countAssertions(diff) : 0;
+  if (observed && assertions > 0) {
+    if (fromRun === null) {
+      return parseNewTestEvidence(true, `${tests.total} new test methods, ${assertions} assertions (${sourceTextDetails(tests)})`);
     }
+    const fromSource = tests.total > 0 ? `${tests.total} new test methods (${sourceTextDetails(tests)})` : null;
+    return parseNewTestEvidence(true, `${presentParts(fromRun, fromSource)}, ${assertions} assertions`);
   }
-  return Object.freeze(resolved);
+  if (observed) {
+    const stubs = presentParts(fromRun, tests.total > 0 ? `${tests.total} test methods` : null);
+    return parseNewTestEvidence(
+      false,
+      unattributable > 0
+        ? `${stubs} but 0 assertions (empty stubs?); additionally, ${unattributable} modified file(s) had unattributable Git patch paths and their added lines are excluded from every count`
+        : `${stubs} but 0 assertions (empty stubs?)`,
+    );
+  }
+  const none = unattributable > 0
+    ? `new-test evidence could not be projected for ${unattributable} modified file(s) with unattributable Git patch paths; test declarations in them are neither confirmed nor denied`
+    : "no test declarations found in modified files";
+  return parseNewTestEvidence(false, presentParts(none, unreadDeclarationsNote(observations.unreadDeclarations)));
+}
+
+/** The source-text verdict over already-collected diff bytes, with the built-in JVM annotations and no run. */
+export function analyzeNewTests(diff: string, requirement: NewTestRequirement): NewTestEvidence {
+  return waivedNewTestEvidence(requirement) ?? judgeNewTests(diff, SOURCE_TEXT_ONLY);
+}
+
+// --- The decision ---
+
+/** Everything new-test observation decides from, besides the repository's annotation declarations. */
+export type NewTestObservationInput = Readonly<{
+  /** The Task's cumulative diff: every arm the shell collected, joined. */
+  diff: string;
+  requirement: NewTestRequirement;
+  /** The files the diff creates against the Task's baseline. */
+  createdFiles: readonly CreatedFile[];
+  /** The attempt epoch's ledger, or null when none was read: no run then observes anything. */
+  runs: NewTestRunEvidence | null;
+}>;
+
+/** The repository's annotation declarations were needed and could not be listed. */
+export type AnnotationSourcesUnreadable = Readonly<{ kind: "annotation-sources-unreadable"; message: string }>;
+
+type NewTestDecision = DomainResult<NewTestEvidence, AnnotationSourcesUnreadable>;
+
+const decided = (value: NewTestEvidence): NewTestDecision => Object.freeze({ ok: true, value });
+
+/** Whether an added Java test line applies an annotation the built-in set does
+ *  not name: only then can the repository's meta-annotations change the count. */
+const appliesUnknownJvmAnnotation = (diff: string): boolean =>
+  [...addedJvmAnnotationNames(diff)].some((name) => !JVM_TEST_ANNOTATIONS.has(name));
+
+/**
+ * The `new-tests` verdict, in two passes. The first reads the run and the
+ * built-in JVM test annotations. Only when it leaves new tests unobserved and
+ * an added Java test line applies another annotation does the second pass
+ * call `readAnnotationSources` and widen the set with the repository's
+ * meta-annotations; an ordinary settlement never calls it. A waived
+ * requirement reads nothing. A failed read is an error, never a verdict.
+ */
+export function decideNewTestEvidence(
+  input: NewTestObservationInput,
+  readAnnotationSources: () => JvmAnnotationSourcesRead,
+): NewTestDecision {
+  const waiver = waivedNewTestEvidence(input.requirement);
+  if (waiver !== null) return decided(waiver);
+  const runObserved = input.runs === null
+    ? []
+    : runObservedNewTestFiles(input.runs.events, input.createdFiles, input.runs.repositoryRoot, input.runs.policy);
+  const builtIn = judgeNewTests(input.diff, { ...SOURCE_TEXT_ONLY, runObserved });
+  if (builtIn.written || !appliesUnknownJvmAnnotation(input.diff)) return decided(builtIn);
+  const read = readAnnotationSources();
+  if (!read.ok) {
+    return Object.freeze({ ok: false, error: Object.freeze({ kind: "annotation-sources-unreadable", message: read.error }) });
+  }
+  return decided(judgeNewTests(input.diff, {
+    runObserved,
+    jvmTestAnnotations: testDefiningJvmAnnotations(read.sources),
+    unreadDeclarations: read.unread,
+  }));
 }

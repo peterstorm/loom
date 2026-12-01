@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  JVM_TEST_ANNOTATIONS,
+  analyzeNewTests,
+  decideNewTestEvidence,
+  ranTestcaseCount,
   runObservedNewTestFiles,
-  testDefiningJvmAnnotations,
-  type JvmAnnotationSource,
+  type JvmAnnotationSourcesRead,
+  type NewTestObservationInput,
 } from "../../src/core/new-test-observation";
+import { createdDiffFiles, type CreatedFile } from "../../src/core/new-test-source-text";
 import { readTestReportText, testRunSummary } from "../../src/core/structured-test-report";
 import { AGENT_COMMAND_EVIDENCE, type TestEvidencePolicy } from "../../src/core/test-evidence-policy";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
+import { createdPatch, modifiedPatch } from "../fixtures/git-patch";
 
 const ROOT = "/work/alert-bridge";
 const NEW_TEST = "src/test/java/dk/acme/alert/AlertWindowTest.java";
@@ -67,11 +71,15 @@ function run(xml: string, exit = 0, origin: Extract<Evidence, { kind: "TestRun" 
 
 const write = (path: string): Evidence => ({ kind: "FileWrite", path, via: "tool" });
 
+/** A created file reaches the run rule only from the diff that creates it. */
+const created = (...paths: string[]): readonly CreatedFile[] =>
+  createdDiffFiles(paths.map((path) => createdPatch(path, "class Fixture {}")).join("\n"));
+
 describe("runObservedNewTestFiles: new tests decided from the run (ADR-0112)", () => {
   it("credits T57's jqwik @Example cases in a created test file, whatever annotation declares them", () => {
     const observed = runObservedNewTestFiles(
       [write(`${ROOT}/${NEW_TEST}`), run(JQWIK_EXAMPLES_XML)],
-      [NEW_TEST],
+      created(NEW_TEST),
       ROOT,
       AGENT_COMMAND_EVIDENCE,
     );
@@ -81,7 +89,7 @@ describe("runObservedNewTestFiles: new tests decided from the run (ADR-0112)", (
   it("never credits a test file that existed at the baseline: its testcases may all be old", () => {
     const observed = runObservedNewTestFiles(
       [write(`${ROOT}/${EXISTING_TEST}`), run(JUPITER_ROUTER_XML)],
-      [NEW_TEST],
+      created(NEW_TEST),
       ROOT,
       AGENT_COMMAND_EVIDENCE,
     );
@@ -94,14 +102,14 @@ describe("runObservedNewTestFiles: new tests decided from the run (ADR-0112)", (
 ${JQWIK_EXAMPLES_XML.replace(/<\?xml[^>]*>\n/, "")}
 ${JUPITER_ROUTER_XML.replace(/<\?xml[^>]*>\n/, "")}
 </testsuites>`;
-    const observed = runObservedNewTestFiles([run(merged)], [NEW_TEST], ROOT, AGENT_COMMAND_EVIDENCE);
+    const observed = runObservedNewTestFiles([run(merged)], created(NEW_TEST), ROOT, AGENT_COMMAND_EVIDENCE);
     expect(observed).toEqual([{ file: NEW_TEST, ran: 4, run: { index: 0, command: "mvn -q test" } }]);
   });
 
   it("needs a run of the final bytes: a run before the last write to the file observes nothing", () => {
     const observed = runObservedNewTestFiles(
       [run(JQWIK_EXAMPLES_XML), write(`${ROOT}/${NEW_TEST}`)],
-      [NEW_TEST],
+      created(NEW_TEST),
       ROOT,
       AGENT_COMMAND_EVIDENCE,
     );
@@ -110,20 +118,20 @@ ${JUPITER_ROUTER_XML.replace(/<\?xml[^>]*>\n/, "")}
 
   it("needs the file's testcases green: a failing run is no observation, a later green one is", () => {
     const events = [write(`${ROOT}/${NEW_TEST}`), run(FAILING_WINDOW_XML, 1)];
-    expect(runObservedNewTestFiles(events, [NEW_TEST], ROOT, AGENT_COMMAND_EVIDENCE)).toEqual([]);
-    expect(runObservedNewTestFiles([...events, run(JQWIK_EXAMPLES_XML)], [NEW_TEST], ROOT, AGENT_COMMAND_EVIDENCE))
+    expect(runObservedNewTestFiles(events, created(NEW_TEST), ROOT, AGENT_COMMAND_EVIDENCE)).toEqual([]);
+    expect(runObservedNewTestFiles([...events, run(JQWIK_EXAMPLES_XML)], created(NEW_TEST), ROOT, AGENT_COMMAND_EVIDENCE))
       .toEqual([{ file: NEW_TEST, ran: 4, run: { index: 2, command: "mvn -q test" } }]);
   });
 
   it("needs a testcase that ran: a created file whose only case was skipped observes nothing", () => {
-    expect(runObservedNewTestFiles([run(SKIPPED_WINDOW_XML)], [NEW_TEST], ROOT, AGENT_COMMAND_EVIDENCE)).toEqual([]);
+    expect(runObservedNewTestFiles([run(SKIPPED_WINDOW_XML)], created(NEW_TEST), ROOT, AGENT_COMMAND_EVIDENCE)).toEqual([]);
   });
 
   it("admits only the runs the graph's test-evidence policy admits", () => {
     const engineRun: TestEvidencePolicy = { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "d".repeat(64) };
-    expect(runObservedNewTestFiles([run(JQWIK_EXAMPLES_XML)], [NEW_TEST], ROOT, engineRun)).toEqual([]);
+    expect(runObservedNewTestFiles([run(JQWIK_EXAMPLES_XML)], created(NEW_TEST), ROOT, engineRun)).toEqual([]);
     const admitted = run(JQWIK_EXAMPLES_XML, 0, { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "d".repeat(64) });
-    expect(runObservedNewTestFiles([admitted], [NEW_TEST], ROOT, engineRun)).toHaveLength(1);
+    expect(runObservedNewTestFiles([admitted], created(NEW_TEST), ROOT, engineRun)).toHaveLength(1);
   });
 
   it("reads no declaration: a Vitest JUnit report credits a created TypeScript test file", () => {
@@ -134,124 +142,154 @@ ${JUPITER_ROUTER_XML.replace(/<\?xml[^>]*>\n/, "")}
     <testcase classname="src/window.test.ts" name="window &gt; accepts the edge" time="0.001"/>
   </testsuite>
 </testsuites>`;
-    expect(runObservedNewTestFiles([run(vitest)], ["src/window.test.ts"], ROOT, AGENT_COMMAND_EVIDENCE))
+    expect(runObservedNewTestFiles([run(vitest)], created("src/window.test.ts"), ROOT, AGENT_COMMAND_EVIDENCE))
       .toEqual([{ file: "src/window.test.ts", ran: 2, run: { index: 0, command: "mvn -q test" } }]);
   });
 
   it("observes nothing without created files or without runs", () => {
     expect(runObservedNewTestFiles([run(JQWIK_EXAMPLES_XML)], [], ROOT, AGENT_COMMAND_EVIDENCE)).toEqual([]);
-    expect(runObservedNewTestFiles([write(`${ROOT}/${NEW_TEST}`)], [NEW_TEST], ROOT, AGENT_COMMAND_EVIDENCE)).toEqual([]);
+    expect(runObservedNewTestFiles([write(`${ROOT}/${NEW_TEST}`)], created(NEW_TEST), ROOT, AGENT_COMMAND_EVIDENCE)).toEqual([]);
   });
 });
 
-const source = (path: string, content: string): JvmAnnotationSource => ({ path, content });
-
-const FAST_TEST = source("src/test/java/dk/acme/support/FastTest.java", `
-package dk.acme.support;
-
-import java.lang.annotation.ElementType;
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
-import java.lang.annotation.Target;
-import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
-
-/** A fast unit test: {@code @Test} with the "fast" tag. */
-@Target({ElementType.METHOD, ElementType.ANNOTATION_TYPE})
-@Retention(RetentionPolicy.RUNTIME)
-@Tag("fast")
-@Test
-public @interface FastTest {
-}
-`);
-
-const SMOKE_TEST = source("src/test/java/dk/acme/support/SmokeTest.java", `
-package dk.acme.support;
-
-@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
-@FastTest
-@interface SmokeTest {}
-`);
-
-const NOT_A_TEST = source("src/main/java/dk/acme/Audited.java", `
-package dk.acme;
-
-// @Test would make this a test annotation; it is only a comment here.
-@Retention(RetentionPolicy.RUNTIME)
-@Documented
-public @interface Audited {
-  String value() default "@Test";
-}
-`);
-
-describe("testDefiningJvmAnnotations: JUnit Platform meta-annotations", () => {
-  it("covers every JUnit Jupiter and jqwik test-defining annotation without any source", () => {
-    for (const name of ["Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate", "Property", "Example"]) {
-      expect(JVM_TEST_ANNOTATIONS.has(name)).toBe(true);
-    }
-    expect(testDefiningJvmAnnotations([])).toEqual(JVM_TEST_ANNOTATIONS);
-  });
-
-  it("adds a custom annotation meta-annotated with a test-defining one", () => {
-    expect(testDefiningJvmAnnotations([FAST_TEST]).has("FastTest")).toBe(true);
-  });
-
-  it("follows meta-annotations transitively, in any source order", () => {
-    expect(testDefiningJvmAnnotations([SMOKE_TEST, FAST_TEST]).has("SmokeTest")).toBe(true);
-    expect(testDefiningJvmAnnotations([FAST_TEST, SMOKE_TEST]).has("SmokeTest")).toBe(true);
-    expect(testDefiningJvmAnnotations([SMOKE_TEST]).has("SmokeTest")).toBe(false);
-  });
-
-  it("reads no annotation out of a comment or a string literal", () => {
-    expect(testDefiningJvmAnnotations([NOT_A_TEST]).has("Audited")).toBe(false);
-  });
-
-  it("finds an annotation type nested in a class", () => {
-    const nested = source("src/test/java/dk/acme/Suite.java", `
-class Suite {
-  @org.junit.jupiter.api.RepeatedTest(3)
-  void unrelated() {}
-
-  @Retention(RetentionPolicy.RUNTIME) @net.jqwik.api.Example
-  @interface Case {}
-}
-`);
-    expect(testDefiningJvmAnnotations([nested]).has("Case")).toBe(true);
-    expect(testDefiningJvmAnnotations([nested]).has("unrelated")).toBe(false);
+describe("ranTestcaseCount: a run observes new tests only when one ran", () => {
+  it("admits exactly the whole counts of at least one", () => {
+    fc.assert(fc.property(fc.integer({ min: -1_000, max: 1_000 }), (ran) => {
+      expect(ranTestcaseCount(ran)).toBe(ran >= 1 ? ran : null);
+    }));
+    expect(ranTestcaseCount(1.5)).toBeNull();
+    expect(ranTestcaseCount(Number.NaN)).toBeNull();
+    expect(ranTestcaseCount(Number.POSITIVE_INFINITY)).toBeNull();
   });
 });
 
-/** A chain FastTest0 ← FastTest1 ← … where each is meta-annotated with the previous; FastTest0 with @Test. */
-const chain = (length: number): JvmAnnotationSource[] =>
-  Array.from({ length }, (_, index) => source(
-    `src/test/java/Chain${index}.java`,
-    `@Retention(RetentionPolicy.RUNTIME)\n@${index === 0 ? "Test" : `Chain${index - 1}`}\npublic @interface Chain${index} {}\n`,
-  ));
+/** A supplier that counts its calls, so a test can pin when the declarations are read. */
+function countingSupplier(read: JvmAnnotationSourcesRead): Readonly<{ supply: () => JvmAnnotationSourcesRead; calls: () => number }> {
+  let calls = 0;
+  return {
+    supply: () => {
+      calls += 1;
+      return read;
+    },
+    calls: () => calls,
+  };
+}
 
-describe("testDefiningJvmAnnotations — properties", () => {
-  it("resolves a chain of any length in any order (order does not matter)", () => {
-    fc.assert(fc.property(
-      fc.integer({ min: 1, max: 12 }).chain((length) => fc.tuple(fc.constant(length), fc.shuffledSubarray(chain(length), { minLength: length, maxLength: length }))),
-      ([length, shuffled]) => {
-        const resolved = testDefiningJvmAnnotations(shuffled);
-        for (let index = 0; index < length; index += 1) expect(resolved.has(`Chain${index}`)).toBe(true);
+const NO_DECLARATIONS: JvmAnnotationSourcesRead = { ok: true, sources: [], unread: [] };
+const FAST_TEST_SOURCE = {
+  path: "src/test/java/dk/acme/support/FastTest.java",
+  content: "@Retention(RUNTIME)\n@Test\npublic @interface FastTest {}\n",
+};
+const FAST_TEST_DECLARATION: JvmAnnotationSourcesRead = { ok: true, sources: [FAST_TEST_SOURCE], unread: [] };
+
+const sourceTextInput = (diff: string): NewTestObservationInput =>
+  ({ diff, requirement: { kind: "required" }, createdFiles: [], runs: null });
+
+describe("decideNewTestEvidence: the two-pass widening (ADR-0112)", () => {
+  const customAnnotated = modifiedPatch(EXISTING_TEST, "  @FastTest", "  void routesByTenant() {", "    assertThat(route).isEqualTo(EU);");
+
+  it("decides from the built-in annotations without reading any declaration", () => {
+    const supplier = countingSupplier(FAST_TEST_DECLARATION);
+    const decided = decideNewTestEvidence(
+      sourceTextInput(modifiedPatch(EXISTING_TEST, "  @RepeatedTest(3)", "  void retries() {", "    assertThat(r).isTrue();")),
+      supplier.supply,
+    );
+    expect(decided).toMatchObject({ ok: true, value: { kind: "written" } });
+    expect(supplier.calls()).toBe(0);
+  });
+
+  it("reads no declaration when no added Java test line applies an unknown annotation", () => {
+    const supplier = countingSupplier(FAST_TEST_DECLARATION);
+    const stub = decideNewTestEvidence(sourceTextInput(modifiedPatch(EXISTING_TEST, "  @Test", "  void stub() {}")), supplier.supply);
+    expect(stub).toMatchObject({ ok: true, value: { kind: "not-written", evidence: "1 test methods but 0 assertions (empty stubs?)" } });
+    expect(supplier.calls()).toBe(0);
+  });
+
+  it("widens to the repository's meta-annotations once, when the built-in pass leaves new tests unobserved", () => {
+    const supplier = countingSupplier(FAST_TEST_DECLARATION);
+    expect(decideNewTestEvidence(sourceTextInput(customAnnotated), supplier.supply)).toEqual({
+      ok: true,
+      value: { kind: "written", written: true, evidence: "1 new test methods, 1 assertions (java: 1 test-defining annotations)" },
+    });
+    expect(supplier.calls()).toBe(1);
+  });
+
+  it("returns the unreadable declarations as an error, never as a verdict", () => {
+    expect(decideNewTestEvidence(sourceTextInput(customAnnotated), () => ({ ok: false, error: "git grep failed" }))).toEqual({
+      ok: false,
+      error: { kind: "annotation-sources-unreadable", message: "git grep failed" },
+    });
+  });
+
+  it("reads nothing for a waived requirement", () => {
+    const supplier = countingSupplier({ ok: false, error: "must not be read" });
+    const decided = decideNewTestEvidence(
+      { ...sourceTextInput(customAnnotated), requirement: { kind: "waived", reason: "documentation-only" } },
+      supplier.supply,
+    );
+    expect(decided).toEqual({
+      ok: true,
+      value: { kind: "not-written", written: false, evidence: "verification_policy.new_tests waived: documentation-only" },
+    });
+    expect(supplier.calls()).toBe(0);
+  });
+
+  it("decides a created file from its trusted run, whatever annotation declares its tests, without reading any declaration", () => {
+    const supplier = countingSupplier({ ok: false, error: "must not be read" });
+    const diff = createdPatch(NEW_TEST, "class AlertWindowTest {", "  @Edge", "  void late() {", "    assertThat(late).isTrue();", "  }", "}");
+    const decided = decideNewTestEvidence(
+      {
+        diff,
+        requirement: { kind: "required" },
+        createdFiles: createdDiffFiles(diff),
+        runs: { events: [run(JQWIK_EXAMPLES_XML)], repositoryRoot: ROOT, policy: AGENT_COMMAND_EVIDENCE },
       },
-    ));
+      supplier.supply,
+    );
+    expect(decided).toEqual({
+      ok: true,
+      value: { kind: "written", written: true, evidence: `4 new testcases ran and passed in a trusted run (${NEW_TEST}: 4), 1 assertions` },
+    });
+    expect(supplier.calls()).toBe(0);
   });
 
-  it("is monotone: more sources never remove a test-defining annotation", () => {
-    const pool = [FAST_TEST, SMOKE_TEST, NOT_A_TEST, ...chain(4)];
-    fc.assert(fc.property(fc.subarray(pool), fc.subarray(pool), (some, more) => {
-      const fewer = testDefiningJvmAnnotations(some);
-      const wider = testDefiningJvmAnnotations([...some, ...more]);
-      for (const name of fewer) expect(wider.has(name)).toBe(true);
+  it("is monotone in the declarations it reads: more sources never un-observe a new test", () => {
+    const declarations = [
+      { path: "A.java", content: "@Test\n@interface FastTest {}\n" },
+      { path: "B.java", content: "@FastTest\n@interface SmokeTest {}\n" },
+      { path: "C.java", content: "@Documented\n@interface Audited {}\n" },
+    ];
+    const diffs = ["FastTest", "SmokeTest", "Audited", "Edge"].map((name) =>
+      modifiedPatch(EXISTING_TEST, `  @${name}`, "  void routes() {", "    assertThat(route).isEqualTo(EU);"));
+    fc.assert(fc.property(fc.subarray(declarations), fc.subarray(declarations), fc.constantFrom(...diffs), (some, more, diff) => {
+      const read = (sources: typeof declarations) => (): JvmAnnotationSourcesRead => ({ ok: true, sources, unread: [] });
+      const fewer = decideNewTestEvidence(sourceTextInput(diff), read(some));
+      const wider = decideNewTestEvidence(sourceTextInput(diff), read([...some, ...more]));
+      if (fewer.ok && fewer.value.written) expect(wider).toMatchObject({ ok: true, value: { written: true } });
     }));
   });
 
-  it("never loses the built-in annotations", () => {
-    fc.assert(fc.property(fc.array(fc.string()), (texts) => {
-      const resolved = testDefiningJvmAnnotations(texts.map((content, index) => source(`F${index}.java`, content)));
-      for (const name of JVM_TEST_ANNOTATIONS) expect(resolved.has(name)).toBe(true);
-    }));
+  it("names unread declarations only on the verdict they could have changed", () => {
+    const unread: JvmAnnotationSourcesRead = {
+      ok: true,
+      sources: [],
+      unread: [{ path: "src/test/java/Generated.java", reason: "over-read-budget" }],
+    };
+    expect(decideNewTestEvidence(sourceTextInput(customAnnotated), () => unread)).toMatchObject({
+      ok: true,
+      value: {
+        written: false,
+        evidence: "no test declarations found in modified files; annotation declarations left unread, so a test annotation " +
+          "they declare is not counted: src/test/java/Generated.java (over the read budget)",
+      },
+    });
+    expect(decideNewTestEvidence(sourceTextInput(customAnnotated), () => ({ ...unread, sources: [FAST_TEST_SOURCE] })))
+      .toMatchObject({ ok: true, value: { written: true, evidence: "1 new test methods, 1 assertions (java: 1 test-defining annotations)" } });
+  });
+
+  it("matches the source-text verdict of analyzeNewTests when no run observed anything and no declaration is needed", () => {
+    const diff = modifiedPatch(EXISTING_TEST, "  @Example", "  void edge() {", "    assertThat(edge).isTrue();");
+    expect(decideNewTestEvidence(sourceTextInput(diff), countingSupplier(NO_DECLARATIONS).supply))
+      .toEqual({ ok: true, value: analyzeNewTests(diff, { kind: "required" }) });
   });
 });

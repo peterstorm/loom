@@ -57,19 +57,28 @@ new test. That run decides first. A test file that existed at the baseline falls
 covers every JUnit Platform and jqwik test-defining annotation, the repository's own meta-annotations of them, and
 the other languages' declaration forms.**
 
-- **Run observation.** `runObservedNewTestFiles` in `engine/src/core/new-test-observation.ts` is pure. It takes
-  the attempt epoch's ledger events, the created files, the repository root and the TaskGraph's test-evidence
-  policy. It judges each created file with `judgeTestFilesPass` over that one file (ADR-0106). The first admitted
-  run after the epoch's last write to the file must collect it, run at least one of its testcases, fail none and
-  exit 0. The run then counts that file's testcases that ran. Report identities reach a created file only through
+- **One decision, in the core.** `decideNewTestEvidence` in `engine/src/core/new-test-observation.ts` decides the
+  obligation from the Task's diff, its created files and the attempt epoch's ledger, and returns a `Result`. The
+  source-text rule it reads (diff scanning, the stub guard, the JVM annotation grammar) is the sibling core module
+  `engine/src/core/new-test-source-text.ts`. `engine/src/utils/git.ts` keeps only Git I/O. `collectNewTestEvidence`
+  (task-local-completion.ts) is the shell: it collects the diff arms and hands them over with the annotation-source
+  reader as a supplier.
+- **Run observation.** `runObservedNewTestFiles` is pure. It takes the attempt epoch's ledger events, the created
+  files, the repository root and the TaskGraph's test-evidence policy. For each created file it takes the run
+  test-files-pass finds passing for that one file (`passingTestFilesRun`, the run `judgeTestFilesPass` passes on,
+  ADR-0106). That is the first admitted run after the epoch's last write to the file that collects it, runs at
+  least one of its testcases, fails none and exits 0. The file's testcases that ran are counted from that run's
+  attributed results, as a `RanTestcaseCount`: a smart constructor admits only a whole number of at least one, so a
+  run-observed file with nothing ran cannot be built. Report identities reach a created file only through
   `attributeReportedFile`, so Surefire's simple jqwik class name, a qualified Jupiter class, a Vitest path and a Bun
   `file` attribute all work. No declaration is read, so the rule holds for every runner whose report identity
   attributes; a pytest dotted classname, for one, does not, and such a file falls back to source text.
-- **Created files.** `createdDiffFiles` (git.ts) names the diff entries whose old side is `/dev/null`.
-  `collectNewTestEvidence` reads them from the arm that compares with the Task's baseline: the since-`start_sha`
-  arm, or the index-against-HEAD arm when the Task has no start SHA. It also reads every untracked file's arm.
-  Created files are measured against the Task's baseline, not the attempt's, matching the cumulative diff the rule
-  already reads.
+- **Created files.** `createdDiffFiles` names the diff entries whose old side is `/dev/null`, as the branded
+  `CreatedFile` it alone mints; `runObservedNewTestFiles` accepts only that type, so a file read from anywhere else
+  cannot be credited as created. `collectNewTestEvidence` reads them from the arm that compares with the Task's
+  baseline: the since-`start_sha` arm, or the index-against-HEAD arm when the Task has no start SHA. It also reads
+  every untracked file's arm. Created files are measured against the Task's baseline, not the attempt's, matching
+  the cumulative diff the rule already reads.
 - **Settlement.** `observeAttemptEvidence` (exact-implementation-settlement.ts) passes the transport's ledger
   through `ExactNewTestCollectionArgs.runs` on both harnesses, or `null` when the ledger is unreadable. An
   unreadable ledger is not an infrastructure failure here, unlike I6: new-test observation then falls back to
@@ -83,18 +92,23 @@ the other languages' declaration forms.**
   TypeScript counts the `.for`, `.sequential`, `.only`, `.fails` and `.prop` modifiers too.
 - **Meta-annotations.** `testDefiningJvmAnnotations` is pure. It reads Java sources and closes the set over every
   annotation type they declare that is meta-annotated, at any depth, with a member of the set.
-  `jvmAnnotationSourcesAt` (git.ts) supplies the sources: a `git grep --untracked` for `@interface` in `*.java`
-  under the shared execution policy, reading regular files only. It runs only when the built-in set leaves new
-  tests unobserved and an added Java test line applies another annotation, so an ordinary settlement does no
-  extra I/O. A failure to list them is the observation error `list-test-annotations`, which settles as
-  infrastructure, never as `new-tests-not-observed`.
+  `jvmAnnotationSourcesAt` (git.ts) is the adapter for the core's `JvmAnnotationSourcesRead` port: a
+  `git grep --untracked` for `@interface` in `*.java` under the shared execution policy, reading regular files of
+  at most 1 MiB. It returns every file it leaves unread with the reason (not a regular file, over the read budget).
+  `decideNewTestEvidence` calls that supplier, at most once, only when its first pass over the built-in set leaves
+  new tests unobserved and an added Java test line applies another annotation, so an ordinary settlement does no
+  extra I/O. A failure to list them is the error `annotation-sources-unreadable`, which the shell maps to the
+  observation error `list-test-annotations`; it settles as infrastructure, never as `new-tests-not-observed`.
 - **Stub guard.** Either way, the diff must still add an assertion. Java now counts any `assert…(`, `verify…(`,
   `then(` or `fail(` call, a Java `assert` statement, and a jqwik `@Property` or `@Example` method declared to
   return `boolean`. TypeScript counts `expect(`, `expectTypeOf(`, `.should` and `assert(`. Rust counts every
   `assert…!` macro.
 - **Evidence text.** A run observation reads `N new testcases ran and passed in a trusted run (<file>: n; …)`,
   followed by any source-text count and the assertion count. A source-text-only observation keeps its existing
-  wording, except that the Java detail now reads `java: N test-defining annotations`.
+  wording, except that the Java detail reads `java: N test-defining annotations` and the Rust detail reads
+  `rust: N test attributes`. When no new test is observed after the second pass and declarations were left unread,
+  the verdict names each one: `annotation declarations left unread, so a test annotation they declare is not
+  counted: <path> (<reason>), …`.
 
 ## Consequences
 - A Task that creates its test file, the common case and T57's, is decided by what ran, whatever declared the tests

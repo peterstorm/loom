@@ -11,7 +11,6 @@ import { isAbsolute, relative, resolve } from "node:path";
 import type { Task } from "../../types";
 import {
   buildTaskLocalByteObservation,
-  parseNewTestEvidence,
   unavailableTaskLocalByteObservation,
   type EngineSkeletonObservation,
   type NewTestEvidence,
@@ -29,18 +28,18 @@ import { readRepositoryLeafNoFollow, type RepositoryLeaf } from "../../orchestra
 import { captureDeclaredArtifactBaseline } from "../../utils/declared-artifact-snapshot";
 import { changedRepositoryArtifactsSince } from "../../utils/repository-change-baseline";
 import { canonicalRepositoryPaths, partitionWriteEvidence } from "../../utils/repository-path";
-import type {
-  NewTestWaiverReason,
-  VerificationRequirement,
-} from "../../core/verification-policy";
 import * as git from "../../utils/git";
 import {
-  JVM_TEST_ANNOTATIONS,
-  runObservedNewTestFiles,
-  testDefiningJvmAnnotations,
+  decideNewTestEvidence,
+  waivedNewTestEvidence,
+  type JvmAnnotationSourcesRead,
+  type NewTestRequirement,
   type NewTestRunEvidence,
-  type RunObservedTestFile,
 } from "../../core/new-test-observation";
+import { createdDiffFiles, type CreatedFile } from "../../core/new-test-source-text";
+
+// Callers outside the shell import the pure verdict from here.
+export { analyzeNewTests } from "../../core/new-test-observation";
 
 export type TaskLocalCompletionArgs = Readonly<{
   repositoryRoot: string;
@@ -265,100 +264,6 @@ export function observeTaskLocalCompletion(
   }
 }
 
-type NewTestRequirement = boolean | undefined | VerificationRequirement<NewTestWaiverReason>;
-
-function waivedNewTestEvidence(requirement: NewTestRequirement): NewTestEvidence | null {
-  let reason: NewTestWaiverReason | null = null;
-  if (requirement === false) reason = "legacy-new-tests-required-false";
-  else if (typeof requirement === "object" && requirement.kind === "waived") {
-    reason = requirement.reason;
-  }
-  return reason === null
-    ? null
-    : parseNewTestEvidence(false, `verification_policy.new_tests waived: ${reason}`);
-}
-
-/**
- * What new-test observation knows besides the diff (ADR-0112): the created
- * test files a trusted run observed new testcases in, and the JVM
- * test-defining annotations the source-text rule reads.
- */
-export type NewTestObservations = Readonly<{
-  runObserved: readonly RunObservedTestFile[];
-  jvmTestAnnotations: ReadonlySet<string>;
-}>;
-
-/** No run observed anything, and only the built-in JVM annotations are known. */
-const SOURCE_TEXT_ONLY: NewTestObservations = Object.freeze({
-  runObserved: Object.freeze([]),
-  jvmTestAnnotations: JVM_TEST_ANNOTATIONS,
-});
-
-const sourceTextDetails = (tests: git.TestCount): string => [
-  tests.java > 0 ? `java: ${tests.java} test-defining annotations` : "",
-  tests.ts > 0 ? `ts: ${tests.ts} it/test` : "",
-  tests.python > 0 ? `python: ${tests.python} test functions` : "",
-  tests.rust > 0 ? `rust: ${tests.rust} test attributes` : "",
-].filter(Boolean).join("; ");
-
-const presentParts = (...parts: readonly (string | null)[]): string =>
-  parts.filter((part): part is string => part !== null).join("; ");
-
-const runObservedDetails = (observed: readonly RunObservedTestFile[]): string =>
-  `${observed.reduce((sum, { ran }) => sum + ran, 0)} new testcases ran and passed in a trusted run ` +
-  `(${observed.map(({ file, ran }) => `${file}: ${ran}`).join("; ")})`;
-
-/** Pure new-test evidence classification from already-collected diff bytes
- *  and what the run observed.
- *
- *  New tests are observed when a trusted run ran testcases of a file the Task
- *  created (`observations.runObserved`), or the diff adds a test declaration
- *  (`countNewTests` over `observations.jvmTestAnnotations`); either way the
- *  diff must add an assertion, so empty stubs are refused.
- *
- *  The zero arms distinguish "no test declarations" from "test evidence could
- *  not be projected": files with unattributable Git patch paths (malformed or
- *  undecodable, including C-quoted non-UTF-8 names) contribute nothing to any
- *  count, so their absence is named instead of being published as a false
- *  claim about what the modified files contain. The zero-unattributable
- *  messages are byte-identical to the pre-attribution prose. */
-export function analyzeNewTests(
-  diff: string,
-  requirement: NewTestRequirement,
-  observations: NewTestObservations = SOURCE_TEXT_ONLY,
-): NewTestEvidence {
-  const waiver = waivedNewTestEvidence(requirement);
-  if (waiver !== null) return waiver;
-
-  const tests = git.countNewTests(diff, observations.jvmTestAnnotations);
-  const unattributable = git.countUnattributableDiffFiles(diff);
-  const fromRun = observations.runObserved.length > 0 ? runObservedDetails(observations.runObserved) : null;
-  const observed = fromRun !== null || tests.total > 0;
-  const assertions = observed ? git.countAssertions(diff) : 0;
-  if (observed && assertions > 0) {
-    if (fromRun === null) {
-      return parseNewTestEvidence(true, `${tests.total} new test methods, ${assertions} assertions (${sourceTextDetails(tests)})`);
-    }
-    const fromSource = tests.total > 0 ? `${tests.total} new test methods (${sourceTextDetails(tests)})` : null;
-    return parseNewTestEvidence(true, `${presentParts(fromRun, fromSource)}, ${assertions} assertions`);
-  }
-  if (observed) {
-    const stubs = presentParts(fromRun, tests.total > 0 ? `${tests.total} test methods` : null);
-    return parseNewTestEvidence(
-      false,
-      unattributable > 0
-        ? `${stubs} but 0 assertions (empty stubs?); additionally, ${unattributable} modified file(s) had unattributable Git patch paths and their added lines are excluded from every count`
-        : `${stubs} but 0 assertions (empty stubs?)`,
-    );
-  }
-  return parseNewTestEvidence(
-    false,
-    unattributable > 0
-      ? `new-test evidence could not be projected for ${unattributable} modified file(s) with unattributable Git patch paths; test declarations in them are neither confirmed nor denied`
-      : "no test declarations found in modified files",
-  );
-}
-
 export type FilePresenceResult =
   | Readonly<{ ok: true; kind: "absent" | "file" | "directory" }>
   | Readonly<{ ok: false; error: string }>;
@@ -402,7 +307,7 @@ export type DiffDeps = Readonly<{
   untrackedLeaves: (path: string) => git.GitPathListResult;
   /** The repository's Java sources declaring annotation types, read only
    *  when the built-in test annotations leave new tests unobserved. */
-  jvmAnnotationSources: () => git.GitAnnotationSourcesResult;
+  jvmAnnotationSources: () => JvmAnnotationSourcesRead;
 }>;
 
 function inspectFilePresence(path: string): FilePresenceResult {
@@ -536,29 +441,24 @@ export function collectDiff(
  * them is new. The baseline is the start SHA when the Task has one (the
  * since arm), else HEAD (the index arm); an untracked file is absent from both.
  */
-function createdFilesOf(arms: readonly DiffArm[], startSha: string | undefined): readonly string[] {
+function createdFilesOf(arms: readonly DiffArm[], startSha: string | undefined): readonly CreatedFile[] {
   const baselineArm = startSha === undefined ? "diff-index" : "diff-since";
   const created = arms
     .filter(({ operation }) => operation === baselineArm || operation === "diff-untracked")
-    .flatMap(({ diff }) => git.createdDiffFiles(diff));
+    .flatMap(({ diff }) => createdDiffFiles(diff));
   return [...new Set(created)];
 }
 
-/** Whether an added Java test line applies an annotation the built-in set does
- *  not name: only then can the repository's meta-annotations change the count. */
-const appliesUnknownJvmAnnotation = (diff: string): boolean =>
-  [...git.addedJvmAnnotationNames(diff)].some((name) => !JVM_TEST_ANNOTATIONS.has(name));
-
 /**
- * Shared Claude/Pi shell operation; waiver arms avoid unnecessary Git I/O.
+ * Shared Claude/Pi shell operation: collects the Task's diff and hands it to
+ * `decideNewTestEvidence` with the repository's annotation declarations as a
+ * supplier it calls only when it needs them. Waiver arms avoid unnecessary
+ * Git I/O.
  *
- * `runs` is the attempt epoch's ledger (ADR-0112): when present, a trusted run
- * of a created test file observes its new testcases whatever declared them.
- * Absent (stored-evidence reconciliation reads no ledger, and an unreadable
- * one observes nothing), only source text decides. The repository's
- * annotation declarations are read only when new tests are still unobserved
- * and an added Java test line applies an annotation the built-in set does
- * not name; failing to read them is an observation failure, never a verdict.
+ * `runs` is the attempt epoch's ledger (ADR-0112). Absent (stored-evidence
+ * reconciliation reads no ledger, and an unreadable one observes nothing),
+ * only source text decides. Failing to list the annotation declarations is
+ * the `list-test-annotations` observation failure, never a verdict.
  */
 export function collectNewTestEvidence(
   filesModified: readonly string[],
@@ -571,18 +471,11 @@ export function collectNewTestEvidence(
   if (waiver !== null) return observationOk(waiver);
   const arms = collectDiffArms(filesModified, deps, startSha);
   if (!arms.ok) return arms;
-  const diff = joinedDiff(arms.value);
-  const runObserved = runs === null
-    ? []
-    : runObservedNewTestFiles(runs.events, createdFilesOf(arms.value, startSha), runs.repositoryRoot, runs.policy);
-  const builtIn = analyzeNewTests(diff, requirement, { runObserved, jvmTestAnnotations: JVM_TEST_ANNOTATIONS });
-  if (builtIn.written || !appliesUnknownJvmAnnotation(diff)) return observationOk(builtIn);
-  const sources = deps.jvmAnnotationSources();
-  if (!sources.ok) {
-    return observationError({ kind: "git-observation-failed", operation: "list-test-annotations", message: sources.error });
-  }
-  return observationOk(analyzeNewTests(diff, requirement, {
-    runObserved,
-    jvmTestAnnotations: testDefiningJvmAnnotations(sources.sources),
-  }));
+  const decided = decideNewTestEvidence(
+    { diff: joinedDiff(arms.value), requirement, createdFiles: createdFilesOf(arms.value, startSha), runs },
+    deps.jvmAnnotationSources,
+  );
+  return decided.ok
+    ? observationOk(decided.value)
+    : observationError({ kind: "git-observation-failed", operation: "list-test-annotations", message: decided.error.message });
 }
