@@ -183,6 +183,7 @@ function ports(at: Project, outcome: Outcome): StopCheckShellPorts {
       },
     }).counters,
     pathExists: () => true,
+    readJavaTestTree: () => ({ kind: "read" as const, files: [] }),
     // The hook started `hookAgeMs` ago; the clock does not move during the stop.
     now: (() => { let first = true; return () => { const reading = first ? now - (outcome.hookAgeMs ?? 0) : now; first = false; return reading; }; })(),
   };

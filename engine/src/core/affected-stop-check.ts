@@ -44,6 +44,7 @@ import { classifyFailedTestcase, isFailedReportTestcase } from "./acceptance-con
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { attributeReportedFile } from "./report-file-attribution";
+import { CLASS_LEVEL_ERROR_TEXT, classLevelException, isClassLevelError, isZeroTestEntry } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";
 
 // --- Judging an affected run ---
@@ -52,16 +53,20 @@ import { blocksRemainingLine } from "./task-record";
  * Judge one affected run. Each failed testcase goes through the Wave Gate's
  * own classification (`classifyFailedTestcase`): an expected-RED failure is
  * excused, and anything else blocks, including a collection error in an
- * acceptance file. Both lists name a testcase by the same file identity.
+ * acceptance file. Both lists name a testcase by the same file identity. A
+ * Surefire class-level error blocks naming its class and exception. A
+ * zero-test entry (a class Surefire ran and found no test in) is no test: a
+ * report of only those ran zero tests.
  */
 export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation): AffectedRunVerdict => {
   if (!projection.ok) return freeze({ kind: "unobservable", reason: `the affected runner's report could not be read: ${projection.error.message}` });
-  if (projection.value.length === 0) return freeze({ kind: "passed", observed: "zero-tests" });
+  if (projection.value.every(isZeroTestEntry)) return freeze({ kind: "passed", observed: "zero-tests" });
   const blocking: FailingAffectedTestcase[] = [];
   const excused: ExcusedAcceptanceTestcase[] = [];
   for (const testcase of projection.value.filter(isFailedReportTestcase)) {
     const judged = classifyFailedTestcase(expectation, testcase);
     if (judged.kind === "expected-red") excused.push(freeze({ file: judged.file, name: judged.name }));
+    else if (isClassLevelError(testcase)) blocking.push(freeze({ file: judged.file, exception: classLevelException(testcase), outcome: "class-level-error" }));
     else blocking.push(freeze({ file: judged.file, name: judged.name, outcome: judged.collectionError ? "collection-error" : "failed" }));
   }
   const failing = nonEmpty(blocking);
@@ -247,13 +252,29 @@ export function stopCheckBlockDecision<C extends StopCheckPayloads>(
  *  declared or changed. */
 export type AffectedFileAttribution = Readonly<{ declared: readonly string[]; repositoryRoot: string | null }>;
 
-const OUTCOME_TEXT: Readonly<Record<FailingAffectedTestcase["outcome"], string>> = freeze({
-  "failed": "failed",
-  "collection-error": "failed to collect",
-});
-
 /** One expected-RED acceptance failure as a block message or note names it. */
 export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanceTestcase): string => `'${name}' (${file})`;
+
+/**
+ * One blocking affected testcase as every diagnostic names it, its file shown
+ * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`, or, for a
+ * class-level error, which has no name, `<class> — failed outside any one test
+ * (a class-level error): <exception>`.
+ */
+export function renderFailingAffectedTestcase(testcase: FailingAffectedTestcase, shown: string = testcase.file): string {
+  switch (testcase.outcome) {
+    case "failed":
+      return `'${testcase.name}' (${shown}) — failed`;
+    case "collection-error":
+      return `'${testcase.name}' (${shown}) — failed to collect`;
+    case "class-level-error":
+      return `${shown} — ${CLASS_LEVEL_ERROR_TEXT}: ${testcase.exception}`;
+    default: {
+      const unreachable: never = testcase;
+      return unreachable;
+    }
+  }
+}
 
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
@@ -264,10 +285,8 @@ export function renderAffectedBlock(
   runnerOutput: string,
   blocksRemaining: number,
 ): string {
-  const lines = testcases.map(({ file, name, outcome }) => {
-    const shown = attributeReportedFile(attribution.declared, file, attribution.repositoryRoot) ?? file;
-    return `- '${name}' (${shown}) — ${OUTCOME_TEXT[outcome]}`;
-  });
+  const lines = testcases.map((testcase) =>
+    `- ${renderFailingAffectedTestcase(testcase, attributeReportedFile(attribution.declared, testcase.file, attribution.repositoryRoot) ?? testcase.file)}`);
   return [
     "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed are failing.",
     "Keep working until they pass:",

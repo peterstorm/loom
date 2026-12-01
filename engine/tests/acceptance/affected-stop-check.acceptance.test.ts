@@ -323,6 +323,7 @@ function fakePorts(at: Project, options: FakeOptions = {}) {
     },
     blocks: blocks.counters,
     pathExists: (root, path) => existsSync(join(root, path)),
+    readJavaTestTree: () => ({ kind: "read" as const, files: [] }),
     now: () => clock.ms,
   };
   return { ports, launches, reads, locks, counters: blocks.counts, clock, startedAtMs };

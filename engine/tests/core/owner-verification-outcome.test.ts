@@ -115,6 +115,39 @@ describe("classifyMutantRun", () => {
     expect(classifyMutantRun(mocha(`${RUN_ROOT}-other/${MATRIX}`, false), MATRIX)).toEqual(infrastructure("matrix-test-not-collected"));
   });
 
+  it("loom#280: a Java matrix test whose class failed outside its tests ran none of them: infrastructure naming the class and exception", () => {
+    const java = "svc/src/test/java/com/acme/RulesMatrixTest.java";
+    const surefire = (body: string, tests: number, errors: number): MatrixTestRun => ({
+      kind: "exited",
+      exitCode: 1,
+      signal: null,
+      report: {
+        kind: "produced",
+        bytes: new TextEncoder().encode(`<testsuite name="com.acme.RulesMatrixTest" tests="${tests}" errors="${errors}" failures="0">${body}</testsuite>`),
+        runRoot: RUN_ROOT,
+      },
+    });
+    const setup = '<testcase name="" classname="com.acme.RulesMatrixTest">' +
+      '<error type="org.testcontainers.containers.ContainerLaunchException" message="Container startup failed for image postgres:16"/></testcase>';
+    const notCollected = {
+      kind: "infrastructure",
+      failure: {
+        kind: "matrix-test-not-collected",
+        detail: "com.acme.RulesMatrixTest failed outside any one test (a class-level error): " +
+          "org.testcontainers.containers.ContainerLaunchException: Container startup failed for image postgres:16",
+      },
+    };
+    expect(classifyMutantRun(surefire(setup, 1, 1), java)).toEqual(notCollected);
+    expect(classifyBaseline(surefire(setup, 1, 1), java)).toEqual(notCollected);
+    // A class-level error beside tests that did run (a failing @AfterAll) is the collection error it is: the tests decide.
+    const teardown = `<testcase name="rule holds" classname="com.acme.RulesMatrixTest"><failure type="org.opentest4j.AssertionFailedError"/></testcase>${setup}`;
+    expect(classifyMutantRun(surefire(teardown, 2, 2), java)).toEqual({ kind: "killed" });
+    expect(classifyBaseline(surefire(teardown, 2, 2), java)).toEqual({
+      kind: "red",
+      failures: ["rule holds", expect.stringContaining("com.acme.RulesMatrixTest failed outside any one test (a class-level error)")],
+    });
+  });
+
   it("FR-016: the spawn failure's message rides in the detail", () => {
     expect(classifyMutantRun({ kind: "spawn-failed", message: "ENOENT: bun" }, MATRIX))
       .toEqual({ kind: "infrastructure", failure: { kind: "spawn-failed", detail: expect.stringContaining("ENOENT: bun") } });

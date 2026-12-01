@@ -295,12 +295,15 @@ function parseObservedTestcase(raw: unknown, path: string): Parsed<ObservedAccep
   const record = exactRecord(raw, ["file", "name", "outcome", "failureType", "collectionError"], path);
   if (!record.ok) return record;
   const { file, name, outcome, failureType, collectionError } = record.value;
-  if (typeof file !== "string" || file === "" || typeof name !== "string" || name === "" ||
+  if (typeof file !== "string" || file === "" || typeof name !== "string" ||
       !OUTCOMES.includes(outcome as ReportTestcaseOutcome) ||
       (failureType !== null && typeof failureType !== "string") || typeof collectionError !== "boolean") {
     return err(`${path} has an invalid file, name, outcome, failureType or collectionError`);
   }
   if (failureType !== null && outcome !== "failed") return err(`${path}.failureType is recorded only for a failed testcase`);
+  // An empty name is a file-level entry (Surefire's class-level setup error),
+  // which the gate observes only as a collection error.
+  if (name === "" && !collectionError) return err(`${path}.name is empty for a testcase that is not a collection error`);
   return ok(freeze({
     file,
     name,

@@ -10,6 +10,7 @@ import type { ArtifactDigest, NonEmpty } from "../orchestration-contract";
 import { attributeReportedFile } from "../report-file-attribution";
 import {
   isCollectionErrorTestcase,
+  isZeroTestEntry,
   type JunitTestcasesResult,
   type ReportTestcase,
   type ReportTestcaseOutcome,
@@ -127,9 +128,10 @@ export function owesAcceptance(expectation: AcceptanceExpectation): boolean {
   return expectation.contracts.length > 0 || expectation.unobservable.length > 0;
 }
 
-/** One testcase attributed to an expected acceptance file. A testcase whose
- *  name is its classname is Vitest's synthetic case for a file that never
- *  loaded: a collection error, never a behavioral outcome. */
+/** One testcase attributed to an expected acceptance file. A collection error
+ *  (`isCollectionErrorTestcase`: Vitest's synthetic case for a file that never
+ *  loaded, Surefire's class-level setup error, whose `name` is empty) is never
+ *  a behavioral outcome. */
 export type ObservedAcceptanceTestcase = Readonly<{
   file: string;
   name: string;
@@ -162,11 +164,14 @@ const owedAcceptancePaths = (expectation: AcceptanceExpectation): readonly strin
 
 /**
  * One report testcase as the gate observes it, or null when it belongs to no
- * owed acceptance file. This is the one place a testcase is attributed and
- * its collection error detected. The Wave Gate's facts and I7's
- * `classifyFailedTestcase` are both built here.
+ * owed acceptance file, or is a file-level entry that reports no failure (a
+ * class Surefire ran with zero tests): that is neither a test nor a collection
+ * error, so the gate has nothing to judge in it. This is the one place a
+ * testcase is attributed and its collection error detected. The Wave Gate's
+ * facts and I7's `classifyFailedTestcase` are both built here.
  */
 function observeTestcase(files: readonly string[], testcase: ReportTestcase): ObservedAcceptanceTestcase | null {
+  if (isZeroTestEntry(testcase)) return null;
   const file = testcaseAcceptanceFile(files, testcase.file);
   return file === null ? null : freeze({
     file,

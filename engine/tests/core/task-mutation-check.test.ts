@@ -206,7 +206,7 @@ describe("classifyTaskBaseline", () => {
 
   it("is red, naming each failure, when a testcase fails or a file fails to collect: never a survivor", () => {
     expect(classifyTaskBaseline(exited(junitReport([passed("debits"), failed("credits")])), NO_CONTRACTS))
-      .toEqual({ kind: "red", failures: [`'credits' (${TEST})`] });
+      .toEqual({ kind: "red", failures: [`'credits' (${TEST}) — failed`] });
     expect(classifyTaskBaseline(exited(junitReport([uncollected])), NO_CONTRACTS)).toMatchObject({ kind: "red" });
   });
 

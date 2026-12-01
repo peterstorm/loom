@@ -26,8 +26,10 @@ import type { DomainResult } from "./orchestration-contract/identity";
  * summary counts. That rule counts every declared testcase, so `skipped`
  * names how many of `executed` never ran (skipped, pending, todo, disabled);
  * `failed + skipped <= executed`, and `executed - skipped` is how many actually
- * ran. `collectionError` is true when the file failed to collect or import:
- * Vitest JUnit's synthetic testcase whose `name` equals its `classname`, a
+ * ran. `collectionError` is true when the file failed to collect or import, or
+ * its class failed to set up: a failing JUnit file-level entry
+ * (`isCollectionErrorTestcase`: Vitest's synthetic testcase whose `name`
+ * equals its `classname`, Surefire's class-level entry with an empty `name`), a
  * failed Vitest JSON entry with no `assertionResults`, or a Bun console
  * section reporting an unhandled error between tests (one failing testcase,
  * as Bun's own summary counts it). A file whose only failure is a collection
@@ -287,14 +289,14 @@ type VitestReport = CountingRules & Readonly<{ source: "vitest-json" }>;
 /**
  * One structured test report, read once. A JUnit report carries its testcases
  * in document order (`projectTestcase`), and how many it holds that name no
- * testcase or no file.
+ * file.
  */
 export type TestReport =
   | VitestReport
   | (CountingRules & Readonly<{
     source: "junit-xml";
     testcases: readonly ReportTestcase[];
-    unnamedTestcases: number;
+    unattributedTestcases: number;
   }>);
 
 /**
@@ -359,7 +361,7 @@ const MALFORMED_JUNIT: TestReportRead = Object.freeze({
     [DECLARED_SUMMARY]: null,
     executed: null,
     testcases: Object.freeze([]),
-    unnamedTestcases: 0,
+    unattributedTestcases: 0,
   }),
 });
 
@@ -665,16 +667,16 @@ function readJunitDocument(document: JunitDocument): TestReportRead {
   const traditional = parseTraditionalJunit(root);
   const projected = testcaseElements(root).map(projectTestcase);
   const testcases = Object.freeze(projected.filter((testcase): testcase is ReportTestcase => testcase !== null));
-  const unnamedTestcases = projected.length - testcases.length;
+  const unattributedTestcases = projected.length - testcases.length;
   const declared = traditional === null
     ? null
-    : parseReportSummary(traditional.total, traditional.failed, "junit-xml", junitFileResults(testcases, unnamedTestcases));
+    : parseReportSummary(traditional.total, traditional.failed, "junit-xml", junitFileResults(testcases, unattributedTestcases));
   const executed = isNodeJunitReport(root)
     ? parseNodeJunitSummary(root)
     : traditional === null ? null : parseReportCounts(traditional.total - traditional.skipped, traditional.failed, "junit-xml");
   return Object.freeze({
     kind: "report",
-    report: Object.freeze({ source: "junit-xml", [DECLARED_SUMMARY]: declared, executed, testcases, unnamedTestcases }),
+    report: Object.freeze({ source: "junit-xml", [DECLARED_SUMMARY]: declared, executed, testcases, unattributedTestcases }),
   });
 }
 
@@ -693,6 +695,13 @@ export type ReportTestcaseOutcome = "passed" | "failed" | "skipped";
  * `classname`: Vitest's classname is the test file, Surefire's the test class,
  * while Bun writes the describe chain (empty at top level) as classname and
  * the test file as `file`. It is the identity every attribution reads.
+ *
+ * `name` is `""` when the report writes none, or a blank one: Surefire's entry
+ * for a class whose setup failed before any test ran (a Testcontainers start,
+ * `@BeforeAll`, a Spring context). Such an entry, like Vitest's synthetic case
+ * named after its own file, is about the file, not one test of it
+ * (`isFileLevelTestcase`). `failureMessage` is the first `<failure>`/`<error>`'s
+ * `message` exactly as written, or null.
  */
 export type ReportTestcase = Readonly<{
   file: string;
@@ -700,15 +709,74 @@ export type ReportTestcase = Readonly<{
   name: string;
   outcome: ReportTestcaseOutcome;
   failureType: string | null;
+  failureMessage: string | null;
 }>;
 
 export type JunitTestcasesResult = DomainResult<readonly ReportTestcase[], StructuredReportError>;
 
-/** The one collection-error rule every JUnit reader shares: a file that failed
- *  to load is reported as a single testcase named after its own classname.
- *  A reader that counts failures pairs it with a failed outcome. */
-export const isCollectionErrorTestcase = (testcase: Pick<ReportTestcase, "name" | "classname">): boolean =>
-  testcase.name === testcase.classname;
+/**
+ * Whether a testcase entry speaks for its whole file rather than for one test
+ * of it: it has no name (Surefire's class-level entry), or it is named after
+ * its own classname (Vitest's synthetic case for a file that never loaded, and
+ * Surefire's entry for a class it ran with no test). Such an entry is never a
+ * test: it decides no Requirement and is never a behavioral outcome.
+ */
+export const isFileLevelTestcase = (testcase: Pick<ReportTestcase, "name" | "classname">): boolean =>
+  testcase.name === "" || testcase.name === testcase.classname;
+
+/**
+ * The one collection-error rule every JUnit reader shares: a file-level entry
+ * that reports a failure. The file failed to load, or its class failed outside
+ * its tests (`isClassLevelError`), so it shows no behavioral outcome. A
+ * file-level entry with no `<failure>` or `<error>` (a class Surefire ran with
+ * zero tests) is no evidence of failure and is never a collection error.
+ */
+export const isCollectionErrorTestcase = (testcase: Pick<ReportTestcase, "name" | "classname" | "outcome">): boolean =>
+  testcase.outcome === "failed" && isFileLevelTestcase(testcase);
+
+/**
+ * A file-level entry that reports no failure: Surefire's entry for a class it
+ * ran and found no test in (a fixture, a builder). It is neither a test nor a
+ * collection error, so no reader counts it as an executed or a failing
+ * testcase.
+ */
+export const isZeroTestEntry = (testcase: Pick<ReportTestcase, "name" | "classname" | "outcome">): boolean =>
+  testcase.outcome !== "failed" && isFileLevelTestcase(testcase);
+
+/**
+ * Surefire's class-level error: a failed entry with no name, written when a
+ * test class fails outside any one test (a Testcontainers start, `@BeforeAll`
+ * or `@AfterAll`, a Spring context that does not load). It is a collection
+ * error, and more: it reflects the class's environment as much as its code,
+ * so no reader takes it as a verdict on behaviour (ADR-0111).
+ */
+export const isClassLevelError = (testcase: Pick<ReportTestcase, "name" | "outcome">): boolean =>
+  testcase.outcome === "failed" && testcase.name === "";
+
+/** The longest exception text a class-level error's description carries. */
+const MAX_EXCEPTION_TEXT = 300;
+
+/**
+ * The exception a class-level error reports: its type and the first line of
+ * its message, bounded so a stack trace cannot flood a diagnostic.
+ */
+export function classLevelException(testcase: Pick<ReportTestcase, "failureType" | "failureMessage">): string {
+  const message = testcase.failureMessage?.split(/\r?\n/u)[0]?.trim() ?? "";
+  const exception = [testcase.failureType ?? "", message].filter((part) => part !== "").join(": ");
+  if (exception === "") return "the report names no exception";
+  return exception.length > MAX_EXCEPTION_TEXT ? `${exception.slice(0, MAX_EXCEPTION_TEXT)}…` : exception;
+}
+
+/** The words every diagnostic puts between a class-level error's class and its exception. */
+export const CLASS_LEVEL_ERROR_TEXT = "failed outside any one test (a class-level error)";
+
+/** One line naming a class-level error: the class (the testcase's file identity) and its exception. */
+export const describeClassLevelError = (testcase: Pick<ReportTestcase, "file" | "failureType" | "failureMessage">): string =>
+  `${testcase.file} ${CLASS_LEVEL_ERROR_TEXT}: ${classLevelException(testcase)}`;
+
+/** How a diagnostic names one testcase: its name, or, for a class-level error, which has none, its class and exception. */
+export const reportTestcaseLabel = (testcase: ReportTestcase): string =>
+  isClassLevelError(testcase) ? describeClassLevelError(testcase) : testcase.name;
 
 function testcaseElements(element: ReportElement): readonly ReportElement[] {
   return element.name === "testcase" ? [element] : reportChildren(element).flatMap(testcaseElements);
@@ -719,20 +787,21 @@ const nonBlank = (value: string | undefined): string | null =>
 
 /** A skipped case is skipped even when it also carries a failure: Node's
  *  failing TODO case, which the count parser reads the same way. A testcase
- *  with no name, or naming no file through either attribute, is null. */
+ *  with no name is a file-level entry (`name` is `""`); one naming no file
+ *  through either attribute is null. */
 function projectTestcase(element: ReportElement): ReportTestcase | null {
-  const name = nonBlank(element.attributes.name);
   const classname = element.attributes.classname ?? "";
   const file = nonBlank(element.attributes.file) ?? nonBlank(classname);
-  if (name === null || file === null) return null;
+  if (file === null) return null;
   const skipped = element.children.some((child) => child.name === "skipped");
-  const failure = element.children.find((child) => child.name === "failure" || child.name === "error");
+  const failure = skipped ? undefined : element.children.find((child) => child.name === "failure" || child.name === "error");
   return Object.freeze({
     file,
     classname,
-    name,
+    name: nonBlank(element.attributes.name) ?? "",
     outcome: skipped ? "skipped" : failure === undefined ? "passed" : "failed",
-    failureType: skipped || failure === undefined ? null : failure.attributes.type ?? null,
+    failureType: failure?.attributes.type ?? null,
+    failureMessage: failure?.attributes.message ?? null,
   });
 }
 
@@ -742,24 +811,24 @@ function projectTestcase(element: ReportElement): ReportTestcase | null {
  * written. `executed` counts every testcase (the declared-count rule the
  * summary uses), `failed` the failing ones and `skipped` the skipped ones
  * (a skipped case that also carries a failure, Node's failing TODO, is
- * skipped, as `projectTestcase` reads it); a failing testcase whose `name`
- * equals its `classname` is Vitest's synthetic collection-error case.
+ * skipped, as `projectTestcase` reads it); a file whose report holds a
+ * collection error (`isCollectionErrorTestcase`: it failed to load, or its
+ * class failed to set up) is flagged as one.
  * `undefined` (the summary stays, per-file results unrecorded) when the
  * report has no testcases, as in a summary-only report, or a testcase that
  * names no file.
  */
-function junitFileResults(testcases: readonly ReportTestcase[], unnamedTestcases: number): TestReportFiles | undefined {
-  if (testcases.length === 0 || unnamedTestcases > 0) return undefined;
+function junitFileResults(testcases: readonly ReportTestcase[], unattributedTestcases: number): TestReportFiles | undefined {
+  if (testcases.length === 0 || unattributedTestcases > 0) return undefined;
   const byFile = new Map<string, TestFileResult>();
   for (const testcase of testcases) {
-    const failed = testcase.outcome === "failed";
     const prior = byFile.get(testcase.file);
     byFile.set(testcase.file, {
       file: testcase.file,
       executed: (prior?.executed ?? 0) + 1,
-      failed: (prior?.failed ?? 0) + (failed ? 1 : 0),
+      failed: (prior?.failed ?? 0) + (testcase.outcome === "failed" ? 1 : 0),
       skipped: (prior?.skipped ?? 0) + (testcase.outcome === "skipped" ? 1 : 0),
-      collectionError: (prior?.collectionError ?? false) || (failed && isCollectionErrorTestcase(testcase)),
+      collectionError: (prior?.collectionError ?? false) || isCollectionErrorTestcase(testcase),
     });
   }
   return { kind: "recorded", results: [...byFile.values()] };
@@ -921,11 +990,11 @@ export function reportTestcases(read: TestReportRead): JunitTestcasesResult {
   if (read.kind !== "report" || read.report.source !== "junit-xml") {
     return reportFailure("unrecognized-format", "per-testcase observation needs a JUnit XML report; this report is Vitest JSON");
   }
-  const { testcases, unnamedTestcases } = read.report;
-  return unnamedTestcases > 0
+  const { testcases, unattributedTestcases } = read.report;
+  return unattributedTestcases > 0
     ? reportFailure(
       "malformed-testcase",
-      `${unnamedTestcases} JUnit testcase(s) lack a name, or name no file (neither a file attribute nor a classname)`,
+      `${unattributedTestcases} JUnit testcase(s) name no file (neither a file attribute nor a classname)`,
     )
     : Object.freeze({ ok: true, value: testcases });
 }

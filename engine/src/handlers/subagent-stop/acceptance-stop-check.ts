@@ -28,6 +28,7 @@ import { subagentDir } from "../../config";
 import { runCompletionCheck, type CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
+import { readJavaTestTree } from "./java-test-tree";
 
 /** At most this many acceptance-check blocks per spawned agent; then that check fails open. */
 export const ACCEPTANCE_STOP_CHECK_MAX_BLOCKS = 3;
@@ -217,6 +218,7 @@ export const PRODUCTION_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
   readReport: (path: string) => Uint8Array.from(readRunBytesNoFollow(path)),
   blocks: FILE_BLOCK_COUNTERS,
   pathExists: (root, path) => existsSync(join(root, path)),
+  readJavaTestTree,
   now: () => Date.now(),
 });
 

@@ -235,6 +235,7 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
     },
     blocks,
     pathExists: () => true,
+    readJavaTestTree: () => ({ kind: "read" as const, files: [] }),
     now: () => clock.ms,
   };
   return { ports, launches, locks, counters, clock };
