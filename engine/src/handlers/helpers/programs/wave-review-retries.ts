@@ -11,6 +11,7 @@ import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { StateManager } from '../../../state-manager';
 import type { IssuedWaveReviewerProtocol } from '../../../core/review-output';
 import { waveRetryDiagnostic } from '../../../core/reviewer-retry';
+import type { RetryAppendix } from '../../../core/issued-request-task';
 import {
   classifyStoredWaveRetry,
   deriveWaveAttemptTwoAuthority,
@@ -26,7 +27,7 @@ import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program'
 import { durableCaptureRejection, durableRefutationRequests, isCaptureRejectionOf, publicationResolver } from './durable-requests';
 import { failed, type FacadeSpawnRequest } from './program-result';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
-import { renderExtractionOnlyTask, renderIssuedRequestTask } from './spawn-task';
+import { renderExtractionOnlyTask, renderIssuedRequestBatch } from './spawn-task';
 import { observeWaveReviewerRetry, observeSpecCheckRetry } from './retry-appendix-observation';
 import { proceed, rederive, settled, waveBlocked, type WavePhase, type WaveResumeContext } from './wave-gate-outcome';
 import { applyWaveFacadeSubmission } from './wave-gate-submission';
@@ -244,7 +245,7 @@ export async function driveWaveReviewRetries(
     // frozen packet section that same derivation wrote. A request whose packet
     // carries neither is refused rather than re-issued with a generic notice.
     const spawnRetries = (requests: readonly SpawnRequest[]): WavePhase => {
-      const rendered: FacadeSpawnRequest[] = [];
+      const appendices: RetryAppendix[] = [];
       for (const request of requests) {
         const retry = retries.find(({ slotId }) => slotId === request.authority.slotId);
         const appendix = retry === undefined
@@ -255,15 +256,11 @@ export async function driveWaveReviewRetries(
             protocolVersion: retry.protocol.protocolVersion,
           } };
         if (!appendix.ok) return settled(waveBlocked(handle, appendix.error));
-        const spawn = renderIssuedRequestTask({
-          handle,
-          authority: request.authority,
-          emissionAuthority: registration,
-          options: { standalone: false },
-          appendix: appendix.value,
-        });
-        rendered.push({ ...request, task: spawn.task });
+        appendices.push(appendix.value);
       }
+      const spawns = renderIssuedRequestBatch(handle, requests.map(({ authority }, index) =>
+        ({ authority, emissionAuthority: registration, appendix: appendices[index] })));
+      const rendered: FacadeSpawnRequest[] = requests.map((request, index) => ({ ...request, task: spawns[index].task }));
       return settled({ ok: true, action: { kind: "spawn-batch", runId: handle.runId, requests: rendered } });
     };
     const captureRejected: { request: SpawnRequest; rejection: string }[] = [];
@@ -408,7 +405,6 @@ export async function driveWaveSpecCheckRetry(
         task: renderExtractionOnlyTask({
           handle,
           authority: durable.authority,
-          options: { standalone: false },
           appendix: appendix.value,
         }).task,
       }],

@@ -17,15 +17,18 @@
  * `result.json`, and a wrong audit.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PERSISTENT_SUBAGENT_STORES } from "../../src/config";
 import { parseVerificationVerdicts, type VerificationVerdict } from "../../src/core/security-adjudication";
-import { parseVerificationResult } from "../../src/core/security-verification";
+import { parseRegisteredSecurityVerificationProgram, parseVerificationResult } from "../../src/core/security-verification";
+import { resumeSecurityVerificationFacade } from "../../src/handlers/helpers/programs/security-verification";
+import { openRegisteredRunDirectory } from "../../src/orchestration/run-directory-handle";
 import { securityVerifierRetryAppendixFrame } from "../../src/core/reviewer-retry";
+import { STANDALONE_REVIEW_CONTEXT_MARKER as STANDALONE_MARKER } from "../../src/core/review-output";
 import { registeredSecurityAuditRuns } from "../../src/orchestration/security-audit-run-registry";
 import { aConfirmedFinding } from "../security/fixtures";
 import {
@@ -192,6 +195,34 @@ describe("security verification, end to end (ADR-0067)", () => {
     const published = JSON.parse(readFileSync(join(plan.runsRoot, plan.run, "result.json"), "utf8")) as { ballots: VerificationVerdict[] };
     expect(published.ballots.map((ballot) => [ballot.vote, ballot.binding.attempt])).toEqual([["advisory", 2]]);
     expect((await run.invoke(["verify", "--from", plan.run])).error).toBeNull();
+  });
+
+  it("renders every verifier task as its run's registration classifies it: never standalone, and refused once that registration is unreadable", async () => {
+    const run = await huntedAudit();
+    const plan = await owedPlan(run);
+    const batch = await startVerification(plan);
+    const [first] = batch.requests!;
+    expect(first!.task).not.toContain(STANDALONE_MARKER);
+    await deliver(plan, first!, "not json");
+    const retry = await resumeVerification(plan);
+    const [second] = retry.action!.requests!;
+    expect(second!.authority.attempt).toBe(2);
+    expect(second!.task).not.toContain(STANDALONE_MARKER);
+
+    // The drive is handed its parsed registration, so the only read of
+    // program.json left in a resume is the render's own: an unreadable record
+    // refuses the spawn instead of rendering a class nothing backs.
+    const programPath = join(plan.runsRoot, plan.run, "program.json");
+    const registration = parseRegisteredSecurityVerificationProgram(JSON.parse(readFileSync(programPath, "utf8")));
+    if (!registration.ok) throw new Error(registration.error);
+    const handle = openRegisteredRunDirectory(plan.runsRoot, join(plan.runsRoot, plan.run));
+    if (!handle.ok) throw new Error(handle.error.message);
+    chmodSync(programPath, 0o644);
+    writeFileSync(programPath, "{ not json");
+    const refused = await resumeSecurityVerificationFacade(handle.value, registration.value);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.message).toContain("reviewer bootstrap registration is unavailable: ");
   });
 
   it("blocks a brief whose retry is refused too — and status names the NEXT generation", async () => {

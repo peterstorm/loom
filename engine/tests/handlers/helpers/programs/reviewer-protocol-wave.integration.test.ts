@@ -1562,10 +1562,10 @@ describe("the issued emission route on the Wave program path (T6)", () => {
       // The render IS the issued task: markers, delivery, the request's own
       // instruction and the packet's Task binding, byte for byte.
       const emissionRender = await withPiParent(true, () =>
-        renderExtractionOnlyTask({ handle: emission.handle, authority, options: { standalone: false } }).task);
+        renderExtractionOnlyTask({ handle: emission.handle, authority }).task);
       expect(task).toBe(emissionRender);
       const extractionRender = await withPiParent(false, () =>
-        renderExtractionOnlyTask({ handle: emission.handle, authority, options: { standalone: false } }).task);
+        renderExtractionOnlyTask({ handle: emission.handle, authority }).task);
       if (authority.role === "spec-check-invoker") {
         expect(extractionRender).toBe(emissionRender);
         expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
@@ -1590,11 +1590,11 @@ describe("the issued emission route on the Wave program path (T6)", () => {
       expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
       expect(task).not.toContain("calling the exact tool loom_emit_reviewer_payload");
       const extractionRender = await withPiParent(false, () =>
-        renderExtractionOnlyTask({ handle: extraction.handle, authority, options: { standalone: false } }).task);
+        renderExtractionOnlyTask({ handle: extraction.handle, authority }).task);
       expect(task).toBe(extractionRender);
       if (authority.role === "spec-check-invoker") continue;
       const piRender = await withPiParent(true, () =>
-        renderExtractionOnlyTask({ handle: extraction.handle, authority, options: { standalone: false } }).task);
+        renderExtractionOnlyTask({ handle: extraction.handle, authority }).task);
       const descriptor = parseEmissionDescriptor(piRender);
       if (descriptor.kind !== "issued") throw new Error("a Pi-parent render of a current Wave reviewer must mint an issued descriptor");
       expect(withoutEmissionRouteDelta(piRender, descriptor.binding, descriptor.contextDigest)).toBe(extractionRender);
