@@ -203,6 +203,7 @@ describe("reviewedFileClass is the one file classifier of the Change Class and t
     ["docs/adr/ADR-0001-a-decision.md", "doc"],
     ["README.MD", "doc"],
     ["docs/guide.mdx", "doc"],
+    ["docs/guide.markdown", "doc"],
     ["docs/guide.rst", "doc"],
     ["docs/guide.adoc", "doc"],
     ["NOTES.txt", "doc"],
@@ -228,7 +229,7 @@ describe("reviewedFileClass is the one file classifier of the Change Class and t
       test: ["test"], doc: ["doc"], source: ["comment", "code"],
     };
     const path = fc.constantFrom(
-      "src/a.ts", "src/a.test.ts", "src/a.spec.tsx", "docs/a.md", "a.mdx", "a.rst", "a.adoc", "a.txt",
+      "src/a.ts", "src/a.test.ts", "src/a.spec.tsx", "docs/a.md", "a.mdx", "a.markdown", "a.rst", "a.adoc", "a.txt",
       "package.json", "a.yaml", "a.py", "Makefile", "a.png", "A.java",
     );
     fc.assert(fc.property(path, fc.string(), fc.string(), (file, before, next) => {
@@ -243,7 +244,7 @@ describe("reviewedFileClass is the one file classifier of the Change Class and t
 });
 
 describe("reviewedScopeClass names what a whole reviewed scope holds", () => {
-  const scopeClass = (...paths: string[]) => reviewedScopeClass(paths, DEFAULT_TEST_FILE_SUFFIXES);
+  const scopeClass = (...paths: string[]) => reviewedScopeClass({ paths, testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES });
 
   it("a scope of documents only is documents: the adr-writer-agent Task of loom#285", () => {
     expect(scopeClass("docs/adr/ADR-0001-a-decision.md")).toBe("documents");
@@ -267,7 +268,7 @@ describe("reviewedScopeClass names what a whole reviewed scope holds", () => {
     const file = fc.constantFrom("docs/a.md", "b.txt", "c.rst", "src/a.ts", "src/a.test.ts", "x.json", "Makefile");
     fc.assert(fc.property(fc.array(file, { maxLength: 6 }), (paths) => {
       const documents = paths.length > 0 && paths.every((path) => reviewedFileClass(path, DEFAULT_TEST_FILE_SUFFIXES) === "doc");
-      expect(reviewedScopeClass(paths, DEFAULT_TEST_FILE_SUFFIXES)).toBe(documents ? "documents" : "behaviour");
+      expect(scopeClass(...paths)).toBe(documents ? "documents" : "behaviour");
     }));
   });
 
@@ -275,7 +276,7 @@ describe("reviewedScopeClass names what a whole reviewed scope holds", () => {
     const file = fc.constantFrom("docs/a.md", "b.txt", "src/a.ts", "src/a.test.ts", "x.json");
     const behaviour = fc.constantFrom("src/b.ts", "src/b.test.ts", "config.yaml");
     fc.assert(fc.property(fc.array(file, { maxLength: 5 }), behaviour, (paths, added) => {
-      expect(reviewedScopeClass([...paths, added], DEFAULT_TEST_FILE_SUFFIXES)).toBe("behaviour");
+      expect(scopeClass(...paths, added)).toBe("behaviour");
     }));
   });
 });

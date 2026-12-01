@@ -32,7 +32,7 @@ The other reviewers did not come back empty in that Wave. `type-design-analyzer`
 
 ADR-0094's Change Class now asks this same function. A changed file's class is its file class, and a changed source file is then `comment` or `code`. A property test holds the two rules together.
 
-**The scope rule.** `reviewedScopeClass(scope, suffixes)` returns `documents` when the scope is non-empty and every file in it is `doc`. Otherwise it returns `behaviour`. The scope is the Task's review scope (`taskReviewScope`: `file_list` ∪ `files_modified`), so a document Task that also wrote a source file holds behaviour. An empty scope proves nothing, so it holds behaviour (an empty Review Packet scope fails anyway).
+**The scope rule.** `reviewedScopeClass({ paths, testFileSuffixes })` returns `documents` when the scope is non-empty and every file in it is `doc`. Otherwise it returns `behaviour`. The scope is the Task's review scope (`taskReviewScope`: `file_list` ∪ `files_modified`), so a document Task that also wrote a source file holds behaviour. An empty scope proves nothing, so it holds behaviour (an empty Review Packet scope fails anyway).
 
 **The rubric.** `pr-test-analyzer` judges whether tests cover the behaviour the scope adds or changes. With no source or test file, there is no such behaviour. Every other reviewer has something to read in a document: intent, the code the document describes, the types and error handling it specifies, and comment accuracy. So `testCoverage` removes exactly one role.
 
@@ -74,3 +74,14 @@ A basis narrowed from either lens-free roster (the base five or the documents ro
 - A documents Task's prior Finding owned by `pr-test-analyzer` has no owner on the new roster. In a whole-roster run every issued reviewer assesses it. In a narrowed run it carries forward, as ADR-0094 already does for an owner on no roster.
 - A config-only Task (for example, `package.json`) keeps the full roster. Config can change behaviour, and the classifier cannot read it with certainty.
 - A documents Task whose review already finished inside a Wave Gate that is still open across the upgrade has no Review Run left to say what it was issued. It derives four reviewers on the next resume, which still passes completion verification, since every derived role was published. If that run has to re-derive its batch (a crash part-way through publication), the five-reviewer batch on disk no longer matches, and the run blocks. Abandon it and start a fresh Wave Gate. This is the ADR-0069 limit, with the same recovery.
+
+## Review follow-up
+
+The review of this change (run rf-285-2, all advisories accepted) tightened how the decision is held in code. The behaviour is unchanged; these are the contracts as they now stand:
+
+- **One role table.** The rosters are no longer listed by hand. `agent-catalog-projections.ts` holds one ordered role table: each role is issued always, or for one roster reason (`test-coverage` or `architecture-lens`). Each of the four named rosters, the `WaveReviewRoster` type and the closed set `parseWaveReviewRoster` reads back is that table filtered by a combination of reasons. A roster cannot drift from the table, and a new reason is one table row plus one arm of the reason switch. The closed set is no longer exported, so tests assert through the parser.
+- **A named test-coverage reason.** `WaveReviewRosterReasons.testCoverage` is a `TestCoverageReason` or null, not a boolean. `scope-holds-behaviour` is the scope rule. `pre-rule-run-issued-with-it` is the compatibility reading for a run installed before this rule.
+- **The pre-rule reading parses.** The installed run's `narrowing.from`, or else its `expected_agents`, is parsed into a derived roster and asked `carriesTestCoverage`, beside `carriesArchitectureLens`. Both are read off the role table, so no role name is compared as a string. A recorded roster that is no derived roster gives no pre-rule reason. Such a run is refused for its roster, as it was before.
+- **One owner of the frozen suffixes.** `reviewTestFileSuffixes` is private to `wave-review-authority.ts`. Its only readers are `reviewedScopeClassOf(graph, task)`, used by the roster derivation, and `reviewChangeOf(graph, before, after)`, used by ADR-0094 narrowing. No caller can class a Wave Task's files by other suffixes.
+- **A named scope record.** `reviewedScopeClass` takes `{ paths, testFileSuffixes }`, so the two string lists cannot be swapped.
+- **The count with the lens.** A Task under the architecture lens is issued `architecture-tech-lead` in addition to its roster: six reviewers, or five when its files are all documents.

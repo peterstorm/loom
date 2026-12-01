@@ -26,7 +26,7 @@ _Avoid_: Sample payload, snippet, schema example (a hint written as a literal va
 
 **Wave Review Roster**:
 The ordered reviewers one Wave **Task** is issued, derived per Task from protected state: the base five (code-reviewer, silent-failure-hunter, pr-test-analyzer, type-design-analyzer, comment-analyzer), less pr-test-analyzer when the Task's review scope holds only documents (its **Reviewed Scope Class**), plus architecture-tech-lead appended last when the Task's packets carry the Owner Map or the Task writes a Contract Surface. Order is slot authority. A **Distill Task** has no roster: it is explicitly exempt, never given an empty one.
-_Avoid_: Reviewer list, "the five reviewers" (a Task under the architecture lens has six, a documents Task four), owner-mapped roster (the owner map is one of three reasons), empty roster (for the Distill Task's exemption)
+_Avoid_: Reviewer list, "the five reviewers" (a Task under the architecture lens is issued architecture-tech-lead in addition to its roster: six, or five when its files are all documents; a documents Task without the lens has four), owner-mapped roster (the owner map is one of three reasons), empty roster (for the Distill Task's exemption)
 
 **Reviewed Scope Class**:
 What a Task's whole review scope (declared and modified files) holds: documents only, or behaviour, meaning some source or test file. One file classifier decides it: a test file by the frozen Test-File Classification, then a documentation file by suffix; anything else, config included, is source. The **Change Class** asks the same classifier. An empty scope holds behaviour. A documents Task's roster has no pr-test-analyzer, from its first review on (ADR-0114).

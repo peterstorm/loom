@@ -5,28 +5,30 @@
  * classifier the re-review narrowing (ADR-0094) uses. A run installed before
  * the rule keeps the roster it was issued.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import fc from "fast-check";
 import {
   ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS,
   BASE_WAVE_REVIEW_AGENTS,
+  carriesArchitectureLens,
+  carriesTestCoverage,
   DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS,
   DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS,
   parseNarrowedWaveReviewRoster,
   parseWaveReviewRoster,
-  WAVE_REVIEW_ROSTERS,
   waveReviewRoster,
+  type WaveReviewRoster,
+  type WaveReviewRosterReasons,
 } from "../../src/core/agent-catalog-projections";
 import type { CurrentAcceptedReviewAuthority, ReviewNarrowing } from "../../src/core/findings-shape";
-import { reviewedScopeClass } from "../../src/core/review-change";
 import { WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
-import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
 import { waveFrozenSource } from "../../src/core/wave-frozen-source";
 import type { NarrowedTaskReview } from "../../src/core/wave-gate-program";
 import {
   derivedWaveTaskReview,
   issuedWaveReviewRosters,
+  reviewedScopeClassOf,
   taskReviewScope,
   waveReviewSubjects,
   waveRunRosterProblem,
@@ -70,31 +72,79 @@ describe("the Wave review rosters are closed, and a document scope's drops only 
       .toEqual(ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS.filter((role) => role !== "pr-test-analyzer"));
   });
 
+  it("the four rosters are the role table under each combination of reasons, in table order", () => {
+    expect(BASE_WAVE_REVIEW_AGENTS).toEqual(
+      ["code-reviewer", "silent-failure-hunter", "pr-test-analyzer", "type-design-analyzer", "comment-analyzer"]);
+    expect(ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS).toEqual([...BASE_WAVE_REVIEW_AGENTS, "architecture-tech-lead"]);
+    expect(DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS).toEqual(
+      ["code-reviewer", "silent-failure-hunter", "type-design-analyzer", "comment-analyzer"]);
+    expect(DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS).toEqual([...DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS, "architecture-tech-lead"]);
+    for (const roster of [BASE_WAVE_REVIEW_AGENTS, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS,
+      DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS, DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS]) {
+      expect(Object.isFrozen(roster)).toBe(true);
+    }
+  });
+
+  it("the roster type the table derives is exactly the four ordered rosters", () => {
+    expectTypeOf(DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS)
+      .toEqualTypeOf<readonly ["code-reviewer", "silent-failure-hunter", "type-design-analyzer", "comment-analyzer"]>();
+    expectTypeOf(ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS).toEqualTypeOf<readonly [
+      "code-reviewer", "silent-failure-hunter", "pr-test-analyzer", "type-design-analyzer", "comment-analyzer", "architecture-tech-lead",
+    ]>();
+    expectTypeOf<WaveReviewRoster>().toEqualTypeOf<
+      | typeof BASE_WAVE_REVIEW_AGENTS
+      | typeof ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS
+      | typeof DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS
+      | typeof DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS
+    >();
+  });
+
   it.each([
-    [{ ownerMap: false, contractSurface: false, testCoverage: true }, BASE_WAVE_REVIEW_AGENTS],
-    [{ ownerMap: true, contractSurface: false, testCoverage: true }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
-    [{ ownerMap: false, contractSurface: true, testCoverage: true }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
-    [{ ownerMap: false, contractSurface: false, testCoverage: false }, DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS],
-    [{ ownerMap: true, contractSurface: false, testCoverage: false }, DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
-    [{ ownerMap: true, contractSurface: true, testCoverage: false }, DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: false, contractSurface: false, testCoverage: "scope-holds-behaviour" }, BASE_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: true, contractSurface: false, testCoverage: "scope-holds-behaviour" }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: false, contractSurface: true, testCoverage: "scope-holds-behaviour" }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: false, contractSurface: false, testCoverage: "pre-rule-run-issued-with-it" }, BASE_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: true, contractSurface: true, testCoverage: "pre-rule-run-issued-with-it" }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: false, contractSurface: false, testCoverage: null }, DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: true, contractSurface: false, testCoverage: null }, DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: true, contractSurface: true, testCoverage: null }, DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
   ] as const)("waveReviewRoster(%j)", (reasons, roster) => {
     expect(waveReviewRoster(reasons)).toBe(roster);
   });
 
-  it("every derived roster parses back as itself, and nothing else does", () => {
-    for (const roster of WAVE_REVIEW_ROSTERS) expect(parseWaveReviewRoster([...roster])).toBe(roster);
-    expect(parseWaveReviewRoster(["comment-analyzer"])).toBeNull();
-    expect(parseWaveReviewRoster([...DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS].reverse())).toBeNull();
-    expect(parseWaveReviewRoster("code-reviewer")).toBeNull();
+  const reasons = fc.record<WaveReviewRosterReasons>({
+    ownerMap: fc.boolean(),
+    contractSurface: fc.boolean(),
+    testCoverage: fc.constantFrom("scope-holds-behaviour", "pre-rule-run-issued-with-it", null),
   });
 
-  it("property: a roster holds pr-test-analyzer exactly when its reasons owe test coverage", () => {
-    fc.assert(fc.property(fc.boolean(), fc.boolean(), fc.boolean(), (ownerMap, contractSurface, testCoverage) => {
-      const roster: readonly string[] = waveReviewRoster({ ownerMap, contractSurface, testCoverage });
-      expect(roster.includes("pr-test-analyzer")).toBe(testCoverage);
-      expect(roster.includes("architecture-tech-lead")).toBe(ownerMap || contractSurface);
-      expect(roster.filter((role) => role !== "pr-test-analyzer" && role !== "architecture-tech-lead"))
+  it("property: every derived roster parses back as itself, so the parser's closed set is the derivation's", () => {
+    fc.assert(fc.property(reasons, (held) => {
+      const roster = waveReviewRoster(held);
+      expect(parseWaveReviewRoster([...roster])).toBe(roster);
+    }));
+  });
+
+  it("a list that is no derived roster does not parse", () => {
+    expect(parseWaveReviewRoster(["comment-analyzer"])).toBeNull();
+    expect(parseWaveReviewRoster([...DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS].reverse())).toBeNull();
+    expect(parseWaveReviewRoster([...BASE_WAVE_REVIEW_AGENTS, "pr-test-analyzer"])).toBeNull();
+    expect(parseWaveReviewRoster("code-reviewer")).toBeNull();
+    expect(parseWaveReviewRoster(undefined)).toBeNull();
+  });
+
+  it("property: a roster holds pr-test-analyzer exactly when its reasons owe test coverage, and carries each reason back", () => {
+    fc.assert(fc.property(reasons, (held) => {
+      const roster = waveReviewRoster(held);
+      const roles: readonly string[] = roster;
+      const lens = held.ownerMap || held.contractSurface;
+      expect(roles.includes("pr-test-analyzer")).toBe(held.testCoverage !== null);
+      expect(roles.includes("architecture-tech-lead")).toBe(lens);
+      expect(carriesTestCoverage(roster)).toBe(held.testCoverage !== null);
+      expect(carriesArchitectureLens(roster)).toBe(lens);
+      expect(roles.filter((role) => role !== "pr-test-analyzer" && role !== "architecture-tech-lead"))
         .toEqual(["code-reviewer", "silent-failure-hunter", "type-design-analyzer", "comment-analyzer"]);
+      if (lens) expect(roles.at(-1)).toBe("architecture-tech-lead");
     }));
   });
 });
@@ -136,9 +186,10 @@ describe("a first Wave review derives its roster from the Task's classified scop
 
   it("the frozen Test-File Classification decides what a test file is", () => {
     const task = implemented("T1", ["docs/a.check.md"]);
-    expect(reviewedScopeClass(taskReviewScope(task), DEFAULT_TEST_FILE_SUFFIXES)).toBe("documents");
+    expect(reviewedScopeClassOf(graphFixture([task]), task)).toBe("documents");
     expect(rosterOf(task)).toBe(DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS);
     const suffixed = { ...graphFixture([task]), verification_manifest: frozenManifestWith([".check.md"]) };
+    expect(reviewedScopeClassOf(suffixed, task)).toBe("behaviour");
     expect(waveTaskReviewRoster(suffixed, 2, task)).toEqual({ kind: "roster", roster: BASE_WAVE_REVIEW_AGENTS });
   });
 
@@ -176,7 +227,8 @@ describe("a re-review narrows from the documents roster as from any derived rost
       workspaces: [observe(reopened, "# Decision, revised\n")],
       bases: new Map([["T1", { ok: true, value: basisView(reopened, ["comment-analyzer"]) }]]) });
     expect(plan).toMatchObject([{ kind: "narrowed",
-      review: { roster: ["comment-analyzer"], from: DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS, change: ["doc"] } }]);  });
+      review: { roster: ["comment-analyzer"], from: DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS, change: ["doc"] } }]);
+  });
 
   it("the registration parses a narrowing decided from the documents roster", () => {
     const roster = parseNarrowedWaveReviewRoster(DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS, ["comment-analyzer"]);
@@ -222,6 +274,15 @@ describe("a Review Run installed before the rule keeps the roster it was issued"
     expect(waveRunRosterProblem(graph, 2, task, task.review_run!, WHOLE_ISSUANCE)).toBeNull();
     expect(waveRunRosterProblem(graph, 2, task, run(["code-reviewer"]), WHOLE_ISSUANCE))
       .toMatchObject({ kind: "expected-agents-differ", roster: DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS });
+  });
+
+  it("a run whose recorded derivation is no derived roster gives no pre-rule reason, so it is refused, not settled", () => {
+    const narrowing: ReviewNarrowing = { from: ["pr-test-analyzer", "code-reviewer"], change: ["doc"],
+      basis: { run_id: "run.previous", authority_digest: DIGEST_A, packet_id: PACKET, head_sha: DIGEST_A } };
+    const task = installedWith(["code-reviewer"], narrowing);
+    const graph = graphFixture([task]);
+    expect(waveTaskReviewRoster(graph, 2, task)).toEqual({ kind: "roster", roster: DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS });
+    expect(waveRunRosterProblem(graph, 2, task, task.review_run!, runIssuance(task.review_run!))).not.toBeNull();
   });
 
   it("a fresh documents Task, with no run installed, derives the documents roster whatever ran before", () => {

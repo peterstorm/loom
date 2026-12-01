@@ -116,8 +116,12 @@ export function reviewedFileClass(path: string, testFileSuffixes: readonly strin
  */
 export type ReviewedScopeClass = "documents" | "behaviour";
 
-/** The class of the reviewed scope `paths` (see `ReviewedScopeClass`). */
-export function reviewedScopeClass(paths: readonly string[], testFileSuffixes: readonly string[]): ReviewedScopeClass {
+/** A reviewed scope to class: its paths, and the frozen test-file suffixes its
+ *  files are classed by. Named, so the two string lists cannot be swapped. */
+export type ReviewedScope = Readonly<{ paths: readonly string[]; testFileSuffixes: readonly string[] }>;
+
+/** The class of a reviewed scope (see `ReviewedScopeClass`). */
+export function reviewedScopeClass({ paths, testFileSuffixes }: ReviewedScope): ReviewedScopeClass {
   return isNonEmpty(paths) && paths.every((path) => reviewedFileClass(path, testFileSuffixes) === "doc")
     ? "documents"
     : "behaviour";

@@ -18,7 +18,13 @@ import {
   type ProofTestResult,
   type TaskProof,
 } from "./proof-obligations";
-import { reviewedScopeClass } from "./review-change";
+import {
+  classifyReviewChange,
+  reviewedScopeClass,
+  type ReviewChange,
+  type ReviewChangeSide,
+  type ReviewedScopeClass,
+} from "./review-change";
 import { DEFAULT_TEST_FILE_SUFFIXES } from "./test-file-classification";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from "./context-packets";
 import { parseWaveReviewerProtocolDescriptor, type ReviewerProtocolDescriptor } from "./reviewer-contract";
@@ -37,9 +43,12 @@ import { DECISION_RECORD_AGENT } from "./model-profiles";
 import { taskRolePolicy, type TaskRolePolicy } from "./distill-task";
 import {
   BASE_WAVE_REVIEW_AGENTS,
+  carriesTestCoverage,
   isWaveReviewRole,
+  parseWaveReviewRoster,
   waveReviewRoster,
   type ArchitectureLensReasons,
+  type TestCoverageReason,
   type IssuedWaveReviewRoster,
   type WaveReviewRole,
   type WaveReviewRoster,
@@ -123,12 +132,36 @@ export function taskReviewScope(task: Pick<Task, "file_list" | "files_modified">
 /**
  * The test-file suffixes a Wave review classes reviewed files by: the graph's
  * frozen Test-File Classification, or the engine default for a graph frozen
- * without one. The roster derivation (ADR-0114) and the Change Class
- * (ADR-0094) both read it here.
+ * without one. Read only by the two classifications below, so no caller can
+ * class a Wave Task's files by other suffixes.
  */
-export function reviewTestFileSuffixes(graph: Pick<TaskGraph, "verification_manifest">): readonly string[] {
+function reviewTestFileSuffixes(graph: Pick<TaskGraph, "verification_manifest">): readonly string[] {
   const era = frozenRedThenGreenEra(graph.verification_manifest);
   return era.kind === "owed-if-new-tests" ? era.testFiles.suffixes : DEFAULT_TEST_FILE_SUFFIXES;
+}
+
+/**
+ * What `task`'s whole review scope holds (ADR-0114), classed by the graph's
+ * frozen Test-File Classification: the roster derivation's one reading of it.
+ */
+export function reviewedScopeClassOf(
+  graph: Pick<TaskGraph, "verification_manifest">,
+  task: Pick<Task, "file_list" | "files_modified">,
+): ReviewedScopeClass {
+  return reviewedScopeClass({ paths: taskReviewScope(task), testFileSuffixes: reviewTestFileSuffixes(graph) });
+}
+
+/**
+ * The Change Class (ADR-0094) between a re-reviewed Task's basis and now,
+ * classed by the same frozen Test-File Classification as its roster, so a
+ * first review and a re-review class each file the same way (ADR-0114).
+ */
+export function reviewChangeOf(
+  graph: Pick<TaskGraph, "verification_manifest">,
+  before: ReviewChangeSide,
+  after: ReviewChangeSide,
+): ReviewChange {
+  return classifyReviewChange(before, after, reviewTestFileSuffixes(graph));
 }
 
 /**
@@ -297,18 +330,26 @@ type InstalledReviewRoster =
   | undefined;
 
 /**
- * Whether `task`'s review owes test coverage (ADR-0114): its reviewed scope
- * holds a source or test file by the graph's frozen Test-File Classification
- * (`reviewedScopeClass`), or its installed Review Run was derived with
- * `pr-test-analyzer` on the roster. A run derives that roster under this rule
- * only when the scope owes it, so the second reason holds only for a run
- * installed before the rule: it keeps the roster it was issued and settles
- * as issued.
+ * The derived roster the installed Review Run was issued from: the roster its
+ * narrowing names as `from`, or else its whole roster. Null when no run is
+ * installed or the run names no derived roster.
  */
-function owesTestCoverage(graph: TaskGraph, task: Task, installed: InstalledReviewRoster): boolean {
-  if (reviewedScopeClass(taskReviewScope(task), reviewTestFileSuffixes(graph)) === "behaviour") return true;
-  const derivedFrom = installed?.narrowing?.from ?? installed?.expected_agents ?? [];
-  return derivedFrom.includes("pr-test-analyzer");
+function installedDerivedRoster(installed: InstalledReviewRoster): WaveReviewRoster | null {
+  return installed === undefined ? null : parseWaveReviewRoster(installed.narrowing?.from ?? installed.expected_agents);
+}
+
+/**
+ * Why `task`'s review owes test coverage (ADR-0114), or null when it owes
+ * none: its reviewed scope holds a source or test file (`reviewedScopeClassOf`),
+ * or its installed Review Run was derived with `pr-test-analyzer` on the
+ * roster. A run derives that roster under this rule only when the scope owes
+ * it, so the second reason holds only for a run installed before the rule: it
+ * keeps the roster it was issued and settles as issued.
+ */
+function testCoverageReason(graph: TaskGraph, task: Task, installed: InstalledReviewRoster): TestCoverageReason | null {
+  if (reviewedScopeClassOf(graph, task) === "behaviour") return "scope-holds-behaviour";
+  const issuedFrom = installedDerivedRoster(installed);
+  return issuedFrom !== null && carriesTestCoverage(issuedFrom) ? "pre-rule-run-issued-with-it" : null;
 }
 
 /**
@@ -375,7 +416,7 @@ type WaveTaskReviewDerivation = WaveTaskReviewRoster & Readonly<{
 /**
  * The one presence-to-roster derivation (FR-022, ADR-0047, ADR-0069, ADR-0114)
  * of a reviewed Task: the base five, less `pr-test-analyzer` when the Task's
- * reviewed scope holds only documents (`owesTestCoverage`), plus
+ * reviewed scope holds only documents (`testCoverageReason`), plus
  * `architecture-tech-lead` appended last when the Task's packets carry the
  * owner map or a contract surface. Issuance renders both sections from this
  * same result, so a section and the roster cannot disagree.
@@ -395,7 +436,7 @@ function waveTaskReviewDerivation(
     roster: waveReviewRoster({
       ownerMap: ownerMapped,
       contractSurface: isNonEmpty(contractSurfaces),
-      testCoverage: owesTestCoverage(graph, task, installed),
+      testCoverage: testCoverageReason(graph, task, installed),
     }),
     ownerMap,
     contractSurfaces,

@@ -20,7 +20,6 @@ import type { CurrentAcceptedReviewAuthority } from "./findings-shape";
 import { canonicalStructuralEquals, isNonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import { OWNER_MAP_ROLES, OWNER_MAP_SECTION, renderOwnerMapSection } from "./owner-verification/owner-map";
 import {
-  classifyReviewChange,
   selectReviewRoles,
   type ReviewChange,
   type ReviewChangeSide,
@@ -36,7 +35,7 @@ import type { NarrowedTaskReview } from "./wave-gate-program";
 import {
   derivedWaveTaskReview,
   readWaveReviewContext,
-  reviewTestFileSuffixes,
+  reviewChangeOf,
   taskReviewScope,
   waveReviewPriorFindings,
   waveReviewStanding,
@@ -304,7 +303,7 @@ function consultedChoice(
   const observation = input.workspaces.find(({ taskId }) => taskId === task.id);
   const workspace = observation === undefined ? null : admitReviewedWorkspace(task.id, taskReviewScope(task), observation);
   if (workspace === null || !workspace.ok) return full(task, derived, { kind: "workspace-unobserved" });
-  const change = classifyReviewChange(beforeSide(read.value, basis), afterSide(graph, task, review, workspace.value), reviewTestFileSuffixes(graph));
+  const change = reviewChangeOf(graph, beforeSide(read.value, basis), afterSide(graph, task, review, workspace.value));
   const owners = waveReviewPriorFindings(graph, task, workspace.value.artifacts, "fresh").findings.map(({ agent }) => agent);
   const selection = selectReviewRoles(derived, change, owners);
   if (selection.kind === "whole") return full(task, derived, { kind: "change", change });
