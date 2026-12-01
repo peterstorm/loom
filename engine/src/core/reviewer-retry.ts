@@ -16,6 +16,8 @@ import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from ".
 import { VERIFICATION_RESULT_KIND } from "./security-verification";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
 import { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
+import { escapedPrefix } from "./json-escaped-bytes";
+import { REFUSAL_DIAGNOSTIC_BYTES, REJECTED_ATTEMPT_NOTE_BYTES } from "./rejected-attempt-findings";
 
 export { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
 
@@ -228,31 +230,22 @@ const CURRENT_WAVE_RETRY_TAIL = REVIEWER_EXTRACTION_RETRY_INSTRUCTION;
 const RETRY_REASON_BYTES = 2048;
 
 /**
- * A current Wave reviewer retry reason's escaped-byte budget (ADR-0110). The
- * reason carries the refusal's diagnostic and then the refused attempt's
- * findings note, each bounded on its own (`withRejectedAttemptFindings`), so
- * the retry hears every finding the refused attempt reported instead of losing
- * them to the 2048-byte cut. A section an earlier engine bounded at 2048 bytes
- * is still canonical: its decoded reason re-encodes to the same bytes.
+ * A current Wave reviewer retry reason's escaped-byte budget (ADR-0110): the
+ * refusal's diagnostic budget plus the refused attempt's findings note budget,
+ * each bounded on its own (`refusalDiagnostic`), so the retry hears every
+ * finding the refused attempt reported and the note is never what this bound
+ * cuts. Defined as their sum, so neither part can grow past it. A section an
+ * earlier engine bounded at 2048 bytes is still canonical: its decoded reason
+ * re-encodes to the same bytes.
  */
-export const WAVE_REVIEWER_RETRY_REASON_BYTES = 8192;
+export const WAVE_REVIEWER_RETRY_REASON_BYTES = REFUSAL_DIAGNOSTIC_BYTES + REJECTED_ATTEMPT_NOTE_BYTES;
 
 /** The bounded JSON escape of a retry reason: raw characters are admitted
  *  while their escape fits the budget, then the collected prefix is encoded
  *  whole. The stored bytes are therefore ALWAYS one valid JSON string — the
  *  old escape-then-truncate could cut mid-escape and store bytes no parse
  *  could invert — and `parseWaveRetryDiagnosticSection` inverts them exactly. */
-const boundedJsonReason = (budget: number) => (reason: string): string => {
-  let bounded = "";
-  let length = 0;
-  for (const character of reason) {
-    const escapedSize = new TextEncoder().encode(JSON.stringify(character).slice(1, -1)).length;
-    if (length + escapedSize > budget) break;
-    bounded += character;
-    length += escapedSize;
-  }
-  return JSON.stringify(bounded);
-};
+const boundedJsonReason = (budget: number) => (reason: string): string => JSON.stringify(escapedPrefix(reason, budget));
 
 const boundedRetryReason = boundedJsonReason(RETRY_REASON_BYTES);
 const boundedWaveReviewerReason = boundedJsonReason(WAVE_REVIEWER_RETRY_REASON_BYTES);

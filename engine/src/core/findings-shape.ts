@@ -80,29 +80,40 @@ export interface JudgedPriorFindingAssessment {
 export const NOT_ASSESSED_REASON =
   "The reviewer's payload did not assess this prior Finding; the engine recorded it as not assessed, so this vote never retires it.";
 
+declare const NOT_ASSESSED: unique symbol;
+
 /**
  * A prior Finding the reviewer's payload omitted (ADR-0110). The engine owns the
  * Prior Assessment Ledger: it records the omission instead of refusing the
  * payload, and the record says it was defaulted, not judged. For retirement it
  * weighs as a `still_present` with no counter-evidence: an owner's omission
  * keeps its Finding active, another reviewer's never blocks the owner.
+ *
+ * Minted only by `notAssessed` and read back only through
+ * `parseStoredPriorAssessments` (core/prior-assessment-ledger), so no other
+ * code can write a record that claims to be the engine's default.
  */
-export interface NotAssessedPriorFinding {
-  readonly finding_id: string;
-  readonly verdict: "not_assessed";
-  readonly reason: typeof NOT_ASSESSED_REASON;
-}
+export type NotAssessedPriorFinding = Readonly<{
+  finding_id: string;
+  verdict: "not_assessed";
+  reason: typeof NOT_ASSESSED_REASON;
+}> & { readonly [NOT_ASSESSED]: true };
 
 /** One entry of a reviewer's Prior Assessment Ledger: judged, or recorded as not assessed. */
 export type PriorFindingAssessment = JudgedPriorFindingAssessment | NotAssessedPriorFinding;
 
-interface ReviewRunEvidenceBase {
+/**
+ * A reviewer's ledger as its Review Run evidence keeps it. A historical (v1)
+ * run never had its ledger completed, so its entries are judged only; a current
+ * run's ledger is engine-completed and may hold `not_assessed` records.
+ */
+interface ReviewRunEvidenceBase<A extends PriorFindingAssessment> {
   readonly agent: string;
-  readonly prior_assessments: readonly PriorFindingAssessment[];
+  readonly prior_assessments: readonly A[];
 }
 
 /** Evidence from a legacy/non-Wave packet that has no engine-issued slot. */
-export type UnboundReviewRunEvidence = Readonly<ReviewRunEvidenceBase & {
+export type UnboundReviewRunEvidence = Readonly<ReviewRunEvidenceBase<JudgedPriorFindingAssessment> & {
   readonly protocolVersion?: never;
   readonly new_findings: readonly LegacyDraftFinding[];
   readonly request_id?: never;
@@ -112,7 +123,7 @@ export type UnboundReviewRunEvidence = Readonly<ReviewRunEvidenceBase & {
 }>;
 
 /** Evidence whose transcript was accepted under one exact engine-issued slot attempt. */
-export type SlotBoundReviewRunEvidence = Readonly<ReviewRunEvidenceBase & {
+export type SlotBoundReviewRunEvidence = Readonly<ReviewRunEvidenceBase<JudgedPriorFindingAssessment> & {
   readonly protocolVersion?: never;
   readonly new_findings: readonly LegacyDraftFinding[];
   readonly request_id?: never;
@@ -125,7 +136,7 @@ export type SlotBoundReviewRunEvidence = Readonly<ReviewRunEvidenceBase & {
  * whole-run finalization or the narrower incomplete-run retirement path, which
  * preserves accepted new Findings while withholding prior-Finding resolutions. */
 export type LegacyReviewRunEvidence = UnboundReviewRunEvidence | SlotBoundReviewRunEvidence;
-export type CurrentReviewRunEvidence = Readonly<ReviewRunEvidenceBase & {
+export type CurrentReviewRunEvidence = Readonly<ReviewRunEvidenceBase<PriorFindingAssessment> & {
   protocolVersion: 2;
   new_findings: readonly CurrentDraftFinding[];
   slot_id: string;
@@ -292,28 +303,41 @@ export type CurrentAcceptedReviewAuthority = Readonly<AcceptedReviewAuthorityBas
 export type AcceptedReviewAuthority = LegacyAcceptedReviewAuthority | CurrentAcceptedReviewAuthority;
 
 /** One reviewer's ledger entry for a retired Finding, as its resolution keeps it. */
-export type FindingResolutionAssessment = PriorFindingAssessment & Readonly<{ agent: string }>;
+export type FindingResolutionAssessment<A extends PriorFindingAssessment = PriorFindingAssessment> = A & Readonly<{ agent: string }>;
 
-export type NonEmptyPriorAssessments = readonly [
-  FindingResolutionAssessment,
-  ...FindingResolutionAssessment[],
+export type NonEmptyPriorAssessments<A extends PriorFindingAssessment = PriorFindingAssessment> = readonly [
+  FindingResolutionAssessment<A>,
+  ...FindingResolutionAssessment<A>[],
 ];
 
-/** Why a previously valid finding left the active set after implementation. */
-export interface FindingResolution {
-  readonly kind: "resolved_by_remediation";
-  readonly generation: number;
-  readonly packet_id: string;
-  readonly head_sha: string;
-  readonly expected_agents: readonly [string, ...string[]];
-  readonly assessments: NonEmptyPriorAssessments;
+type FindingResolutionBase = Readonly<{
+  kind: "resolved_by_remediation";
+  generation: number;
+  packet_id: string;
+  head_sha: string;
+  expected_agents: readonly [string, ...string[]];
   /**
    * The derived roster a narrowed run's `expected_agents` were narrowed from
    * (ADR-0094). Present only on a narrowed run's resolution, which retires a
    * Finding only on its owner's vote.
    */
-  readonly narrowed_from?: readonly [string, ...string[]];
-}
+  narrowed_from?: readonly [string, ...string[]];
+}>;
+
+/**
+ * A resolution's votes: the ledger entries of the run that retired its Finding,
+ * so their shape follows that run, not the Finding (ADR-0110). A current run's
+ * ledger is engine-completed (`ledger: "engine-completed"`) and may hold
+ * `not_assessed` votes, whatever protocol the retired Finding was raised
+ * under. A resolution without the stamp, which a historical run or an engine
+ * before ADR-0110 wrote, holds judged votes only.
+ */
+export type ResolutionLedger =
+  | Readonly<{ ledger?: never; assessments: NonEmptyPriorAssessments<JudgedPriorFindingAssessment> }>
+  | Readonly<{ ledger: "engine-completed"; assessments: NonEmptyPriorAssessments }>;
+
+/** Why a previously valid finding left the active set after implementation. */
+export type FindingResolution = FindingResolutionBase & ResolutionLedger;
 
 /** A remediated finding, kept separately from findings a panel proved false. */
 export interface ResolvedFinding {

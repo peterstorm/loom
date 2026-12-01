@@ -14,8 +14,10 @@ import { describe, expect, it, afterAll } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deriveWaveAttemptTwo } from "../../src/handlers/helpers/programs/wave-review-retries";
+import fc from "fast-check";
+import { deriveWaveAttemptTwo, persistedWaveReviewerRetry } from "../../src/handlers/helpers/programs/wave-review-retries";
 import {
+  classifyStoredWaveRetry,
   deriveWaveAttemptTwoAuthority,
   persistedWaveAttemptTwoCompatibilityProblem,
   waveAttemptTwoRequestId,
@@ -26,6 +28,7 @@ import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { buildContextPacket, buildReviewerContextPacket, contextPacketDigest, parseContextPacket, encodeByteSection, type ContextPacket } from "../../src/orchestration/context-packets";
 import {
+  parseContextDigest,
   parseRequestId,
   parseSlotId,
   parseStoredAgentRequestAuthority,
@@ -245,5 +248,84 @@ describe("observeWaveReviewerRetry", () => {
     if (observed.ok) return;
     expect(observed.error).toContain("wave-review-attempt-1-rejection");
     expect(observed.error).toContain("must not be re-issued");
+  });
+});
+
+/**
+ * Adopting a stored current retry whose diagnostic differs from the one this
+ * pass derives (ADR-0110): only a retry protected state bound the slot to is
+ * re-observed; every other one is refused, never adopted.
+ */
+describe("classifyStoredWaveRetry", () => {
+  const stored = { requestId: value(parseRequestId(`wave-request:${"a".repeat(32)}:2`)), contextDigest: value(parseContextDigest("c".repeat(64))) };
+  const recorded = { attempted: 2 as const, request_id: stored.requestId, context_digest: stored.contextDigest };
+
+  it("adopts an archived v1 retry, or one carrying the derived diagnostic, as derived", () => {
+    expect(classifyStoredWaveRetry({ protocolVersion: 1, derivedContextDigest: "d".repeat(64), stored, slot: { attempted: 1 } })).toBe("as-derived");
+    expect(classifyStoredWaveRetry({ protocolVersion: 2, derivedContextDigest: stored.contextDigest, stored, slot: { attempted: 1 } })).toBe("as-derived");
+  });
+
+  it("re-observes a differing current retry only when the slot records exactly that request", () => {
+    expect(classifyStoredWaveRetry({ protocolVersion: 2, derivedContextDigest: "d".repeat(64), stored, slot: recorded })).toBe("re-observe");
+  });
+
+  it.each([
+    ["the slot still records attempt 1", { attempted: 1 as const }],
+    ["the slot records another request", { ...recorded, request_id: "wave-request:other:2" }],
+    ["the slot records another context", { ...recorded, context_digest: "e".repeat(64) }],
+    ["the slot records attempt 2 without its request identity", { attempted: 2 as const }],
+  ])("refuses a differing current retry when %s", (_case, slot) => {
+    expect(classifyStoredWaveRetry({ protocolVersion: 2, derivedContextDigest: "d".repeat(64), stored, slot })).toBe("incompatible");
+  });
+
+  it("property: a differing current retry is re-observed exactly when the slot binds attempt 2 to its request and context", () => {
+    const digest = fc.constantFrom("c".repeat(64), "d".repeat(64), "e".repeat(64));
+    const requestId = fc.constantFrom(stored.requestId, "wave-request:other:2");
+    const slot = fc.record({ attempted: fc.constantFrom(1 as const, 2 as const), request_id: requestId, context_digest: digest });
+    fc.assert(fc.property(slot, digest, (candidate, derived) => {
+      const adoption = classifyStoredWaveRetry({ protocolVersion: 2, derivedContextDigest: derived, stored, slot: candidate });
+      const binds = candidate.attempted === 2 && candidate.request_id === stored.requestId && candidate.context_digest === stored.contextDigest;
+      expect(adoption).toBe(derived === stored.contextDigest ? "as-derived" : binds ? "re-observe" : "incompatible");
+    }));
+  });
+});
+
+describe("persistedWaveReviewerRetry", () => {
+  /** A current attempt 1 whose stored retry carries `storedReason`, while this pass derives `derivedReason`. */
+  async function storedRetry(prefix: string, seeds: readonly [string, string], publish = true) {
+    const policy = value(resolveAgentPolicy(ROLE));
+    const { handle, attemptOne, packet } = await publishedAttemptOne(prefix, policy.profile, seeds[0], seeds[1], 2);
+    const stored = deriveWaveAttemptTwo(handle, attemptOne, "the reason an earlier engine recorded");
+    if (publish) expect((await handle.publishContext(stored.packet)).ok).toBe(true);
+    const authority = value(parseStoredAgentRequestAuthority(stored.request.authority));
+    const derived = deriveWaveAttemptTwo(handle, attemptOne, "the reason this pass derives");
+    const protocol = { request: attemptOne, packet, protocolVersion: 2 as const };
+    const recorded = { attempted: 2 as const, request_id: authority.requestId, context_digest: authority.contextDigest };
+    return { handle, protocol, derived, stored, authority, recorded };
+  }
+
+  it("keeps the derived retry when no retry was stored", async () => {
+    const { handle, protocol, derived } = await storedRetry("loom-retry-none-", ["e2", "f2"], false);
+    expect(persistedWaveReviewerRetry(handle, "T1", protocol, derived, [], { attempted: 1 })).toEqual({ retry: derived });
+  });
+
+  it("re-observes the stored retry's own reason when the slot records exactly that request", async () => {
+    const { handle, protocol, derived, stored, authority, recorded } = await storedRetry("loom-retry-recorded-", ["e3", "f3"]);
+    const adopted = persistedWaveReviewerRetry(handle, "T1", protocol, derived, [authority], recorded);
+    expect(adopted.observedReason).toBe("the reason an earlier engine recorded");
+    expect(adopted.retry.packet).toEqual(stored.packet);
+  });
+
+  it("refuses a differing stored retry the slot never recorded, rather than adopt its diagnostic", async () => {
+    const { handle, protocol, derived, authority, recorded } = await storedRetry("loom-retry-unrecorded-", ["e4", "f4"]);
+    for (const slot of [{ attempted: 1 as const }, { ...recorded, request_id: "wave-request:other:2" }]) {
+      expect(() => persistedWaveReviewerRetry(handle, "T1", protocol, derived, [authority], slot))
+        .toThrow("current retry diagnostic differs from the captured attempt-1 rejection");
+    }
+  });
+
+  it("fails closed when the stored retry's packet cannot be read", async () => {
+    const { handle, protocol, derived, authority, recorded } = await storedRetry("loom-retry-unreadable-", ["e5", "f5"], false);
+    expect(() => persistedWaveReviewerRetry(handle, "T1", protocol, derived, [authority], recorded)).toThrow(authority.contextDigest);
   });
 });

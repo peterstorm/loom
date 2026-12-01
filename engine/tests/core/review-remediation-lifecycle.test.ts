@@ -53,6 +53,45 @@ describe("a not_assessed ledger entry through staging, finalization and reload (
     expect(reload(last.task).resolved_findings).toEqual(last.task.resolved_findings);
   });
 
+  it("reloads the resolution of a pre-upgrade (legacy) prior Finding a current run retired over a not_assessed vote", () => {
+    // The ledger follows the run that wrote it, not the Finding it retires: a
+    // current run completes its ledger whatever protocol the prior Finding was raised under.
+    const legacyFinding = prior("code-reviewer-1", AGENTS[0], "advisory", "pre-upgrade assertion");
+    const current = currentLifecycleTask(3, AGENTS[0]);
+    const task: Task = { ...current, findings: [legacyFinding], critical_findings: [], advisory_findings: [legacyFinding.claim],
+      review_run: { ...current.review_run!, prior_finding_ids: [legacyFinding.id] } };
+    const staged = recordReviewRunEvidence(task, PACKET, 3, notAssessedEvidence(task, AGENTS[1]));
+    if (!staged.ok) throw new Error(staged.error);
+    const last = recordReviewRunEvidence(staged.task, PACKET, 3, currentEvidence(staged.task, AGENTS[0], "resolved_by_remediation", 0));
+    if (!last.ok) throw new Error(last.error);
+    expect(last.task.resolved_findings?.map(({ finding, resolution }) =>
+      [finding.id, resolution.ledger, resolution.assessments.map(({ verdict }) => verdict)]))
+      .toEqual([[legacyFinding.id, "engine-completed", ["resolved_by_remediation", "not_assessed"]]]);
+    expect(reload(last.task).resolved_findings).toEqual(last.task.resolved_findings);
+  });
+
+  it("refuses at load a not_assessed vote in a resolution that does not say a current run's ledger wrote it", () => {
+    const task = currentLifecycleTask(3, AGENTS[0]);
+    const staged = recordReviewRunEvidence(task, PACKET, 3, notAssessedEvidence(task, AGENTS[1]));
+    if (!staged.ok) throw new Error(staged.error);
+    const last = recordReviewRunEvidence(staged.task, PACKET, 3, currentEvidence(staged.task, AGENTS[0], "resolved_by_remediation", 0));
+    if (!last.ok) throw new Error(last.error);
+    const raw = JSON.parse(JSON.stringify(graph(last.task)));
+    expect(parseTaskGraph(structuredClone(raw)).ok).toBe(true);
+    delete raw.tasks[0].resolved_findings[0].resolution.ledger;
+    expect(parseTaskGraph(structuredClone(raw)).ok).toBe(false);
+    raw.tasks[0].resolved_findings[0].resolution.ledger = "judged";
+    expect(parseTaskGraph(raw).ok).toBe(false);
+  });
+
+  it("leaves a historical run's resolution unstamped: its ledger holds judged votes only", () => {
+    let task = start();
+    for (const agent of AGENTS) task = applyAgent(task, agent, ["resolved_by_remediation", "resolved_by_remediation"]);
+    expect(task.resolved_findings).toHaveLength(2);
+    for (const { resolution } of task.resolved_findings ?? []) expect(resolution.ledger).toBeUndefined();
+    expect(reload(task).resolved_findings).toEqual(task.resolved_findings);
+  });
+
   it("keeps a Finding active when its owner left it unassessed, however the rest voted", () => {
     const task = currentLifecycleTask(3, AGENTS[0]);
     const staged = recordReviewRunEvidence(task, PACKET, 3, notAssessedEvidence(task, AGENTS[0]));

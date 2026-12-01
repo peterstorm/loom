@@ -11,9 +11,12 @@ import { describe, expect, it } from "vitest";
 import {
   completePriorAssessmentLedger,
   notAssessed,
+  notAssessedFindingIds,
+  parseHistoricalAssessment,
   parseStoredPriorAssessments,
   priorLedgerDefectMessage,
 } from "../../src/core/prior-assessment-ledger";
+import type { NotAssessedPriorFinding } from "../../src/types";
 import { priorFindingRetires } from "../../src/core/findings";
 import { NOT_ASSESSED_REASON, type JudgedPriorFindingAssessment } from "../../src/types";
 
@@ -108,6 +111,23 @@ describe("completePriorAssessmentLedger", () => {
   });
 });
 
+describe("notAssessedFindingIds", () => {
+  it("names exactly the IDs the engine defaulted, in ledger order", () => {
+    const ledger = completePriorAssessmentLedger(ISSUED, [judged("pr-test-analyzer-1")]);
+    if (!ledger.ok) throw new Error("ledger expected");
+    expect(notAssessedFindingIds(ledger.value)).toEqual(["code-reviewer-1", "type-design-analyzer-1"]);
+    expect(notAssessedFindingIds(ISSUED.map((id) => judged(id)))).toEqual([]);
+  });
+});
+
+describe("the not_assessed record", () => {
+  it("can only be minted by notAssessed: a hand-built record is not one", () => {
+    // @ts-expect-error -- the record is branded: only `notAssessed` mints one.
+    const forged: NotAssessedPriorFinding = { finding_id: "a-1", verdict: "not_assessed", reason: NOT_ASSESSED_REASON };
+    expect(forged).toEqual(notAssessed("a-1"));
+  });
+});
+
 describe("a not_assessed vote never retires a prior Finding", () => {
   const vote = (agent: string, entry: ReturnType<typeof notAssessed> | JudgedPriorFindingAssessment) => ({ agent, ...entry });
   const id = "code-reviewer-1";
@@ -148,6 +168,13 @@ describe("parseStoredPriorAssessments", () => {
   it("refuses a not_assessed record in historical evidence, whose ingress never completed a ledger", () => {
     expect(parseStoredPriorAssessments([notAssessed("b-1")], "historical")).toBeNull();
     expect(parseStoredPriorAssessments([judged("b-1")], "historical")).toEqual([judged("b-1")]);
+  });
+
+  it("reads a historical entry leniently: trimmed, extra fields ignored, never not_assessed", () => {
+    expect(parseHistoricalAssessment({ finding_id: " a-1 ", verdict: "still_present", reason: " checked ", agent: "x" }))
+      .toEqual({ finding_id: "a-1", verdict: "still_present", reason: "checked" });
+    expect(parseHistoricalAssessment({ finding_id: "a-1", verdict: "still_present", reason: "  " })).toBeNull();
+    expect(parseHistoricalAssessment(notAssessed("a-1"))).toBeNull();
   });
 
   it("refuses an unknown verdict or an extra field", () => {

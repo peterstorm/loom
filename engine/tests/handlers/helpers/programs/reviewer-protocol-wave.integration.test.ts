@@ -621,6 +621,26 @@ describe("registered Wave reviewer protocol", () => {
       restart: { previousRunId: handle.runId, exhaustedSlots: BASE_WAVE_REVIEW_AGENTS.map((agent) => `T1/${agent}`) } });
   }, 30_000);
 
+  it("ADR-0110: admits a payload that omits a prior assessment, records it not_assessed, and reports the default on stderr", async () => {
+    const p = project(mixedPriors());
+    const { handle, action } = await start(p);
+    const [specCheck, first] = action.requests!;
+    await capture(handle, specCheck!.authority, specPass);
+    const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
+    expect(priorIds).toHaveLength(2);
+    const [kept, omitted] = priorIds as readonly [string, string];
+    const body = { prior_findings: [{ finding_id: kept, verdict: "still_present", reason: "still present" }], findings: [] };
+    const submitted = await cliResult(p, ["submit", "--runs-root", p.runsRoot, "--run", handle.runId, "--request", first!.authority.requestId,
+      "--slot", first!.authority.slotId, "--attempt", String(first!.authority.attempt)], waveReviewerPayload({ version: 4, body }));
+    expect(submitted.status, submitted.stderr).toBe(0);
+    const reported = submitted.stderr.split("\n").flatMap((line) => { try { return [JSON.parse(line) as unknown]; } catch { return []; } });
+    expect(reported).toContainEqual({ kind: "wave-review-prior-not-assessed", runId: handle.runId, taskId: "T1",
+      agent: first!.authority.role, findingIds: [omitted] });
+    const evidence = graph(p).tasks[0]!.review_run!.evidence.find(({ agent }) => agent === first!.authority.role);
+    expect(evidence?.prior_assessments.map(({ finding_id, verdict }) => [finding_id, verdict]))
+      .toEqual([[kept, "still_present"], [omitted, "not_assessed"]]);
+  }, 60_000);
+
   it("ADR-0084: a v2-registered Wave Gate keeps v2 until it ends: it refuses the v4 payload and admits the v2 one", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await registeredPrefix(p, REVIEWER_PROTOCOL_V2);

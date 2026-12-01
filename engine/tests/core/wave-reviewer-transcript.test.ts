@@ -14,13 +14,17 @@ import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../.
 import {
   applyReviewResolution,
   parseIssuedReviewerProtocol,
+  parseReviewerEvidence,
+  resolveIssuedTaskReviewFindings,
+  reviewResolutionLog,
   type IssuedWaveReviewerProtocol,
   type ReviewerProtocolRegistration,
   type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
 import { attributeFindings } from "../../src/core/findings";
 import { rejectedAttemptFindingsNote } from "../../src/core/rejected-attempt-findings";
-import { resolveWaveReviewerTranscript, reviewerRejectionReason } from "../../src/core/wave-reviewer-transcript";
+import { acceptedNotAssessedPriorFindings, resolveWaveReviewerTranscript, reviewerRejectionReason } from "../../src/core/wave-reviewer-transcript";
+import { renderReviewerPayloadDiagnostic } from "../../src/core/reviewer-protocol";
 import type { Finding, ReviewRun, Task } from "../../src/types";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
@@ -202,10 +206,10 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
       kind: "evidence-failed", agent: ROLE,
       message: "findings[1].file is outside the frozen review scope: src/outside.ts at /findings/1/file " +
         `(payload ${bytes.byteLength} bytes; validate the emitted JSON with JSON.parse before finalizing)` +
-        rejectedAttemptFindingsNote([
-          { severity: "critical", file: "src/a.ts", line: 4, claim: "new defect" },
-          { severity: "critical", file: "src/outside.ts", line: 4, claim: "new defect" },
-        ]),
+        rejectedAttemptFindingsNote({ readable: [
+          { severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" },
+          { severity: "critical", location: { file: "src/outside.ts", line: 4 }, claim: "new defect" },
+        ], unreadable: 0 }),
     });
   });
 
@@ -320,7 +324,7 @@ describe("reviewerRejectionReason", () => {
   it("names the admitted findings a refused transition discarded (ADR-0110)", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2, { request_id: "request:code-reviewer:2" })]));
     expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2)).toBe("current evidence does not match issued request/context" +
-      rejectedAttemptFindingsNote([{ severity: "critical", file: "src/a.ts", line: 4, claim: "new defect" }]));
+      rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0 }));
   });
 
   it("reports the transition error when a reviewer resolves a prior Finding it re-emits", () => {
@@ -339,5 +343,43 @@ describe("reviewerRejectionReason", () => {
     // the staged transition is refused as stale and leaves the Task untouched.
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)], GENERATION - 1));
     expect(reviewerRejectionReason(task, ROLE, currentPayload(), v2)).toBe("attempt did not produce accepted packet evidence");
+  });
+});
+
+describe("an omitted prior assessment is observable at admission (ADR-0110)", () => {
+  const omitting = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [critical] });
+
+  it("names the defaulted prior Finding IDs of an accepted payload, and the operator line says so", () => {
+    const task = reviewTask(currentRun([ROLE, "silent-failure-hunter"], [
+      currentSlot(v2),
+      { ...currentSlot(v2), agent: "silent-failure-hunter", slot_id: "slot:silent-failure-hunter", request_id: "request:silent-failure-hunter:1" },
+    ]));
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, v2);
+    const applied = applyReviewResolution(task, resolution);
+    expect(acceptedNotAssessedPriorFindings(task, ROLE, resolution, applied)).toEqual([PRIOR_ID]);
+    expect(reviewResolutionLog("T1", resolution, applied, true))
+      .toBe(`Task T1 review evidence staged for packet ${PACKET} (1 new critical) [1 prior Finding(s) not assessed, recorded as not_assessed: ${PRIOR_ID}]`);
+  });
+
+  it("names nothing when the payload assessed every issued ID, or its evidence was not accepted", () => {
+    const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
+    const assessed = resolveWaveReviewerTranscript(task, ROLE, currentPayload([critical]), v2);
+    expect(acceptedNotAssessedPriorFindings(task, ROLE, assessed, applyReviewResolution(task, assessed))).toEqual([]);
+    const unbound = reviewTask(currentRun([ROLE], [currentSlot(v2, { request_id: "request:code-reviewer:2" })]));
+    const refused = resolveWaveReviewerTranscript(unbound, ROLE, omitting, v2);
+    expect(acceptedNotAssessedPriorFindings(unbound, ROLE, refused, applyReviewResolution(unbound, refused))).toEqual([]);
+  });
+});
+
+describe("an archived v1 refusal keeps its exact wording (ADR-0110)", () => {
+  it("never names the findings a refused v1 payload carried", () => {
+    // A v1 request answered with a JSON payload that carries a finding: the
+    // historical decoder refuses it, and its diagnostic stays byte-exact.
+    const bytes = json({ findings: [{ severity: "critical", file: "src/a.ts", line: 4, claim: "new defect" }] });
+    const admitted = parseReviewerEvidence(v1, bytes);
+    if (admitted.ok) throw new Error("a v1 refusal expected");
+    const resolution = resolveIssuedTaskReviewFindings(v1, bytes);
+    expect(resolution).toEqual({ kind: "evidence-failed", agent: ROLE, message: renderReviewerPayloadDiagnostic(admitted.error, bytes.byteLength) });
+    if (resolution.kind === "evidence-failed") expect(resolution.message).not.toContain("also reported");
   });
 });

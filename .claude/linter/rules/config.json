@@ -1549,7 +1549,6 @@
     "engine/src/core/remediation-machine.ts::stageTemporaryIndex",
     "engine/src/core/remediation-machine.ts::verifyTemporaryIndex",
     "engine/src/core/requirement-coverage.ts::parseStoredUnavailableReason",
-    "engine/src/core/review-output.ts::parsePriorAssessments",
     "engine/src/core/shell-normalize.ts::normalizeShellSpanInternal",
     "engine/src/core/spec-check.ts::reconcileSpecCheck",
     "engine/src/core/spec-trace-amendment.ts::amendSpecTrace",

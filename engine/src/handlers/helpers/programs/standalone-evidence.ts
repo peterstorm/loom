@@ -26,7 +26,7 @@ import { bindStandaloneCaptureAuthority, captureStandaloneReviewerBytes, complet
 import { serializeAdjudicatedStandaloneReview } from '../../../core/standalone-review-records';
 import { renderReviewerPayloadDiagnostic } from '../../../core/reviewer-protocol';
 import { admitStandaloneTranscript, type StandaloneTranscriptAdmission } from '../../../core/standalone-transcript-admission';
-import { namingRejectedAttemptFindings, readRejectedAttemptFindings } from '../../../core/rejected-attempt-findings';
+import { refusalProblems } from '../../../core/rejected-attempt-findings';
 import { freezeStandaloneRefutationPanelAuthority, parseStandaloneRefutationCompletion } from '../../../core/standalone-refutation-completion';
 import { buildStandaloneFindingBrief, defaultRefutationThreshold, REVIEW_LENSES_DEFAULT, reviewSignals, selectReviewLenses } from '../../../core/review-panel';
 import type { PersistentPanelResult, RefutationPanelAuthority } from '../../../core/panel-authority';
@@ -703,9 +703,8 @@ export function admitStandaloneReviewerResult(
 ): Pick<Extract<StandaloneTranscriptAdmission, { ok: true }>, "ok"> | Extract<StandaloneTranscriptAdmission, { ok: false }> {
   const refused = (problems: readonly string[]): Extract<StandaloneTranscriptAdmission, { ok: false }> => {
     const protocol = reviewerProtocols(request);
-    return { ok: false, problems: protocol.ok && protocol.value.protocolVersion !== 1
-      ? namingRejectedAttemptFindings(problems, readRejectedAttemptFindings(bytes))
-      : problems };
+    if (!protocol.ok) throw new Error(protocol.error.message);
+    return { ok: false, problems: refusalProblems(protocol.value.protocolVersion, problems, { kind: "payload-bytes", bytes }) };
   };
   const payload = admitCapturedStandaloneTranscript(reviewerProtocols, request, bytes);
   if (!payload.ok) return refused(payload.problems);

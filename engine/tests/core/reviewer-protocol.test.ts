@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { z } from "zod/v4";
 import {
-  STANDALONE_V3_ENVELOPE_HINT, parseReviewerPayloadV2, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4,
-  renderReviewerPayloadDiagnostic, renderReviewerWireContract,
+  STANDALONE_V3_ENVELOPE_HINT, findingsEntryDraft, parseReviewerPayloadV2, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4,
+  renderReviewerPayloadDiagnostic, renderReviewerWireContract, withoutNullAdvisoryBases,
 } from "../../src/core/reviewer-protocol";
 import { REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import {
@@ -165,6 +165,20 @@ describe("current reviewer codec", () => {
     const successor = parseStandaloneReviewerPayloadV3(bytes(JSON.stringify({ ...REVIEWER_WIRE_CONTRACT_EXAMPLE_V3,
       findings: [{ draft: { ...advisory, basis: null }, relation: { kind: "independent" } }] })));
     expect(successor).toMatchObject({ ok: true, value: { findings: [{ draft: advisory }] } });
+  });
+
+  it("locates a draft the same way in every findings envelope, and drops only an advisory's null basis", () => {
+    const nullAdvisory = { ...advisory, basis: null };
+    const successorEntry = { draft: nullAdvisory, relation: { kind: "independent" } };
+    expect(findingsEntryDraft(nullAdvisory)).toBe(nullAdvisory);
+    expect(findingsEntryDraft(successorEntry)).toBe(nullAdvisory);
+    expect(findingsEntryDraft("text")).toBe("text");
+    expect(withoutNullAdvisoryBases({ kind: "k", findings: [nullAdvisory, successorEntry, { ...critical, basis: null }, "text"] })).toEqual({
+      kind: "k", findings: [advisory, { draft: advisory, relation: { kind: "independent" } }, { ...critical, basis: null }, "text"],
+    });
+    const untouched = { findings: [advisory] };
+    expect(withoutNullAdvisoryBases(untouched)).toEqual(untouched);
+    expect(withoutNullAdvisoryBases([nullAdvisory])).toEqual([nullAdvisory]);
   });
 
   it.each(["", " ", "\n\t", "a\0b", "\ud800", "\udfff", "x\ud800y", "\udfff\ud800"])("rejects invalid strings exactly: %j", (claim) => refuseValue(standalone([{ ...advisory, claim }]), "/findings/0/claim"));

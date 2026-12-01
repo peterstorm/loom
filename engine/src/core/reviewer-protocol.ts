@@ -291,12 +291,23 @@ export function renderReviewerPayloadDiagnostic(
 }
 
 /**
+ * The draft one `findings` entry carries: a successor (v3) entry's `draft`,
+ * or the entry itself (v2, Wave v4). The one statement of where a draft lives
+ * in a findings envelope, shared by admission's decoders and the lenient read
+ * of a refused attempt (`rejected-attempt-findings`), so the two cannot
+ * disagree about it. A v2 or v4 entry that carries `draft` is refused by its
+ * strict schema either way.
+ */
+export function findingsEntryDraft(entry: unknown): unknown {
+  return isRecord(entry) && Object.hasOwn(entry, "draft") ? entry.draft : entry;
+}
+
+/**
  * An advisory draft whose `basis` is null, read as one without a basis
  * (ADR-0110). An advisory's basis is optional, and a null one says "none" as
- * plainly as an absent key; refusing the whole payload over it discarded every
- * finding beside it. A critical's basis is its evidence, so a null one is left
- * for the schema to refuse. The transcript bytes stay the immutable record of
- * what the reviewer wrote.
+ * plainly as an absent key; refusing the whole payload over it would discard
+ * every finding beside it. A critical's basis is its evidence, so a null one is
+ * left for the schema to refuse.
  */
 function withoutNullAdvisoryBasis(draft: unknown): unknown {
   if (!isRecord(draft) || draft.severity !== "advisory" || draft.basis !== null) return draft;
@@ -304,12 +315,22 @@ function withoutNullAdvisoryBasis(draft: unknown): unknown {
   return rest;
 }
 
-/** The decoded payload with each findings entry's draft (the entry itself, or its `draft`) normalized. */
-function withNormalizedDrafts(payload: unknown, draftOf: "entry" | "entry.draft"): unknown {
+/**
+ * A decoded reviewer payload with every findings entry's null advisory basis
+ * dropped (ADR-0110): the one tolerance every raw-JSON ingress (the v2, Wave
+ * v4 and successor v3 decoders) applies before its schema runs, so the issued
+ * schema and every decoder agree on what admission accepts beyond it. The
+ * transcript bytes stay the immutable record of what the reviewer wrote.
+ */
+export function withoutNullAdvisoryBases(payload: unknown): unknown {
   if (!isRecord(payload) || !Array.isArray(payload.findings)) return payload;
   const entries: unknown[] = payload.findings;
-  return { ...payload, findings: entries.map((entry) => draftOf === "entry" ? withoutNullAdvisoryBasis(entry)
-    : isRecord(entry) && Object.hasOwn(entry, "draft") ? { ...entry, draft: withoutNullAdvisoryBasis(entry.draft) } : entry) };
+  return { ...payload, findings: entries.map((entry) => {
+    const draft = findingsEntryDraft(entry);
+    const normalized = withoutNullAdvisoryBasis(draft);
+    if (normalized === draft) return entry;
+    return isRecord(entry) && draft !== entry ? { ...entry, draft: normalized } : normalized;
+  }) };
 }
 
 export function parseStandaloneReviewerPayloadV3(rawBytes: Uint8Array): DomainResult<StandaloneReviewerPayloadV3, ReviewerProtocolFailure> {
@@ -321,7 +342,7 @@ export function parseStandaloneReviewerPayloadV3(rawBytes: Uint8Array): DomainRe
     ("findings" in value && Array.isArray(value.findings) && value.findings.length > REVIEWER_PAYLOAD_LIMITS.findings))) {
     return rejected("invalid-payload", "Standalone v3 inventory exceeds its pre-copy count budget.");
   }
-  const parsed = standaloneReviewerPayloadV3Schema.safeParse(withNormalizedDrafts(value, "entry.draft"));
+  const parsed = standaloneReviewerPayloadV3Schema.safeParse(withoutNullAdvisoryBases(value));
   if (parsed.success) return success(parsed.data);
   return schemaRefusal("standalone v3", parsed.error.issues[0]);
 }
@@ -330,7 +351,7 @@ export function parseReviewerPayloadV2(rawBytes: Uint8Array): DomainResult<Revie
   const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
   if (!decoded.ok) return decoded;
   try {
-    const parsed = reviewerPayloadV2Schema.safeParse(withNormalizedDrafts(decoded.value, "entry"));
+    const parsed = reviewerPayloadV2Schema.safeParse(withoutNullAdvisoryBases(decoded.value));
     if (!parsed.success) return schemaRefusal("v2", parsed.error.issues[0]);
     return success(parsed.data);
   } catch {
@@ -344,7 +365,7 @@ export function parseWaveReviewerPayloadV4(rawBytes: Uint8Array): DomainResult<W
   const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
   if (!decoded.ok) return decoded;
   try {
-    const parsed = waveReviewerPayloadV4Schema.safeParse(withNormalizedDrafts(decoded.value, "entry"));
+    const parsed = waveReviewerPayloadV4Schema.safeParse(withoutNullAdvisoryBases(decoded.value));
     if (!parsed.success) return schemaRefusal("Wave v4", parsed.error.issues[0]);
     return success(parsed.data);
   } catch {

@@ -44,7 +44,6 @@ import { match } from "ts-pattern";
 import { retainedReviewBasis } from "./review-narrowing";
 import {
   FINDING_SEVERITIES,
-  PRIOR_FINDING_VERDICTS,
   type CurrentDraftFinding,
   type LegacyDraftFinding,
   type LegacyReviewRun,
@@ -68,14 +67,14 @@ import {
 import { parseReviewPath } from "./review-packet";
 import { parseContextPacket, type ContextPacket, type LegacyContextPacket, type ReviewerContextPacketV2 } from "./context-packets";
 import { parseReviewerPayloadV2, parseWaveReviewerPayloadV4, renderReviewerPayloadDiagnostic } from "./reviewer-protocol";
-import { readRejectedAttemptFindings, rejectedAttemptFindingsOf, withRejectedAttemptFindings } from "./rejected-attempt-findings";
+import { refusalDiagnostic } from "./rejected-attempt-findings";
 import { parseReviewerProtocolDescriptorFor, REVIEWER_PAYLOAD_LIMITS, type ReviewerDraftV2, type ReviewerProtocolDescriptor, type ReviewerProtocolFailure, type WaveReviewerPayloadV4 } from "./reviewer-contract";
 import { acceptedAgentResult, boundedThrownCause, canonicalStructuralEquals, type AgentRequestAuthority, type DomainResult, type OrchestrationRunId, type SpawnRequest } from "./orchestration-contract";
 import { readWaveReviewContext } from "./wave-review-authority";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { isStandaloneReviewAgent } from "./agent-catalog-projections";
 import { scopeCovers } from "./path-coverage";
-import { completePriorAssessmentLedger, priorLedgerDefectMessage } from "./prior-assessment-ledger";
+import { completePriorAssessmentLedger, notAssessedFindingIds, parseHistoricalAssessment, priorLedgerDefectMessage } from "./prior-assessment-ledger";
 
 export type ReviewerSubjectBinding =
   | Readonly<{ kind: "standalone-review"; runId: OrchestrationRunId; scope: readonly string[] }>
@@ -227,7 +226,7 @@ export function parseIssuedReviewerProtocol(input: Readonly<{
 
 export type LegacyStandaloneReviewerEvidence = Readonly<{ kind: "standalone-review"; protocolVersion: 1; findings: LegacyParsedFindings }>;
 export type CurrentStandaloneReviewerEvidence = Readonly<{ kind: "standalone-review"; protocolVersion: 2; findings: CurrentParsedFindings }>;
-export type LegacyWaveReviewerEvidence = Readonly<{ kind: "wave-review"; protocolVersion: 1; findings: LegacyParsedFindings; bound: BoundReviewEvidence }>;
+export type LegacyWaveReviewerEvidence = Readonly<{ kind: "wave-review"; protocolVersion: 1; findings: LegacyParsedFindings; bound: BoundReviewEvidence<JudgedPriorFindingAssessment> }>;
 export type CurrentWaveReviewerEvidence = Readonly<{ kind: "wave-review"; protocolVersion: 2; findings: CurrentParsedFindings; bound: BoundReviewEvidence }>;
 export type ParsedReviewerEvidence = LegacyStandaloneReviewerEvidence | CurrentStandaloneReviewerEvidence | LegacyWaveReviewerEvidence | CurrentWaveReviewerEvidence;
 
@@ -352,13 +351,8 @@ export function resolveIssuedTaskReviewFindings(authority: IssuedWaveReviewerPro
   if (!issuedReviewerProtocols.has(authority)) return { kind: "evidence-failed", agent: "unissued-reviewer", message: "reviewer evidence requires minted authority" };
   const agent = authority.request.role;
   if (!admitted.ok) {
-    const diagnostic = renderReviewerPayloadDiagnostic(admitted.error, rawBytes.byteLength);
-    // ADR-0110: the refusal names every finding the refused attempt reported,
-    // so neither the retry nor the operator loses one to an unrelated defect.
-    // Archived v1 keeps its byte-exact historical diagnostic.
-    return { kind: "evidence-failed", agent, message: authority.protocolVersion === 2
-      ? withRejectedAttemptFindings(diagnostic, readRejectedAttemptFindings(rawBytes))
-      : diagnostic };
+    return { kind: "evidence-failed", agent, message: refusalDiagnostic(authority.protocolVersion,
+      renderReviewerPayloadDiagnostic(admitted.error, rawBytes.byteLength), { kind: "payload-bytes", bytes: rawBytes }) };
   }
   if (admitted.value.kind !== "wave-review") return { kind: "evidence-failed", agent, message: "Task evidence requires issued Wave authority" };
   return admitted.value.protocolVersion === 2
@@ -810,11 +804,15 @@ function scrapeLegacyFindings(output: string): LegacyParsedFindings {
 // The one path both harnesses take
 // ---------------------------------------------------------------------------
 
-/** A finding set proven to belong to a specific Review Packet generation. */
-export interface BoundReviewEvidence {
+/**
+ * A finding set proven to belong to a specific Review Packet generation. A
+ * historical (v1) ledger holds judged assessments only; only a current one,
+ * which the engine completes (ADR-0110), can hold `not_assessed`.
+ */
+export interface BoundReviewEvidence<A extends PriorFindingAssessment = PriorFindingAssessment> {
   readonly packetId: string;
   readonly generation: number;
-  readonly priorAssessments: readonly PriorFindingAssessment[];
+  readonly priorAssessments: readonly A[];
 }
 
 /**
@@ -846,7 +844,7 @@ export type ReviewResolution =
       readonly kind: "bound-findings";
       readonly agent: string;
       readonly findings: LegacyParsedFindings;
-      readonly bound: BoundReviewEvidence;
+      readonly bound: BoundReviewEvidence<JudgedPriorFindingAssessment>;
       readonly issuedSlot?: never;
     }
   | {
@@ -856,6 +854,9 @@ export type ReviewResolution =
       readonly bound: BoundReviewEvidence;
       readonly issuedSlot: Readonly<{ request_id: string; context_digest: string; slot_id: string; attempted: 1 | 2 }>;
     };
+
+/** What the historical (v1) decoders resolve to: never current findings. */
+export type LegacyReviewResolution = Exclude<ReviewResolution, { readonly findings: CurrentParsedFindings }>;
 
 /** Either finding-carrying arm — the two that own a `ParsedFindings`. */
 export type FindingsResolution = Extract<
@@ -901,7 +902,7 @@ function unexpectedFields(
 function parsePriorAssessments(
   transcript: string,
   priorIds: readonly string[],
-): { readonly ok: true; readonly value: readonly PriorFindingAssessment[] } |
+): { readonly ok: true; readonly value: readonly JudgedPriorFindingAssessment[] } |
    { readonly ok: false; readonly error: string } {
   REVIEW_LIFECYCLE_BLOCK.lastIndex = 0;
   const bodies: string[] = [];
@@ -941,13 +942,9 @@ function parsePriorAssessments(
       `review_lifecycle.prior_findings[${index}]`,
     );
     if (fieldsError !== null) return { ok: false, error: fieldsError };
-    const findingId = typeof record.finding_id === "string" ? record.finding_id.trim() : "";
-    const reason = typeof record.reason === "string" ? record.reason.trim() : "";
-    const verdict = PRIOR_FINDING_VERDICTS.find((candidate) => candidate === record.verdict);
-    if (findingId === "" || reason === "" || verdict === undefined) {
-      return { ok: false, error: `review_lifecycle.prior_findings[${index}] is malformed` };
-    }
-    assessments.push({ finding_id: findingId, verdict, reason });
+    const assessment = parseHistoricalAssessment(record);
+    if (assessment === null) return { ok: false, error: `review_lifecycle.prior_findings[${index}] is malformed` };
+    assessments.push(assessment);
   }
   const ids = assessments.map((assessment) => assessment.finding_id);
   if (ids.length !== priorIds.length || ids.some((id, index) => id !== priorIds[index])) {
@@ -961,7 +958,7 @@ export function resolveBoundReviewFindings(
   transcript: string,
   agent: string,
   run: Pick<LegacyReviewRun, "packet_id" | "generation" | "prior_finding_ids">,
-): ReviewResolution {
+): LegacyReviewResolution {
   const packetId = lastMarker(transcript, "REVIEW_PACKET_ID");
   const generationRaw = lastMarker(transcript, "REVIEW_GENERATION");
   if (packetId === null || generationRaw === null) {
@@ -1029,10 +1026,10 @@ export function resolveTaskReviewFindings(
  * one of the task's declared or observed files, or lie below a declared
  * directory artifact.
  */
-export function constrainReviewResolutionToScope(
-  resolution: ReviewResolution,
+export function constrainReviewResolutionToScope<R extends ReviewResolution>(
+  resolution: R,
   scope: readonly string[],
-): ReviewResolution {
+): R | Extract<ReviewResolution, { kind: "evidence-failed" }> {
   if (resolution.kind !== "findings" && resolution.kind !== "bound-findings") return resolution;
   const allowed = scope.flatMap((path) => {
     const parsed = parseReviewPath(path, "review scope path");
@@ -1116,14 +1113,12 @@ function applyBoundFindings(
   r: Extract<ReviewResolution, { kind: "bound-findings" }>,
   slotAuthority: ReviewRunSlotAuthority | undefined,
 ): Task {
+  // A refusal names the admitted findings it discards, as a payload refusal does (ADR-0110).
+  const refused = (message: string): Task => markReviewEvidenceFailed(task, r.agent,
+    refusalDiagnostic(r.findings.protocolVersion ?? 1, message, { kind: "admitted-drafts", drafts: r.findings.drafts }));
+  if (r.findings.protocolVersion === 2 && r.issuedSlot === undefined) return refused("current findings require issued request/context authority");
   let evidence: CurrentReviewRunEvidence | LegacyReviewRunEvidence;
-  // ADR-0110: a current refusal names the admitted findings it discards, as
-  // a payload refusal does; archived v1 keeps its historical wording.
-  const refused = (message: string): Task => markReviewEvidenceFailed(task, r.agent, r.findings.protocolVersion === 2
-    ? withRejectedAttemptFindings(message, rejectedAttemptFindingsOf(r.findings.drafts))
-    : message);
-  if (r.findings.protocolVersion === 2) {
-    if (r.issuedSlot === undefined) return refused("current findings require issued request/context authority");
+  if (r.issuedSlot !== undefined) {
     evidence = {
       protocolVersion: 2, agent: r.agent, prior_assessments: r.bound.priorAssessments,
       new_findings: r.findings.drafts, ...r.issuedSlot,
@@ -1204,6 +1199,17 @@ function blockStatusNote(status: FindingsBlockStatus | CurrentParsedFindings["bl
     .exhaustive();
 }
 
+/**
+ * The operator-facing note for prior Findings a staged payload left
+ * unassessed (ADR-0110): the engine recorded them as `not_assessed`, which
+ * keeps them active, so without this note the default would be visible only
+ * in stored evidence.
+ */
+function notAssessedNote(ledger: readonly PriorFindingAssessment[]): string {
+  const ids = notAssessedFindingIds(ledger);
+  return ids.length === 0 ? "" : ` [${ids.length} prior Finding(s) not assessed, recorded as not_assessed: ${ids.join(", ")}]`;
+}
+
 /** Pure: the operator-facing line a harness writes to stderr for a resolution. */
 export function reviewResolutionLog(
   taskId: string,
@@ -1237,7 +1243,7 @@ export function reviewResolutionLog(
         return `WARNING: review output is stale for ${taskId} — evidence ignored`;
       }
       return `Task ${taskId} review evidence staged for packet ${r.bound.packetId} (${criticalTally(r)} new critical)` +
-        blockStatusNote(r.findings.blockStatus);
+        blockStatusNote(r.findings.blockStatus) + notAssessedNote(r.bound.priorAssessments);
     })
     .exhaustive();
 }

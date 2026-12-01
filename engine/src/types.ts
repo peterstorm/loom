@@ -289,6 +289,7 @@ export type {
   PriorFindingVerdict,
   Refutation,
   RefutedFinding,
+  ResolutionLedger,
   ResolvedFinding,
   ReviewBasisReference,
   ReviewNarrowing,
