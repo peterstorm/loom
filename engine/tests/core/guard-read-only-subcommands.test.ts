@@ -119,6 +119,17 @@ describe("isReadOnlySubcommandInvocation", () => {
     expect(isReadOnlySubcommandInvocation("./git log")).toBe(false);
     expect(isReadOnlySubcommandInvocation("FOO=1 gh pr view 1")).toBe(false);
   });
+
+  // awk's words are read with its redirections removed: a redirect is no awk
+  // operand, and the guards judge what it writes on their own.
+  it.each<[string, boolean]>([
+    ["awk '{print $1}' f 2>/dev/null", true],
+    ["awk '{print $1}' f 2>&1", true],
+    ["awk 'a' >out f", true],
+    ["awk -f x 2>/dev/null", false],
+  ])("judges awk with a redirect: %s is %s", (command, readOnly) => {
+    expect(isReadOnlySubcommandInvocation(command)).toBe(readOnly);
+  });
 });
 
 /** loom#282: an awk program is single-quoted text holding `$1`, which

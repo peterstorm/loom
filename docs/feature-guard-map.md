@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 633 src files / ~174.7k lines TS; `engine/tests/` holds 979 TS files / ~270.5k lines (fixtures and helpers included), of which 855 test files are executed (831 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 633 src files / ~174.7k lines TS; `engine/tests/` holds 979 TS files / ~270.6k lines (fixtures and helpers included), of which 855 test files are executed (831 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
@@ -246,8 +246,8 @@ the State File through the old contract). Design, verified in source:
   `for`, `read` — a binding line is judged whole, so `$NAME` cannot carry a guarded path
   into a chain that never names it), a plain **`cd`/`pushd`/`popd`** (ADR-0113: a move
   that may lead toward guarded state — an unknown or climbing target, a guarded one, an
-  ancestor such as `.claude`, a wrapped, escaped or `eval`'d move, or a `..` later on the
-  line — puts every chain of the line in scope, as a binding does, so `cd .claude && rm
+  ancestor such as `.claude`, a wrapped, escaped or `eval`'d move, or a `..` anywhere on
+  the line — puts every chain of the line in scope, as a binding does, so `cd .claude && rm
   -rf state` is judged at the `rm`), and a read's redirect to a file whose ONE static,
   lexically-normalized spelling names no guarded state (runtime, glob, brace, `~` targets,
   `<>`, `>&file` and relative targets on a `cd` line stay blocked).
@@ -981,7 +981,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **855 executed test files / ~270.5k lines** — 831 under `engine/tests/` (979 TS files there
+- **855 executed test files / ~270.6k lines** — 831 under `engine/tests/` (979 TS files there
   including fixtures and helpers; core 324 test files, handlers 192, pi 50,
   linter 47, orchestration 40, utils 35, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
@@ -1069,7 +1069,7 @@ one no text guard can see), and a **working-directory walk** (`cd .claude; cd st
 *.json`) never names a guarded path, though the single-hop form is blocked and a read's
 relative redirect target on a `cd` line is never trusted. Since ADR-0113 the single-hop
 form is blocked at its writer, not at the `cd`: a move toward guarded state (into it, to
-an ancestor such as `.claude`, to an unknown target, or with a `..` later on the line)
+an ancestor such as `.claude`, to an unknown target, or with a `..` anywhere on the line)
 puts every chain of the line in scope.
 
 ### 8.4 The pin boundary is the user account

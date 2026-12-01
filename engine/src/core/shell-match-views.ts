@@ -429,8 +429,8 @@ const PARENT_FOLD = /(^|[/\s])(?!\.\.(?:\/|\s|$))[^/\s]+\/\.\.(?=\/|\s|$)/g;
 /**
  * A view with every path's `.` segments dropped and each `..` folded into the
  * segment before it, as the kernel resolves them: `/tmp/./claude-subagents`
- * and `/tmp/x/../claude-subagents` both name the subagent dir (loom#282
- * review — neither spelling named it to the front gate). Lexical, so a symlink
+ * and `/tmp/x/../claude-subagents` both name the subagent dir, and the front
+ * gate must see either spelling as that dir (loom#282). Lexical, so a symlink
  * before a `..` may resolve elsewhere; that only reveals a name the kernel
  * would not reach. referencesPattern tests this view BESIDE the unfolded one,
  * never instead of it, so folding cannot hide a mention.

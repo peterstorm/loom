@@ -116,6 +116,7 @@ import {
   commandNamesRebound,
   commandWords,
   DIRECTORY_CHANGE_HEADS,
+  escapeRegExp,
   hasReadOnlyHead,
   isReadOnlySubcommandInvocation,
   headBase,
@@ -611,8 +612,9 @@ const NO_SHELL: LineShell = Object.freeze({
  *  substitution's opaque output: text that reads the same wherever it is
  *  spliced in place of a plain reference. The opaque output stands for what
  *  the substitution prints — any text — so `T=$(cmd); rm -rf $T` is judged as
- *  `rm -rf $(cmd)` is (loom#282). */
-const SPLICEABLE_VALUE = new RegExp(`^(?:[A-Za-z0-9_./~:@%+,=-]|${OPAQUE_OUTPUT}|\\$[A-Za-z_][A-Za-z0-9_]*|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\})*$`);
+ *  `rm -rf $(cmd)` is (loom#282). The sentinel is escaped: whatever character
+ *  it becomes, it matches only itself. */
+const SPLICEABLE_VALUE = new RegExp(`^(?:[A-Za-z0-9_./~:@%+,=-]|${escapeRegExp(OPAQUE_OUTPUT)}|\\$[A-Za-z_][A-Za-z0-9_]*|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\})*$`);
 
 /** An assignment value as the text the guard splices for a plain reference to
  *  it — unwrapped from one pair of double quotes (or of single quotes holding

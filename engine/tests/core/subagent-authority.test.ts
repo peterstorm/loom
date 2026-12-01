@@ -21,6 +21,7 @@ import { SECURITY_AUDIT_AUTHORITY_ENTRIES, SECURITY_AUDIT_RUN_FILES } from "../.
 import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../src/handlers/pre-tool-use/subagent-authority-operations";
 import { SECURITY_AUDIT_OPERATIONS } from "../../src/handlers/helpers/security-audit-operations";
 import { ORCHESTRATION_OPERATIONS } from "../../src/handlers/helpers/orchestration-operations";
+import { heredocWord } from "../fixtures/guard-decision";
 
 const R = "/audits/run-1";
 
@@ -1257,6 +1258,9 @@ describe("a for loop binds its words; the write is judged where the name is read
   it.each([
     ["a loop over an authority file (named, like a bare assignment of one)", `for o in ${R}/ledger.json; do cat $o; done`],
     ["a loop over an ancestor, written beneath", "for o in /tmp; do rm -rf $o/claude-subagents; done"],
+    // `tmp` touches no root on its own; only spliced at the read site does it spell the subagent dir.
+    ["a relative loop value spliced into an absolute authority path", "for o in tmp; do rm -rf /$o/claude-subagents; done"],
+    ["a loop over the positional parameters (no `in`), spliced into an authority path", "for o; do rm -rf /tmp/$o; done"],
     ["a loop over a glob (does not splice), written", `for o in /audits/*; do rm -rf $o; done`],
     ["a loop binding a name the shell reads", "for HOME in /tmp; do rm -rf ~/claude-subagents; done"],
   ])("refuses: %s", (_label, command) => {
@@ -1273,21 +1277,20 @@ describe("a for loop binds its words; the write is judged where the name is read
  * an option — while every path judgment keeps the opaque output.
  */
 describe("a known heredoc word is static to the read-only classifiers (loom#282)", () => {
-  const body = (text: string): string => `"$(cat <<'EOF'\n${text}\nEOF\n)"`;
   const inLoom = context({ cwd: LOOM });
 
   it.each([
-    ["a gh comment naming the subagent dir", `gh issue comment 227 --body ${body("the /tmp/claude-subagents/x.active marker")}`],
-    ["a gh PR body", `gh pr create --title t --body ${body("plain text")}`],
-    ["a git grep with a known pattern", `git grep -n ${body("pattern")} -- machines`],
+    ["a gh comment naming the subagent dir", `gh issue comment 227 --body ${heredocWord("the /tmp/claude-subagents/x.active marker")}`],
+    ["a gh PR body", `gh pr create --title t --body ${heredocWord("plain text")}`],
+    ["a git grep with a known pattern", `git grep -n ${heredocWord("pattern")} -- machines`],
   ])("allows: %s", (_label, command) => {
     expect(verdict(command, inLoom)).toBe("allow");
   });
 
   it.each([
-    ["a writer given a known word", `rm -rf ${body("x")}`],
-    ["a known word that may be a gh option", `gh pr view 1 ${body("--web")}`],
-    ["a shell running a known word", `bash -c ${body("rm -rf machines")}`],
+    ["a writer given a known word", `rm -rf ${heredocWord("x")}`],
+    ["a known word that may be a gh option", `gh pr view 1 ${heredocWord("--web")}`],
+    ["a shell running a known word", `bash -c ${heredocWord("rm -rf machines")}`],
   ])("refuses: %s", (_label, command) => {
     expect(verdict(command, inLoom)).toBe("authority-path-write");
   });

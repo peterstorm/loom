@@ -134,14 +134,14 @@ import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
   bindingNames,
   commandNamesRebound,
-  DIRECTORY_CHANGE_HEADS,
   directoryChanges,
+  escapeRegExp,
   hasReadOnlyHead,
+  isPlainDirectoryChange,
   isRedirectsOnly,
   pipeChains,
   SHELL_STATE_NAMES,
   shellWords,
-  unescapeCommandWord,
   unquote,
   withoutReservedWords,
   type DirectoryChange,
@@ -246,8 +246,6 @@ export interface GuardScope {
   readonly protectedPlaceholder: (mark: string) => string;
 }
 
-const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 /** A directory as `/`-split segments (empty segments dropped) for the glob-
  *  intersection scope test: a glob path reaching AT or INTO a guarded dir
  *  could name a guarded file even when no literal survives quote-collapse. */
@@ -272,9 +270,9 @@ export function guardScope(
   const guardedDirs = guardedDirsOf(locations);
   const protectedDirs = protectedDirsOf(locations);
   const statePattern = new RegExp(
-    ["active_task_graph", "review-invocations", ...guardedDirs].map(escapeRegex).join("|"),
+    ["active_task_graph", "review-invocations", ...guardedDirs].map(escapeRegExp).join("|"),
   );
-  const protectedPattern = new RegExp(protectedDirs.map(escapeRegex).join("|"));
+  const protectedPattern = new RegExp(protectedDirs.map(escapeRegExp).join("|"));
   const guardedSegments = guardedDirs.map(toSegments);
   const protectedSegments = protectedDirs.map(toSegments);
   return {
@@ -421,12 +419,21 @@ const REBOUND_BLOCK: HookResult = {
   ].join("\n"),
 };
 
-/** A directory change spelled plainly on the line, matched as text. */
+/**
+ * A directory change spelled plainly on the line, matched as text. A
+ * deliberate backstop beside `directoryChanges`, not a second detector to
+ * reconcile with it: it matches any `cd`, `pushd` or `popd` word, including
+ * one the head walker resolves as no move (an argument, a head it cannot
+ * analyze), so it can only mark more lines as moving and more relative
+ * redirect targets as unknown. Dropping it needs proof that no form it
+ * matches is one `directoryChanges` misses.
+ */
 const CHANGES_DIRECTORY = /(?:^|[\s;&|(`{!])(?:cd|pushd|popd)(?=[\s;&|)]|$)/;
 
-/** A `..` path segment: after a directory change, a relative path holding one
- *  may climb from where the shell went into guarded state
- *  (`cd /tmp/scratch && rm -rf ../claude-subagents`). */
+/** A `..` path segment anywhere on a line that changes directory, before the
+ *  move or after it: a relative path holding one may climb from where the
+ *  shell went into guarded state (`cd /tmp/scratch && rm -rf
+ *  ../claude-subagents`). The whole line is tested, so no order is implied. */
 const PARENT_SEGMENT = /(?:^|[\s/'"=:])\.\.(?=[/\s'"]|$)/;
 
 /**
@@ -490,21 +497,9 @@ function segmentAdmitted(segment: string, scope: GuardScope, facts: LineFacts): 
   const names = bindingNames(segment);
   if (names !== null) return names.every((name) => !SHELL_STATE_NAMES.has(name)) && !hasOutputRedirect(segment);
   const command = withoutReservedWords(segment);
+  // A plain move writes nothing; where it leads was judged line-wide (`mayLeadTowardGuarded`).
   const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command) || isPlainDirectoryChange(command);
   return runs && (!hasOutputRedirect(command) || redirectsKnownAndUnguarded(command, facts, scope.guardedState));
-}
-
-/**
- * Is the segment a `cd`, `pushd` or `popd` by its literal first word, with no
- * environment prefix (`CDPATH=…` steers it)? It writes nothing (loom#282);
- * where it may lead is judged line-wide (`mayLeadTowardGuarded`), and every
- * relative redirect target after it is unknown. Like `hasReadOnlyHead`, the
- * head is under-resolved: `builtin cd` or `(cd` is not admitted by name.
- */
-function isPlainDirectoryChange(segment: string): boolean {
-  const words = shellWords(segment);
-  return words[0] !== undefined && stripEnvPrefix(segment) === segment &&
-    DIRECTORY_CHANGE_HEADS.has(unescapeCommandWord(unquote(words[0])));
 }
 
 /** `cd`/`pushd` options that change how a target resolves, not which one it is. */

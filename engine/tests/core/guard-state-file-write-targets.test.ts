@@ -10,6 +10,7 @@
  *  - every write that reaches guarded state stays blocked, however spelled.
  */
 import { describe, expect, it } from "vitest";
+import { directoryChanges, type DirectoryChange } from "../../src/core/shell-command-head";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
 const MARKER = "/tmp/claude-subagents/agent-1.active";
@@ -252,6 +253,16 @@ describe("read-only awk, cd, pgrep and pidof (loom#282)", () => {
     ["cd into the subagent dir, then a helper's relative write", "cd /tmp/claude-subagents && bun cli.ts helper set-phase execute > a.active"],
     ["cd, then a loop writing state", `cd .claude/state && for f in *.json; do rm "$f"; done`],
     ["an escaped cd, then a relative redirect on a guarded line", `\\cd .claude; jq . state/active_task_graph.json > state/x.json`],
+    // where a move may lead: every target but one plain static spelling is unknown
+    ["cd into a home-relative dir, then a relative write", `cd ~/x && rm -rf state; cat ${GUARDED}`],
+    ["pushd to a stack entry, then a relative write", `pushd +1 && rm -rf state; cat ${GUARDED}`],
+    ["cd to the working dir itself, then a relative write", `cd . && rm -rf state; cat ${GUARDED}`],
+    ["cd past -- into an ancestor, then a relative write", `cd -- .claude && rm -rf state; cat ${GUARDED}`],
+    ["cd with two targets, then a relative write", `cd a b && rm -rf state; cat ${GUARDED}`],
+    ["an eval of runtime text, then a relative write", `eval "$X" && rm -rf state; cat ${GUARDED}`],
+    ["a cd nested past the eval depth, then a relative write", `eval eval eval eval eval cd /tmp/scratch && rm -rf state; cat ${GUARDED}`],
+    // a loop over the positional parameters binds its name like any loop
+    ["a loop with no in-list, then a write through its name", `for o; do rm -rf "$o"; done; cat ${GUARDED}`],
     // pgrep and pidof write nothing, but their output redirects are judged
     ["pgrep redirected into state", `pgrep -af x > ${MARKER}`],
     ["pkill (not a read)", "pkill -f active_task_graph"],
@@ -261,11 +272,30 @@ describe("read-only awk, cd, pgrep and pidof (loom#282)", () => {
 });
 
 /**
+ * Where a line may move the shell, as the head walker resolves it. Text that
+ * cannot be followed — runtime text, or `eval`s nested past the depth the
+ * walker follows — is an unknown move, never none.
+ */
+describe("directoryChanges (loom#282)", () => {
+  it.each<[string, readonly DirectoryChange[]]>([
+    ["cd /tmp/scratch", [{ kind: "move", args: ["/tmp/scratch"] }]],
+    ["eval eval eval eval cd /tmp/scratch", [{ kind: "move", args: ["/tmp/scratch"] }]],
+    ["eval eval eval eval eval cd /tmp/scratch", [{ kind: "unknown" }]],
+    ['eval "$X"', [{ kind: "unknown" }]],
+    ["builtin cd /tmp/scratch", [{ kind: "unknown" }]],
+    ["CDPATH=/tmp cd scratch", [{ kind: "unknown" }]],
+    ["cat x", []],
+  ])("%s", (line, changes) => {
+    expect(directoryChanges(line)).toEqual(changes);
+  });
+});
+
+/**
  * A path spelled with `.` or `..` segments names the directory it resolves
  * to: `/tmp/./claude-subagents` is the subagent dir, and the front gate must
  * see it there even when no other segment of the line names guarded state.
  */
-describe("dot segments cannot hide a guarded directory from the front gate (loom#282 review)", () => {
+describe("dot segments cannot hide a guarded directory from the front gate (loom#282)", () => {
   it.each([
     ["a /./ in the subagent dir", "echo x > /tmp/./claude-subagents/agent.active"],
     ["a /../ into the subagent dir", "touch /tmp/x/../claude-subagents/agent.active"],

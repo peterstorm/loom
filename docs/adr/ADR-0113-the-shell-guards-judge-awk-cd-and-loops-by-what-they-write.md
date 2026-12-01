@@ -79,8 +79,8 @@ Investigating these turned up fail-opens in the state guard. Each one was allowe
     - targets `-`, `+N`, `~`, `/`, `.` or a path with `..`;
     - names guarded state;
     - ends with a leading part of a guarded directory (`.claude`, `/tmp`);
-    - or when the line holds a `..` path segment anywhere after a move.
-  - After any move, a relative redirect target is unknown, for helpers as well as reads.
+    - or when a line that moves holds a `..` path segment anywhere, before the move or after it.
+  - On a line with any move, every relative redirect target is unknown, for helpers as well as reads.
 - **Known heredoc words** (`shell-match-views.ts`, `guard-state-file.ts`).
   - `knownWordOutput` spells a known word as static text only when its literal does not start with `-`.
     Otherwise the word stays opaque.

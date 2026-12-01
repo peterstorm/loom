@@ -106,10 +106,12 @@ export const TEST_COMMAND_PATTERNS: readonly string[] = [
  * raw-text gate; see machines/README.md known residual limits), and
  * wrapper/executor commands that run OTHER commands (`env`, `xargs`, `sudo`,
  * `timeout`, `nohup`, `nice`, `command`, shells, interpreters) — a wrapper
- * inherits the write capability of whatever it wraps. `pgrep` and `pidof`
- * list processes and signal none (pkill is excluded). Heads match exactly
+ * inherits the write capability of whatever it wraps. Heads match exactly
  * (no basename resolution): `./cat` or `/tmp/evil/jq` must not inherit the
- * trust of a PATH-resolved name. */
+ * trust of a PATH-resolved name.
+ *
+ * Members worth a word: `pgrep` and `pidof` list processes and signal none
+ * (pkill, which signals, is not a member). */
 export const READ_ONLY_STATE_COMMANDS: ReadonlySet<string> = frozenSet([
   "jq", "cat", "grep", "egrep", "fgrep",
   "head", "tail", "wc", "ls", "stat",

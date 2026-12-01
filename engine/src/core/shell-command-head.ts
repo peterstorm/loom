@@ -10,6 +10,9 @@
  *  - hasReadOnlyHead — one half of "this segment cannot write a file": a
  *    head from READ_ONLY_STATE_COMMANDS (the other half, no output redirect
  *    except an fd dup or the exact stderr discard, is core/shell-redirects).
+ *  - directoryChanges / isPlainDirectoryChange — every move a line may make
+ *    (detection, over-resolving), and whether one segment is a move a guard
+ *    may admit by name (admission, under-resolving).
  *  - pipeChains / placedPipeChains — segments grouped into pipe-chains, the
  *    trust unit a guard judges together (placed: with the separators around
  *    each segment, which say whether and where it runs).
@@ -82,19 +85,32 @@ export function hasReadOnlyHead(segment: string): boolean {
   return head !== undefined && (READ_ONLY_STATE_COMMANDS.has(commandName(head)) || isReadOnlySubcommandInvocation(segment));
 }
 
+/** The caller's static spelling of one word, or null when it has none. */
+type WordSpelling = (word: string) => string | null;
+
 /**
- * One audited read-only classifier, the environment names its command may be
- * prefixed with (a name outside the set may make it write or run), and how its
- * words are spelled for it: as the caller spells them (`by-caller`), or by
- * their literal value with redirections removed (`literally`) — awk's program
- * is single-quoted text holding `$1`, which a static spelling refuses, and a
- * redirect is no awk operand (the guards judge redirects on their own).
+ * One audited read-only classifier: the environment names its command may be
+ * prefixed with (a name outside the set may make it write or run), and its
+ * verdict on the command's words after that prefix. Each entry prepares its
+ * own words, so no entry can be paired with another's spelling.
  */
 type ReadOnlyClassifier = Readonly<{
   environment: ReadonlySet<string>;
-  reads: (spellings: readonly (string | null)[]) => boolean;
-  spelled: "by-caller" | "literally";
+  reads: (words: readonly string[], spell: WordSpelling) => boolean;
 }>;
+
+/** A classifier judging each word as the caller spells it. */
+const asSpelledByCaller =
+  (classify: (spellings: readonly (string | null)[]) => boolean) =>
+  (words: readonly string[], spell: WordSpelling): boolean =>
+    classify(words.map(spell));
+
+/** awk reads each word by its literal value, with redirections removed: its
+ *  program is single-quoted text holding `$1`, which a static spelling
+ *  refuses, and a redirect is no awk operand (the guards judge redirects on
+ *  their own). A word the caller could pin has no literal value here. */
+const readsAwkLiterally = (words: readonly string[]): boolean =>
+  isReadOnlyAwkInvocation(withoutRedirects(words).map(literalSpelling));
 
 /** Each classifier owns its prefix rule: none for git (`GIT_EXTERNAL_DIFF=…`
  *  runs a program), credentials and host for gh (its pager, browser and editor
@@ -102,10 +118,10 @@ type ReadOnlyClassifier = Readonly<{
  *  `sort` spills) and for awk (AWKPATH and AWKLIBPATH name the programs and
  *  extensions it loads). */
 const READ_ONLY_CLASSIFIERS: readonly ReadOnlyClassifier[] = [
-  { environment: new Set<string>(), reads: isReadOnlyGitInvocation, spelled: "by-caller" },
-  { environment: GH_INERT_ENVIRONMENT, reads: isReadOnlyGhInvocation, spelled: "by-caller" },
-  { environment: FILTER_INERT_ENVIRONMENT, reads: isReadOnlyFilterInvocation, spelled: "by-caller" },
-  { environment: FILTER_INERT_ENVIRONMENT, reads: isReadOnlyAwkInvocation, spelled: "literally" },
+  { environment: new Set<string>(), reads: asSpelledByCaller(isReadOnlyGitInvocation) },
+  { environment: GH_INERT_ENVIRONMENT, reads: asSpelledByCaller(isReadOnlyGhInvocation) },
+  { environment: FILTER_INERT_ENVIRONMENT, reads: asSpelledByCaller(isReadOnlyFilterInvocation) },
+  { environment: FILTER_INERT_ENVIRONMENT, reads: readsAwkLiterally },
 ];
 
 /** A command's words without its redirections: an operator word and the
@@ -125,19 +141,20 @@ const assignmentNames = (words: readonly string[]): readonly string[] =>
   words.map((word) => word.slice(0, word.indexOf("=")));
 
 /**
- * Is the segment a `git`, `gh`, `sort`, `uniq` or `find` invocation that
- * writes no local file and runs no program? Every word after the environment
- * prefix is judged by its one static spelling under `spell` (a word the shell
- * could complete into an option at runtime is not admitted), the prefix by
- * the classifier's own environment set, and the verdict is the audited
- * classifier's: `isReadOnlyGitInvocation` (#177), `isReadOnlyGhInvocation` or
- * `isReadOnlyFilterInvocation` (#216). The state guard spells words as written
- * (`staticSpelling`); the subagent authority guard first pins the values its
- * line binds.
+ * Is the segment a `git`, `gh`, `sort`, `uniq`, `find` or `awk` invocation
+ * that writes no local file and runs no program? Every word after the
+ * environment prefix is judged by one static spelling (a word the shell could
+ * complete into an option at runtime is not admitted), the prefix by the
+ * classifier's own environment set, and the verdict is the audited
+ * classifier's: `isReadOnlyGitInvocation` (#177), `isReadOnlyGhInvocation`,
+ * `isReadOnlyFilterInvocation` (#216) or `isReadOnlyAwkInvocation` (#282).
+ * git, gh and the filters read each word under `spell`: the state guard spells
+ * words as written (`staticSpelling`); the subagent authority guard first pins
+ * the values its line binds. awk reads each word literally (`readsAwkLiterally`).
  */
 export function isReadOnlySubcommandInvocation(
   segment: string,
-  spell: (word: string) => string | null = staticSpelling,
+  spell: WordSpelling = staticSpelling,
 ): boolean {
   const line = stripComment(segment).trim();
   const raw = shellWords(line);
@@ -145,9 +162,8 @@ export function isReadOnlySubcommandInvocation(
   const words = raw.slice(prefixLength);
   if (words.length === 0) return false;
   const prefixNames = assignmentNames(raw.slice(0, prefixLength));
-  return READ_ONLY_CLASSIFIERS.some(({ environment, reads, spelled }) =>
-    prefixNames.every((name) => environment.has(name)) &&
-    reads(spelled === "literally" ? withoutRedirects(words).map(literalSpelling) : words.map(spell)));
+  return READ_ONLY_CLASSIFIERS.some(({ environment, reads }) =>
+    prefixNames.every((name) => environment.has(name)) && reads(words, spell));
 }
 
 /** Names the shell itself reads: assigning one changes where `~`, `cd`, a
@@ -157,7 +173,8 @@ export const SHELL_STATE_NAMES: ReadonlySet<string> = new Set([
   "GLOBIGNORE", "DIRSTACK", "BASH_XTRACEFD", "PROMPT_COMMAND", "PS4",
 ]);
 
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** `text` as a pattern matching exactly itself, every regex metacharacter escaped. */
+export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** May `text` set `name` — an assignment, an `export`, a `read`/`printf -v`
  *  target, an indirection naming it? Any mention but a plain `$name` /
@@ -242,9 +259,29 @@ export type DirectoryChange =
  * words, quotes, backslashes (`\cd`) and wrappers — and an `eval` followed into
  * its literal text, as `commandNamesRebound` does. The guard's text match
  * (`cd` after a separator) misses `\cd`, `'cd'` and `eval 'cd x'`; this does not.
+ *
+ * Detection, so it over-resolves: `(cd x` is a move here, though
+ * `isPlainDirectoryChange` does not admit that segment.
  */
 export function directoryChanges(line: string): readonly DirectoryChange[] {
   return changesAt(line, 0);
+}
+
+/**
+ * Is the segment a `cd`, `pushd` or `popd` by its literal first word, with no
+ * environment prefix (`CDPATH=…` steers it)? Such a segment writes nothing and
+ * a guard may admit it (loom#282); where it leads is `directoryChanges`'
+ * question, judged line-wide.
+ *
+ * Admission, so it under-resolves, like `hasReadOnlyHead`: `builtin cd`,
+ * `(cd` and `eval cd` are not admitted by name. The two rules answer different
+ * questions and must stay different: admitting by the head walker's resolution
+ * would trust whatever compound syntax it walks past, and finding moves by
+ * this one would miss a move behind `(`.
+ */
+export function isPlainDirectoryChange(segment: string): boolean {
+  const head = shellWords(segment)[0];
+  return head !== undefined && stripEnvPrefix(segment) === segment && DIRECTORY_CHANGE_HEADS.has(commandName(head));
 }
 
 function changesAt(line: string, depth: number): readonly DirectoryChange[] {
