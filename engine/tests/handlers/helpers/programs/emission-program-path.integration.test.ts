@@ -262,8 +262,8 @@ describe("the wave-gate program path projects the frozen issued route (T6)", () 
       authorityDigest: parsed.program.authorityDigest,
     });
     const [supplied, fallback] = await withoutPiParent(() => [
-      renderIssuedRequestTask({ handle: opened.value, authority: waveAuthority, emissionAuthority: suppliedRegistration, options: { standalone: false } }).task,
-      renderExtractionOnlyTask({ handle: opened.value, authority: waveAuthority, options: { standalone: false } }).task,
+      renderIssuedRequestTask({ handle: opened.value, authority: waveAuthority, emissionAuthority: suppliedRegistration }).task,
+      renderExtractionOnlyTask({ handle: opened.value, authority: waveAuthority }).task,
     ] as const);
     expect(supplied).toBe(fallback);
     expect(supplied).not.toContain(EMISSION_DESCRIPTOR_MARKER);
@@ -379,8 +379,8 @@ describe("the standalone successor v3 program path projects the issued route (T6
     if (!published.ok) throw new Error(published.message);
 
     const [supplied, fallback] = await withoutPiParent(() => [
-      renderIssuedRequestTask({ handle, authority, emissionAuthority: standaloneV3Registration, options: { standalone: true } }).task,
-      renderExtractionOnlyTask({ handle, authority, options: { standalone: true } }).task,
+      renderIssuedRequestTask({ handle, authority, emissionAuthority: standaloneV3Registration }).task,
+      renderExtractionOnlyTask({ handle, authority }).task,
     ] as const);
 
     expect(supplied).toBe(fallback);
@@ -414,7 +414,7 @@ describe("the standalone successor v3 program path projects the issued route (T6
         binding: { requestId, version: "v3", toolName: "loom_emit_reviewer_payload" },
       });
       expect(task).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");
-      const rendered = renderIssuedRequestTask({ handle, authority, emissionAuthority: standaloneV3Registration, options: { standalone: true } });
+      const rendered = renderIssuedRequestTask({ handle, authority, emissionAuthority: standaloneV3Registration });
       expect(rendered.task).toBe(task);
       // The render hands over the route it rendered from, as data: the retry
       // closes on this value, never on a re-parse of the descriptor above.
@@ -452,8 +452,8 @@ describe("the standalone-review v2 program path projects the issued route (T6)",
     const reviewer = requests[0]!;
     const authority = mustAuthority(reviewer.authority);
     const [supplied, fallback] = await withoutPiParent(() => [
-      renderIssuedRequestTask({ handle: opened.value, authority, emissionAuthority: registration, options: { standalone: true } }).task,
-      renderExtractionOnlyTask({ handle: opened.value, authority, options: { standalone: true } }).task,
+      renderIssuedRequestTask({ handle: opened.value, authority, emissionAuthority: registration }).task,
+      renderExtractionOnlyTask({ handle: opened.value, authority }).task,
     ] as const);
     expect(supplied).toBe(fallback);
     expect(supplied).toBe(reviewer.task);

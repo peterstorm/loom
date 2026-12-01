@@ -5,14 +5,15 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { STOP_CHECK_NOTES_HEADING } from "../../../src/core/stop-check-note";
-import { surfaceStopCheckNotes } from "../../../src/handlers/post-tool-use/surface-stop-check-notes";
+import { graphPinAt, surfaceStopCheckNotes } from "../../../src/handlers/post-tool-use/surface-stop-check-notes";
 import { publishStopCheckNote, stopCheckNotePath } from "../../../src/stop-check-note-sidecar";
+import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 
 const temporary: string[] = [];
 afterEach(() => temporary.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true })));
@@ -109,5 +110,59 @@ describe("surface-stop-check-notes.sh", () => {
     const { status, stdout } = runShim({ LOOM_SUBAGENT_DIR: dir });
     expect(status).toBe(0);
     expect(JSON.parse(stdout)).toEqual({ systemMessage: expect.stringContaining("runtime unavailable") });
+  });
+});
+
+describe("graphPinAt (loom#245)", () => {
+  const REVISION = `sha256:${"a".repeat(64)}`;
+  /** A project directory with no symlinked ancestor (macOS tmpdir sits behind `/var` → `/private/var`). */
+  const project = (): string => {
+    const dir = canonicalTempDir("loom-pin-at-");
+    temporary.push(dir);
+    return dir;
+  };
+  /**
+   * A graph at a canonical path. A refusal note's `statePath` is the path the
+   * write boundary already opened under the State File's strict no-follow
+   * rule, so the drain is only ever handed a path with no symlinked ancestor.
+   */
+  const graphAt = (body: string | null, root = project()): string => {
+    const path = join(root, ".claude", "state", "active_task_graph.json");
+    mkdirSync(dirname(path), { recursive: true });
+    if (body !== null) writeFileSync(path, body);
+    return path;
+  };
+  const graph = (engine_revision?: unknown): string => JSON.stringify({
+    current_phase: "specify", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null, tasks: [], wave_gates: {},
+    ...(engine_revision === undefined ? {} : { engine_revision }),
+  });
+
+  it("reads the pin the graph carries now", () => {
+    expect(graphPinAt(graphAt(graph({ schemaVersion: 1, kind: "pinned", revision: REVISION, adoptions: [] }))))
+      .toEqual({ kind: "pinned", revision: REVISION });
+  });
+
+  it("calls a self-hosted, pre-pin or archived graph unpinned", () => {
+    expect(graphPinAt(graphAt(graph({ schemaVersion: 1, kind: "self-hosted" })))).toEqual({ kind: "unpinned" });
+    expect(graphPinAt(graphAt(graph()))).toEqual({ kind: "unpinned" });
+    expect(graphPinAt(graphAt(null))).toEqual({ kind: "unpinned" });
+  });
+
+  it("calls a graph it cannot parse unreadable, so its note is held", () => {
+    expect(graphPinAt(graphAt("{not json"))).toEqual({ kind: "unreadable" });
+  });
+
+  it("calls a graph reached through a symlinked ancestor unreadable, so its note is held, never dropped", () => {
+    // The State File's strict no-follow rule refuses a symlinked ancestor as
+    // re-binding. A refused write's path passed that rule, so a symlink on it
+    // now means the graph moved: its pin is unknown, and the note stays.
+    const root = project();
+    const real = join(root, "real");
+    mkdirSync(real);
+    const statePath = graphAt(graph({ schemaVersion: 1, kind: "pinned", revision: REVISION, adoptions: [] }), real);
+    symlinkSync(real, join(root, "alias"));
+
+    expect(graphPinAt(statePath)).toEqual({ kind: "pinned", revision: REVISION });
+    expect(graphPinAt(join(root, "alias", ".claude", "state", "active_task_graph.json"))).toEqual({ kind: "unreadable" });
   });
 });

@@ -14,6 +14,7 @@
 
 import { taskGraphPath } from "../../config";
 import { adoptEngineRevision, type EngineRevisionAdoptionOutcome } from "../../core/engine-revision-pin";
+import { materializationNotice, materializeRunningEngine, type MaterializePinnedEngine } from "../../engine-materialization";
 import { anyActiveSubagent } from "../../machine/ledger";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
@@ -30,10 +31,17 @@ function outcomeMessage(outcome: EngineRevisionAdoptionOutcome): string {
     "Hooks and helpers on this engine may write it again; re-read `helper orchestration status` before the next dispatch.\n";
 }
 
-/** The operation over an injected subagent probe and running revision; production uses the ledger and the installed package. */
+/**
+ * The operation over an injected subagent probe, running revision and
+ * materialization; production uses the ledger, the installed package and the
+ * engine store. Every successful adoption, a repeated one included,
+ * materializes the engine the graph is now pinned to (ADR-0115), so a graph
+ * pinned before the store existed gains its copy by adopting again.
+ */
 export function createAdoptEngineRevisionOperation(
   subagentActive: SubagentActivity = anyActiveSubagent,
   runningRevision: () => string = () => runningEngineIdentity().revision,
+  materialize: () => MaterializePinnedEngine = () => materializeRunningEngine(runningEngineIdentity().packageRoot),
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     const unconsumed = unconsumedValueArguments(args, FLAGS);
@@ -55,6 +63,8 @@ export function createAdoptEngineRevisionOperation(
       });
       if (outcome.kind === "adopted") process.stdout.write(`${JSON.stringify(outcome.adoption, null, 2)}\n`);
       process.stdout.write(outcomeMessage(outcome));
+      const pinned = outcome.kind === "adopted" ? outcome.adoption.to : outcome.revision;
+      process.stdout.write(`${materializationNotice(materialize()(pinned), pinned)}\n`);
       return { kind: "allow" };
     } catch (error) {
       return {

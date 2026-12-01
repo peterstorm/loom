@@ -17,6 +17,8 @@
  *   the shape the stop shell renders the block's parts through.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
@@ -145,6 +147,33 @@ describe("judgeAffectedRun", () => {
         { file: "src/ledger.test.ts", name: "ledger > balances", outcome: "failed" },
         { file: "src/audit.test.ts", name: "src/audit.test.ts", outcome: "collection-error" },
       ],
+      excused: [],
+    });
+  });
+});
+
+describe("judgeAffectedRun: JUnit file-level entries (ADR-0111)", () => {
+  const fixture = (name: string): JunitTestcasesResult =>
+    reportTestcases(readTestReport(new Uint8Array(readFileSync(join(__dirname, "..", "fixtures", "junit", name)))));
+
+  it("loom#264: a report of only a fixture class's zero-test entry ran zero tests: it never blocks", () => {
+    expect(judgeAffectedRun(fixture("surefire-zero-test-fixture.xml"), NO_CONTRACTS)).toEqual({ kind: "passed", observed: "zero-tests" });
+  });
+
+  it("loom#264: a zero-test entry beside real tests neither blocks nor counts as a test", () => {
+    const fixtureEntry = '<testsuite name="F" tests="0"><testcase name="com.acme.F" classname="com.acme.F"/></testsuite>';
+    const report = `<testsuites>${fixtureEntry}<testsuite name="T" tests="1"><testcase name="works" classname="com.acme.T"/></testsuite></testsuites>`;
+    expect(judgeAffectedRun(reportTestcases(readTestReport(new TextEncoder().encode(report))), NO_CONTRACTS)).toEqual({ kind: "passed", observed: "some-tests" });
+  });
+
+  it("loom#280: a class-level error blocks naming its class and exception, never as an empty test name", () => {
+    expect(judgeAffectedRun(fixture("surefire-class-level-error.xml"), NO_CONTRACTS)).toEqual({
+      kind: "failing",
+      testcases: [{
+        file: "dk.secondbrand.alertbridge.infra.oracle.HibertableProcessMonitorReaderIT",
+        exception: "org.testcontainers.containers.ContainerLaunchException: Container startup failed for image gvenzl/oracle-free:23-slim-faststart",
+        outcome: "class-level-error",
+      }],
       excused: [],
     });
   });
@@ -509,6 +538,20 @@ describe("renderAffectedBlock", () => {
     expect(message).toContain("- 'src/audit.test.ts' (src/audit.test.ts) — failed to collect");
     expect(message).toContain("at most 2 more time(s)");
     expect(message).not.toContain("Runner output");
+  });
+
+  it("loom#280: names a class-level error by its class and exception, with no empty quotes", () => {
+    const message = renderAffectedBlock(
+      [{ file: "com.acme.ReaderIT", exception: "org.testcontainers.containers.ContainerLaunchException: no docker", outcome: "class-level-error" }],
+      [],
+      { declared: [], repositoryRoot: null },
+      "",
+      1,
+    );
+
+    // The one sentence every reader names a class-level error by (`describeClassLevelError`).
+    expect(message).toContain("- com.acme.ReaderIT failed outside any one test (a class-level error): org.testcontainers.containers.ContainerLaunchException: no docker");
+    expect(message).not.toContain("''");
   });
 
   it("attributes an absolute reported path inside the repository", () => {

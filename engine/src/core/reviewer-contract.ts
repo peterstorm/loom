@@ -80,9 +80,23 @@ export const reviewerDraftV2Schema = z.discriminatedUnion("severity", [
 export type ReviewerDraftV2 = z.infer<typeof reviewerDraftV2Schema>;
 
 const findings = z.array(reviewerDraftV2Schema).max(REVIEWER_PAYLOAD_LIMITS.findings).readonly();
-const priorFindings = z.array(z.strictObject({
+/** One reviewer-judged prior assessment, as the Wave payload carries it. */
+export const priorFindingAssessmentSchema = z.strictObject({
   finding_id: reference, verdict: z.enum(["resolved_by_remediation", "still_present"]), reason: narrative,
-}).readonly()).max(REVIEWER_PAYLOAD_LIMITS.priorFindings).readonly()
+}).readonly();
+/*
+ * Frozen wording: since ADR-0110 the engine owns the Prior Assessment Ledger and
+ * admits a partial, empty or reordered `prior_findings` (an omitted ID is
+ * recorded as `not_assessed`; only an unissued or repeated ID refuses), so the
+ * "exactly once in packet order" below over-states what ingress requires. It
+ * stays because this text is part of the issued schema bytes: their SHA-256 is
+ * the `schemaDigest` of REVIEWER_PROTOCOL_V2 and WAVE_REVIEWER_PROTOCOL_V4, and
+ * every registration, Review Run, accepted review and standalone result binds
+ * that exact digest (`exactDescriptor`). Rewording it would make every stored
+ * v2/v4 record unloadable; it needs a new protocol version, not an edit. The
+ * stamped Wave v4 wire section and both Wave task lines state the current rule.
+ */
+const priorFindings = z.array(priorFindingAssessmentSchema).max(REVIEWER_PAYLOAD_LIMITS.priorFindings).readonly()
   .describe("Every issued prior Finding ID exactly once in packet order; empty roster requires empty array. Ingress checks the issued roster.");
 const standaloneSchema = z.strictObject({ schemaVersion: z.literal(2), kind: z.literal(STANDALONE_REVIEW_SUBJECT), findings }).readonly();
 const waveSchema = z.strictObject({

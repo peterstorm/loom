@@ -32,6 +32,7 @@ import { StateManager } from "../../state-manager";
 import { renderStopChecksPlan } from "../../core/acceptance-contract/stop-check-plan";
 import type { ChangedFiles, RenderStopChecksPlanFn } from "../../core/affected-stop-check-types";
 import { NO_CHANGED_FILES } from "../../core/changed-files";
+import { NO_TEST_SUPPORT_REACH, type TestSupportReach } from "../../core/test-support-reach";
 import type { LedgerObservation } from "../../core/red-then-green-types";
 import {
   epochOf,
@@ -65,8 +66,9 @@ export type LiveAttemptEvidence =
 /** The read-only port: the live attempt of `taskId` against the TaskGraph at `statePath`. */
 export type LiveAttemptEvidenceFn = (taskId: string, statePath: string) => LiveAttemptEvidence;
 
-/** What the helper needs to turn an epoch into changed files: the repository root and the existence predicate. */
-export type StopCheckPlanPorts = Pick<StopCheckShellPorts, "repositoryRoot" | "pathExists">;
+/** What the helper needs to turn an epoch into changed files, and their Test Support Files into the tests that reach them:
+ *  the repository root, the existence predicate and the live stop's own Test Support reach capability. */
+export type StopCheckPlanPorts = Pick<StopCheckShellPorts, "repositoryRoot" | "pathExists" | "testSupportReach">;
 
 const NO_LIVE_ATTEMPT: LiveAttemptEvidence = Object.freeze({ kind: "no-live-attempt" });
 
@@ -154,19 +156,25 @@ export const claudeLiveAttemptEvidence: LiveAttemptEvidenceFn = (taskId, statePa
   }
 };
 
-/** The changed files the plan renders, with the note an uninspectable attempt
- *  owes: none without a live attempt, else the epoch's, or why they cannot be read. */
-function planChangedFiles(live: LiveAttemptEvidence, statePath: string, ports: StopCheckPlanPorts):
-  Readonly<{ ok: true; changed: ChangedFiles; note: string | null }> | Readonly<{ ok: false; message: string }> {
-  if (live.kind === "no-live-attempt") return { ok: true, changed: NO_CHANGED_FILES, note: null };
+/** The changed files the plan renders, their Test Support reach as the live stop
+ *  resolves it, and the note an uninspectable attempt owes: none without a live
+ *  attempt, else the epoch's, or why they cannot be read. */
+function planChangedFiles(live: LiveAttemptEvidence, statePath: string, graph: TaskGraph, ports: StopCheckPlanPorts):
+  Readonly<{ ok: true; changed: ChangedFiles; support: TestSupportReach; note: string | null }> | Readonly<{ ok: false; message: string }> {
+  if (live.kind === "no-live-attempt") return { ok: true, changed: NO_CHANGED_FILES, support: NO_TEST_SUPPORT_REACH, note: null };
   if (live.kind === "uninspectable") {
-    return { ok: true, changed: NO_CHANGED_FILES, note: `note: ${live.reason}; the affected plan above may name too few changed files` };
+    return { ok: true, changed: NO_CHANGED_FILES, support: NO_TEST_SUPPORT_REACH, note: `note: ${live.reason}; the affected plan above may name too few changed files` };
   }
   const root = ports.repositoryRoot(statePath);
   if (!root.ok) return { ok: false, message: `stop-check-plan: ${root.reason}` };
   const observed = epochChangedFiles(live.ledger, ports.pathExists)(root.root);
   return observed.kind === "observed"
-    ? { ok: true, changed: observed.changed, note: null }
+    ? {
+        ok: true,
+        changed: observed.changed,
+        support: ports.testSupportReach?.(root.root, graph.verification_manifest, observed.changed) ?? NO_TEST_SUPPORT_REACH,
+        note: null,
+      }
     : { ok: false, message: `stop-check-plan: ${observed.reason}` };
 }
 
@@ -205,9 +213,9 @@ export function createStopCheckPlanHandler(
       return { kind: "error", message: describe(error) };
     }
     // An unknown id has no live attempt, so the renderer refuses it naming the id.
-    const changed = planChangedFiles(liveAttemptEvidence(parsed.taskId, manager.getPath()), manager.getPath(), ports);
+    const changed = planChangedFiles(liveAttemptEvidence(parsed.taskId, manager.getPath()), manager.getPath(), graph, ports);
     if (!changed.ok) return { kind: "error", message: changed.message };
-    return renderedResult(write, render(graph, parsed.taskId, changed.changed), changed.note);
+    return renderedResult(write, render(graph, parsed.taskId, changed.changed, changed.support), changed.note);
   };
 }
 

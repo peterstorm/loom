@@ -13,6 +13,11 @@
  * session) is removed. Workers and every child they spawn inherit both. A
  * test that needs an agent directory sets its own.
  *
+ * The engine store (ADR-0115) is switched off for the same reason: an
+ * ambient `XDG_CACHE_HOME` is removed and `LOOM_ENGINE_STORE=off`, so no CLI
+ * child redirects to a developer's materialized engine and no population
+ * copies the package. A test of the store names its own directory.
+ *
  * The one exception is named, not ambient: the installed-launcher acceptance
  * suite imports the developer's installed Pi extension code, so the agent
  * directory as it resolved before isolation is published under
@@ -22,6 +27,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PI_AGENT_DIRECTORY_VARIABLE, resolvePiAgentDirectory } from "../../src/core/pi-agent-directory";
+import { ENGINE_STORE_OFF, ENGINE_STORE_VARIABLE } from "../../src/core/engine-store";
 import { INSTALLED_PI_AGENT_DIR_ENV } from "../fixtures/installed-pi-agent-directory";
 import { runTempRoot } from "../fixtures/run-temp-root";
 
@@ -31,4 +37,6 @@ export default function setup(): void {
   mkdirSync(home, { recursive: true });
   process.env.HOME = home;
   delete process.env[PI_AGENT_DIRECTORY_VARIABLE];
+  delete process.env.XDG_CACHE_HOME;
+  process.env[ENGINE_STORE_VARIABLE] = ENGINE_STORE_OFF;
 }

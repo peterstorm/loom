@@ -236,6 +236,26 @@ describe("standalone registered protocol delivery and publication", () => {
     expect(replayStandaloneResultFromEvidence(handle, registration, wrong).ok).toBe(false);
   }, 60_000);
 
+  it("names a refused attempt's findings in its standalone retry (ADR-0110)", async () => {
+    const p = project();
+    const initial = (await runCli(p.root, ["start", "standalone-review", "--runs-root", p.runsRoot, "--run", "run.current"], JSON.stringify({ kind: "all", files: p.scope, dryRun: false })));
+    const handle = value(openRunDirectory(p.runsRoot, "run.current"));
+    const first = initial.requests![0]!.authority;
+    // One in-scope advisory beside one outside the frozen scope: the scope
+    // refusal discards both, and the retry is told about both.
+    const refused = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [
+      { severity: "advisory", file: "src/a.ts", line: 1, claim: "the kept advisory", reason: "clearer" },
+      { severity: "advisory", file: "src/elsewhere.ts", line: null, claim: "the outside advisory", reason: "clearer" },
+    ] });
+    const rejected = await submit(p.root, handle, first, refused);
+    const retry = rejected.requests![0]!;
+    expect(retry.authority.attempt).toBe(2);
+    expect(retry.task).toContain("findings[1].file is outside the frozen review scope: src/elsewhere.ts");
+    expect(retry.task).toContain(JSON.stringify("The refused attempt also reported 2 finding(s) (2 advisory)").slice(1, -1));
+    expect(retry.task).toContain("1. [advisory] src/a.ts:1 — the kept advisory");
+    expect((await resume(p.root, handle)).requests).toEqual(rejected.requests);
+  }, 60_000);
+
   it("delivers the archived contract for all seven historical roles at all four issuance/recovery prefixes without rewriting frozen bytes", async () => {
     const p = project();
     const { handle, initial } = await legacyPrefix(p);
@@ -248,11 +268,24 @@ describe("standalone registered protocol delivery and publication", () => {
     expectLegacyDelivery((await resume(p.root, handle)));
     const requests = initial.requests!;
     let retryAction = initial;
-    for (const { authority } of requests) {
-      retryAction = (await submit(p.root, handle, authority, "missing historical markers"));
+    // The first refused v1 payload carries a finding: an archived refusal stays
+    // exactly the historical diagnostic and never names it (ADR-0110).
+    const withFinding = JSON.stringify({ findings: [{ severity: "critical", file: "src/a.ts", line: 1, claim: "a v1 finding" }] });
+    for (const [index, { authority }] of requests.entries()) {
+      retryAction = (await submit(p.root, handle, authority, index === 0 ? withFinding : "missing historical markers"));
       expectLegacyDelivery(retryAction);
     }
     expect(retryAction.requests).toHaveLength(7);
+    for (const { task } of retryAction.requests!) {
+      expect(task).not.toContain("also reported");
+      expect(task).not.toContain("a v1 finding");
+    }
+    const rejections = (await handle.readEvents()).flatMap(({ event }) => {
+      const recorded = event as Readonly<{ kind?: unknown; requestId?: unknown; diagnostic?: unknown }>;
+      return recorded.kind === "standalone-result-rejected" && recorded.requestId === requests[0]!.authority.requestId ? [String(recorded.diagnostic)] : [];
+    });
+    expect(rejections).toHaveLength(1);
+    expect(rejections[0]).not.toContain("also reported");
     for (const retry of retryAction.requests!) {
       expect(retry.authority.attempt).toBe(2);
       expect(value(handle.readContext(retry.authority.contextDigest)).schemaVersion).toBe(1);

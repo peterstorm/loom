@@ -171,6 +171,12 @@
           ],
           "reason": "pure path math: the project root and runs root beside a canonical State File"
         },
+        "engine/src/core/state-file-location.ts": {
+          "allow": [
+            "node:path"
+          ],
+          "reason": "pure path math: State File candidates resolved under a working directory and joined to a repository root; presence and the root are injected probes"
+        },
         "engine/src/core/phase-artifact-paths.ts": {
           "allow": [
             "node:path"
@@ -415,6 +421,7 @@
         "engine/src/handler-routes",
         "engine/src/implementation-attempt-sidecar",
         "engine/src/stop-check-note-sidecar",
+        "engine/src/engine-materialization",
         "node:",
         "zod",
         "ts-pattern"
@@ -500,16 +507,80 @@
     },
     {
       "module": "engine/src/cli.ts",
-      "description": "The process entry point: routes argv to a handler through the routing table. Imports the routing table, phase init, runtime compatibility, the type barrel, the exit that waits for its output to drain, the no-follow filesystem primitives, node builtins and ts-pattern.",
+      "description": "The process entry point and engine launcher (ADR-0115): picks the engine a pinned TaskGraph's invocation runs, then loads that engine's cli-main. Imports only the launcher shell, then its own routed CLI when no copy runs, so nothing else of the moving checkout's engine loads before the choice.",
+      "allow": [
+        "engine/src/engine-launch",
+        "engine/src/cli-main",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/cli-main.ts",
+      "description": "The routed CLI: maps argv to a handler through the routing table, runs the handler inside an engine-revision refusal scope and leaves the orchestrator a note for every refusal a hook raised. Imports the routing table, phase init, runtime compatibility, the refusal scope and its notes, the type barrel, the exit that waits for its output to drain, the no-follow filesystem primitives, node builtins and ts-pattern.",
       "allow": [
         "engine/src/handler-routes",
         "engine/src/phase-init",
         "engine/src/runtime-compatibility",
+        "engine/src/engine-revision-refusal",
+        "engine/src/engine-revision-refusal-notes",
         "engine/src/types",
         "engine/src/utils/exit-after-flush",
         "engine/src/utils/no-follow-fs",
         "node:",
         "ts-pattern"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/engine-launch.ts",
+      "description": "The engine launcher shell (ADR-0115): finds the TaskGraph an invocation governs, reads its pin and names the materialized engine to run. Runs before any other engine module loads, so it imports only the pure core, the store observation (itself core and node builtins only) and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "engine/src/engine-store-observation",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/engine-store-observation.ts",
+      "description": "What the engine store holds, observed (ADR-0115): names the store, reads a copy's completion marker and keeps its last-use clock. The launcher loads it before any other engine module, so it imports only the pure core and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/engine-materialization.ts",
+      "description": "The engine store's writer (ADR-0115): copies the running package into the store under its revision, proves the copy's revision, publishes it whole and retires unused copies. Imports the core, the store observation, runtime compatibility, node builtins and ts-pattern.",
+      "allow": [
+        "engine/src/core/",
+        "engine/src/engine-store-observation",
+        "engine/src/runtime-compatibility",
+        "node:",
+        "ts-pattern"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/engine-revision-refusal.ts",
+      "description": "The State File write boundary's engine-revision refusal (loom#245): the typed error it throws, and the refusal scope a shell opens around a handler to collect every refusal the handler's writes raised. Imports the core and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/engine-revision-refusal-notes.ts",
+      "description": "The hook boundary's refusal notes (loom#245): turns each engine-revision refusal a hook's scope collected into a note on the stop-check note channel. Imports the core, the refusal type, the note sidecar, the store observation and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "engine/src/engine-revision-refusal",
+        "engine/src/stop-check-note-sidecar",
+        "engine/src/engine-store-observation",
+        "node:"
       ],
       "deny": []
     },
@@ -584,12 +655,13 @@
     },
     {
       "module": "engine/src/state-manager.ts",
-      "description": "The protected state writer: the one module that writes task-graph state. Imports config, the core, the machine, runtime compatibility, the wire codec, the type barrel, the no-follow filesystem primitives and node builtins.",
+      "description": "The protected state writer: the one module that writes task-graph state. Imports config, the core, the machine, runtime compatibility, the engine-revision refusal it raises, the wire codec, the type barrel, the no-follow filesystem primitives and node builtins.",
       "allow": [
         "engine/src/config",
         "engine/src/core/",
         "engine/src/machine",
         "engine/src/runtime-compatibility",
+        "engine/src/engine-revision-refusal",
         "engine/src/state-file-wire",
         "engine/src/types",
         "engine/src/utils/no-follow-fs",
@@ -888,7 +960,6 @@
     "engine/tests/orchestration/orchestration-acceptance.test.ts::engine/tests/orchestration/orchestration-acceptance.test.ts@871d1166",
     "engine/tests/orchestration/orchestration-acceptance.test.ts::engine/tests/orchestration/orchestration-acceptance.test.ts@d4d2d7cd",
     "engine/tests/pi-extension-review-events.test.ts::engine/tests/pi-extension-review-events.test.ts@34979563",
-    "engine/tests/pi-extension-review-events.test.ts::engine/tests/pi-extension-review-events.test.ts@64660913",
     "engine/tests/pi-extension-review-events.test.ts::engine/tests/pi-extension-review-events.test.ts@6a9574a2",
     "engine/tests/pi-extension-review-events.test.ts::engine/tests/pi-extension-review-events.test.ts@6b82b02f",
     "engine/tests/pi-extension-review-events.test.ts::engine/tests/pi-extension-review-events.test.ts@c07cf851",
@@ -1551,7 +1622,6 @@
     "engine/src/core/remediation-machine.ts::stageTemporaryIndex",
     "engine/src/core/remediation-machine.ts::verifyTemporaryIndex",
     "engine/src/core/requirement-coverage.ts::parseStoredUnavailableReason",
-    "engine/src/core/review-output.ts::parsePriorAssessments",
     "engine/src/core/shell-normalize.ts::normalizeShellSpanInternal",
     "engine/src/core/spec-check.ts::reconcileSpecCheck",
     "engine/src/core/spec-trace-amendment.ts::amendSpecTrace",
