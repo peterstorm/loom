@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 632 src files / ~174.3k lines TS; `engine/tests/` holds 978 TS files / ~270.1k lines (fixtures and helpers included), of which 854 test files are executed (830 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 633 src files / ~174.7k lines TS; `engine/tests/` holds 979 TS files / ~270.5k lines (fixtures and helpers included), of which 855 test files are executed (831 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 137 docs incl. **108 ADRs** (index test-enforced) | — |
+| `docs/` | 138 docs incl. **109 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -238,15 +238,28 @@ the State File through the old contract). Design, verified in source:
   tables that write no local file; no alias, extension, checkout or download),
   **sort/uniq/find and the text-filter/checksum family without their writing options**
   (`read-only-filters.ts`; `option-words.ts` shared so the classifiers cannot drift),
-  reserved words around a command (`do cat "$f"`, `if grep …; then`), bindings of names
-  the shell does not read itself (`NAME=value`, `for`, `read` — a binding line is judged
-  whole, so `$NAME` cannot carry a guarded path into a chain that never names it), and a
-  read's redirect to a file whose ONE static, lexically-normalized spelling names no
-  guarded state (runtime, glob, brace, `~` targets, `<>`, `>&file` and relative targets
-  on a `cd` line stay blocked).
+  **awk with only `-F`/`-v` and a program holding no `>`, lone `|`, `@` or `system`**
+  (`read-only-awk.ts`, ADR-0113: the words are read by their literal value, so
+  `'{print $1}'` is a program, and `-f`, `-i inplace`, `--source` and a runtime word are
+  refused), `pgrep`/`pidof`, reserved words around a command (`do cat "$f"`,
+  `if grep …; then`), bindings of names the shell does not read itself (`NAME=value`,
+  `for`, `read` — a binding line is judged whole, so `$NAME` cannot carry a guarded path
+  into a chain that never names it), a plain **`cd`/`pushd`/`popd`** (ADR-0113: a move
+  that may lead toward guarded state — an unknown or climbing target, a guarded one, an
+  ancestor such as `.claude`, a wrapped, escaped or `eval`'d move, or a `..` later on the
+  line — puts every chain of the line in scope, as a binding does, so `cd .claude && rm
+  -rf state` is judged at the `rm`), and a read's redirect to a file whose ONE static,
+  lexically-normalized spelling names no guarded state (runtime, glob, brace, `~` targets,
+  `<>`, `>&file` and relative targets on a `cd` line stay blocked).
 - A **whitelisted helper** (17 helpers, matched token-by-token at the segment head;
   a helper vouches only for its own segment and never for protected-dir writes) passes;
-  awk, sed, perl, xxd and base64 stay blocked (their programs or options write).
+  sed, perl, xxd and base64 stay blocked, and so does awk outside the form above
+  (their programs or options write).
+- A **known heredoc word** (`"$(cat <<'EOF' … EOF)"` standing as a whole double-quoted
+  word) is static text to the classifiers, so a `gh` comment body may mention a state path;
+  its placeholder keeps the guarded class for every writer and redirect, and a word whose
+  text starts with `-` stays opaque (it could be an option). Path views also fold `.` and
+  `x/..` segments beside the unfolded spelling.
 - Pattern tests run against a **quote-collapsed view** (`.cl'aude'/state/active_'task_graph'.json`
   still names the file) — collapse only errs fail-closed.
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
@@ -968,8 +981,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **854 executed test files / ~270.1k lines** — 830 under `engine/tests/` (978 TS files there
-  including fixtures and helpers; core 323 test files, handlers 192, pi 50,
+- **855 executed test files / ~270.5k lines** — 831 under `engine/tests/` (979 TS files there
+  including fixtures and helpers; core 324 test files, handlers 192, pi 50,
   linter 47, orchestration 40, utils 35, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -978,7 +991,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (108 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (109 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1054,7 +1067,10 @@ name is allowed even if an earlier command made that name a link into guarded st
 making the link needs a command that names the state path, which the guard blocks, or
 one no text guard can see), and a **working-directory walk** (`cd .claude; cd state; rm
 *.json`) never names a guarded path, though the single-hop form is blocked and a read's
-relative redirect target on a `cd` line is never trusted.
+relative redirect target on a `cd` line is never trusted. Since ADR-0113 the single-hop
+form is blocked at its writer, not at the `cd`: a move toward guarded state (into it, to
+an ancestor such as `.claude`, to an unknown target, or with a `..` later on the line)
+puts every chain of the line in scope.
 
 ### 8.4 The pin boundary is the user account
 
@@ -1386,6 +1402,7 @@ engine-owned-paths.ts — every engine path class in one place (#204) ·
 engine-revision-pin.ts — the TaskGraph's engine-revision pin and adoption (#205) ·
 option-words.ts — shared option-word reading for the read-only classifiers ·
 read-only-filters.ts / read-only-gh.ts — audited read-only classifiers for sort/uniq/find and gh (#206) ·
+read-only-awk.ts — audited read-only classifier for awk programs and options (ADR-0113) ·
 regression-attribution.ts — sibling in-flight test failures attributed to their owner (ADR-0080) ·
 retro-facts/-record/-status/-triggers.ts — friction facts, audit, report, triggers (ADR-0083) ·
 roster-liveness.ts — never-started/aborted/stopped roster entries judged from transcripts (#211) ·

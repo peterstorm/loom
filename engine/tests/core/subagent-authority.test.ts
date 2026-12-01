@@ -1214,3 +1214,101 @@ describe("the shell state Claude Code carries between Bash calls", () => {
     expect(verdict("echo x > ~/.claude/notes.md", guarded)).toBe("allow");
   });
 });
+
+/**
+ * loom#282 (the #227 reviewer refusal): `for o in $(seq …); do … $o …; done`
+ * was refused as "may write ∗" — the loop's words were judged as write
+ * targets reaching above every authority root under the working directory,
+ * although a loop only binds them. A loop now binds its name like a bare
+ * assignment (`inertNamesOf`): its values are spliced into every plain read,
+ * so the write is judged where it happens, and a substitution's opaque output
+ * names no path at the binding itself.
+ */
+describe("a for loop binds its words; the write is judged where the name is read (loom#282)", () => {
+  const ANCESTORS = [
+    ["the root", context({ cwd: "/" })],
+    ["the run's parent", context({ cwd: "/audits" })],
+    ["the checkout holding the machines", context({ cwd: LOOM })],
+  ] as const;
+  const PAGING = `for o in $(seq 0 4096 41828); do bun ${READER} --file /x/packet.json --offset $o; done`;
+
+  describe.each(ANCESTORS)("in %s", (_where, ctx) => {
+    it.each([
+      ["the reviewer's paging loop", PAGING],
+      ["a loop echoing its values", "for o in $(seq 1 3); do echo $o; done"],
+      ["a loop over literal words", "for o in 1 2 3; do echo \"$o\"; done"],
+      ["a substitution bound to a name, then read", "T=$(seq 1 3); echo $T"],
+    ])("allows: %s", (_label, command) => {
+      expect(verdict(command, ctx)).toBe("allow");
+    });
+
+    it.each([
+      ["a loop value written", "for o in $(cat f); do rm -rf $o; done"],
+      ["a loop value written, quoted", "for o in $(cat f); do rm -rf \"$o\"; done"],
+      ["a loop value written, braced", "for o in $(cat f); do rm -rf ${o}; done"],
+      ["a bound substitution written", "T=$(cat f); rm -rf $T"],
+      ["a loop value read unseen (a cd through it)", "for o in $(cat f); do cd $o && rm -rf x; done"],
+      ["a loop value read unseen (a parameter operation)", "for o in $(cat f); do rm -rf ${o%x}; done"],
+    ])("refuses: %s", (_label, command) => {
+      expect(verdict(command, ctx)).toBe("authority-path-write");
+    });
+  });
+
+  it.each([
+    ["a loop over an authority file (named, like a bare assignment of one)", `for o in ${R}/ledger.json; do cat $o; done`],
+    ["a loop over an ancestor, written beneath", "for o in /tmp; do rm -rf $o/claude-subagents; done"],
+    ["a loop over a glob (does not splice), written", `for o in /audits/*; do rm -rf $o; done`],
+    ["a loop binding a name the shell reads", "for HOME in /tmp; do rm -rf ~/claude-subagents; done"],
+  ])("refuses: %s", (_label, command) => {
+    expect(verdict(command, context({ cwd: "/repo" }))).toBe("authority-path-write");
+  });
+});
+
+/**
+ * The #227 side note, on this guard: a `gh` call whose body is a quoted `cat`
+ * heredoc (`--body "$(cat <<'EOF' … EOF)"`) was refused in any directory above
+ * an authority root, because the body stood as the opaque `∗` and `gh` could
+ * not be classified read-only with it. The read-only classifiers now see such
+ * a known word as the static text it is — unless it starts with `-` and may be
+ * an option — while every path judgment keeps the opaque output.
+ */
+describe("a known heredoc word is static to the read-only classifiers (loom#282)", () => {
+  const body = (text: string): string => `"$(cat <<'EOF'\n${text}\nEOF\n)"`;
+  const inLoom = context({ cwd: LOOM });
+
+  it.each([
+    ["a gh comment naming the subagent dir", `gh issue comment 227 --body ${body("the /tmp/claude-subagents/x.active marker")}`],
+    ["a gh PR body", `gh pr create --title t --body ${body("plain text")}`],
+    ["a git grep with a known pattern", `git grep -n ${body("pattern")} -- machines`],
+  ])("allows: %s", (_label, command) => {
+    expect(verdict(command, inLoom)).toBe("allow");
+  });
+
+  it.each([
+    ["a writer given a known word", `rm -rf ${body("x")}`],
+    ["a known word that may be a gh option", `gh pr view 1 ${body("--web")}`],
+    ["a shell running a known word", `bash -c ${body("rm -rf machines")}`],
+  ])("refuses: %s", (_label, command) => {
+    expect(verdict(command, inLoom)).toBe("authority-path-write");
+  });
+});
+
+describe("read-only awk and pgrep (loom#282)", () => {
+  it.each([
+    ["awk reading a protected file", "awk '{print $1}' /tmp/claude-subagents/x.active"],
+    ["awk reading a run's ledger", `awk -F'"' '{t+=$2} END {print t}' ${R}/ledger.json`],
+    ["pgrep naming a protected path", "pgrep -af /tmp/claude-subagents"],
+    ["pidof", `pidof bun; cat ${R}/ledger.json`],
+  ])("allows: %s", (_label, command) => {
+    expect(verdict(command)).toBe("allow");
+  });
+
+  it.each([
+    ["awk writing beside what it reads", `awk '{print > "/tmp/claude-subagents/x.active"}' /tmp/in`],
+    ["awk running a program over a run", `awk 'BEGIN { system("rm x") }' ${R}/ledger.json`],
+    ["gawk editing a run's file in place", `gawk -i inplace '{print}' ${R}/ledger.json`],
+    ["awk from a program file over a run", `awk -f /tmp/p.awk ${R}/ledger.json`],
+  ])("refuses: %s", (_label, command) => {
+    expect(verdict(command)).toBe("authority-path-write");
+  });
+});

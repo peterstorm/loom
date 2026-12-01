@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { isReadOnlySubcommandInvocation } from "../../src/core/shell-command-head";
-import { staticSpelling } from "../../src/core/shell-match-views";
+import { literalSpelling, staticSpelling } from "../../src/core/shell-match-views";
 import { isReadOnlyGhInvocation } from "../../src/core/read-only-gh";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
@@ -118,5 +118,33 @@ describe("isReadOnlySubcommandInvocation", () => {
     expect(isReadOnlySubcommandInvocation("gh pr checkout 1")).toBe(false);
     expect(isReadOnlySubcommandInvocation("./git log")).toBe(false);
     expect(isReadOnlySubcommandInvocation("FOO=1 gh pr view 1")).toBe(false);
+  });
+});
+
+/** loom#282: an awk program is single-quoted text holding `$1`, which
+ *  `staticSpelling` refuses by design; `literalSpelling` reads the quotes. */
+describe("literalSpelling", () => {
+  it.each<[string, string | null]>([
+    ["plain", "plain"],
+    ["'{print $1}'", "{print $1}"],
+    ["-F'\"'", "-F\""],
+    ['"a \\$b \\" \\\\ c"', 'a $b " \\ c'],
+    ["\"it's\"", "it's"],
+    ["a\\ b", "a b"],
+    ["'a'\"b\"c", "abc"],
+    ["$HOME", null],
+    ['"$HOME"', null],
+    ['"`x`"', null],
+    ["$'x'", null],
+    ["*.ts", null],
+    ["{a,b}", null],
+    ["~/x", null],
+    ["'open", null],
+    ['"open', null],
+    ["∗", null],
+    ["active_task_graph__subst__", null],
+    ['"known_heredoc_text"', null],
+  ])("reads %s as %s", (word, literal) => {
+    expect(literalSpelling(word)).toBe(literal);
   });
 });

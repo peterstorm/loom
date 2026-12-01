@@ -81,7 +81,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0064](ADR-0064-bun-reports-file-identity-and-console-collection-errors.md) | Bun reports — file identity from the `file` attribute, collection errors from the console | Accepted (2026-11-09) | — |
 | [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
-| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066 |
+| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113 |
 | [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | — |
 | [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | — |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
@@ -123,3 +123,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0107](ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md) | Phase Artifacts are stored project-relative, and relocated by an audited edit | Accepted (2026-11-29) | — |
 | [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) | A TypeScript skeleton binds overloaded and generic call signatures | Accepted (2026-11-29) | amends ADR-0049, ADR-0053, ADR-0055 |
 | [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088 |
+| [ADR-0113](ADR-0113-the-shell-guards-judge-awk-cd-and-loops-by-what-they-write.md) | The shell guards judge awk, cd and loops by what they write | Accepted (2026-12-01) | amends ADR-0067 |
