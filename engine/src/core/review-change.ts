@@ -1,15 +1,21 @@
 /**
- * Change Class (ADR-0094): what changed in a reviewed Task since the review
- * its re-review is judged against (its Review Basis), and the reviewer roles
- * that change needs.
+ * What a reviewed Task's files need of its roster: the one file classifier,
+ * and the two rules that read it.
  *
- * - `classifyReviewChange` compares a before/after view the shell assembled:
- *   the reviewed files' bytes and the Task context a reviewer packet presents.
- * - `selectReviewRoles` maps the change to the roles of the derived roster it
- *   needs, by the operator's role table.
+ * - `reviewedFileClass` classes one reviewed path as test, doc or source.
+ * - `reviewedScopeClass` (ADR-0114) says whether a Task's whole reviewed
+ *   scope holds only documents, which decides whether its derived roster
+ *   holds `pr-test-analyzer` from the first review on.
+ * - Change Class (ADR-0094): what changed in a reviewed Task since the review
+ *   its re-review is judged against (its Review Basis), and the reviewer roles
+ *   that change needs. `classifyReviewChange` compares a before/after view the
+ *   shell assembled: the reviewed files' bytes and the Task context a reviewer
+ *   packet presents. `selectReviewRoles` maps the change to the roles of the
+ *   derived roster it needs, by the operator's role table.
  *
  * Conservative throughout: anything this module cannot read with certainty is
- * a code change, and a code change is reviewed by the whole roster.
+ * source, a change to it is a code change, and a code change is reviewed by
+ * the whole roster.
  *
  * Pure: no I/O, no clock, no randomness.
  */
@@ -90,6 +96,33 @@ const endsWithAny = (path: string, suffixes: readonly string[]): boolean => {
   return suffixes.some((suffix) => lower.endsWith(suffix));
 };
 
+/**
+ * What one reviewed file is: a test file by the frozen Test-File
+ * Classification, else a documentation file by suffix, else source. Config,
+ * build files, binaries and anything unrecognised are source.
+ */
+export type ReviewedFileClass = "test" | "doc" | "source";
+
+/** The class of the reviewed file at `path` (see `ReviewedFileClass`): the one file classifier. */
+export function reviewedFileClass(path: string, testFileSuffixes: readonly string[]): ReviewedFileClass {
+  if (isTestFileBySuffixes(path, testFileSuffixes)) return "test";
+  return endsWithAny(path, DOC_SUFFIXES) ? "doc" : "source";
+}
+
+/**
+ * What a Task's whole reviewed scope holds (ADR-0114): only documents, or
+ * behaviour (some source or test file). An empty scope proves nothing and
+ * holds behaviour.
+ */
+export type ReviewedScopeClass = "documents" | "behaviour";
+
+/** The class of the reviewed scope `paths` (see `ReviewedScopeClass`). */
+export function reviewedScopeClass(paths: readonly string[], testFileSuffixes: readonly string[]): ReviewedScopeClass {
+  return isNonEmpty(paths) && paths.every((path) => reviewedFileClass(path, testFileSuffixes) === "doc")
+    ? "documents"
+    : "behaviour";
+}
+
 /** The class of one file's change, or null when its content is unchanged. */
 function fileChangeClass(
   path: string,
@@ -98,8 +131,8 @@ function fileChangeClass(
   testFileSuffixes: readonly string[],
 ): ChangeClass | null {
   if (canonicalStructuralEquals(before, after)) return null;
-  if (isTestFileBySuffixes(path, testFileSuffixes)) return "test";
-  if (endsWithAny(path, DOC_SUFFIXES)) return "doc";
+  const fileClass = reviewedFileClass(path, testFileSuffixes);
+  if (fileClass !== "source") return fileClass;
   if (before.kind !== "text" || after.kind !== "text" || !endsWithAny(path, COMMENT_LEXED_SUFFIXES)) return "code";
   const stripped = commentStrippedSource(before.text);
   return stripped !== null && stripped === commentStrippedSource(after.text) ? "comment" : "code";

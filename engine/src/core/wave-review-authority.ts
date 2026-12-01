@@ -12,11 +12,14 @@ import type {
 export type { WaveSpecCheckDocumentAuthority, WaveSpecCheckDocumentsAuthority } from "../types";
 import { parseStoredFindings } from "./findings";
 import {
+  frozenRedThenGreenEra,
   parseTaskProof,
   parseTaskTestResult,
   type ProofTestResult,
   type TaskProof,
 } from "./proof-obligations";
+import { reviewedScopeClass } from "./review-change";
+import { DEFAULT_TEST_FILE_SUFFIXES } from "./test-file-classification";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from "./context-packets";
 import { parseWaveReviewerProtocolDescriptor, type ReviewerProtocolDescriptor } from "./reviewer-contract";
 import {
@@ -115,6 +118,17 @@ export type WaveReviewRegistrationAuthority = Readonly<{
  */
 export function taskReviewScope(task: Pick<Task, "file_list" | "files_modified">): readonly string[] {
   return [...new Set([...(task.file_list ?? []), ...(task.files_modified ?? [])])].sort();
+}
+
+/**
+ * The test-file suffixes a Wave review classes reviewed files by: the graph's
+ * frozen Test-File Classification, or the engine default for a graph frozen
+ * without one. The roster derivation (ADR-0114) and the Change Class
+ * (ADR-0094) both read it here.
+ */
+export function reviewTestFileSuffixes(graph: Pick<TaskGraph, "verification_manifest">): readonly string[] {
+  const era = frozenRedThenGreenEra(graph.verification_manifest);
+  return era.kind === "owed-if-new-tests" ? era.testFiles.suffixes : DEFAULT_TEST_FILE_SUFFIXES;
 }
 
 /**
@@ -273,8 +287,29 @@ function ownerMapObligations(graph: TaskGraph, schemaVersion: 1 | 2, task: Task)
   return schemaVersion === 2 ? taskOwnerDuty(graph, task.file_list ?? []).touched : [];
 }
 
-/** What the roster derivation reads of the Review Run installed on a Task, if one is. */
-type InstalledReviewRoster = Pick<ReviewRun, "expected_agents"> | undefined;
+/**
+ * What the roster derivation reads of the Review Run installed on a Task, if
+ * one is: the roster it was issued and, when it was narrowed (ADR-0094), the
+ * derived roster it was narrowed from.
+ */
+type InstalledReviewRoster =
+  | (Pick<ReviewRun, "expected_agents"> & Readonly<{ narrowing?: Readonly<{ from: readonly string[] }> }>)
+  | undefined;
+
+/**
+ * Whether `task`'s review owes test coverage (ADR-0114): its reviewed scope
+ * holds a source or test file by the graph's frozen Test-File Classification
+ * (`reviewedScopeClass`), or its installed Review Run was derived with
+ * `pr-test-analyzer` on the roster. A run derives that roster under this rule
+ * only when the scope owes it, so the second reason holds only for a run
+ * installed before the rule: it keeps the roster it was issued and settles
+ * as issued.
+ */
+function owesTestCoverage(graph: TaskGraph, task: Task, installed: InstalledReviewRoster): boolean {
+  if (reviewedScopeClass(taskReviewScope(task), reviewTestFileSuffixes(graph)) === "behaviour") return true;
+  const derivedFrom = installed?.narrowing?.from ?? installed?.expected_agents ?? [];
+  return derivedFrom.includes("pr-test-analyzer");
+}
 
 /**
  * What a Task's installed Review Run says about the contract-surface reason
@@ -338,11 +373,12 @@ type WaveTaskReviewDerivation = WaveTaskReviewRoster & Readonly<{
 }>;
 
 /**
- * The one presence-to-roster derivation (FR-022, ADR-0047, ADR-0069) of a
- * reviewed Task: the base five, plus `architecture-tech-lead` appended last
- * when the Task's packets carry the owner map or a contract surface. Issuance
- * renders both sections from this same result, so a section and the roster
- * cannot disagree.
+ * The one presence-to-roster derivation (FR-022, ADR-0047, ADR-0069, ADR-0114)
+ * of a reviewed Task: the base five, less `pr-test-analyzer` when the Task's
+ * reviewed scope holds only documents (`owesTestCoverage`), plus
+ * `architecture-tech-lead` appended last when the Task's packets carry the
+ * owner map or a contract surface. Issuance renders both sections from this
+ * same result, so a section and the roster cannot disagree.
  */
 function waveTaskReviewDerivation(
   graph: TaskGraph,
@@ -356,7 +392,11 @@ function waveTaskReviewDerivation(
     graph, schemaVersion, task, installedContractSurface(installed, { ownerMap: ownerMapped }));
   return Object.freeze({
     taskId: task.id,
-    roster: waveReviewRoster({ ownerMap: ownerMapped, contractSurface: isNonEmpty(contractSurfaces) }),
+    roster: waveReviewRoster({
+      ownerMap: ownerMapped,
+      contractSurface: isNonEmpty(contractSurfaces),
+      testCoverage: owesTestCoverage(graph, task, installed),
+    }),
     ownerMap,
     contractSurfaces,
   });
@@ -487,7 +527,7 @@ export function waveRunRosterProblem(
   graph: TaskGraph,
   schemaVersion: 1 | 2,
   task: Task,
-  run: Pick<ReviewRun, "expected_agents" | "slot_authority">,
+  run: NonNullable<InstalledReviewRoster> & Pick<ReviewRun, "slot_authority">,
   issuance: TaskIssuance,
 ): WaveRunRosterProblem | null {
   const review = waveTaskReview(graph, schemaVersion, task, run);

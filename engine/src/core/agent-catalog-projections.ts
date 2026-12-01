@@ -170,9 +170,46 @@ export const ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS = Object.freeze([
   "architecture-tech-lead",
 ] as const satisfies readonly LoomAgentName[]);
 
-/** A Wave Task's ordered reviewer roster: exactly one of the two rosters above,
+/** The roster of a Task whose reviewed scope holds only documents (ADR-0114):
+ *  the base five without `pr-test-analyzer`, which has no behaviour and no
+ *  test to judge there. The other four keep their relative order. */
+export const DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS = Object.freeze([
+  "code-reviewer",
+  "silent-failure-hunter",
+  "type-design-analyzer",
+  "comment-analyzer",
+] as const satisfies readonly LoomAgentName[]);
+
+/** The documents roster under the architecture lens: `architecture-tech-lead`
+ *  appended last, as on the base five. */
+export const DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS = Object.freeze([
+  ...DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS,
+  "architecture-tech-lead",
+] as const satisfies readonly LoomAgentName[]);
+
+/** A Wave Task's ordered reviewer roster: exactly one of the four rosters above,
  *  so no other ordering or subset is representable. */
-export type WaveReviewRoster = typeof BASE_WAVE_REVIEW_AGENTS | typeof ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS;
+export type WaveReviewRoster =
+  | typeof BASE_WAVE_REVIEW_AGENTS
+  | typeof ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS
+  | typeof DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS
+  | typeof DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS;
+
+/** Every derived Wave review roster, the closed set `parseWaveReviewRoster` reads back. */
+export const WAVE_REVIEW_ROSTERS: readonly WaveReviewRoster[] = Object.freeze([
+  BASE_WAVE_REVIEW_AGENTS,
+  ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS,
+  DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS,
+  DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS,
+]);
+
+/** The derived roster `raw` names exactly, role for role and in order, or null. */
+export function parseWaveReviewRoster(raw: unknown): WaveReviewRoster | null {
+  if (!Array.isArray(raw)) return null;
+  const roles: readonly unknown[] = raw;
+  return WAVE_REVIEW_ROSTERS.find((roster) =>
+    roster.length === roles.length && roster.every((role, index) => roles[index] === role)) ?? null;
+}
 
 /** Any role a Wave review roster can name. */
 export type WaveReviewRole = WaveReviewRoster[number];
@@ -221,12 +258,31 @@ export function parseNarrowedWaveReviewRoster(derived: WaveReviewRoster, roles: 
  */
 export type ArchitectureLensReasons = Readonly<{ ownerMap: boolean; contractSurface: boolean }>;
 
-/** The roster of one Wave Task, from why its review carries the architecture
- *  lens: the six when any reason holds, the base five when none does. Which
- *  reasons hold for a Task is decided elsewhere, once (wave-review-authority);
- *  this is only the reasons → roster mapping. */
-export const waveReviewRoster = (reasons: ArchitectureLensReasons): WaveReviewRoster =>
-  reasons.ownerMap || reasons.contractSurface ? ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS : BASE_WAVE_REVIEW_AGENTS;
+/**
+ * Every reason a Wave Task's roster holds a role beyond the four every
+ * reviewed Task is issued: the architecture-lens reasons, and `testCoverage`,
+ * that the Task's reviewed scope holds a source or test file, which puts
+ * `pr-test-analyzer` on the roster (ADR-0114). Closed like
+ * `ArchitectureLensReasons`.
+ */
+export type WaveReviewRosterReasons = ArchitectureLensReasons & Readonly<{ testCoverage: boolean }>;
+
+/** The roster of one Wave Task, from its reasons: `pr-test-analyzer` when the
+ *  Task owes test coverage, `architecture-tech-lead` appended last when any
+ *  architecture-lens reason holds. Which reasons hold for a Task is decided
+ *  elsewhere, once (wave-review-authority); this is only the reasons → roster
+ *  mapping. */
+export function waveReviewRoster(reasons: WaveReviewRosterReasons): WaveReviewRoster {
+  const architectureLens = reasons.ownerMap || reasons.contractSurface;
+  if (reasons.testCoverage) return architectureLens ? ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS : BASE_WAVE_REVIEW_AGENTS;
+  return architectureLens ? DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS : DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS;
+}
+
+/** Whether a derived roster carries the architecture lens: `architecture-tech-lead` is on it. */
+export function carriesArchitectureLens(roster: WaveReviewRoster): boolean {
+  const roles: readonly string[] = roster;
+  return roles.includes("architecture-tech-lead");
+}
 
 /** Whether `role` is one some Wave review roster names. */
 export const isWaveReviewRole = (role: string): role is WaveReviewRole =>

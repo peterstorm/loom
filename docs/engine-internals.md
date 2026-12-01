@@ -452,6 +452,7 @@ preparing → review issuance → awaiting-review-results → awaiting-refutatio
 **6.9.3 Review packet creation and roster derivation.** For every Wave Task except the Distill Task, the engine creates the immutable Review Packet at the Task's current Review Generation and derives the roster — never configured, always derived (`core/wave-review-authority.ts`):
 
 - Base five: `code-reviewer`, `silent-failure-hunter`, `pr-test-analyzer`, `type-design-analyzer`, `comment-analyzer`.
+- Less `pr-test-analyzer` when the Task's review scope (`file_list` ∪ `files_modified`) holds only documents (ADR-0114). One file classifier (`reviewedFileClass`, `core/review-change.ts`), shared with the §6.9.1 Change Class, decides it: a test file by the frozen Test-File Classification, then a `.md`/`.mdx`/`.markdown`/`.rst`/`.adoc`/`.txt` document; everything else, config included, is source. Tests-only, source and mixed scopes keep all five. A Review Run installed before the rule keeps the roster it was issued.
 - `architecture-tech-lead` appended last when the Task touches an owned Invariant's family (`owner-map` section, ADR-0047/ADR-0039) **or** writes an Acceptance Contract's types file (`contract-surface` section, ADR-0069) — six reviewers; a Task that is both gets six, not seven. Each reason is also a fixed, digest-bound packet section rendered from the same derivation, so a section and the roster cannot disagree.
 - A re-reviewed Task: the narrowed roster of §6.9.1.
 

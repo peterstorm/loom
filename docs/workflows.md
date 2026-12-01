@@ -179,10 +179,12 @@ For every Wave Task except the Wave's Distill Task, which is exempt from review,
 
 - `code-reviewer`;
 - `silent-failure-hunter`;
-- `pr-test-analyzer`;
+- `pr-test-analyzer`, unless every file the Task declared or modified is a document ([ADR-0114](adr/ADR-0114-a-first-reviews-roster-follows-what-the-tasks-scope-holds.md));
 - `type-design-analyzer`;
 - `comment-analyzer`;
 - `architecture-tech-lead`, appended last, only for a Task that touches an owned Invariant's family (ADR-0047) or writes an Acceptance Contract's types file (ADR-0069).
+
+A document is a `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc` or `.txt` file that the frozen Test-File Classification does not call a test. Any other file, config included, counts as source, so tests-only, source and mixed Tasks keep all five. An `adr-writer-agent` Task with one ADR is reviewed by four reviewers. Its `type-design-analyzer` and `silent-failure-hunter` still check the decision against the plan and the code.
 
 A re-reviewed Task gets only the roles its change needs ([ADR-0094](adr/ADR-0094-a-re-reviewed-tasks-roster-follows-what-changed.md)). Its Review Basis is its last accepted review, which `reopen-task` and a completed-Wave reopening keep as `review_basis`. `start` reads the basis run's frozen packet bytes, proves them against the accepted head, and compares them with the current bytes and Task context:
 

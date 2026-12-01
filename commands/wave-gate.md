@@ -77,8 +77,9 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   reviewers, or six (`architecture-tech-lead` appended) for a Task touching an
   owned Invariant's family, which carries the owner map (ADR-0047), and for a
   Contract Task writing its contract's types file, which carries the contract
-  surface (ADR-0069). A carried Task gets none and a re-reviewed Task may get
-  a narrowed part of its roster (ADR-0094). The
+  surface (ADR-0069). A Task whose files are all documents gets no
+  `pr-test-analyzer` (ADR-0114). A carried Task gets none and a re-reviewed
+  Task may get a narrowed part of its roster (ADR-0094). The
   Wave's Distill Task (agent `distill-agent`, the engine-added pass that
   simplified the Wave's code, ADR-0068) is registered with the Wave but gets no
   reviewer: the other Tasks' packets read the distilled bytes. Never infer the

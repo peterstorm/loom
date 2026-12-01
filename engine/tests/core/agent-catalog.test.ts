@@ -124,10 +124,10 @@ describe("the wave review roster is a selection from the catalog", () => {
   });
 
   it.each([
-    [{ ownerMap: false, contractSurface: false }, BASE_WAVE_REVIEW_AGENTS],
-    [{ ownerMap: true, contractSurface: false }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
-    [{ ownerMap: false, contractSurface: true }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
-    [{ ownerMap: true, contractSurface: true }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: false, contractSurface: false, testCoverage: true }, BASE_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: true, contractSurface: false, testCoverage: true }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: false, contractSurface: true, testCoverage: true }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
+    [{ ownerMap: true, contractSurface: true, testCoverage: true }, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS],
   ] as const)("waveReviewRoster(%j) is the architecture-lens roster exactly when some reason holds", (reasons, roster) => {
     expect(waveReviewRoster(reasons)).toBe(roster);
   });

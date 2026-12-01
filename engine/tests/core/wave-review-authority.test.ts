@@ -72,7 +72,7 @@ describe("classifyPersistedWaveBatch", () => {
   it("property: any permutation of the exact batch classifies as exact, in canonical order, whatever each Task's roster", () => {
     const rosters = fc.uniqueArray(fc.constantFrom("T1", "T2", "T3", "T4"), { minLength: 1, maxLength: 4 })
       .chain((taskIds) => fc.tuple(...taskIds.map((taskId) =>
-        fc.record({ ownerMap: fc.boolean(), contractSurface: fc.boolean() })
+        fc.record({ ownerMap: fc.boolean(), contractSurface: fc.boolean(), testCoverage: fc.boolean() })
           .map((reasons): WaveTaskReviewRoster => ({ taskId, roster: waveReviewRoster(reasons) })))));
     fc.assert(fc.property(rosters.chain((taskRosters) =>
       fc.tuple(fc.constant(taskRosters), fc.shuffledSubarray(candidatesOf(taskRosters), { minLength: candidatesOf(taskRosters).length }))),

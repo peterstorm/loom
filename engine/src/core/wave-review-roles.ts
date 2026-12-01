@@ -13,13 +13,12 @@
  * Pure: no I/O.
  */
 import type { Task, TaskGraph } from "../types";
-import { BASE_WAVE_REVIEW_AGENTS, type WaveReviewRoster } from "./agent-catalog-projections";
+import { carriesArchitectureLens, parseWaveReviewRoster, type WaveReviewRoster } from "./agent-catalog-projections";
 import type { ContextPacket } from "./context-packets";
 import { CONTRACT_SURFACE_ROLES, CONTRACT_SURFACE_SECTION, renderContractSurfaceSection } from "./contract-surface-section";
 import type { CurrentAcceptedReviewAuthority } from "./findings-shape";
 import { canonicalStructuralEquals, isNonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import { OWNER_MAP_ROLES, OWNER_MAP_SECTION, renderOwnerMapSection } from "./owner-verification/owner-map";
-import { frozenRedThenGreenEra } from "./proof-obligations";
 import {
   classifyReviewChange,
   selectReviewRoles,
@@ -32,12 +31,12 @@ import {
 } from "./review-change";
 import { basisAuthorityOf, reviewBasisOf } from "./review-narrowing";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
-import { DEFAULT_TEST_FILE_SUFFIXES } from "./test-file-classification";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION, type WaveFrozenSource } from "./wave-frozen-source";
 import type { NarrowedTaskReview } from "./wave-gate-program";
 import {
   derivedWaveTaskReview,
   readWaveReviewContext,
+  reviewTestFileSuffixes,
   taskReviewScope,
   waveReviewPriorFindings,
   waveReviewStanding,
@@ -221,8 +220,9 @@ function assertNever(value: never): never {
 /**
  * One section as the basis presents it: observed when a role owed it was
  * issued in the basis run, or, when no such role was, absent by construction
- * if the basis was a narrowing of the base five (whose derivation carried no
- * architecture lens, so neither section); otherwise unobservable.
+ * if the basis was a narrowing of a derived roster without the architecture
+ * lens (the base five or the documents roster, whose derivation carried
+ * neither section); otherwise unobservable.
  */
 function basisSection(
   view: BasisPacketView,
@@ -231,7 +231,8 @@ function basisSection(
   basis: CurrentAcceptedReviewAuthority,
 ): SectionFact {
   if (view.roles.some((role) => roles.includes(role))) return Object.freeze({ kind: "observed", text });
-  return canonicalStructuralEquals(basis.narrowing?.from, BASE_WAVE_REVIEW_AGENTS)
+  const from = parseWaveReviewRoster(basis.narrowing?.from);
+  return from !== null && !carriesArchitectureLens(from)
     ? Object.freeze({ kind: "observed", text: null })
     : Object.freeze({ kind: "unobserved" });
 }
@@ -276,15 +277,6 @@ function afterSide(graph: TaskGraph, task: Task, review: DerivedWaveTaskReview, 
   return Object.freeze({ files: Object.freeze(files), context: Object.freeze(context) });
 }
 
-/**
- * The test-file suffixes a change is classified by: the graph's frozen
- * Test-File Classification, or the engine default for a graph frozen without one.
- */
-function testFileSuffixesOf(graph: TaskGraph): readonly string[] {
-  const era = frozenRedThenGreenEra(graph.verification_manifest);
-  return era.kind === "owed-if-new-tests" ? era.testFiles.suffixes : DEFAULT_TEST_FILE_SUFFIXES;
-}
-
 /** Why `view` is not the basis `basis` names for `task`, or null. */
 function basisMismatch(task: Task, basis: CurrentAcceptedReviewAuthority, view: BasisPacketView): string | null {
   if (view.runId !== basis.run_id || view.packetId !== basis.packet_id) return "the packets read are not the basis Review Packet";
@@ -312,7 +304,7 @@ function consultedChoice(
   const observation = input.workspaces.find(({ taskId }) => taskId === task.id);
   const workspace = observation === undefined ? null : admitReviewedWorkspace(task.id, taskReviewScope(task), observation);
   if (workspace === null || !workspace.ok) return full(task, derived, { kind: "workspace-unobserved" });
-  const change = classifyReviewChange(beforeSide(read.value, basis), afterSide(graph, task, review, workspace.value), testFileSuffixesOf(graph));
+  const change = classifyReviewChange(beforeSide(read.value, basis), afterSide(graph, task, review, workspace.value), reviewTestFileSuffixes(graph));
   const owners = waveReviewPriorFindings(graph, task, workspace.value.artifacts, "fresh").findings.map(({ agent }) => agent);
   const selection = selectReviewRoles(derived, change, owners);
   if (selection.kind === "whole") return full(task, derived, { kind: "change", change });
