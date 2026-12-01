@@ -15,10 +15,18 @@
 
 export type StopCheckNote = Readonly<{ taskId: string; message: string }>;
 
-/** A sidecar's JSON as a note, or null when it is not one. */
+/**
+ * The tag a stop-check note's sidecar carries, among the note kinds the
+ * sidecar channel holds (loom#245). A sidecar written before the tag has
+ * none, and is a stop-check note.
+ */
+export const STOP_CHECK_NOTE_KIND = "stop-check";
+
+/** A sidecar's JSON as a note, or null when it is not one: tagged a stop-check note, or untagged. */
 export function parseStopCheckNote(raw: unknown): StopCheckNote | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const { taskId, message } = raw as Readonly<Record<string, unknown>>;
+  const { kind, taskId, message } = raw as Readonly<Record<string, unknown>>;
+  if (kind !== undefined && kind !== STOP_CHECK_NOTE_KIND) return null;
   return typeof taskId === "string" && taskId !== "" && typeof message === "string" && message.trim() !== ""
     ? Object.freeze({ taskId, message })
     : null;

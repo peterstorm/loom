@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 634 src files / ~175.0k lines TS; `engine/tests/` holds 981 TS files / ~271.1k lines (fixtures and helpers included), of which 857 test files are executed (833 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 646 src files / ~177.0k lines TS; `engine/tests/` holds 992 TS files / ~274.3k lines (fixtures and helpers included), of which 868 test files are executed (844 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 138 docs incl. **109 ADRs** (index test-enforced) | — |
+| `docs/` | 140 docs incl. **111 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -120,6 +120,17 @@ Fail-closed on crash.
 **`engine/src/cli.ts`** — single entry point. Every hook shim delegates to
 `bun engine/src/cli.ts <hook-type> <handler>`. Facts:
 
+- **It is a launcher (ADR-0115).** Before any other engine module loads it reads the
+  governing Claude Code State File's pin (`engine-launch.ts`, by the engine's own rule in
+  `core/state-file-location.ts`: `LOOM_STATE_PATH` alone when set, else the working
+  directory's State File, else its repository root's) and, when the Engine Store
+  holds a complete copy of that revision, imports that copy's routed CLI
+  (`cli-main.ts`) in process. Pi, a store unnamed or switched off, an adoption, no graph,
+  no pin, a missing copy (said on stderr), a fault while choosing (`launch-fault`, named on
+  stderr) and a copy that fails to load (named on stderr) run this package's own
+  `cli-main.ts`. *Why:* the plugin path is a moving checkout; a pinned graph's
+  hooks must keep running the engine it was populated on. The facts below are `cli-main.ts`'s.
+
 - **Failure polarity is derived from argv before anything can throw**
   (`failureExitCode(process.argv[2], process.argv[3])`). Routes in
   `FAIL_CLOSED_ROUTES` exit 2 (blocking) on any top-level crash — dynamic-import
@@ -148,6 +159,18 @@ Fail-closed on crash.
   adopt-engine-revision --reason` is the audited, quiescent, idempotent move that gives a
   pre-pin graph its first pin (append-only adoption chain, parser-checked); re-population
   keeps an existing pin — only adoption moves a graph between engines.
+- **Materialized engines and refusal notes (#245, ADR-0115)** — the pin could only refuse:
+  every pull of the dev checkout broke every live run, and a refused SubagentStop reached
+  only the operator's terminal. Population and adoption now materialize the running package
+  in the Engine Store (`engine-materialization.ts`: staged copy, `node_modules` hardlinked,
+  runtime revision proved, marker last, one rename; 14-day retention), and the `cli.ts`
+  launcher runs it for the pinned graph under Claude Code. The write boundary throws each
+  refusal as a typed error; `cli-main.ts` runs every handler in a refusal scope that collects
+  them even when the handler swallowed the throw, and after a harness hook publishes them as
+  notes (one per Agent, latest wins) that
+  `surface-stop-check-notes` renders on the orchestrator's next Task/Agent result, with both
+  revisions and the exact adoption command. Pi is not redirected (#226, open); its refusals
+  reach the parent in the subagent tool result as processing errors.
 
 ### 4.2 The spawn gates (PreToolUse on `Task|Agent|subagent`)
 
@@ -487,11 +510,19 @@ security-hunter). Key mechanics:
   increments it and invalidates in-progress review runs — late evidence for older
   bytes cannot mutate current review state.
 - **Review Run**: packet + generation + exact reviewer roster + **ordered active
-  Finding ids** frozen at creation. Every expected reviewer must assess every prior
-  Finding exactly once (`still_present` keeps it active) before atomic finalization,
-  which resolves old findings and activates new ones together or not at all. *Why:*
-  the "clean rerun erases the old blocker by omission" failure is structurally
-  impossible.
+  Finding ids** frozen at creation. Every expected reviewer's slot carries one verdict
+  per prior Finding before atomic finalization, which resolves old findings and
+  activates new ones together or not at all. The engine completes that **Prior
+  Assessment Ledger** (ADR-0110, #247): a prior the reviewer omitted is recorded as
+  `not_assessed`, which, like `still_present`, never retires it on that vote, so an
+  omission no longer refuses the payload and drops its findings. *Why:* the "clean
+  rerun erases the old blocker by omission" failure stays structurally impossible
+  without making a reviewer's forgotten echo cost its real findings.
+- **Rejected-Attempt Findings** (ADR-0110, #247, #276 item 4): a current refusal
+  names every finding the refused attempt reported, in the one diagnostic both the
+  attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially
+  admitted, so before this a real finding could live only in a refused transcript
+  that nothing reads.
 - **Resolved ≠ refuted**: resolved requires every expected reviewer to verify the fix
   against one immutable packet; refuted requires panel adjudication (or audited manual
   override). Both retained forever — a wrong refutation is a shipped bug, and a
@@ -970,8 +1001,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **857 executed test files / ~271.1k lines** — 833 under `engine/tests/` (981 TS files there
-  including fixtures and helpers; core 325 test files, handlers 193, pi 50,
+- **868 executed test files / ~274.3k lines** — 844 under `engine/tests/` (992 TS files there
+  including fixtures and helpers; core 330 test files, handlers 194, pi 51,
   linter 47, orchestration 40, utils 35, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -980,7 +1011,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (109 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (111 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

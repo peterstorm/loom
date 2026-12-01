@@ -4,7 +4,7 @@
  * update the docs if changed.
  */
 
-import { canonicalTaskGraphPath } from "./core/engine-owned-paths";
+import { locateStateFile, stateFileCandidates } from "./core/state-file-location";
 import { lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -33,7 +33,7 @@ import { VERIFICATION_MANIFEST_SOURCE_PATH } from "./core/verification-manifest"
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./core/guarded-locations";
 import { machineTrustOf, parseMachinePins, type MachinePins, type MachineSource } from "./core/machine-integrity";
 import { SHIPPED_MACHINE_PINS } from "./core/machine-pins";
-import { nonEmptyOf, type NonEmpty } from "./core/orchestration-contract/identity";
+import type { NonEmpty } from "./core/orchestration-contract/identity";
 import { projectRulesLayout } from "./linter/programmatic/config";
 import { findProjectRoot } from "./linter/project-root";
 import { projectRootForStateFile } from "./core/phase-artifact-paths";
@@ -420,18 +420,9 @@ function detectHarness(): "claude" | "pi" {
 /** Which harness is running */
 export const HARNESS = detectHarness();
 
-const PI_TASK_GRAPH_PATH = canonicalTaskGraphPath(".pi");
-const CLAUDE_TASK_GRAPH_PATH = canonicalTaskGraphPath(".claude");
-
-/** Ordered task-graph locations. An explicit override is authoritative. Pi
- * otherwise prefers its native state directory but can resume Loom sessions
- * created before the Pi state split from the legacy Claude-compatible path. */
-function taskGraphRelatives(): NonEmpty<string> {
-  if (process.env.LOOM_STATE_PATH) return nonEmptyOf(process.env.LOOM_STATE_PATH);
-  return detectHarness() === "pi"
-    ? nonEmptyOf(PI_TASK_GRAPH_PATH, CLAUDE_TASK_GRAPH_PATH)
-    : nonEmptyOf(CLAUDE_TASK_GRAPH_PATH);
-}
+/** Ordered task-graph locations, read at call time (`stateFileCandidates`):
+ * an explicit override alone, else the harness's paths. */
+const taskGraphRelatives = (): NonEmpty<string> => stateFileCandidates(process.env, detectHarness());
 
 /** Primary relative path used when no existing graph can be found. */
 function taskGraphRelative(): string {
@@ -599,40 +590,30 @@ export function observeTaskGraphProjectBoundary(statePath: string, spawn: GitSpa
     : Object.freeze({ kind: "git-repository", root: projectRootForStateFile(absolute, root) });
 }
 
-/** Find the task graph by walking up from the GIVEN cwd to its git root.
+/** Find the task graph from the GIVEN cwd: under it, else at its git root.
  *  Returns an absolute path so consumers rooted at a different cwd (a spawn
  *  whose declared cwd names a linked worktree) resolve the same file the
  *  observation probed: the graph that governs a repository lives IN that
  *  repository, so the cwd is the boundary-trusted source for which graph
- *  authority a caller targets. The engine's ONE task-graph resolution core —
+ *  authority a caller targets. The location rule is `locateStateFile`
+ *  (`core/state-file-location.ts`), which the engine launcher applies too;
  *  both this finder and the runtime `taskGraphPath()` wrapper below compose
- *  it, so no two callers can disagree about where the graph sits. */
+ *  it, so no two callers can disagree about where the graph sits.
+ *
+ *  This shell's probes: a non-ENOENT-unreadable candidate is PRESENT (fail
+ *  closed, and named on stderr), since skipping it would point the caller at
+ *  a creation path while the real graph sits unreadable. The root comes from
+ *  `git rev-parse`; only a proven non-repository permits the fallback, and
+ *  missing Git, permission, safe-directory, I/O and malformed-output failures
+ *  throw, so no caller mistakes an unobservable repository-root graph for no
+ *  graph. */
 export function findTaskGraphPathFrom(cwd: string): string {
-  const relatives = taskGraphRelatives();
-
-  // Try cwd-relative candidates first (works when cwd = repo root). A
-  // non-ENOENT-unreadable candidate is treated as PRESENT (fail closed):
-  // skipping it would point the caller at a creation path while the real
-  // graph sits unreadable, compounding the fail-open below.
-  for (const relative of relatives) {
-    const candidate = resolve(cwd, relative);
-    if (pathExistsFailClosed(candidate)) return candidate;
-  }
-
-  // Walk up via git rev-parse and preserve candidate priority at the root.
-  // Only a proven non-repository permits fallback. Missing Git, permission,
-  // safe-directory, I/O, and malformed-output failures throw so callers cannot
-  // mistake an unobservable repository-root graph for no graph.
-  const root = gitRepositoryRootFrom(cwd, spawnGit);
-  if (root !== null) {
-    for (const candidateRelative of relatives) {
-      const absolute = join(root, candidateRelative);
-      if (pathExistsFailClosed(absolute)) return absolute;
-    }
-  }
-
+  const located = locateStateFile(cwd, taskGraphRelatives(), {
+    isPresent: pathExistsFailClosed,
+    repositoryRootOf: (directory) => gitRepositoryRootFrom(directory, spawnGit),
+  });
   // No graph exists yet: retain the harness-native creation path.
-  return resolve(cwd, taskGraphRelative());
+  return located ?? resolve(cwd, taskGraphRelative());
 }
 
 /** Find task graph by walking up from cwd to git root. */

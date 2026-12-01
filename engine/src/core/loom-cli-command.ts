@@ -103,6 +103,10 @@ export type LoomCommands = Readonly<{
   /** The words a printed `orchestration start` begins with: `program` under
    *  `runsRoot`. Each caller lays out `--run` and the input after them. */
   orchestrationStart: (program: PrintedStartProgram, runsRoot: string) => string;
+  /** The audited move of a TaskGraph to this package's engine, with the
+   *  reason left for the operator to write (loom#245): the recovery an
+   *  engine-revision refusal note prints. Not run verbatim. */
+  adoptEngineRevision: string;
   /** The one sandbox executor. A hunter works in the audited repository, so
    *  every printed sandbox run names the script by this absolute path. */
   sandboxScript: SandboxScript;
@@ -132,6 +136,7 @@ export function loomCommands(root: LoomPackageRoot): LoomCommands {
       `${helper} security-audit verify --out ${quoteShellArgument(locator)} --from ${quoteShellArgument(run)}`,
     orchestrationStart: (program: PrintedStartProgram, runsRoot: string) =>
       `${helper} orchestration start ${program} --runs-root ${quoteShellArgument(runsRoot)}`,
+    adoptEngineRevision: `${helper} orchestration adopt-engine-revision --reason "<why this engine>"`,
     sandboxScript: asSandboxScript(`${root}/scripts/security-sandbox.sh`),
     securityLens: (lens: SecurityLens) => `${root}/references/security-lenses/${lens}`,
     readOnlyScripts: Object.freeze(READ_ONLY_SCRIPTS.map((script) => `${root}/scripts/${script}`)),

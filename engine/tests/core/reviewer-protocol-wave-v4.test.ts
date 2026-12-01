@@ -11,13 +11,14 @@ import {
   WAVE_REVIEWER_PROTOCOL_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, parseReviewerProtocolDescriptorFor,
   parseReviewerProtocolDescriptorV2, parseWaveReviewerProtocolDescriptor, type ReviewerProtocolDescriptor,
 } from "../../src/core/reviewer-contract";
-import { parseWaveReviewerPayloadV4 } from "../../src/core/reviewer-protocol";
+import { parseReviewerPayloadV2, parseWaveReviewerPayloadV4 } from "../../src/core/reviewer-protocol";
 import { sha256Hex } from "../../src/core/digest";
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
 import {
   parseIssuedReviewerProtocol, parseReviewerEvidence, type ReviewerProtocolRegistration, type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
 import { attributeFindings } from "../../src/core/findings";
+import { notAssessed } from "../../src/core/prior-assessment-ledger";
 import { value } from "../fixtures/parse-result";
 import { publishReviewerRequest } from "../fixtures/reviewer-publication";
 
@@ -82,14 +83,58 @@ describe("Wave reviewer protocol v4", () => {
     expect(evidence.error.message).toContain("issued Wave v4 schema");
   });
 
+  // Issue #247: T52 and T57 reviewers returned `prior_findings: []` beside real
+  // findings and the whole payload was refused, discarding the findings. The
+  // engine owns the ledger (ADR-0110): the payload is admitted with its findings,
+  // and each omitted prior ID is recorded as not assessed, never as a judgment.
+  it("admits an empty prior echo with its findings, recording every issued prior as not assessed", () => {
+    const evidence = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ prior_findings: [] })));
+    if (!evidence.ok || evidence.value.kind !== "wave-review" || evidence.value.protocolVersion !== 2) throw new Error("current Wave evidence expected");
+    expect(evidence.value.findings.drafts).toHaveLength(1);
+    expect(evidence.value.bound.priorAssessments).toEqual(subject.priorFindingIds.map(notAssessed));
+  });
+
+  it("admits a partial, reordered prior roster in issued order, keeping each judged assessment", () => {
+    const [first, second] = assessed;
+    const evidence = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ prior_findings: [second] })));
+    if (!evidence.ok || evidence.value.kind !== "wave-review") throw new Error("Wave evidence expected");
+    expect(evidence.value.bound.priorAssessments).toEqual([notAssessed(first!.finding_id), second]);
+    const reordered = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ prior_findings: [...assessed].reverse() })));
+    if (!reordered.ok || reordered.value.kind !== "wave-review") throw new Error("Wave evidence expected");
+    expect(reordered.value.bound.priorAssessments).toEqual(assessed);
+  });
+
   it.each([
-    ["missing", []],
-    ["reordered", [...assessed].reverse()],
-    ["duplicated", [...assessed, ...assessed]],
-  ])("still requires the full ordered prior roster: %s", (_case, prior_findings) => {
+    ["duplicated", [...assessed, ...assessed], 2, `"${assessed[0]!.finding_id}" is assessed more than once`],
+    ["unissued", [{ finding_id: "T1:prior-9", verdict: "still_present", reason: "x" }], 0, '"T1:prior-9" was not issued to this review'],
+  ])("refuses a prior roster it cannot bind: %s", (_case, prior_findings, index, sentence) => {
     const evidence = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ prior_findings })));
-    expect(evidence.ok).toBe(false);
-    if (!evidence.ok) expect(evidence.error.code).toBe("invalid-prior-assessments");
+    expect(evidence).toMatchObject({ ok: false, error: { code: "invalid-prior-assessments", path: `/prior_findings/${index}/finding_id` } });
+    if (!evidence.ok) expect(evidence.error.message).toContain(sentence);
+  });
+
+  // Issue #247 comment: a Wave gate lost a final-attempt slot to `basis: null`
+  // (`expected object`). On an advisory the basis is optional, and null says
+  // "none" as plainly as an absent key, so the advisory is admitted without one.
+  // A critical's basis is its evidence, not bookkeeping: null still refuses.
+  it("reads an advisory's null basis as absent", () => {
+    const advisory = { severity: "advisory", file: "src/a.ts", line: 2, claim: "c", reason: "r", basis: null };
+    const evidence = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ findings: [advisory] })));
+    if (!evidence.ok || evidence.value.kind !== "wave-review") throw new Error(`Wave evidence expected: ${JSON.stringify(evidence)}`);
+    expect(evidence.value.findings.drafts).toEqual([{ protocolVersion: 2, severity: "advisory", file: "src/a.ts", line: 2, claim: "c", reason: "r" }]);
+    expect(parseReviewerPayloadV2(bytes({ schemaVersion: 2, kind: "standalone-review", findings: [advisory] })).ok).toBe(true);
+  });
+
+  it("still refuses a critical's null basis, naming it", () => {
+    const evidence = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ findings: [{ ...critical, basis: null }] })));
+    expect(evidence).toMatchObject({ ok: false, error: { code: "invalid-payload", path: "/findings/0/basis" } });
+  });
+
+  it("completes the ledger the same way under a v2-registered Wave run", () => {
+    const evidence = parseReviewerEvidence(waveAuthority(REVIEWER_PROTOCOL_V2),
+      bytes({ schemaVersion: 2, kind: "wave-review", packetId, generation, prior_findings: [], findings: [critical] }));
+    if (!evidence.ok || evidence.value.kind !== "wave-review") throw new Error("Wave evidence expected");
+    expect(evidence.value.bound.priorAssessments).toEqual(subject.priorFindingIds.map(notAssessed));
   });
 
   it("names the out-of-scope finding file", () => {

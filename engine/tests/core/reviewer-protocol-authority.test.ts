@@ -5,6 +5,7 @@ import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../src/cor
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
 import { reconcileFindings, makeParsedFindings, type CurrentParsedFindings, resolveReviewFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, resolveIssuedTaskReviewFindings, applyReviewResolution, type IssuedReviewerProtocol, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from "../../src/core/review-output";
 import { makeDraftFinding, mergeFindings, attributeFindings, parseStoredFindings, reviewFindingCounts, recoverViewOnlyClaims } from "../../src/core/findings";
+import { notAssessed } from "../../src/core/prior-assessment-ledger";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
@@ -204,14 +205,18 @@ describe("authority refusal", () => {
 });
 
 describe("Wave current binding and lifecycle", () => {
-  it("joins ordered prior IDs independently and rejects reordered assessments", () => {
+  it("joins ordered prior IDs independently and binds reordered assessments in issued order (ADR-0110)", () => {
     const priors = attributeFindings([{ severity: "critical", claim: "one", file: null, line: null }, { severity: "critical", claim: "two", file: null, line: null }], "prior");
     const f = fixture(2, "wave-review", 1, priors);
     if (f.subject.kind !== "wave-review") throw new Error("Wave expected");
+    // The issued subject's order is authority: a reordered roster is a different subject.
     expect(parseIssuedReviewerProtocol({ ...f, subject: { ...f.subject, priorFindingIds: [...f.subject.priorFindingIds].reverse() } }).ok).toBe(false);
     const raw = payload(f.subject);
     if (!("prior_findings" in raw)) throw new Error("Wave expected");
-    expect(parseReviewerEvidence(f.authority, bytes({ ...raw, prior_findings: [...raw.prior_findings!].reverse() })).ok).toBe(false);
+    // A payload's order is not: the engine rebuilds the ledger in issued order.
+    const reordered = parseReviewerEvidence(f.authority, bytes({ ...raw, prior_findings: [...raw.prior_findings!].reverse() }));
+    if (!reordered.ok || reordered.value.kind !== "wave-review") throw new Error("reordered assessments must bind");
+    expect(reordered.value.bound.priorAssessments.map(({ finding_id }) => finding_id)).toEqual(f.subject.priorFindingIds);
   });
 
   it.each(["count", "ID length", "NUL", "surrogate", "minimum payload bytes"])("refuses an unrepresentable current prior roster: %s", (bound) => {
@@ -223,18 +228,25 @@ describe("Wave current binding and lifecycle", () => {
     if (bound === "minimum payload bytes") priors = Array.from({ length: 600 }, (_, index) => ({ ...prior[0]!, id: findingId(`${"x".repeat(2000)}-${index}`) }));
     expect(() => fixture(2, "wave-review", 1, priors)).toThrow("published subject must match full scope and ordered prior roster");
   });
-  it.each(["packet", "generation", "missing", "foreign", "duplicate"])("refuses %s prior/binding mutation", (mutation) => {
+  it.each(["packet", "generation", "foreign", "duplicate"])("refuses %s prior/binding mutation", (mutation) => {
     const f = fixture(2, "wave-review");
     const raw = payload(f.subject);
     if (!("prior_findings" in raw)) throw new Error("Wave expected");
     const changed = { ...raw,
       ...(mutation === "packet" ? { packetId: "d".repeat(64) } : {}),
       ...(mutation === "generation" ? { generation: 2 } : {}),
-      ...(mutation === "missing" ? { prior_findings: [] } : {}),
       ...(mutation === "foreign" ? { prior_findings: [{ finding_id: "foreign", verdict: "still_present", reason: "reason" }] } : {}),
       ...(mutation === "duplicate" ? { prior_findings: [...raw.prior_findings!, ...raw.prior_findings!] } : {}),
     };
     expect(parseReviewerEvidence(f.authority, bytes(changed)).ok).toBe(false);
+  });
+  it("binds a missing prior roster as not assessed rather than refusing it (ADR-0110)", () => {
+    const f = fixture(2, "wave-review");
+    if (f.subject.kind !== "wave-review") throw new Error("Wave expected");
+    const raw = payload(f.subject);
+    const missing = parseReviewerEvidence(f.authority, bytes({ ...raw, prior_findings: [] }));
+    if (!missing.ok || missing.value.kind !== "wave-review") throw new Error("a missing roster must bind");
+    expect(missing.value.bound.priorAssessments).toEqual(f.subject.priorFindingIds.map(notAssessed));
   });
   it("keeps identical new drafts beside a still-present prior with exact request/context authority", () => {
     const f = fixture(2, "wave-review");

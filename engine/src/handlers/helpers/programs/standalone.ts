@@ -45,7 +45,7 @@ import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '.
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, durableRefutationRequests, publicationResolver } from './durable-requests';
 import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
 import { failed, type FacadeDriveResult, type ProgramParse } from './program-result';
-import { renderIssuedRequestTask } from './spawn-task';
+import { renderIssuedRequestBatch } from './spawn-task';
 import { observeStandaloneRetry } from './retry-appendix-observation';
 import type { RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
@@ -510,7 +510,7 @@ async function resumeAwaitingRefutation(
     if (!diagnostics.ok) return failed(diagnostics.error);
     return {
       ok: true,
-      action: { kind: "spawn-batch", runId: handle.runId, requests: executableRefutationRequests(handle, reissues, true, diagnostics.value) },
+      action: { kind: "spawn-batch", runId: handle.runId, requests: executableRefutationRequests(handle, reissues, diagnostics.value) },
     };
   }
   let panelState = startPersistentRefutationPanel(preparation.refutationAuthority).state;
@@ -578,7 +578,7 @@ async function resumeAwaitingRefutation(
         if (!observed.ok) return failed(observed.error);
         return { ok: true, action: {
           kind: "spawn-batch", runId: handle.runId,
-          requests: executableRefutationRequests(handle, [retry.request], true, observed.value),
+          requests: executableRefutationRequests(handle, [retry.request], observed.value),
         } };
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);
@@ -790,7 +790,7 @@ async function resumeAwaitingResults(
     // never read from a remembered field: a resume that only re-issues an
     // already-recorded retry must name the same defect, and the checkpoint
     // authenticates nothing it carries.
-    const spawnable: (SpawnRequest & Readonly<{ task: string }>)[] = [];
+    const appendices: RetryAppendix[] = [];
     for (const request of missing) {
       let appendix: RetryAppendix = { kind: 'none' };
       if (request.authority.attempt === 2) {
@@ -807,15 +807,12 @@ async function resumeAwaitingResults(
         if (!observed.ok) return failed(observed.error);
         appendix = observed.value;
       }
-      const spawn = renderIssuedRequestTask({
-        handle,
-        authority: request.authority,
-        emissionAuthority: registration,
-        appendix,
-        options: { standalone: true },
-      });
-      spawnable.push({ ...request, task: spawn.task });
+      appendices.push(appendix);
     }
+    const spawns = renderIssuedRequestBatch(handle, missing.map(({ authority }, index) =>
+      ({ authority, emissionAuthority: registration, appendix: appendices[index] })));
+    const spawnable: (SpawnRequest & Readonly<{ task: string }>)[] = missing.map((request, index) =>
+      ({ ...request, task: spawns[index].task }));
     return { ok: true, action: {
       kind: "spawn-batch",
       runId: handle.runId,

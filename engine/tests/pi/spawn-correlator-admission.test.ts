@@ -23,6 +23,7 @@ import { classifyPiIssuedReviewRequest, qualifyPiIssuedReviewRequest, recordPiSp
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { catalogAuthority } from "../fixtures/reviewer-request";
+import { nativeLegacyRepository, startNativeLegacyReviewIn } from "../fixtures/standalone-native-history";
 import { withEnvOverlay, withEnvOverlaySync } from "../fixtures/env-overlay";
 import { hostileServedRouting } from "../fixtures/hostile-served-routing";
 
@@ -61,6 +62,34 @@ async function stagedRun(request: AgentRequestAuthority): Promise<Readonly<{
 
 const task = (request: AgentRequestAuthority): string =>
   [`LOOM_REQUEST_ID: ${request.requestId}`, `LOOM_CONTEXT_DIGEST: ${request.contextDigest}`, "Review the issued request"].join("\n");
+
+const MARKER = "LOOM_REVIEW_CONTEXT: standalone";
+
+/** A run whose registration IS a standalone program: a genuine archived
+ *  issuance over the fixture repository, so the class its renders carry is the
+ *  production preparation's own frozen program rather than a fixture's claim. */
+async function stagedStandaloneRun(judge: AgentRequestAuthority): Promise<Readonly<{
+  runsRoot: string;
+  run: string;
+  issued: string;
+}>> {
+  const run = "run.spawn-correlator-standalone";
+  const runsRoot = mkdtempSync(join(tmpdir(), "loom-spawn-correlator-standalone-"));
+  cleanups.push(() => rmSync(runsRoot, { recursive: true, force: true }));
+  const created = createRunDirectory(runsRoot, run);
+  if (!created.ok) throw new Error(created.error.message);
+  const reserved = await created.value.reserveRequest(judge);
+  if (!reserved.ok) throw new Error(reserved.error.message);
+  // The preparation freezes the scope's files from the ambient repository.
+  const repository = nativeLegacyRepository("spawn-correlator");
+  cleanups.push(() => rmSync(repository, { recursive: true, force: true }));
+  await startNativeLegacyReviewIn(repository, created.value);
+  return Object.freeze({
+    runsRoot,
+    run,
+    issued: renderExtractionOnlyTask({ handle: created.value, authority: judge }).task,
+  });
+}
 
 describe("recording the admission decision with a Pi spawn correlator", () => {
   it("records an emission-enabled child with the route it was admitted on", async () => {
@@ -106,7 +135,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const { runsRoot, handle } = await stagedRun(request);
     // The issued task is what publication renders and reserves; Pi dispatches
     // those bytes verbatim.
-    const issued = renderExtractionOnlyTask({ handle, authority: request, options: { standalone: false } }).task;
+    const issued = renderExtractionOnlyTask({ handle, authority: request }).task;
     const admitted: AdmittedSpawnItem = {
       item: { agent: "review-verifier-agent", task: issued },
       taskExecutionSpawn: { kind: "non-implementation" },
@@ -148,7 +177,6 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const issued = renderExtractionOnlyTask({
       handle,
       authority: attemptTwo,
-      options: { standalone: false },
       appendix: { kind: "refutation-retry", diagnostic },
     }).task;
     const admitted: AdmittedSpawnItem = {
@@ -184,7 +212,6 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const issued = renderExtractionOnlyTask({
       handle,
       authority: attemptTwo,
-      options: { standalone: false },
       appendix: { kind: "refutation-retry", diagnostic: "no verdict object" },
     }).task;
     const admitted: AdmittedSpawnItem = {
@@ -218,7 +245,6 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const issued = renderExtractionOnlyTask({
       handle,
       authority: attemptTwo,
-      options: { standalone: false },
       appendix: { kind: "refutation-retry", diagnostic: "its verdict payload could not be parsed" },
     }).task;
     const admitted: AdmittedSpawnItem = {
@@ -276,7 +302,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const { runsRoot, handle } = await stagedRun(first);
     const secondReserved = await handle.reserveRequest(second);
     if (!secondReserved.ok) throw new Error(secondReserved.error.message);
-    const firstIssued = renderExtractionOnlyTask({ handle, authority: first, options: { standalone: false } }).task;
+    const firstIssued = renderExtractionOnlyTask({ handle, authority: first }).task;
     const items: AdmittedSpawnItem[] = [
       { item: { agent: "review-verifier-agent", task: firstIssued }, taskExecutionSpawn: { kind: "non-implementation" }, emissionExpectation: { kind: "no-emission-tool" } },
       { item: { agent: "review-verifier-agent", task: task(second) }, taskExecutionSpawn: { kind: "non-implementation" }, emissionExpectation: { kind: "no-emission-tool" } },
@@ -302,6 +328,86 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     // refused as a whole.
     expect(opened.value.readHarnessCorrelator("pi", rosterIds[0])).toMatchObject({ ok: true, value: null });
     expect(opened.value.readHarnessCorrelator("pi", rosterIds[1])).toMatchObject({ ok: true, value: null });
+  });
+});
+
+describe("the issued task's standalone class is the registration's, never the text's", () => {
+  const judge = catalogAuthority({
+    role: "review-verifier-agent",
+    program: "refutation-panel",
+    requestId: "request:standalone-judge:1",
+    runId: "run.spawn-correlator-standalone",
+  });
+
+  it("refuses a standalone task whose marker was removed in flight", async () => {
+    // Removing the marker does not make the child somebody else's: the run's
+    // registration still renders the class, so the issued bytes no longer begin
+    // with the fresh render.
+    const { runsRoot, run, issued } = await stagedStandaloneRun(judge);
+    expect(issued.startsWith(`${MARKER}\n`)).toBe(true);
+    const stripped = issued.slice(`${MARKER}\n`.length);
+    const admitted: AdmittedSpawnItem = {
+      item: { agent: "review-verifier-agent", task: stripped },
+      taskExecutionSpawn: { kind: "non-implementation" },
+      emissionExpectation: { kind: "no-emission-tool" },
+    };
+    const rosterId = piSpawnRosterId("call-standalone-stripped", 0, "review-verifier-agent");
+
+    await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, run) }, () =>
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-standalone-stripped", { agent: "review-verifier-agent", task: stripped })))
+      .rejects.toThrow(/does not begin with the fresh render/);
+
+    const opened = openRegisteredRunDirectory(runsRoot, run);
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(opened.value.readHarnessCorrelator("pi", rosterId)).toMatchObject({ ok: true, value: null });
+  });
+
+  it("dispatches that same task verbatim while its marker stands", async () => {
+    // The control: the refusal above is about the divergence, not about the
+    // program. The registered class dispatches exactly as issued.
+    const { runsRoot, run, issued } = await stagedStandaloneRun(judge);
+    const admitted: AdmittedSpawnItem = {
+      item: { agent: "review-verifier-agent", task: issued },
+      taskExecutionSpawn: { kind: "non-implementation" },
+      emissionExpectation: { kind: "no-emission-tool" },
+    };
+    const rosterId = piSpawnRosterId("call-standalone-kept", 0, "review-verifier-agent");
+    const rawInput = { agent: "review-verifier-agent", task: issued };
+
+    await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, run) }, () =>
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-standalone-kept", rawInput));
+
+    expect(rawInput.task).toBe(issued);
+  });
+
+  it("refuses a Wave task whose standalone marker was added in flight", async () => {
+    // The symmetric attack: the marker is a claim at harness boundaries, so a
+    // caller can add it — but the run's registration grants no such class, and
+    // the render it is proved against never carries the line.
+    const request = catalogAuthority({
+      role: "review-verifier-agent",
+      program: "refutation-panel",
+      requestId: "request:panel-verifier:1",
+      runId: RUN,
+    });
+    const { runsRoot, handle } = await stagedRun(request);
+    const issued = renderExtractionOnlyTask({ handle, authority: request }).task;
+    expect(issued).not.toContain(MARKER);
+    const injected = `${MARKER}\n${issued}`;
+    const admitted: AdmittedSpawnItem = {
+      item: { agent: "review-verifier-agent", task: injected },
+      taskExecutionSpawn: { kind: "non-implementation" },
+      emissionExpectation: { kind: "no-emission-tool" },
+    };
+    const rosterId = piSpawnRosterId("call-marker-injected", 0, "review-verifier-agent");
+
+    await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-marker-injected", { agent: "review-verifier-agent", task: injected })))
+      .rejects.toThrow(/does not begin with the fresh render/);
+
+    const opened = openRegisteredRunDirectory(runsRoot, RUN);
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(opened.value.readHarnessCorrelator("pi", rosterId)).toMatchObject({ ok: true, value: null });
   });
 });
 
