@@ -6,7 +6,7 @@
  * orchestrator saw an ordinary Agent result.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { engineRevisionOf } from "../src/core/engine-revision-pin";
@@ -19,7 +19,7 @@ import {
   EngineRevisionRefusedError,
 } from "../src/engine-revision-refusal";
 import { noteEngineRevisionRefusals, observePinnedEngine, publishEngineRevisionRefusalNotes } from "../src/engine-revision-refusal-notes";
-import { surfaceStopCheckNotes } from "../src/handlers/post-tool-use/surface-stop-check-notes";
+import { graphPinAt, surfaceStopCheckNotes } from "../src/handlers/post-tool-use/surface-stop-check-notes";
 import { runningEngineIdentity, StateManager } from "../src/state-manager";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 
@@ -78,6 +78,24 @@ describe("the State File's write boundary", () => {
     const thrown = await collectEngineRevisionRefusals(async () => refuseWrite(statePath));
     expect(thrown.settled).toMatchObject({ ok: false, error: expect.any(EngineRevisionRefusedError) });
     expect(thrown.refusals).toHaveLength(1);
+  });
+
+  it("names only a graph the drain can read back: a symlinked ancestor is refused before the revision is judged", async () => {
+    // The strict no-follow rule runs first, so every refusal's statePath has
+    // no symlinked ancestor and the drain's graphPinAt re-reads the same pin.
+    const root = temp("loom-refusal-alias-");
+    const real = join(root, "real");
+    const statePath = pinnedGraph(OTHER, real);
+    symlinkSync(real, join(root, "alias"));
+
+    const aliased = await collectEngineRevisionRefusals(async () =>
+      refuseWrite(join(root, "alias", ".claude", "state", "active_task_graph.json")));
+    expect(aliased.settled).toMatchObject({ ok: false, error: expect.objectContaining({ code: expect.stringMatching(/^(ELOOP|ENOTDIR)$/) }) });
+    expect(aliased.refusals).toEqual([]);
+
+    const [refusal] = (await collectEngineRevisionRefusals(async () => refuseWrite(statePath))).refusals;
+    expect(refusal?.statePath).toBe(statePath);
+    expect(graphPinAt(statePath)).toEqual({ kind: "pinned", revision: OTHER });
   });
 
   it("collects nothing for an admitted write, and keeps nothing outside a scope", async () => {

@@ -211,7 +211,17 @@ above.
   it as present (fail closed): only ENOENT is absence. The probes still differ in one way. The engine finds the
   repository root with `git rev-parse`, and the launcher by walking up to the nearest `.git`, since it must not spawn
   Git before the engine loads. A property test in `engine-launch.test.ts` checks that both pick the same State File
-  over generated repository trees.
+  over generated repository trees. Git answers the root physically and the launcher walks the working directory it
+  is given, so through a symlinked ancestor the two can spell the path differently. They still name the same file,
+  which a test checks with a symlinked working directory. `cli.ts` passes `process.cwd()`, which is already physical.
+- **Symlinked paths and the refusal drain (macOS CI).** `StateManager` holds the State File's parent to the strict
+  no-follow rule: a path with a symlinked ancestor is refused as re-binding before any byte is read. This rule predates
+  this ADR and stays. The refusal drain's `graphPinAt` reads through `StateManager`, so a symlinked path is
+  `unreadable` and its note is held, never dropped. This never misfires in production. A refusal's `statePath` is the
+  path the write boundary itself opened under the same rule, and a refusal is raised only after that rule passed.
+  The graph tests had built their paths under `tmpdir()`, which on macOS sits behind `/var` → `/private/var`. They
+  now build canonical paths, as the State File tests do, and tests with a symlinked directory pin both halves of the
+  rule on every OS.
 - **One store observation module.** `engine-store-observation.ts` is the one reader of a copy's marker
   (`isMaterialized`), the one keeper of its last-use clock (`refreshLastUse`, throttled to once an hour), and the one
   reader of the store's entries for retirement (`storeEntries`). The launcher, the materializer and the refusal notes

@@ -29,7 +29,16 @@ import { passthroughResult, postToolUseContextResult, type HookHandler, type Hoo
 
 const UNPINNED: PinAtDrain = Object.freeze({ kind: "unpinned" });
 
-/** The pin the graph at `statePath` carries now; a graph that is gone is unpinned, one that cannot be read is unreadable. */
+/**
+ * The pin the graph at `statePath` carries now; a graph that is gone is
+ * unpinned, one that cannot be read is unreadable.
+ *
+ * Read through `StateManager`, so the State File's strict no-follow rule
+ * holds: a path with a symlinked ancestor is refused, and is unreadable here.
+ * A refusal's `statePath` is the path the write boundary itself opened under
+ * that rule, so a real note's path always reads; a symlink on it now means the
+ * graph was re-bound since, and its note is held rather than dropped.
+ */
 export function graphPinAt(statePath: string): PinAtDrain {
   try {
     const pin = StateManager.fromPath(statePath)?.load().engine_revision;

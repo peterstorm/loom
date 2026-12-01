@@ -4,7 +4,7 @@
  * every fault runs the invocation's own engine, never a third.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
@@ -149,6 +149,30 @@ describe("the State File the launcher and the engine govern by", () => {
       expect(launchTaskGraphPath({}, cwd)).toBe(existsSync(engine) ? engine : null);
     }), { numRuns: 40 }));
   }, 60_000);
+
+  it.each([
+    ["under the working directory", "d0"],
+    ["at the repository root", "."],
+  ] as const)("names the file the engine names for a working directory reached through a symlinked ancestor, graph %s", (_label, at) => {
+    // macOS's tmpdir sits behind `/var` → `/private/var`. Git answers the
+    // repository root physically and the launcher walks the path it was
+    // given, so the two may spell the path differently, but never a different file.
+    const parent = temp("loom-launch-alias-");
+    const root = join(parent, "real");
+    mkdirSync(join(root, "d0"), { recursive: true });
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    const graph = join(root, at, canonicalTaskGraphPath(".claude"));
+    mkdirSync(dirname(graph), { recursive: true });
+    writeFileSync(graph, "{}");
+    symlinkSync(root, join(parent, "alias"));
+    const cwd = join(parent, "alias", "d0");
+
+    const engine = asClaudeCodeWithoutOverride(() => findTaskGraphPathFrom(cwd));
+    const launcher = launchTaskGraphPath({}, cwd);
+    expect(launcher).not.toBeNull();
+    expect(realpathSync(launcher ?? "")).toBe(realpathSync(engine));
+    expect(realpathSync(engine)).toBe(graph);
+  });
 });
 
 describe("resolveEngineLaunch", () => {

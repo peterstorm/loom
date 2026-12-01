@@ -78,7 +78,10 @@ const LAUNCH_PROBES: StateFileProbes = Object.freeze({ isPresent: mayExist, repo
 
 /**
  * The State File a Claude Code invocation in `cwd` governs, or null: the
- * engine's rule (`locateStateFile`) over the launcher's probes.
+ * engine's rule (`locateStateFile`) over the launcher's probes. The launcher
+ * walks `cwd` as given while Git answers the root physically, so through a
+ * symlinked ancestor the two may spell the path differently, but they name
+ * the same file. `cli.ts` passes `process.cwd()`, which is already physical.
  */
 export function launchTaskGraphPath(env: Env, cwd: string): string | null {
   return locateStateFile(cwd, stateFileCandidates(env, "claude"), LAUNCH_PROBES);
