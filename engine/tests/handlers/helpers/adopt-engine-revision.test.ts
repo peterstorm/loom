@@ -5,7 +5,7 @@
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAdoptEngineRevisionOperation } from "../../../src/handlers/helpers/adopt-engine-revision";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
@@ -78,6 +78,28 @@ describe("adopt-engine-revision", () => {
       adoptions: [{ from: OTHER, to: RUNNING, reason: "the run continues on main after the #196 fix" }],
     });
     await write(statePath);
+  });
+
+  it("materializes the engine the graph is now pinned to, on an adoption and on a repeat (ADR-0115)", async () => {
+    installState(pinnedTo(OTHER));
+    const materialized: EngineRevision[] = [];
+    const materialize = () => (revision: EngineRevision) => {
+      materialized.push(revision);
+      return { kind: "materialized" as const, root: "/store/copy", retired: [] };
+    };
+    const written: string[] = [];
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    try {
+      expect(await createAdoptEngineRevisionOperation(quiet, undefined, materialize)([...ARGS])).toEqual({ kind: "allow" });
+      expect(await createAdoptEngineRevisionOperation(quiet, undefined, materialize)([...ARGS])).toEqual({ kind: "allow" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(materialized).toEqual([RUNNING, RUNNING]);
+    expect(written.join("")).toContain(`Engine ${RUNNING} is materialized at /store/copy`);
   });
 
   it("is idempotent: a repeat leaves the State File byte-identical", async () => {
