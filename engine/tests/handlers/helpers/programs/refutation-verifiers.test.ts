@@ -4,17 +4,20 @@ import { afterEach, describe, expect, it } from "vitest";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { buildContextPacket, encodeByteSection } from "../../../../src/core/context-packets";
 import { CURRENT_PI_CATALOG, currentProfileBindings, type PiBinding } from "../../../../src/core/model-profiles";
-import { parseAgentRosterSlot, type AgentRequestAuthority, type AgentRosterSlot } from "../../../../src/core/orchestration-contract";
+import { parseAgentRosterSlot, type AgentRequestAuthority, type AgentRosterSlot, type SpawnRequest } from "../../../../src/core/orchestration-contract";
 import { parseRefutationPanelAuthority, type RefutationPanelAuthority } from "../../../../src/core/panel-authority";
 import { decideRefutationVerifiers, type RefutationVerifierPlan } from "../../../../src/core/refutation-verifiers";
 import { parseWaveFindingId, type BriefFinding, type ReviewLens } from "../../../../src/core/review-panel";
 import { publicationFile, publicationResolver, refutationBatchEffectId } from "../../../../src/handlers/helpers/programs/durable-requests";
 import { appendRefutationRejection, executableRefutationRequests, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from "../../../../src/handlers/helpers/programs/refutation-requests";
 import { frameText, refutationRetryAppendixFrame } from "../../../../src/core/reviewer-retry";
+import { STANDALONE_REVIEW_CONTEXT_MARKER } from "../../../../src/core/review-output";
 import { prepareRefutationVerifiers } from "../../../../src/handlers/helpers/programs/refutation-verifiers";
 import { publishLegacyInitialBatch } from "../../../../src/handlers/helpers/programs/request-publication";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { RETIRED_REFUTATION_PI_BINDING as RETIRED } from "../../../fixtures/local-pi-binding";
+import { value } from "../../../fixtures/parse-result";
+import { nativeLegacyRepository, startNativeLegacyReviewIn } from "../../../fixtures/standalone-native-history";
 
 /**
  * The shell step reads the panel's record — the checkpoint the caller holds,
@@ -88,12 +91,14 @@ function recordedOn(panel: RefutationPanelAuthority, pi: PiBinding): RefutationP
 const bindings = (slots: readonly AgentRosterSlot[]) =>
   slots.flatMap(({ attempts }) => attempts.map(({ harnessBinding }) => harnessBinding.pi));
 
-/** Publish `panel`'s attempt-1 batch under the fixture label, as a program's first emission does. */
-async function publishAttemptOne(handle: RunDirHandle, panel: RefutationPanelAuthority): Promise<void> {
+/** Publish `panel`'s attempt-1 batch under the fixture label, as a program's
+ *  first emission does, returning the requests it published. */
+async function publishAttemptOne(handle: RunDirHandle, panel: RefutationPanelAuthority): Promise<readonly SpawnRequest[]> {
   const prepared = decideRefutationVerifiers({ ...PANEL, runId: handle.runId }, { kind: "checkpointed-panel", panel });
   if (!prepared.ok) throw new Error(prepared.error.message);
   const published = await publishLegacyInitialBatch(handle, prepared.value.inputs, prepared.value.packets, LABEL);
   if (!published.ok) throw new Error(published.message);
+  return published.requests;
 }
 
 describe("prepareRefutationVerifiers: the record the shell reads", () => {
@@ -205,5 +210,53 @@ describe("a re-issued refutation retry names its journaled rejection", () => {
     await appendRefutationRejection(handle, retry.authority, PANEL_REJECTION);
     const observed = await observedRefutationRetryDiagnostics(handle, [retry]);
     expect(observed).toEqual({ ok: true, value: new Map([[retry.authority.requestId, PANEL_REJECTION]]) });
+  });
+});
+
+/**
+ * A drive hands its panel's reissued attempt-1 requests and its retries to
+ * `executableRefutationRequests`, whose render reads the run's registration:
+ * on a genuine standalone run every such task carries the standalone marker,
+ * and on a Wave run none does. The drive passes no class of its own.
+ */
+describe("a panel's reissued and retried verifier tasks carry their run's class", () => {
+  const PANEL_REJECTION = "refutation verdict is not valid JSON: unexpected token at position 1";
+
+  /** A genuine archived standalone review: the production preparation's own
+   *  frozen standalone program, registered over a fresh Git project. */
+  async function standaloneRunDirectory(): Promise<RunDirHandle> {
+    const project = nativeLegacyRepository("refutation-panel-class");
+    cleanup.push(project);
+    const runsRoot = canonicalTempDir("loom-refutation-standalone-");
+    cleanup.push(runsRoot);
+    const handle = value(createRunDirectory(runsRoot, "run.refutation-standalone"));
+    await startNativeLegacyReviewIn(project, handle);
+    return handle;
+  }
+
+  /** The panel's attempt-1 requests, as a resume reissues them, followed by
+   *  one verifier's journaled attempt-2 retry, rendered as one batch. */
+  async function panelTasks(handle: RunDirHandle): Promise<readonly Readonly<SpawnRequest & { task: string }>[]> {
+    const prepared = prepareRefutationVerifiers({ handle, label: LABEL, checkpointed: null }, PANEL);
+    const reissues = await publishAttemptOne(handle, prepared.refutationAuthority);
+    const retry = await recoverOrPublishRefutationRetry(
+      handle, prepared.retryInputs[0].input.authority, prepared.retryInputs, publicationResolver(handle), LABEL,
+    );
+    if (!retry.ok) throw new Error(retry.message);
+    await appendRefutationRejection(handle, retry.request.authority, PANEL_REJECTION);
+    const diagnostics = value(await observedRefutationRetryDiagnostics(handle, [retry.request]));
+    const tasks = executableRefutationRequests(handle, [...reissues, retry.request], diagnostics);
+    expect(tasks.map(({ authority }) => authority.attempt)).toEqual([...reissues.map(() => 1), 2]);
+    return tasks;
+  }
+
+  it("standalone panel reissue and retry tasks carry the marker", async () => {
+    const tasks = await panelTasks(await standaloneRunDirectory());
+    for (const { task } of tasks) expect(task.startsWith(`${STANDALONE_REVIEW_CONTEXT_MARKER}\n`)).toBe(true);
+  }, 60_000);
+
+  it("a Wave run's panel reissue and retry tasks do not", async () => {
+    const tasks = await panelTasks(await registeredRunDirectory());
+    for (const { task } of tasks) expect(task).not.toContain(STANDALONE_REVIEW_CONTEXT_MARKER);
   });
 });

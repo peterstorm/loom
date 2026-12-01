@@ -6,22 +6,31 @@
  * reserved lifecycle gates read it to keep a Standalone Review's children out of
  * an active TaskGraph (ADR-0024/ADR-0067).
  *
- * So the render reads the run's registration once, for EVERY task, and fails
- * closed when the run cannot prove its program — including for extraction-only
- * requests, which used to render without reading it at all. These tests pin the
+ * So every request, extraction-only included, reads the run's registration, and
+ * the render fails closed when the run cannot prove its program: the marker is a
+ * lifecycle fact, so an extraction-only request is not a weaker case. A batch of
+ * one run's requests is classified from one read. These tests pin the
  * derivation on real run directories: one request rendered under two runs (the
  * marker is the only byte the run contributes), a genuine standalone issuance,
- * and the three ways a run can fail to prove its program.
+ * the three ways a run can fail to prove its program, and the one read a batch
+ * makes.
  */
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import { parseRegisteredFacadeProgram, type RegisteredFacadeProgram } from "../../../../src/handlers/helpers/programs/registration";
-import { renderIssuedRequestTask } from "../../../../src/handlers/helpers/programs/spawn-task";
+import {
+  renderExtractionOnlyBatch,
+  renderIssuedRequestBatch,
+  renderIssuedRequestHead,
+  renderIssuedRequestHeads,
+  renderIssuedRequestTask,
+} from "../../../../src/handlers/helpers/programs/spawn-task";
 import { parseStandaloneDispositionStartBytes, registerStandaloneDisposition } from "../../../../src/core/standalone-disposition-machine";
 import { prepareStandaloneLineageSource } from "../../../../src/core/standalone-review";
 import { standaloneOriginReference } from "../../../../src/core/standalone-finding-origin";
 import { parseSecurityFindings } from "../../../../src/core/security-findings";
+import { STANDALONE_REVIEW_CONTEXT_MARKER } from "../../../../src/core/review-output";
 import { parseAuditReference, planVerificationStart, registerSecurityVerification } from "../../../../src/core/security-verification";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
@@ -31,7 +40,7 @@ import { nativeLegacyRepository, startNativeLegacyReviewIn } from "../../../fixt
 import { standaloneFixture } from "../../../fixtures/standalone-remediation-authority";
 import { aConfirmedFinding } from "../../../security/fixtures";
 
-const MARKER = "LOOM_REVIEW_CONTEXT: standalone";
+const MARKER = STANDALONE_REVIEW_CONTEXT_MARKER;
 
 /** A render with its own run directory elided, so two runs' texts compare on
  *  everything that is not run identity. */
@@ -209,7 +218,7 @@ describe("the run's registered program decides the issued task's class", () => {
       handle, authority: reviewerAuthority("wave-gate", "request:route-wave-reviewer"), emissionAuthority: null,
     }));
     // Both arms refuse with the SAME words: an extraction-only request is not a
-    // weaker case, because the class it no longer carries is a lifecycle fact.
+    // weaker case, because its class is a lifecycle fact read from the run.
     expect(eligible).toBe(ineligible);
     if (prefix.endsWith(": ")) {
       expect(ineligible.startsWith(prefix)).toBe(true);
@@ -217,5 +226,83 @@ describe("the run's registered program decides the issued task's class", () => {
     } else {
       expect(ineligible).toBe(prefix);
     }
+  });
+
+  // An emission-eligible reviewer request is issued only under a review program:
+  // every other registered kind refuses it with the bootstrap refusal, while the
+  // same run still renders an ineligible request.
+  it.each(["security-verification", "remediation", "standalone-disposition"] as const)(
+    "refuses an emission-eligible reviewer request on a %s run, which is not a review program",
+    async (kind) => {
+      const handle = await PROGRAM_RUNS[kind]();
+      const reviewer = reviewerAuthority("wave-gate", "request:route-non-review-reviewer");
+      expect(refusal(() => renderIssuedRequestTask({ handle, authority: reviewer, emissionAuthority: null })))
+        .toBe("reviewer bootstrap requires parsed program registration");
+      expect(renderIssuedRequestTask({ handle, authority: judge, emissionAuthority: null }).task).not.toContain(MARKER);
+    },
+    60_000,
+  );
+});
+
+describe("a batch of one run's requests is classified from one read of its registration", () => {
+  /** `handle`, with every read of its program registration counted. */
+  const countingRegistrationReads = (handle: RunDirHandle): Readonly<{ handle: RunDirHandle; reads: () => number }> => {
+    let reads = 0;
+    return Object.freeze({
+      handle: Object.freeze({
+        ...handle,
+        readProgramRegistration: (maximumBytes?: number) => {
+          reads += 1;
+          return handle.readProgramRegistration(maximumBytes);
+        },
+      }),
+      reads: () => reads,
+    });
+  };
+
+  const judges = [1, 2, 3].map((ordinal) => catalogAuthority({
+    role: "arch-judge-agent", program: "refutation-panel",
+    requestId: `request:route-batch-judge-${ordinal}`, slotId: `slot:route-batch-judge-${ordinal}`,
+  }));
+
+  it("reads the registration once for a whole batch, and renders each request as its single render does", async () => {
+    const counted = countingRegistrationReads(await waveRun());
+    const batch = renderIssuedRequestBatch(counted.handle, judges.map((authority) => ({ authority, emissionAuthority: null })));
+    expect(counted.reads()).toBe(1);
+
+    const singles = judges.map((authority) => renderIssuedRequestTask({ handle: counted.handle, authority, emissionAuthority: null }));
+    expect(counted.reads()).toBe(1 + judges.length);
+    expect(batch).toEqual(singles);
+  });
+
+  it("classifies a standalone run's batch from that one read: every head and task carries the marker", async () => {
+    const { handle } = await standaloneRun();
+    const counted = countingRegistrationReads(handle);
+    const heads = renderIssuedRequestHeads(counted.handle, judges.map((authority) => ({ authority, emissionAuthority: null })));
+    const tasks = renderExtractionOnlyBatch(counted.handle, judges.map((authority) => ({ authority })));
+    expect(counted.reads()).toBe(2);
+    for (const { task } of [...heads, ...tasks]) expect(task.startsWith(`${MARKER}\n`)).toBe(true);
+  });
+
+  it("reads nothing for an empty batch, and refuses a non-empty one on an unreadable registration", () => {
+    const handle = unavailableProgramRun();
+    expect(renderIssuedRequestBatch(handle, [])).toEqual([]);
+    expect(refusal(() => renderIssuedRequestBatch(handle, [{ authority: judges[0], emissionAuthority: null }])))
+      .toMatch(/^reviewer bootstrap registration is unavailable: /);
+  });
+
+  it("takes no program from its caller: every render entry point names the run and its requests only", () => {
+    // Pi's dispatch re-renders through `renderIssuedRequestHead`; no entry point
+    // can be handed a program, so the class it compares against is always the
+    // registration's.
+    expectTypeOf<keyof Parameters<typeof renderIssuedRequestHead>[0]>()
+      .toEqualTypeOf<"handle" | "authority" | "emissionAuthority">();
+    expectTypeOf<Parameters<typeof renderIssuedRequestBatch>[0]>().toEqualTypeOf<RunDirHandle>();
+    expectTypeOf<keyof Parameters<typeof renderIssuedRequestBatch>[1][number]>()
+      .toEqualTypeOf<"authority" | "emissionAuthority" | "appendix">();
+    expectTypeOf<keyof Parameters<typeof renderIssuedRequestHeads>[1][number]>()
+      .toEqualTypeOf<"authority" | "emissionAuthority">();
+    expectTypeOf<keyof Parameters<typeof renderExtractionOnlyBatch>[1][number]>()
+      .toEqualTypeOf<"authority" | "appendix">();
   });
 });

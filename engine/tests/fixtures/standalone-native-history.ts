@@ -1,28 +1,23 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { ByteSection, ContextPacket } from "../../src/core/context-packets";
 import type { RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { canonicalTempDir } from "./canonical-temp-dir";
-import { git } from "./git-repository";
+import { committedRepository } from "./git-repository";
 import { value } from "./parse-result";
+
+/** The explicit scope `startNativeLegacyReview` freezes, with the contents a
+ *  fixture repository commits for it. A repository that also serves another
+ *  fixture commits these files beside its own. */
+export const NATIVE_LEGACY_SCOPE_FILES: Readonly<Record<string, string>> = Object.freeze({
+  "src/repair.mjs": "export const repair = 1;\n",
+  "src/types.ts": "export type Fixture = string;\n",
+  "README.md": "# Fixture\n",
+});
 
 /** A repository the native legacy fixture can freeze: the explicit scope's three
  *  files, committed. Run a preparation with this repository as the process cwd —
  *  it reads HEAD from the ambient repository. */
 export function nativeLegacyRepository(suffix: string): string {
-  const root = canonicalTempDir(`loom-native-legacy-${suffix}-`);
-  for (const [path, text] of [
-    ["src/repair.mjs", "export const repair = 1;\n"],
-    ["src/types.ts", "export type Fixture = string;\n"],
-    ["README.md", "# Fixture\n"],
-  ] as const) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-  git(root, ["init", "-q"]);
-  git(root, ["add", "-A"]);
-  git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture legacy scope"]);
-  return root;
+  return committedRepository(canonicalTempDir(`loom-native-legacy-${suffix}-`), NATIVE_LEGACY_SCOPE_FILES, "fixture legacy scope");
 }
 
 /** `startNativeLegacyReview` with `repository` (a `nativeLegacyRepository`) as
@@ -56,7 +51,7 @@ export async function startNativeLegacyReview(handle: RunDirHandle, extraFixedCo
   const history = await import("./standalone-reviewer-protocol");
   const machine = await import("../../src/core/standalone-review");
   const checkpoint = await import("../../src/core/standalone-review-checkpoint");
-  const scope = ["src/repair.mjs", "src/types.ts", "README.md"];
+  const scope = Object.keys(NATIVE_LEGACY_SCOPE_FILES);
   const head = changedPaths.gitText(["rev-parse", "HEAD"], "refuse");
   const source = standaloneRequests.frozenScopeSection(scope, head);
   const contexts: ContextPacket[] = [];

@@ -21,7 +21,7 @@ import type { ContextPacket, StandaloneReviewerContextPacketV3 } from '../../../
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { parseRegisteredFacadeProgram, type FacadeRegistrationParse, type RegisteredReviewProgram } from './registration';
 import { publicationFile } from './durable-requests';
-import { renderIssuedRequestHead } from './spawn-task';
+import { renderIssuedRequestHeads } from './spawn-task';
 import { reviewerEmissionEligible } from '../../../core/reviewer-emission-route';
 import type { FacadePublishedSpawnBatch } from './program-result';
 
@@ -86,17 +86,16 @@ async function publishInitialBatch(
   if (!issuance.ok) return { ok: false, message: issuance.error.message };
   const action = spawnBatchAction(issuance.value, requests);
   if (!action.ok) return { ok: false, message: action.error.message };
-  // The action's task is each request's HEAD (`renderIssuedRequestHead`): for
-  // an attempt-1 batch that IS the complete issued task (nothing follows the
-  // render), and for an attempt-2 retry publication it is the provisional head
-  // the retry facade replaces with its appendix render before dispatch — never
-  // a dispatchable attempt-2 task itself.
+  // The action's task is each request's HEAD (`renderIssuedRequestHeads`, one
+  // read of the run's program for the whole batch): for an attempt-1 batch that
+  // IS the complete issued task (nothing follows the render), and for an
+  // attempt-2 retry publication it is the provisional head the retry facade
+  // replaces with its appendix render before dispatch — never a dispatchable
+  // attempt-2 task itself.
+  const heads = renderIssuedRequestHeads(handle, action.value.requests.map(({ authority }) => ({ authority, emissionAuthority })));
   return { ok: true, requests: action.value.requests, action: Object.freeze({
     ...action.value,
-    requests: Object.freeze(action.value.requests.map((request) => Object.freeze({
-      ...request,
-      task: renderIssuedRequestHead({ handle, authority: request.authority, emissionAuthority }).task,
-    }))),
+    requests: Object.freeze(action.value.requests.map((request, index) => Object.freeze({ ...request, task: heads[index].task }))),
   }) };
 }
 

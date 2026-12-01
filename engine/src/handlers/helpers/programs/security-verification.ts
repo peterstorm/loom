@@ -59,7 +59,7 @@ import { describeCause } from "../../../utils/describe-cause";
 import { durableCaptureRejection, durablePublishedReceipt, durableRefutationRequests, publicationResolver, refutationBatchEffectId } from "./durable-requests";
 import { recoverOrPublishRefutationRetry } from "./refutation-requests";
 import { publishLegacyInitialBatch } from "./request-publication";
-import { renderExtractionOnlyTask } from "./spawn-task";
+import { renderExtractionOnlyBatch } from "./spawn-task";
 import type { RetryAppendix } from "../../../core/issued-request-task";
 import { failed, type FacadeDriveResult, type FacadeSpawnRequest, type ProgramParse } from "./program-result";
 
@@ -333,29 +333,27 @@ function completedResult(
 
 // --- The driver ---
 
-/** One spawn task: the extraction-only render, plus `appendixText`'s retry
- *  block. The appendix is a value, and the awaiting union has already made a
+/** One owed verifier spawn: the request and the retry appendix it carries. */
+type OwedSpawn<R> = Readonly<{ request: R; appendix: RetryAppendix }>;
+
+/** The spawn tasks of one batch: each request's extraction-only render, under
+ *  one read of the run's program, plus `appendixText`'s retry block. The
+ *  appendix is a value, and the awaiting union has already made a
  *  diagnostic-less attempt-2 retry unrepresentable, so this function cannot be
  *  handed a retry with nothing to say. */
-function verifierTask(handle: RunDirHandle, authority: AgentRequestAuthority, appendix: RetryAppendix): string {
-  return renderExtractionOnlyTask({
-    handle,
-    authority,
-    appendix,
-  }).task;
+function spawnRequests<R extends Readonly<{ authority: AgentRequestAuthority; context: SpawnRequest["context"] }>>(
+  handle: RunDirHandle, owed: readonly OwedSpawn<R>[],
+): readonly (R & FacadeSpawnRequest)[] {
+  const spawns = renderExtractionOnlyBatch(handle, owed.map(({ request, appendix }) => ({ authority: request.authority, appendix })));
+  return Object.freeze(owed.map(({ request }, index) => Object.freeze({ ...request, task: spawns[index].task })));
 }
-
-const spawnRequest = <R extends Readonly<{ authority: AgentRequestAuthority; context: SpawnRequest["context"] }>>(
-  handle: RunDirHandle, request: R, appendix: RetryAppendix,
-): R & FacadeSpawnRequest =>
-  Object.freeze({ ...request, task: verifierTask(handle, request.authority, appendix) });
 
 /** Publish the attempt-1 batch and emit it with verifier tasks. */
 async function publishFirstBatch(handle: RunDirHandle, slots: readonly PreparedSlot[]): Promise<FacadeDriveResult> {
   const published = await publishLegacyInitialBatch(handle, slots.map(({ first }) => first.input), slots.map(({ first }) => first.packet), LABEL);
   if (!published.ok) return failed(published.message);
   return { ok: true, action: { ...published.action,
-    requests: Object.freeze(published.action.requests.map((request) => spawnRequest(handle, request, { kind: "none" }))) } };
+    requests: spawnRequests(handle, published.action.requests.map((request) => ({ request, appendix: { kind: "none" } }))) } };
 }
 
 /** Emit every owed spawn: an attempt-1 request from its batch, an attempt-2
@@ -365,19 +363,19 @@ async function emitOwedSpawns(
   outcome: Extract<VerificationOutcome, { kind: "awaiting" }>,
 ): Promise<FacadeDriveResult> {
   const resolver = publicationResolver(handle);
-  const owed: FacadeSpawnRequest[] = [];
+  const owed: OwedSpawn<SpawnRequest>[] = [];
   for (const { slot, attempt, diagnostic } of outcome.slots) {
     if (attempt === 1) {
       const request = outcome.requests.find(({ authority }) => authority.requestId === slot.first.input.authority.requestId);
       if (request === undefined) return failed(`verification batch lacks request ${slot.first.input.authority.requestId}`);
-      owed.push(spawnRequest(handle, request, { kind: "none" }));
+      owed.push({ request, appendix: { kind: "none" } });
       continue;
     }
     const retry = await recoverOrPublishRefutationRetry(handle, slot.retry.input.authority, [slot.retry], resolver, LABEL);
     if (!retry.ok) return blocked(handle, [retry.message]);
-    owed.push(spawnRequest(handle, retry.request, { kind: "security-verifier-retry", diagnostic }));
+    owed.push({ request: retry.request, appendix: { kind: "security-verifier-retry", diagnostic } });
   }
-  return { ok: true, action: { kind: "spawn-batch", runId: handle.runId, requests: Object.freeze(owed) } };
+  return { ok: true, action: { kind: "spawn-batch", runId: handle.runId, requests: spawnRequests(handle, owed) } };
 }
 
 const blocked = (handle: RunDirHandle, messages: readonly string[]): FacadeDriveResult => ({

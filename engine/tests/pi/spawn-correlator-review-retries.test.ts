@@ -1,13 +1,11 @@
 /**
  * The Pi extraction-only dispatch of a reviewer RETRY proves the issued task's
  * tail against the run's own durable rejection record (`licensedDispatchAppendix`).
- * The Refutation Panel arm is mirrored in spawn-correlator-admission.test.ts;
- * these are the two words arms that had no dispatch test (loom#258 review,
- * `pr-test-analyzer-4`): a standalone reviewer retry, whose words are the run
- * journal's `standalone-result-rejected` event, and a Wave reviewer retry, whose
- * words are its frozen retry packet's `wave-review-attempt-1-rejection` section.
- * A regression in either arm would strand every retry of that program with no
- * failing test.
+ * The Refutation Panel arm is in spawn-correlator-admission.test.ts; this file
+ * guards the other two words arms: a standalone reviewer retry, whose words come
+ * from the run journal's `standalone-result-rejected` event, and a Wave reviewer
+ * retry, whose words come from its frozen `wave-review-attempt-1-rejection`
+ * section. A regression in either arm would strand every retry of that program.
  *
  * Each arm has the refutation mirror's three cases: the issued retry dispatches
  * verbatim; a retry the run holds no rejection record for is refused with no
@@ -17,7 +15,6 @@
  * retry by `waveRequests` and `deriveWaveAttemptTwo` — so the bytes under test
  * are the bytes the engine publishes.
  */
-import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -41,7 +38,7 @@ import { piSpawnRosterId } from "../../../pi/tool-input";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { withEnvOverlay } from "../fixtures/env-overlay";
 import { FIXTURE_CLAUDE_CODE_SESSION_ID, parentAnnouncement } from "../fixtures/facade-parent";
-import { git } from "../fixtures/git-repository";
+import { committedRepository } from "../fixtures/git-repository";
 import { value } from "../fixtures/parse-result";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 
@@ -70,13 +67,9 @@ async function inRepository<T>(repository: string, operation: () => Promise<T>):
 /** A committed repository whose `src/a.ts` the review scopes, with an
  *  uncommitted change so the frozen diff is not empty. */
 function reviewedRepository(prefix: string): string {
-  const root = canonicalTempDir(prefix);
+  const root = committedRepository(canonicalTempDir(prefix), { "src/a.ts": "export const a = 1;\n" }, "fixture baseline");
   roots.push(root);
-  mkdirSync(join(root, "src"), { recursive: true });
   mkdirSync(join(root, "runs"));
-  writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n");
-  for (const args of [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"],
-    ["add", "src/a.ts"], ["commit", "-qm", "fixture baseline"]]) git(root, args);
   writeFileSync(join(root, "src", "a.ts"), "export const a = 2;\n");
   return root;
 }
@@ -201,12 +194,8 @@ describe("Pi dispatches a Wave reviewer retry only against its frozen retry pack
    *  packet's rejection section, or no section at all when `reason` is null
    *  (a retry packet that predates it). */
   async function waveRetry(run: string, reason: string | null): Promise<Readonly<{ staged: IssuedRetry; render: () => string }>> {
-    const repository = canonicalTempDir("loom-wave-retry-dispatch-");
+    const repository = committedRepository(canonicalTempDir("loom-wave-retry-dispatch-"), { "source.ts": "export const fixture = 1;\n" });
     roots.push(repository);
-    writeFileSync(join(repository, "source.ts"), "export const fixture = 1;\n");
-    execFileSync("git", ["init", "-q"], { cwd: repository });
-    execFileSync("git", ["add", "-A"], { cwd: repository });
-    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], { cwd: repository });
     const runsRoot = canonicalTempDir("loom-wave-retry-runs-");
     roots.push(runsRoot);
     const handle = value(createRunDirectory(runsRoot, run));

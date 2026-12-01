@@ -8,11 +8,10 @@
  * render decides from that state, never which port it happens to read first.
  *
  * Every render reads the run's program (it is the task's standalone
- * classification), so no handle here is program-less: the arms that used to
- * render an ineligible request against an empty run register the program they
- * render under, and the fail-closed arms pin the bootstrap refusals that
- * program-less or unreadable runs raise for EVERY request. Which program kind
- * paints the marker is spawn-task-route.test.ts's table.
+ * classification), so every arm that renders registers the program it renders
+ * under, and the fail-closed arms pin the bootstrap refusals that program-less
+ * or unreadable runs raise for EVERY request. Which program kind paints the
+ * marker is spawn-task-route.test.ts's table.
  * The real facade CLI program paths are emission-program-path.integration.test.ts.
  */
 import { rmSync, writeFileSync } from "node:fs";
@@ -23,7 +22,7 @@ import { issuedRequestInstruction } from "../../../../src/core/issued-request-ta
 import { frameText, refutationRetryAppendixFrame } from "../../../../src/core/reviewer-retry";
 import { REVIEWER_PROTOCOL_V2 } from "../../../../src/core/reviewer-contract";
 import { type RegisteredWaveGateProgram } from "../../../../src/core/wave-gate-program";
-import { renderIssuedRequestTask } from "../../../../src/handlers/helpers/programs/spawn-task";
+import { renderIssuedRequestBatch, renderIssuedRequestTask } from "../../../../src/handlers/helpers/programs/spawn-task";
 import { type RegisteredStandaloneProgram } from "../../../../src/handlers/helpers/programs/registration";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
@@ -151,6 +150,19 @@ describe("program-path emission authority join (T6)", () => {
       handle: unreadableRegistrationRun(), authority: waveReviewer, emissionAuthority: standaloneV2Registration,
     }).task);
     expect(waveMessage).toContain("not the request's wave-gate program");
+  });
+
+  it("refuses a foreign supplied authority anywhere in a batch before the batch's one registration read (AD-7)", () => {
+    // The batch's first request is valid, so a batch that read the registration
+    // before guarding its second request would refuse with the bootstrap words.
+    const judge = catalogAuthority({
+      role: "arch-judge-agent", program: "refutation-panel", requestId: "request:batch-judge", slotId: "slot:batch-judge",
+    });
+    const message = mustThrow(() => renderIssuedRequestBatch(unreadableRegistrationRun(), [
+      { authority: judge, emissionAuthority: null },
+      { authority: standaloneReviewer, emissionAuthority: waveV2Registration },
+    ]).map(({ task }) => task).join("\n"));
+    expect(message).toContain("not the request's standalone-review program");
   });
 
   it("refuses a supplied authority whose issued protocol diverges from the durable registration (FR-012)", async () => {

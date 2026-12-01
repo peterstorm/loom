@@ -41,7 +41,8 @@ import {
   PI_EXTENSION_RUNTIME_ROOT_ENV,
 } from "../src/runtime-compatibility";
 import { preI6DefaultVerificationManifest } from "../src/core/verification-manifest";
-import { startNativeLegacyReview } from "./fixtures/standalone-native-history";
+import { NATIVE_LEGACY_SCOPE_FILES, startNativeLegacyReview } from "./fixtures/standalone-native-history";
+import { committedRepository } from "./fixtures/git-repository";
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
 
@@ -270,13 +271,7 @@ async function withTaskGraphRepository(
   const previous = process.env.LOOM_STATE_PATH;
   try {
     // Ignored like the live checkout's, so the graph's own writes are never Task bytes.
-    for (const [path, bytes] of Object.entries({ ".gitignore": ".claude/state/\n", ...tracked })) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), bytes);
-    }
-    execFileSync("git", ["init", "-q"], { cwd: root });
-    execFileSync("git", ["add", "-A"], { cwd: root });
-    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], { cwd: root });
+    committedRepository(root, { ".gitignore": ".claude/state/\n", ...tracked });
     mkdirSync(dirname(repositoryStatePath), { recursive: true });
     process.env.LOOM_STATE_PATH = repositoryStatePath;
     await body({ root, statePath: repositoryStatePath });
@@ -434,16 +429,11 @@ async function piCaptureRun(
   // publication authority; a generic self-hashed context is not issuance. One
   // repository backs both arms: the standalone roster's frozen scope reads its
   // files, and the Wave reviewer's packet observes its diffs.
-  const repository = join(temp, `capture-source-${runSuffix}`);
-  mkdirSync(join(repository, "src"), { recursive: true });
-  writeFileSync(join(repository, "source.ts"), "export const fixture = 1;\n");
-  writeFileSync(join(repository, "source2.ts"), "export const second = 2;\n");
-  writeFileSync(join(repository, "src", "repair.mjs"), "export const repair = 1;\n");
-  writeFileSync(join(repository, "src", "types.ts"), "export type Fixture = string;\n");
-  writeFileSync(join(repository, "README.md"), "# Fixture\n");
-  execFileSync("git", ["init", "-q"], { cwd: repository });
-  execFileSync("git", ["add", "-A"], { cwd: repository });
-  execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], { cwd: repository });
+  const repository = committedRepository(join(temp, `capture-source-${runSuffix}`), {
+    ...NATIVE_LEGACY_SCOPE_FILES,
+    "source.ts": "export const fixture = 1;\n",
+    "source2.ts": "export const second = 2;\n",
+  });
   const previousCwd = process.cwd();
   try {
     process.chdir(repository);
