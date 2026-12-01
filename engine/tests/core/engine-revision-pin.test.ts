@@ -9,7 +9,8 @@ import {
   engineRevisionOf,
   engineRevisionPinAtPopulation,
   populationEngineRevision,
-  engineRevisionWriteRefusal,
+  engineRevisionMismatch,
+  renderEngineRevisionWriteRefusal,
   isEngineRevision,
   isSelfHosted,
   MAX_ENGINE_REVISION_REASON_LENGTH,
@@ -56,19 +57,35 @@ describe("the pin population records", () => {
   });
 });
 
-describe("engineRevisionWriteRefusal", () => {
+describe("engineRevisionMismatch and its refusal", () => {
   it("lets the pinned revision write, and refuses any other with the adoption command", () => {
     const pinned = graph(engineRevisionPinAtPopulation(REV_A, false));
-    expect(engineRevisionWriteRefusal(pinned, REV_A)).toBeNull();
-    const refusal = engineRevisionWriteRefusal(pinned, REV_B);
+    expect(engineRevisionMismatch(pinned, REV_A)).toBeNull();
+    const mismatch = engineRevisionMismatch(pinned, REV_B);
+    expect(mismatch).toEqual({ pinned: REV_A, running: REV_B });
+    const refusal = renderEngineRevisionWriteRefusal(mismatch!);
     expect(refusal).toContain(`pinned to Loom engine revision ${REV_A}`);
     expect(refusal).toContain(`the running engine is ${REV_B}`);
     expect(refusal).toContain("helper orchestration adopt-engine-revision");
   });
 
   it("never refuses an unpinned or self-hosted graph", () => {
-    expect(engineRevisionWriteRefusal(graph(), REV_B)).toBeNull();
-    expect(engineRevisionWriteRefusal(graph(engineRevisionPinAtPopulation(REV_A, true)), REV_B)).toBeNull();
+    expect(engineRevisionMismatch(graph(), REV_B)).toBeNull();
+    expect(engineRevisionMismatch(graph(engineRevisionPinAtPopulation(REV_A, true)), REV_B)).toBeNull();
+  });
+
+  it("property: a mismatch is raised exactly for a graph pinned elsewhere, and names two different revisions (loom#245)", () => {
+    const pins = fc.constantFrom<EngineRevisionPin | undefined>(
+      undefined, engineRevisionPinAtPopulation(REV_A, true), engineRevisionPinAtPopulation(REV_A, false), engineRevisionPinAtPopulation(REV_C, false),
+    );
+    fc.assert(fc.property(pins, fc.constantFrom(REV_A, REV_B), (pin, running) => {
+      const mismatch = engineRevisionMismatch(graph(pin), running);
+      expect(mismatch === null).toBe(pin?.kind !== "pinned" || pin.revision === running);
+      if (mismatch !== null) {
+        expect(mismatch).toEqual({ pinned: pin?.kind === "pinned" ? pin.revision : null, running });
+        expect(mismatch.pinned).not.toBe(mismatch.running);
+      }
+    }));
   });
 });
 
@@ -79,7 +96,7 @@ describe("adoptEngineRevision", () => {
       schemaVersion: 1, kind: "pinned", revision: REV_B,
       adoptions: [{ from: REV_A, to: REV_B, reason: "the fix for #196 is on main" }],
     });
-    expect(engineRevisionWriteRefusal(moved, REV_B)).toBeNull();
+    expect(engineRevisionMismatch(moved, REV_B)).toBeNull();
   });
 
   it("gives an unpinned graph its first pin", () => {
@@ -110,7 +127,7 @@ describe("adoptEngineRevision", () => {
       }
       const reloaded = parseTaskGraph(JSON.parse(JSON.stringify(state)));
       expect(reloaded.ok, reloaded.ok ? "" : reloaded.error).toBe(true);
-      expect(engineRevisionWriteRefusal(state, moves.at(-1) ?? REV_A)).toBeNull();
+      expect(engineRevisionMismatch(state, moves.at(-1) ?? REV_A)).toBeNull();
     }));
   });
 });

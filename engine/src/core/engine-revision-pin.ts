@@ -80,15 +80,30 @@ export function populationEngineRevision(
 }
 
 /**
- * Why the running engine may not persist `state`, or null when it may: the
- * graph is pinned to a different revision. An unpinned (pre-pin) or
- * self-hosted graph is never refused.
+ * A graph pinned to one engine revision, met by another: both revisions, as
+ * data (loom#245). The two always differ: `engineRevisionMismatch` mints one
+ * only then, and the refusal note's parse rejects equal revisions.
  */
-export function engineRevisionWriteRefusal(state: Pick<TaskGraph, "engine_revision">, runningRevision: string): string | null {
+export type EngineRevisionMismatch = Readonly<{ pinned: EngineRevision; running: EngineRevision }>;
+
+/**
+ * The mismatch that forbids the running engine to persist `state`, or null
+ * when it may: the graph is pinned to a different revision. An unpinned
+ * (pre-pin) or self-hosted graph is never refused.
+ */
+export function engineRevisionMismatch(
+  state: Pick<TaskGraph, "engine_revision">,
+  runningRevision: EngineRevision,
+): EngineRevisionMismatch | null {
   const pin = state.engine_revision;
   if (pin === undefined || pin.kind === "self-hosted" || pin.revision === runningRevision) return null;
+  return freeze({ pinned: pin.revision, running: runningRevision });
+}
+
+/** The refusal a mismatch raises at the State File's write boundary. */
+export function renderEngineRevisionWriteRefusal({ pinned, running }: EngineRevisionMismatch): string {
   return [
-    `This TaskGraph is pinned to Loom engine revision ${pin.revision}, but the running engine is ${runningRevision};`,
+    `This TaskGraph is pinned to Loom engine revision ${pinned}, but the running engine is ${running};`,
     "nothing was written. The plugin checkout changed under a live orchestration.",
     "Restore the engine the run was pinned to, or continue on this one with",
     "`helper orchestration adopt-engine-revision --reason \"<why this engine>\"` (recorded in the graph).",
