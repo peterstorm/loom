@@ -17,6 +17,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { parseReviewPath, type ReviewPath } from "../../src/core/review-packet";
 import {
+  NO_TEST_SUPPORT_REACH,
   resolveTestSupportReach,
   testSupportQuery,
   type JavaTestTree,
@@ -55,32 +56,34 @@ const path = (raw: string): ReviewPath => value(parseReviewPath(raw));
 const tree = (files: Readonly<Record<string, string>> = TREE): JavaTestTree =>
   ({ kind: "read", files: Object.entries(files).map(([raw, text]) => ({ path: path(raw), text })) });
 
-function query(...paths: string[]): TestSupportQuery {
-  const found = testSupportQuery(JAVA, paths);
-  if (found === null) throw new Error(`no support file among ${paths.join(", ")}`);
+const paths = (...raw: string[]): readonly ReviewPath[] => raw.map(path);
+
+function query(...raw: string[]): TestSupportQuery {
+  const found = testSupportQuery(JAVA, paths(...raw));
+  if (found === null) throw new Error(`no support file among ${raw.join(", ")}`);
   return found;
 }
 
 describe("testSupportQuery", () => {
   it("names a changed fixture under src/test/java that the classification does not call a test, with its root", () => {
-    expect(testSupportQuery(JAVA, [NOC_STUB, "svc/src/main/java/dk/acme/Ledger.java", HARNESS_TEST])).toMatchObject({
+    expect(testSupportQuery(JAVA, paths(NOC_STUB, "svc/src/main/java/dk/acme/Ledger.java", HARNESS_TEST))).toMatchObject({
       support: [{ path: NOC_STUB, identity: { simpleName: "NocStub", root: { modulePrefix: "svc", sourceRoot: "test" } } }],
       roots: [ROOT],
     });
   });
 
   it("is null when no changed file is test support: test files, production Java, non-Java", () => {
-    expect(testSupportQuery(JAVA, [HARNESS_TEST, ROUTING_IT, "svc/src/main/java/dk/acme/Ledger.java", "svc/src/test/resources/a.json"])).toBeNull();
+    expect(testSupportQuery(JAVA, paths(HARNESS_TEST, ROUTING_IT, "svc/src/main/java/dk/acme/Ledger.java", "svc/src/test/resources/a.json"))).toBeNull();
   });
 
   it("is null under a classification that cannot call a .java file a test, or with none frozen", () => {
-    expect(testSupportQuery(frozen([".test.ts"]), [NOC_STUB])).toBeNull();
-    expect(testSupportQuery(frozen(null), [NOC_STUB])).toBeNull();
-    expect(testSupportQuery(undefined, [NOC_STUB])).toBeNull();
+    expect(testSupportQuery(frozen([".test.ts"]), paths(NOC_STUB))).toBeNull();
+    expect(testSupportQuery(frozen(null), paths(NOC_STUB))).toBeNull();
+    expect(testSupportQuery(undefined, paths(NOC_STUB))).toBeNull();
   });
 
   it("lists each distinct test source root once, sorted, a root-level module included", () => {
-    expect(testSupportQuery(JAVA, [NOC_STUB, "src/test/java/a/Fixture.java", HARNESS])?.roots).toEqual(["src/test/java", ROOT]);
+    expect(testSupportQuery(JAVA, paths(NOC_STUB, "src/test/java/a/Fixture.java", HARNESS))?.roots).toEqual(["src/test/java", ROOT]);
   });
 });
 
@@ -89,33 +92,54 @@ describe("resolveTestSupportReach", () => {
 
   it("loom#264: a changed fixture runs through the tests that reach it, transitively through the harness", () => {
     const reach = resolveTestSupportReach(query(NOC_STUB, TIMINGS), trees(tree()));
-    expect(reach.get(NOC_STUB)).toEqual({ kind: "reached", tests: [HARNESS_TEST] });
+    expect(reach(path(NOC_STUB))).toEqual({ kind: "reached", tests: [HARNESS_TEST] });
     // A static import reaches too, and the tests are sorted.
-    expect(reach.get(TIMINGS)).toEqual({ kind: "reached", tests: [HARNESS_TEST, ROUTING_IT] });
+    expect(reach(path(TIMINGS))).toEqual({ kind: "reached", tests: [HARNESS_TEST, ROUTING_IT] });
   });
 
   it("a support file no test reaches is unreached: it is not run at all", () => {
-    expect(resolveTestSupportReach(query(ORPHAN), trees(tree())).get(ORPHAN)).toEqual({ kind: "unreached" });
+    expect(resolveTestSupportReach(query(ORPHAN), trees(tree()))(path(ORPHAN))).toEqual({ kind: "unreached" });
+  });
+
+  it("a path the query did not hold reads as unresolved: it goes to the runner as itself", () => {
+    expect(resolveTestSupportReach(query(ORPHAN), trees(tree()))(path(NOC_STUB))).toEqual(NO_TEST_SUPPORT_REACH(path(NOC_STUB)));
+    expect(NO_TEST_SUPPORT_REACH(path(NOC_STUB))).toMatchObject({ kind: "unresolved" });
   });
 
   it("a root the shell could not read, or did not read, leaves its support files unresolved, naming why", () => {
-    expect(resolveTestSupportReach(query(NOC_STUB), trees({ kind: "unreadable", reason: "more than 5000 Java files" })).get(NOC_STUB))
+    expect(resolveTestSupportReach(query(NOC_STUB), trees({ kind: "unreadable", reason: "more than 5000 Java files" }))(path(NOC_STUB)))
       .toEqual({ kind: "unresolved", reason: "more than 5000 Java files" });
-    expect(resolveTestSupportReach(query(NOC_STUB), new Map()).get(NOC_STUB))
+    expect(resolveTestSupportReach(query(NOC_STUB), new Map())(path(NOC_STUB)))
       .toEqual({ kind: "unresolved", reason: `${ROOT} was not read` });
   });
 
   it("an unparseable test counts as reaching: running one test too many is the safe side", () => {
     const broken = `${ROOT}/dk/acme/BrokenTest.java`;
     const reach = resolveTestSupportReach(query(ORPHAN), trees(tree({ ...TREE, [broken]: "class BrokenTest { void x( {" })));
-    expect(reach.get(ORPHAN)).toEqual({ kind: "reached", tests: [broken] });
+    expect(reach(path(ORPHAN))).toEqual({ kind: "reached", tests: [broken] });
+  });
+
+  it("PTA-2: a cycle of support files that name each other terminates, and finds the test reaching it", () => {
+    const left = `${FIXTURES}/Left.java`;
+    const right = `${FIXTURES}/Right.java`;
+    const cycleTest = `${ROOT}/dk/acme/acceptance/CycleTest.java`;
+    const cycle = tree({
+      [left]: "package dk.acme.testfixtures.acceptance;\n\npublic final class Left { Right right; }\n",
+      [right]: "package dk.acme.testfixtures.acceptance;\n\npublic final class Right { Left left; }\n",
+      [cycleTest]: "package dk.acme.acceptance;\n\nimport dk.acme.testfixtures.acceptance.Left;\n\nclass CycleTest { Left left; }\n",
+    });
+    const reach = resolveTestSupportReach(query(left, right), trees(cycle));
+    expect(reach(path(left))).toEqual({ kind: "reached", tests: [cycleTest] });
+    expect(reach(path(right))).toEqual({ kind: "reached", tests: [cycleTest] });
   });
 
   it("property: reach is the same whatever order the tree lists its files in", () => {
     const entries = Object.entries(TREE);
+    const support = [NOC_STUB, TIMINGS, ORPHAN];
+    const expected = resolveTestSupportReach(query(...support), trees(tree()));
     fc.assert(fc.property(fc.shuffledSubarray(entries, { minLength: entries.length, maxLength: entries.length }), (shuffled) => {
-      const reordered = resolveTestSupportReach(query(NOC_STUB, TIMINGS, ORPHAN), trees(tree(Object.fromEntries(shuffled))));
-      expect([...reordered]).toEqual([...resolveTestSupportReach(query(NOC_STUB, TIMINGS, ORPHAN), trees(tree()))]);
+      const reordered = resolveTestSupportReach(query(...support), trees(tree(Object.fromEntries(shuffled))));
+      for (const file of support) expect(reordered(path(file))).toEqual(expected(path(file)));
     }));
   });
 });

@@ -2,7 +2,9 @@
  * Unit and property tests for the one stop-check planner (INV-1, AD-9) and
  * the combined plan view (AD-11).
  *
- * `planStopChecks(graph, taskId, changed, NO_TEST_SUPPORT_REACH)` decides both checks. Its
+ * `planStopChecks(graph, taskId, changed, support)` decides both checks. Most
+ * tests below pass NO_TEST_SUPPORT_REACH, and the Test Support Files block
+ * passes real reach. Its
  * acceptance arm must stay the slice-1 acceptance decision, whatever the
  * changed files, and its affected arm forms the runner command only
  * through `affectedRunnerCheck`, over the changed files beneath the runner's
@@ -21,10 +23,15 @@ import {
   AFFECTED_SECTION_HEADING,
   AFFECTED_STOP_CHECK_OFF,
   AFFECTED_TEST_SUPPORT_HEADING,
+  AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX,
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
   MAX_AFFECTED_RUNNER_TIMEOUT_MS,
+  affectedRunnerFiles,
+  selectedChangedFiles,
+  selectedTestSupport,
   type ChangedFilePath,
   type ChangedFiles,
+  type StopChecksPlan,
 } from "../../src/core/affected-stop-check-types";
 import { stopCheckExpectation } from "../../src/core/acceptance-contract/stop-check";
 import {
@@ -97,6 +104,24 @@ const NONE: ChangedFiles = changed();
 
 const nonEmptyOf = <T,>(values: readonly T[]): NonEmpty<T> => values as unknown as NonEmpty<T>;
 
+/** A plan's affected arm with an `on` arm's selections projected through the
+ *  one derivation each reader uses: the runner's files, the changed files that
+ *  go as themselves, and the Test Support Files. */
+function affectedOf(plan: StopChecksPlan) {
+  if (plan.kind !== "known") throw new Error("the fixture Task is known");
+  const { affected } = plan;
+  if (affected.kind === "off") return affected;
+  const { selections, command, reportPath } = affected;
+  return {
+    kind: "on" as const,
+    files: affectedRunnerFiles(command.cwd, selections),
+    changed: selectedChangedFiles(selections),
+    support: selectedTestSupport(selections),
+    command,
+    reportPath,
+  };
+}
+
 function renderedLines(graph: TaskGraph, taskId: string, files: ChangedFiles): readonly string[] {
   const rendering = renderStopChecksPlan(graph, taskId, files, NO_TEST_SUPPORT_REACH);
   if (rendering.kind !== "rendered") throw new Error(`${taskId} is not in the fixture graph`);
@@ -148,17 +173,15 @@ describe("planStopChecks", () => {
     const command = affectedRunnerCheck(graph.verification_manifest!.affectedRunner!, files);
     if (!command.ok) throw new Error("the affected runner forms a command");
 
-    expect(planStopChecks(graph, "T3", changed(...files), NO_TEST_SUPPORT_REACH)).toMatchObject({
-      kind: "known",
-      affected: { kind: "on", files, command: command.value, reportPath: AFFECTED_REPORT },
-    });
+    expect(affectedOf(planStopChecks(graph, "T3", changed(...files), NO_TEST_SUPPORT_REACH)))
+      .toMatchObject({ kind: "on", files, command: command.value, reportPath: AFFECTED_REPORT });
   });
 
   it("filters the changed files to those beneath the runner cwd, and names the rest when none remain", () => {
     const graph = graphOf(bothRunners({ ...AFFECTED_RUNNER, cwd: "engine" }));
 
     const on = planStopChecks(graph, "T3", changed("src/ledger.ts", "engine/src/a.ts", "engineering/b.ts", "engine/tests/a.test.ts"), NO_TEST_SUPPORT_REACH);
-    expect(on).toMatchObject({ kind: "known", affected: { kind: "on", files: ["engine/src/a.ts", "engine/tests/a.test.ts"] } });
+    expect(affectedOf(on)).toMatchObject({ kind: "on", files: ["engine/src/a.ts", "engine/tests/a.test.ts"] });
     if (on.kind === "known" && on.affected.kind === "on") {
       expect(on.affected.command.cwd).toBe("engine");
       expect(on.affected.command.args.slice(-2)).toEqual(["src/a.ts", "tests/a.test.ts"]);
@@ -201,7 +224,7 @@ describe("planStopChecks", () => {
           : command.ok
             ? { kind: "on", files: beneath, changed: beneath, support: [], command: command.value, reportPath: AFFECTED_REPORT }
             : { kind: "off", reason: { kind: "command-refused", errors: command.error.errors } };
-      expect(plan.affected).toEqual(expected);
+      expect(affectedOf(plan)).toEqual(expected);
     }));
   });
 });
@@ -287,7 +310,7 @@ describe("renderStopChecksPlan", () => {
       kind: "known",
       affected: {
         kind: "on",
-        files: ["src/ledger.ts"],
+        selections: [{ kind: "changed", path: "src/ledger.ts" }],
         command: {
           argv: ["vitest", "related", "--run", "--reporter=junit", `--outputFile=${AFFECTED_REPORT}`, "src/ledger.ts"],
           cwd: ".",
@@ -330,7 +353,7 @@ describe("Test Support Files (loom#264, ADR-0111): the affected arm runs the tes
   const HARNESS_TEST = "svc/src/test/java/dk/acme/HarnessTest.java";
   const ROUTING_IT = "svc/src/test/java/dk/acme/RoutingIT.java";
   const asPath = (raw: string): ChangedFilePath => raw as ChangedFilePath;
-  const reach = (entries: Readonly<Record<string, SupportFileReach>>): TestSupportReach => new Map(Object.entries(entries));
+  const reach = (entries: Readonly<Record<string, SupportFileReach>>): TestSupportReach => (path) => entries[path] ?? NO_TEST_SUPPORT_REACH(path);
   const REACHED: SupportFileReach = { kind: "reached", tests: [asPath(HARNESS_TEST), asPath(ROUTING_IT)] };
   const affectedLines = (graph: TaskGraph, files: ChangedFiles, support: TestSupportReach): readonly string[] => {
     const rendering = renderStopChecksPlan(graph, "T3", files, support);
@@ -341,13 +364,20 @@ describe("Test Support Files (loom#264, ADR-0111): the affected arm runs the tes
 
   it("replaces a reached fixture by the tests that reach it, keeping every other changed file, each once", () => {
     const plan = planStopChecks(graphOf(javaRunners()), "T3", changed(LEDGER, NOC_STUB, HARNESS_TEST), reach({ [NOC_STUB]: REACHED }));
+    expect(affectedOf(plan)).toMatchObject({
+      kind: "on",
+      files: [LEDGER, HARNESS_TEST, ROUTING_IT],
+      changed: [LEDGER, HARNESS_TEST],
+      support: [{ path: NOC_STUB, reach: REACHED }],
+    });
+    // The plan holds one selection per changed file, in first-write order: the single source of all three.
     expect(plan).toMatchObject({
-      kind: "known",
       affected: {
-        kind: "on",
-        files: [LEDGER, HARNESS_TEST, ROUTING_IT],
-        changed: [LEDGER, HARNESS_TEST],
-        support: [{ path: NOC_STUB, reach: REACHED }],
+        selections: [
+          { kind: "changed", path: LEDGER },
+          { kind: "test-support", path: NOC_STUB, reach: REACHED },
+          { kind: "changed", path: HARNESS_TEST },
+        ],
       },
     });
     expect(affectedLines(graphOf(javaRunners()), changed(LEDGER, NOC_STUB), reach({ [NOC_STUB]: REACHED }))).toEqual([
@@ -373,22 +403,41 @@ describe("Test Support Files (loom#264, ADR-0111): the affected arm runs the tes
       `    ${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${ORPHAN}`,
     ]);
     // Beside another changed file, an unreached fixture is simply not run.
-    expect(planStopChecks(graph, "T3", changed(LEDGER, ORPHAN), support)).toMatchObject({ affected: { kind: "on", files: [LEDGER] } });
+    expect(affectedOf(planStopChecks(graph, "T3", changed(LEDGER, ORPHAN), support))).toMatchObject({ kind: "on", files: [LEDGER] });
   });
 
   it("runs a fixture whose reach is unresolved, or was never resolved, as itself", () => {
     const graph = graphOf(javaRunners());
     const unresolved: SupportFileReach = { kind: "unresolved", reason: "svc/src/test/java holds more than 5000 Java files" };
-    expect(planStopChecks(graph, "T3", changed(NOC_STUB), reach({ [NOC_STUB]: unresolved })))
-      .toMatchObject({ affected: { kind: "on", files: [NOC_STUB], changed: [NOC_STUB], support: [{ path: NOC_STUB, reach: unresolved }] } });
-    expect(planStopChecks(graph, "T3", changed(NOC_STUB), NO_TEST_SUPPORT_REACH))
-      .toMatchObject({ affected: { kind: "on", files: [NOC_STUB], support: [{ path: NOC_STUB, reach: { kind: "unresolved" } }] } });
+    expect(affectedOf(planStopChecks(graph, "T3", changed(NOC_STUB), reach({ [NOC_STUB]: unresolved }))))
+      .toMatchObject({ kind: "on", files: [NOC_STUB], changed: [NOC_STUB], support: [{ path: NOC_STUB, reach: unresolved }] });
+    expect(affectedOf(planStopChecks(graph, "T3", changed(NOC_STUB), NO_TEST_SUPPORT_REACH)))
+      .toMatchObject({ kind: "on", files: [NOC_STUB], support: [{ path: NOC_STUB, reach: { kind: "unresolved" } }] });
     expect(affectedLines(graph, changed(NOC_STUB), reach({ [NOC_STUB]: unresolved })))
       .toContain(`    ${NOC_STUB} — its reach could not be resolved (svc/src/test/java holds more than 5000 Java files): run as itself`);
   });
 
+  it("is off with its own reason when the tests reaching a fixture all lie outside a narrower runner cwd, naming each file", () => {
+    // The runner collects only beneath the fixtures package; the tests that reach NocStub sit above it.
+    const graph = graphOf(frozen({
+      schemaVersion: 2,
+      affectedRunner: { ...AFFECTED_RUNNER, cwd: "svc/src/test/java/dk/acme/fixtures" },
+      testFileSuffixes: ["Test.java", "IT.java"],
+    }));
+    const support = reach({ [NOC_STUB]: REACHED, [ORPHAN]: { kind: "unreached" } });
+    expect(planStopChecks(graph, "T3", changed(NOC_STUB, ORPHAN), support)).toMatchObject({
+      affected: { kind: "off", reason: { kind: "test-support-tests-outside-cwd", files: [NOC_STUB], unreached: [ORPHAN] } },
+    });
+    expect(affectedLines(graph, changed(NOC_STUB, ORPHAN), support)).toEqual([
+      AFFECTED_SECTION_HEADING,
+      `  ${AFFECTED_STOP_CHECK_OFF} — ${AFFECTED_OFF_REASON_TEXT["test-support-tests-outside-cwd"]}`,
+      `    ${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${NOC_STUB}`,
+      `    ${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${ORPHAN}`,
+    ]);
+  });
+
   it("names no Test Support File under a classification that cannot call a .java file a test", () => {
     const plan = planStopChecks(graphOf(bothRunners()), "T3", changed(NOC_STUB), reach({ [NOC_STUB]: { kind: "unreached" } }));
-    expect(plan).toMatchObject({ affected: { kind: "on", files: [NOC_STUB], changed: [NOC_STUB], support: [] } });
+    expect(affectedOf(plan)).toMatchObject({ kind: "on", files: [NOC_STUB], changed: [NOC_STUB], support: [] });
   });
 });

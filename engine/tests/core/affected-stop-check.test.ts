@@ -549,7 +549,8 @@ describe("renderAffectedBlock", () => {
       1,
     );
 
-    expect(message).toContain("- com.acme.ReaderIT — failed outside any one test (a class-level error): org.testcontainers.containers.ContainerLaunchException: no docker");
+    // The one sentence every reader names a class-level error by (`describeClassLevelError`).
+    expect(message).toContain("- com.acme.ReaderIT failed outside any one test (a class-level error): org.testcontainers.containers.ContainerLaunchException: no docker");
     expect(message).not.toContain("''");
   });
 

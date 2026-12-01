@@ -277,7 +277,6 @@ async function liveStop(graph: TaskGraph, taskId: string): Promise<LiveStop> {
     readReport: () => new Uint8Array(),
     blocks: UNKEPT_BLOCK_COUNTERS,
     pathExists: () => true,
-    readJavaTestTree: () => ({ kind: "read" as const, files: [] }),
     now: () => Date.now(),
   };
   const outcome = await runStopChecks({

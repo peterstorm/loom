@@ -19,11 +19,14 @@ import { match } from "ts-pattern";
 import {
   AFFECTED_OFF_REASON_TEXT,
   AFFECTED_OUTSIDE_CWD_PREFIX,
+  AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX,
   AFFECTED_SECTION_HEADING,
   AFFECTED_STOP_CHECK_OFF,
   AFFECTED_TEST_SUPPORT_HEADING,
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
   renderTestSupportSelection,
+  selectedChangedFiles,
+  selectedTestSupport,
   type AcceptancePlan,
   type AffectedOffReason,
   type AffectedPlan,
@@ -75,8 +78,8 @@ const affectedView = (plan: AffectedPlan): AffectedStopCheckView =>
   match(plan)
     .returnType<AffectedStopCheckView>()
     .with({ kind: "off" }, ({ reason }) => freeze({ kind: "off", reason }))
-    .with({ kind: "on" }, ({ files, changed, support, command, reportPath }) =>
-      freeze({ kind: "on", files, changed, support, command: runnerCommand(command, reportPath) }))
+    .with({ kind: "on" }, ({ selections, command, reportPath }) =>
+      freeze({ kind: "on", selections, command: runnerCommand(command, reportPath) }))
     .exhaustive();
 
 /** The CT-1 view asks only about the acceptance arm, which no changed file affects. */
@@ -123,8 +126,16 @@ const affectedOffDetail = (reason: AffectedOffReason): readonly string[] =>
     .with({ kind: "no-runner" }, () => [])
     .with({ kind: "no-changed-files" }, ({ outsideCwd }) => (outsideCwd ?? []).map((file) => `    ${AFFECTED_OUTSIDE_CWD_PREFIX}: ${file}`))
     .with({ kind: "only-unreached-test-support" }, ({ files }) => files.map((file) => `    ${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`))
+    .with({ kind: "test-support-tests-outside-cwd" }, ({ files, unreached }) => [
+      ...files.map((file) => `    ${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${file}`),
+      ...unreached.map((file) => `    ${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`),
+    ])
     .with({ kind: "command-refused" }, ({ errors }) => errors.map((error) => `    ${error}`))
     .exhaustive();
+
+/** A headed list of an `on` section, or nothing when the list is empty. */
+const section = (heading: string, lines: readonly string[]): readonly string[] =>
+  lines.length === 0 ? [] : [heading, ...lines.map((line) => `    ${line}`)];
 
 /** The affected section, in the grammar `RenderStopChecksPlanFn` documents. */
 const affectedLines = (view: AffectedStopCheckView): readonly string[] => [
@@ -135,9 +146,9 @@ const affectedLines = (view: AffectedStopCheckView): readonly string[] => [
       `  ${AFFECTED_STOP_CHECK_OFF} — ${AFFECTED_OFF_REASON_TEXT[reason.kind]}`,
       ...affectedOffDetail(reason),
     ])
-    .with({ kind: "on" }, ({ changed, support, command }) => [
-      ...(changed.length === 0 ? [] : ["  changed files:", ...changed.map((file) => `    ${file}`)]),
-      ...(support.length === 0 ? [] : [`  ${AFFECTED_TEST_SUPPORT_HEADING}`, ...support.map((selection) => `    ${renderTestSupportSelection(selection)}`)]),
+    .with({ kind: "on" }, ({ selections, command }) => [
+      ...section("  changed files:", selectedChangedFiles(selections)),
+      ...section(`  ${AFFECTED_TEST_SUPPORT_HEADING}`, selectedTestSupport(selections).map(renderTestSupportSelection)),
       `  cwd: ${command.cwd}`,
       `  argv: ${JSON.stringify(command.argv)}`,
       `  report: ${command.reportPath}`,

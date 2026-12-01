@@ -12,7 +12,7 @@ import {
   type AcceptanceContract,
   type AcceptanceTestcase,
 } from "../../src/core/acceptance-contract";
-import type { ReportTestcase } from "../../src/core/structured-test-report";
+import { classifyTestcase, type ReportTestcase } from "../../src/core/structured-test-report";
 import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
 import { digest } from "../fixtures/acceptance-fixtures";
 
@@ -28,8 +28,8 @@ const frozen = (): AcceptanceContract => contract({
 
 const contractTask = task("T1", 1, [SURFACE.types, SURFACE.acceptance]);
 const report = (cases: readonly ReportTestcase[]) => ({ ok: true as const, value: cases });
-const testcase = (name: string, outcome: ReportTestcase["outcome"]): ReportTestcase =>
-  ({ file: SURFACE.acceptance, classname: SURFACE.acceptance, name, outcome, failureType: outcome === "failed" ? "AssertionError" : null, failureMessage: null });
+const testcase = (name: string, outcome: ReportTestcase["outcome"], file: string = SURFACE.acceptance, failureType = "AssertionError"): ReportTestcase =>
+  classifyTestcase({ file, classname: file, name, skipped: outcome === "skipped", failure: outcome === "failed" ? { type: failureType, message: null } : null });
 const REPORT_DIGEST = digest("e");
 
 describe("stopCheckExpectation", () => {
@@ -89,7 +89,7 @@ describe("judgeStopCheck", () => {
   });
 
   it("is unobservable when the report ran none of the files, or could not be projected", () => {
-    const elsewhere: ReportTestcase = { file: "tests/other.test.ts", classname: "tests/other.test.ts", name: "x", outcome: "failed", failureType: "Error", failureMessage: null };
+    const elsewhere = testcase("x", "failed", "tests/other.test.ts", "Error");
     expect(judgeStopCheck(check, REPORT_DIGEST, report([elsewhere]))).toMatchObject({ kind: "unobservable" });
     expect(judgeStopCheck(check, REPORT_DIGEST, { ok: false, error: { kind: "malformed-report", message: "bad xml" } } as never))
       .toMatchObject({ kind: "unobservable", reason: expect.stringContaining("bad xml") });

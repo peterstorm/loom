@@ -47,7 +47,7 @@ import type { InvariantId } from "./invariant-id";
 import { parseOwedInvariantIds, parseOwnerVerificationObservation, type OwnerVerificationParseError } from "./owner-verification/parse";
 import { ownerVerificationFailures, renderOwnerVerificationFailure } from "./owner-verification/verdict";
 import type { OwnerVerificationFailure, OwnerVerificationObservation } from "./owner-verification/types";
-import { describeClassLevelError, isClassLevelError, type JunitTestcasesResult } from "./structured-test-report";
+import { classLevelErrorOf, describeClassLevelError, type ClassLevelError, type JunitTestcasesResult } from "./structured-test-report";
 
 const CHECK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$/;
 const RESERVED_CHECK_PREFIX = "loom:";
@@ -266,12 +266,13 @@ export type CompletionInfrastructureFailure =
 /**
  * A project check whose report holds Surefire class-level errors: classes that
  * failed outside any one test (a container that did not start, a Spring
- * context that did not load), each named with its exception
- * (`describeClassLevelError`). Such a class ran none of its tests, so its
- * report is no verdict on the Wave: a retry at the same workspace runs the
+ * context that did not load, a failing `@AfterAll`), each with its class and
+ * exception, rendered only at the edge (`classLevelErrorLines`). Such a class
+ * may have run none, or only some, of its tests, so its report is not a
+ * trustworthy verdict on the Wave: a retry at the same workspace runs the
  * suite again (ADR-0111).
  */
-export type ClassLevelErrorFailure = Readonly<{ kind: "class-level-error"; checkId: CompletionCheckId; errors: NonEmpty<string> }>;
+export type ClassLevelErrorFailure = Readonly<{ kind: "class-level-error"; checkId: CompletionCheckId; errors: NonEmpty<ClassLevelError> }>;
 
 export type CompletionSemanticFailure =
   | Readonly<{ kind: "timed-out"; checkId: CompletionCheckId }>
@@ -417,17 +418,17 @@ export function withClassLevelErrors(
     .exhaustive();
 }
 
-/** The class-level errors one project check's report holds, each described once; null when it holds none or does not parse. */
+/** The class-level errors one project check's report holds; null when it holds none or does not parse. */
 export function classLevelErrorsOf(checkId: CompletionCheckId, projection: JunitTestcasesResult): ClassLevelErrorFailure | null {
   if (!projection.ok) return null;
-  const errors = nonEmpty(projection.value.filter(isClassLevelError).map(describeClassLevelError));
+  const errors = nonEmpty(projection.value.flatMap((testcase) => testcase.kind === "class-level-error" ? [classLevelErrorOf(testcase)] : []));
   return errors === null ? null : freeze({ kind: "class-level-error", checkId, errors });
 }
 
 /** One line per class-level error a rejection holds, each prefixed by its check: the diagnostic's detail lines. */
 export const classLevelErrorLines = (rejection: RejectedCompletionSuite): readonly string[] =>
   rejectionFailures(rejection).infrastructure.flatMap((failure) =>
-    failure.kind === "class-level-error" ? failure.errors.map((error) => `${failure.checkId}: ${error}`) : []);
+    failure.kind === "class-level-error" ? failure.errors.map((error) => `${failure.checkId}: ${describeClassLevelError(error)}`) : []);
 
 type Parsed<T> = DomainResult<T, CompletionSuiteParseError>;
 

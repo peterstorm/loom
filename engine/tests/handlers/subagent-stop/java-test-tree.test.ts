@@ -10,11 +10,20 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../../src/core/changed-files";
+import { parseReviewPath } from "../../../src/core/review-packet";
 import { NO_TEST_SUPPORT_REACH } from "../../../src/core/test-support-reach";
 import { freezeVerificationManifest, type FrozenVerificationManifest } from "../../../src/core/verification-manifest";
-import { MAX_JAVA_TEST_FILE_BYTES, observeTestSupportReach, readJavaTestTree } from "../../../src/handlers/subagent-stop/java-test-tree";
+import {
+  MAX_JAVA_TEST_FILE_BYTES,
+  MAX_JAVA_TEST_TREE_FILES,
+  observeTestSupportReach,
+  readJavaTestTree,
+  type JavaTreeFs,
+} from "../../../src/handlers/subagent-stop/java-test-tree";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { value } from "../../fixtures/parse-result";
+
+const path = (raw: string) => value(parseReviewPath(raw));
 
 const roots: string[] = [];
 afterEach(() => {
@@ -62,6 +71,37 @@ describe("readJavaTestTree", () => {
     expect(readJavaTestTree(repository({}), "svc/src/test/java")).toEqual({ kind: "read", files: [] });
   });
 
+  it("a file that vanishes after the root was listed leaves the root unreadable: only a missing root reads as empty", () => {
+    const vanished = Object.assign(new Error("ENOENT: no such file or directory, open 'A.java'"), { code: "ENOENT" });
+    const fs: JavaTreeFs = {
+      list: () => [{ name: "A.java", isDirectory: () => false, isFile: () => true }],
+      size: () => 10,
+      read: () => { throw vanished; },
+    };
+    expect(readJavaTestTree("/repo", "src/test/java", fs)).toEqual({
+      kind: "unreadable",
+      reason: `src/test/java could not be read: ${vanished.message}`,
+    });
+  });
+
+  it("a root whose own listing is missing holds no file, through the injected fs too", () => {
+    const missing = Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    const fs: JavaTreeFs = { list: () => { throw missing; }, size: () => 0, read: () => "" };
+    expect(readJavaTestTree("/repo", "src/test/java", fs)).toEqual({ kind: "read", files: [] });
+  });
+
+  it("PTA-2: reads exactly the file bound, and refuses one file more, naming the bound", () => {
+    const atBound = Object.fromEntries(Array.from({ length: MAX_JAVA_TEST_TREE_FILES }, (_, index) => [`src/test/java/F${index}.java`, ""]));
+    const root = repository(atBound);
+    const read = readJavaTestTree(root, "src/test/java");
+    expect(read.kind === "read" ? read.files.length : read.reason).toBe(MAX_JAVA_TEST_TREE_FILES);
+    writeFileSync(join(root, "src/test/java/Extra.java"), "");
+    expect(readJavaTestTree(root, "src/test/java")).toEqual({
+      kind: "unreadable",
+      reason: expect.stringMatching(new RegExp(`holds more than ${MAX_JAVA_TEST_TREE_FILES} Java files`)),
+    });
+  });
+
   it("refuses a root holding a file past the size bound, naming it", () => {
     const root = repository({ "src/test/java/Big.java": "x".repeat(MAX_JAVA_TEST_FILE_BYTES + 1) });
     expect(readJavaTestTree(root, "src/test/java")).toEqual({
@@ -86,7 +126,7 @@ describe("observeTestSupportReach", () => {
       return readJavaTestTree(at, sourceRoot);
     }, root, JAVA, changed);
     expect(reads).toEqual(["svc/src/test/java"]);
-    expect(reach.get("svc/src/test/java/f/Stub.java")).toEqual({ kind: "reached", tests: ["svc/src/test/java/f/StubTest.java"] });
+    expect(reach(path("svc/src/test/java/f/Stub.java"))).toEqual({ kind: "reached", tests: ["svc/src/test/java/f/StubTest.java"] });
   });
 
   it("reads nothing when no changed file is test support", () => {

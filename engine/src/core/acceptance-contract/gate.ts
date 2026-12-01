@@ -5,15 +5,17 @@
  * yields, and the RED/GREEN judgment over them.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { ArtifactDigest, NonEmpty } from "../orchestration-contract";
 import { attributeReportedFile } from "../report-file-attribution";
 import {
   isCollectionErrorTestcase,
-  isZeroTestEntry,
+  isFailedReportTestcase,
+  type FailedReportTestcase,
   type JunitTestcasesResult,
   type ReportTestcase,
   type ReportTestcaseOutcome,
+  type TestcaseName,
 } from "../structured-test-report";
 import { freeze, nonEmpty } from "./kernel";
 import type { AcceptanceContract, AcceptanceTestcase, ContractAcceptanceFile, ContractTaskView } from "./model";
@@ -128,17 +130,18 @@ export function owesAcceptance(expectation: AcceptanceExpectation): boolean {
   return expectation.contracts.length > 0 || expectation.unobservable.length > 0;
 }
 
-/** One testcase attributed to an expected acceptance file. A collection error
- *  (`isCollectionErrorTestcase`: Vitest's synthetic case for a file that never
- *  loaded, Surefire's class-level setup error, whose `name` is empty) is never
- *  a behavioral outcome. */
-export type ObservedAcceptanceTestcase = Readonly<{
-  file: string;
-  name: string;
-  outcome: ReportTestcaseOutcome;
-  failureType: string | null;
-  collectionError: boolean;
-}>;
+/**
+ * One testcase attributed to an expected acceptance file: a named test, or a
+ * collection error, which is never a behavioral outcome. A collection error
+ * (`isCollectionErrorTestcase`) is Vitest's synthetic case for a file that
+ * never loaded, named after the file, or Surefire's class-level error, whose
+ * `name` is `""`; only a collection error may carry the empty name. A State
+ * File written before ADR-0111 may hold a collection error that did not fail
+ * (a zero-test entry it read as one), so its `outcome` stays open.
+ */
+export type ObservedAcceptanceTestcase =
+  | Readonly<{ file: string; name: TestcaseName; outcome: ReportTestcaseOutcome; failureType: string | null; collectionError: false }>
+  | Readonly<{ file: string; name: string; outcome: ReportTestcaseOutcome; failureType: string | null; collectionError: true }>;
 
 /** The acceptance-relevant projection of one check's report, bound to its
  *  digest: the testcases of expected acceptance files, and how many failing
@@ -171,15 +174,18 @@ const owedAcceptancePaths = (expectation: AcceptanceExpectation): readonly strin
  * facts and I7's `classifyFailedTestcase` are both built here.
  */
 function observeTestcase(files: readonly string[], testcase: ReportTestcase): ObservedAcceptanceTestcase | null {
-  if (isZeroTestEntry(testcase)) return null;
   const file = testcaseAcceptanceFile(files, testcase.file);
-  return file === null ? null : freeze({
-    file,
-    name: testcase.name,
-    outcome: testcase.outcome,
-    failureType: testcase.failureType,
-    collectionError: isCollectionErrorTestcase(testcase),
-  });
+  if (file === null) return null;
+  return match(testcase)
+    .returnType<ObservedAcceptanceTestcase | null>()
+    .with({ kind: "zero-test" }, () => null)
+    .with({ kind: "test", outcome: "failed" }, ({ name, failure }) =>
+      freeze({ file, name, outcome: "failed", failureType: failure.type, collectionError: false }))
+    .with({ kind: "test", outcome: P.union("passed", "skipped") }, ({ name, outcome }) =>
+      freeze({ file, name, outcome, failureType: null, collectionError: false }))
+    .with({ kind: P.union("collection-error", "class-level-error") }, ({ name, failure }) =>
+      freeze({ file, name, outcome: "failed", failureType: failure.type, collectionError: true }))
+    .exhaustive();
 }
 
 export function observeAcceptanceFacts(
@@ -312,11 +318,7 @@ export function isExpectedRedAcceptanceFailure(
   return anchors.length > 0 && !isDue(expected, anchors, expectation.wave);
 }
 
-/** A report testcase that failed. Only `isFailedReportTestcase` narrows to one. */
-export type FailedReportTestcase = ReportTestcase & Readonly<{ outcome: "failed" }>;
-
-export const isFailedReportTestcase = (testcase: ReportTestcase): testcase is FailedReportTestcase =>
-  testcase.outcome === "failed";
+export { isFailedReportTestcase, type FailedReportTestcase };
 
 /**
  * What one failed testcase is to the gate. `file` is the one rendered identity:

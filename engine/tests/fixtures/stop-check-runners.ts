@@ -31,7 +31,6 @@ import { sha256Bytes } from "../../src/core/digest";
 import { UNKEPT_BLOCK_COUNTERS, type StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
 import { runStopChecks, type StopChecksInput } from "../../src/handlers/subagent-stop/stop-checks";
 import type { CompletionCheckRunnerResult } from "../../src/orchestration/completion-check-runner";
-import type { JavaTestTree } from "../../src/core/test-support-reach";
 import type { CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 
 export const ACCEPTANCE_REPORT = ".loom/completion-reports/acceptance.junit.xml";
@@ -131,8 +130,8 @@ export type RecordingStopCheckPortsOptions = Readonly<{
   blocks?: StopCheckBlockCounters;
   /** Defaults to every changed file existing. */
   pathExists?: (root: CanonicalRepositoryRoot, path: ChangedFilePath) => boolean;
-  /** Each Java test source root's files; defaults to an empty tree: no support file is reached. */
-  readJavaTestTree?: (root: CanonicalRepositoryRoot, sourceRoot: string) => JavaTestTree;
+  /** The Test Support reach capability; absent by default, so no support file is resolved. */
+  testSupportReach?: StopCheckShellPorts["testSupportReach"];
   /** The clock's first reading; defaults to 0. */
   startMs?: number;
   /** How far each launch advances the clock; defaults to 0. */
@@ -161,7 +160,7 @@ export function recordingStopCheckPorts(options: RecordingStopCheckPortsOptions)
     readReport: (path) => reports.get(path) ?? new Uint8Array(),
     blocks: options.blocks ?? UNKEPT_BLOCK_COUNTERS,
     pathExists: options.pathExists ?? (() => true),
-    readJavaTestTree: options.readJavaTestTree ?? (() => ({ kind: "read", files: [] })),
+    ...(options.testSupportReach === undefined ? {} : { testSupportReach: options.testSupportReach }),
     now: () => clock.ms,
   };
   return { ports, launches };

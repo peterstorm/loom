@@ -19,10 +19,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { reportImplementationStopChecks } from "../../../pi/subagent-stop";
 import { planStopChecks } from "../../src/core/acceptance-contract/stop-check-planner";
 import { renderStopChecksPlan, stopChecksPlanView } from "../../src/core/acceptance-contract/stop-check-plan";
-import { MAX_AFFECTED_RUNNER_TIMEOUT_MS, type ChangedFiles } from "../../src/core/affected-stop-check-types";
+import {
+  AFFECTED_NOTE_TEXT,
+  AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX,
+  AFFECTED_UNREACHED_SUPPORT_PREFIX,
+  MAX_AFFECTED_RUNNER_TIMEOUT_MS,
+  affectedRunnerFiles,
+  selectedChangedFiles,
+  type ChangedFiles,
+} from "../../src/core/affected-stop-check-types";
 import { changedFilesAtStop } from "../../src/core/changed-files";
 import { freezeVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
-import { UNKEPT_BLOCK_COUNTERS } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import { UNKEPT_BLOCK_COUNTERS, type StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
 import { runStopChecks } from "../../src/handlers/subagent-stop/stop-checks";
 import type { Evidence } from "../../src/machine";
 import type { TaskGraph } from "../../src/types";
@@ -32,7 +40,7 @@ import { contract, frozenPaths, surface, task } from "../fixtures/contract-statu
 import { ACCEPTANCE_RUNNER, AFFECTED_REPORT, AFFECTED_RUNNER, argvOf, recordingStopCheckPorts } from "../fixtures/stop-check-runners";
 import { TASK_RECORD_CHECK_OFF } from "../../src/core/task-record";
 import { NO_TEST_SUPPORT_REACH } from "../../src/core/test-support-reach";
-import { observeTestSupportReach, readJavaTestTree } from "../../src/handlers/subagent-stop/java-test-tree";
+import { observeJavaTestSupportReach } from "../../src/handlers/subagent-stop/java-test-tree";
 
 const SURFACE = surface("payload");
 const OWED = "AS-001: one valid call wins";
@@ -94,19 +102,24 @@ type Command = Readonly<{ argv: readonly string[]; cwd: string; reportPath: stri
 
 const PASSING_REPORT = new TextEncoder().encode(`<testsuites><testsuite name="s" tests="1"><testcase classname="${SURFACE.acceptance}" name="${OWED}"/></testsuite></testsuites>`);
 
-/** Ports whose runner records each command and reports every check passing. */
-function recordingPorts(root: CanonicalRepositoryRoot, reportOnly: boolean, readTree: typeof readJavaTestTree = () => ({ kind: "read", files: [] })) {
+/** Ports whose runner records each command and reports every check passing; `recorded` holds each block counted. */
+function recordingPorts(root: CanonicalRepositoryRoot, reportOnly: boolean, testSupportReach?: StopCheckShellPorts["testSupportReach"]) {
+  const recorded: string[] = [];
   const { ports, launches } = recordingStopCheckPorts({
     root,
-    readJavaTestTree: readTree,
+    ...(testSupportReach === undefined ? {} : { testSupportReach }),
     report: () => PASSING_REPORT,
     blocks: {
       ...UNKEPT_BLOCK_COUNTERS,
-      record: () => { if (reportOnly) throw new Error("report-only ports record no block"); },
+      record: (check) => {
+        if (reportOnly) throw new Error("report-only ports record no block");
+        recorded.push(check);
+      },
     },
   });
   return {
     ports,
+    recorded: (): readonly string[] => recorded,
     launched: (): readonly Command[] => launches.map((command) => ({
       argv: argvOf(command),
       cwd: command.cwd,
@@ -237,13 +250,13 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
     const g = graph(manifest(false, JAVA_RUNNER, ["Test.java", "IT.java"]));
     const events = files.map((path): Evidence => ({ kind: "FileWrite", path: join(root, path), via: "tool" }));
     const changed = changedFilesAtStop(events, root, () => true);
-    const support = observeTestSupportReach(readJavaTestTree, root, g.verification_manifest, changed);
+    const support = observeJavaTestSupportReach(root, g.verification_manifest, changed);
     const plan = planStopChecks(g, "T3", changed, support);
     if (plan.kind !== "known") throw new Error("T3 is known");
     const planned = plan.affected.kind === "on" ? [{ argv: argvOf(plan.affected.command), cwd: ".", reportPath: AFFECTED_REPORT }] : [];
 
-    const claude = recordingPorts(root, false, readJavaTestTree);
-    await runStopChecks({
+    const claude = recordingPorts(root, false, observeJavaTestSupportReach);
+    const claudeOutcome = await runStopChecks({
       loadGraph: () => g,
       stateFilePath: join(root, ".loom/active_task_graph.json"),
       taskId: "T3",
@@ -254,7 +267,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       hookStartedAtMs: 0,
     }, claude.ports);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const pi = recordingPorts(root, true, readJavaTestTree);
+    const pi = recordingPorts(root, true, observeJavaTestSupportReach);
     await reportImplementationStopChecks({ load: () => g, getPath: () => join(root, ".pi/active_task_graph.json") }, "T3", { kind: "read", events }, pi.ports);
 
     expect(claude.launched()).toEqual(planned);
@@ -264,10 +277,45 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       .toEqual(planned[0]?.argv ?? null);
     if (runs === null) {
       expect(plan.affected).toEqual({ kind: "off", reason: { kind: "only-unreached-test-support", files: [ORPHAN] } });
+      // The live shell turns that off reason into its note, naming the fixture, and blocks nothing.
+      expect(claudeOutcome).toEqual({
+        kind: "note",
+        message: `affected stop check for T3: ${AFFECTED_NOTE_TEXT["only-unreached-test-support"]} (${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${ORPHAN}); the stop proceeds`,
+      });
+      expect(claude.recorded()).toEqual([]);
     } else {
       // The fixture is never a runner target; the test that reaches it is.
-      expect(plan.affected).toMatchObject({ kind: "on", files: runs, changed: [LEDGER] });
+      if (plan.affected.kind !== "on") throw new Error("the fixture's reaching test runs");
+      expect(affectedRunnerFiles(plan.affected.command.cwd, plan.affected.selections)).toEqual(runs);
+      expect(selectedChangedFiles(plan.affected.selections)).toEqual([LEDGER]);
       expect(planned[0]?.argv).not.toContain(NOC_STUB);
     }
+  });
+
+  it("a fixture reached only by tests outside a narrower runner cwd: the shell notes its own reason, launches nothing, blocks nothing", async () => {
+    const root = repositoryRoot();
+    for (const [path, text] of Object.entries(SOURCES)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    const g = graph(manifest(false, { ...AFFECTED_RUNNER, cwd: FIXTURES }, ["Test.java", "IT.java"]));
+    const changed = changedFilesAtStop([{ kind: "FileWrite", path: join(root, NOC_STUB), via: "tool" }], root, () => true);
+    const claude = recordingPorts(root, false, observeJavaTestSupportReach);
+    const outcome = await runStopChecks({
+      loadGraph: () => g,
+      stateFilePath: join(root, ".loom/active_task_graph.json"),
+      taskId: "T3",
+      agentKey: "session.agent",
+      changedFiles: () => ({ kind: "observed", changed }),
+      taskMutation: () => TASK_RECORD_CHECK_OFF,
+      taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+      hookStartedAtMs: 0,
+    }, claude.ports);
+    expect(outcome).toEqual({
+      kind: "note",
+      message: `affected stop check for T3: ${AFFECTED_NOTE_TEXT["test-support-tests-outside-cwd"]} (${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${NOC_STUB}); the stop proceeds`,
+    });
+    expect(claude.launched()).toEqual([]);
+    expect(claude.recorded()).toEqual([]);
   });
 });

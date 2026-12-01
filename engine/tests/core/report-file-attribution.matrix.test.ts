@@ -20,7 +20,7 @@ import type { AcceptanceExpectation } from "../../src/core/acceptance-contract";
 import { renderAffectedBlock } from "../../src/core/affected-stop-check";
 import { parseArtifactDigest, type ArtifactDigest } from "../../src/core/orchestration-contract";
 import { judgeRedThenGreen } from "../../src/core/red-then-green";
-import { parseReportSummary } from "../../src/core/structured-test-report";
+import { classifyTestcase, parseReportSummary } from "../../src/core/structured-test-report";
 import type { Evidence } from "../../src/machine/types";
 import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
@@ -84,7 +84,7 @@ function gateAttribution(reported: string): string | null {
   };
   const facts = observeAcceptanceFacts(expectation, "project:verify", digest(), {
     ok: true,
-    value: [{ file: reported, classname: reported, name: "AS-001: decides", outcome: "passed", failureType: null, failureMessage: null }],
+    value: [classifyTestcase({ file: reported, classname: reported, name: "AS-001: decides", skipped: false, failure: null })],
   });
   if (facts.kind !== "projected") throw new Error(`unprojectable: ${facts.reason}`);
   return facts.testcases[0]?.file ?? null;

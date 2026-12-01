@@ -44,7 +44,7 @@ import { classifyFailedTestcase, isFailedReportTestcase } from "./acceptance-con
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { attributeReportedFile } from "./report-file-attribution";
-import { CLASS_LEVEL_ERROR_TEXT, classLevelException, isClassLevelError, isZeroTestEntry } from "./structured-test-report";
+import { classLevelErrorOf, describeClassLevelError, type FailedReportTestcase } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";
 
 // --- Judging an affected run ---
@@ -60,20 +60,35 @@ import { blocksRemainingLine } from "./task-record";
  */
 export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation): AffectedRunVerdict => {
   if (!projection.ok) return freeze({ kind: "unobservable", reason: `the affected runner's report could not be read: ${projection.error.message}` });
-  if (projection.value.every(isZeroTestEntry)) return freeze({ kind: "passed", observed: "zero-tests" });
+  if (projection.value.every(({ kind }) => kind === "zero-test")) return freeze({ kind: "passed", observed: "zero-tests" });
   const blocking: FailingAffectedTestcase[] = [];
   const excused: ExcusedAcceptanceTestcase[] = [];
   for (const testcase of projection.value.filter(isFailedReportTestcase)) {
     const judged = classifyFailedTestcase(expectation, testcase);
     if (judged.kind === "expected-red") excused.push(freeze({ file: judged.file, name: judged.name }));
-    else if (isClassLevelError(testcase)) blocking.push(freeze({ file: judged.file, exception: classLevelException(testcase), outcome: "class-level-error" }));
-    else blocking.push(freeze({ file: judged.file, name: judged.name, outcome: judged.collectionError ? "collection-error" : "failed" }));
+    else blocking.push(failingAffectedTestcase(judged.file, testcase));
   }
   const failing = nonEmpty(blocking);
   if (failing !== null) return freeze({ kind: "failing", testcases: failing, excused: freeze(excused) });
   const allExcused = nonEmpty(excused);
   return allExcused === null ? freeze({ kind: "passed", observed: "some-tests" }) : freeze({ kind: "excused", excused: allExcused });
 };
+
+/** One blocking failed entry, named by `file` (the gate's file identity for it). */
+function failingAffectedTestcase(file: string, testcase: FailedReportTestcase): FailingAffectedTestcase {
+  switch (testcase.kind) {
+    case "test":
+      return freeze({ file, name: testcase.name, outcome: "failed" });
+    case "collection-error":
+      return freeze({ file, name: testcase.name, outcome: "collection-error" });
+    case "class-level-error":
+      return freeze({ file, exception: classLevelErrorOf(testcase).exception, outcome: "class-level-error" });
+    default: {
+      const unreachable: never = testcase;
+      return unreachable;
+    }
+  }
+}
 
 // --- The block-counter transition rule ---
 
@@ -258,8 +273,9 @@ export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanc
 /**
  * One blocking affected testcase as every diagnostic names it, its file shown
  * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`, or, for a
- * class-level error, which has no name, `<class> — failed outside any one test
- * (a class-level error): <exception>`.
+ * class-level error, which has no name, the one sentence every reader names it
+ * by (`describeClassLevelError`): `<class> failed outside any one test (a
+ * class-level error): <exception>`.
  */
 export function renderFailingAffectedTestcase(testcase: FailingAffectedTestcase, shown: string = testcase.file): string {
   switch (testcase.outcome) {
@@ -268,7 +284,7 @@ export function renderFailingAffectedTestcase(testcase: FailingAffectedTestcase,
     case "collection-error":
       return `'${testcase.name}' (${shown}) — failed to collect`;
     case "class-level-error":
-      return `${shown} — ${CLASS_LEVEL_ERROR_TEXT}: ${testcase.exception}`;
+      return describeClassLevelError({ file: shown, exception: testcase.exception });
     default: {
       const unreachable: never = testcase;
       return unreachable;

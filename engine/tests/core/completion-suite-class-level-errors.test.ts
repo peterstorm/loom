@@ -1,12 +1,13 @@
 /**
  * Surefire class-level errors in the completion suite (loom#280, ADR-0111):
- * - `classLevelErrorsOf` names each class that failed outside any one test,
- *   with its exception, from one check's parsed report;
+ * - `classLevelErrorsOf` keeps each class that failed outside any one test,
+ *   with its exception, as structured data, from one check's parsed report;
  * - `withClassLevelErrors` turns any rejection but an `authority` one into an
  *   `infrastructure` rejection when a report holds one, keeping every failure
  *   already decided beside it, so `publicationSlotOf` never publishes it and
  *   a retry at the same workspace runs the suite again;
- * - `classLevelErrorLines` renders each error under its check.
+ * - `classLevelErrorLines` renders each error under its check, through the
+ *   one sentence every reader names a class-level error by.
  *
  * Pure: every value is plain data or the production report parser's output.
  */
@@ -27,7 +28,7 @@ import {
   type OwnerUndecidedFailure,
   type RejectedCompletionSuite,
 } from "../../src/core/completion-suite";
-import { readTestReport, reportTestcases } from "../../src/core/structured-test-report";
+import { readTestReport, reportTestcases, type ClassLevelError } from "../../src/core/structured-test-report";
 import { value } from "../fixtures/parse-result";
 
 const MAVEN = value(parseCompletionCheckId("project:maven-verify"));
@@ -36,7 +37,11 @@ const OTHER = value(parseCompletionCheckId("project:gradle-check"));
 const surefire = (name: string) =>
   reportTestcases(readTestReport(new Uint8Array(readFileSync(join(__dirname, "..", "fixtures", "junit", name)))));
 
-const READER_IT = "dk.secondbrand.alertbridge.infra.oracle.HibertableProcessMonitorReaderIT failed outside any one test (a class-level error): " +
+const READER_IT: ClassLevelError = {
+  file: "dk.secondbrand.alertbridge.infra.oracle.HibertableProcessMonitorReaderIT",
+  exception: "org.testcontainers.containers.ContainerLaunchException: Container startup failed for image gvenzl/oracle-free:23-slim-faststart",
+};
+const READER_IT_LINE = "dk.secondbrand.alertbridge.infra.oracle.HibertableProcessMonitorReaderIT failed outside any one test (a class-level error): " +
   "org.testcontainers.containers.ContainerLaunchException: Container startup failed for image gvenzl/oracle-free:23-slim-faststart";
 
 const classLevel: ClassLevelErrorFailure = { kind: "class-level-error", checkId: MAVEN, errors: [READER_IT] };
@@ -91,7 +96,7 @@ describe("withClassLevelErrors", () => {
     });
     expect(publicationSlotOf(REJECTIONS.semantic)).toBe("result-slot");
     expect(publicationSlotOf(reclassified)).toBe("none");
-    expect(classLevelErrorLines(reclassified)).toEqual([`project:maven-verify: ${READER_IT}`]);
+    expect(classLevelErrorLines(reclassified)).toEqual([`project:maven-verify: ${READER_IT_LINE}`]);
   });
 
   it("adds class-level errors after an infrastructure rejection's own failures, and keeps an undecided owner check", () => {
@@ -111,8 +116,9 @@ describe("withClassLevelErrors", () => {
 
   it("property: with any class-level error, a non-authority rejection is never published and loses no failure", () => {
     const causes = fc.constantFrom("infrastructure", "owner-undecided", "semantic") as fc.Arbitrary<Exclude<RejectedCompletionSuite["cause"], "authority">>;
-    const errors = fc.array(fc.string({ minLength: 1 }), { minLength: 1, maxLength: 4 }).map((lines): ClassLevelErrorFailure =>
-      ({ kind: "class-level-error", checkId: MAVEN, errors: lines as [string, ...string[]] }));
+    const classLevelError = fc.record({ file: fc.string({ minLength: 1 }), exception: fc.string({ minLength: 1 }) });
+    const errors = fc.tuple(classLevelError, fc.array(classLevelError, { maxLength: 3 })).map(([first, rest]): ClassLevelErrorFailure =>
+      ({ kind: "class-level-error", checkId: MAVEN, errors: [first, ...rest] }));
     fc.assert(fc.property(causes, fc.array(errors, { minLength: 1, maxLength: 3 }), (cause, classLevelErrors) => {
       const rejection = REJECTIONS[cause];
       const reclassified = withClassLevelErrors(rejection, classLevelErrors);
@@ -125,7 +131,8 @@ describe("withClassLevelErrors", () => {
         ...classLevelErrors,
         ...before.infrastructure.filter((failure) => failure.kind === "owner-verification-infrastructure"),
       ]);
-      expect(classLevelErrorLines(reclassified)).toEqual(classLevelErrors.flatMap(({ errors: lines }) => lines.map((line) => `project:maven-verify: ${line}`)));
+      expect(classLevelErrorLines(reclassified)).toEqual(classLevelErrors.flatMap(({ errors: listed }) =>
+        listed.map(({ file, exception }) => `project:maven-verify: ${file} failed outside any one test (a class-level error): ${exception}`)));
     }));
   });
 });

@@ -86,7 +86,6 @@ function observingPorts(repo: SkeletonRepo, seen: Seen): StopCheckShellPorts {
     readReport: () => new Uint8Array(),
     blocks: UNKEPT_BLOCK_COUNTERS,
     pathExists: () => true,
-    readJavaTestTree: () => ({ kind: "read" as const, files: [] }),
     now: () => Date.now(),
   };
 }

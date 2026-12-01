@@ -29,7 +29,7 @@ import {
   type FailedReportTestcase,
   type FrozenPathObservation,
 } from "../../src/core/acceptance-contract";
-import type { ReportTestcase } from "../../src/core/structured-test-report";
+import { classifyTestcase, type ReportTestcase } from "../../src/core/structured-test-report";
 import type { PlanContract } from "../../src/types";
 import { ACCEPTANCE_RED_WINDOW } from "../../src/core/verification-policy";
 import { digest, seen } from "../fixtures/acceptance-fixtures";
@@ -69,8 +69,19 @@ function contract(freeze: AcceptanceContract["freeze"] = { state: "awaiting-red"
   return { ...built.value[0]!, freeze };
 }
 
-const testcase = (name: string, outcome: ReportTestcase["outcome"], failureType: string | null = outcome === "failed" ? "AssertionError" : null, classname = "tests/acceptance/payload.acceptance.test.ts"): ReportTestcase =>
-  ({ file: classname, classname, name, outcome, failureType, failureMessage: null });
+const testcase = (
+  name: string,
+  outcome: ReportTestcase["outcome"],
+  failureType: string | null = outcome === "failed" ? "AssertionError" : null,
+  classname = "tests/acceptance/payload.acceptance.test.ts",
+  failureMessage: string | null = null,
+): ReportTestcase => classifyTestcase({
+  file: classname,
+  classname,
+  name,
+  skipped: outcome === "skipped",
+  failure: outcome === "failed" ? { type: failureType, message: failureMessage } : null,
+});
 
 const RED_REPORT: readonly ReportTestcase[] = [
   testcase("plain", "passed", null, "tests/core/other.test.ts"),
@@ -282,14 +293,13 @@ describe("judgeAcceptance — RED in the contract Wave", () => {
   });
 
   it("loom#280: a class-level setup error in another class is one other failure, never a misattributed acceptance diagnostic", () => {
-    const classLevel: ReportTestcase = {
-      file: "dk.acme.infra.ReaderIT",
-      classname: "dk.acme.infra.ReaderIT",
-      name: "",
-      outcome: "failed",
-      failureType: "org.testcontainers.containers.ContainerLaunchException",
-      failureMessage: "Container startup failed for image gvenzl/oracle-free:23-slim-faststart",
-    };
+    const classLevel = testcase(
+      "",
+      "failed",
+      "org.testcontainers.containers.ContainerLaunchException",
+      "dk.acme.infra.ReaderIT",
+      "Container startup failed for image gvenzl/oracle-free:23-slim-faststart",
+    );
     const fact = facts(expectation, [...RED_REPORT, classLevel]);
     expect(fact).toMatchObject({ kind: "projected", otherFailures: 1 });
     // The contract is judged on its own testcases; the suite's exit is not excused.
@@ -297,7 +307,7 @@ describe("judgeAcceptance — RED in the contract Wave", () => {
   });
 
   it("loom#280: a class-level setup error in the acceptance class is a collection error: the file ran no test", () => {
-    const classLevel = { ...testcase("", "failed", "java.lang.IllegalStateException"), failureMessage: "Failed to load ApplicationContext" };
+    const classLevel = testcase("", "failed", "java.lang.IllegalStateException", undefined, "Failed to load ApplicationContext");
     const fact = facts(expectation, [classLevel]);
     expect(fact).toMatchObject({ kind: "projected", testcases: [{ file: ACCEPTANCE, name: "", outcome: "failed", collectionError: true }] });
     expect(judgeAcceptance(expectation, [fact]).failures).toContainEqual({ kind: "acceptance-file-not-collected", contract: "CT-1", file: ACCEPTANCE });
@@ -461,7 +471,7 @@ describe("Bun-shaped testcases — the gate attributes by file, never by the des
   // Bun writes the describe chain (empty at top level) as classname and the
   // test file as `file`; reading classname would attribute nothing.
   const bun = (name: string, classname: string, file = "tests/acceptance/payload.acceptance.test.ts"): ReportTestcase =>
-    ({ file, classname, name, outcome: "failed", failureType: "AssertionError", failureMessage: null });
+    classifyTestcase({ file, classname, name, skipped: false, failure: { type: "AssertionError", message: null } });
   const failedOf = (testcase: ReportTestcase): FailedReportTestcase => {
     if (!isFailedReportTestcase(testcase)) throw new Error("fixture is not failed");
     return testcase;

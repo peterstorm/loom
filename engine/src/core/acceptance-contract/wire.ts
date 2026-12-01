@@ -12,7 +12,7 @@ import {
 } from "../orchestration-contract";
 import { exactRecordErrors, isPlainRecord, parseExactRecord } from "../plain-record";
 import { isRepoRelativePlanPath, normalizePlanPath } from "../plan-path-match";
-import type { ReportTestcaseOutcome } from "../structured-test-report";
+import { parseTestcaseName, type ReportTestcaseOutcome } from "../structured-test-report";
 import { err, freeze, nonEmpty, ok } from "./kernel";
 import {
   COVERABLE_ANCHOR,
@@ -301,16 +301,12 @@ function parseObservedTestcase(raw: unknown, path: string): Parsed<ObservedAccep
     return err(`${path} has an invalid file, name, outcome, failureType or collectionError`);
   }
   if (failureType !== null && outcome !== "failed") return err(`${path}.failureType is recorded only for a failed testcase`);
-  // An empty name is a file-level entry (Surefire's class-level setup error),
-  // which the gate observes only as a collection error.
-  if (name === "" && !collectionError) return err(`${path}.name is empty for a testcase that is not a collection error`);
-  return ok(freeze({
-    file,
-    name,
-    outcome: outcome as ReportTestcaseOutcome,
-    failureType: failureType as string | null,
-    collectionError,
-  }));
+  const fields = { file, outcome: outcome as ReportTestcaseOutcome, failureType: failureType as string | null };
+  // Only a collection error may carry the empty name (Surefire's class-level error).
+  if (collectionError) return ok(freeze({ ...fields, name, collectionError: true }));
+  const testName = parseTestcaseName(name);
+  if (testName === null) return err(`${path}.name is empty for a testcase that is not a collection error`);
+  return ok(freeze({ ...fields, name: testName, collectionError: false }));
 }
 
 function parseGateExpectation(raw: unknown, path: string): Parsed<ContractGateExpectation> {

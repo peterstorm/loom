@@ -39,8 +39,10 @@ import { planStopChecks } from "../../core/acceptance-contract/stop-check-planne
 import {
   AFFECTED_NOTE_TEXT,
   AFFECTED_OUTSIDE_CWD_PREFIX,
+  AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX,
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
   AFFECTED_STOP_CHECK_MAX_BLOCKS,
+  affectedRunnerFiles,
   SETTLEMENT_RESERVE_MS,
   STOP_CHECK_NAMES,
   STOP_HOOK_BUDGET_MS,
@@ -95,7 +97,6 @@ import type { TaskGraph } from "../../types";
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
 import { ACCEPTANCE_STOP_CHECK_MAX_BLOCKS, NO_BLOCKS_ISSUED, type StopCheckShellPorts } from "./acceptance-stop-check";
-import { observeTestSupportReach } from "./java-test-tree";
 
 /** The longest runner output tail a blocked agent is shown, per check. */
 const OUTPUT_TAIL_CHARS = 4_000;
@@ -216,6 +217,10 @@ function affectedArm(taskId: string, plan: AffectedPlan, observation: AffectedOb
       : outsideCwd.map((file) => `${AFFECTED_OUTSIDE_CWD_PREFIX}: ${file}`).join("; ")))
     .with({ kind: "only-unreached-test-support" }, ({ files }) =>
       affectedNote(taskId, "only-unreached-test-support", files.map((file) => `${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`).join("; ")))
+    .with({ kind: "test-support-tests-outside-cwd" }, ({ files, unreached }) => affectedNote(taskId, "test-support-tests-outside-cwd", [
+      ...files.map((file) => `${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${file}`),
+      ...unreached.map((file) => `${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`),
+    ].join("; ")))
     .with({ kind: "command-refused" }, ({ errors }) => affectedNote(taskId, "command-refused", errors.join("; ")))
     .exhaustive();
 }
@@ -338,7 +343,7 @@ async function runAffected(
       return note("no-readable-report", verdict.reason);
     case "failing": {
       const output = runnerOutput(run);
-      const attribution = Object.freeze({ declared: [...declared, ...plan.files], repositoryRoot: root });
+      const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });
       return Object.freeze({ kind: "failing", part: (remaining) => renderAffectedBlock(verdict.testcases, verdict.excused, attribution, output, remaining) });
     }
   }
@@ -412,12 +417,12 @@ function observedPlan(
   input: StopChecksInput,
   graph: TaskGraph,
   resolvedRoot: ResolvedRoot,
-  readJavaTestTree: StopCheckShellPorts["readJavaTestTree"],
+  testSupportReach: StopCheckShellPorts["testSupportReach"],
 ): Readonly<{ observation: AffectedObservation; plan: StopChecksPlan }> {
   const observation = resolvedRoot.ok ? input.changedFiles(resolvedRoot.root) : Object.freeze({ kind: "no-root" as const, reason: resolvedRoot.reason });
   const changed = observation.kind === "observed" ? observation.changed : NO_CHANGED_FILES;
   const support = resolvedRoot.ok
-    ? observeTestSupportReach(readJavaTestTree, resolvedRoot.root, graph.verification_manifest, changed)
+    ? testSupportReach?.(resolvedRoot.root, graph.verification_manifest, changed) ?? NO_TEST_SUPPORT_REACH
     : NO_TEST_SUPPORT_REACH;
   return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, support) });
 }
@@ -426,7 +431,7 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
   const { taskId } = input;
   const graph = input.loadGraph();
   const resolvedRoot = ports.repositoryRoot(input.stateFilePath);
-  const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports.readJavaTestTree);
+  const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports.testSupportReach);
   if (plan.kind === "unknown-task") return Object.freeze({ kind: "skip" });
 
   const planned = Object.freeze({

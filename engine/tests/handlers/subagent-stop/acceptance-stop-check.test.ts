@@ -177,7 +177,6 @@ function ports(reportBytes: Uint8Array | null, overrides: Partial<StopCheckShell
     readReport: () => reportBytes ?? new Uint8Array(),
     blocks: counters,
     pathExists: () => true,
-    readJavaTestTree: () => ({ kind: "read" as const, files: [] }),
     now: () => Date.now(),
     ...overrides,
   };

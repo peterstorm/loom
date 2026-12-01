@@ -100,7 +100,8 @@ When the affected check is off, the section prints `  affected stop check off â€
 1. no affected runner is frozen in this TaskGraph;
 2. this Task's attempt has no changed files beneath the affected runner cwd. Each changed file outside the cwd follows on its own line, as `outside the affected runner cwd: <file>`;
 3. every changed file beneath the affected runner cwd is test support that no test reaches, so there is nothing to run. Each such file follows on its own line, as `test support no test reaches: <file>`;
-4. the affected runner command could not be formed for the changed files. The refusal follows on indented lines.
+4. every changed file beneath the affected runner cwd is test support reached only by tests outside that cwd, or by none, so there is nothing to run. Each reached file follows on its own line, as `test support reached only by tests outside the affected runner cwd: <file>`, then each unreached one as `test support no test reaches: <file>`;
+5. the affected runner command could not be formed for the changed files. The refusal follows on indented lines.
 
 The helper reads the changed files from the Task's live attempt, read-only, through the same `changedFilesAtStop` derivation the hook uses. On Claude Code, the live attempt is the one implementation sidecar naming the Task, read from the session ledger. With no live attempt, which includes every Pi run, there are no changed files. A live attempt whose ledger epoch cannot be read exits 1 with the cause, so it never reads as "no changed files".
 

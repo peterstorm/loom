@@ -46,7 +46,6 @@ import {
 import { snapshotImplementationAttemptSidecar, type ClaudeImplementationAttemptSidecar } from "../../implementation-attempt-sidecar";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subagent-stop/acceptance-stop-check";
 import { epochChangedFiles } from "../subagent-stop/stop-checks";
-import { observeTestSupportReach } from "../subagent-stop/java-test-tree";
 import { argumentValue, unconsumedValueArguments } from "./cli-args";
 
 const FLAGS: ReadonlySet<string> = new Set(["--task"]);
@@ -68,8 +67,8 @@ export type LiveAttemptEvidence =
 export type LiveAttemptEvidenceFn = (taskId: string, statePath: string) => LiveAttemptEvidence;
 
 /** What the helper needs to turn an epoch into changed files, and their Test Support Files into the tests that reach them:
- *  the repository root, the existence predicate and the test-tree read. */
-export type StopCheckPlanPorts = Pick<StopCheckShellPorts, "repositoryRoot" | "pathExists" | "readJavaTestTree">;
+ *  the repository root, the existence predicate and the live stop's own Test Support reach capability. */
+export type StopCheckPlanPorts = Pick<StopCheckShellPorts, "repositoryRoot" | "pathExists" | "testSupportReach">;
 
 const NO_LIVE_ATTEMPT: LiveAttemptEvidence = Object.freeze({ kind: "no-live-attempt" });
 
@@ -173,7 +172,7 @@ function planChangedFiles(live: LiveAttemptEvidence, statePath: string, graph: T
     ? {
         ok: true,
         changed: observed.changed,
-        support: observeTestSupportReach(ports.readJavaTestTree, root.root, graph.verification_manifest, observed.changed),
+        support: ports.testSupportReach?.(root.root, graph.verification_manifest, observed.changed) ?? NO_TEST_SUPPORT_REACH,
         note: null,
       }
     : { ok: false, message: `stop-check-plan: ${observed.reason}` };

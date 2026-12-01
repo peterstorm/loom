@@ -148,6 +148,27 @@ describe("classifyMutantRun", () => {
     });
   });
 
+  it("loom#264: a zero-test entry of the matrix test's own class is no executed testcase: alone it never survives", () => {
+    const java = "svc/src/test/java/com/acme/RulesMatrixTest.java";
+    const surefire = (body: string, tests: number): MatrixTestRun => ({
+      kind: "exited",
+      exitCode: 0,
+      signal: null,
+      report: {
+        kind: "produced",
+        bytes: new TextEncoder().encode(`<testsuite name="com.acme.RulesMatrixTest" tests="${tests}" errors="0" failures="0">${body}</testsuite>`),
+        runRoot: RUN_ROOT,
+      },
+    });
+    const zeroTest = '<testcase name="com.acme.RulesMatrixTest" classname="com.acme.RulesMatrixTest"/>';
+    expect(classifyMutantRun(surefire(zeroTest, 1), java)).toEqual(infrastructure("matrix-test-not-collected"));
+    expect(classifyBaseline(surefire(zeroTest, 1), java)).toEqual(infrastructure("matrix-test-not-collected"));
+    // Beside one real passing test, the run is decided by that test alone.
+    const withTest = `${zeroTest}<testcase name="rule holds" classname="com.acme.RulesMatrixTest"/>`;
+    expect(classifyMutantRun(surefire(withTest, 2), java)).toEqual({ kind: "survived" });
+    expect(classifyBaseline(surefire(withTest, 2), java)).toEqual({ kind: "green" });
+  });
+
   it("FR-016: the spawn failure's message rides in the detail", () => {
     expect(classifyMutantRun({ kind: "spawn-failed", message: "ENOENT: bun" }, MATRIX))
       .toEqual({ kind: "infrastructure", failure: { kind: "spawn-failed", detail: expect.stringContaining("ENOENT: bun") } });
