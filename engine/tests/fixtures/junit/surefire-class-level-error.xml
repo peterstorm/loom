@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0.2" name="dk.secondbrand.alertbridge.acceptance.AlertRoutingAcceptanceTest" time="0.412" tests="2" errors="0" skipped="0" failures="0">
+  <properties>
+    <property name="java.version" value="21.0.5"/>
+  </properties>
+  <testcase name="AS-001: routes a critical alert" classname="dk.secondbrand.alertbridge.acceptance.AlertRoutingAcceptanceTest" time="0.201"/>
+  <testcase name="AS-002: drops a duplicate alert" classname="dk.secondbrand.alertbridge.acceptance.AlertRoutingAcceptanceTest" time="0.211"/>
+</testsuite>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0.2" name="dk.secondbrand.alertbridge.infra.oracle.HibertableProcessMonitorReaderIT" time="62.113" tests="1" errors="1" skipped="0" failures="0">
+  <properties>
+    <property name="java.version" value="21.0.5"/>
+  </properties>
+  <testcase name="" classname="dk.secondbrand.alertbridge.infra.oracle.HibertableProcessMonitorReaderIT" time="62.113">
+    <error message="Container startup failed for image gvenzl/oracle-free:23-slim-faststart" type="org.testcontainers.containers.ContainerLaunchException"><![CDATA[org.testcontainers.containers.ContainerLaunchException: Container startup failed for image gvenzl/oracle-free:23-slim-faststart
+	at org.testcontainers.containers.GenericContainer.doStart(GenericContainer.java:359)
+	at org.testcontainers.containers.GenericContainer.start(GenericContainer.java:330)
+	at org.testcontainers.junit.jupiter.TestcontainersExtension$StoreAdapter.start(TestcontainersExtension.java:280)
+	at org.testcontainers.junit.jupiter.TestcontainersExtension.beforeAll(TestcontainersExtension.java:64)
+Caused by: org.rnorth.ducttape.RetryCountExceededException: Retry limit hit with exception
+]]></error>
+    <system-out><![CDATA[Pulling docker image: gvenzl/oracle-free:23-slim-faststart
+]]></system-out>
+  </testcase>
+</testsuite>
+</testsuites>

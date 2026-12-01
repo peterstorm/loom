@@ -12,6 +12,7 @@
  * | ≥1 failing non-collection testcase            | `killed`                     | `red`               |
  * | failures, every one a collection error        | `invalid`                    | `red`               |
  * | no attributed, executed testcase              | `matrix-test-not-collected`  | same                |
+ * | only class-level errors (the class ran none)  | `matrix-test-not-collected`  | same                |
  * | every attributed testcase passes, exit 0      | `survived`                   | `green`             |
  * | every one passes, non-zero exit or a signal   | `exit-unexplained-by-report` | same                |
  *
@@ -19,17 +20,27 @@
  * inside it becomes relative, `parseJunitTestcasesUnder`), then attributed to
  * the matrix test through the one reported-file rule
  * (`attributeReportedFile`), and collection errors are recognized by the
- * one shared rule (`isCollectionErrorTestcase`). The tallied outcomes become a
+ * one shared rule (`isCollectionErrorTestcase`). A zero-test entry (a class
+ * Surefire ran with no test) is no executed testcase, and a Surefire
+ * class-level error names its class and exception wherever it is listed
+ * (`reportTestcaseLabel`). The tallied outcomes become a
  * verdict only through `verifiedMutationOf`, which refuses a run whose every
  * generated mutant is invalid (`no-valid-mutants`): such a run carries no
  * mutation evidence, so it is never a verified pass.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { failure, isNonEmpty, success, type NonEmpty } from "../orchestration-contract/identity";
 import { attributeReportedFile } from "../report-file-attribution";
 import { parseJunitTestcasesUnder, type RunRoot } from "../report-run-root";
-import { isCollectionErrorTestcase } from "../structured-test-report";
+import {
+  classLevelErrorOf,
+  describeClassLevelError,
+  isCollectionErrorTestcase,
+  isFailedReportTestcase,
+  reportTestcaseLabel,
+  type ReportTestcase,
+} from "../structured-test-report";
 import type {
   BaselineOutcome,
   ClassifyBaselineFn,
@@ -66,18 +77,35 @@ function readRun(run: MatrixTestRun, matrixTest: string): RunReading {
     .exhaustive();
 }
 
+/**
+ * Whether an entry shows something ran: a test that was not skipped, or a
+ * file-level failure (a collection or class-level error). A zero-test entry
+ * (a class Surefire ran and found no test in) ran nothing.
+ */
+const ranInReport = (testcase: ReportTestcase): boolean =>
+  match(testcase)
+    .with({ kind: "test" }, ({ outcome }) => outcome !== "skipped")
+    .with({ kind: "zero-test" }, () => false)
+    .with({ kind: P.union("collection-error", "class-level-error") }, () => true)
+    .exhaustive();
+
 function readReport(bytes: Uint8Array, runRoot: RunRoot, exitCode: number | null, signal: string | null, matrixTest: string): RunReading {
   const parsed = parseJunitTestcasesUnder(bytes, runRoot);
   if (!parsed.ok) return infrastructure("report-unreadable", `the report does not parse: ${parsed.error.message}`);
   const executed = parsed.value.filter((testcase) =>
-    testcase.outcome !== "skipped" && attributeReportedFile([matrixTest], testcase.file, null) === matrixTest);
+    ranInReport(testcase) && attributeReportedFile([matrixTest], testcase.file, null) === matrixTest);
   if (executed.length === 0) {
     return infrastructure("matrix-test-not-collected", `the report holds no executed testcase of ${matrixTest}`);
   }
-  const failed = executed.filter((testcase) => testcase.outcome === "failed");
-  const failures = failed.map((testcase) => testcase.name);
+  // A class that failed outside its tests, and ran none, says nothing of the mutant (ADR-0111).
+  const classLevel = executed.flatMap((testcase) => testcase.kind === "class-level-error" ? [classLevelErrorOf(testcase)] : []);
+  if (classLevel.length === executed.length) {
+    return infrastructure("matrix-test-not-collected", classLevel.map(describeClassLevelError).join("; "));
+  }
+  const failed = executed.filter(isFailedReportTestcase);
+  const failures = failed.map(reportTestcaseLabel);
   if (isNonEmpty(failures)) {
-    return { kind: "failing", failures, nonCollection: failed.filter((testcase) => !isCollectionErrorTestcase(testcase)).map((testcase) => testcase.name) };
+    return { kind: "failing", failures, nonCollection: failed.filter((testcase) => !isCollectionErrorTestcase(testcase)).map(reportTestcaseLabel) };
   }
   return exitCode === 0 && signal === null
     ? { kind: "passing" }

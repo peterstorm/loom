@@ -42,7 +42,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0025](ADR-0025-the-i6-era-marker-is-the-frozen-test-file-classification.md) | The I6-era marker is the frozen test-file classification | Accepted | — |
 | [ADR-0026](ADR-0026-i6-enters-proof-as-one-obligation-one-failure-variant-and-one-evidence-variant.md) | I6 enters proof as one obligation, one failure variant and one evidence variant | Accepted (2026-10-17) | — |
 | [ADR-0027](ADR-0027-pi-ledger-capture-through-one-shared-minting-rule.md) | Pi ledger capture through one shared minting rule | Accepted (2026-10-17) | — |
-| [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md) | One stop shell runs both checks: sequence, lock, budget and counters | Accepted (2026-10-17) | — |
+| [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md) | One stop shell runs both checks: sequence, lock, budget and counters | Accepted (2026-10-17) | amended by ADR-0111 |
 | [ADR-0029](ADR-0029-program-durability-is-the-run-directory-journal.md) | Program durability is the Run Directory journal; Fugue leaves the engine | Accepted (2026-10-18) | amends ADR-0004, ADR-0005; amended by ADR-0096 |
 | [ADR-0030](ADR-0030-the-architecture-panel-has-one-durable-form.md) | The architecture panel has one durable form: the registered driver's journal | Accepted (2026-10-18) | resolves ADR-0029; premise superseded by ADR-0096 |
 | [ADR-0031](ADR-0031-owner-verification-is-an-engine-reserved-completion-suite-check.md) | Owner verification is an engine-reserved completion-suite check (approach B) | Accepted (2026-10-23) | — |
@@ -51,7 +51,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0034](ADR-0034-family-scope-keeps-changesfamily-selection-has-one-owner.md) | Family scope keeps G5a's changesFamily; selection has one owner | Accepted (2026-10-23) | amended by ADR-0063 |
 | [ADR-0035](ADR-0035-sibling-coverage-is-direct-imports-closed-under-re-exports.md) | Sibling coverage is direct imports closed under re-exports | Accepted (2026-10-23) | amended by ADR-0063 |
 | [ADR-0036](ADR-0036-deterministic-mutation-plan-over-changed-owner-lines.md) | Deterministic mutation plan over changed owner lines | Accepted (2026-10-23) | — |
-| [ADR-0037](ADR-0037-outcome-classification-reads-only-the-structured-report.md) | Outcome classification reads only the structured report | Accepted (2026-10-23) | amended in place by the complexity trim (`reportTestcases`) |
+| [ADR-0037](ADR-0037-outcome-classification-reads-only-the-structured-report.md) | Outcome classification reads only the structured report | Accepted (2026-10-23) | amended in place by the complexity trim (`reportTestcases`); amended by ADR-0111 |
 | [ADR-0038](ADR-0038-isolation-via-one-detached-worktree-per-invariant.md) | Isolation via one detached worktree per Invariant | Accepted (2026-10-23) | — |
 | [ADR-0039](ADR-0039-the-second-copy-lens-is-an-engine-issued-packet-section.md) | The second-copy lens is an engine-issued packet section | Accepted (2026-10-23) | amended by ADR-0047 |
 | [ADR-0040](ADR-0040-brief-duties-and-status-projection.md) | Brief duties and status projection | Accepted (2026-10-23) | — |
@@ -124,4 +124,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) | A TypeScript skeleton binds overloaded and generic call signatures | Accepted (2026-11-29) | amends ADR-0049, ADR-0053, ADR-0055 |
 | [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088 |
 | [ADR-0110](ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md) | The engine owns the Prior Assessment Ledger, and a refused attempt's findings reach its retry | Accepted (2026-12-01) | amends ADR-0009, ADR-0084 |
+| [ADR-0111](ADR-0111-junit-file-level-entries-and-test-support-files.md) | JUnit file-level entries are read by one rule, and Test Support Files run through the tests that reach them | Accepted (2026-12-01) | amends ADR-0028, ADR-0037 |
 | [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) | A pinned TaskGraph runs its materialized engine | Accepted (2026-12-01) | extends the engine revision pin (loom#198, Cause 4) |

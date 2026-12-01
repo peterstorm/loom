@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 644 src files / ~176.3k lines TS; `engine/tests/` holds 989 TS files / ~273.3k lines (fixtures and helpers included), of which 865 test files are executed (841 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 646 src files / ~177.0k lines TS; `engine/tests/` holds 992 TS files / ~274.3k lines (fixtures and helpers included), of which 868 test files are executed (844 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 139 docs incl. **110 ADRs** (index test-enforced) | — |
+| `docs/` | 140 docs incl. **111 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -403,7 +403,9 @@ security-hunter). Key mechanics:
   expensive run happens inside the attempt, off the stop path.
 - **Stop checks** (`handlers/subagent-stop/stop-checks.ts`): one stop shell, one
   planner (`planStopChecks`, ADR-0024/0028) runs the Acceptance Stop Check then the
-  Affected-Test Stop Check, with sequence/lock/budget/counter discipline. The
+  Affected-Test Stop Check, with sequence/lock/budget/counter discipline. A changed
+  Java fixture (a Test Support File) runs through the tests that reach it, never as
+  a target (ADR-0111). The
   Acceptance Stop Check enforces what a claimant owes when its agent tries to stop
   with contract obligations open (skeleton conformance included).
 - **The Verification Manifest** (`.loom/verification-manifest.json`): the **operator's**
@@ -999,8 +1001,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **865 executed test files / ~273.3k lines** — 841 under `engine/tests/` (989 TS files there
-  including fixtures and helpers; core 328 test files, handlers 193, pi 51,
+- **868 executed test files / ~274.3k lines** — 844 under `engine/tests/` (992 TS files there
+  including fixtures and helpers; core 330 test files, handlers 194, pi 51,
   linter 47, orchestration 40, utils 35, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1009,7 +1011,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (110 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (111 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1392,6 +1394,7 @@ structured-test-report.ts — one test file as its structured report lists it ·
 subagent-authority.ts — which Bash a subagent may not run (ADR-0067 D6) ·
 task-* (artifact-expectation/attribution/dependencies/graph-population/id/implementation-dispatch/mutation-check/reopening/revalidation) — task lifecycle machinery ·
 test-evidence.ts/test-file-classification.ts — evidence precedence; the one test-file classifier (INV-2) ·
+test-support-reach.ts — Test Support Files and the tests that reach them (#264, ADR-0111) ·
 tool-vocabulary.ts — tool and test-runner vocabulary (TEST_COMMAND_PATTERNS, FILE_MODIFYING_TOOLS, SUBAGENT_SPAWN_TOOLS) ·
 type-diagnostics.ts — compiler-in-the-loop advisory diagnostics ·
 unified-diff.ts — deterministic line-based diff ·
@@ -1437,7 +1440,7 @@ brief-marker expansion, spawn vetoes, transcript events, subagent-authority oper
 surface-stop-check-notes, type-diagnostics;
 **subagent-stop/** — dispatch, capture-orchestration-result, advance-phase,
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
-(one shell, both checks), acceptance-stop-check (shared I/O), cleanup-subagent-flag;
+(one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
 **session-start/** — cleanup-stale-subagents, lint-coverage, resume-after-clear;
 **subagent-start/** — mark-subagent-active (binding + machine + attempt, four jobs).
 

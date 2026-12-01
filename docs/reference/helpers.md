@@ -86,16 +86,22 @@ An `affected tests:` section follows the acceptance lines. When the affected che
 ```text
 affected tests:
   changed files:
-    <file>              one line per file the runner gets, in first-write order
+    <file>              one line per changed file the runner gets as itself, in first-write order
+  test support files:
+    <file> — <what runs>   one line per changed Test Support File, in first-write order
   cwd: <affected runner cwd>
   argv: [...]           {files} expanded, each file relative to the cwd
   report: <report path>
 ```
 
+Each section appears only when it lists a file. A changed Test Support File (a Java fixture or harness under src/test/java that the frozen `testFileSuffixes` do not call a test) is never passed as itself; its line says what runs instead: `run through the tests that reach it: <test>, …`, `no test reaches it: not run`, or `its reach could not be resolved (<why>): run as itself` ([ADR-0111](../adr/ADR-0111-junit-file-level-entries-and-test-support-files.md)). The helper reads the test source roots the way the hook does, so the argv it prints is the one the hook launches.
+
 When the affected check is off, the section prints `  affected stop check off — <reason>`. The reason is exactly one of these, in this precedence:
 1. no affected runner is frozen in this TaskGraph;
 2. this Task's attempt has no changed files beneath the affected runner cwd. Each changed file outside the cwd follows on its own line, as `outside the affected runner cwd: <file>`;
-3. the affected runner command could not be formed for the changed files. The refusal follows on indented lines.
+3. every changed file beneath the affected runner cwd is test support that no test reaches, so there is nothing to run. Each such file follows on its own line, as `test support no test reaches: <file>`;
+4. every changed file beneath the affected runner cwd is test support reached only by tests outside that cwd, or by none, so there is nothing to run. Each reached file follows on its own line, as `test support reached only by tests outside the affected runner cwd: <file>`, then each unreached one as `test support no test reaches: <file>`;
+5. the affected runner command could not be formed for the changed files. The refusal follows on indented lines.
 
 The helper reads the changed files from the Task's live attempt, read-only, through the same `changedFilesAtStop` derivation the hook uses. On Claude Code, the live attempt is the one implementation sidecar naming the Task, read from the session ledger. With no live attempt, which includes every Pi run, there are no changed files. A live attempt whose ledger epoch cannot be read exits 1 with the cause, so it never reads as "no changed files".
 
