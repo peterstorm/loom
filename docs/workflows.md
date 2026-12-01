@@ -194,14 +194,15 @@ A re-reviewed Task gets only the roles its change needs ([ADR-0094](adr/ADR-0094
 
 Comment-only is judged by a conservative lexer for TypeScript, JavaScript and Java. Anything it cannot read counts as code, including a lone carriage return, U+2028 or U+2029. The selection is frozen into the registration (`narrowedReviews`) and a restart inherits it. The run and its acceptance record it as `narrowing`, and a new acceptance replaces the kept basis. In a narrowed run a prior Finding retires only on its owner's vote. `start` reports each Task's roster in a `wave-gate-start-roster` line on stderr. If a narrowed Task's derived roster has moved since the start, it is reviewed in full: registration refuses the narrowing, or batch install reports it in a `wave-gate-narrowing-widened` line.
 
-`spec-check-invoker` runs once for the Wave. Each reviewer returns exactly one JSON payload under the schema and rubric its packet carries; the engine derives counts and Finding ids. A critical must state its full basis and an advisory its reason. Structure is not proof of truth or impact. Malformed output is recorded as failed evidence, never as a Finding. See [protocol operations](standalone-review.md#reviewer-protocol-v2).
+`spec-check-invoker` runs once for the Wave. Each reviewer returns exactly one JSON payload under the schema and rubric its packet carries; the engine derives counts and Finding ids. A critical must state its full basis and an advisory its reason. Structure is not proof of truth or impact. Malformed output is recorded as failed evidence, never as a Finding. The refusal names every finding the refused attempt reported, so the retry is told to re-emit each one that still holds and the operator's status shows them ([ADR-0110](adr/ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md)). See [protocol operations](standalone-review.md#reviewer-protocol-v2).
 
 ### Remediation-aware reviews
 
-Implementation changes increment `review_generation`. A new Review Run snapshots prior active Finding ids. Every expected reviewer must assess each prior Finding exactly once:
+Implementation changes increment `review_generation`. A new Review Run snapshots prior active Finding ids. Every expected reviewer is asked to assess each prior Finding once. The engine completes each reviewer's Prior Assessment Ledger in issued order: a prior the reviewer omitted is recorded as `not_assessed`, and the payload and its new findings are still admitted. An unissued or repeated ID refuses the payload ([ADR-0110](adr/ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md)). Then:
 
 - it retires into `resolved_findings` when the reviewer role that raised it (its owner) assesses `resolved_by_remediation` and no other reviewer's `still_present` cites concrete counter-evidence — a `file.ext:line` reference in the reason;
 - the owner's own `still_present`, or a dissent with such a reference, keeps it active; a bare "not re-verified" or a file name without a line does not;
+- `not_assessed` is neither a resolution nor counter-evidence: the owner's keeps its Finding active, and another reviewer's never blocks the owner;
 - a Finding whose owner is not on the roster (recovered view claims, operator overrides) still needs `resolved_by_remediation` from the complete roster;
 - new Findings become active only at atomic finalization.
 

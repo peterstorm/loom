@@ -126,6 +126,30 @@ describe("standalone read obligation", () => {
     expect(retry.requests[0]!.task).toContain("read coverage was not observed");
   });
 
+  it("names a coverage-refused attempt's findings in its retry, after the coverage problem (ADR-0110)", async () => {
+    const root = repository({ "src/a.ts": ["a\n", "b\n"] });
+    const { handle, requests } = await start(root, "run.unobservable-findings", ["src/a.ts"]);
+    const reported = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [
+      { severity: "advisory", file: "src/a.ts", line: 1, claim: "the kept advisory", reason: "clearer" }] });
+    for (const [index, { authority }] of requests.entries()) {
+      value(await handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "claude", nativeId: `native-${index}`,
+        requestId: authority.requestId, role: authority.role, attempt: authority.attempt }));
+      const outcome = await captureHarnessResult({ harness: "claude", runsRoot: handle.identity.runsRoot, runDirectory: handle.runDirectory,
+        nativeId: `native-${index}`, candidates: [{ origin: "final", text: index === 0 ? reported : EMPTY }] });
+      expect(outcome.kind, JSON.stringify(outcome)).toBe("captured");
+    }
+    const resumed = await inDirectory(root, () => resumeStandaloneFacade(handle, value(parseRegistration(registration(handle)))));
+    if (!resumed.ok) throw new Error(resumed.message);
+    const retry = (resumed.action as { kind: string; requests: Requests });
+    const named = retry.requests.find(({ authority }) => authority.slotId === requests[0]!.authority.slotId)!.task;
+    const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
+    expect(named).toContain("read coverage was not observed");
+    expect(named).toContain(escaped("The refused attempt also reported 1 finding(s) (1 advisory)"));
+    expect(named.indexOf("read coverage was not observed")).toBeLessThan(named.indexOf("The refused attempt also reported"));
+    expect(named).toContain("1. [advisory] src/a.ts:1 — the kept advisory");
+    for (const { authority, task } of retry.requests) if (authority.slotId !== requests[0]!.authority.slotId) expect(task).not.toContain("also reported");
+  });
+
   it("keeps the first observation of an attempt; a later delivery never rewrites it", async () => {
     const root = repository({ "src/a.ts": ["a\n", "b\n"] });
     const { handle, requests } = await start(root, "run.first", ["src/a.ts"]);

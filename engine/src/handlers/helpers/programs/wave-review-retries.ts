@@ -13,10 +13,12 @@ import type { IssuedWaveReviewerProtocol } from '../../../core/review-output';
 import { waveRetryDiagnostic } from '../../../core/reviewer-retry';
 import type { RetryAppendix } from '../../../core/issued-request-task';
 import {
+  classifyStoredWaveRetry,
   deriveWaveAttemptTwoAuthority,
   persistedWaveAttemptTwoCompatibilityProblem,
   waveAttemptTwoRequestId,
 } from '../../../core/wave-gate-membership';
+import { match } from 'ts-pattern';
 import { reviewerRejectionReason } from '../../../core/wave-reviewer-transcript';
 import { markWaveSpecCheckRetryIssuedTransition, markWaveTaskReviewRetriesIssuedTransition, type WaveTaskReviewRetry } from '../../../core/wave-review-issuance';
 import { epochSettledFloor, waveRunRosterProblem } from '../../../core/wave-review-authority';
@@ -75,27 +77,48 @@ export function deriveWaveAttemptTwo(
   });
 }
 
-function persistedWaveReviewerRetry(
+type AttemptTwo = ReturnType<typeof deriveWaveAttemptTwo>;
+
+/**
+ * The slot's retry: the one this pass derived, or the compatible one an earlier
+ * pass stored, adopted as `classifyStoredWaveRetry` decides. Only a
+ * re-observed retry carries its own reason (the one its packet records);
+ * every other retry keeps the reason this pass derived.
+ */
+export function persistedWaveReviewerRetry(
   handle: RunDirHandle,
   taskId: string,
-  protocol: IssuedWaveReviewerProtocol,
-  derived: ReturnType<typeof deriveWaveAttemptTwo>,
+  protocol: Pick<IssuedWaveReviewerProtocol, "request" | "packet" | "protocolVersion">,
+  derived: AttemptTwo,
   storedRequests: readonly AgentRequestAuthority[],
-): ReturnType<typeof deriveWaveAttemptTwo> {
+  slot: Readonly<{ attempted: 1 | 2; request_id?: string; context_digest?: string }>,
+): Readonly<{ retry: AttemptTwo; observedReason?: string }> {
   const first = protocol.request;
   const stored = storedRequests.filter((request) => request.program === "wave-gate" &&
     request.slotId === first.slotId && request.role === first.role && request.attempt === 2);
   if (stored.length > 1) throw new Error(`Task ${taskId}/${first.role} has multiple stored retry authorities`);
-  if (stored[0] === undefined) return derived;
-  const second = handle.readContext(stored[0].contextDigest);
+  const [issued] = stored;
+  if (issued === undefined) return { retry: derived };
+  const second = handle.readContext(issued.contextDigest);
   if (!second.ok) throw new Error(second.error.message);
-  const problem = persistedWaveAttemptTwoCompatibilityProblem(first, stored[0], protocol.packet, second.value);
+  const problem = persistedWaveAttemptTwoCompatibilityProblem(first, issued, protocol.packet, second.value);
   if (problem !== null) throw new Error(problem);
-  if (protocol.protocolVersion === 2 && derived.packet.digest !== second.value.digest) {
-    throw new Error("current retry diagnostic differs from the captured attempt-1 rejection");
-  }
-  return { request: { authority: stored[0], context: { digest: second.value.digest,
+  const retry: AttemptTwo = { request: { authority: issued, context: { digest: second.value.digest,
     slot: { kind: "fixed-artifact-slot", path: `contexts/${second.value.digest}.json` } } }, packet: second.value };
+  const adoption = classifyStoredWaveRetry({
+    protocolVersion: protocol.protocolVersion, derivedContextDigest: derived.packet.digest, stored: issued, slot,
+  });
+  return match(adoption)
+    .with("as-derived", () => ({ retry }))
+    .with("re-observe", () => {
+      const observed = observeWaveReviewerRetry(handle, issued);
+      if (!observed.ok) throw new Error(observed.error);
+      return { retry, observedReason: observed.value.reason };
+    })
+    .with("incompatible", (): never => {
+      throw new Error("current retry diagnostic differs from the captured attempt-1 rejection");
+    })
+    .exhaustive();
 }
 
 export async function currentWaveTaskReviewRetries(
@@ -147,16 +170,16 @@ export async function currentWaveTaskReviewRetries(
           : rejectionReason(attemptOne) ?? task.review_error ?? captured.error.message;
         const protocol = issuedWaveProtocol(handle, registration, attemptOne);
         const derived = deriveWaveAttemptTwo(handle, attemptOne, retryReason);
-        const retry = persistedWaveReviewerRetry(handle, task.id, protocol, derived, storedRequests.value);
+        const resolved = persistedWaveReviewerRetry(handle, task.id, protocol, derived, storedRequests.value, slot);
         return [Object.freeze({
           taskId: task.id,
           packetId: run.packet_id,
           agent,
           slotId: slot.slot_id,
-          retryReason,
+          retryReason: resolved.observedReason ?? retryReason,
           protocol,
-          request: retry.request,
-          packet: retry.packet,
+          request: resolved.retry.request,
+          packet: resolved.retry.packet,
         })];
       });
     });

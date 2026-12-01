@@ -315,3 +315,33 @@ export function persistedWaveAttemptTwoCompatibilityProblem(
   }
   return null;
 }
+
+/**
+ * What a resume does with a stored Wave attempt-2 retry whose envelope derives
+ * from its attempt 1 (ADR-0110):
+ *
+ * - `as-derived`: an archived v1 retry, or one carrying the diagnostic this
+ *   pass derives. It is adopted with the derived reason.
+ * - `re-observe`: a current retry with a different diagnostic, which protected
+ *   state binds the slot to exactly (`attempted: 2`, with the same request ID
+ *   and context digest). It is the engine's own recorded decision, so its reason
+ *   is read from its packet. Re-derivation cannot be trusted there: an attempt 1
+ *   refused at the transition re-reads differently once its slot moved to
+ *   attempt 2, and an engine upgrade may word or bound a diagnostic differently.
+ * - `incompatible`: a current retry with a different diagnostic that protected
+ *   state never bound. Adopting it would trust a stored diagnostic no record
+ *   vouches for, so the resume refuses.
+ */
+export type StoredWaveRetryAdoption = "as-derived" | "re-observe" | "incompatible";
+
+export function classifyStoredWaveRetry(input: Readonly<{
+  protocolVersion: 1 | 2;
+  derivedContextDigest: string;
+  stored: Pick<AgentRequestAuthority, "requestId" | "contextDigest">;
+  slot: Readonly<{ attempted: 1 | 2; request_id?: string; context_digest?: string }>;
+}>): StoredWaveRetryAdoption {
+  if (input.protocolVersion === 1 || input.derivedContextDigest === input.stored.contextDigest) return "as-derived";
+  const recorded = input.slot.attempted === 2 && input.slot.request_id === input.stored.requestId &&
+    input.slot.context_digest === input.stored.contextDigest;
+  return recorded ? "re-observe" : "incompatible";
+}
