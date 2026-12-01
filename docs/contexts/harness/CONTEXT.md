@@ -30,6 +30,14 @@ _Avoid_: Prompt metadata, spawn args, transcript filename
 A content-addressed identity over Loom's extension, engine, and runtime package bytes. Pi captures it when the extension loads; every fresh Pi-launched CLI mutator must present the same identity before changing a TaskGraph or Run Directory.
 _Avoid_: Package version, schema version, commit hash, current checkout
 
+**Engine Store**:
+The directory holding one Materialized Engine per Runtime Revision: `LOOM_ENGINE_STORE`, else `$XDG_CACHE_HOME/loom/engines`, else `~/.cache/loom/engines`; `off` switches it off. Population and adoption write it, the launcher reads it, and copies no launch used for 14 days are retired (ADR-0115).
+_Avoid_: Engine cache, plugin cache, install directory
+
+**Materialized Engine**:
+A complete, immutable copy of the Loom package at one Runtime Revision in the Engine Store, published by one rename with its marker written last. Under Claude Code, every invocation whose State File is pinned to that revision runs it, wherever the plugin checkout has moved since.
+_Avoid_: Snapshot, cached engine, checkout
+
 **Guarded Skill Machine**:
 A deterministic phase machine that drives one Agent run: the runtime enforces the Agent's phase order and tool availability, and the Agent's own attributed tool calls are the events that advance it. A machine file that cannot be parsed still binds, so the gate fails closed. Unrelated to the Lifecycle Machine: see Flagged Ambiguities in the root file.
 _Avoid_: Skill state machine, agent statechart, phase gate (alone)
@@ -119,6 +127,7 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - An engine-issued Agent request has exactly one **Agent Request Authority**
 - An engine-issued spawn task carries exactly one bound **Issued Task Identity**, which names at most one **Issuing Run**
 - A Pi-launched mutating CLI process must match the extension's **Runtime Revision**
+- An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists
 - An Agent run is bound to at most one **Guarded Skill Machine**
 - A spawn batch gets exactly one **Spawn Admission** decision
 - A Pi child holds at most one **Write Grant**; a read-only Agent holds none

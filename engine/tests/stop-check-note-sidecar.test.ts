@@ -2,7 +2,14 @@ import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { drainStopCheckNotes, publishStopCheckNote, stopCheckNotePath } from "../src/stop-check-note-sidecar";
+import { engineRevisionOf } from "../src/core/engine-revision-pin";
+import {
+  drainStopCheckNotes,
+  engineRevisionRefusalNotePath,
+  publishEngineRevisionRefusalNote,
+  publishStopCheckNote,
+  stopCheckNotePath,
+} from "../src/stop-check-note-sidecar";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -22,9 +29,10 @@ describe("stop-check note sidecars", () => {
 
     expect(drainStopCheckNotes("session-a", dir)).toEqual({
       notes: [{ taskId: "T2", message: "timed out" }, { taskId: "T3", message: "lock held" }],
+      refusals: [],
       faults: [],
     });
-    expect(drainStopCheckNotes("session-a", dir)).toEqual({ notes: [], faults: [] });
+    expect(drainStopCheckNotes("session-a", dir)).toEqual({ notes: [], refusals: [], faults: [] });
     expect(readdirSync(dir)).toEqual([`session-b.agent-9.stop-check-note.json`]);
     expect(drainStopCheckNotes("session-b", dir).notes).toEqual([{ taskId: "T9", message: "budget exhausted" }]);
     expect(readdirSync(dir)).toEqual([]);
@@ -56,8 +64,28 @@ describe("stop-check note sidecars", () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
+  it("drains an engine-revision refusal note (loom#245) beside the stop-check notes, each by its own shape", () => {
+    const dir = directory();
+    const refusal = {
+      kind: "engine-revision-refused" as const,
+      hook: "subagent-stop/dispatch",
+      agentId: "agent-1",
+      statePath: "/work/repo/.claude/state/active_task_graph.json",
+      mismatch: { pinned: engineRevisionOf(`sha256:${"a".repeat(64)}`), running: engineRevisionOf(`sha256:${"b".repeat(64)}`) },
+      pinnedEngine: { kind: "store-off" as const },
+    };
+    publishStopCheckNote("s", "agent-1", { taskId: "T2", message: "timed out" }, dir);
+    expect(publishEngineRevisionRefusalNote("s", refusal, dir)).toEqual({ ok: true });
+    expect(readdirSync(dir).sort()).toEqual([
+      "s.agent-1.stop-check-note.json",
+      "s.engine-revision-agent-1.stop-check-note.json",
+    ]);
+    expect(engineRevisionRefusalNotePath("s", null, dir)).toBe(join(dir, "s.engine-revision-orchestrator.stop-check-note.json"));
+    expect(drainStopCheckNotes("s", dir)).toEqual({ notes: [{ taskId: "T2", message: "timed out" }], refusals: [refusal], faults: [] });
+  });
+
   it("a missing directory drains nothing; an unwritable one refuses the publish with its reason", () => {
-    expect(drainStopCheckNotes("s", join(directory(), "absent"))).toEqual({ notes: [], faults: [] });
+    expect(drainStopCheckNotes("s", join(directory(), "absent"))).toEqual({ notes: [], refusals: [], faults: [] });
     const locked = directory();
     chmodSync(locked, 0o500);
     try {

@@ -47,7 +47,11 @@ It refuses outside execute, while any implementation attempt is reserved or a su
 
 Population pins the TaskGraph to the Loom engine revision it ran on (`engine_revision`: the content-addressed runtime revision of the installed package; loom#198, Cause 4). The State File's one write boundary refuses to persist a graph pinned to any other revision, so hooks and helpers on a different engine never judge the run by different rules. Reads and the guards are unaffected. The refusal names both revisions and leaves the State File untouched.
 
-When the plugin checkout changed (a pull, a merge, a branch switch), either restore the engine the run was pinned to, or continue on the running one:
+Under Claude Code a pinned graph's hooks run the engine it is pinned to, not the checkout ([ADR-0115](../adr/ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md)). Population and adoption materialize the running package in the engine store, `~/.cache/loom/engines/<revision>/` (or `$XDG_CACHE_HOME/loom/engines`, or the absolute path `LOOM_ENGINE_STORE` names), and print where the graph's hooks run. The launcher in `engine/src/cli.ts` runs that copy for every invocation whose State File is pinned to it. A pull of the plugin checkout therefore reaches only new orchestrations and those that adopt. `LOOM_ENGINE_STORE=off` switches this off. Copies no launch used for 14 days are removed by the next materialization.
+
+The refusal still applies whenever an invocation runs another engine: under Pi, which loads the engine in process; for a graph pinned before the store existed, which has no copy (the launcher says so on stderr); with the store off; or when a copy cannot be loaded. A refused hook now tells the orchestrator. Its next Task/Agent result carries an **Engine revision refused** note naming the hook, the agent, both revisions, why the pinned engine did not run, and the exact adoption command below.
+
+When the plugin checkout changed (a pull, a merge, a branch switch) and the run was refused, either restore the engine the run was pinned to, or continue on the running one:
 
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-engine-revision \
@@ -56,7 +60,9 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-engine-revision \
 
 It requires no active subagent (checked before and under the lock) and a non-blank `--reason` of at most 500 characters. It moves the pin to the running revision and appends `{ from, to, reason }` to `engine_revision.adoptions`, an unbroken chain the State File parser checks. A graph populated before pins existed has no pin and is not enforced; adopting gives it its first one (`from: null`). Re-population keeps an existing pin, so re-populating with `--force` on another engine is refused like any other write; adopt first. Repeating it on the running revision changes nothing. A project that holds the engine package itself (Loom orchestrating its own checkout in place) is recorded as `self-hosted`, since every Wave changes the engine it runs on; nothing is enforced there and adoption is refused. Develop Loom in a worktree, never in the checkout the plugin path points at.
 
-A settlement refused for a revision mismatch leaves its attempt unsettled: adopt (or restore the engine), then dispatch the Task again from its brief.
+Adoption also materializes the engine it pins, so a repeat on a graph already pinned to the running revision gives a graph pinned before the store existed its copy.
+
+A settlement refused for a revision mismatch leaves its attempt unsettled: the Task keeps its reservation. Adopt (or restore the engine). The reservation is reclaimed 10 minutes after it was taken, once no agent is active. Then dispatch the Task again from its brief. A refused settlement is not replayed: it would judge the attempt by an engine it was not dispatched under, and adoption must wait until the agent that produced it is gone.
 
 ## A run moved to another checkout
 

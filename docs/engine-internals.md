@@ -98,7 +98,7 @@ Task status moves `pending` → `implemented` (attempt satisfies proof within it
 2. `guard-state-file` — deny-by-default Bash guard over the state file, evidence, binding and machine paths. The decision is pure (`core/guard-state-file.ts`); the hook and Pi's `tool_call` twin arm it only while a graph exists and resolve the guarded directories at decision time. It judges shell text through a reveal-monotonic view pipeline (quotes, ANSI-C strings, parameter expansion, brace/glob forms, substitutions, heredocs; wrappers and fused spellings normalized; unparseable forms fail closed; each segment judged by what it can *write*, not what it mentions). Read-only `git`/`gh`/`sort`/`uniq`/`find` forms and the whitelisted helpers pass.
 3. `guard-subagent-authority` — fences subagents off from parent-only helper operations, hook entrypoints, nested harnesses, and security-audit authority (defence in depth; the real proof is capture attestation, §4.4).
 4. Under Pi, a content-addressed **Runtime Revision handshake**: the extension hashes `engine/src/`, `pi/` and package metadata at load; mutating CLI routes re-hash the checkout before dynamic import and `StateManager` repeats the check before any chmod/lock/write. Skew refuses the mutation with a `/reload` diagnostic; status stays readable.
-5. **Engine revision pin** (`core/engine-revision-pin.ts`): the State File records the engine revision that wrote it; a different revision refuses to write until `helper orchestration adopt-engine-revision` moves the pin under audit (loom#198, Cause 4).
+5. **Engine revision pin** (`core/engine-revision-pin.ts`): the State File records the engine revision that wrote it; a different revision refuses to write until `helper orchestration adopt-engine-revision` moves the pin under audit (loom#198, Cause 4). Population and adoption materialize the pinned engine in the Engine Store, and under Claude Code the `cli.ts` launcher runs that copy for every invocation on the pinned graph, so a pull of the plugin checkout reaches only new runs and those that adopt. A refusal inside a hook is published as a note and surfaced on the orchestrator's next Task/Agent result (ADR-0115).
 6. `StateManager` serializes writes under a lock (`.task_graph` leaf beside the file) with temporary-file + atomic rename; it parses the *complete* graph before use.
 7. Only hooks and narrowly allowlisted helpers hold write authority. Run-scoped programs publish evidence outside the graph and commit protected state only through typed effects.
 
@@ -567,12 +567,13 @@ Determinism is scoped to what Loom can observe and own ([Architecture §Honest l
 
 | Mechanism | Primary source |
 |---|---|
-| CLI routing, fail-closed route table | `engine/src/handler-routes.ts`, `engine/src/cli.ts` |
+| CLI launcher, routing, fail-closed route table | `engine/src/cli.ts` (launcher), `engine/src/cli-main.ts`, `engine/src/handler-routes.ts` |
 | Spawn gates | `core/validate-phase-order.ts`, `core/validate-task-execution.ts`, `core/validate-template-substitution.ts` |
 | Implementation brief & retry context | `core/implementation-retry.ts` (`renderImplementationRetryContext`), `handlers/pre-tool-use/implementation-brief-marker.ts` |
 | Direct-edit block, write grants | `core/block-direct-edits.ts`, `core/artifact-write-scope.ts`, `core/pi-write-grant-plan.ts`, `pi/write-grant.ts` |
 | State guard (Bash) | `core/guard-state-file.ts` over `core/shell-quoting.ts` (the quote lexer), `core/shell-command-head.ts`, `core/shell-redirects.ts`, `core/shell-heredoc.ts`, `core/shell-substitution.ts` |
 | StateManager, engine revision pin, runtime revision | `engine/src/state-manager.ts`, `core/engine-revision-pin.ts`, `runtime-compatibility.ts` |
+| Engine store, launcher, refusal notes | `core/engine-store.ts`, `engine/src/engine-launch.ts`, `engine/src/engine-materialization.ts`, `core/engine-revision-refusal-note.ts`, `engine/src/engine-revision-refusal-notes.ts` |
 | Run Directories, journal, effects | `orchestration/run-directory-handle.ts`, `orchestration/program-journal.ts`, `orchestration/effect-runner.ts` |
 | Request authority, rosters, minting | `core/orchestration-contract/roster.ts`, `core/model-profiles.ts` |
 | Context packets, section blobs | `core/context-packets.ts`, `scripts/read-context-packet.ts` |

@@ -54,6 +54,7 @@ import {
 import { testEvidenceModeNotice } from "../../core/test-evidence-authority";
 import { affectedRunnerHintFor } from "../../core/runner-presets";
 import { observeRunnerFacts } from "../../utils/repository-runner-facts";
+import { materializationNotice, materializeRunningEngine, type MaterializePinnedEngine } from "../../engine-materialization";
 
 export { resolvedSpecFile };
 
@@ -315,7 +316,12 @@ function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, 
  * verdicts exist only via the evidence ledger, mirroring the refusal in
  * store-test-evidence.
  */
-async function populateFromDecompose(readPlan: ReadPlan, stdin: string, args: string[]): Promise<HookResult> {
+async function populateFromDecompose(
+  readPlan: ReadPlan,
+  materialize: () => MaterializePinnedEngine,
+  stdin: string,
+  args: string[],
+): Promise<HookResult> {
   // Resolved at call time (not import time) so env re-pointing is honored.
   const statePath = taskGraphPath();
   const mgr = StateManager.fromPath(statePath);
@@ -334,7 +340,21 @@ async function populateFromDecompose(readPlan: ReadPlan, stdin: string, args: st
   const prepared = preparePopulation(statePath, existing.value, decompose, plan.value, parsedArgs.value);
   if (!prepared.ok) return prepared.result;
   const applied = await applyPopulation(mgr, existing.value, prepared.value.command, plan.value, prepared.value.runnerHint);
-  return applied.ok ? populatedResult(applied.value, prepared.value.manifest) : applied.result;
+  if (!applied.ok) return applied.result;
+  announcePinnedEngine(applied.value.state, materialize);
+  return populatedResult(applied.value, prepared.value.manifest);
+}
+
+/**
+ * Materialize the engine the populated graph is pinned to (ADR-0115), so its
+ * hooks keep running this revision after the plugin checkout moves, and say
+ * where. The pin is the running engine's: the write boundary refused any
+ * other. A self-hosted or unpinned graph runs the checkout, so it has no copy.
+ */
+function announcePinnedEngine(state: TaskGraph, materialize: () => MaterializePinnedEngine): void {
+  const pin = state.engine_revision;
+  if (pin?.kind !== "pinned") return;
+  process.stderr.write(`${materializationNotice(materialize()(pin.revision), pin.revision)}\n`);
 }
 
 /** One step of population: its value, or the result that ends the run. */
@@ -621,8 +641,15 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
   };
 }
 
-/** The populate helper over `readPlan`, the one read it makes of the plan; production reads the file. */
-export const createPopulateTaskGraphHandler = (readPlan: ReadPlan = productionModelBindingDeps.readPlan): HookHandler =>
-  (stdin, args) => populateFromDecompose(readPlan, stdin, args);
+/**
+ * The populate helper over `readPlan`, the one read it makes of the plan, and
+ * `materialize`, the engine store write it makes; production reads the file
+ * and materializes the running package.
+ */
+export const createPopulateTaskGraphHandler = (
+  readPlan: ReadPlan = productionModelBindingDeps.readPlan,
+  materialize: () => MaterializePinnedEngine = () => materializeRunningEngine(runningEngineIdentity().packageRoot),
+): HookHandler =>
+  (stdin, args) => populateFromDecompose(readPlan, materialize, stdin, args);
 
 export default createPopulateTaskGraphHandler();

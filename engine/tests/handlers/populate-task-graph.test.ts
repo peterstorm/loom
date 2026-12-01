@@ -366,6 +366,32 @@ describe("populate-task-graph — protected verification manifest authority", ()
     });
   });
 
+  it("materializes the engine it pinned, and says where the graph's hooks run (ADR-0115)", async () => {
+    const dir = tempDir();
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const plan = modelFreePlan(dir);
+    writeState(dir, plan, [], {}, "custom", false);
+    writeManifest(dir);
+    process.chdir(dir);
+    const materialized: string[] = [];
+    const handler = createPopulateTaskGraphHandler(undefined, () => (revision) => {
+      materialized.push(revision);
+      return { kind: "materialized", root: "/store/copy", retired: [] };
+    });
+    const stderr: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    try {
+      expect((await handler(decomposeJson(plan), [])).kind).toBe("passthrough");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(materialized).toEqual([runningEngineIdentity().revision]);
+    expect(stderr.join("")).toContain("is materialized at /store/copy");
+  });
+
   it("records self-hosted when the repository holds the engine package, a pin otherwise (loom#198, Cause 4)", () => {
     const revision = `sha256:${"e".repeat(64)}`;
     expect(observeEngineRevision({ kind: "repository", root: "/work/loom" }, { packageRoot: "/work/loom", revision }))

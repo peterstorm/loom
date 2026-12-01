@@ -9,7 +9,9 @@ import {
   engineRevisionOf,
   engineRevisionPinAtPopulation,
   populationEngineRevision,
+  engineRevisionMismatch,
   engineRevisionWriteRefusal,
+  renderEngineRevisionWriteRefusal,
   isEngineRevision,
   isSelfHosted,
   MAX_ENGINE_REVISION_REASON_LENGTH,
@@ -69,6 +71,21 @@ describe("engineRevisionWriteRefusal", () => {
   it("never refuses an unpinned or self-hosted graph", () => {
     expect(engineRevisionWriteRefusal(graph(), REV_B)).toBeNull();
     expect(engineRevisionWriteRefusal(graph(engineRevisionPinAtPopulation(REV_A, true)), REV_B)).toBeNull();
+  });
+
+  it("is the mismatch as data, rendered: both revisions, exactly when the refusal is raised (loom#245)", () => {
+    const pins = fc.constantFrom<EngineRevisionPin | undefined>(
+      undefined, engineRevisionPinAtPopulation(REV_A, true), engineRevisionPinAtPopulation(REV_A, false), engineRevisionPinAtPopulation(REV_C, false),
+    );
+    fc.assert(fc.property(pins, fc.constantFrom(REV_A, REV_B), (pin, running) => {
+      const mismatch = engineRevisionMismatch(graph(pin), running);
+      const refusal = engineRevisionWriteRefusal(graph(pin), running);
+      expect(refusal === null).toBe(mismatch === null);
+      if (mismatch !== null && pin?.kind === "pinned") {
+        expect(mismatch).toEqual({ pinned: pin.revision, running });
+        expect(refusal).toBe(renderEngineRevisionWriteRefusal(mismatch));
+      }
+    }));
   });
 });
 
