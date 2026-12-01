@@ -55,6 +55,10 @@ _Avoid_: Boundary flag, capture status, Git health
 A Task's explicit, independently modeled requirements for regression execution and new-test creation, including typed waiver reasons.
 _Avoid_: Test flag, new-tests flag, test exemption
 
+**New-Test Observation**:
+How settlement decides the `new-tests` **Proof Obligation**: from the run where the run can answer (every testcase a trusted run executed from a test file the Task created is new), otherwise from the test declarations the diff adds; either way the diff must add an assertion.
+_Avoid_: New-test detector, annotation check, test count (alone)
+
 **Completion Check Result**:
 One engine-observed deterministic check outcome carrying independent exit-code, timeout, signal, and report-production facts under an exact check identity and Task-or-Wave scope. Spawn failure is a separate arm, never disguised as a failed test.
 _Avoid_: Test evidence, command output, exit status

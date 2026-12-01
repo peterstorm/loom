@@ -123,3 +123,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0107](ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md) | Phase Artifacts are stored project-relative, and relocated by an audited edit | Accepted (2026-11-29) | — |
 | [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) | A TypeScript skeleton binds overloaded and generic call signatures | Accepted (2026-11-29) | amends ADR-0049, ADR-0053, ADR-0055 |
 | [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088 |
+| [ADR-0112](ADR-0112-new-tests-are-observed-from-the-run-first.md) | New tests are observed from the run first | Accepted (2026-12-01) | — |

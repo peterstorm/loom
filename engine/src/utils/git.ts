@@ -4,10 +4,11 @@
  * seam; this module never spawns Git itself.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isExactGitSha } from "../core/git-sha";
+import { annotationNamesIn, JVM_TEST_ANNOTATIONS, type JvmAnnotationSource } from "../core/new-test-observation";
 import { observeGitProbe } from "./git-probe";
 import {
   nulSeparatedGitPaths,
@@ -565,6 +566,59 @@ function listedLeaves(
   }
 }
 
+export type GitAnnotationSourcesResult =
+  | Readonly<{ ok: true; sources: readonly JvmAnnotationSource[] }>
+  | Readonly<{ ok: false; error: string }>;
+
+/** The largest Java source read for annotation declarations; an annotation type is a few lines. */
+const ANNOTATION_SOURCE_BUDGET_BYTES = 1024 * 1024;
+
+/**
+ * Every Git-visible Java source in the worktree (tracked, or untracked and not
+ * ignored) that declares an annotation type, with its bytes, for the JVM
+ * meta-annotation lookup (ADR-0112). `git grep` finds the files under the
+ * shared execution policy, outside the shadow directory for the reason
+ * `git-leaves.ts` gives (ignore rules), and runs no filter or diff driver;
+ * its exit 1 is the one expected "no file declares one". Only regular files
+ * are read, so a symlink never takes the read outside the worktree. A file
+ * over the budget (generated code, never a hand-written annotation type) is
+ * left out: the lookup only widens the built-in set, so leaving one out can
+ * keep a test uncounted but never counts a non-test.
+ */
+export function jvmAnnotationSourcesAt(root: string): GitAnnotationSourcesResult {
+  let paths: readonly string[];
+  try {
+    paths = nulSeparatedGitPaths(root, [
+      "grep", "--untracked", "-I", "-l", "-z", "-E", "-e", "@[[:space:]]*interface", "--", "*.java",
+    ]);
+  } catch (error) {
+    const status = typeof error === "object" && error !== null && "status" in error
+      ? (error as { status?: unknown }).status
+      : undefined;
+    if (status === 1) return { ok: true, sources: [] };
+    return { ok: false, error: `cannot list Java annotation declarations: ${commandFailure(error)}` };
+  }
+  try {
+    const sources = paths.flatMap((path) => {
+      const absolute = join(root, path);
+      const stat = lstatSync(absolute);
+      if (!stat.isFile() || stat.size > ANNOTATION_SOURCE_BUDGET_BYTES) return [];
+      return [Object.freeze({ path, content: readFileSync(absolute, "utf-8") })];
+    });
+    return { ok: true, sources: Object.freeze(sources) };
+  } catch (error) {
+    return { ok: false, error: `cannot read Java annotation declarations: ${commandFailure(error)}` };
+  }
+}
+
+/** `jvmAnnotationSourcesAt` from the cached runtime root. */
+export function jvmAnnotationSources(): GitAnnotationSourcesResult {
+  const root = currentRepoRoot("jvmAnnotationSources");
+  return root === undefined
+    ? { ok: false, error: "cannot list Java annotation declarations outside a Git repository" }
+    : jvmAnnotationSourcesAt(root);
+}
+
 // --- Pure functions for test evidence (no git calls) ---
 
 export interface TestCount {
@@ -606,8 +660,8 @@ type GitPatchPath = Readonly<{ kind: "file"; path: string }> | Readonly<{ kind: 
 type DiffEntryScanState =
   | Readonly<{ kind: "outside" }>
   | Readonly<{ kind: "prelude-old" }>
-  | Readonly<{ kind: "prelude-new" }>
-  | Readonly<{ kind: "prelude-hunk"; path: string | null }>
+  | Readonly<{ kind: "prelude-new"; created: boolean }>
+  | Readonly<{ kind: "prelude-hunk"; path: string | null; created: boolean }>
   | Readonly<{ kind: "hunk"; path: string | null; lexical: AssertionLexicalState }>
   | Readonly<{ kind: "invalid" }>;
 
@@ -703,7 +757,8 @@ const matchingParenthesis = (code: string, open: number): number | null => {
 type TypeScriptTestCallLine = "call" | "awaiting-title" | "none";
 
 const typeScriptTestCallOf = (code: string): TypeScriptTestCallLine => {
-  const calls = /(?:^|\s)(?:it|test)(?:\.(?:each|concurrent))*\s*\(/g;
+  // `.skip` and `.todo` declare a test that does not run, so they are no evidence.
+  const calls = /(?:^|\s)(?:it|test)(?:\.(?:each|for|concurrent|sequential|only|fails|prop))*\s*\(/g;
   let awaitingTitle = false;
   for (const match of code.matchAll(calls)) {
     const start = match.index ?? 0;
@@ -768,8 +823,30 @@ const stepTypeScriptRunnerCalls = (
   };
 };
 
-/** Heuristically count added executable test declarations in a diff string (pure). */
-export function countNewTests(diffContent: string): TestCount {
+/** Whether projected Java code applies an annotation `testAnnotations` names. */
+const carriesTestAnnotation = (code: string, testAnnotations: ReadonlySet<string>): boolean =>
+  annotationNamesIn(code).some((name) => testAnnotations.has(name));
+
+/**
+ * A Rust test attribute: `#[test]` and every path ending in `test`
+ * (`#[tokio::test]`, `#[async_std::test]`, `#[test_log::test]`), and the
+ * test-defining attribute macros of rstest, test-case, quickcheck and
+ * wasm-bindgen-test. `#[cfg(test)]` declares none.
+ */
+const RUST_TEST_ATTRIBUTE =
+  /#\[\s*(?:[A-Za-z_]\w*\s*::\s*)*(?:test|rstest|test_case|quickcheck|wasm_bindgen_test)\b/;
+
+/**
+ * Heuristically count added executable test declarations in a diff string
+ * (pure): the source-text rule for new tests (ADR-0112). A Java line counts
+ * when it applies an annotation `jvmTestAnnotations` names, by default every
+ * built-in JUnit Platform and jqwik one; the caller widens it with the
+ * repository's own meta-annotations (`testDefiningJvmAnnotations`).
+ */
+export function countNewTests(
+  diffContent: string,
+  jvmTestAnnotations: ReadonlySet<string> = JVM_TEST_ANNOTATIONS,
+): TestCount {
   const { lines } = executableAddedLines(diffContent);
   let java = 0;
   let ts = 0;
@@ -786,15 +863,27 @@ export function countNewTests(diffContent: string): TestCount {
     runnerCall = step.carry;
     ts += step.calls;
     if (!isAttributedPath(path)) continue;
-    if (language === "java" && /@(Test|Property|ParameterizedTest)\b/.test(code)) java++;
+    if (language === "java" && carriesTestAnnotation(code, jvmTestAnnotations)) java++;
     // Python test classes are only collection containers; executable evidence
     // is a test_* function or method. Counting the class declaration itself
     // accepts an empty helper-only class that pytest collects as zero tests.
     if (language === "python" && /\bdef\s+test_/.test(code)) python++;
-    if (language === "rust" && /#\[test\]/.test(code)) rust++;
+    if (language === "rust" && RUST_TEST_ATTRIBUTE.test(code)) rust++;
   }
 
   return { java, ts, python, rust, total: java + ts + python + rust };
+}
+
+/** The simple names of every annotation an added Java test-source line applies (pure). */
+export function addedJvmAnnotationNames(diffContent: string): ReadonlySet<string> {
+  return new Set(executableAddedLines(diffContent).lines
+    .filter(({ path }) => languageOfTestSource(path) === "java")
+    .flatMap(({ code }) => annotationNamesIn(code)));
+}
+
+/** The files a diff creates: entries whose old side is `/dev/null` (pure). */
+export function createdDiffFiles(diffContent: string): readonly string[] {
+  return executableAddedLines(diffContent).createdFiles;
 }
 
 type AssertionQuote = "'" | '"' | "`" | "'''" | '"""' | null;
@@ -1105,9 +1194,15 @@ function assertionCodeLine(
  *  (fail-closed: nothing is fabricated), and the count lets consumers
  *  distinguish "no test declarations found" from "test evidence could not be
  *  projected" instead of publishing the first as a lie about the second. */
-function executableAddedLines(diffContent: string): Readonly<{ lines: readonly AddedExecutableLine[]; unattributableFiles: number }> {
+function executableAddedLines(diffContent: string): Readonly<{
+  lines: readonly AddedExecutableLine[];
+  unattributableFiles: number;
+  /** Attributable entries whose old side is `/dev/null`, in diff order. */
+  createdFiles: readonly string[];
+}> {
   let entry: DiffEntryScanState = Object.freeze({ kind: "outside" });
   const lines: AddedExecutableLine[] = [];
+  const createdFiles: string[] = [];
   // Removed lines are not in the postimage, so they neither break nor make
   // adjacency between added lines.
   let previousWasAdded = false;
@@ -1126,9 +1221,10 @@ function executableAddedLines(diffContent: string): Readonly<{ lines: readonly A
 
     if (entry.kind === "prelude-old") {
       if (diffLine.startsWith("--- ")) {
-        entry = parseGitPatchPath(diffLine.slice(4), "a/") === null
+        const old = parseGitPatchPath(diffLine.slice(4), "a/");
+        entry = old === null
           ? invalidate()
-          : Object.freeze({ kind: "prelude-new" });
+          : Object.freeze({ kind: "prelude-new", created: old.kind === "null" });
       } else if (diffLine.startsWith("+++ ") || diffLine.startsWith("@@")) {
         entry = invalidate();
       }
@@ -1143,14 +1239,17 @@ function executableAddedLines(diffContent: string): Readonly<{ lines: readonly A
       const parsed = parseGitPatchPath(diffLine.slice(4), "b/");
       entry = parsed === null
         ? invalidate()
-        : Object.freeze({ kind: "prelude-hunk", path: parsed.kind === "file" ? parsed.path : null });
+        : Object.freeze({ kind: "prelude-hunk", path: parsed.kind === "file" ? parsed.path : null, created: entry.created });
       continue;
     }
 
     if (entry.kind === "prelude-hunk") {
-      entry = isHunkHeader(diffLine)
-        ? Object.freeze({ kind: "hunk", path: entry.path, lexical: INITIAL_ASSERTION_STATE })
-        : invalidate();
+      if (!isHunkHeader(diffLine)) {
+        entry = invalidate();
+        continue;
+      }
+      if (entry.created && entry.path !== null) createdFiles.push(entry.path);
+      entry = Object.freeze({ kind: "hunk", path: entry.path, lexical: INITIAL_ASSERTION_STATE });
       continue;
     }
 
@@ -1170,7 +1269,7 @@ function executableAddedLines(diffContent: string): Readonly<{ lines: readonly A
     }
     previousWasAdded = added;
   }
-  return Object.freeze({ lines: Object.freeze(lines), unattributableFiles });
+  return Object.freeze({ lines: Object.freeze(lines), unattributableFiles, createdFiles: Object.freeze(createdFiles) });
 }
 
 /** Modified files whose Git patch headers could not be parsed (malformed or
@@ -1181,18 +1280,43 @@ export function countUnattributableDiffFiles(diffContent: string): number {
   return executableAddedLines(diffContent).unattributableFiles;
 }
 
-/** Count executable assertions in added diff lines (pure). */
+/** A JUnit, AssertJ or Hamcrest check (`assert…(`), a Mockito or BDD
+ *  verification (`verify…(`, `then(`), `fail(`, or a Java `assert` statement. */
+const JAVA_ASSERTION = /\b(?:assert\w*|verify\w*|fail|then)\s*\(|\bassert\s+[^\s=(]/;
+/** `expect(`/`expectTypeOf(`, chai's `.should`, and `assert(`/`assert.x(`, which covers node:assert and `fc.assert(`. */
+const TYPESCRIPT_ASSERTION = /\bexpect(?:TypeOf)?\s*\(|\.should\b|\bassert(?:\.\w+)?\s*\(/;
+const PYTHON_ASSERTION = /(assert\w*\(|assert [^=]|self\.assert|pytest\.raises)/;
+/** Every assertion macro: `assert!`, `assert_eq!`, `assert_matches!`, proptest's `prop_assert…!`. */
+const RUST_ASSERTION = /assert\w*!/;
+/** A jqwik annotation whose method may return its check as a boolean. */
+const JQWIK_CHECK_ANNOTATION = /@\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)*(?:Property|Example)\b/;
+const BOOLEAN_METHOD_DECLARATION = /\b(?:boolean|Boolean)\s+[A-Za-z_$][\w$]*\s*\(/;
+const METHOD_DECLARATION = /\b[A-Za-z_$][\w$<>,[\]]*\s+[A-Za-z_$][\w$]*\s*\(/;
+
+/**
+ * Count executable assertions in added diff lines (pure), at most one per
+ * line. A jqwik `@Property` or `@Example` method declared to return `boolean`
+ * is itself a check: jqwik fails the try that returns false. Its declaration
+ * counts once, on the annotation's line or the first declaration after it.
+ */
 export function countAssertions(diffContent: string): number {
   let count = 0;
+  let jqwikAnnotatedIn: string | null = null;
 
   for (const { path, code } of executableAddedLines(diffContent).lines) {
     if (!isAttributedPath(path)) continue;
     const language = languageOfTestSource(path);
-    // Match at most one per line to avoid cross-language double-counting.
-    if (language === "java" && /(assertThat|assertEquals|assertNotNull|assertThrows|verify)\s*\(/.test(code)) { count++; continue; }
-    if (language === "ts" && /(expect\s*\(|\.should\.)/.test(code)) { count++; continue; }
-    if (language === "python" && /(assert\w*\(|assert [^=]|self\.assert|pytest\.raises)/.test(code)) { count++; continue; }
-    if (language === "rust" && /(?:assert(?:_eq|_ne)?)!/.test(code)) { count++; continue; }
+    if (language === "java") {
+      const jqwik: boolean = JQWIK_CHECK_ANNOTATION.test(code) || jqwikAnnotatedIn === path;
+      const booleanCheck: boolean = jqwik && BOOLEAN_METHOD_DECLARATION.test(code);
+      jqwikAnnotatedIn = jqwik && !booleanCheck && !METHOD_DECLARATION.test(code) ? path : null;
+      if (booleanCheck || JAVA_ASSERTION.test(code)) count++;
+      continue;
+    }
+    jqwikAnnotatedIn = null;
+    if (language === "ts" && TYPESCRIPT_ASSERTION.test(code)) count++;
+    if (language === "python" && PYTHON_ASSERTION.test(code)) count++;
+    if (language === "rust" && RUST_ASSERTION.test(code)) count++;
   }
 
   return count;

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { countNewTests, countAssertions, countUnattributableDiffFiles, diffFiles, diffFilesSince, diffFilesStaged, diffUntracked, isTrackedAt, type GitDiffResult } from "../../src/utils/git";
+import { addedJvmAnnotationNames, countNewTests, countAssertions, countUnattributableDiffFiles, createdDiffFiles, diffFiles, diffFilesSince, diffFilesStaged, diffUntracked, isTrackedAt, type GitDiffResult } from "../../src/utils/git";
 
 /**
  * Wrap added lines in the exact patch shape Git emits: one `diff --git` entry,
@@ -1086,5 +1086,174 @@ describe("countAssertions (pure)", () => {
     ].join("\n");
 
     expect(countAssertions(diff)).toBe(2);
+  });
+});
+
+describe("the source-text fallback covers every test-defining declaration (loom#281)", () => {
+  const JAVA = "src/test/java/dk/acme/alert/AlertWindowTest.java";
+
+  it.each([
+    "@Test", "@Property", "@Example", "@ParameterizedTest", "@RepeatedTest(3)", "@TestFactory", "@TestTemplate",
+    "@net.jqwik.api.Example", "@org.junit.jupiter.api.RepeatedTest(value = 5, name = \"{displayName} {currentRepetition}\")",
+    "@CartesianTest", "@FuzzTest", "@ArchTest",
+  ])("counts a Java method declared by %s", (annotation) => {
+    expect(countNewTests(patch(JAVA, `+    ${annotation}`, "+    void fourSecondsFromFiveIsEarly() {")).java).toBe(1);
+  });
+
+  it("counts T57's jqwik @Example cases", () => {
+    const diff = patch(
+      JAVA,
+      "+    @Example",
+      "+    void oneSecondAfterTheWindowIsLate() {",
+      "+        assertThat(window.classify(Duration.ofMillis(1_000_4))).isEqualTo(LATE);",
+      "+    }",
+      "+    @Example",
+      "+    void fourSecondsFromFiveIsEarly() {",
+      "+        assertThat(window.classify(Duration.ofMillis(5_000_1))).isEqualTo(EARLY);",
+      "+    }",
+    );
+    expect(countNewTests(diff)).toMatchObject({ java: 2, total: 2 });
+    expect(countAssertions(diff)).toBe(2);
+  });
+
+  it("counts a custom annotation only when the caller's annotation set holds it", () => {
+    const diff = patch(JAVA, "+    @FastTest", "+    void routesByTenant() {");
+    expect(countNewTests(diff).java).toBe(0);
+    expect(countNewTests(diff, new Set(["Test", "FastTest"])).java).toBe(1);
+  });
+
+  it("reads no annotation out of a string, a comment or an annotation-type declaration name", () => {
+    const diff = patch(
+      JAVA,
+      '+    String label = "@Example";',
+      "+    // @RepeatedTest(3) would repeat it",
+      "+    /* @TestFactory */",
+      "+    public @interface Example {}",
+      "+    @ExampleProvider",
+      "+    @Tested",
+    );
+    expect(countNewTests(diff).java).toBe(0);
+  });
+
+  it("names every annotation an added Java test line carries, for the meta-annotation lookup", () => {
+    const diff = [
+      patch(JAVA, "+    @FastTest @DisplayName(\"routes\")", '+    String s = "@Hidden";', "-    @Removed"),
+      patch("src/main/java/dk/acme/Router.java", "+    @Service"),
+    ].join("\n");
+    expect([...addedJvmAnnotationNames(diff)].sort()).toEqual(["DisplayName", "FastTest"]);
+  });
+
+  it.each([
+    "#[test]", "#[tokio::test]", "#[tokio::test(flavor = \"multi_thread\")]", "#[async_std::test]",
+    "#[test_log::test]", "#[rstest]", "#[test_case(1, 2 ; \"one and two\")]", "#[quickcheck]", "#[wasm_bindgen_test]",
+  ])("counts a Rust test declared by %s", (attribute) => {
+    expect(countNewTests(patch("src/window.rs", `+    ${attribute}`, "+    fn rejects_late_alerts() {")).rust).toBe(1);
+  });
+
+  it("does not count Rust attributes that declare no test", () => {
+    expect(countNewTests(patch("src/window.rs", "+#[cfg(test)]", "+#[should_panic]", "+#[derive(Debug)]")).rust).toBe(0);
+  });
+
+  it.each([
+    'it.only("routes", () => {});',
+    'test.fails("rejects", () => {});',
+    'test.sequential("orders", () => {});',
+    'test.prop([fc.nat()])("never negative", (n) => {});',
+    'it.for([1, 2])("handles %i", (n) => {});',
+  ])("counts a TypeScript runner call with a modifier: %s", (line) => {
+    expect(countNewTests(patch("src/window.test.ts", `+${line}`)).ts).toBe(1);
+  });
+});
+
+describe("assertions the stub guard recognises (loom#281)", () => {
+  const JAVA = "src/test/java/dk/acme/alert/AlertWindowTest.java";
+
+  it.each([
+    "assertTrue(window.isOpen());",
+    "assertFalse(window.isOpen());",
+    "Assertions.assertNull(result);",
+    "assertAll(() -> assertEquals(1, x));",
+    "assertThatThrownBy(() -> window.close()).isInstanceOf(IllegalStateException.class);",
+    "assertThatCode(() -> window.close()).doesNotThrowAnyException();",
+    "verifyNoInteractions(sink);",
+    "then(sink).should().publish(alert);",
+    "fail(\"unreachable\");",
+    "assert window.isOpen() : \"open\";",
+  ])("counts the Java assertion %s", (line) => {
+    expect(countAssertions(patch(JAVA, `+        ${line}`))).toBe(1);
+  });
+
+  it("counts a jqwik property or example that returns its check as a boolean", () => {
+    expect(countAssertions(patch(
+      JAVA,
+      "+    @Property(tries = 200)",
+      "+    boolean reversingTwiceIsIdentity(@ForAll List<Integer> xs) {",
+      "+        return reverse(reverse(xs)).equals(xs);",
+      "+    }",
+      "+    @Example Boolean emptyWindowIsClosed() {",
+    ))).toBe(2);
+  });
+
+  it("does not count a boolean helper no jqwik annotation declares", () => {
+    expect(countAssertions(patch(
+      JAVA,
+      "+    @Test",
+      "+    void routes() {",
+      "+    }",
+      "+    private boolean isLate(Duration d) {",
+    ))).toBe(0);
+  });
+
+  it("counts TypeScript assert-style checks", () => {
+    expect(countAssertions(patch(
+      "src/window.test.ts",
+      "+  assert.equal(result, 4);",
+      "+  fc.assert(fc.property(fc.nat(), (n) => n >= 0));",
+      "+  expectTypeOf(result).toEqualTypeOf<number>();",
+    ))).toBe(3);
+  });
+
+  it("counts every Rust assertion macro", () => {
+    expect(countAssertions(patch(
+      "src/window.rs",
+      "+    assert_matches!(result, Ok(_));",
+      "+    prop_assert_eq!(a, b);",
+    ))).toBe(2);
+  });
+});
+
+describe("createdDiffFiles (pure)", () => {
+  it("names the files a patch creates and no file it modifies", () => {
+    const created = [
+      "diff --git a/src/test/java/dk/acme/AlertWindowTest.java b/src/test/java/dk/acme/AlertWindowTest.java",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/test/java/dk/acme/AlertWindowTest.java",
+      "@@ -0,0 +1 @@",
+      "+class AlertWindowTest {}",
+    ].join("\n");
+    const deleted = [
+      "diff --git a/src/Old.java b/src/Old.java",
+      "deleted file mode 100644",
+      "--- a/src/Old.java",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-class Old {}",
+    ].join("\n");
+    const diff = [created, patch("src/test/java/dk/acme/AlertRouterTest.java", "+  @Test"), deleted].join("\n");
+    expect(createdDiffFiles(diff)).toEqual(["src/test/java/dk/acme/AlertWindowTest.java"]);
+  });
+
+  it("names a created file of an untracked --no-index diff", () => {
+    const diff = [
+      "diff --git a/src/window.test.ts b/src/window.test.ts",
+      "new file mode 100644",
+      "index 0000000..e69de29",
+      "--- /dev/null",
+      "+++ b/src/window.test.ts",
+      "@@ -0,0 +1 @@",
+      "+it('x', () => {});",
+    ].join("\n");
+    expect(createdDiffFiles(diff)).toEqual(["src/window.test.ts"]);
   });
 });
