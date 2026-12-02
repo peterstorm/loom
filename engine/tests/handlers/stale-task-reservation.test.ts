@@ -86,9 +86,19 @@ describe("anyActiveSubagent", () => {
     expect(anyActiveSubagent(GRAPH)).toBe(false);
   });
 
-  it("logs an unreadable roster before assuming a subagent is active", () => {
+  it("ignores an unreadable roster its pointer binds to another graph, or to none", () => {
+    const dir = scopedSubagentDir();
+    symlinkSync("unbound.active", join(dir, "unbound.active"));
+    symlinkSync("theirs.active", join(dir, "theirs.active"));
+    writeFileSync(join(dir, "theirs.task_graph"), OTHER_GRAPH);
+
+    expect(anyActiveSubagent(GRAPH)).toBe(false);
+  });
+
+  it("logs an unreadable roster bound to this graph before assuming a subagent is active", () => {
     const dir = scopedSubagentDir();
     symlinkSync("unreadable.active", join(dir, "unreadable.active"));
+    writeFileSync(join(dir, "unreadable.task_graph"), GRAPH);
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       expect(anyActiveSubagent(GRAPH)).toBe(true);

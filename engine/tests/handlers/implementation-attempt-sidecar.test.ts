@@ -12,13 +12,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import markActive from "../../src/handlers/subagent-start/mark-subagent-active";
 import dispatch from "../../src/handlers/subagent-stop/dispatch";
 import cleanupSubagentFlag from "../../src/handlers/subagent-stop/cleanup-subagent-flag";
+import fc from "fast-check";
 import {
   implementationAttemptSidecarLeaf,
   parseClaudeImplementationAttemptSidecar,
+  parseImplementationAttemptSidecarLeaf,
   publishImplementationAttemptSidecar,
   publishSidecarBytes,
   snapshotImplementationAttemptSidecar,
 } from "../../src/implementation-attempt-sidecar";
+import { sidecarTaskGraphScope } from "../../src/core/implementation-sidecar-scope";
 import {
   createImplementationAttemptAuthority,
   parseIsoInstant,
@@ -967,5 +970,82 @@ describe("Claude implementation authority sidecar", () => {
       kind: "authority-unavailable",
       failure: { kind: "missing-sidecar" },
     });
+  });
+});
+
+describe("sidecarTaskGraphScope: placing a sidecar by the TaskGraph it records", () => {
+  const SCOPE = "/work/project/.claude/state/active_task_graph.json";
+  const OTHER = "/work/elsewhere/.claude/state/active_task_graph.json";
+  const LINK = "/work/link/active_task_graph.json";
+
+  it.each([
+    ["names this TaskGraph, which resolves to itself", SCOPE, { kind: "resolved", canonicalPath: SCOPE }, { kind: "this-task-graph" }],
+    ["names another TaskGraph that resolves elsewhere", OTHER, { kind: "resolved", canonicalPath: OTHER }, { kind: "other-task-graph" }],
+    ["names another TaskGraph that no longer exists", OTHER, { kind: "absent" }, { kind: "other-task-graph" }],
+  ] as const)("%s", (_case, recorded, resolution, expected) => {
+    expect(sidecarTaskGraphScope(recorded, SCOPE, resolution)).toEqual(expected);
+  });
+
+  it.each([
+    ["a non-canonical spelling of this TaskGraph", LINK, { kind: "resolved", canonicalPath: SCOPE }, "TaskGraph path is not canonical"],
+    ["this TaskGraph's path, now resolving elsewhere", SCOPE, { kind: "resolved", canonicalPath: OTHER }, "TaskGraph path is not canonical"],
+    ["this TaskGraph's path, now absent", SCOPE, { kind: "absent" }, "TaskGraph path is unavailable"],
+    ["a path that cannot be resolved", OTHER, { kind: "unresolvable", reason: "ELOOP" }, "TaskGraph path is unavailable: ELOOP"],
+  ] as const)("cannot place %s, so it is unplaceable rather than another graph's", (_case, recorded, resolution, message) => {
+    const scope = sidecarTaskGraphScope(recorded, SCOPE, resolution);
+    expect(scope.kind).toBe("unplaceable");
+    expect(scope.kind === "unplaceable" ? scope.reason : "").toContain(message);
+  });
+
+  const path = fc.constantFrom(SCOPE, OTHER, LINK, "/x/y.json");
+  const resolution = fc.oneof(
+    path.map((canonicalPath) => ({ kind: "resolved" as const, canonicalPath })),
+    fc.constant({ kind: "absent" as const }),
+    fc.string().map((reason) => ({ kind: "unresolvable" as const, reason })),
+  );
+
+  it("never calls a sidecar another TaskGraph's when its record or its resolution names this one", () => {
+    fc.assert(fc.property(path, path, resolution, (recorded, scope, resolved) => {
+      const namesScope = recorded === scope || (resolved.kind === "resolved" && resolved.canonicalPath === scope);
+      const placed = sidecarTaskGraphScope(recorded, scope, resolved);
+      return !namesScope || placed.kind !== "other-task-graph";
+    }));
+  });
+
+  it("places a sidecar on this TaskGraph only when its recorded path is the scope and resolves to itself", () => {
+    fc.assert(fc.property(path, path, resolution, (recorded, scope, resolved) => {
+      const placed = sidecarTaskGraphScope(recorded, scope, resolved);
+      return placed.kind !== "this-task-graph" ||
+        (recorded === scope && resolved.kind === "resolved" && resolved.canonicalPath === scope);
+    }));
+  });
+});
+
+describe("parseImplementationAttemptSidecarLeaf: the inverse of the sidecar file name", () => {
+  it("round-trips every leaf the publisher names", () => {
+    const sessionId = fc.stringMatching(/^[A-Za-z0-9_-]{1,24}$/);
+    const agentId = fc.stringMatching(/^[A-Za-z0-9_-]{1,24}$/);
+    fc.assert(fc.property(sessionId, agentId, (session, agent) => {
+      const leaf = implementationAttemptSidecarLeaf(session, agent);
+      if (leaf === null) return true;
+      expect(parseImplementationAttemptSidecarLeaf(leaf)).toEqual({ kind: "sidecar", sessionId: session, agentId: agent });
+      return true;
+    }));
+  });
+
+  it.each([
+    ["another session file", `${SESSION}.active`],
+    ["a staged temporary", `${SESSION}.${Buffer.from(AGENT).toString("hex")}.implementation-attempt.json.tmp-1`],
+  ])("is not a sidecar leaf: %s", (_case, leaf) => {
+    expect(parseImplementationAttemptSidecarLeaf(leaf)).toEqual({ kind: "not-a-sidecar" });
+  });
+
+  it.each([
+    ["an odd-length hex key", `${SESSION}.abc.implementation-attempt.json`],
+    ["an upper-case hex key the publisher never writes", `${SESSION}.${Buffer.from(AGENT).toString("hex").toUpperCase()}.implementation-attempt.json`],
+    ["an unsafe session id", `a b.${Buffer.from(AGENT).toString("hex")}.implementation-attempt.json`],
+    ["no session at all", `.${Buffer.from(AGENT).toString("hex")}.implementation-attempt.json`],
+  ])("is a sidecar leaf with no valid key: %s", (_case, leaf) => {
+    expect(parseImplementationAttemptSidecarLeaf(leaf)).toEqual({ kind: "invalid-key" });
   });
 });

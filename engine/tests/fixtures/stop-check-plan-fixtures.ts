@@ -11,7 +11,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type {
   AcceptanceContract,
   AcceptanceTestcase,
@@ -138,11 +140,19 @@ const REPO_ROOT = resolve(__dirname, "../../..");
 
 export type StopCheckPlanRun = Readonly<{ stdout: string; stderr: string; status: number | null }>;
 
-/** The real entry point, run from the repository root exactly as an operator types it. */
-export function runStopCheckPlanCli(statePath: string, taskId: string): StopCheckPlanRun {
+/**
+ * The real entry point, run from the repository root exactly as an operator
+ * types it, against `subagentDir`: by default a fresh empty one, so the plan
+ * never depends on the implementation sidecars this machine happens to hold.
+ */
+export function runStopCheckPlanCli(
+  statePath: string,
+  taskId: string,
+  subagentDir: string = mkdtempSync(join(tmpdir(), "loom-stop-check-plan-subagents-")),
+): StopCheckPlanRun {
   const result = spawnSync("bun", ["engine/src/cli.ts", "helper", "stop-check-plan", "--task", taskId], {
     cwd: REPO_ROOT,
-    env: { ...process.env, LOOM_STATE_PATH: statePath },
+    env: { ...process.env, LOOM_STATE_PATH: statePath, LOOM_SUBAGENT_DIR: subagentDir },
     input: "",
     encoding: "utf-8",
     timeout: 30_000,

@@ -1,13 +1,13 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import fc from "fast-check";
-import { SUBAGENT_DIR, guardedLocations, machinesDir } from "../../../src/config";
+import { DEFAULT_SUBAGENT_DIR, machinesDir } from "../../../src/config";
 import { guardStateFileDecision, WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
 import { runGuardStateFile, stampCallStart } from "../../../src/handlers/pre-tool-use/guard-state-file";
 import { type SessionRegistry } from "../../../src/machine/evidence";
 import { inMemorySessionRegistry } from "../../machine/fake-session-registry";
 import type { HookResult } from "../../../src/types";
 import { sessionIdOf } from "../../fixtures/machine-identities";
-import { guardDecision } from "../../fixtures/guard-decision";
+import { defaultGuardedLocations, guardDecision } from "../../fixtures/guard-decision";
 
 /**
  * Test the REAL pure guard decision (guardStateFileDecision) — the handler
@@ -15,7 +15,7 @@ import { guardDecision } from "../../fixtures/guard-decision";
  * decision under the production guarded locations; `guardDecision` (shared
  * fixture) is its verdict.
  */
-const decide = (command: string): HookResult => guardStateFileDecision(command, guardedLocations());
+const decide = (command: string): HookResult => guardStateFileDecision(command, defaultGuardedLocations());
 
 describe("guard-state-file — property tests", () => {
   it("write operations on state files → block (deny-by-default head check)", () => {
@@ -69,7 +69,7 @@ describe("guard-state-file — property tests", () => {
           // quoting are intentionally blocked even when the literal source
           // does not name a protected path.
           (s) => !s.includes("active_task_graph") && !s.includes("review-invocations") &&
-            !s.includes(SUBAGENT_DIR) && !s.includes(machinesDir()) &&
+            !s.includes(DEFAULT_SUBAGENT_DIR) && !s.includes(machinesDir()) &&
             !/[?*{}[\]`$\\'"\n\r]|[<>]\(/.test(s),
         ),
         (cmd) => {
@@ -98,7 +98,7 @@ describe("guard-state-file — edge cases", () => {
   it("a helper name in an echo argument does NOT bypass the guard (substring spoof)", () => {
     expect(guardDecision('echo cleanup-state; echo forged >> active_task_graph.json')).toBe("block");
     expect(guardDecision('echo "complete-wave-gate" >> active_task_graph.json')).toBe("block");
-    expect(guardDecision(`echo set-phase && echo forged >> ${SUBAGENT_DIR}/s.evidence.jsonl`)).toBe(
+    expect(guardDecision(`echo set-phase && echo forged >> ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`)).toBe(
       "block",
     );
   });
@@ -119,13 +119,13 @@ describe("guard-state-file — edge cases", () => {
 
   it("a helper name in a file path does NOT bypass the guard", () => {
     expect(guardDecision("cat /tmp/cleanup-state.txt > active_task_graph.json")).toBe("block");
-    expect(guardDecision(`cp /tmp/mark-tests-passed ${SUBAGENT_DIR}/s.machine`)).toBe("block");
+    expect(guardDecision(`cp /tmp/mark-tests-passed ${DEFAULT_SUBAGENT_DIR}/s.machine`)).toBe("block");
   });
 
   it("a REAL helper invocation on the same line as a forged ledger append still blocks (protected dirs checked first)", () => {
     expect(
       guardDecision(
-        `bun cli.ts helper set-phase execute; echo forged >> ${SUBAGENT_DIR}/s.evidence.jsonl`,
+        `bun cli.ts helper set-phase execute; echo forged >> ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`,
       ),
     ).toBe("block");
     expect(
@@ -396,7 +396,7 @@ describe("guard-state-file — edge cases", () => {
     // The helper vouch never covers a protected-dir `>&` write either — the
     // ledger-forgery variant defeats both hasOutputRedirect call sites.
     expect(
-      guardDecision(`bun cli.ts helper set-phase execute >& ${SUBAGENT_DIR}/s.evidence.jsonl`),
+      guardDecision(`bun cli.ts helper set-phase execute >& ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`),
     ).toBe("block");
     // Precision: real fd dups stay allowed.
     expect(guardDecision("cat active_task_graph.json >&2")).toBe("allow");
@@ -414,7 +414,7 @@ describe("guard-state-file — edge cases", () => {
   it("`>|` is one clobbering redirect, judged like `>`", () => {
     expect(guardDecision("echo forged >| active_task_graph.json")).toBe("block");
     expect(guardDecision("echo forged 2>| .claude/state/active_task_graph.json")).toBe("block");
-    expect(guardDecision(`bun cli.ts helper set-phase execute >| ${SUBAGENT_DIR}/s.evidence.jsonl`)).toBe("block");
+    expect(guardDecision(`bun cli.ts helper set-phase execute >| ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`)).toBe("block");
     expect(guardDecision("cat active_task_graph.json >| /tmp/copy.json")).toBe(
       guardDecision("cat active_task_graph.json > /tmp/copy.json"),
     );
@@ -428,9 +428,9 @@ describe("guard-state-file — edge cases", () => {
     expect(guardDecision("cd .claude/state && rm *.json")).toBe("block");
     expect(guardDecision("cd .claude/state && cp /tmp/forged.json active_task*.json")).toBe("block");
     expect(guardDecision("cd .claude/state; sed -i 's/trusted-fail/trusted-pass/' *.json")).toBe("block");
-    expect(guardDecision(`cd ${SUBAGENT_DIR} && rm -rf .`)).toBe("block");
+    expect(guardDecision(`cd ${DEFAULT_SUBAGENT_DIR} && rm -rf .`)).toBe("block");
     expect(guardDecision("cd .claude/state && n=active_task_; printf FORGED > ${n}graph.json")).toBe("block");
-    expect(guardDecision(`cd ${SUBAGENT_DIR} && printf '{}' > sess.evidence.jsonl`)).toBe("block");
+    expect(guardDecision(`cd ${DEFAULT_SUBAGENT_DIR} && printf '{}' > sess.evidence.jsonl`)).toBe("block");
     // Precision: cd into an UNGUARDED dir beside a guarded READ stays
     // allowed — the cd chain is out of scope, the read chain is judged
     // normally. A cd into a guarded dir followed only by reads is a read.
@@ -862,7 +862,7 @@ describe("guard-state-file — edge cases", () => {
     // Deleting the protected-dir + redirect branch inside the helper allow
     // (guard-state-file decide) previously failed no test — these pin it.
     expect(
-      guardDecision(`bun cli.ts helper set-phase execute > ${SUBAGENT_DIR}/s.evidence.jsonl`),
+      guardDecision(`bun cli.ts helper set-phase execute > ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`),
     ).toBe("block");
     expect(
       guardDecision(
@@ -908,7 +908,7 @@ describe("guard-state-file — edge cases", () => {
   it("forged appends to the evidence ledger are blocked regardless of helper-shaped noise", () => {
     expect(
       guardDecision(
-        `true "; bun cli.ts helper cleanup-state"; echo '{"epoch":"a:b"}' >> ${SUBAGENT_DIR}/s.evidence.jsonl`,
+        `true "; bun cli.ts helper cleanup-state"; echo '{"epoch":"a:b"}' >> ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`,
       ),
     ).toBe("block");
   });
@@ -948,14 +948,14 @@ describe("guard-state-file — edge cases", () => {
   });
 
   it("subagent ledger/binding/active files AND the directory itself are guarded (derived from SUBAGENT_DIR)", () => {
-    expect(guardDecision(`echo forged >> ${SUBAGENT_DIR}/s.evidence.jsonl`)).toBe("block");
-    expect(guardDecision(`echo a-1 >> ${SUBAGENT_DIR}/s.active`)).toBe("block");
-    expect(guardDecision(`echo bind > ${SUBAGENT_DIR}/s.machine`)).toBe("block");
-    expect(guardDecision(`rm -rf ${SUBAGENT_DIR}`)).toBe("block");
-    expect(guardDecision(`rm ${SUBAGENT_DIR}/s.machine`)).toBe("block");
+    expect(guardDecision(`echo forged >> ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`)).toBe("block");
+    expect(guardDecision(`echo a-1 >> ${DEFAULT_SUBAGENT_DIR}/s.active`)).toBe("block");
+    expect(guardDecision(`echo bind > ${DEFAULT_SUBAGENT_DIR}/s.machine`)).toBe("block");
+    expect(guardDecision(`rm -rf ${DEFAULT_SUBAGENT_DIR}`)).toBe("block");
+    expect(guardDecision(`rm ${DEFAULT_SUBAGENT_DIR}/s.machine`)).toBe("block");
     // reads stay allowed
-    expect(guardDecision(`cat ${SUBAGENT_DIR}/s.evidence.jsonl`)).toBe("allow");
-    expect(guardDecision(`ls ${SUBAGENT_DIR}`)).toBe("allow");
+    expect(guardDecision(`cat ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`)).toBe("allow");
+    expect(guardDecision(`ls ${DEFAULT_SUBAGENT_DIR}`)).toBe("allow");
   });
 
   it("machine definition files are guarded (derived from machinesDir()) — rm cannot silently disarm the gate", () => {

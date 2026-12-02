@@ -3,7 +3,9 @@
  *
  * One exact schema and one no-follow filesystem adapter own the complete
  * lifecycle: atomic publication at SubagentStart, snapshot before cleanup at
- * SubagentStop, and exact removal during cleanup/rollback.
+ * SubagentStop, exact removal during cleanup/rollback, and the read-only
+ * listing of one TaskGraph's sidecars (`helper stop-check-plan`,
+ * `helper red-then-green-status`).
  */
 
 import { randomUUID } from "node:crypto";
@@ -11,9 +13,14 @@ import { linkSync, unlinkSync, realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { subagentDir } from "./config";
 import {
+  sidecarTaskGraphScope,
+  type RecordedTaskGraphResolution,
+} from "./core/implementation-sidecar-scope";
+import {
   anchoredChildPath,
   closeAnchorGuarded,
   ensureResolvedBaseDirectory,
+  listDirectoryNamesNoFollow,
   openDirectoryNoFollow,
   readDirectoryFileNoFollow,
   removeDirectoryFileNoFollow,
@@ -125,6 +132,29 @@ export function implementationAttemptSidecarLeaf(
 ): string | null {
   const identity = parsedIdentity(rawSessionId, rawAgentId);
   return identity === null ? null : sidecarLeaf(identity);
+}
+
+/** A subagent-directory entry read as a sidecar file name. */
+export type SidecarLeafParse =
+  | Readonly<{ kind: "sidecar"; sessionId: SessionId; agentId: AgentId }>
+  | Readonly<{ kind: "not-a-sidecar" }>
+  /** Named like a sidecar, but no session and agent the publisher accepts would be keyed to it. */
+  | Readonly<{ kind: "invalid-key" }>;
+
+const NOT_A_SIDECAR: SidecarLeafParse = Object.freeze({ kind: "not-a-sidecar" });
+const INVALID_KEY: SidecarLeafParse = Object.freeze({ kind: "invalid-key" });
+
+/** Pure: the inverse of `sidecarLeaf`. A key counts only when the publisher would name exactly this leaf for it. */
+export function parseImplementationAttemptSidecarLeaf(leaf: string): SidecarLeafParse {
+  if (!leaf.endsWith(IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX)) return NOT_A_SIDECAR;
+  const key = leaf.slice(0, -IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX.length);
+  const separator = key.lastIndexOf(".");
+  const hex = key.slice(separator + 1);
+  if (separator <= 0 || !/^(?:[0-9a-f]{2})+$/.test(hex)) return INVALID_KEY;
+  const identity = parsedIdentity(key.slice(0, separator), Buffer.from(hex, "hex").toString("utf8"));
+  return identity !== null && sidecarLeaf(identity) === leaf
+    ? Object.freeze({ kind: "sidecar", ...identity })
+    : INVALID_KEY;
 }
 
 function canonicalTaskGraphPath(path: string): string {
@@ -275,51 +305,82 @@ export function publishImplementationAttemptSidecar(args: Readonly<{
   return publication;
 }
 
-const unavailable = (
-  kind: Extract<ImplementationAuthorityObservation, { kind: "authority-unavailable" }>["failure"]["kind"],
-  message: string,
-): ImplementationAuthorityObservation => Object.freeze({
+type AuthorityUnavailable = Extract<ImplementationAuthorityObservation, { kind: "authority-unavailable" }>;
+
+const unavailable = (kind: AuthorityUnavailable["failure"]["kind"], message: string): AuthorityUnavailable => Object.freeze({
   kind: "authority-unavailable",
   failure: Object.freeze({ kind, message }),
 });
 
+const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+/** One sidecar's stored record, parsed and matched to its file-name key; its TaskGraph is not consulted yet. */
+type SidecarRecordRead = Readonly<{ kind: "record"; sidecar: ClaudeImplementationAttemptSidecar }> | AuthorityUnavailable;
+
 /**
- * Observe one anchored sidecar leaf. Total over its inputs: every failure the
- * body can observe is returned as an `authority-unavailable` observation, so
- * the caller only owes the anchor close.
+ * Read and parse one anchored sidecar leaf. Total over its inputs: every
+ * failure it can observe is returned as an `authority-unavailable` value.
  */
-function observeAnchoredSidecarAuthority(
+function readAnchoredSidecarRecord(
   anchored: AnchoredDirectory,
   identity: SidecarIdentity,
   leaf: string,
-): ImplementationAuthorityObservation {
+): SidecarRecordRead {
   let bytes: Buffer;
   try {
     bytes = readDirectoryFileNoFollow(anchored, leaf);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT"
       ? unavailable("missing-sidecar", `implementation sidecar ${leaf} is absent`)
-      : unavailable("unreadable-sidecar", `cannot read implementation sidecar ${leaf}: ${error instanceof Error ? error.message : String(error)}`);
+      : unavailable("unreadable-sidecar", `cannot read implementation sidecar ${leaf}: ${describe(error)}`);
   }
   let raw: unknown;
   try {
     raw = JSON.parse(bytes.toString("utf8"));
   } catch (error) {
-    return unavailable("malformed-sidecar", `implementation sidecar JSON is malformed: ${error instanceof Error ? error.message : String(error)}`);
+    return unavailable("malformed-sidecar", `implementation sidecar JSON is malformed: ${describe(error)}`);
   }
   const parsed = parseClaudeImplementationAttemptSidecar(raw);
   if (!parsed.ok) return unavailable("malformed-sidecar", parsed.error);
   if (parsed.value.sessionId !== identity.sessionId || parsed.value.agentId !== identity.agentId) {
     return unavailable("malformed-sidecar", "implementation sidecar identity does not match its filename key");
   }
+  return Object.freeze({ kind: "record", sidecar: parsed.value });
+}
+
+/** Resolve one recorded TaskGraph path, following its links once, as the publisher canonicalized it. */
+function resolveRecordedTaskGraph(path: string): RecordedTaskGraphResolution {
   try {
-    if (canonicalTaskGraphPath(parsed.value.canonicalTaskGraphPath) !== parsed.value.canonicalTaskGraphPath) {
-      return unavailable("malformed-sidecar", "implementation sidecar TaskGraph path is not canonical");
-    }
+    return Object.freeze({ kind: "resolved", canonicalPath: canonicalTaskGraphPath(path) });
   } catch (error) {
-    return unavailable("unreadable-sidecar", `implementation sidecar TaskGraph path is unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR"
+      ? Object.freeze({ kind: "absent" })
+      : Object.freeze({ kind: "unresolvable", reason: describe(error) });
   }
-  return Object.freeze({ kind: "authority-observed", sidecar: parsed.value });
+}
+
+/**
+ * Observe one anchored sidecar leaf as its own Agent's authority: the record,
+ * then its TaskGraph path held to the canonical form the publisher wrote.
+ * Total over its inputs, so the caller only owes the anchor close.
+ */
+function observeAnchoredSidecarAuthority(
+  anchored: AnchoredDirectory,
+  identity: SidecarIdentity,
+  leaf: string,
+): ImplementationAuthorityObservation {
+  const read = readAnchoredSidecarRecord(anchored, identity, leaf);
+  if (read.kind !== "record") return read;
+  const recorded = read.sidecar.canonicalTaskGraphPath;
+  const resolution = resolveRecordedTaskGraph(recorded);
+  if (resolution.kind !== "resolved") {
+    const reason = resolution.kind === "absent" ? `${recorded} is absent` : resolution.reason;
+    return unavailable("unreadable-sidecar", `implementation sidecar TaskGraph path is unavailable: ${reason}`);
+  }
+  return resolution.canonicalPath === recorded
+    ? Object.freeze({ kind: "authority-observed", sidecar: read.sidecar })
+    : unavailable("malformed-sidecar", "implementation sidecar TaskGraph path is not canonical");
 }
 
 export function snapshotImplementationAttemptSidecar(
@@ -354,6 +415,90 @@ export function snapshotImplementationAttemptSidecar(
   // Unreachable while the observation body stays total over its inputs.
   if (observation === null) throw new Error(`snapshot of implementation sidecar ${leaf} produced no observation`);
   return observation;
+}
+
+/** The implementation sidecars of one TaskGraph, as a reader scoped to it finds them. */
+export type TaskGraphImplementationSidecars = Readonly<{
+  /** Every readable sidecar naming the TaskGraph, its recorded path verified canonical. */
+  sidecars: readonly ClaudeImplementationAttemptSidecar[];
+  /** Why each sidecar that may name the TaskGraph could not be read as one. */
+  unplaceable: readonly string[];
+}>;
+
+const NO_SIDECARS: TaskGraphImplementationSidecars = Object.freeze({ sidecars: Object.freeze([]), unplaceable: Object.freeze([]) });
+
+/** What one directory entry is to a reader scoped to one TaskGraph. */
+type SidecarPlacement =
+  | Readonly<{ kind: "skip" }>
+  | Readonly<{ kind: "sidecar"; sidecar: ClaudeImplementationAttemptSidecar }>
+  | Readonly<{ kind: "unplaceable"; reason: string }>;
+
+const SKIP: SidecarPlacement = Object.freeze({ kind: "skip" });
+
+/** One anchored directory entry, placed against the TaskGraph in scope. Total over its inputs. */
+function placeAnchoredSidecar(anchored: AnchoredDirectory, leaf: string, canonicalTaskGraphPath: string): SidecarPlacement {
+  const key = parseImplementationAttemptSidecarLeaf(leaf);
+  if (key.kind === "not-a-sidecar") return SKIP;
+  if (key.kind === "invalid-key") {
+    return { kind: "unplaceable", reason: `implementation sidecar ${leaf} has no valid session/agent key` };
+  }
+  const read = readAnchoredSidecarRecord(anchored, key, leaf);
+  if (read.kind === "authority-unavailable") {
+    // A sidecar removed between the listing and the read belongs to an ended attempt.
+    return read.failure.kind === "missing-sidecar" ? SKIP : { kind: "unplaceable", reason: read.failure.message };
+  }
+  // The record names its TaskGraph; only then is that graph consulted, so a
+  // sidecar of a deleted foreign graph is set aside rather than unreadable.
+  const recorded = read.sidecar.canonicalTaskGraphPath;
+  const scope = sidecarTaskGraphScope(recorded, canonicalTaskGraphPath, resolveRecordedTaskGraph(recorded));
+  switch (scope.kind) {
+    case "this-task-graph":
+      return { kind: "sidecar", sidecar: read.sidecar };
+    case "other-task-graph":
+      return SKIP;
+    case "unplaceable":
+      return scope;
+    default:
+      return assertNever(scope);
+  }
+}
+
+const assertNever = (value: never): never => {
+  throw new Error(`unreachable sidecar placement: ${JSON.stringify(value)}`);
+};
+
+/**
+ * Every implementation sidecar naming the TaskGraph at `canonicalTaskGraphPath`
+ * (already resolved by the caller), read no-follow from the one machine-global
+ * subagent directory. Each entry is placed by the TaskGraph its own record
+ * names before anything of that graph is required: a sidecar provably naming
+ * another TaskGraph is set aside even when that graph no longer exists, and
+ * only one that names this graph, or whose record or key cannot be read, is
+ * reported unplaceable. Read-only; an absent directory holds no sidecars.
+ */
+export function observeTaskGraphImplementationSidecars(canonicalTaskGraphPath: string): TaskGraphImplementationSidecars {
+  let anchored;
+  try {
+    anchored = openDirectoryNoFollow(resolveBaseDirectory(subagentDir()));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return NO_SIDECARS;
+    throw error;
+  }
+  const sidecars: ClaudeImplementationAttemptSidecar[] = [];
+  const unplaceable: string[] = [];
+  let primaryError: unknown = null;
+  try {
+    for (const leaf of listDirectoryNamesNoFollow(anchored)) {
+      const placed = placeAnchoredSidecar(anchored, leaf, canonicalTaskGraphPath);
+      if (placed.kind === "sidecar") sidecars.push(placed.sidecar);
+      else if (placed.kind === "unplaceable") unplaceable.push(placed.reason);
+    }
+  } catch (error) {
+    primaryError = error;
+  }
+  const closeOutcome = closeAnchorGuarded(anchored, primaryError, "listing of implementation sidecars");
+  if (closeOutcome !== null) throw closeOutcome;
+  return Object.freeze({ sidecars: Object.freeze(sidecars), unplaceable: Object.freeze(unplaceable) });
 }
 
 export function removeImplementationAttemptSidecar(

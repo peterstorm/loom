@@ -1,7 +1,7 @@
 # ADR-0024: Approach 1: facts plus two pure judges behind one planner
 
 ## Status
-Accepted
+Accepted. Amended by ADR-0122 (the live-attempt scan places each sidecar by its own TaskGraph first).
 
 ## Context
 G4 slice 2 puts the test oracle inside the implementation loop. It adds two checks. **I6** is a fail-closed proof obligation: a Task that owes new tests must show its own test files failing, then an implementation write, then the same files passing. **I7** is a fail-open affected-test check: at SubagentStop it runs the frozen affected runner over the files the Task changed. Before this slice, a TestRun ledger fact carried only whole-run counts. That was not enough to tell which of a Task's test files went red or green. Pi also had no evidence ledger, so neither check could see anything on Pi.

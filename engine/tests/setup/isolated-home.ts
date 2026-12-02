@@ -13,6 +13,16 @@
  * session) is removed. Workers and every child they spawn inherit both. A
  * test that needs an agent directory sets its own.
  *
+ * The subagent directory is isolated the same way. Its default
+ * (`DEFAULT_SUBAGENT_DIR`, `/tmp/claude-subagents`) is machine-global and live:
+ * every running Loom session on the machine keeps its rosters, ledgers and
+ * implementation sidecars there. A test that reads it sees other projects'
+ * runtime state, and one that writes it plants files a live engine reads. So
+ * `LOOM_SUBAGENT_DIR` points at an empty directory inside the run's temp root.
+ * A test that needs its own sets it; a guard suite that judges commands naming
+ * the default path passes the default explicitly
+ * (`tests/fixtures/guard-decision.ts`).
+ *
  * The engine store (ADR-0115) is switched off for the same reason: an
  * ambient `XDG_CACHE_HOME` is removed and `LOOM_ENGINE_STORE=off`, so no CLI
  * child redirects to a developer's materialized engine and no population
@@ -36,6 +46,9 @@ export default function setup(): void {
   const home = join(runTempRoot(), "home");
   mkdirSync(home, { recursive: true });
   process.env.HOME = home;
+  const subagents = join(runTempRoot(), "claude-subagents");
+  mkdirSync(subagents, { recursive: true, mode: 0o700 });
+  process.env.LOOM_SUBAGENT_DIR = subagents;
   delete process.env[PI_AGENT_DIRECTORY_VARIABLE];
   delete process.env.XDG_CACHE_HOME;
   process.env[ENGINE_STORE_VARIABLE] = ENGINE_STORE_OFF;

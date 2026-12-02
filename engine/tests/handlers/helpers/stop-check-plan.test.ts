@@ -12,6 +12,9 @@ import { gitProject, statePathIn, task, writeStateFile } from "../../fixtures/co
 import { WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
 import { frozenContract, frozenRunnerManifest, runStopCheckPlanCli, stopCheckGraph } from "../../fixtures/stop-check-plan-fixtures";
 import { NO_TEST_SUPPORT_REACH } from "../../../src/core/test-support-reach";
+import { createImplementationAttemptAuthority } from "../../../src/core/implementation-completion";
+import { publishImplementationAttemptSidecar } from "../../../src/implementation-attempt-sidecar";
+import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 
 const LEDGER_TYPES = "engine/src/core/ledger-types.ts";
 const LEDGER = "engine/tests/acceptance/ledger.acceptance.test.ts";
@@ -19,12 +22,23 @@ const DEBIT = "ledger > AS-001: a debit lowers the balance";
 
 const cleanup: string[] = [];
 let inheritedStatePath: string | undefined;
+let inheritedSubagentDir: string | undefined;
+// Every test reads its own empty subagent directory: the live-attempt port
+// lists every implementation sidecar there, and the machine-global default
+// holds other projects' runtime files, so a plan rendered against it would
+// depend on whatever this machine is running.
 beforeEach(() => {
   inheritedStatePath = process.env.LOOM_STATE_PATH;
+  inheritedSubagentDir = process.env.LOOM_SUBAGENT_DIR;
+  const subagents = canonicalTempDir("loom-stop-check-plan-subagents-");
+  cleanup.push(subagents);
+  process.env.LOOM_SUBAGENT_DIR = subagents;
 });
 afterEach(() => {
   if (inheritedStatePath === undefined) delete process.env.LOOM_STATE_PATH;
   else process.env.LOOM_STATE_PATH = inheritedStatePath;
+  if (inheritedSubagentDir === undefined) delete process.env.LOOM_SUBAGENT_DIR;
+  else process.env.LOOM_SUBAGENT_DIR = inheritedSubagentDir;
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
@@ -231,6 +245,39 @@ describe("stop-check-plan through the real CLI", () => {
     if (expected.kind !== "rendered") throw new Error("fixture Task T2 is unknown to the renderer");
 
     const result = runStopCheckPlanCli(statePath, "T2");
+
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe(`${expected.lines.join("\n")}\n`);
+    expect(result.status).toBe(0);
+  });
+
+  it("prints no uninspectable note for another project's orphaned sidecar whose TaskGraph was deleted", () => {
+    const statePath = writeStateFile(project(), onGraphJson());
+    const manager = StateManager.fromPath(statePath);
+    if (manager === null) throw new Error("fixture State File was not written");
+    const expected = renderStopChecksPlan(manager.load(), "T2", NO_CHANGED_FILES, NO_TEST_SUPPORT_REACH);
+    if (expected.kind !== "rendered") throw new Error("fixture Task T2 is unknown to the renderer");
+    const deletedProject = project();
+    const authority = createImplementationAttemptAuthority({
+      taskId: "T2",
+      wave: 2,
+      semanticAttempt: 1,
+      reservationId: "orphaned-attempt",
+      headSha: "a".repeat(40),
+      reservedAt: "2026-12-01T00:00:00.000Z",
+      taskScopeBaseline: [],
+      dirtySetBaseline: [],
+    });
+    if (!authority.ok) throw new Error(authority.error.errors.join("; "));
+    publishImplementationAttemptSidecar({
+      sessionId: "orphaned-session",
+      agentId: "agent-orphaned",
+      taskGraphPath: writeStateFile(deletedProject, onGraphJson()),
+      authority: authority.value,
+    });
+    rmSync(deletedProject, { recursive: true, force: true });
+
+    const result = runStopCheckPlanCli(statePath, "T2", process.env.LOOM_SUBAGENT_DIR);
 
     expect(result.stderr).toBe("");
     expect(result.stdout).toBe(`${expected.lines.join("\n")}\n`);

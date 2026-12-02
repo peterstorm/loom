@@ -20,14 +20,16 @@
  * unknown Task id names the id, so a typo never reads as "nothing owed"; a
  * live attempt whose ledger epoch cannot be read surfaces why, rather than
  * reading as "no changed files". When no readable sidecar names the Task but
- * some sidecar could not be read, the plan still renders, followed by a note
- * that the Task's attempt may be among the unreadable ones.
+ * some sidecar that may name this TaskGraph could not be read, the plan still
+ * renders, followed by a note that the Task's attempt may be among the
+ * unreadable ones. A sidecar provably naming another TaskGraph, even one since
+ * deleted, never adds that note.
  */
 
-import { readdirSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { match } from "ts-pattern";
 import type { HookHandler, TaskGraph } from "../../types";
-import { subagentDir, taskGraphPath } from "../../config";
+import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { renderStopChecksPlan } from "../../core/acceptance-contract/stop-check-plan";
 import type { ChangedFiles, RenderStopChecksPlanFn } from "../../core/affected-stop-check-types";
@@ -37,13 +39,12 @@ import type { LedgerObservation } from "../../core/red-then-green-types";
 import {
   epochOf,
   eventsForEpoch,
-  IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX,
   parseSessionId,
   readActiveAgentRoles,
   readEvidence,
   type AgentType,
 } from "../../machine";
-import { snapshotImplementationAttemptSidecar, type ClaudeImplementationAttemptSidecar } from "../../implementation-attempt-sidecar";
+import { observeTaskGraphImplementationSidecars, type ClaudeImplementationAttemptSidecar } from "../../implementation-attempt-sidecar";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subagent-stop/acceptance-stop-check";
 import { epochChangedFiles } from "../subagent-stop/stop-checks";
 import { argumentValue, unconsumedValueArguments } from "./cli-args";
@@ -57,9 +58,10 @@ const toStdout = (text: string): void => {
 /** A Task's live attempt, as the plan view finds it read-only. */
 export type LiveAttemptEvidence =
   | Readonly<{ kind: "no-live-attempt" }>
-  /** No readable sidecar names the Task, but some sidecar could not be read,
-   *  so the Task's live attempt may be among them: the plan renders with no
-   *  changed files and says why that may be wrong. */
+  /** No readable sidecar names the Task, but some sidecar that may name this
+   *  TaskGraph could not be read, so the Task's live attempt may be among
+   *  them: the plan renders with no changed files and says why that may be
+   *  wrong. */
   | Readonly<{ kind: "uninspectable"; reason: string }>
   | Readonly<{ kind: "live"; ledger: LedgerObservation }>;
 
@@ -74,51 +76,26 @@ const NO_LIVE_ATTEMPT: LiveAttemptEvidence = Object.freeze({ kind: "no-live-atte
 
 const describe = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
 
-/** The session and agent a sidecar's file name encodes, or null for any other entry. */
-function sidecarIdentity(leaf: string): Readonly<{ sessionId: string; agentId: string }> | null {
-  if (!leaf.endsWith(IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX)) return null;
-  const stem = leaf.slice(0, -IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX.length);
-  const dot = stem.lastIndexOf(".");
-  if (dot <= 0) return null;
-  const hex = stem.slice(dot + 1);
-  if (!/^(?:[0-9a-f]{2})+$/.test(hex)) return null;
-  return Object.freeze({ sessionId: stem.slice(0, dot), agentId: Buffer.from(hex, "hex").toString("utf8") });
-}
-
 type LiveClaudeAttempt = Readonly<{ sidecar: ClaudeImplementationAttemptSidecar; agentType: AgentType | null }>;
 
 /**
  * The Claude implementation sidecars whose authority names `taskId` on this
  * TaskGraph, with the role their agent is rostered under, and why each
- * sidecar that could not be read failed. A sidecar whose agent is no longer
- * on its session roster belongs to an attempt that has ended; one removed
- * between the listing and the read is an ended attempt too, not a failure.
+ * sidecar that may name this TaskGraph could not be read as one. A sidecar
+ * provably naming another TaskGraph never counts, whether or not that graph
+ * still exists. A sidecar whose agent is no longer on its session roster
+ * belongs to an attempt that has ended.
  */
 function liveClaudeAttempts(taskId: string, canonicalStatePath: string):
-  Readonly<{ attempts: readonly LiveClaudeAttempt[]; unreadable: readonly string[] }> {
-  let leaves: readonly string[];
-  try {
-    leaves = readdirSync(subagentDir());
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { attempts: [], unreadable: [] };
-    throw error;
-  }
-  const attempts: LiveClaudeAttempt[] = [];
-  const unreadable: string[] = [];
-  for (const leaf of leaves) {
-    const identity = sidecarIdentity(leaf);
-    if (identity === null) continue;
-    const observed = snapshotImplementationAttemptSidecar(identity.sessionId, identity.agentId);
-    if (observed.kind !== "authority-observed") {
-      if (observed.failure.kind !== "missing-sidecar") unreadable.push(observed.failure.message);
-      continue;
-    }
-    const { sidecar } = observed;
-    if (sidecar.authority.taskId !== taskId || sidecar.canonicalTaskGraphPath !== canonicalStatePath) continue;
-    const rostered = readActiveAgentRoles(sidecar.sessionId).find(({ agentId }) => agentId === sidecar.agentId);
-    if (rostered !== undefined) attempts.push(Object.freeze({ sidecar, agentType: rostered.agentType }));
-  }
-  return { attempts, unreadable };
+  Readonly<{ attempts: readonly LiveClaudeAttempt[]; unplaceable: readonly string[] }> {
+  const { sidecars, unplaceable } = observeTaskGraphImplementationSidecars(canonicalStatePath);
+  const attempts = sidecars
+    .filter((sidecar) => sidecar.authority.taskId === taskId)
+    .flatMap((sidecar): LiveClaudeAttempt[] => {
+      const rostered = readActiveAgentRoles(sidecar.sessionId).find(({ agentId }) => agentId === sidecar.agentId);
+      return rostered === undefined ? [] : [Object.freeze({ sidecar, agentType: rostered.agentType })];
+    });
+  return { attempts, unplaceable };
 }
 
 /**
@@ -132,13 +109,13 @@ function liveClaudeAttempts(taskId: string, canonicalStatePath: string):
  * reads as no live attempt.
  */
 export const claudeLiveAttemptEvidence: LiveAttemptEvidenceFn = (taskId, statePath) => {
-  const { attempts, unreadable } = liveClaudeAttempts(taskId, realpathSync.native(statePath));
+  const { attempts, unplaceable } = liveClaudeAttempts(taskId, realpathSync.native(statePath));
   if (attempts.length === 0) {
-    return unreadable.length === 0
+    return unplaceable.length === 0
       ? NO_LIVE_ATTEMPT
       : Object.freeze({
           kind: "uninspectable",
-          reason: `${unreadable.length} implementation attempt sidecar(s) could not be read (${unreadable[0]}), so a live attempt of ${taskId} may be missed`,
+          reason: `${unplaceable.length} implementation attempt sidecar(s) could not be read (${unplaceable[0]}), so a live attempt of ${taskId} may be missed`,
         });
   }
   if (attempts.length > 1) {

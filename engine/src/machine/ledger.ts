@@ -425,6 +425,10 @@ export function countActiveAgents(sessionId: SessionId): number {
  *                               which is what stops stray rosters vetoing
  *   - malformed or unreadable → typed `unavailable` observation
  *
+ * An empty roster is idle and needs no pointer. A roster that cannot be
+ * stat'ed is `unavailable` only once its pointer resolves to THIS graph, so a
+ * broken roster of another project never degrades this one's answer.
+ *
  * The ENOENT-vs-error split is load-bearing: absence is evidence, failure is
  * not. The compatibility `anyActiveSubagent` adapter maps `unavailable` to
  * active so callers that need only a boolean still fail closed.
@@ -462,14 +466,15 @@ export function observeAnyActiveSubagent(taskGraphPath: string): ActiveSubagentO
   }
   for (const name of entries.filter((entry) => entry.endsWith(".active"))) {
     const session = name.slice(0, -".active".length);
+    // An empty or vanished roster is idle whatever graph it serves. A roster
+    // that cannot be stat'ed counts against this graph only once its pointer
+    // places it here: another project's broken roster is not this graph's.
+    let rosterFault: string | null = null;
     try {
       if (statSync(`${subagentDir()}/${name}`).size === 0) continue;
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
-      return Object.freeze({
-        kind: "unavailable",
-        reason: `cannot stat roster ${name} (${cause instanceof Error ? cause.message : String(cause)})`,
-      });
+      rosterFault = `cannot stat roster ${name} (${cause instanceof Error ? cause.message : String(cause)})`;
     }
     try {
       const parsedPointer = parseCanonicalTaskGraphPointer(
@@ -481,9 +486,9 @@ export function observeAnyActiveSubagent(taskGraphPath: string): ActiveSubagentO
           reason: `malformed task-graph pointer for ${session}: ${parsedPointer.error}`,
         });
       }
-      if (parsedPointer.value === wanted && rosterServesGraph(session)) {
-        return Object.freeze({ kind: "observed", anyActiveForGraph: true });
-      }
+      if (parsedPointer.value !== wanted) continue;
+      if (rosterFault !== null) return Object.freeze({ kind: "unavailable", reason: rosterFault });
+      if (rosterServesGraph(session)) return Object.freeze({ kind: "observed", anyActiveForGraph: true });
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
       return Object.freeze({

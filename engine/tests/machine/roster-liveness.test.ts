@@ -13,7 +13,7 @@
  * damaged by a run of NUL bytes still reads, matches and is removed as the
  * line its agent wrote.
  */
-import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -207,6 +207,19 @@ describe("the ledger ignores and removes dead roster entries", () => {
     writeFileSync(join(config, "projects", "a-file-not-a-directory"), "");
     roster([PHANTOM], OLD);
     expect(active()).toMatchObject({ anyActiveForGraph: true });
+  });
+
+  it("places a session by its TaskGraph pointer before its roster's health counts, so another graph's broken roster never reads as unavailable", () => {
+    const foreign = "99999999-2222-3333-4444-555555555555";
+    const brokenRoster = join(subagents, `${foreign}.active`);
+    symlinkSync(brokenRoster, brokenRoster);
+    writeFileSync(join(subagents, `${foreign}.task_graph`), join(root, "deleted-project", ".claude", "state", "active_task_graph.json"));
+    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+
+    writeFileSync(join(subagents, `${foreign}.task_graph`), statePath);
+    const observed = active();
+    expect(observed.kind).toBe("unavailable");
+    expect(observed.kind === "unavailable" ? observed.reason : "").toContain(`cannot stat roster ${foreign}.active`);
   });
 
   it("judges nothing for a roster whose session id does not parse, or that is empty", () => {

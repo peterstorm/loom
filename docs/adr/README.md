@@ -38,7 +38,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0021](ADR-0021-measure-useful-acceptance-not-only-syntactic-success.md) | Measure useful acceptance, not only syntactic success | Accepted | — |
 | [ADR-0022](ADR-0022-engine-observed-standalone-read-coverage.md) | Admit a standalone reviewer only after the engine observed it read the whole frozen diff | Accepted | — |
 | [ADR-0023](ADR-0023-pi-runs-local-only-and-releases-per-route.md) | Pi runs local models only, fails closed on an unreachable route, and releases emission per route | Accepted (2026-10-08) | — |
-| [ADR-0024](ADR-0024-approach-1-facts-plus-two-pure-judges-behind-one-planner.md) | Approach 1: facts plus two pure judges behind one planner | Accepted | — |
+| [ADR-0024](ADR-0024-approach-1-facts-plus-two-pure-judges-behind-one-planner.md) | Approach 1: facts plus two pure judges behind one planner | Accepted | amended by ADR-0122 |
 | [ADR-0025](ADR-0025-the-i6-era-marker-is-the-frozen-test-file-classification.md) | The I6-era marker is the frozen test-file classification | Accepted | — |
 | [ADR-0026](ADR-0026-i6-enters-proof-as-one-obligation-one-failure-variant-and-one-evidence-variant.md) | I6 enters proof as one obligation, one failure variant and one evidence variant | Accepted (2026-10-17) | — |
 | [ADR-0027](ADR-0027-pi-ledger-capture-through-one-shared-minting-rule.md) | Pi ledger capture through one shared minting rule | Accepted (2026-10-17) | — |
@@ -129,3 +129,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0113](ADR-0113-the-shell-guards-judge-awk-cd-and-loops-by-what-they-write.md) | The shell guards judge awk, cd and loops by what they write | Accepted (2026-12-01) | amends ADR-0067 |
 | [ADR-0114](ADR-0114-a-first-reviews-roster-follows-what-the-tasks-scope-holds.md) | A first review's roster follows what the Task's scope holds | Accepted (2026-12-01) | amends ADR-0047, ADR-0069; extends ADR-0094 |
 | [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) | A pinned TaskGraph runs its materialized engine | Accepted (2026-12-01) | extends the engine revision pin (loom#198, Cause 4) |
+| [ADR-0122](ADR-0122-a-machine-global-scan-places-each-entry-by-its-own-taskgraph-first.md) | A machine-global scan places each entry by its own TaskGraph first | Accepted (2026-12-02) | amends ADR-0024 |
