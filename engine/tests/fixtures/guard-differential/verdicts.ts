@@ -8,6 +8,7 @@
  * must read the same in every checkout.
  */
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import type { GuardedLocations } from "../../../src/core/guarded-locations";
 import { guardStateFileDecision } from "../../../src/core/guard-state-file";
 import {
@@ -109,3 +110,21 @@ export const guardVerdicts = (command: string): GuardVerdicts => {
 
 /** One golden entry: a command and its verdicts. */
 export type GoldenEntry = Readonly<{ command: string } & GuardVerdicts>;
+
+/** The golden's shape: an array of entries, each exactly a command and its verdicts. */
+const goldenSchema = z.array(z.strictObject({
+  command: z.string(),
+  state: z.string(),
+  subagent: z.array(z.string()),
+  verify: z.string(),
+}));
+
+/**
+ * The golden's text as its entries: the one parser of `golden.json`, shared by
+ * the differential test and the recorder, so the recorder cannot accept an
+ * entry the test would refuse. Throws on a malformed golden, naming the entry.
+ */
+export const parseGolden = (text: string): readonly GoldenEntry[] => {
+  const raw: unknown = JSON.parse(text);
+  return goldenSchema.parse(raw);
+};

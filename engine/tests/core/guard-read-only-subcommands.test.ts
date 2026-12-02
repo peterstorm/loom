@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { isReadOnlySubcommandInvocation } from "../../src/core/shell-command-head";
 import { literalSpelling, staticSpelling } from "../../src/core/shell-match-views";
 import { isReadOnlyGhInvocation } from "../../src/core/read-only-gh";
-import { KNOWN_WORD_PART, literalPart, OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
+import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts } from "../../src/core/shell-word-parts";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
 describe("read-only git and gh invocations that mention guarded state", () => {
@@ -73,8 +73,8 @@ describe("git and gh forms that write a file or run a program stay blocked", () 
  *  state: the guarded class as literal text, then the substitution's output. */
 const OPAQUE = renderWordParts([OPAQUE_PART]);
 const KNOWN = renderWordParts([KNOWN_WORD_PART]);
-const GUARDED_OPAQUE = renderWordParts([literalPart("active_task_graph_"), OPAQUE_PART]);
-const GUARDED_KNOWN = renderWordParts([literalPart("active_task_graph_"), KNOWN_WORD_PART]);
+const GUARDED_OPAQUE = renderWordParts([...wordParts("active_task_graph_"), OPAQUE_PART]);
+const GUARDED_KNOWN = renderWordParts([...wordParts("active_task_graph_"), KNOWN_WORD_PART]);
 
 describe("staticSpelling", () => {
   it.each<[string, string | null]>([

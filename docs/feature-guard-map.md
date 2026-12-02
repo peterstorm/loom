@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 650 src files / ~178.4k lines TS; `engine/tests/` holds 1002 TS files / ~276.9k lines (fixtures and helpers included), of which 874 test files are executed (850 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 650 src files / ~178.4k lines TS; `engine/tests/` holds 1002 TS files / ~277.1k lines (fixtures and helpers included), of which 874 test files are executed (850 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
@@ -316,13 +316,13 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 |---|---|---|
 | `shell-quoting.ts` | THE one quote lexer (`lexShellQuotes`) and its unquoted projection (`scanUnquoted`): the segment splitter, env-prefix strip, fused-redirect split, redirect scans and the evidence word reader all walk it | backtick-as-opener drift (round 15–18 class); six later hand-copied loops |
 | `shell-substitution.ts` | THE one substitution traversal (`scanSubstitutions`: quote state `'"/null`, `'` inside `"…"` literal, `$(…)`/backticks live in double quotes) and the one mapping from a substitution to the word part its output stands as (`substitutionOutput`) | the round-20 double-quoted-apostrophe regression, round-21's incomplete fix |
-| `shell-word-parts.ts` | THE one codec for word parts a guard did not read from the line (`WordPart`: literal, `opaque`, `known-word`; ADR-0117): the scanner's callers return parts, the codec renders each tag as one reserved character outside every shell syntax class, and every later stage reads tags through `tagAt`/`holdsTag` | in-band placeholder spellings a stage could read as literal letters, and a regex that had to escape the sentinel |
+| `shell-word-parts.ts` | THE one codec for word parts a guard did not read from the line (`WordPart`: literal, `opaque`, `known-word`; ADR-0117): the scanner's callers return parts, the codec renders each tag as one reserved character outside every shell syntax class, and every later stage reads tags through `tagAt`/`holdsTag`. One table pairs each tag with its character and part; a literal part never holds a tag character (`literalPart` refuses one), and outside text (the line, `LOOM_SUBAGENT_DIR`) is read through `wordParts` | in-band placeholder spellings a stage could read as literal letters, and a regex that had to escape the sentinel |
 | `shell-normalize.ts` | THE one word normalizer: quote stripping, backslash escapes, line continuation, ANSI-C decode (NUL truncates), `$"…"`, parameter expansion — including the **default** forms (`${x:-w}` yields `w`) and the **alternate** forms (`${x:+w}`/`${x+w}`: empty on unset, `w` on set — the round-24 fail-open). Two entry points: `normalizeShellSpan` (the evidence reader's redirect word, every variable unset) and `normalizeShellVariants` (the guard's matching view: every reveal/empty combination of the optional word forms, null past the bound) | guard vs evidence scanner disagreeing about what a word *is* |
 | `shell-ansi-c.ts` | shared `$'…'` decode | `\x2e`-spelled paths seen by one scanner and not the other |
 | `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
-| `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory | guards missing brace/class/parameter spellings of a path |
+| `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory; the one list of glob characters (`isWildcardStandIn`, `holdsGlob`) the subagent guard's authority shape also reads | guards missing brace/class/parameter spellings of a path |
 | `shell-write-targets.ts` | the ledger-side reader: redirect targets (`redirectTargetsOf`: by kind, valued by the normalizer), `tee`, `mv`/`git mv`/`cp` destinations (device streams never targets) | evidence missing writes the guard would see |
 
 `tests/core/guard-state-file-walkers.test.ts` pins the walker contracts so any future
@@ -1028,7 +1028,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **874 executed test files / ~276.9k lines** — 850 under `engine/tests/` (1002 TS files there
+- **874 executed test files / ~277.1k lines** — 850 under `engine/tests/` (1002 TS files there
   including fixtures and helpers; core 337 test files, handlers 194, pi 51,
   linter 47, orchestration 40, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds

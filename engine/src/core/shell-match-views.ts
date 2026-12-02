@@ -160,11 +160,19 @@ function collapseSingleCharClass(text: string): string {
 }
 
 /**
- * Does the text hold a glob for the guarded-dir intersection: `*`, `?`, `[`,
- * or a substitution's opaque output (the `opaque` word part), which matches
- * like `*` but may produce a leading `.` (segmentGlobMatches)?
+ * Is this one character a wildcard stand-in: `*`, `?`, or a substitution's
+ * opaque output (the `opaque` word part), which matches like `*` but may
+ * produce a leading `.` (segmentGlobMatches)? A stand-in carries no literal
+ * text of its own, so a path segment made only of stand-ins names nothing.
+ * Every stand-in is a glob.
  */
-export const holdsGlob = (text: string): boolean => /[*?[]/.test(text) || holdsTag(text, "opaque");
+export const isWildcardStandIn = (character: string): boolean =>
+  character === "*" || character === "?" || tagAt(character) === "opaque";
+
+/** Does the text hold a glob for the guarded-dir intersection: a wildcard
+ *  stand-in, or the `[` that opens a bracket expression? */
+export const holdsGlob = (text: string): boolean =>
+  [...text].some((character) => character === "[" || isWildcardStandIn(character));
 
 /** Text the shell completes at runtime: an expansion, a backtick, or a substitution's opaque output. */
 export const hasRuntimePart = (word: string): boolean => /[$`]/.test(word) || holdsTag(word, "opaque");
@@ -296,11 +304,13 @@ export function blankSubstitutions(text: string): string {
 
 /**
  * A matching view where command/process substitutions and backticks are
- * replaced by the substitution WILDCARD (the `opaque` word part, matched like
- * `*` but exempt from the leading-dot rule) — modeling the THIRD output channel the
- * empty and literal views miss: a substitution whose runtime output is a
- * NONEMPTY fragment that COMPLETES a guarded literal when concatenated with the
- * literal text around it. `rm -rf .claude/stat$(printf e)` reassembles to
+ * replaced by their output part (`substitutionOutput`): the substitution
+ * WILDCARD (the `opaque` word part, matched like `*` but exempt from the
+ * leading-dot rule) for all but the one known word below — modeling the
+ * THIRD output channel the empty and literal views miss: a substitution whose
+ * runtime output is a NONEMPTY fragment that COMPLETES a guarded literal when
+ * concatenated with the literal text around it.
+ * `rm -rf .claude/stat$(printf e)` reassembles to
  * `.claude/state` bash-side (verified against real bash), but the empty view
  * DROPS the completing `e` (`.claude/stat` → no match) and the literal view
  * keeps `$(printf e)` inline (no `.claude/state`) — neither models output that
@@ -317,11 +327,10 @@ export function blankSubstitutions(text: string): string {
  * the empty view on quoting. Nested forms (`${x:-$(printf e)}` default,
  * `${PWD:+$(printf e)}` alternate) are covered because the wildcard is left in
  * the default/alternate word for collapseVariants to reveal (`${x:-*}` → `*`).
- */
-/**
- * The one substitution whose output the guard can know is a `cat` quoted
- * heredoc (`staticHeredocCat`) standing as an entire double-quoted word —
- * `gh pr create --body "$(cat <<'EOF' … EOF)"` (`substitutionOutput`). Its
+ *
+ * The known word: the one substitution whose output the guard can know is a
+ * `cat` quoted heredoc (`staticHeredocCat`) standing as an entire
+ * double-quoted word — `gh pr create --body "$(cat <<'EOF' … EOF)"`. Its
  * output is the literal body, one word that joins no adjacent text, so it
  * cannot COMPLETE a guarded literal the way an opaque output can; it stands as
  * the known-word tag, which matches no guarded pattern and can form no

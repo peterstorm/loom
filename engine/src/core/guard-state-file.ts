@@ -131,7 +131,7 @@
 
 import type { HookResult } from "../types";
 import { scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
-import { literalPart, type WordPart } from "./shell-word-parts";
+import { wordParts, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
 import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
@@ -237,7 +237,10 @@ export interface GuardScope {
   readonly ancestorOfGuarded: (path: string) => boolean;
   /** The placeholder for a substitution whose body names a protected
    *  directory: a path inside the subagent dir, itself a protected-dir
-   *  reference, ending in the substitution's `output` part. */
+   *  reference, ending in the substitution's `output` part. The dir is
+   *  operator input (LOOM_SUBAGENT_DIR), so it is read with `wordParts`: a
+   *  tag character it holds reads as its tag, as one on the command line
+   *  does, which never widens a verdict (ADR-0117). */
   readonly protectedPlaceholder: (output: WordPart) => readonly WordPart[];
 }
 
@@ -274,7 +277,7 @@ export function guardScope(
     guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy),
     protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy),
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
-    protectedPlaceholder: (output) => [literalPart(`${locations.subagentDir}/`), output],
+    protectedPlaceholder: (output) => [...wordParts(`${locations.subagentDir}/`), output],
   };
 }
 
@@ -285,6 +288,9 @@ const endsWithLeadingPart = (path: readonly string[], dir: readonly string[]): b
     const lead = dir.slice(0, last + 1);
     return lead.length <= path.length && lead.every((segment, index) => path[path.length - lead.length + index] === segment);
   });
+
+/** The guarded class a guarded placeholder starts with, as literal text. */
+const GUARDED_CLASS: readonly WordPart[] = wordParts("active_task_graph_");
 
 interface FlattenedCommand {
   /** Substitution bodies, outermost-first — each is judged as its own line. */
@@ -332,7 +338,7 @@ interface FlattenedCommand {
 function placeholderFor(body: string, scope: GuardScope, context: SubstitutionContext): readonly WordPart[] {
   const output = substitutionOutput(context);
   if (scope.protectedDir(body)) return scope.protectedPlaceholder(output);
-  if (scope.guardedState(body)) return [literalPart("active_task_graph_"), output];
+  if (scope.guardedState(body)) return [...GUARDED_CLASS, output];
   return [output];
 }
 

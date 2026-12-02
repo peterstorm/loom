@@ -135,13 +135,14 @@ import {
   collapseVariants,
   hasRuntimePart,
   holdsGlob,
+  isWildcardStandIn,
   leadingDotPolicyOf,
   segmentGlobMatches,
   staticSpelling,
   wordViews,
   type LeadingDotPolicy,
 } from "./shell-match-views";
-import { OPAQUE_PART, tagAt, wordParts } from "./shell-word-parts";
+import { OPAQUE_PART, wordParts } from "./shell-word-parts";
 
 // ── Inputs and decision ──────────────────────────────────────────────────────
 
@@ -436,11 +437,11 @@ const absoluteUnder = (base: string, path: string): string =>
   trimSlash(normalize(isAbsolute(path) ? path : `${base}/${path}`));
 
 /** Does an authority entry name appear among a path's segments? The rule for
- *  paths whose root the guard cannot place. A segment made only of `*`, `?`
- *  and substitution outputs (opaque parts) names nothing: counting it would
+ *  paths whose root the guard cannot place. A segment made only of wildcard
+ *  stand-ins (`*`, `?`, substitution outputs) names nothing: counting it would
  *  refuse every command that takes `$(…)` as an argument. */
 const namesSomething = (segment: string): boolean =>
-  [...segment].some((character) => character !== "*" && character !== "?" && tagAt(character) !== "opaque");
+  [...segment].some((character) => !isWildcardStandIn(character));
 
 const authorityShaped = (path: string, policy: LeadingDotPolicy): boolean =>
   segmentsOf(path).some((segment) =>

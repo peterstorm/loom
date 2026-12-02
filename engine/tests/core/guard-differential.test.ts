@@ -20,28 +20,29 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { renderWordParts, KNOWN_WORD_PART, OPAQUE_PART } from "../../src/core/shell-word-parts";
 import { commandLine } from "../fixtures/guard-differential/corpus";
-import { guardDecisions, guardVerdicts, type GoldenEntry } from "../fixtures/guard-differential/verdicts";
+import { guardDecisions, guardVerdicts, parseGolden } from "../fixtures/guard-differential/verdicts";
 
 const GOLDEN_PATH = join(__dirname, "../fixtures/guard-differential/golden.json");
 
-const isGoldenEntry = (value: unknown): value is GoldenEntry => {
-  if (typeof value !== "object" || value === null) return false;
-  const entry = value as Record<string, unknown>;
-  return typeof entry.command === "string" && typeof entry.state === "string" && typeof entry.verify === "string" &&
-    Array.isArray(entry.subagent) && entry.subagent.every((verdict: unknown) => typeof verdict === "string");
-};
-
-const parseGolden = (text: string): readonly GoldenEntry[] => {
-  const raw: unknown = JSON.parse(text);
-  if (!Array.isArray(raw)) throw new Error("golden.json is not an array");
-  return raw.map((entry: unknown, index) => {
-    if (!isGoldenEntry(entry)) throw new Error(`golden entry ${index} is malformed`);
-    return entry;
-  });
-};
-
 const GOLDEN = parseGolden(readFileSync(GOLDEN_PATH, "utf8"));
 const CHUNK = 1000;
+
+describe("the golden's one parser (shared with the recorder)", () => {
+  const ENTRY = { command: "ls", state: "allow 0", subagent: ["allow 0"], verify: "0 0" };
+
+  it("reads well-formed entries", () => {
+    expect(parseGolden(JSON.stringify([ENTRY]))).toEqual([ENTRY]);
+  });
+
+  it.each<[string, unknown]>([
+    ["a golden that is not an array", ENTRY],
+    ["an entry without a command", [{ ...ENTRY, command: undefined }]],
+    ["an entry whose subagent verdicts are not strings", [{ ...ENTRY, subagent: [1] }]],
+    ["an entry with a field no verdict records", [{ ...ENTRY, extra: "x" }]],
+  ])("refuses %s", (_label, golden) => {
+    expect(() => parseGolden(JSON.stringify(golden))).toThrow();
+  });
+});
 
 describe("guard differential golden", () => {
   it("holds both halves of the corpus", () => {

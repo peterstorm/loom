@@ -15,7 +15,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generatedCorpus } from "./corpus";
-import { guardVerdicts, LOOM, type GoldenEntry } from "./verdicts";
+import { guardVerdicts, LOOM, parseGolden, type GoldenEntry } from "./verdicts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GOLDEN = join(HERE, "golden.json");
@@ -31,16 +31,8 @@ const capturedCommands = (file: string): readonly string[] =>
     return normalized(parsed);
   });
 
-const goldenCommands = (): readonly string[] => {
-  const raw: unknown = JSON.parse(readFileSync(GOLDEN, "utf8"));
-  if (!Array.isArray(raw)) throw new Error("golden.json is not an array");
-  return raw.map((entry: unknown) => {
-    if (typeof entry !== "object" || entry === null || typeof (entry as { command?: unknown }).command !== "string") {
-      throw new Error("golden entry without a command");
-    }
-    return (entry as { command: string }).command;
-  });
-};
+const goldenCommands = (): readonly string[] =>
+  parseGolden(readFileSync(GOLDEN, "utf8")).map((entry) => entry.command);
 
 const captured = process.argv[2];
 const commands = captured === undefined

@@ -73,7 +73,7 @@ The case the state-file guard treats specially: an interpreter's inline program 
 _Avoid_: Nested interpreter, double interpreter, inner shell
 
 **Word Part**:
-One piece of a word as the Bash guards judge it once its substitutions are replaced: literal text the guard read from the command line, or a tag for text it did not read — a substitution's opaque output (unknown at guard time) or a known heredoc word (a static operand whose text the guard reads from the body). Tags are written and read only through `core/shell-word-parts.ts` (ADR-0117); no stage spells one as text.
+One piece of a word as the Bash guards judge it once its substitutions are replaced: literal text the guard read from the command line, or a tag for text it did not read — a substitution's opaque output (unknown at guard time) or a known heredoc word (a static operand whose text the guard reads from the body). Tags are written and read only through `core/shell-word-parts.ts` (ADR-0117); no stage spells one as text. A literal part never holds a tag character; text from outside the codec (the command line, operator configuration such as `LOOM_SUBAGENT_DIR`) is read into parts, so a tag character it holds is its tag.
 _Avoid_: Placeholder (the state guard's part list for one substitution), sentinel, marker
 
 ### Pi session bookkeeping

@@ -18,6 +18,7 @@ import {
   type SubagentAuthorityRefusal,
 } from "../../src/core/subagent-authority";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES, SECURITY_AUDIT_RUN_FILES } from "../../src/core/audit-run-authority";
+import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
 import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../src/handlers/pre-tool-use/subagent-authority-operations";
 import { SECURITY_AUDIT_OPERATIONS } from "../../src/handlers/helpers/security-audit-operations";
 import { ORCHESTRATION_OPERATIONS } from "../../src/handlers/helpers/orchestration-operations";
@@ -1265,6 +1266,36 @@ describe("a for loop binds its words; the write is judged where the name is read
     ["a loop binding a name the shell reads", "for HOME in /tmp; do rm -rf ~/claude-subagents; done"],
   ])("refuses: %s", (_label, command) => {
     expect(verdict(command, context({ cwd: "/repo" }))).toBe("authority-path-write");
+  });
+});
+
+/**
+ * ADR-0117: which word parts of a bound value splice into a later read. A
+ * substitution's opaque output does — it stands for whatever the substitution
+ * prints, so `T=$(cmd); rm -rf $T` is judged as `rm -rf $(cmd)` is — and a
+ * known word's tag never does, since the guard did not read its value from the
+ * text. A spliced value is one more spelling of every word that reads it, so
+ * the 16-spelling cap (`MAX_BOUND_SPELLINGS`) shows which values spliced.
+ */
+describe("a bound opaque output splices; a bound known word never does (ADR-0117)", () => {
+  const OPAQUE = renderWordParts([OPAQUE_PART]);
+  const KNOWN = renderWordParts([KNOWN_WORD_PART]);
+  const FIFTEEN_BINDINGS = Array.from({ length: 15 }, (_, index) => `T=/v${index}`).join("; ");
+
+  it("an opaque output is one more spelling, as literal path text is: the sixteenth tips the cap", () => {
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=a${OPAQUE}; rm -rf $T`)).toBe("authority-path-write");
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=a; rm -rf $T`)).toBe("authority-path-write");
+  });
+
+  it("a known-word part adds no spelling, as no value that fails to splice does", () => {
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=a${KNOWN}; rm -rf $T`)).toBe("allow");
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=aé; rm -rf $T`)).toBe("allow");
+  });
+
+  it("a spliced opaque output is judged where it is read, as the substitution it stands for", () => {
+    expect(verdict(`T=1${OPAQUE}; rm -rf /audits/run-$T`)).toBe("authority-path-write");
+    expect(verdict("T=1$(cat f); rm -rf /audits/run-$T")).toBe("authority-path-write");
+    expect(verdict(`T=1${KNOWN}; rm -rf /audits/run-$T`)).toBe(verdict("T=1é; rm -rf /audits/run-$T"));
   });
 });
 

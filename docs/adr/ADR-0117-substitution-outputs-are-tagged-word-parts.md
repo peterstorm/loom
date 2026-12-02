@@ -2,7 +2,7 @@
 
 ## Status
 Accepted (2026-12-02). Amends ADR-0113 (known heredoc words and the state guard's placeholders) and ADR-0067 (the
-subagent authority guard's spliceable values). loom#286 item 1. Items 2 and 3 of loom#286 will append to this ADR.
+subagent authority guard's spliceable values). loom#286 item 1.
 
 ## Context
 Both Bash guards judge a command line through one shell grammar of text scanners. Before either guard splits a
@@ -50,23 +50,40 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
   guard reads from the body, never from the tag). `WordTag` is the union of the two tag kinds.
 - **The codec.** Only this module knows the tag characters: `∗` (U+2217) for `opaque`, kept so that refusals still
   show `∗` where a substitution's output goes, and `≡` (U+2261) for `known-word`. Each is one character outside
-  every shell syntax class, so a word holding a tag stays one word and the line keeps its segments.
-  `renderWordParts` writes parts, and `tagAt`, `wordParts`, `holdsTag` and `holdsAnyTag` read them. Both
-  directions match exhaustively.
+  every shell syntax class, so a word holding a tag stays one word and the line keeps its segments. One table,
+  total over `WordTag`, pairs each tag with its character and its part. `renderWordParts` writes parts through it,
+  and `tagAt`, `wordParts`, `holdsTag` and `holdsAnyTag` read them through it. A new tag is one table entry, and
+  the code does not compile until it has one.
+- **A literal part holds no tag character.** Its text is the branded `LiteralText`, which only the codec mints.
+  `literalPart(text)` is the smart constructor. It refuses text holding a tag character with a `holds-tag` error
+  that names the tag, so every part list renders and reads back to itself by construction. The choice is to
+  refuse, not to escape. The grammar is text and has no escape for a tag character, so an escaped tag would still
+  be read as the tag by every later stage.
+- **Text from outside the codec is read, never wrapped.** The command line and operator configuration go through
+  `wordParts`, which is total and reads a tag character as its tag. `renderWordParts(wordParts(text))` is always
+  `text`. The protected placeholder spells `LOOM_SUBAGENT_DIR`, which is operator input, so it reads the dir with
+  `wordParts`. A tag character in that dir is then judged exactly as one typed on the command line, which never
+  widens a verdict (see "Tag characters typed on the line" below). A test pins it: for each tag, directories that
+  hold the tag keep the placeholder's bytes and protected class, still block a write through a substitution, and
+  block every command that the same directory with `é` in place of the tag blocks.
 - **The scanner.** `scanSubstitutions(text, onBody)` takes an `onBody` that returns `readonly WordPart[]` and
   renders them itself. `substitutionOutput(context)` in `shell-substitution.ts` is the one mapping from a
   substitution to its output part. It replaces the knownWordOutput function that ADR-0113 described. A known
   word whose literal starts with `-` is opaque, as ADR-0113 decided.
 - **The consumers.**
   - `hasRuntimePart`: a `$`, a backtick or an `opaque` part.
-  - `holdsGlob` replaces the exported glob character class. It holds `*`, `?`, `[` or an `opaque` part.
+  - `isWildcardStandIn` is true for one character that carries no literal text: `*`, `?` or an `opaque` part.
+    `holdsGlob` replaces the exported glob character class. It holds a wildcard stand-in or a `[`. Both live in
+    `shell-match-views.ts`, so the glob characters are listed in one place.
   - `segmentGlobMatches` and `leadingDotReachable` read each character's tag. `opaque` matches like `*` and may
     produce a leading `.`. `known-word` matches only itself.
   - `literalSpelling` is null for any word that holds a tag.
-  - The subagent guard's `authorityShaped` counts a segment only if it holds a character other than `*`, `?` and
-    an `opaque` part.
+  - The subagent guard's `authorityShaped` counts a segment only if it holds a character that is not a wildcard
+    stand-in.
   - `spliceable` matches each part. Literal text splices when it is path text or a plain reference. An `opaque`
     part always splices, as ADR-0113 decided. A `known-word` part never splices.
+  - Beside the golden, a named test covers each tag arm of `segmentGlobMatches`, the opaque tag's exemption from
+    the leading-dot rule, and both tag arms of `spliceable`.
 - **The placeholders.** The state guard's placeholder is a part list. The guarded placeholder is the literal
   `active_task_graph_` followed by the output part. The protected placeholder is the subagent dir and `/`
   followed by the output part. A guarded opaque word still has a runtime part and no static spelling. A guarded
@@ -82,6 +99,7 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
   state guard's decision, the subagent guard's decision in three contexts, and its verify invocations. Each
   verdict is kept as its kind and a digest of its exact JSON. `tests/core/guard-differential.test.ts` asserts every
   verdict byte for byte. `record.ts` re-records the golden, and re-recording is the only way to accept a change.
+  The test and the recorder read `golden.json` through one parser, `parseGolden` in `verdicts.ts`.
 
 ## Verdict changes
 The golden was recorded from the implementation before this change and then replayed against the new one:
@@ -114,9 +132,11 @@ No line whose text does not spell an old placeholder changes any verdict.
 ## Consequences
 - No stage compares text against a placeholder spelling. The only place a tag character appears is the codec's
   table, so the regex escape is gone with the shared sentinel.
+- A literal part cannot hold a tag character, so no part list reads back as anything but itself. Text the code
+  did not spell itself becomes parts only through `wordParts`.
 - A word that spells an old placeholder is judged as the literal word it is.
 - A known heredoc word renders as `≡` in a block message, where it rendered as known\_heredoc\_text.
 - Tags are still characters in text, because the grammar is text. Typing a tag character never makes a word read
   as more literal than it is. A grammar that carries parts end to end remains option 2, not taken.
-- loom#286 item 3 builds on `substitutionOutput`. Both the opaque view and the known view render the same parts,
+- Later work on loom#286 reuses `substitutionOutput`. The opaque view and the known view render the same parts,
   so one scan can emit both views from a single part list.
