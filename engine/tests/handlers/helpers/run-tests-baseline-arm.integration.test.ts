@@ -20,8 +20,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseEngineTestRunReceipt } from "../../../src/core/engine-test-run";
@@ -234,7 +233,7 @@ describe("the production baseline arm never throws: every fault is a run that co
   });
 
   it("returns a workspace it cannot make as spawn-failed, naming the worktree failure", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "loom-baseline-arm-no-repository-"));
+    const directory = canonicalTempDir("loom-baseline-arm-no-repository-");
     roots.push(directory);
     const parsed = parseCanonicalRepositoryRoot(directory);
     if (!parsed.ok) throw new Error(`fixture root is not canonical: ${directory}`);
