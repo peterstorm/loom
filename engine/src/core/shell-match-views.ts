@@ -344,11 +344,104 @@ function wildcardSubstitutions(text: string): string {
  * tracked paren scanning; an apostrophe in the body is then a syntax error and
  * nothing runs. Any shorter span it could pick still lies inside the body,
  * whose text is judged for guarded references either way.
+ *
+ * A literal that starts with `-` keeps the wildcard too (loom#282): the read-
+ * only classifiers judge a word by its spelling, and a placeholder standing
+ * for `--output=…` or `-O./x.sh` is a word they would admit as an operand
+ * while git, sort or find ran the option.
  */
 const KNOWN_TEXT = "known_heredoc_text";
 
 export function knownWordOutput(context: SubstitutionContext): string | null {
-  return context.kind === "known-word" ? KNOWN_TEXT : null;
+  return context.kind === "known-word" && !context.literal.startsWith("-") ? KNOWN_TEXT : null;
+}
+
+/** Characters an unquoted word may hold and still mean exactly themselves:
+ *  no expansion, glob, brace, tilde, comment or operator character. */
+const LITERAL_UNQUOTED = /^[A-Za-z0-9_.,:/@%+=-]$/;
+
+/** The characters a backslash escapes inside double quotes; before any other
+ *  character it stays literal. */
+const DOUBLE_QUOTE_ESCAPABLE = new Set(["$", "`", '"', "\\"]);
+
+/**
+ * The value of a word bash performs no expansion on, read through its quotes,
+ * or null: single-quoted text as written, double-quoted text with no `$` or
+ * backtick (and its backslash escapes applied), and unquoted characters from
+ * {@link LITERAL_UNQUOTED} or escaped by a backslash. Unlike staticSpelling it
+ * reads `'{print $1}'` as `{print $1}` — the `$` is inside single quotes — so
+ * a program word can be judged by its text (loom#282). A word holding a
+ * substitution's placeholder (the opaque output, a guarded placeholder, a
+ * known heredoc's text) has no value the guard read, so it is null too.
+ */
+export function literalSpelling(word: string): string | null {
+  if ([OPAQUE_OUTPUT, SUBSTITUTION_PLACEHOLDER_MARK, KNOWN_TEXT].some((mark) => word.includes(mark))) return null;
+  let value = "";
+  for (let index = 0; index < word.length; index++) {
+    const char = word[index] as string;
+    if (char === "'") {
+      const close = word.indexOf("'", index + 1);
+      if (close === -1) return null;
+      value += word.slice(index + 1, close);
+      index = close;
+    } else if (char === '"') {
+      const inner = doubleQuotedValue(word, index + 1);
+      if (inner === null) return null;
+      value += inner.value;
+      index = inner.close;
+    } else if (char === "\\") {
+      const next = word[index + 1];
+      if (next === undefined) return null;
+      if (next !== "\n") value += next;
+      index++;
+    } else if (LITERAL_UNQUOTED.test(char)) {
+      value += char;
+    } else {
+      return null;
+    }
+  }
+  return value;
+}
+
+/** The value of a double-quoted region opened before `start` and the index of
+ *  its closing quote, or null when it expands something or never closes. */
+function doubleQuotedValue(word: string, start: number): Readonly<{ value: string; close: number }> | null {
+  let value = "";
+  for (let index = start; index < word.length; index++) {
+    const char = word[index] as string;
+    if (char === '"') return { value, close: index };
+    if (char === "$" || char === "`") return null;
+    if (char === "\\") {
+      const next = word[index + 1];
+      if (next === undefined) return null;
+      if (DOUBLE_QUOTE_ESCAPABLE.has(next)) { value += next; index++; continue; }
+      if (next === "\n") { index++; continue; }
+    }
+    value += char;
+  }
+  return null;
+}
+
+/** A `.` path segment (`/tmp/./x`), and a segment other than `..` followed by a `..` one (`/tmp/x/../y`). */
+const DOT_SEGMENT = /\/\.(?=\/|\s|$)/g;
+const PARENT_FOLD = /(^|[/\s])(?!\.\.(?:\/|\s|$))[^/\s]+\/\.\.(?=\/|\s|$)/g;
+
+/**
+ * A view with every path's `.` segments dropped and each `..` folded into the
+ * segment before it, as the kernel resolves them: `/tmp/./claude-subagents`
+ * and `/tmp/x/../claude-subagents` both name the subagent dir, and the front
+ * gate must see either spelling as that dir (loom#282). Lexical, so a symlink
+ * before a `..` may resolve elsewhere; that only reveals a name the kernel
+ * would not reach. referencesPattern tests this view BESIDE the unfolded one,
+ * never instead of it, so folding cannot hide a mention.
+ */
+function foldDotSegments(view: string): string {
+  let folded = view;
+  for (;;) {
+    const next = folded.replace(DOT_SEGMENT, "").replace(PARENT_FOLD, "$1").replace(/\/{2,}/g, "/");
+    if (next === folded) return folded;
+    folded = next;
+  }
 }
 
 /**
@@ -391,9 +484,11 @@ export function referencesPattern(
       // → `/tmp/claude-subagents`); reveal it so a doubled slash can't hide the
       // guarded dir literal. Reveal-monotonic — only ever joins path parts.
       const view = collapseSingleCharClass(raw).replace(/\/{2,}/g, "/");
-      if (pattern.test(view)) return true;
-      for (const token of view.split(/\s+/)) {
-        if (tokenGlobHitsGuardedDir(token, dirs, policy)) return true;
+      for (const spelled of [view, foldDotSegments(view)]) {
+        if (pattern.test(spelled)) return true;
+        for (const token of spelled.split(/\s+/)) {
+          if (tokenGlobHitsGuardedDir(token, dirs, policy)) return true;
+        }
       }
     }
   }

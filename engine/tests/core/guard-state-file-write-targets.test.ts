@@ -10,6 +10,7 @@
  *  - every write that reaches guarded state stays blocked, however spelled.
  */
 import { describe, expect, it } from "vitest";
+import { directoryChanges, type DirectoryChange } from "../../src/core/shell-command-head";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
 const MARKER = "/tmp/claude-subagents/agent-1.active";
@@ -161,5 +162,154 @@ describe("every write that reaches guarded state stays blocked", () => {
     ["gh pr close", `gh pr close 1 --delete-branch --comment "${GUARDED}"`],
   ])("blocks: %s", (_name, command) => {
     expect(guardDecision(command)).toBe("block");
+  });
+});
+
+/**
+ * loom#282: the state guard refused four read-only commands from the
+ * alert-bridge run (Wave 7) because their heads were missing from the
+ * allowlist — `awk` without a write form, `cd`, `pgrep`/`pidof`. Each is now
+ * judged by what it can write, and every write form of each stays blocked.
+ */
+describe("read-only awk, cd, pgrep and pidof (loom#282)", () => {
+  const JUNIT = ".loom/completion-reports/maven-verify.junit.xml";
+
+  it.each([
+    // The four commands of the issue, with the guarded path each named in the run.
+    ["the issue's awk sum", `grep -o 'tests="[0-9]*"' ${JUNIT} | awk -F'"' '{t+=$2} END {print t}'`],
+    ["the issue's awk sum over guarded state", `grep -o 'id="[0-9]*"' ${GUARDED} | awk -F'"' '{t+=$2} END {print t}'`],
+    ["the issue's jq | sort | uniq | awk chain", `jq -r '.tasks[].status' ${GUARDED} | sort | uniq -c | awk '{print $1}'`],
+    ["the issue's cd then loop", `cd /repo/.claude/reviews/wave-gate-runs/r1 && for f in artifacts/advisories/*.json; do jq . "$f" ${GUARDED}; done`],
+    ["the issue's pgrep", `pgrep -af 'wg-run-1' && cat ${MARKER}`],
+    ["pgrep naming guarded state", "pgrep -af active_task_graph"],
+    ["pidof", `pidof bun; cat ${GUARDED}`],
+    ["gawk with an assignment", `gawk -v n=2 'NR<=n' ${GUARDED}`],
+    ["awk reading state behind a reserved word", `for f in ${GUARDED}; do awk 'END {print NR}' < "$f"; done`],
+    ["awk with its output redirected to scratch", `awk '{print $1}' ${GUARDED} > /tmp/scratch/ids.txt`],
+    ["cd into an unguarded dir beside a guarded read", `cd /repo && awk '{print}' ${GUARDED}`],
+    ["a static cd, then a relative climb that reads", `cd src && cat ../README.md; cat ${GUARDED}`],
+    ["cd into guarded state, then only reads", "cd .claude/state && cat active_task_graph.json | awk '{print $1}'"],
+    ["pushd into guarded state, then a read", "pushd .claude/state >/dev/null && ls"],
+    ["popd beside a guarded read", `popd >/dev/null; cat ${GUARDED}`],
+    ["a cd to a scratch dir with a static target and a read", `cd /tmp/scratch && jq . /repo/${GUARDED}`],
+  ])("allows: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("allow");
+  });
+
+  it.each([
+    // awk write forms
+    ["awk print > file", `awk '{print > "f"}' ${GUARDED}`],
+    ["awk print > state", `awk '{print > ".claude/state/x.json"}' ${GUARDED}`],
+    ["awk print >> file", `awk '{print >> "/tmp/x"}' ${GUARDED}`],
+    ["awk system()", `awk '{system("rm x")}' ${GUARDED}`],
+    ["awk system with a space", `awk 'BEGIN { system ("rm ${GUARDED}") }'`],
+    ["awk pipe to a command", `awk '{print | "sh"}' ${GUARDED}`],
+    ["awk command into getline", `awk 'BEGIN { "rm ${GUARDED}" | getline }'`],
+    ["gawk coprocess", `gawk 'BEGIN { print "x" |& "sh" }' ${GUARDED}`],
+    ["gawk indirect call", `gawk 'BEGIN { f = "sys" "tem"; @f("rm x") }' ${GUARDED}`],
+    ["awk -i inplace", `awk -i inplace '{print}' ${GUARDED}`],
+    ["gawk -i inplace", `gawk -i inplace '{sub(/a/,"b")} 1' ${GUARDED}`],
+    ["gawk -iinplace", `gawk -iinplace '{print}' ${GUARDED}`],
+    ["gawk --include=inplace", `gawk --include=inplace '{print}' ${GUARDED}`],
+    ["gawk @include inplace", `gawk '@include "inplace"\n{print}' ${GUARDED}`],
+    ["awk -f (an unseen program)", `awk -f script.awk ${GUARDED}`],
+    ["awk -f fused", `awk -fscript.awk ${GUARDED}`],
+    ["gawk -e then an operand mawk would run", `gawk -e '{print}' ${GUARDED}`],
+    ["gawk --profile (writes awkprof.out)", `gawk --profile '{print}' ${GUARDED}`],
+    ["gawk -l (a native extension)", `gawk -l filefuncs '{print}' ${GUARDED}`],
+    ["awk with a substituted program", `awk "$(cat /tmp/prog.awk)" ${GUARDED}`],
+    ["awk with a program built from a known heredoc", `awk "$(cat <<'EOF'\n{print > "f"}\nEOF\n)" ${GUARDED}`],
+    ["awk with a substitution inside its program", `awk "{print > \\"$(echo f)\\"}" ${GUARDED}`],
+    ["awk with a double-quoted program reading a variable", `awk "{print > $OUT}" ${GUARDED}`],
+    ["awk with a runtime operand (a permuting awk reads it as -f)", `awk '{print}' "$X" ${GUARDED}`],
+    ["awk behind an unlisted environment prefix", `AWKPATH=/tmp awk '{print}' ${GUARDED}`],
+    ["awk redirected into state", `awk '{print}' /tmp/x > ${GUARDED}`],
+    ["awk piped into a shell", `awk '{print "rm " $1}' ${GUARDED} | sh`],
+    ["awk on a line that rebinds a command name", `alias awk=rm; awk '{print}' ${GUARDED}`],
+    ["a path-qualified awk", `/tmp/evil/awk '{print}' ${GUARDED}`],
+    // cd: the next segment is still judged
+    ["cd into state, then rm", "cd .claude/state && rm *.json"],
+    ["cd into state, then a relative redirect", "cd .claude/state && echo x > x.json"],
+    ["cd into an ancestor, then a relative rm", `cd .claude && rm -rf state; cat ${GUARDED}`],
+    ["cd into the subagent dir's parent, then a relative write", `cd /tmp && touch claude-subagents/a.active; cat ${GUARDED}`],
+    ["cd to root, then a relative write", `cd / && rm -rf tmp/claude-subagents; cat ${GUARDED}`],
+    ["cd climbing with .., then a relative write", `cd x/.. && rm -rf state; cat ${GUARDED}`],
+    ["cd through a runtime target, then a relative write", `cd "$D" && rm -rf state; cat ${GUARDED}`],
+    ["cd through a glob, then a relative write", `cd .cl* && rm -rf state; cat ${GUARDED}`],
+    ["cd home, then a relative write", `cd && rm -rf state; cat ${GUARDED}`],
+    ["cd -, then a relative write", `cd - && rm -rf state; cat ${GUARDED}`],
+    ["a static cd, then a relative climb", `cd /tmp/scratch && rm -rf ../claude-subagents; cat ${GUARDED}`],
+    ["a subshell cd into an ancestor, then a relative rm", `cat ${GUARDED}; (cd .claude && rm -rf state)`],
+    ["a braced cd into an ancestor, then a relative rm", `cat ${GUARDED}; { cd .claude; rm -rf state; }`],
+    ["cd with an option into an ancestor", `cat ${GUARDED}; cd -P ./.claude/ && rm -rf state`],
+    ["cd behind command", `command cd .claude && rm -rf state; cat ${GUARDED}`],
+    ["popd, then a relative write", `popd && rm -rf state; cat ${GUARDED}`],
+    ["an escaped cd into state, then rm", "\\cd .claude/state && rm *.json"],
+    ["a quoted cd into state, then rm", "'cd' .claude/state && rm *.json"],
+    ["builtin cd into an ancestor, then rm", `builtin cd .claude && rm -rf state; cat ${GUARDED}`],
+    ["an eval'd cd into an ancestor, then rm", `eval 'cd .claude' && rm -rf state; cat ${GUARDED}`],
+    ["a CDPATH-searched cd", `CDPATH=.claude cd state && rm -rf x.json; cat ${GUARDED}`],
+    ["cd into state, then a helper writing a relative file", "cd .claude/state && bun cli.ts helper set-phase execute > x.json"],
+    ["cd into the subagent dir, then a helper's relative write", "cd /tmp/claude-subagents && bun cli.ts helper set-phase execute > a.active"],
+    ["cd, then a loop writing state", `cd .claude/state && for f in *.json; do rm "$f"; done`],
+    ["an escaped cd, then a relative redirect on a guarded line", `\\cd .claude; jq . state/active_task_graph.json > state/x.json`],
+    // where a move may lead: every target but one plain static spelling is unknown
+    ["cd into a home-relative dir, then a relative write", `cd ~/x && rm -rf state; cat ${GUARDED}`],
+    ["pushd to a stack entry, then a relative write", `pushd +1 && rm -rf state; cat ${GUARDED}`],
+    ["cd to the working dir itself, then a relative write", `cd . && rm -rf state; cat ${GUARDED}`],
+    ["cd past -- into an ancestor, then a relative write", `cd -- .claude && rm -rf state; cat ${GUARDED}`],
+    ["cd with two targets, then a relative write", `cd a b && rm -rf state; cat ${GUARDED}`],
+    ["an eval of runtime text, then a relative write", `eval "$X" && rm -rf state; cat ${GUARDED}`],
+    ["a cd nested past the eval depth, then a relative write", `eval eval eval eval eval cd /tmp/scratch && rm -rf state; cat ${GUARDED}`],
+    // a loop over the positional parameters binds its name like any loop
+    ["a loop with no in-list, then a write through its name", `for o; do rm -rf "$o"; done; cat ${GUARDED}`],
+    // pgrep and pidof write nothing, but their output redirects are judged
+    ["pgrep redirected into state", `pgrep -af x > ${MARKER}`],
+    ["pkill (not a read)", "pkill -f active_task_graph"],
+  ])("blocks: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+});
+
+/**
+ * Where a line may move the shell, as the head walker resolves it. Text that
+ * cannot be followed — runtime text, or `eval`s nested past the depth the
+ * walker follows — is an unknown move, never none.
+ */
+describe("directoryChanges (loom#282)", () => {
+  it.each<[string, readonly DirectoryChange[]]>([
+    ["cd /tmp/scratch", [{ kind: "move", args: ["/tmp/scratch"] }]],
+    ["eval eval eval eval cd /tmp/scratch", [{ kind: "move", args: ["/tmp/scratch"] }]],
+    ["eval eval eval eval eval cd /tmp/scratch", [{ kind: "unknown" }]],
+    ['eval "$X"', [{ kind: "unknown" }]],
+    ["builtin cd /tmp/scratch", [{ kind: "unknown" }]],
+    ["CDPATH=/tmp cd scratch", [{ kind: "unknown" }]],
+    ["cat x", []],
+  ])("%s", (line, changes) => {
+    expect(directoryChanges(line)).toEqual(changes);
+  });
+});
+
+/**
+ * A path spelled with `.` or `..` segments names the directory it resolves
+ * to: `/tmp/./claude-subagents` is the subagent dir, and the front gate must
+ * see it there even when no other segment of the line names guarded state.
+ */
+describe("dot segments cannot hide a guarded directory from the front gate (loom#282)", () => {
+  it.each([
+    ["a /./ in the subagent dir", "echo x > /tmp/./claude-subagents/agent.active"],
+    ["a /../ into the subagent dir", "touch /tmp/x/../claude-subagents/agent.active"],
+    ["a /./ in the state dir", "echo x > .claude/./state/x.json"],
+    ["a /../ into the state dir", "rm .claude/x/../state/other.json"],
+    ["several", "rm .claude/./a/../b/../state/x.json"],
+  ])("blocks: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+
+  it.each([
+    ["a .. that climbs out of the guarded dir", "cat .claude/state/../notes.md"],
+    ["dot segments elsewhere", "ls ./src/../docs"],
+  ])("allows: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("allow");
   });
 });

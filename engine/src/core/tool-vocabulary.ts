@@ -80,10 +80,12 @@ export const TEST_COMMAND_PATTERNS: readonly string[] = [
  * flag combination. Deliberately excluded, with the flag that disqualifies
  * them: `sort` (-o), `uniq` (second file operand) and `find` (-delete/-exec),
  * whose invocations without those are admitted by `read-only-filters.ts`;
+ * `awk` (-i inplace, -f, in-program `print >`, `system()`, `|`), whose
+ * invocations without those are admitted by `read-only-awk.ts` (loom#282);
  * `less` (-o/-O), `xxd` (-r <outfile>), `base64` (macOS -o), `file` (-C
  * compiles the magic database and WRITES `<name>.mgc` into the cwd — a
- * guarded cwd makes that a state-dir write), `sed`/`awk` (-i / in-script
- * `w`/`print >`), `git` (checkout/restore rewrite the
+ * guarded cwd makes that a state-dir write), `sed` (-i / in-script `w`),
+ * `git` (checkout/restore rewrite the
  * work tree — a `git checkout -- <state>` is a verdict-restore forgery; its
  * read-only invocations are admitted by `read-only-git.ts` instead, and `gh`'s
  * by `read-only-gh.ts`, through `isReadOnlySubcommandInvocation`),
@@ -94,22 +96,22 @@ export const TEST_COMMAND_PATTERNS: readonly string[] = [
  * Arbitrary program execution under any use disqualifies it),
  * `more` (interactive shell escape via `!cmd`/`v`; non-interactive it acts
  * like cat, but membership requires no write capability under ANY use),
- * `cd` (writes nothing itself, but it RE-SCOPES path resolution:
- * `cd .claude/state && rm *.json` names the guarded dir only in the cd
- * segment while the writer names no guarded literal, so its chain is
- * skipped as out-of-scope — allowlisting cd hands every later segment an
- * unguarded relative namespace. Excluding it costs only fail-closed reads:
- * reads never need to cd INTO a guarded dir, and
- * `cd <unguarded-dir> && jq . <state>` still allows because the cd chain is
- * simply out of scope. Residual, documented: multi-hop
- * `cd .claude; cd state; rm *.json` never names a guarded literal anywhere
- * on the line and stays invisible to any raw-text gate — see
- * machines/README.md known residual limits), and
+ * `cd`, `pushd` and `popd` (they write nothing, but they RE-SCOPE path
+ * resolution: `cd .claude/state && rm *.json` names the guarded dir only in
+ * the cd segment while the writer names no guarded literal. The state guard
+ * admits them by name instead (loom#282), and a move that may lead toward
+ * guarded state puts every chain of its line in scope, so that writer is
+ * judged. Residual, documented: a line that never names a guarded literal —
+ * multi-hop `cd .claude; cd state; rm *.json` — stays invisible to any
+ * raw-text gate; see machines/README.md known residual limits), and
  * wrapper/executor commands that run OTHER commands (`env`, `xargs`, `sudo`,
  * `timeout`, `nohup`, `nice`, `command`, shells, interpreters) — a wrapper
  * inherits the write capability of whatever it wraps. Heads match exactly
  * (no basename resolution): `./cat` or `/tmp/evil/jq` must not inherit the
- * trust of a PATH-resolved name. */
+ * trust of a PATH-resolved name.
+ *
+ * Members worth a word: `pgrep` and `pidof` list processes and signal none
+ * (pkill, which signals, is not a member). */
 export const READ_ONLY_STATE_COMMANDS: ReadonlySet<string> = frozenSet([
   "jq", "cat", "grep", "egrep", "fgrep",
   "head", "tail", "wc", "ls", "stat",
@@ -119,4 +121,5 @@ export const READ_ONLY_STATE_COMMANDS: ReadonlySet<string> = frozenSet([
   "pwd", "dirname", "basename", "readlink", "realpath", "du",
   "comm", "tac", "rev", "paste", "join", "fold", "column", "expand", "unexpand",
   "cksum", "b2sum", "sha224sum", "sha384sum", "sha512sum",
+  "pgrep", "pidof",
 ]);

@@ -38,7 +38,9 @@
  *     its head. A bare
  *     assignment of an inert name (`inertNamesOf`: `T=$CLAUDE_JOB_DIR/tmp`,
  *     whose every read the guard splices) names a path without writing above
- *     it; every other assignment is judged as a write over what it names.
+ *     it, and a `for NAME in WORDS` header binds NAME to each word the same
+ *     way (loom#282); every other assignment is judged as a write over what
+ *     it names.
  *
  * Normalisations (every form reaches the same three rules): a head's backslash
  * escapes are dropped (`\loom`, `l\oom`); wrappers are unwrapped (`env`,
@@ -113,9 +115,12 @@ import {
   analyzeCommandHead,
   commandNamesRebound,
   commandWords,
+  DIRECTORY_CHANGE_HEADS,
+  escapeRegExp,
   hasReadOnlyHead,
   isReadOnlySubcommandInvocation,
   headBase,
+  loopHeader,
   mayRebind,
   pipeChains,
   placedPipeChains,
@@ -124,12 +129,14 @@ import {
   shellWords,
   splitFusedRedirect,
   unquote,
+  withoutReservedWords,
 } from "./shell-command-head";
 import { inlineProgramArg, MAX_SUBSTITUTION_DEPTH, readsProgramFromStdin, SH_FAMILY_HEADS, splitHeredocs } from "./shell-heredoc";
 import {
   collapseVariants,
   GLOB_CHAR,
   hasRuntimePart,
+  knownWordOutput,
   leadingDotPolicyOf,
   OPAQUE_OUTPUT,
   segmentGlobMatches,
@@ -536,8 +543,9 @@ function expandsUnquoted(word: string): boolean {
 }
 
 /** The authority path a raw word may reach (any view, any piece, as written
- *  or with a bound variable's value in place of its expansion), or null. */
-function wordTouches(word: string, scope: PathScope, reach: boolean): string | null {
+ *  or with a bound variable's value in place of its expansion), or null, by
+ *  the word's role (`WordRole`). */
+function wordTouches(word: string, scope: PathScope, role: WordRole): string | null {
   const bound = boundSpellings(word, scope);
   // More spellings than the guard builds, or a bound value the line's `IFS`
   // may split anywhere (`IFS=:; T=x:/tmp; rm -rf $T`; a quoted read is never
@@ -551,7 +559,8 @@ function wordTouches(word: string, scope: PathScope, reach: boolean): string | n
     if (views === null) return spelled; // unbounded expansion: fail closed
     for (const view of views) {
       for (const piece of pathPieces(view)) {
-        const touched = candidateTouches(piece, scope, runtime, reach);
+        if (role === "binds" && GLOB_CHAR.test(piece)) continue;
+        const touched = candidateTouches(piece, scope, runtime, role === "reaches");
         if (touched !== null) return touched;
       }
     }
@@ -599,9 +608,13 @@ const NO_SHELL: LineShell = Object.freeze({
   commandsRebound: false,
 });
 
-/** Literal path characters and plain `$NAME`/`${NAME}` references: text that
- *  reads the same wherever it is spliced in place of a plain reference. */
-const SPLICEABLE_VALUE = /^(?:[A-Za-z0-9_.\/~:@%+,=-]|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})*$/;
+/** Literal path characters, plain `$NAME`/`${NAME}` references and a
+ *  substitution's opaque output: text that reads the same wherever it is
+ *  spliced in place of a plain reference. The opaque output stands for what
+ *  the substitution prints — any text — so `T=$(cmd); rm -rf $T` is judged as
+ *  `rm -rf $(cmd)` is (loom#282). The sentinel is escaped: whatever character
+ *  it becomes, it matches only itself. */
+const SPLICEABLE_VALUE = new RegExp(`^(?:[A-Za-z0-9_./~:@%+,=-]|${escapeRegExp(OPAQUE_OUTPUT)}|\\$[A-Za-z_][A-Za-z0-9_]*|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\})*$`);
 
 /** An assignment value as the text the guard splices for a plain reference to
  *  it — unwrapped from one pair of double quotes (or of single quotes holding
@@ -709,7 +722,8 @@ const plainReference = (name: string): string => `\\$(?:\\{${name}\\}|${name}(?!
 
 /** One `NAME=value` word of a simple command, and how the shell takes it:
  *  `bare` (the whole command is assignments: they bind for the rest of the
- *  line), `prefix` (an environment prefix: it binds for its command alone) or
+ *  line — a `for NAME in WORDS` header binds NAME to each word alike),
+ *  `prefix` (an environment prefix: it binds for its command alone) or
  *  `declaration` (an argument of `export`, `declare`, …: it binds and may
  *  export). */
 type Assignment = Readonly<{ name: string; value: string; form: "bare" | "prefix" | "declaration" }>;
@@ -732,6 +746,8 @@ function assignmentsOf(words: readonly string[]): readonly Assignment[] {
     const equals = word.indexOf("=");
     return { name: word.slice(0, equals), value: word.slice(equals + 1), form };
   };
+  const loop = loopHeader(words);
+  if (loop !== null) return loop.values.map((value) => ({ name: loop.name, value, form: "bare" }));
   const leading = leadingAssignments(words);
   if (leading === words.length) return words.map((word) => parse(word, "bare"));
   const prefix = words.slice(0, leading).map((word) => parse(word, "prefix"));
@@ -772,14 +788,17 @@ const UNSEEN_VARIABLE_READS = /(?:^|[;&|(`\n]|\$\()\s*(?:source|\.)\s|\bset\s+[-
 /**
  * Does `text` read `name` only where the guard splices its bound value — a
  * plain `$name`/`${name}` that is neither a `cd`/`pushd` operand nor part of
- * another assignment's value? Any other mention (`${name%x}`, `export name`,
+ * another assignment's value? Its own assignments and `for name` headers
+ * bind it; they are not reads. Any other mention (`${name%x}`, `export name`,
  * `U=name` for an indirection, interpreter code naming it) may read it unseen.
  */
 function readsOnlyPlainly(text: string, name: string): boolean {
   const plain = plainReference(name);
   if (new RegExp(`(?:^|[\\s;&|(\`])(?:cd|pushd)\\s[^;&|\\n]*${plain}`).test(text)) return false;
   if (new RegExp(`(?:^|[\\s;&|(\`])[A-Za-z_][A-Za-z0-9_]*=\\S*${plain}`).test(text)) return false;
-  const rest = text.replace(new RegExp(plain, "g"), "").replace(new RegExp(`(?<=^|[\\s;&|(\`])${name}=`, "g"), "");
+  const rest = text.replace(new RegExp(plain, "g"), "")
+    .replace(new RegExp(`(?<=^|[\\s;&|(\`])${name}=`, "g"), "")
+    .replace(new RegExp(`(?<=^|[\\s;&|(\`])for\\s+${name}(?=\\s|;|$)`, "g"), "for");
   return !new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(rest);
 }
 
@@ -875,16 +894,32 @@ function textNamesRoot(text: string, scope: PathScope): string | null {
 }
 
 /**
- * Which words of a simple command reach above the path they name. An
- * environment prefix (`TMPDIR=/tmp npm test`) names a path for its command,
- * and a bare assignment of an inert name (`inertNamesOf`) binds one: neither
- * writes over what the path holds. Every other word — a declaration's
- * `NAME=value`, an assignment the line may read unseen, an argument — reaches.
+ * What one word of a simple command does with the path it spells:
+ *
+ * - `reaches` — it may write the path or above it: an argument, a
+ *   declaration's `NAME=value`, an assignment the line may read unseen;
+ * - `names` — it names the path for its command and writes nothing above it:
+ *   an environment prefix (`TMPDIR=/tmp npm test`), a loop header's keywords;
+ * - `binds` — it binds an inert name (`inertNamesOf`) to its value: a bare
+ *   assignment or a loop word. The value is judged where the name is read,
+ *   so here a literal path inside a root still counts, and a glob or a
+ *   substitution's output, which name no file of their own, do not.
  */
-function wordReaches(words: readonly string[], inertNames: ReadonlySet<string>): readonly boolean[] {
+type WordRole = "reaches" | "names" | "binds";
+
+function wordRoles(words: readonly string[], inertNames: ReadonlySet<string>): readonly WordRole[] {
+  const loop = loopHeader(words);
+  if (loop !== null) {
+    const valueRole: WordRole = inertNames.has(loop.name) ? "binds" : "reaches";
+    return words.map((_, index) => (index < words.length - loop.values.length ? "names" : valueRole));
+  }
   const leading = leadingAssignments(words);
   const bare = leading === words.length;
-  return words.map((word, index) => index >= leading || (bare && !inertNames.has(word.slice(0, word.indexOf("=")))));
+  return words.map((word, index): WordRole => {
+    if (index >= leading) return "reaches";
+    if (!bare) return "names";
+    return inertNames.has(word.slice(0, word.indexOf("="))) ? "binds" : "reaches";
+  });
 }
 
 /** The authority path a segment's words may reach, or null. `judged` names
@@ -892,9 +927,9 @@ function wordReaches(words: readonly string[], inertNames: ReadonlySet<string>):
  *  are not this segment's path arguments. */
 function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<string> = new Set()): string | null {
   const words = segmentWords(segment).filter((word) => !judged.has(unquote(word)));
-  const reaches = wordReaches(words, scope.shell.inertNames);
+  const roles = wordRoles(words, scope.shell.inertNames);
   for (const [index, word] of words.entries()) {
-    const touched = wordTouches(word, scope, reaches[index]);
+    const touched = wordTouches(word, scope, roles[index] ?? "reaches");
     if (touched !== null) return touched;
   }
   const text = words.join(" ");
@@ -944,8 +979,6 @@ const redirectTargets = (segment: string): readonly string[] =>
       : []);
 
 // ── The judgment ─────────────────────────────────────────────────────────────
-
-const CD_HEADS: ReadonlySet<string> = new Set(["cd", "pushd", "popd"]);
 
 /** Builtins that run the builtin they name in the current shell (`builtin cd`). */
 const BUILTIN_RUNNERS: ReadonlySet<string> = new Set(["builtin", "command"]);
@@ -1023,7 +1056,7 @@ function directoryMove(segment: string, scope: PathScope): DirectoryMove {
   let words: readonly string[] = [analyzed.head, ...analyzed.args];
   while (words.length > 1 && BUILTIN_RUNNERS.has(words[0])) words = words.slice(1);
   const [head, ...args] = words;
-  if (!CD_HEADS.has(head)) return STAYS;
+  if (!DIRECTORY_CHANGE_HEADS.has(head)) return STAYS;
   if (head === "popd") return UNKNOWN_MOVE;
   let index = 0;
   const options: string[] = [];
@@ -1434,6 +1467,12 @@ function hookRouteOf(context: SubagentAuthorityContext, head: string, args: read
 /** One simple command of a parsed line, with what the shell will make of it. */
 type SegmentSite = Readonly<{
   segment: string;
+  /** The segment with each known heredoc word (`knownWordOutput`: a quoted
+   *  `cat` heredoc standing as a whole double-quoted word) spelled as static
+   *  text instead of the opaque output — read by the read-only classifiers
+   *  alone (loom#282: `gh issue comment --body "$(cat <<'EOF' … EOF)"`).
+   *  Every path judgment keeps the opaque `segment`. */
+  known: string;
   /** The separators around the segment (`PlacedSegment`): whether it runs
    *  after the one before, and whether it runs in a subshell. */
   opBefore: SegmentOp | null;
@@ -1481,19 +1520,37 @@ function parseLine(command: string, depth: number): ParsedLine {
   if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep" };
   const heredocs = splitHeredocs(command);
   const substitutions = scanSubstitutions(heredocs.stripped, () => OPAQUE_OUTPUT);
+  const placedChains = placedPipeChains(substitutions.rebuilt);
+  const knownChains = knownViewOf(heredocs.stripped, placedChains);
   return {
     kind: "parsed",
     nestedBodies: [...heredocs.bodies, ...substitutions.bodies],
     unparseable: heredocs.unparseable || substitutions.unclosed,
     unflattened: heredocs.stripped,
-    chains: placedPipeChains(substitutions.rebuilt).map((placed) => {
+    chains: placedChains.map((placed, chainIndex) => {
       const chain = placed.map(({ text }) => text);
       return placed.map(({ text: segment, opBefore, opAfter }, index): SegmentSite => {
         const command = segmentCommand(segment);
-        return { segment, opBefore, opAfter, chain, index, command, executed: executedPrograms(command.head, command.args) };
+        const known = knownChains?.[chainIndex]?.[index] ?? segment;
+        return { segment, known, opBefore, opAfter, chain, index, command, executed: executedPrograms(command.head, command.args) };
       });
     }),
   };
+}
+
+/**
+ * The segment texts of `text` with each known heredoc word as its static text,
+ * chain by chain, or null when they do not line up one-to-one with the opaque
+ * view's segments (a placeholder that split differently): then every segment
+ * keeps its opaque text.
+ */
+function knownViewOf(
+  text: string,
+  opaque: ReturnType<typeof placedPipeChains>,
+): readonly (readonly string[])[] | null {
+  const known = placedPipeChains(scanSubstitutions(text, (_, context) => knownWordOutput(context) ?? OPAQUE_OUTPUT).rebuilt);
+  const aligned = known.length === opaque.length && known.every((chain, index) => chain.length === opaque[index]?.length);
+  return aligned ? known.map((chain) => chain.map(({ text: segment }) => segment)) : null;
 }
 
 type SegmentFacts = Readonly<{
@@ -1594,7 +1651,7 @@ function segmentCommand(segment: string): SegmentCommand {
 }
 
 function judgeSegment(
-  { segment, command: { literalHead, head, args }, executed }: SegmentSite,
+  { segment, known, command: { literalHead, head, args }, executed }: SegmentSite,
   context: SubagentAuthorityContext,
   scope: PathScope,
   depth: number,
@@ -1618,16 +1675,18 @@ function judgeSegment(
   }
 
   const redirectTouch = redirectTargets(segment)
-    .map((target) => wordTouches(target, scope, true))
+    .map((target) => wordTouches(target, scope, "reaches"))
     .find((touched) => touched !== null) ?? null;
   // A typed line that may rebind a command name (`hash -p /bin/rm cat`, an
   // alias, a function, `PATH`, a loader variable) may run anything under a
   // read-only head's name.
   const headsTrusted = !(scope.mode === "typed" && scope.shell.commandsRebound);
   const { pinnedValue } = segmentBindings(scope);
-  const readOnly = headsTrusted && (invocation !== null || hasReadOnlyHead(segment) || CD_HEADS.has(literalHead) ||
-    runsReadOnlyScript(segment, scope, pinnedValue, context.readOnlyScripts) ||
-    isReadOnlySubcommandInvocation(segment, (word) => pinnedStaticSpelling(word, pinnedValue)));
+  // Judged as the command after any reserved word (`do bun <reader> …`, `then cat …`).
+  const command = withoutReservedWords(known);
+  const readOnly = headsTrusted && (invocation !== null || hasReadOnlyHead(command) || DIRECTORY_CHANGE_HEADS.has(literalHead) ||
+    runsReadOnlyScript(command, scope, pinnedValue, context.readOnlyScripts) ||
+    isReadOnlySubcommandInvocation(command, (word) => pinnedStaticSpelling(word, pinnedValue)));
   return {
     kind: "judged",
     facts: { segment, readOnly, touches: segmentTouches(segment, scope, executed.words), redirectTouch },

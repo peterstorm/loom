@@ -546,7 +546,7 @@ a protected root, so a writer naming `.` there, or any path under `machines/`, r
     test against a bash oracle that models `&&`/`||` lists, `&` backgrounding a whole list,
     pipelines, the directory stack (`pushd -n`, `popd`), `OLDPWD`, bound variables and `HOME`
     (`tests/core/subagent-authority-directories.property.test.ts`).
-  - *Assignments* (`inertNamesOf`, `wordReaches`). A bare `NAME=value` command names a path
+  - *Assignments* (`inertNamesOf`, `wordRoles` since ADR-0113). A bare `NAME=value` command names a path
     without writing above it only when its name is INERT: the shell does not read the name
     itself (`HOME`, `CDPATH`, `PATH`, `IFS`, `PWD`, `ENV`, `BASH_ENV`, … are never inert), every
     assignment of the name on the line is a bare one whose value splices (literal path text and

@@ -261,10 +261,13 @@ notice naming why and which policy applies.
   `cd "$D"`, a `CDPATH` or `HOME` the line may set) is judged in every directory
   the line may reach; `pushd -n X` stays put but adds X for a later `popd`.
   A bare assignment of an inert name (`T=$CLAUDE_JOB_DIR/tmp`, read only as a
-  plain `$T`) names a path without writing above it; every other assignment —
+  plain `$T`) names a path without writing above it, and a `for NAME in WORDS`
+  header binds NAME to each word the same way (ADR-0113); every other assignment —
   `export T=/tmp`, a name the shell reads itself (`HOME`, `CDPATH`, `IFS`, …), a
   name read in a way the guard does not follow — is judged as a write over what
-  it names. A variable the line binds, or the shell inherits from the
+  it names. A substitution's output bound to an inert name (`T=$(cmd)`, `for o in
+  $(seq …)`) is judged where the name is read, as the substitution written there
+  would be, so a paging loop over a read-only script reads. A variable the line binds, or the shell inherits from the
   environment the guard observes, is judged with its value in place
   (`T=/tmp; rm -rf $T/claude-subagents` is refused, and so is `rm -rf $X` with
   `X` exported to a run directory); `$PWD` is every directory the segment may
@@ -279,7 +282,11 @@ notice naming why and which policy applies.
   `-c`, and no option that writes a file or runs a command, hidden ones
   included: `--output`, `--ext-diff`, grep's `-O`, `--upload-pack` and
   ls-remote's `--exec`) reads too; `checkout`, `clean` and the other writing
-  subcommands do not.
+  subcommands do not. So do the read-only `gh`, filter and `awk` forms the state
+  guard admits (an awk program with no `>`, lone `|`, `@` or `system`; ADR-0113),
+  `pgrep` and `pidof`, a command behind a reserved word (`do bun <reader> …`),
+  and a `gh` body given as a quoted `cat` heredoc word, which the classifiers
+  read as the static text it is unless it starts with `-`.
 - **The run registry.** Every writing `helper security-audit` operation — and
   the `security-verification` program's `start` and `resume` — registers its run
   in `<subagent dir>/security-audit-runs/`. Registration is idempotent and never

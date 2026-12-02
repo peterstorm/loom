@@ -21,7 +21,8 @@
  *     definitions) write;
  *   - a read-only command: head token ∈ READ_ONLY_STATE_COMMANDS (commands
  *     that cannot write a file under any flag), or a read-only git, gh, sort,
- *     uniq or find invocation, behind any reserved words (`do`, `then`, `!`,
+ *     uniq, find or awk invocation (`isReadOnlySubcommandInvocation`; awk by
+ *     `read-only-awk.ts`, loom#282), behind any reserved words (`do`, `then`, `!`,
  *     `{`, …), whose output redirects each name a file with one static
  *     spelling that, lexically normalized, names no guarded state (loom#216).
  *     The exact stderr discard `2>/dev/null` and fd-dups (`2>&1`, `>&2`,
@@ -31,7 +32,13 @@
  *   - a binding: only `NAME=value` words, `for NAME in …` or `read NAME…`, of
  *     a name the shell does not read itself (SHELL_STATE_NAMES). A line that
  *     binds puts EVERY chain in scope, so `$NAME` cannot carry a guarded path
- *     into a chain that never names it.
+ *     into a chain that never names it;
+ *   - a directory change: a plain `cd`, `pushd` or `popd` (loom#282). It
+ *     writes nothing, but it re-scopes every relative path after it, so a move
+ *     that may lead toward guarded state (`mayLeadTowardGuarded`; any move the
+ *     head walker resolves, `\cd`, `command cd` and literal `eval` included)
+ *     puts EVERY chain in scope too, and the writer that names nothing guarded
+ *     (`cd .claude && rm -rf state`) is judged.
  *
  * A guarded line that may rebind a command name (`commandNamesRebound`: in
  * any command position, a function definition, alias, hash, enable, source,
@@ -127,13 +134,17 @@ import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
   bindingNames,
   commandNamesRebound,
+  directoryChanges,
+  escapeRegExp,
   hasReadOnlyHead,
+  isPlainDirectoryChange,
   isRedirectsOnly,
   pipeChains,
   SHELL_STATE_NAMES,
   shellWords,
   unquote,
   withoutReservedWords,
+  type DirectoryChange,
 } from "./shell-command-head";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
@@ -225,11 +236,15 @@ function segmentInvokesHelper(segment: string): boolean {
 export interface GuardScope {
   readonly guardedState: (text: string) => boolean;
   readonly protectedDir: (text: string) => boolean;
-  /** A path inside the subagent dir — itself a protected-dir reference. */
-  readonly protectedPlaceholder: string;
+  /** Does a lexical path END with a leading part of a guarded directory
+   *  (.claude of the state directory, /tmp of the subagent directory)? A
+   *  relative path from there reaches guarded state without naming it. */
+  readonly ancestorOfGuarded: (path: string) => boolean;
+  /** The placeholder for a substitution whose body names a protected
+   *  directory: a path inside the subagent dir, itself a protected-dir
+   *  reference, ending in `mark`. */
+  readonly protectedPlaceholder: (mark: string) => string;
 }
-
-const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A directory as `/`-split segments (empty segments dropped) for the glob-
  *  intersection scope test: a glob path reaching AT or INTO a guarded dir
@@ -255,17 +270,26 @@ export function guardScope(
   const guardedDirs = guardedDirsOf(locations);
   const protectedDirs = protectedDirsOf(locations);
   const statePattern = new RegExp(
-    ["active_task_graph", "review-invocations", ...guardedDirs].map(escapeRegex).join("|"),
+    ["active_task_graph", "review-invocations", ...guardedDirs].map(escapeRegExp).join("|"),
   );
-  const protectedPattern = new RegExp(protectedDirs.map(escapeRegex).join("|"));
+  const protectedPattern = new RegExp(protectedDirs.map(escapeRegExp).join("|"));
   const guardedSegments = guardedDirs.map(toSegments);
   const protectedSegments = protectedDirs.map(toSegments);
   return {
     guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy),
     protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy),
-    protectedPlaceholder: `${locations.subagentDir}/${SUBSTITUTION_PLACEHOLDER_MARK}`,
+    ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
+    protectedPlaceholder: (mark) => `${locations.subagentDir}/${mark}`,
   };
 }
+
+/** Do `path`'s last segments equal the first k segments of `dir`, for some k
+ *  shorter than `dir`? */
+const endsWithLeadingPart = (path: readonly string[], dir: readonly string[]): boolean =>
+  dir.slice(0, -1).some((_, last) => {
+    const lead = dir.slice(0, last + 1);
+    return lead.length <= path.length && lead.every((segment, index) => path[path.length - lead.length + index] === segment);
+  });
 
 interface FlattenedCommand {
   /** Substitution bodies, outermost-first — each is judged as its own line. */
@@ -298,11 +322,21 @@ interface FlattenedCommand {
  *  OPAQUE_OUTPUT and the literal parts contain only [A-Za-z_/] plus U+2217,
  *  and the subagent-dir prefix of `protectedPlaceholder` is redirect/
  *  separator-free as shipped (`/tmp/claude-subagents`) — this is contingent on
- *  an operator-set LOOM_SUBAGENT_DIR staying free of shell-special characters. */
+ *  an operator-set LOOM_SUBAGENT_DIR staying free of shell-special characters.
+ *
+ *  A KNOWN word (`knownWordOutput`: a quoted `cat` heredoc standing as a whole
+ *  double-quoted word, its literal not starting with `-`) ends its guarded
+ *  placeholder in the known text instead of the substitution mark (loom#282).
+ *  The word stays guarded for every writer, redirect and program, and has the
+ *  one static spelling the read-only classifiers need, so `gh issue comment
+ *  --body "$(cat <<'EOF' … EOF)"` whose body names a state path is the comment
+ *  it is. Its literal cannot be an option, so no classifier misreads it. */
 function placeholderFor(body: string, scope: GuardScope, context: SubstitutionContext): string {
-  if (scope.protectedDir(body)) return scope.protectedPlaceholder;
-  if (scope.guardedState(body)) return `active_task_graph${SUBSTITUTION_PLACEHOLDER_MARK}`;
-  return knownWordOutput(context) ?? OPAQUE_OUTPUT;
+  const known = knownWordOutput(context);
+  const mark = known ?? SUBSTITUTION_PLACEHOLDER_MARK;
+  if (scope.protectedDir(body)) return scope.protectedPlaceholder(mark);
+  if (scope.guardedState(body)) return `active_task_graph_${mark}`;
+  return known ?? OPAQUE_OUTPUT;
 }
 
 /**
@@ -385,17 +419,36 @@ const REBOUND_BLOCK: HookResult = {
   ].join("\n"),
 };
 
-/** A directory change on the line: every relative path after it may resolve somewhere else. */
+/**
+ * A directory change spelled plainly on the line, matched as text. A
+ * deliberate backstop beside `directoryChanges`, not a second detector to
+ * reconcile with it: it matches any `cd`, `pushd` or `popd` word, including
+ * one the head walker resolves as no move (an argument, a head it cannot
+ * analyze), so it can only mark more lines as moving and more relative
+ * redirect targets as unknown. Dropping it needs proof that no form it
+ * matches is one `directoryChanges` misses.
+ */
 const CHANGES_DIRECTORY = /(?:^|[\s;&|(`{!])(?:cd|pushd|popd)(?=[\s;&|)]|$)/;
 
+/** A `..` path segment anywhere on a line that changes directory, before the
+ *  move or after it: a relative path holding one may climb from where the
+ *  shell went into guarded state (`cd /tmp/scratch && rm -rf
+ *  ../claude-subagents`). The whole line is tested, so no order is implied. */
+const PARENT_SEGMENT = /(?:^|[\s/'"=:])\.\.(?=[/\s'"]|$)/;
+
 /**
- * The line-wide facts a segment is judged with: whether a command name may be
- * rebound, whether any segment binds a variable (then every chain is in scope,
- * since `$NAME` can carry a guarded path into any of them), and whether a
- * relative redirect target can still be judged by its text.
+ * The line-wide facts a segment is judged with:
+ *
+ * - `everyChainInScope`: a segment binds a variable (`$NAME` can carry a
+ *   guarded path into any chain), or a directory change may lead where a
+ *   relative path names guarded state without spelling it (`cd .claude && rm
+ *   -rf state`, or a static move and then a `..` climb) — then a chain that
+ *   names nothing guarded is judged too;
+ * - `relativeTargetsKnown`: no segment changes directory, so a relative
+ *   redirect target can still be judged by its text.
  */
 interface LineFacts {
-  readonly binds: boolean;
+  readonly everyChainInScope: boolean;
   readonly relativeTargetsKnown: boolean;
 }
 
@@ -403,22 +456,25 @@ interface LineFacts {
  * Judge every pipe-chain of a flattened guarded line (loom#216: by what each
  * segment can write, not by what it mentions). A line that may rebind a command
  * name trusts no head. Otherwise every segment of an in-scope chain must be a
- * whitelisted helper, a binding, or a read whose output redirects all name
- * known, unguarded files.
+ * whitelisted helper, a binding, a directory change, or a read whose output
+ * redirects all name known, unguarded files.
  */
 function judgePipeChains(flattened: string, scope: GuardScope): HookResult {
   if (commandNamesRebound(flattened)) return REBOUND_BLOCK;
   const chains = pipeChains(flattened);
+  const changes = directoryChanges(flattened);
   const facts: LineFacts = {
-    binds: chains.some((chain) => chain.some((segment) => bindingNames(segment) !== null)),
-    relativeTargetsKnown: !CHANGES_DIRECTORY.test(flattened),
+    everyChainInScope: chains.some((chain) => chain.some((segment) => bindingNames(segment) !== null)) ||
+      changes.some((change) => mayLeadTowardGuarded(change, scope)) ||
+      (changes.length > 0 && PARENT_SEGMENT.test(flattened)),
+    relativeTargetsKnown: changes.length === 0 && !CHANGES_DIRECTORY.test(flattened),
   };
   for (const chain of chains) {
     // A chain none of whose segments touch a guarded path is out of scope —
     // `npm install && jq . <state>` must not block on the npm segment —
-    // unless the line binds a variable, which may carry a guarded path there.
-    // (Tested quote-collapsed, like every pattern site.)
-    if (!facts.binds && !chain.some(scope.guardedState)) continue;
+    // unless a binding or a directory change on the line may carry a guarded
+    // path there. (Tested quote-collapsed, like every pattern site.)
+    if (!facts.everyChainInScope && !chain.some(scope.guardedState)) continue;
     const refused = chain.find((segment) => !segmentAdmitted(segment, scope, facts));
     if (refused !== undefined) return blockFor(chain, refused);
   }
@@ -431,16 +487,41 @@ function segmentAdmitted(segment: string, scope: GuardScope, facts: LineFacts): 
     // The helper vouches for its own segment (including a redirect of its
     // output into a state file) — but NEVER for a protected-dir write:
     // ledger and machine-definition forgery stay blocked even here, including
-    // through a target a binding on the line could have aimed there.
+    // through a target a binding or a directory change on the line could
+    // have aimed there.
     if (!hasOutputRedirect(segment)) return true;
     if (scope.protectedDir(segment)) return false;
-    return !facts.binds || redirectsKnownAndUnguarded(segment, facts, scope.protectedDir);
+    return (!facts.everyChainInScope && facts.relativeTargetsKnown) ||
+      redirectsKnownAndUnguarded(segment, facts, scope.protectedDir);
   }
   const names = bindingNames(segment);
   if (names !== null) return names.every((name) => !SHELL_STATE_NAMES.has(name)) && !hasOutputRedirect(segment);
   const command = withoutReservedWords(segment);
-  const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command);
+  // A plain move writes nothing; where it leads was judged line-wide (`mayLeadTowardGuarded`).
+  const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command) || isPlainDirectoryChange(command);
   return runs && (!hasOutputRedirect(command) || redirectsKnownAndUnguarded(command, facts, scope.guardedState));
+}
+
+/** `cd`/`pushd` options that change how a target resolves, not which one it is. */
+const MOVE_OPTION = /^-[LPe@n]+$/;
+
+/**
+ * May this directory change leave the shell somewhere a relative path names
+ * guarded state without spelling it? Yes unless it is a plain move to exactly
+ * one target with one static spelling — not `-`, `+N`, `~…`, a `..` climb, `.`
+ * or `/` — that neither names guarded state nor ends with a leading part of a
+ * guarded directory (`.claude`, `/tmp`): from such a target, a write that
+ * names nothing guarded writes nothing guarded.
+ */
+function mayLeadTowardGuarded(change: DirectoryChange, scope: GuardScope): boolean {
+  if (change.kind === "unknown") return true;
+  const operands = change.args.filter((arg, index) =>
+    !(MOVE_OPTION.test(arg) && change.args.slice(0, index).every((before) => MOVE_OPTION.test(before))));
+  const spelled = operands.length === 1 ? staticSpelling(operands[0] as string) : null;
+  if (spelled === null || /^[-+~]/.test(spelled)) return true;
+  const path = lexicalPath(spelled);
+  if (path === "" || path === "/" || path.split("/").includes("..")) return true;
+  return scope.guardedState(spelled) || scope.guardedState(path) || scope.ancestorOfGuarded(path);
 }
 
 /**

@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
 import { guardedLocations } from "../../src/config";
 import { findClosingParen, scanSubstitutions, staticHeredocCat } from "../../src/core/shell-substitution";
+import { heredocWord } from "../fixtures/guard-decision";
 import { MODERN_BASH } from "../fixtures/modern-bash";
 
 const decision = (command: string) => guardStateFileDecision(command, guardedLocations()).kind;
@@ -84,7 +85,6 @@ describe("guard decision for heredoc substitutions", () => {
   });
 
   it.each([
-    ["a body naming guarded state", `gh pr create --body "$(cat <<'EOF'\nsee .claude/state/active_task_graph.json\nEOF\n)"`],
     ["output completing a guarded literal before it", `rm -rf .claude/stat"$(cat <<'E'\ne\nE\n)"`],
     ["output completing a guarded literal after it", `rm -rf "$(cat <<'E'\n.claude\nE\n)"/state`],
     ["an unquoted substitution (split and globbed)", `rm -rf $(cat <<'E'\n.claude/state\nE\n)`],
@@ -94,6 +94,39 @@ describe("guard decision for heredoc substitutions", () => {
     ["a pipe to a shell on the opener", `foo "$(cat <<'E' | sh\nrm .claude/state/x\nE\n)"`],
     ["commands after the terminator", `foo "$(cat <<'E'\nhi\nE\necho x\n)"`],
   ])("still blocks %s", (_label, command) => {
+    expect(decision(command)).toBe("block");
+  });
+});
+
+/**
+ * loom#282 (and the #227 side note): a known word's text is DATA handed to its
+ * command, so a gh comment body that merely names guarded state is a comment,
+ * not a write — while the same word aimed at a writer, a redirect or a
+ * program still carries the guarded class, and a literal that starts with `-`
+ * may be an option, which no classifier can judge from a placeholder.
+ */
+describe("a known word that names guarded state is data for a read (loom#282)", () => {
+  const MARKER = "/tmp/claude-subagents/agent-1.active";
+
+  it.each([
+    ["a gh comment naming the subagent dir", `gh issue comment 227 --body ${heredocWord(`the ${MARKER} marker`)}`],
+    ["a gh comment naming the State File", `gh issue comment 227 --body ${heredocWord("see .claude/state/active_task_graph.json")}`],
+    ["a gh PR body naming the State File", `gh pr create --title t --body ${heredocWord("see .claude/state/active_task_graph.json")}`],
+    ["a git grep pattern naming the State File", `git grep -n ${heredocWord("active_task_graph")} -- src`],
+  ])("allows %s", (_label, command) => {
+    expect(decision(command)).toBe("allow");
+  });
+
+  it.each([
+    ["a writer given a known word naming the State File", `rm -f ${heredocWord(".claude/state/active_task_graph.json")}`],
+    ["a writer given a known word naming the subagent dir", `touch ${heredocWord(MARKER)}`],
+    ["a redirect into a known word naming the subagent dir", `echo x > ${heredocWord(MARKER)}`],
+    ["a shell running a known word naming state", `bash -c ${heredocWord("rm .claude/state/active_task_graph.json")}`],
+    ["a known word that may be a git option (runs a pager program)", `git grep x ${heredocWord("-O./evil.sh")} .claude/state/active_task_graph.json`],
+    ["a known word that may be a sort option (runs a program)", `sort ${heredocWord("--compress-program=./evil.sh")} .claude/state/active_task_graph.json`],
+    ["a known word that may be a find action", `find .claude/state ${heredocWord("-delete")}`],
+    ["a known word that may be a gh option naming state", `gh pr view 1 ${heredocWord("--web")} .claude/state/active_task_graph.json`],
+  ])("blocks %s", (_label, command) => {
     expect(decision(command)).toBe("block");
   });
 });

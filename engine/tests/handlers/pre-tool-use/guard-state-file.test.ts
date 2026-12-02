@@ -420,11 +420,11 @@ describe("guard-state-file — edge cases", () => {
     );
   });
 
-  it("`cd` is NOT allowlisted — cwd relocation launders relative writes (round-16 bypass)", () => {
+  it("`cd` writes nothing but re-scopes relative paths — a move toward guarded state puts every chain in scope (round-16 bypass, loom#282)", () => {
     // `cd <guarded-dir>` re-scopes path resolution: the follow-on writer
-    // names no guarded literal (relative names after the cwd moved), so its
-    // chain is skipped as out-of-scope. Removing cd from the read-only
-    // allowlist blocks the relocation itself.
+    // names no guarded literal (relative names after the cwd moved). cd is
+    // admitted as a segment (loom#282), but a move that may lead toward
+    // guarded state judges every chain on its line, so that writer blocks.
     expect(guardDecision("cd .claude/state && rm *.json")).toBe("block");
     expect(guardDecision("cd .claude/state && cp /tmp/forged.json active_task*.json")).toBe("block");
     expect(guardDecision("cd .claude/state; sed -i 's/trusted-fail/trusted-pass/' *.json")).toBe("block");
@@ -433,9 +433,10 @@ describe("guard-state-file — edge cases", () => {
     expect(guardDecision(`cd ${SUBAGENT_DIR} && printf '{}' > sess.evidence.jsonl`)).toBe("block");
     // Precision: cd into an UNGUARDED dir beside a guarded READ stays
     // allowed — the cd chain is out of scope, the read chain is judged
-    // normally (reads never need to cd INTO a guarded dir).
+    // normally. A cd into a guarded dir followed only by reads is a read.
     expect(guardDecision("cd /repo && jq . .claude/state/active_task_graph.json")).toBe("allow");
     expect(guardDecision("cd src && grep -r foo .")).toBe("allow");
+    expect(guardDecision("cd .claude/state && jq . active_task_graph.json")).toBe("allow");
   });
 
   it("quote-split literals collapse before pattern tests — quoting cannot launder a guarded name (round-16 bypass)", () => {
