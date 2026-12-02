@@ -108,7 +108,9 @@
  *    `$(cat <<'D' … D)` closes at its exact span (the body is data, so its
  *    quotes and parens never count), and scanSubstitutions reports such a
  *    span standing as a whole double-quoted word as a `known-word` context —
- *    the only case whose output the guard treats as known (KNOWN_TEXT).
+ *    the only case whose output the guard treats as known. Each output stands
+ *    in the rebuilt text as a tagged word part (core/shell-word-parts), never
+ *    as a spelling a later walker could read as literal text.
  *  - commandWords / splitFusedRedirect / unquote / commandArgs — the simple-
  *    command tokenizer feeding analyzeCommandHead; treats `( ) { }` as
  *    standalone tokens so compound syntax never hides a head.
@@ -128,7 +130,8 @@
  */
 
 import type { HookResult } from "../types";
-import { scanSubstitutions, type SubstitutionContext } from "./shell-substitution";
+import { scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
+import { literalPart, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
 import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
@@ -148,15 +151,7 @@ import {
 } from "./shell-command-head";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
-import {
-  knownWordOutput,
-  leadingDotPolicyOf,
-  OPAQUE_OUTPUT,
-  referencesPattern,
-  staticSpelling,
-  SUBSTITUTION_PLACEHOLDER_MARK,
-  type LeadingDotPolicy,
-} from "./shell-match-views";
+import { leadingDotPolicyOf, referencesPattern, staticSpelling, type LeadingDotPolicy } from "./shell-match-views";
 
 /** The helpers whose own segment may write guarded state (never a protected
  *  directory) — matched by `segmentInvokesHelper` below. */
@@ -242,8 +237,8 @@ export interface GuardScope {
   readonly ancestorOfGuarded: (path: string) => boolean;
   /** The placeholder for a substitution whose body names a protected
    *  directory: a path inside the subagent dir, itself a protected-dir
-   *  reference, ending in `mark`. */
-  readonly protectedPlaceholder: (mark: string) => string;
+   *  reference, ending in the substitution's `output` part. */
+  readonly protectedPlaceholder: (output: WordPart) => readonly WordPart[];
 }
 
 /** A directory as `/`-split segments (empty segments dropped) for the glob-
@@ -279,7 +274,7 @@ export function guardScope(
     guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy),
     protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy),
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
-    protectedPlaceholder: (mark) => `${locations.subagentDir}/${mark}`,
+    protectedPlaceholder: (output) => [literalPart(`${locations.subagentDir}/`), output],
   };
 }
 
@@ -303,8 +298,8 @@ interface FlattenedCommand {
  *  state (`sed -i … $(printf 'active_task_graph').json` must not launder the
  *  token away). The body is classified on its quote-collapsed view so quote
  *  splitting inside a substitution cannot launder the class either. A body
- *  with NO guarded token flattens to the substitution WILDCARD OPAQUE_OUTPUT —
- *  the fail-closed model of a substitution's statically-unknowable output
+ *  with NO guarded token flattens to the substitution WILDCARD, the opaque
+ *  word part — the fail-closed model of a substitution's statically-unknowable output
  *  (matched like `*`, except that it may produce a leading `.`). This subsumes
  *  BOTH output channels the flattened text must reflect: an EMPTY output
  *  (`$(:)` → "") where a guarded literal fragmented across the substitution
@@ -318,25 +313,27 @@ interface FlattenedCommand {
  *  LITERAL filler — the round-20 concealment, which re-split the literal and
  *  hid the rejoin — it can never itself break a guarded match; it can only
  *  surface more references. The load-bearing property of the non-empty
- *  placeholder texts is that they cannot form a redirect or separator:
- *  OPAQUE_OUTPUT and the literal parts contain only [A-Za-z_/] plus U+2217,
- *  and the subagent-dir prefix of `protectedPlaceholder` is redirect/
- *  separator-free as shipped (`/tmp/claude-subagents`) — this is contingent on
- *  an operator-set LOOM_SUBAGENT_DIR staying free of shell-special characters.
+ *  placeholders is that they cannot form a redirect or separator: the tags
+ *  are characters outside every shell syntax class (core/shell-word-parts),
+ *  the literal guarded prefix is [A-Za-z_], and the subagent-dir prefix of
+ *  `protectedPlaceholder` is redirect/separator-free as shipped
+ *  (`/tmp/claude-subagents`) — this is contingent on an operator-set
+ *  LOOM_SUBAGENT_DIR staying free of shell-special characters.
  *
- *  A KNOWN word (`knownWordOutput`: a quoted `cat` heredoc standing as a whole
- *  double-quoted word, its literal not starting with `-`) ends its guarded
- *  placeholder in the known text instead of the substitution mark (loom#282).
- *  The word stays guarded for every writer, redirect and program, and has the
- *  one static spelling the read-only classifiers need, so `gh issue comment
+ *  A guarded placeholder is the guarded class as literal text followed by the
+ *  substitution's output part (`substitutionOutput`): the opaque tag, so the
+ *  word has a runtime part and no static spelling, or — for a KNOWN word, a
+ *  quoted `cat` heredoc standing as a whole double-quoted word whose literal
+ *  does not start with `-` — the known-word tag (loom#282). The known word
+ *  stays guarded for every writer, redirect and program, and has the one
+ *  static spelling the read-only classifiers need, so `gh issue comment
  *  --body "$(cat <<'EOF' … EOF)"` whose body names a state path is the comment
  *  it is. Its literal cannot be an option, so no classifier misreads it. */
-function placeholderFor(body: string, scope: GuardScope, context: SubstitutionContext): string {
-  const known = knownWordOutput(context);
-  const mark = known ?? SUBSTITUTION_PLACEHOLDER_MARK;
-  if (scope.protectedDir(body)) return scope.protectedPlaceholder(mark);
-  if (scope.guardedState(body)) return `active_task_graph_${mark}`;
-  return known ?? OPAQUE_OUTPUT;
+function placeholderFor(body: string, scope: GuardScope, context: SubstitutionContext): readonly WordPart[] {
+  const output = substitutionOutput(context);
+  if (scope.protectedDir(body)) return scope.protectedPlaceholder(output);
+  if (scope.guardedState(body)) return [literalPart("active_task_graph_"), output];
+  return [output];
 }
 
 /**

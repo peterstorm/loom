@@ -1,0 +1,111 @@
+/**
+ * The verdicts the differential golden pins (loom#286): for one command line,
+ * the state-file guard's decision and the subagent authority guard's decision
+ * and verify invocations, each under fixed inputs and serialized exactly, so a
+ * refactor of the shared shell grammar must reproduce every one byte for byte.
+ *
+ * The inputs are fixed literals, never the machine's configuration: the golden
+ * must read the same in every checkout.
+ */
+import { createHash } from "node:crypto";
+import type { GuardedLocations } from "../../../src/core/guarded-locations";
+import { guardStateFileDecision } from "../../../src/core/guard-state-file";
+import {
+  decideSubagentAuthority,
+  parseInheritedEnvironment,
+  securityAuditVerifyInvocations,
+  type SubagentAuthorityContext,
+  type SubagentFilesystemView,
+} from "../../../src/core/subagent-authority";
+import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../../src/handlers/pre-tool-use/subagent-authority-operations";
+
+/** The Loom package the fixture runs in. */
+export const LOOM = "/opt/loom";
+/** The one registered security-audit run. */
+export const RUN = "/audits/run-1";
+
+/** The state guard's locations: the production state directories and subagent dir, a fixed machines dir. */
+export const LOCATIONS: GuardedLocations = Object.freeze({
+  stateDirs: Object.freeze([".claude/state", ".loom"]),
+  subagentDir: "/tmp/claude-subagents",
+  machinesDir: `${LOOM}/machines`,
+});
+
+const SCRIPTS: Readonly<Record<string, string>> = {
+  "/repo/forge.sh": "loom helper security-audit submit --out /x <<'EOF'\n{}\nEOF\n",
+  "/tmp/forge.sh": `echo forged > ${RUN}/verdicts.json\n`,
+  "/repo/build.sh": "#!/bin/bash\nset -euo pipefail\nnpm run build\necho done > dist/stamp\n",
+  "/repo/tool.py": "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(['loom','helper','security-audit','publish','--out','/x'])\n",
+};
+const LINKS: Readonly<Record<string, string>> = { "/mnt/alias-of-run-1": RUN, "/private/audits": "/audits" };
+
+const FILESYSTEM: SubagentFilesystemView = Object.freeze({
+  canonicalize: (path: string) => {
+    for (const [link, target] of Object.entries(LINKS)) {
+      if (path === link || path.startsWith(`${link}/`)) return `${target}${path.slice(link.length)}`;
+    }
+    return path;
+  },
+  readScript: (path: string) => {
+    const text = SCRIPTS[path];
+    return text === undefined ? { kind: "unreadable" as const, reason: "ENOENT" } : { kind: "text" as const, text };
+  },
+});
+
+const context = (overrides: Partial<SubagentAuthorityContext>): SubagentAuthorityContext => ({
+  cwd: "/repo",
+  home: "/home/u",
+  runs: { kind: "known", directories: [RUN] },
+  protectedDirectories: ["/tmp/claude-subagents", `${LOOM}/machines`],
+  helperOperations: AUTHORITY_HELPER_OPERATIONS,
+  hookRoutes: HARNESS_HOOK_ROUTES,
+  readOnlyScripts: [`${LOOM}/scripts/read-context-packet.ts`],
+  cdSearchPath: [],
+  environment: parseInheritedEnvironment({}),
+  filesystem: FILESYSTEM,
+  ...overrides,
+});
+
+/** The subagent guard's contexts: a repository working directory, an ancestor
+ *  of the subagent dir with an inherited variable, and an unreadable registry
+ *  with no known working directory. */
+export const SUBAGENT_CONTEXTS: readonly SubagentAuthorityContext[] = [
+  context({}),
+  context({ cwd: "/tmp", environment: parseInheritedEnvironment({ T: "/tmp", D: `${RUN}` }) }),
+  context({ cwd: null, runs: { kind: "unreadable", reason: "fixture" } }),
+];
+
+/** Every decision the golden pins for one command, in full. */
+export const guardDecisions = (command: string) => ({
+  state: guardStateFileDecision(command, LOCATIONS),
+  subagent: SUBAGENT_CONTEXTS.map((ctx) => decideSubagentAuthority(command, ctx)),
+  verify: securityAuditVerifyInvocations(command, SUBAGENT_CONTEXTS[0] as SubagentAuthorityContext),
+});
+
+/**
+ * Every verdict the golden records for one command: the decision's kind (a
+ * refusal's rule, the number of verify invocations) in clear, then a digest of
+ * the decision's exact JSON — its message, segment, path and reasons included
+ * — so equal verdicts are equal byte for byte without the golden carrying
+ * every message.
+ */
+export type GuardVerdicts = Readonly<{
+  state: string;
+  subagent: readonly string[];
+  verify: string;
+}>;
+
+const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
+
+export const guardVerdicts = (command: string): GuardVerdicts => {
+  const decisions = guardDecisions(command);
+  return {
+    state: `${decisions.state.kind} ${digest(decisions.state)}`,
+    subagent: decisions.subagent.map((decision) =>
+      `${decision.kind === "allow" ? "allow" : decision.refusal.rule} ${digest(decision)}`),
+    verify: `${decisions.verify.length} ${digest(decisions.verify)}`,
+  };
+};
+
+/** One golden entry: a command and its verdicts. */
+export type GoldenEntry = Readonly<{ command: string } & GuardVerdicts>;

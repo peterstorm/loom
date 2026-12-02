@@ -568,7 +568,9 @@ a protected root, so a writer naming `.` there, or any path under `machines/`, r
     judged on what it names literally, judges such a word as written. This closes F's
     same-line symlink gap when the target is spelled through a bound variable; a variable whose
     value is runtime-built, or set outside the line, remains a gap. *Narrowed by note L: a
-    variable the shell inherits is judged with its observed value.*
+    variable the shell inherits is judged with its observed value.* *Amended by ADR-0117: a
+    value splices part by part (`spliceable`): literal text as above, a substitution's opaque
+    output always (ADR-0113), a known heredoc word never.*
   - *Read-only scripts* (`runsReadOnlyScript`; the list is `READ_ONLY_SCRIPTS` in
     `core/loom-cli-command.ts`, observed per decision as `LoomCommands.readOnlyScripts` in
     every spelling). A segment whose first word runs `scripts/read-context-packet.ts`,

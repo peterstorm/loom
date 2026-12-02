@@ -7,12 +7,15 @@
  * and ends.
  */
 
+import { match } from "ts-pattern";
 import { CONTINUE, halt, scanUnquoted } from "./shell-quoting";
+import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, type WordPart } from "./shell-word-parts";
 
 export interface SubstitutionScan {
   /** Substitution bodies, outermost-first (one nesting level). */
   readonly bodies: readonly string[];
-  /** Text with each substitution replaced by `onBody(body)`. When `unclosed`,
+  /** Text with each substitution replaced by the parts `onBody(body)` returns,
+   *  rendered (`renderWordParts`). When `unclosed`,
    *  this holds everything BEFORE the offending opener — the opener onward is
    *  dropped (blank-to-end), which is maximal reveal for the matching view. */
   readonly rebuilt: string;
@@ -37,6 +40,19 @@ export type SubstitutionContext =
 
 const OPAQUE: SubstitutionContext = Object.freeze({ kind: "opaque" });
 
+/**
+ * The one part a substitution's output stands as in a guard text: a known
+ * word as the known-word tag, unless its literal starts with `-` (loom#282:
+ * the read-only classifiers judge a word by its spelling, and a static word
+ * standing for `--output=…` or `-O./x.sh` is one they would admit as an
+ * operand while git, sort or find ran the option); every other output opaque.
+ */
+export const substitutionOutput = (context: SubstitutionContext): WordPart =>
+  match(context)
+    .with({ kind: "known-word" }, ({ literal }) => (literal.startsWith("-") ? OPAQUE_PART : KNOWN_WORD_PART))
+    .with({ kind: "opaque" }, () => OPAQUE_PART)
+    .exhaustive();
+
 const WORD_EDGE_BEFORE = (c: string | undefined): boolean => c === undefined || /\s/.test(c);
 const WORD_EDGE_AFTER = (c: string | undefined): boolean => c === undefined || /[\s;&|)]/.test(c);
 
@@ -49,7 +65,8 @@ const WORD_EDGE_AFTER = (c: string | undefined): boolean => c === undefined || /
  * performs them); process substitution `<(…)`/`>(…)` is a substitution only when
  * UNQUOTED (bash does not perform it inside double quotes), so it is treated
  * literally there. `onBody` maps each body, with its SubstitutionContext, to
- * its replacement; the caller decides the unclosed policy from `scan.unclosed`.
+ * the word parts that replace it — literal text and tags, never a tag spelled
+ * as text; the caller decides the unclosed policy from `scan.unclosed`.
  *
  * The walker-divergence property net (tests/core/guard-state-file-walkers.test.ts)
  * pins its span decisions against an independent reference walker: a
@@ -58,7 +75,7 @@ const WORD_EDGE_AFTER = (c: string | undefined): boolean => c === undefined || /
  */
 export function scanSubstitutions(
   text: string,
-  onBody: (body: string, context: SubstitutionContext) => string,
+  onBody: (body: string, context: SubstitutionContext) => readonly WordPart[],
 ): SubstitutionScan {
   const bodies: string[] = [];
   let rebuilt = "";
@@ -87,9 +104,9 @@ export function scanSubstitutions(
       bodies.push(body);
       const wholeQuotedWord = isCmdSub && quote === '"' && text[i - 1] === '"' && WORD_EDGE_BEFORE(text[i - 2]) &&
         text[close + 1] === '"' && WORD_EDGE_AFTER(text[close + 2]);
-      rebuilt += onBody(body, heredoc !== null && wholeQuotedWord
+      rebuilt += renderWordParts(onBody(body, heredoc !== null && wholeQuotedWord
         ? Object.freeze({ kind: "known-word", literal: heredoc.literal })
-        : OPAQUE);
+        : OPAQUE));
       i = close;
       continue;
     }
@@ -98,7 +115,7 @@ export function scanSubstitutions(
       if (close === -1) return { bodies, rebuilt, unclosed: true };
       const body = text.slice(i + 1, close);
       bodies.push(body);
-      rebuilt += onBody(body, OPAQUE);
+      rebuilt += renderWordParts(onBody(body, OPAQUE));
       i = close;
       continue;
     }

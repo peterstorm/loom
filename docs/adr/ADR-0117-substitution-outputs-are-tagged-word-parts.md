@@ -1,0 +1,122 @@
+# ADR-0117: Substitution outputs are tagged word parts
+
+## Status
+Accepted (2026-12-02). Amends ADR-0113 (known heredoc words and the state guard's placeholders) and ADR-0067 (the
+subagent authority guard's spliceable values). loom#286 item 1. Items 2 and 3 of loom#286 will append to this ADR.
+
+## Context
+Both Bash guards judge a command line through one shell grammar of text scanners. Before either guard splits a
+line into segments and words, `scanSubstitutions` replaces each `$(…)`, backtick and process substitution with a
+placeholder. The placeholder stands for output the guard did not read from the line. It was spelled in band:
+
+- the opaque output as the character `∗` (U+2217), exported as a string constant;
+- the state guard's guarded placeholder as `active_task_graph_` followed by the letters \_\_subst\_\_, and its
+  protected-directory placeholder as the subagent dir followed by /\_\_subst\_\_;
+- a known heredoc word as the letters known\_heredoc\_text.
+
+Later stages found these by comparing text. `hasRuntimePart` searched for `∗` and \_\_subst\_\_. `literalSpelling`
+searched for all three. The glob character class and the subagent guard's spliceable-value pattern spliced `∗`
+into a regex, escaped. `authorityShaped` listed `∗` in a character class.
+
+The type-design review of loom#282 (finding type-design-analyzer-3, deferred to loom#286) named the cost:
+
+- "This segment is unknown at guard time" was a byte pattern, not a type. Any stage that forgot one of the
+  compares read the placeholder as literal text. Two of the three spellings are letters, which a pattern or a
+  classifier reads as a word. The awk classifier, for example, would read the program known\_heredoc\_text.
+  `literalSpelling` refused that only because it listed the spelling.
+- The sentinel had to be escaped wherever it was reused in a regex.
+- A command that spelled a placeholder itself was misread. `git log x__subst__` holds no runtime part, but the
+  guard judged the word as runtime text.
+
+## Options Considered
+
+1. **A closed word-part union, rendered and read by one codec (chosen).**
+   - Pros: the scanner's caller says what replaces a body as parts (literal text, the opaque tag, the known-word
+     tag), and nothing else writes a tag. Every stage that needs a tag asks the codec, and every match over a part
+     or a tag is exhaustive. No tag is spelled with letters.
+   - Cons: the shell grammar is still text, so a tag still travels as a character inside the text. A command line
+     that holds that character reads as the tag. The Decision says why that is safe.
+2. **Carry word parts through the whole grammar** (segment splitter, tokenizer, redirect scan, normalizer, brace
+   expansion, glob intersection).
+   - Cons: every scanner of the shared grammar would be rewritten at once, and their fail-open history is a
+     history of divergence between such scanners. The tag would also cross the regex stages as text in the end.
+3. **Keep the spellings and move every compare into one module.**
+   - Cons: the letters stay letters, so a stage that reads a word by its characters still reads the placeholder as
+     a word. Commands that spell a placeholder stay misread.
+
+## Decision
+- **The type.** `core/shell-word-parts.ts` is pure. It defines `WordPart`: `literal` (text the guard read),
+  `opaque` (output unknown at guard time) and `known-word` (a known heredoc word, a static operand whose text the
+  guard reads from the body, never from the tag). `WordTag` is the union of the two tag kinds.
+- **The codec.** Only this module knows the tag characters: `∗` (U+2217) for `opaque`, kept so that refusals still
+  show `∗` where a substitution's output goes, and `≡` (U+2261) for `known-word`. Each is one character outside
+  every shell syntax class, so a word holding a tag stays one word and the line keeps its segments.
+  `renderWordParts` writes parts, and `tagAt`, `wordParts`, `holdsTag` and `holdsAnyTag` read them. Both
+  directions match exhaustively.
+- **The scanner.** `scanSubstitutions(text, onBody)` takes an `onBody` that returns `readonly WordPart[]` and
+  renders them itself. `substitutionOutput(context)` in `shell-substitution.ts` is the one mapping from a
+  substitution to its output part. It replaces the knownWordOutput function that ADR-0113 described. A known
+  word whose literal starts with `-` is opaque, as ADR-0113 decided.
+- **The consumers.**
+  - `hasRuntimePart`: a `$`, a backtick or an `opaque` part.
+  - `holdsGlob` replaces the exported glob character class. It holds `*`, `?`, `[` or an `opaque` part.
+  - `segmentGlobMatches` and `leadingDotReachable` read each character's tag. `opaque` matches like `*` and may
+    produce a leading `.`. `known-word` matches only itself.
+  - `literalSpelling` is null for any word that holds a tag.
+  - The subagent guard's `authorityShaped` counts a segment only if it holds a character other than `*`, `?` and
+    an `opaque` part.
+  - `spliceable` matches each part. Literal text splices when it is path text or a plain reference. An `opaque`
+    part always splices, as ADR-0113 decided. A `known-word` part never splices.
+- **The placeholders.** The state guard's placeholder is a part list. The guarded placeholder is the literal
+  `active_task_graph_` followed by the output part. The protected placeholder is the subagent dir and `/`
+  followed by the output part. A guarded opaque word still has a runtime part and no static spelling. A guarded
+  known word is still one static operand.
+- **Tag characters typed on the line.** The codec cannot tell a tag character the command holds from one the
+  scanner wrote, so it reads it as its tag. This errs in one direction only:
+  - `∗` reads as unknown text, which is never judged less strictly than literal text. Old and new code agree here.
+  - `≡` reads as a static character outside the literal class, exactly as any such character is read. A property
+    test pins this by comparing each corpus command holding `≡` with the same command holding `é`.
+- **The differential golden.** `engine/tests/fixtures/guard-differential/golden.json` pins 11,164 command lines
+  (3.0 MB). It holds 5,365 lines captured from every guard test suite plus 5,799 lines sampled with seed 286 from
+  a fast-check grammar of the guards' fail-open history (`corpus.ts`). For each line it records 5 verdicts: the
+  state guard's decision, the subagent guard's decision in three contexts, and its verify invocations. Each
+  verdict is kept as its kind and a digest of its exact JSON. `tests/core/guard-differential.test.ts` asserts every
+  verdict byte for byte. `record.ts` re-records the golden, and re-recording is the only way to accept a change.
+
+## Verdict changes
+The golden was recorded from the implementation before this change and then replayed against the new one:
+
+- 10,791 lines: every verdict byte-identical.
+- 313 lines: same verdicts, but a state-guard block message renders a placeholder in its offending segment, and
+  the rendering changed. active\_task\_graph\_\_\_subst\_\_ now reads `active_task_graph_∗`, /\_\_subst\_\_ reads `/∗`,
+  and known\_heredoc\_text reads `≡`.
+- 60 lines hold the literal word \_\_subst\_\_ or known\_heredoc\_text. The old guard read the word as a
+  placeholder. Each of the 60 now gets exactly the decisions the old guard gave the same line with the word
+  respelled (\_\_sbust\_\_, known\_heredoc\_txet). This was checked on all 11,164 lines. A property test keeps it
+  pinned. In four of the 60 a decision's kind changes:
+  - ``T=`find -active_task_graph__subst__` `` is now allowed by the state guard (it was blocked). `find` with an
+    unknown primary writes nothing.
+  - `… then bun cli.ts helper set-phase active_task_graph__subst__ >| >(echo x); fi` is now allowed by the
+    subagent guard in two of its three contexts (it was refused as an unresolved helper). `set-phase` is no
+    authority helper.
+  - ``env `mv '/repo/build.sh'` >(echo submit) >| __subst__ …`` is allowed in two contexts and refused as an
+    authority-path write in the third, where it was refused as an unresolved helper in all three. The redirect
+    target is the file \_\_subst\_\_.
+  - A line holding `${HOME?__subst__}` loses its one unresolved verify invocation, because no word can now be read
+    as `security-audit verify`.
+
+  The first three are refusals that became allows. None is a fail-open. The word is literal text in bash, and each
+  new verdict is the one the guard already gave every other literal word of the same shape. Each is pinned in
+  `guard-differential.test.ts`.
+
+No line whose text does not spell an old placeholder changes any verdict.
+
+## Consequences
+- No stage compares text against a placeholder spelling. The only place a tag character appears is the codec's
+  table, so the regex escape is gone with the shared sentinel.
+- A word that spells an old placeholder is judged as the literal word it is.
+- A known heredoc word renders as `≡` in a block message, where it rendered as known\_heredoc\_text.
+- Tags are still characters in text, because the grammar is text. Typing a tag character never makes a word read
+  as more literal than it is. A grammar that carries parts end to end remains option 2, not taken.
+- loom#286 item 3 builds on `substitutionOutput`. Both the opaque view and the known view render the same parts,
+  so one scan can emit both views from a single part list.

@@ -109,14 +109,13 @@ import { isAbsolute, normalize } from "node:path";
 import { match } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
-import { scanSubstitutions } from "./shell-substitution";
+import { scanSubstitutions, substitutionOutput } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
 import {
   analyzeCommandHead,
   commandNamesRebound,
   commandWords,
   DIRECTORY_CHANGE_HEADS,
-  escapeRegExp,
   hasReadOnlyHead,
   isReadOnlySubcommandInvocation,
   headBase,
@@ -134,16 +133,15 @@ import {
 import { inlineProgramArg, MAX_SUBSTITUTION_DEPTH, readsProgramFromStdin, SH_FAMILY_HEADS, splitHeredocs } from "./shell-heredoc";
 import {
   collapseVariants,
-  GLOB_CHAR,
   hasRuntimePart,
-  knownWordOutput,
+  holdsGlob,
   leadingDotPolicyOf,
-  OPAQUE_OUTPUT,
   segmentGlobMatches,
   staticSpelling,
   wordViews,
   type LeadingDotPolicy,
 } from "./shell-match-views";
+import { OPAQUE_PART, tagAt, wordParts } from "./shell-word-parts";
 
 // ── Inputs and decision ──────────────────────────────────────────────────────
 
@@ -438,14 +436,17 @@ const absoluteUnder = (base: string, path: string): string =>
   trimSlash(normalize(isAbsolute(path) ? path : `${base}/${path}`));
 
 /** Does an authority entry name appear among a path's segments? The rule for
- *  paths whose root the guard cannot place. A segment with no literal text
- *  (`*`, a substitution's output) names nothing: counting it would refuse
- *  every command that takes `$(…)` as an argument. */
+ *  paths whose root the guard cannot place. A segment made only of `*`, `?`
+ *  and substitution outputs (opaque parts) names nothing: counting it would
+ *  refuse every command that takes `$(…)` as an argument. */
+const namesSomething = (segment: string): boolean =>
+  [...segment].some((character) => character !== "*" && character !== "?" && tagAt(character) !== "opaque");
+
 const authorityShaped = (path: string, policy: LeadingDotPolicy): boolean =>
   segmentsOf(path).some((segment) =>
-    segment.replace(/[*?∗]/g, "") !== "" &&
+    namesSomething(segment) &&
     SECURITY_AUDIT_AUTHORITY_ENTRIES.some((entry) =>
-      GLOB_CHAR.test(segment) ? segmentGlobMatches(segment, entry, policy) : segment === entry));
+      holdsGlob(segment) ? segmentGlobMatches(segment, entry, policy) : segment === entry));
 
 /** Literal absolute path vs one root: at/above the root (it reaches it), or
  *  inside one of its authority entries. `reach: false` skips the above-root
@@ -489,7 +490,7 @@ function candidateTouches(piece: string, scope: PathScope, runtime: boolean, rea
   if ((scope.mode === "typed" && !placeable) || scope.unknownRuns) {
     if (authorityShaped(path, scope.policy)) return piece;
   }
-  const glob = GLOB_CHAR.test(path);
+  const glob = holdsGlob(path);
   if (scope.mode === "script" && (glob || !placeable)) return null;
   // A script names `/` and system ancestors for its own reasons (a sandbox's
   // `mount -o remount,ro /`): in a script only a path AT or INSIDE an
@@ -559,7 +560,7 @@ function wordTouches(word: string, scope: PathScope, role: WordRole): string | n
     if (views === null) return spelled; // unbounded expansion: fail closed
     for (const view of views) {
       for (const piece of pathPieces(view)) {
-        if (role === "binds" && GLOB_CHAR.test(piece)) continue;
+        if (role === "binds" && holdsGlob(piece)) continue;
         const touched = candidateTouches(piece, scope, runtime, role === "reaches");
         if (touched !== null) return touched;
       }
@@ -608,13 +609,22 @@ const NO_SHELL: LineShell = Object.freeze({
   commandsRebound: false,
 });
 
-/** Literal path characters, plain `$NAME`/`${NAME}` references and a
- *  substitution's opaque output: text that reads the same wherever it is
- *  spliced in place of a plain reference. The opaque output stands for what
- *  the substitution prints — any text — so `T=$(cmd); rm -rf $T` is judged as
- *  `rm -rf $(cmd)` is (loom#282). The sentinel is escaped: whatever character
- *  it becomes, it matches only itself. */
-const SPLICEABLE_VALUE = new RegExp(`^(?:[A-Za-z0-9_./~:@%+,=-]|${escapeRegExp(OPAQUE_OUTPUT)}|\\$[A-Za-z_][A-Za-z0-9_]*|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\})*$`);
+/** Literal path characters and plain `$NAME`/`${NAME}` references: literal
+ *  text that reads the same wherever it is spliced in place of a plain
+ *  reference. */
+const SPLICEABLE_TEXT = /^(?:[A-Za-z0-9_./~:@%+,=-]|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})*$/;
+
+/** Does every part of a value splice faithfully? Literal text when it is
+ *  {@link SPLICEABLE_TEXT}; a substitution's opaque output always — it stands
+ *  for what the substitution prints, any text, so `T=$(cmd); rm -rf $T` is
+ *  judged as `rm -rf $(cmd)` is (loom#282); a known word's tag never, since the
+ *  guard did not read its value from the text. */
+const splicesFaithfully = (value: string): boolean =>
+  wordParts(value).every((part) => match(part)
+    .with({ kind: "literal" }, ({ text }) => SPLICEABLE_TEXT.test(text))
+    .with({ kind: "opaque" }, () => true)
+    .with({ kind: "known-word" }, () => false)
+    .exhaustive());
 
 /** An assignment value as the text the guard splices for a plain reference to
  *  it — unwrapped from one pair of double quotes (or of single quotes holding
@@ -622,7 +632,7 @@ const SPLICEABLE_VALUE = new RegExp(`^(?:[A-Za-z0-9_./~:@%+,=-]|${escapeRegExp(O
  *  glob, a substitution, an ANSI-C string, any other expansion). */
 function spliceable(value: string): string | null {
   const inner = /^"[^"]*"$/.test(value) || /^'[^'$]*'$/.test(value) ? value.slice(1, -1) : value;
-  return SPLICEABLE_VALUE.test(inner) ? inner : null;
+  return splicesFaithfully(inner) ? inner : null;
 }
 
 /** A word's spellings beyond 16 are not built: the word is then judged as
@@ -1467,9 +1477,9 @@ function hookRouteOf(context: SubagentAuthorityContext, head: string, args: read
 /** One simple command of a parsed line, with what the shell will make of it. */
 type SegmentSite = Readonly<{
   segment: string;
-  /** The segment with each known heredoc word (`knownWordOutput`: a quoted
-   *  `cat` heredoc standing as a whole double-quoted word) spelled as static
-   *  text instead of the opaque output — read by the read-only classifiers
+  /** The segment with each known heredoc word (`substitutionOutput`: a quoted
+   *  `cat` heredoc standing as a whole double-quoted word) as the known-word
+   *  tag, a static operand, instead of the opaque output — read by the read-only classifiers
    *  alone (loom#282: `gh issue comment --body "$(cat <<'EOF' … EOF)"`).
    *  Every path judgment keeps the opaque `segment`. */
   known: string;
@@ -1519,7 +1529,7 @@ function parseLine(command: string, depth: number): ParsedLine {
   if (command.trim() === "") return { kind: "blank" };
   if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep" };
   const heredocs = splitHeredocs(command);
-  const substitutions = scanSubstitutions(heredocs.stripped, () => OPAQUE_OUTPUT);
+  const substitutions = scanSubstitutions(heredocs.stripped, () => [OPAQUE_PART]);
   const placedChains = placedPipeChains(substitutions.rebuilt);
   const knownChains = knownViewOf(heredocs.stripped, placedChains);
   return {
@@ -1548,7 +1558,7 @@ function knownViewOf(
   text: string,
   opaque: ReturnType<typeof placedPipeChains>,
 ): readonly (readonly string[])[] | null {
-  const known = placedPipeChains(scanSubstitutions(text, (_, context) => knownWordOutput(context) ?? OPAQUE_OUTPUT).rebuilt);
+  const known = placedPipeChains(scanSubstitutions(text, (_, context) => [substitutionOutput(context)]).rebuilt);
   const aligned = known.length === opaque.length && known.every((chain, index) => chain.length === opaque[index]?.length);
   return aligned ? known.map((chain) => chain.map(({ text: segment }) => segment)) : null;
 }
@@ -1791,7 +1801,7 @@ function verifyInvocationOf(segment: string, invocation: HelperInvocation | null
   for (const word of invocation.rest) {
     // Brace and glob words are expanded by the shell into words the head
     // tokenizer does not reproduce; they are never read as static.
-    const views = hasRuntimePart(word) || /[{}]/.test(word) || GLOB_CHAR.test(word) ? null : wordViews(word);
+    const views = hasRuntimePart(word) || /[{}]/.test(word) || holdsGlob(word) ? null : wordViews(word);
     if (views === null || views.length !== 1) {
       return { kind: "unresolved", segment, reason: `argument ${JSON.stringify(word)} is completed by the shell at runtime` };
     }

@@ -9,8 +9,10 @@
  * on referencesPattern.
  */
 
+import { match } from "ts-pattern";
 import { normalizeShellVariants } from "./shell-normalize";
-import { scanSubstitutions, type SubstitutionContext } from "./shell-substitution";
+import { scanSubstitutions, substitutionOutput } from "./shell-substitution";
+import { holdsAnyTag, holdsTag, tagAt } from "./shell-word-parts";
 
 /** Maximum per-expansion parameter-state views before the guard fails closed. */
 const MAX_PARAMETER_VIEWS = 256;
@@ -158,29 +160,14 @@ function collapseSingleCharClass(text: string): string {
 }
 
 /**
- * The matching view's model of a substitution's statically-unknowable OUTPUT
- * (placeholderFor, wildcardSubstitutions). It is deliberately NOT the glob `*`:
- * an unquoted `*` written by the agent obeys bash's leading-dot rule, but
- * `$(printf .lo)om` really can produce `.loom`, so this wildcard must keep
- * matching a leading `.`. A character outside every shell syntax class, so —
- * like the literal placeholder parts — it can never form a redirect,
- * separator, quote, or expansion. Rendered as `∗` (U+2217) in block messages.
+ * Does the text hold a glob for the guarded-dir intersection: `*`, `?`, `[`,
+ * or a substitution's opaque output (the `opaque` word part), which matches
+ * like `*` but may produce a leading `.` (segmentGlobMatches)?
  */
-export const OPAQUE_OUTPUT = "\u2217";
+export const holdsGlob = (text: string): boolean => /[*?[]/.test(text) || holdsTag(text, "opaque");
 
-/** A character that makes a token a glob for the guarded-dir intersection. */
-export const GLOB_CHAR = new RegExp(`[*?[${OPAQUE_OUTPUT}]`);
-
-/**
- * The mark every literal substitution placeholder carries (the state
- * guard's guarded and protected-directory placeholders): text standing
- * where a substitution's output goes, which is as unknown as OPAQUE_OUTPUT.
- */
-export const SUBSTITUTION_PLACEHOLDER_MARK = "__subst__";
-
-/** Text the shell completes at runtime: an expansion, a backtick, or a substitution's output. */
-export const hasRuntimePart = (word: string): boolean =>
-  /[$`]/.test(word) || word.includes(OPAQUE_OUTPUT) || word.includes(SUBSTITUTION_PLACEHOLDER_MARK);
+/** Text the shell completes at runtime: an expansion, a backtick, or a substitution's opaque output. */
+export const hasRuntimePart = (word: string): boolean => /[$`]/.test(word) || holdsTag(word, "opaque");
 
 /** Every spelling bash could give one word (quote collapse, parameter
  *  states, brace expansion). Null when the view set is unbounded. */
@@ -204,7 +191,7 @@ export function wordViews(word: string): readonly string[] | null {
 export function staticSpelling(word: string): string | null {
   if (hasRuntimePart(word)) return null;
   const views = wordViews(word);
-  return views !== null && views.length === 1 && !GLOB_CHAR.test(views[0] as string) ? (views[0] as string) : null;
+  return views !== null && views.length === 1 && !holdsGlob(views[0] as string) ? (views[0] as string) : null;
 }
 
 /**
@@ -228,7 +215,7 @@ export const leadingDotPolicyOf = (command: string): LeadingDotPolicy =>
  *  unspecified — fail closed). `*`, `?`, ranges, and negated classes cannot. */
 function leadingDotReachable(glob: string): boolean {
   const first = glob[0];
-  if (first === "." || first === OPAQUE_OUTPUT) return true;
+  if (first === "." || tagAt(first) === "opaque") return true;
   if (first !== "[") return false;
   const close = glob.indexOf("]", 1);
   if (close === -1) return false; // a lone `[` is the literal `[`, never `.`
@@ -236,16 +223,23 @@ function leadingDotReachable(glob: string): boolean {
   return !body.startsWith("!") && !body.startsWith("^") && body.includes(".");
 }
 
+/** A literal character as a pattern matching exactly itself. */
+const literalPattern = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** fnmatch one path segment: does the glob segment (bash `*`/`?`/`[…]`, none
- *  crossing `/`, plus the substitution wildcard OPAQUE_OUTPUT) match the
- *  literal segment exactly? Bash's leading-dot rule applies unless `policy`
+ *  crossing `/`, plus a substitution's opaque output, matched like `*`) match
+ *  the literal segment exactly? A known word's tag matches only itself, as a
+ *  literal character would. Bash's leading-dot rule applies unless `policy`
  *  says a dotglob switch may be on. A malformed class fails closed (matches). */
 export function segmentGlobMatches(glob: string, literal: string, policy: LeadingDotPolicy): boolean {
   if (policy === "explicit-only" && literal.startsWith(".") && !leadingDotReachable(glob)) return false;
   let re = "^";
   for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*" || c === OPAQUE_OUTPUT) re += "[^/]*";
+    const c = glob[i] as string;
+    const tag = tagAt(c);
+    if (tag !== null) {
+      re += match(tag).with("opaque", () => "[^/]*").with("known-word", () => literalPattern(c)).exhaustive();
+    } else if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
     else if (c === "[") {
       const close = glob.indexOf("]", i + 1);
@@ -254,7 +248,7 @@ export function segmentGlobMatches(glob: string, literal: string, policy: Leadin
       re += "[" + (body.startsWith("!") ? "^" + body.slice(1) : body).replace(/\\/g, "\\\\") + "]";
       i = close;
     } else {
-      re += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      re += literalPattern(c);
     }
   }
   re += "$";
@@ -273,7 +267,7 @@ function tokenGlobHitsGuardedDir(
   dirs: readonly (readonly string[])[],
   policy: LeadingDotPolicy,
 ): boolean {
-  if (!GLOB_CHAR.test(token)) return false;
+  if (!holdsGlob(token)) return false;
   const tok = token.split("/").filter((s) => s !== "" && s !== ".");
   return dirs.some(
     (dir) => tok.length >= dir.length && dir.every((seg, k) => segmentGlobMatches(tok[k], seg, policy)),
@@ -297,13 +291,13 @@ function tokenGlobHitsGuardedDir(
  *
  * EXPORTED for the walker-divergence property net. */
 export function blankSubstitutions(text: string): string {
-  return scanSubstitutions(text, () => "").rebuilt;
+  return scanSubstitutions(text, () => []).rebuilt;
 }
 
 /**
  * A matching view where command/process substitutions and backticks are
- * replaced by the substitution WILDCARD (OPAQUE_OUTPUT, matched like `*` but
- * exempt from the leading-dot rule) — modeling the THIRD output channel the
+ * replaced by the substitution WILDCARD (the `opaque` word part, matched like
+ * `*` but exempt from the leading-dot rule) — modeling the THIRD output channel the
  * empty and literal views miss: a substitution whose runtime output is a
  * NONEMPTY fragment that COMPLETES a guarded literal when concatenated with the
  * literal text around it. `rm -rf .claude/stat$(printf e)` reassembles to
@@ -324,36 +318,25 @@ export function blankSubstitutions(text: string): string {
  * `${PWD:+$(printf e)}` alternate) are covered because the wildcard is left in
  * the default/alternate word for collapseVariants to reveal (`${x:-*}` → `*`).
  */
-function wildcardSubstitutions(text: string): string {
-  return scanSubstitutions(text, (_body, context) => knownWordOutput(context) ?? OPAQUE_OUTPUT).rebuilt;
-}
-
 /**
- * The one substitution whose output the guard can know: a `cat` quoted
+ * The one substitution whose output the guard can know is a `cat` quoted
  * heredoc (`staticHeredocCat`) standing as an entire double-quoted word —
- * `gh pr create --body "$(cat <<'EOF' … EOF)"`. Its output is the literal body,
- * one word that joins no adjacent text, so it cannot COMPLETE a guarded
- * literal the way an opaque output can; it stands as KNOWN_TEXT, a neutral
- * token of letters and `_` that matches no guarded pattern and can form no
+ * `gh pr create --body "$(cat <<'EOF' … EOF)"` (`substitutionOutput`). Its
+ * output is the literal body, one word that joins no adjacent text, so it
+ * cannot COMPLETE a guarded literal the way an opaque output can; it stands as
+ * the known-word tag, which matches no guarded pattern and can form no
  * redirect, separator, quote or glob. Whether the literal itself names
  * guarded state is still judged: the substitutions-LITERAL view keeps the body
- * text inline, and placeholderFor classifies the body before reaching this.
- * Every other substitution — an unquoted delimiter, any other command,
- * unquoted or adjacent placement — keeps the opaque-output wildcard.
- * bash 3.2 (macOS `/bin/bash`) mis-parses this form, closing `$(` by quote-
- * tracked paren scanning; an apostrophe in the body is then a syntax error and
- * nothing runs. Any shorter span it could pick still lies inside the body,
- * whose text is judged for guarded references either way.
- *
- * A literal that starts with `-` keeps the wildcard too (loom#282): the read-
- * only classifiers judge a word by its spelling, and a placeholder standing
- * for `--output=…` or `-O./x.sh` is a word they would admit as an operand
- * while git, sort or find ran the option.
+ * text inline, and placeholderFor classifies the body. Every other
+ * substitution — an unquoted delimiter, any other command, unquoted or
+ * adjacent placement, a literal that starts with `-` — keeps the opaque
+ * wildcard. bash 3.2 (macOS `/bin/bash`) mis-parses this form, closing `$(` by
+ * quote-tracked paren scanning; an apostrophe in the body is then a syntax
+ * error and nothing runs. Any shorter span it could pick still lies inside the
+ * body, whose text is judged for guarded references either way.
  */
-const KNOWN_TEXT = "known_heredoc_text";
-
-export function knownWordOutput(context: SubstitutionContext): string | null {
-  return context.kind === "known-word" && !context.literal.startsWith("-") ? KNOWN_TEXT : null;
+function wildcardSubstitutions(text: string): string {
+  return scanSubstitutions(text, (_body, context) => [substitutionOutput(context)]).rebuilt;
 }
 
 /** Characters an unquoted word may hold and still mean exactly themselves:
@@ -371,11 +354,11 @@ const DOUBLE_QUOTE_ESCAPABLE = new Set(["$", "`", '"', "\\"]);
  * {@link LITERAL_UNQUOTED} or escaped by a backslash. Unlike staticSpelling it
  * reads `'{print $1}'` as `{print $1}` — the `$` is inside single quotes — so
  * a program word can be judged by its text (loom#282). A word holding a
- * substitution's placeholder (the opaque output, a guarded placeholder, a
- * known heredoc's text) has no value the guard read, so it is null too.
+ * substitution's output (an opaque or a known-word part, alone or in a
+ * guarded placeholder) has no value the guard read from it, so it is null too.
  */
 export function literalSpelling(word: string): string | null {
-  if ([OPAQUE_OUTPUT, SUBSTITUTION_PLACEHOLDER_MARK, KNOWN_TEXT].some((mark) => word.includes(mark))) return null;
+  if (holdsAnyTag(word)) return null;
   let value = "";
   for (let index = 0; index < word.length; index++) {
     const char = word[index] as string;

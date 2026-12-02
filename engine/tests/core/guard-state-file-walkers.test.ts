@@ -6,6 +6,7 @@ import { analyzeCommandHead } from "../../src/core/shell-command-head";
 import { splitHeredocs } from "../../src/core/shell-heredoc";
 import { blankSubstitutions } from "../../src/core/shell-match-views";
 import { scanSubstitutions } from "../../src/core/shell-substitution";
+import { literalPart } from "../../src/core/shell-word-parts";
 
 /** The production guard scope every substitution walk below is read under. */
 const SCOPE = guardScope(guardedLocations());
@@ -102,7 +103,7 @@ describe("guard-state-file walker divergence net", () => {
           if (flat === null) return;
           expect(flat.bodies.length).toBe(expected);
           // The flattened text must contain no live opener the scanner saw.
-          expect(scanSubstitutions(blanked, () => "").bodies.length).toBe(0);
+          expect(scanSubstitutions(blanked, () => []).bodies.length).toBe(0);
         },
       ),
       { numRuns: 500 },
@@ -119,7 +120,7 @@ describe("guard-state-file walker divergence net", () => {
         const flat = flattenSubstitutions(text, SCOPE);
         if (flat === null) return;
         expect(flat.bodies.length).toBe(spans.length);
-        expect(scanSubstitutions(text, () => "").bodies.length).toBe(spans.length);
+        expect(scanSubstitutions(text, () => []).bodies.length).toBe(spans.length);
       }),
       { numRuns: 300 },
     );
@@ -213,7 +214,7 @@ describe("guard-state-file — backtick inside $( … )", () => {
   it("does not close a $(…) span at a ) inside a nested backtick body", () => {
     // The `)` in `a)b` belongs to the backtick body, so the substitution runs
     // to the FINAL `)` and its body is the whole `echo `a)b``.
-    const scan = scanSubstitutions("$(echo `a)b`)", (body) => body);
+    const scan = scanSubstitutions("$(echo `a)b`)", (body) => [literalPart(body)]);
     expect(scan.unclosed).toBe(false);
     expect(scan.bodies).toEqual(["echo `a)b`"]);
   });
@@ -229,7 +230,7 @@ describe("guard-state-file — backtick inside $( … )", () => {
   it("keeps a guarded token inside a backtick-bearing body visible to the guard", () => {
     // The truncation was not fail-closed: a body cut short at the wrong `)`
     // hid whatever followed it, including the guarded path.
-    const scan = scanSubstitutions("$(echo `x)y` .claude/state/active_task_graph.json)", (body) => body);
+    const scan = scanSubstitutions("$(echo `x)y` .claude/state/active_task_graph.json)", (body) => [literalPart(body)]);
     expect(scan.unclosed).toBe(false);
     expect(scan.bodies[0]).toContain(".claude/state/active_task_graph.json");
   });
