@@ -39,28 +39,44 @@ missing-slot rejection names what the launcher left at its slot.**
 ### Tier 1: one run, one revision
 - **Typed admission.** `PiSpawnLifecyclePorts.admissionRevision` is an `EngineRevision`, parsed once from the loaded
   Runtime Revision. Every admitted batch is staged with the launch bridge as `{sessionId, toolCallId, admittedAt}`,
-  whether or not it has emission launches; the ledger claim is `staged-launches`. Emission readiness binds the same
-  `admittedAt`, so the untyped per-launch `revision` is gone.
+  whether or not it has emission launches; the ledger claim is `staged-launches`. `stage` takes the batch identity
+  once, from that admission: a staged emission launch carries only its slot and expectation, so no launch can name
+  another batch. Emission readiness binds the same `admittedAt`, so the untyped per-launch `revision` is gone.
+- **One dispatch state per batch.** The bridge keeps each batch's `BatchDispatchRevision`: `open {admittedAt}` until
+  a child is refused, then `refused {move, slots}`. The refused state reads its Admission Revision from the move
+  (`admissionRevisionOf`), so the batch holds one copy of it. `slots` (`RefusedSlots`) is a non-empty tuple of the
+  typed launch slots refused, each recorded once, so a refusal cannot name zero children. `checkout-moved` is minted
+  only by `checkoutMoveBetween(admittedAt, now)`, which returns no move for equal revisions.
 - **The guard is the resolve handshake.** For each child, just before it spawns the child, the launcher emits
   `resolve` on `loom:subagent-launch:v2` in the parent process. It does this for every child whose model it can name
   exactly, not only for emission children. For a child of a staged batch, the bridge (`pi/emission-launch-bridge.ts`)
-  answers with the pure `judgeChildDispatch` (`engine/src/core/checkout-move.ts`), observing the checkout through
-  `observeLoomCheckout`:
-  - the same revision: the child is admitted;
+  answers with the pure `judgeChildDispatch(batch, slot, observe)` (`engine/src/core/checkout-move.ts`), observing
+  the checkout through `observeLoomCheckout`:
+  - the same revision: the child is admitted (`{kind: "admitted"}`, which carries nothing);
   - another revision: `checkout-moved`, which names both revisions;
   - a checkout that cannot be hashed: `checkout-unreadable`, so the guard fails closed.
 
-  The first refusal is sticky. Each later child of the batch gets the same cause without another hash, even if the
-  checkout moves back.
+  A refusal is the batch's next dispatch state, with the child's slot added. The first refusal is sticky. Each later
+  child of the batch gets the same cause without another hash, even if the checkout moves back.
 - **One named cause.** The child is refused with
   `checkout moved: admitted at <X>, now <Y> — /reload and resume.`, followed by the exact `adopt-engine-revision`
   command. The launcher fails the child before spawn, so it runs no process and makes no model request.
-- **Retriable.** At `tool_result`, `dispatchPiSubagentStop` reads `dispatchRefusal` before the staged batch is
-  removed, then:
+- **Retriable.** At `tool_result`, `dispatchPiSubagentStop` calls the bridge's `settleToolCall`, which returns the
+  batch's refusal and drops the staged batch in one step, so no caller can read the refusal after the batch is gone.
+  `removeToolCall` remains only for rolling back an admission. The pure `disposeBatchSlots`
+  (`engine/src/core/slot-disposition.ts`) then gives every slot of the batch one disposition, and renders the cause
+  once:
+  - `refused-before-launch` for a slot the guard refused, whatever came back at its index;
+  - `settle` for a slot a result answers;
+  - `missing` for any other slot.
+
+  Each settlement step switches on that disposition. Settlement:
   - leads with `Loom refused N of M children of this batch before launch: <cause>`;
-  - leaves the refused slots out of the missing-result reconciliation;
-  - never captures, rejects or applies a refused slot's result, so its issued request keeps its authority;
-  - settles a refused implementation slot as unavailable, which spends no retry budget.
+  - leaves the refused slots out of the missing-result reconciliation and out of the shared-fault guess;
+  - never captures, rejects or applies a refused slot's result, so its issued request keeps its authority, and names
+    the slot with a cause-neutral notice that points at the batch notice;
+  - settles a refused implementation slot as unavailable, with `<agent> was refused before launch: <cause>`, which
+    spends no retry budget.
 
 ### Tier 2: the diagnostic
 - `piLauncherSignal` reads the raw slot into an ADT. The cases are:

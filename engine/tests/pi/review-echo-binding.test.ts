@@ -3,7 +3,7 @@
  * child is dispatched with must still carry the Task binding the wave
  * publication appends after the rendered task, because the capture matcher
  * re-derives that binding from the child's echoed task (pi/reserved-results.ts,
- * `classifyMissingReservedResults`). A canonical re-render that dropped the
+ * `reservedSlotsAnswered`). A canonical re-render that dropped the
  * binding line — here the wording drift that erased it — terminally rejects
  * every attempt-1 reviewer capture and forces a whole attempt-2 round
  * (fugue-dags wave-gate, 2026-11-18): the matcher's diagnostic names the slot
@@ -14,7 +14,7 @@
  * `parsePiSubagentResults` — never in the parser's own output shape.
  */
 import { describe, expect, it } from "vitest";
-import { classifyMissingReservedResults } from "../../../pi/reserved-results";
+import { missingReservedResultsOf } from "../fixtures/reserved-slot-dispositions";
 import {
   issuedTaskForDispatch,
   renderSpawnTaskText,
@@ -78,7 +78,7 @@ describe("the Pi extraction-only canonical re-render keeps the echo binding", ()
   });
 
   it("the capture matcher accepts a reserved T1 slot whose echo carries the canonical task", () => {
-    const missing = classifyMissingReservedResults([reservation], [result(issuedTask)], false);
+    const missing = missingReservedResultsOf([reservation], [result(issuedTask)], false);
     expect(missing.reviews).toEqual([]);
   });
 
@@ -86,7 +86,7 @@ describe("the Pi extraction-only canonical re-render keeps the echo binding", ()
     // The drifted echo PARSES fine — the rejection is the binding semantics
     // (`extractTaskId` finds no Task-ID token in the fresh render), not an
     // envelope shape rejection.
-    const missing = classifyMissingReservedResults([reservation], [result(unboundTask)], false);
+    const missing = missingReservedResultsOf([reservation], [result(unboundTask)], false);
     expect(missing.reviews).toHaveLength(1);
     expect(missing.reviews[0]?.index).toBe(0);
   });
@@ -100,7 +100,7 @@ describe("the Pi extraction-only canonical re-render keeps the echo binding", ()
     };
     expect(dispatchOf(issuedTask, licensed)).toMatchObject({ kind: "refused" });
     expect(dispatchOf(issuedRetry, licensed)).toEqual({ kind: "issued", task: issuedRetry });
-    const missing = classifyMissingReservedResults([retryReservation], [result(issuedRetry)], false);
+    const missing = missingReservedResultsOf([retryReservation], [result(issuedRetry)], false);
     expect(missing.reviews).toEqual([]);
   });
 
@@ -111,7 +111,7 @@ describe("the Pi extraction-only canonical re-render keeps the echo binding", ()
     });
     expect(standaloneDispatch).toEqual({ kind: "issued", task: standaloneRendered });
     expect(standaloneRendered.startsWith("LOOM_REVIEW_CONTEXT: standalone\n")).toBe(true);
-    const missing = classifyMissingReservedResults([reservation], [result(standaloneRendered)], false);
+    const missing = missingReservedResultsOf([reservation], [result(standaloneRendered)], false);
     expect(missing.reviews).toEqual([]);
   });
 });

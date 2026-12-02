@@ -42,7 +42,6 @@ import {
   type EmissionStartupExpectation,
   type ReadinessReport,
 } from "../../../pi/emission-readiness-gate";
-import type { PiEmissionLaunchExpectation } from "../../../pi/emission-launch-bridge";
 import type { PiEmissionReadinessRegistration } from "../../../pi/emission-readiness";
 import {
   actOnGateVerdict,
@@ -91,6 +90,7 @@ import { cellSchemaDigest, JUDGE_V1_CELL, REVIEWER_V2_CELL, type RegistryCell } 
 import {
   bridgeLaunchExpectation,
   issuedLaunchDirective,
+  type FixtureLaunch,
 } from "../fixtures/emission-launch-port";
 
 const PRODUCTION_EXTENSION_PATH = join(repoRoot, "pi", "extension.ts");
@@ -351,7 +351,7 @@ type ShippedVerifierRun = Readonly<{
 const runShippedVerifier = (label: string, admittedAt: EngineRevision): Promise<ShippedVerifierRun> =>
   withBarrierResources(`loom-emission-startup-t5-shipped-${label}-`, async ({ server, tmp, adopt }) => {
     const staged = bridgeLaunchExpectation(JUDGE_V1_CELL, `tool-call-shipped-${label}`, { kind: "single", index: 0 });
-    const launch: PiEmissionLaunchExpectation = Object.freeze({
+    const launch: FixtureLaunch = Object.freeze({
       ...staged,
       expectation: Object.freeze({
         ...staged.expectation,

@@ -11,10 +11,10 @@
 import { describe, expect, it } from "vitest";
 import {
   alignPiImplementationAuthorities,
-  classifyMissingReservedResults,
   unrecordableMissingEvidenceDiagnostic,
   type ReservedResultItem,
 } from "../../pi/reserved-results";
+import { missingReservedResultsOf } from "./fixtures/reserved-slot-dispositions";
 import {
   createImplementationAttemptAuthority,
   parseIsoInstant,
@@ -83,7 +83,7 @@ describe("classifyMissingReservedResults", () => {
     it("reports every unmatched slot as a missing run result and claims no gate evidence", () => {
       const items = [item(), item({ agentType: "silent-failure-hunter" })];
 
-      const missing = classifyMissingReservedResults(items, [returned("code-reviewer")], true);
+      const missing = missingReservedResultsOf(items, [returned("code-reviewer")], true);
 
       expect(missing.runResults.map((m) => m.index)).toEqual([1]);
       expect(missing.reviews).toEqual([]);
@@ -93,7 +93,7 @@ describe("classifyMissingReservedResults", () => {
     it("reports nothing when every slot reported", () => {
       const items = [item(), item({ agentType: "spec-check-invoker", taskId: null })];
 
-      const missing = classifyMissingReservedResults(
+      const missing = missingReservedResultsOf(
         items,
         [returned("code-reviewer"), returned("spec-check-invoker")],
         true,
@@ -105,7 +105,7 @@ describe("classifyMissingReservedResults", () => {
 
   describe("a batch NOT bound to an orchestration run", () => {
     it("reports a missing reviewer as missing review evidence, never as a run result", () => {
-      const missing = classifyMissingReservedResults([item()], [], false);
+      const missing = missingReservedResultsOf([item()], [], false);
 
       expect(missing.reviews.map((m) => m.item.agentType)).toEqual(["code-reviewer"]);
       expect(missing.runResults).toEqual([]);
@@ -114,27 +114,27 @@ describe("classifyMissingReservedResults", () => {
     it("reports a missing spec-check separately from reviewers", () => {
       const items = [item(), item({ agentType: "spec-check-invoker" })];
 
-      const missing = classifyMissingReservedResults(items, [], false);
+      const missing = missingReservedResultsOf(items, [], false);
 
       expect(missing.reviews.map((m) => m.index)).toEqual([0]);
       expect(missing.specChecks.map((m) => m.index)).toEqual([1]);
     });
 
     it("ignores a standalone slot — it owns no task-graph evidence to invalidate", () => {
-      const missing = classifyMissingReservedResults([item({ kind: "standalone" })], [], false);
+      const missing = missingReservedResultsOf([item({ kind: "standalone" })], [], false);
 
       expect(missing.reviews).toEqual([]);
       expect(missing.specChecks).toEqual([]);
     });
 
     it("ignores a reviewer with no task id — there is no task to record the failure against", () => {
-      const missing = classifyMissingReservedResults([item({ taskId: null })], [], false);
+      const missing = missingReservedResultsOf([item({ taskId: null })], [], false);
 
       expect(missing.reviews).toEqual([]);
     });
 
     it("ignores a non-review, non-spec-check agent", () => {
-      const missing = classifyMissingReservedResults(
+      const missing = missingReservedResultsOf(
         [item({ agentType: "code-implementer-agent", kind: "implementation" })],
         [],
         false,
@@ -147,25 +147,25 @@ describe("classifyMissingReservedResults", () => {
 
   describe("what counts as 'the result arrived'", () => {
     it("treats a result from the WRONG agent as an absence — position alone does not prove reporting", () => {
-      const missing = classifyMissingReservedResults([item()], [returned("silent-failure-hunter")], false);
+      const missing = missingReservedResultsOf([item()], [returned("silent-failure-hunter")], false);
 
       expect(missing.reviews.map((m) => m.index)).toEqual([0]);
     });
 
     it("matches a namespaced agent name against the bare reserved type", () => {
-      const missing = classifyMissingReservedResults([item()], [returned("loom:code-reviewer")], false);
+      const missing = missingReservedResultsOf([item()], [returned("loom:code-reviewer")], false);
 
       expect(missing.reviews).toEqual([]);
     });
 
     it("treats a matching reviewer for the wrong Task as missing reserved evidence", () => {
-      const missing = classifyMissingReservedResults([item()], [returned("code-reviewer", "T2")], false);
+      const missing = missingReservedResultsOf([item()], [returned("code-reviewer", "T2")], false);
 
       expect(missing.reviews).toEqual([{ item: item(), index: 0 }]);
     });
 
     it("requires the reserved Task identity for Task-bound run reviewers too", () => {
-      const missing = classifyMissingReservedResults([item()], [returned("code-reviewer", "T2")], true);
+      const missing = missingReservedResultsOf([item()], [returned("code-reviewer", "T2")], true);
 
       expect(missing.runResults).toEqual([{ item: item(), index: 0 }]);
     });
@@ -183,7 +183,7 @@ describe("classifyMissingReservedResults", () => {
       ["a matching-agent envelope with no messages", { agent: "code-reviewer", task: "Task: T1", exitCode: 0 }],
       ["a matching-agent envelope with an invalid stop reason", { ...returned("code-reviewer"), stopReason: 7 }],
     ])("treats %s as an absence rather than trusting the slot", (_label, raw) => {
-      const missing = classifyMissingReservedResults([item()], [raw], false);
+      const missing = missingReservedResultsOf([item()], [raw], false);
 
       expect(missing.reviews.map((m) => m.index)).toEqual([0]);
     });
@@ -192,7 +192,7 @@ describe("classifyMissingReservedResults", () => {
       const items = [item(), item({ agentType: "silent-failure-hunter" })];
 
       // Position 0 is absent; position 1 holds the SECOND reviewer's result.
-      const missing = classifyMissingReservedResults(
+      const missing = missingReservedResultsOf(
         items,
         [undefined, returned("silent-failure-hunter")],
         false,
@@ -203,7 +203,7 @@ describe("classifyMissingReservedResults", () => {
   });
 
   it("returns frozen results — a caller cannot mutate the classification it was handed", () => {
-    const missing = classifyMissingReservedResults([item()], [], false);
+    const missing = missingReservedResultsOf([item()], [], false);
 
     expect(Object.isFrozen(missing)).toBe(true);
     expect(Object.isFrozen(missing.reviews)).toBe(true);

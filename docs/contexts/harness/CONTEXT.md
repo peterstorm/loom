@@ -35,7 +35,7 @@ The **Runtime Revision** a Pi spawn batch was admitted at: the extension's loade
 _Avoid_: Current revision, child revision, the loaded revision (once the checkout can have moved)
 
 **Checkout Move**:
-The one named cause a Pi batch's dispatch guard refuses its remaining children with: the checkout hashes to a revision other than the batch's **Admission Revision** (`checkout-moved`, naming both), or cannot be hashed (`checkout-unreadable`). It is sticky for the batch. Its refused children keep their attempts and issued requests retriable; the recovery is /reload, then `adopt-engine-revision` for a pinned graph (ADR-0121).
+The one named cause a Pi batch's dispatch guard refuses its remaining children with: the checkout hashes to a revision other than the batch's **Admission Revision** (`checkout-moved`, naming both), or cannot be hashed (`checkout-unreadable`). It is sticky for the batch, which records each refused slot once. At settlement every refused slot is disposed as refused before launch, never settled or reconciled as missing, so its attempt and issued request stay retriable; the recovery is /reload, then `adopt-engine-revision` for a pinned graph (ADR-0121).
 _Avoid_: Revision drift (for the batch-level cause), absent or unusable result, readiness failure
 
 **Engine Store**:

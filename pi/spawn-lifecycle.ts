@@ -462,8 +462,6 @@ async function reserveFromLedger(
         throw new Error(`Pi emission spawn item ${state.slot + 1} lost its final child task`);
       }
       return [Object.freeze({
-        sessionId: safeSessionId,
-        toolCallId,
         slot: piSubagentLaunchSlot(event.input, state.slot),
         agent: state.admission.item.agent,
         task: finalTask,

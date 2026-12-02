@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { engineRevisionOf } from "../../src/core/engine-revision-pin";
+import { checkoutMoveBetween, type BatchDispatchRefusal, type RefusedSlots } from "../../src/core/checkout-move";
 import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -137,20 +138,29 @@ describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#22
     messages: [],
   });
 
-  it("names the one cause once, before settlement removes the staged batch, in place of a guess per child", async () => {
+  const move = checkoutMoveBetween(ADMITTED, MOVED);
+  if (move === null) throw new Error("the fixture revisions differ");
+  const parallelSlot = (index: number) => Object.freeze({ kind: "parallel" as const, index });
+  const refusalOf = (slots: RefusedSlots): BatchDispatchRefusal => Object.freeze({ kind: "refused" as const, move, slots });
+  const okResult = Object.freeze({
+    agent: "code-reviewer",
+    task: "review",
+    exitCode: 0,
+    messages: [{ role: "assistant", content: [{ type: "text", text: "no findings" }] }],
+  });
+
+  /** Settle a two-reviewer ad-hoc batch whose guard refused `refusal`'s slots,
+   *  over `results`; returns the response, the stderr and every bridge call. */
+  const settleRefusedBatch = async (refusal: BatchDispatchRefusal, results: readonly unknown[]) => {
     const rosterIds = [agentIdOf("pi-refused-roster-0"), agentIdOf("pi-refused-roster-1")];
     const parentSessions = await parentSessionsHoldingActive(owner, toolCallId, reviewerReservationNaming(owner, rosterIds, null));
     const calls: string[] = [];
-    const refusal = Object.freeze({
-      move: Object.freeze({ kind: "checkout-moved" as const, admittedAt: ADMITTED, now: MOVED }),
-      slots: Object.freeze([{ kind: "parallel" as const, index: 0 }, { kind: "parallel" as const, index: 1 }]),
-    });
     const ports: PiSubagentStopPorts = {
       parentSessions,
       emissionLaunchBridge: {
         ...inertEmissionLaunchBridge,
-        dispatchRefusal: (_session, call) => {
-          calls.push(`dispatchRefusal:${call}`);
+        settleToolCall: (_session, call) => {
+          calls.push(`settleToolCall:${call}`);
           return refusal;
         },
         removeToolCall: (_session, call) => { calls.push(`removeToolCall:${call}`); },
@@ -170,24 +180,46 @@ describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#22
           toolCallId,
           input: {},
           content: [],
-          details: { mode: "parallel", results: [refusedResult, refusedResult] },
+          details: { mode: "parallel", results },
           isError: true,
         } as unknown as ToolResultEvent,
         { sessionManager: { getSessionId: () => owner } },
         ports,
       );
-      const text = JSON.stringify(response);
-      const headline = `Loom refused 2 of 2 children of this batch before launch: checkout moved: admitted at ${ADMITTED}, now ${MOVED} — /reload and resume`;
-      expect(text.split(headline)).toHaveLength(2);
-      expect(text).toContain("adopt-engine-revision");
-      // No per-child "absent or unusable", and no generic shared-fault guess.
-      expect(text).not.toContain("absent or unusable");
-      expect(stderr.join("")).not.toContain("slots in this batch failed");
-      expect(stderr.join("")).toContain("code-reviewer[1] was refused before launch for the batch's checkout move");
+      return { text: JSON.stringify(response), stderr: stderr.join(""), calls };
     } finally {
       spy.mockRestore();
     }
-    expect(calls).toEqual([`dispatchRefusal:${toolCallId}`, `removeToolCall:${toolCallId}`]);
+  };
+
+  it("names the one cause once, in place of a guess per child, settling the batch in one bridge step", async () => {
+    const { text, stderr, calls } = await settleRefusedBatch(
+      refusalOf([parallelSlot(0), parallelSlot(1)]),
+      [refusedResult, refusedResult],
+    );
+    const headline = `Loom refused 2 of 2 children of this batch before launch: checkout moved: admitted at ${ADMITTED}, now ${MOVED} — /reload and resume`;
+    expect(text.split(headline)).toHaveLength(2);
+    expect(text).toContain("adopt-engine-revision");
+    // No per-child "absent or unusable", and no generic shared-fault guess.
+    expect(text).not.toContain("absent or unusable");
+    expect(stderr).not.toContain("slots in this batch failed");
+    expect(stderr).toContain("code-reviewer[1] was refused before launch by the batch's dispatch guard");
+    // Settlement drops the staged batch and takes its refusal in one call; the
+    // admission-rollback removal is never used.
+    expect(calls).toEqual([`settleToolCall:${toolCallId}`]);
     expect(fsSessionRegistry.readActiveRoster(owner)).toEqual([]);
+  });
+
+  it("settles the #226 shape, an admitted child then a refused one: the first is processed, the second only named", async () => {
+    const { text, stderr } = await settleRefusedBatch(refusalOf([parallelSlot(1)]), [okResult, refusedResult]);
+    expect(text).toContain(`Loom refused 1 of 2 children of this batch before launch: checkout moved: admitted at ${ADMITTED}`);
+    // Slot 0 reached result processing (an ad-hoc batch's settle route) exactly
+    // once; slot 1 did not, and is only named as refused.
+    expect(stderr.split("ad-hoc code-reviewer completion")).toHaveLength(2);
+    expect(stderr).toContain("code-reviewer[1] was refused before launch by the batch's dispatch guard");
+    expect(stderr).not.toContain("code-reviewer[0] was refused");
+    // The refused slot is neither reconciled as missing nor rejected.
+    expect(text).not.toContain("absent or unusable");
+    expect(text).not.toContain("missing or mismatched");
   });
 });

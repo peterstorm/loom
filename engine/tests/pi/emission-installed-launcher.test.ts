@@ -28,10 +28,9 @@ import loomPiExtension from "../../../pi/extension";
 import {
   LOOM_SUBAGENT_LAUNCH_CHANNEL,
   registerPiEmissionLaunchBridge,
-  type PiEmissionLaunchExpectation,
   type PiSubagentLaunchEventBus,
-  type PiSubagentLaunchSlot,
 } from "../../../pi/emission-launch-bridge";
+import type { PiSubagentLaunchSlot } from "../../src/core/pi-launch-slot";
 import { LOOM_EMISSION_BINDING_ENV } from "../../../pi/emission-tool";
 import type { PiIssuedReviewRouteQualifier } from "../../../pi/review-run-authority";
 import { buildReviewerContextPacket, encodeByteSection } from "../../src/core/context-packets";
@@ -54,6 +53,7 @@ import {
   NoEventBusFakePi,
   steadyCheckout,
   SynchronousEventBus,
+  type FixtureLaunch,
 } from "../fixtures/emission-launch-port";
 import { value } from "../fixtures/parse-result";
 
@@ -824,7 +824,7 @@ describe("native installed subagent launcher integration", { timeout: 20_000 }, 
     const routingSnapshot = emptyRoutingSnapshot(installed, "installed-launch-test");
     const ambientBinding = process.env[LOOM_EMISSION_BINDING_ENV];
 
-    const run = (launch: PiEmissionLaunchExpectation) => runInstalledAgent(installed, bus, agent, routingSnapshot, {
+    const run = (launch: FixtureLaunch) => runInstalledAgent(installed, bus, agent, routingSnapshot, {
       cwd: repoRoot,
       task: launch.task,
       sessionId: launch.sessionId,

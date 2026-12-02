@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 650 src files / ~178.4k lines TS; `engine/tests/` holds 999 TS files / ~276.8k lines (fixtures and helpers included), of which 874 test files are executed (850 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 652 src files / ~178.5k lines TS; `engine/tests/` holds 1001 TS files / ~277.4k lines (fixtures and helpers included), of which 875 test files are executed (851 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.9k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
@@ -181,11 +181,14 @@ Fail-closed on crash.
   child just before it starts, re-hashes the checkout through `core/checkout-move.ts`. On
   a difference it refuses that child and every later child of the batch with one
   **Checkout Move** (`checkout moved: admitted at X, now Y — /reload and resume`, plus the
-  adoption recovery). Refused children are neither captured nor rejected: an
-  implementation attempt settles as unavailable, and an issued request keeps its
-  authority. Every other missing-slot rejection now carries what the launcher left at
-  the slot (`errorMessage`, `stopReason`, `exitCode`), and a batch rejected whole is named
-  once as a shared-infrastructure signature. Claude Code has no such gap: its admission
+  adoption recovery). At `tool_result` the bridge's `settleToolCall` hands the batch's
+  refusal over as it drops the batch, and `core/slot-disposition.ts` disposes every
+  slot once (`refused-before-launch`, `settle` or `missing`). Refused children are
+  neither captured nor rejected: an implementation attempt settles as unavailable,
+  and an issued request keeps its authority. Every other missing-slot rejection now
+  carries what the launcher left at the slot (`errorMessage`, `stopReason`,
+  `exitCode`), and a batch rejected whole is named once as a shared-infrastructure
+  signature. Claude Code has no such gap: its admission
   runs per Task call, and its hooks run the pinned engine.
 
 ### 4.2 The spawn gates (PreToolUse on `Task|Agent|subagent`)
@@ -1045,8 +1048,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **874 executed test files / ~276.8k lines** — 850 under `engine/tests/` (999 TS files there
-  including fixtures and helpers; core 336 test files, handlers 194, pi 52,
+- **875 executed test files / ~277.4k lines** — 851 under `engine/tests/` (1001 TS files there
+  including fixtures and helpers; core 337 test files, handlers 194, pi 52,
   linter 47, orchestration 40, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).

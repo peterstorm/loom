@@ -17,8 +17,8 @@ import { stripNamespace } from "../engine/src/utils/strip-namespace";
 import { type TaskExecutionSpawn } from "../engine/src/core/validate-task-execution";
 import type { ImplementationAttemptAuthority } from "../engine/src/core/implementation-completion";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
+import type { SlotDisposition } from "../engine/src/core/slot-disposition";
 import {
-  parsePiSubagentResults,
   renderPiLauncherSignal,
   type PiLauncherSignal,
   type PiSubagentResultEntry,
@@ -100,19 +100,22 @@ export type MissingReservedResults<T extends ReservedResultItem> = Readonly<{
 }>;
 
 /**
- * Whether the parsed result at this batch position proves the reserved slot
- * arrived. Agent identity is always exact; a Task-bound reviewer must also name
- * the reserved Task. Wrong-Task review evidence is an absence for this slot so
- * the shell durably reconciles its missing evidence instead of stranding it.
+ * Whether the parsed result at each reserved slot's batch position proves the
+ * slot arrived, by position: the `answered` input of the slot dispositions
+ * (`disposeBatchSlots`). Agent identity is always exact; a Task-bound reviewer
+ * must also name the reserved Task. Wrong-Task review evidence is an absence
+ * for this slot so the shell durably reconciles its missing evidence instead
+ * of stranding it.
  */
-function returnedResultMatchesReservation(
+export function reservedSlotsAnswered(
+  items: readonly ReservedResultItem[],
   entries: readonly PiSubagentResultEntry[],
-  index: number,
-  item: ReservedResultItem,
-): boolean {
-  const entry = entries[index];
-  if (entry?.ok !== true || stripNamespace(entry.result.agent) !== item.agentType) return false;
-  return !REVIEW_SUB_AGENTS.has(item.agentType) || item.taskId === null || extractTaskId(entry.result.task) === item.taskId;
+): readonly boolean[] {
+  return Object.freeze(items.map((item, index) => {
+    const entry = entries[index];
+    if (entry?.ok !== true || stripNamespace(entry.result.agent) !== item.agentType) return false;
+    return !REVIEW_SUB_AGENTS.has(item.agentType) || item.taskId === null || extractTaskId(entry.result.task) === item.taskId;
+  }));
 }
 
 /**
@@ -136,24 +139,20 @@ export function unrecordableMissingEvidenceDiagnostic(args: Readonly<{
     "no TaskGraph was active at spawn";
 }
 
-const NO_REFUSED_SLOTS: ReadonlySet<number> = new Set();
-
 /**
- * Every reserved slot whose result is absent or does not answer for it, by
- * category. A slot the batch's own dispatch guard refused before launch
- * (`dispatchRefusedSlots`, loom#226) is never one of them: the parent knows
- * why it has no result, and its attempt and request stay retriable.
+ * Every reserved slot whose disposition is `missing`, by category. A slot the
+ * batch's own dispatch guard refused before launch is `refused-before-launch`
+ * (loom#226), never missing: the parent knows why it has no result, and its
+ * attempt and request stay retriable.
  */
 export function classifyMissingReservedResults<T extends ReservedResultItem>(
   items: readonly T[],
-  rawResults: readonly unknown[],
+  dispositions: readonly SlotDisposition[],
   orchestrationRunBound: boolean,
-  dispatchRefusedSlots: ReadonlySet<number> = NO_REFUSED_SLOTS,
 ): MissingReservedResults<T> {
-  const entries = parsePiSubagentResults(rawResults);
   const missing = (predicate: (item: T) => boolean): readonly MissingReservedResult<T>[] =>
     Object.freeze(items.flatMap((item, index) =>
-      !dispatchRefusedSlots.has(index) && predicate(item) && !returnedResultMatchesReservation(entries, index, item)
+      dispositions[index].kind === "missing" && predicate(item)
         ? [Object.freeze({ item, index })]
         : []));
 

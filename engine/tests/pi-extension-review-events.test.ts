@@ -21,6 +21,8 @@ import { parseAgentRequestAuthority, parseStoredAgentRequestAuthority } from "..
 import { DESKTOP_VLLM_ROUTE, lowerModelProfile, recordedProfileBindings, resolveModelProfile } from "../src/core/model-profiles";
 import { fixturePiAgentDirectory } from "./fixtures/fixture-pi-agent-directory";
 import { advertiseInstalledLaunchPort, SynchronousEventBus } from "./fixtures/emission-launch-port";
+import { LOOM_SUBAGENT_LAUNCH_CHANNEL, type PiCheckoutObserver } from "../../pi/emission-launch-bridge";
+import { engineRevisionOf } from "../src/core/engine-revision-pin";
 import { parseTaskGraph } from "../src/state-manager";
 import { observeTaskGraphProjectBoundary } from "../src/config";
 import { executingGraphFixture, graphFixture, observedEvidence, protectedGraphFixture, taskFixture } from "./fixtures/task-lifecycle";
@@ -93,6 +95,42 @@ const extension = async (runtime: "no-event-bus" | "emission-capable" = "no-even
   const pi = runtime === "emission-capable" ? new EmissionCapableFakePi() : new FakePi();
   module.default(pi as never);
   return pi;
+};
+
+/**
+ * An emission-capable Pi runtime whose dispatch guard reads the checkout
+ * through `observeCheckout` instead of hashing the package root, so a test
+ * can move the checkout between a batch's admission and its children's start.
+ */
+const extensionObservingCheckout = async (observeCheckout: PiCheckoutObserver): Promise<EmissionCapableFakePi> => {
+  const extensionSpecifier = "../../pi/extension.ts";
+  const module = await import(/* @vite-ignore */ extensionSpecifier) as {
+    default: (pi: unknown, startupSweeps: undefined, qualifyRoute: undefined, observe: PiCheckoutObserver) => void;
+  };
+  const pi = new EmissionCapableFakePi();
+  module.default(pi as never, undefined, undefined, observeCheckout);
+  return pi;
+};
+
+/** The launcher's resolve for one child of a batch, as the installed launcher
+ *  emits it just before the child starts; returns the parent's reply. */
+const resolveChild = (
+  pi: EmissionCapableFakePi,
+  child: Readonly<{ sessionId: string; toolCallId: string; index: number; agent: string; task: string }>,
+): unknown => {
+  const replies: unknown[] = [];
+  pi.events.emit(LOOM_SUBAGENT_LAUNCH_CHANNEL, {
+    kind: "resolve",
+    sessionId: child.sessionId,
+    toolCallId: child.toolCallId,
+    slot: { kind: "parallel", index: child.index },
+    agent: child.agent,
+    task: child.task,
+    cwd: ROOT,
+    effectiveModel: { provider: "desktop-vllm", id: "glm-5.3-flash-spark-tp2-v14" },
+    respond: (reply: unknown) => { replies.push(reply); },
+  });
+  return replies.at(-1) ?? { kind: "not-admitted" };
 };
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -4577,6 +4615,124 @@ describe("Pi extension review tool_result integration", () => {
       else process.env.LOOM_STATE_PATH = previous;
       rmSync(outsideRoot, { recursive: true, force: true });
     }
+  });
+
+  /**
+   * loom#226 through the real extension: a batch is admitted at the loaded
+   * Admission Revision, the checkout moves, and the launcher's resolve for a
+   * later child is refused by the dispatch guard. Settlement leaves that slot
+   * retriable: an implementation is released as unavailable under the batch's
+   * one cause, spending no retry budget, and an admitted sibling still settles
+   * from its own result.
+   */
+  describe("a child the dispatch guard refused before launch", () => {
+    const admitted = engineRevisionOf(captureLoomRuntimeIdentity(ROOT).revision);
+    const moved = engineRevisionOf(`sha256:${"9".repeat(64)}`);
+    const implementerTask = (taskId: string) => `Task ID: ${taskId}\nUse the code-implementer skill. Implement and test.`;
+
+    /** A checkout at the Admission Revision until the test moves it. */
+    const movableCheckout = () => {
+      const state = { revision: admitted };
+      const observe: PiCheckoutObserver = () => ({ kind: "observed", revision: state.revision });
+      return { state, observe };
+    };
+
+    const planned = (planName: string, taskIds: readonly string[]) => {
+      const planPath = join(temp, planName);
+      writeFileSync(planPath, "# Plan\n");
+      writeState({
+        ...initialGraph(),
+        phase_artifacts: { architecture: planPath },
+        skipped_phases: ["plan-alignment"],
+        plan_file: planPath,
+        tasks: taskIds.map((id, index) => ({ ...initialGraph().tasks[0], id, file_list: [["pi/extension.ts", "README.md"][index] ?? `docs/${id}.md`] })),
+      });
+    };
+
+    it("releases a refused implementation as unavailable under the checkout move, spending no retry budget", async () => {
+      planned("dispatch-refused-implementation-plan.md", ["T1"]);
+      const checkout = movableCheckout();
+      const pi = await extensionObservingCheckout(checkout.observe);
+      const session = "019fca39-f989-7510-8e62-50dadbcad4d1";
+      const toolCallId = "call-dispatch-refused-implementation";
+      const context = { cwd: ROOT, sessionManager: { getSessionId: () => session } };
+      expect(await pi.emit("tool_call", {
+        toolName: "subagent", toolCallId,
+        input: { agentScope: "user", tasks: [{ agent: "code-implementer-agent", task: implementerTask("T1") }] },
+      }, context)).toEqual([undefined]);
+      const retryCountAtAdmission = JSON.parse(readFileSync(statePath, "utf8")).tasks[0].retry_count;
+
+      checkout.state.revision = moved;
+      expect(resolveChild(pi, { sessionId: session, toolCallId, index: 0, agent: "code-implementer-agent", task: implementerTask("T1") }))
+        .toMatchObject({ kind: "refused", reason: expect.stringContaining(`checkout moved: admitted at ${admitted}, now ${moved}`) });
+
+      const responses = await pi.emit("tool_result", {
+        toolName: "subagent", toolCallId, content: [], isError: true,
+        details: { mode: "parallel", results: [{
+          agent: "code-implementer-agent", task: implementerTask("T1"), exitCode: 1, stopReason: "error",
+          errorMessage: "Loom subagent launch was refused: checkout moved", messages: [],
+        }] },
+      }, context);
+
+      expect(JSON.stringify(responses)).toContain(`Loom refused 1 of 1 children of this batch before launch: checkout moved: admitted at ${admitted}`);
+      const state = JSON.parse(readFileSync(statePath, "utf8"));
+      expect(state.executing_tasks).toEqual([]);
+      expect(state.tasks[0]).toMatchObject({
+        status: "pending",
+        implementation_attempt_history: [{ transition: "infrastructure-blocked", consumesSemanticAttempt: false }],
+      });
+      expect(state.tasks[0].retry_count).toBe(retryCountAtAdmission);
+      expect(JSON.stringify(state.tasks[0])).toContain("code-implementer-agent was refused before launch: checkout moved");
+    });
+
+    it("settles the #226 shape, an admitted child then a refused one, each from its own disposition", async () => {
+      planned("dispatch-refused-partial-batch-plan.md", ["T1", "T2"]);
+      const checkout = movableCheckout();
+      const pi = await extensionObservingCheckout(checkout.observe);
+      const session = "019fca39-f989-7510-8e62-50dadbcad4d2";
+      const toolCallId = "call-dispatch-refused-partial-batch";
+      const context = { cwd: ROOT, sessionManager: { getSessionId: () => session } };
+      expect(await pi.emit("tool_call", {
+        toolName: "subagent", toolCallId,
+        input: {
+          agentScope: "user",
+          tasks: ["T1", "T2"].map((taskId) => ({ agent: "code-implementer-agent", task: implementerTask(taskId) })),
+        },
+      }, context)).toEqual([undefined]);
+
+      // T1's child starts before the move and is left to the launcher; T2's after.
+      expect(resolveChild(pi, { sessionId: session, toolCallId, index: 0, agent: "code-implementer-agent", task: implementerTask("T1") }))
+        .toEqual({ kind: "not-admitted" });
+      checkout.state.revision = moved;
+      expect(resolveChild(pi, { sessionId: session, toolCallId, index: 1, agent: "code-implementer-agent", task: implementerTask("T2") }))
+        .toMatchObject({ kind: "refused" });
+
+      const responses = await pi.emit("tool_result", {
+        toolName: "subagent", toolCallId, content: [], isError: true,
+        details: { mode: "parallel", results: [
+          { agent: "code-implementer-agent", task: implementerTask("T1"), exitCode: 0, messages: [] },
+          {
+            agent: "code-implementer-agent", task: implementerTask("T2"), exitCode: 1, stopReason: "error",
+            errorMessage: "Loom subagent launch was refused: checkout moved", messages: [],
+          },
+        ] },
+      }, context);
+
+      expect(JSON.stringify(responses)).toContain("Loom refused 1 of 2 children of this batch before launch: checkout moved");
+      const state = JSON.parse(readFileSync(statePath, "utf8"));
+      expect(state.executing_tasks).toEqual([]);
+      const [t1, t2] = ["T1", "T2"].map((id) => state.tasks.find((task: { id: string }) => task.id === id));
+      // T1 reached result application from its own (reportless) result, which
+      // spends its semantic attempt, never settled under the batch's refusal.
+      expect(t1).toMatchObject({ status: "pending", implementation_attempt_history: [{ transition: "retry-required" }] });
+      expect(JSON.stringify(t1)).not.toContain("refused before launch");
+      // T2 is released under the one cause, still retriable.
+      expect(t2).toMatchObject({
+        status: "pending",
+        implementation_attempt_history: [{ transition: "infrastructure-blocked", consumesSemanticAttempt: false }],
+      });
+      expect(JSON.stringify(t2)).toContain("code-implementer-agent was refused before launch: checkout moved");
+    });
   });
 
   it("infrastructure-settles same-agent reordered results against their exact reserved slots", async () => {

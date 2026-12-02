@@ -43,12 +43,8 @@ import {
 } from "../engine/src/core/orchestration-contract";
 import { piEmissionCallFrames, piResultFinalPayloadCandidates } from "./transcript-adapter";
 import type { PiSubagentResultEntry } from "./subagent-result-batch";
-import {
-  exactFields,
-  parsePiSubagentLaunchSlot,
-  sameLaunchSlot,
-  type PiSubagentLaunchSlot,
-} from "./emission-launch-bridge";
+import { exactFields, parsePiSubagentLaunchSlot } from "./emission-launch-bridge";
+import { sameLaunchSlot, type PiSubagentLaunchSlot } from "../engine/src/core/pi-launch-slot";
 import {
   authenticatePiIssuedReviewRequest,
   piRequestCorrelation,

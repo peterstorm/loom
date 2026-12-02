@@ -73,7 +73,7 @@ export async function parentSessionsHoldingActive(
 export const inertEmissionLaunchBridge: PiEmissionLaunchBridge = Object.freeze({
   probe: () => ({ kind: "available" as const }),
   stage: () => ({ ok: true as const }),
-  dispatchRefusal: () => null,
+  settleToolCall: () => null,
   removeToolCall: () => undefined,
   removeSession: () => undefined,
 });

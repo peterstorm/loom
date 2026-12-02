@@ -16,10 +16,10 @@ import {
 } from "../../../pi/subagent-result-batch";
 import {
   allRunResultsRejectedNote,
-  classifyMissingReservedResults,
   missingRunResultDiagnostics,
   type ReservedResultItem,
 } from "../../../pi/reserved-results";
+import { checkoutMoveRefusalOf, missingReservedResultsOf } from "../fixtures/reserved-slot-dispositions";
 
 const CHECKOUT_KILL = "Emission readiness refused: the child reports revision sha256:bbbb, not the issued sha256:aaaa";
 const killed = {
@@ -134,9 +134,9 @@ describe("classifyMissingReservedResults leaves slots its own dispatch guard ref
 
   it("never reconciles a refused slot as missing, under run authority or not", () => {
     const items = [item("code-reviewer"), item("code-simplifier"), item("spec-check-invoker")];
-    const runBound = classifyMissingReservedResults(items, [], true, new Set([0, 2]));
+    const runBound = missingReservedResultsOf(items, [], true, checkoutMoveRefusalOf([0, 2]));
     expect(runBound.runResults.map(({ index }) => index)).toEqual([1]);
-    const graphBound = classifyMissingReservedResults(items, [], false, new Set([0, 1, 2]));
+    const graphBound = missingReservedResultsOf(items, [], false, checkoutMoveRefusalOf([0, 1, 2]));
     expect(graphBound.reviews).toEqual([]);
     expect(graphBound.specChecks).toEqual([]);
   });
