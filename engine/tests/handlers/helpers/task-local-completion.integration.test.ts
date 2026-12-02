@@ -117,6 +117,29 @@ describe("Task-local completion observation shell", () => {
     expect(observed.attributedAttemptChangedPaths).toEqual(["src/a.ts"]);
   });
 
+  // architecture-tech-lead-1 (ADR-0116): a write the transcript spells through
+  // a symlinked alias of the repository is the Task's write to that file,
+  // not out-of-scope evidence and not an unsafe path.
+  it("credits a write evidenced through a symlinked alias of the repository to the Task", () => {
+    const fixture = repository();
+    const aliasParent = canonicalTempDir("loom-task-local-alias-");
+    roots.push(aliasParent);
+    const alias = join(aliasParent, "repository");
+    symlinkSync(fixture.root, alias, "dir");
+    writeFileSync(join(fixture.root, "src/a.ts"), "export const a = 2;\n");
+    const observed = observeTaskLocalCompletion({
+      repositoryRoot: fixture.root,
+      task: fixture.task,
+      authority: fixture.authority,
+      parserModifiedPaths: [join(alias, "src/a.ts")],
+      parserPathLabel: "test transcript paths",
+      siblingOwnedPaths: [],
+      engineSkeletons: [],
+    });
+    expect(observed.byteScope).toEqual({ kind: "accepted" });
+    expect(observed.attributedAttemptChangedPaths).toEqual(["src/a.ts"]);
+  });
+
   it("keeps a foreign transcript path semantic even when it names an existing file", () => {
     const fixture = repository();
     const observed = observeTaskLocalCompletion({

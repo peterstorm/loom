@@ -31,12 +31,14 @@ import { consumePiWriteGrant, isPhaseGrantTaskId } from "./write-grant";
 import type { CallerWriteMode } from "../engine/src/core/block-direct-edits";
 import { callerWriteModeOf } from "../engine/src/handlers/attestation-mode";
 import { StateManager } from "../engine/src/state-manager";
+import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import { cleanupFailureSuffix, runPiCleanupActions } from "./cleanup-actions";
 import type { DurableSpawnClaims, RosterClaim } from "./spawn-claims";
 
 type ActiveChildWriteGrantScope = Readonly<{
   scopeDirs?: readonly string[];
-  grantCwd?: string;
+  /** The consumed grant's authorizing cwd, re-minted at consumption (ADR-0116). */
+  grantCwd?: ResolvedBaseDirectory;
   /** The implementation Task the consumed grant was bound to, with the
    *  TaskGraph it names: the edit guard reads that Task's attestation mode there
    *  (ADR-0085). Absent exactly for a phase grant, which names no Task. */

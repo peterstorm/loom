@@ -1,12 +1,21 @@
-import { mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { inspectRepositoryPath, partitionWriteEvidence, respellOntoResolvedBase } from "../../src/utils/repository-path";
-import { resolveBaseDirectory } from "../../src/utils/no-follow-fs";
+import {
+  anchorMarkerPathOnBase,
+  canonicalRepositoryPaths,
+  describeMarkerAnchorRefusal,
+  describePrefixProbeFailure,
+  inspectRepositoryPath,
+  partitionWriteEvidence,
+  respellOntoResolvedBase,
+} from "../../src/utils/repository-path";
+import type { SameSpellingPath } from "../../src/core/repository-path";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 
 const dirs: string[] = [];
-function tempDir(prefix: string): string {
+function tempDir(prefix: string): ResolvedBaseDirectory {
   const dir = canonicalTempDir(prefix);
   dirs.push(dir);
   return dir;
@@ -50,41 +59,196 @@ describe("partitionWriteEvidence", () => {
  * real filesystem: a symlink naming the base is a spelling of it; a symlink
  * below the base, or one naming only part of it, is not.
  */
-describe("respellOntoResolvedBase", () => {
-  function aliasedBase() {
-    const base = resolveBaseDirectory(tempDir("loom-respell-base-"));
-    const aliasParent = tempDir("loom-respell-alias-");
-    mkdirSync(join(base, "src"));
-    const alias = join(aliasParent, "repo");
-    symlinkSync(base, alias);
-    return { base, alias, aliasParent };
-  }
+/** A resolved base, and a symlink naming it from a sibling temp tree. */
+function aliasedBase() {
+  const base = tempDir("loom-respell-base-");
+  const aliasParent = tempDir("loom-respell-alias-");
+  mkdirSync(join(base, "src"));
+  const alias = join(aliasParent, "repo");
+  symlinkSync(base, alias);
+  return { base, alias, aliasParent };
+}
 
+/** A directory symlink that resolves to itself: resolving any path through it fails with ELOOP. */
+function symlinkLoop(parent: string): string {
+  const loop = join(parent, "loop");
+  symlinkSync(loop, loop);
+  return loop;
+}
+
+/** The re-spelled path, for a scenario whose every prefix can be probed. */
+function respelled(base: ResolvedBaseDirectory, supplied: string): string {
+  const spelled = respellOntoResolvedBase(base, supplied);
+  if (!spelled.ok) throw new Error(describePrefixProbeFailure(spelled.error));
+  return spelled.value.path;
+}
+
+describe("respellOntoResolvedBase", () => {
   it("re-spells a path named through a symlink to the base, existing or not", () => {
     const { base, alias } = aliasedBase();
-    expect(respellOntoResolvedBase(base, join(alias, "src", "new.ts"))).toBe(join(base, "src", "new.ts"));
-    expect(respellOntoResolvedBase(base, join(alias, "not-yet", "created.ts"))).toBe(join(base, "not-yet", "created.ts"));
+    expect(respelled(base, join(alias, "src", "new.ts"))).toBe(join(base, "src", "new.ts"));
+    expect(respelled(base, join(alias, "not-yet", "created.ts"))).toBe(join(base, "not-yet", "created.ts"));
+    expect(respellOntoResolvedBase(base, join(alias, "src", "new.ts"))).toEqual({
+      ok: true,
+      value: { root: base, path: join(base, "src", "new.ts") },
+    });
   });
 
   it("keeps a symlink below the base as a component, for the no-follow walk to refuse", () => {
     const { base, alias } = aliasedBase();
     const outside = tempDir("loom-respell-outside-");
     symlinkSync(outside, join(base, "linked"));
-    const respelled = respellOntoResolvedBase(base, join(alias, "linked", "secret.ts"));
-    expect(respelled).toBe(join(base, "linked", "secret.ts"));
-    expect(() => inspectRepositoryPath(base, respelled, "artifact")).toThrow("must not traverse a symlink");
+    const spelled = respelled(base, join(alias, "linked", "secret.ts"));
+    expect(spelled).toBe(join(base, "linked", "secret.ts"));
+    expect(() => inspectRepositoryPath(base, spelled, "artifact")).toThrow("must not traverse a symlink");
   });
 
   it("does not take a symlink to a directory below the base for the base", () => {
     const { base, aliasParent } = aliasedBase();
     const partial = join(aliasParent, "src-only");
     symlinkSync(join(base, "src"), partial);
-    expect(respellOntoResolvedBase(base, join(partial, "a.ts"))).toBe(join(partial, "a.ts"));
+    expect(respelled(base, join(partial, "a.ts"))).toBe(join(partial, "a.ts"));
   });
 
   it("leaves a path outside the base, and one leaving its spelling through '..', outside it", () => {
     const { base, alias, aliasParent } = aliasedBase();
-    expect(respellOntoResolvedBase(base, join(aliasParent, "other.ts"))).toBe(join(aliasParent, "other.ts"));
-    expect(respellOntoResolvedBase(base, `${alias}/../other.ts`)).toBe(join(aliasParent, "other.ts"));
+    expect(respelled(base, join(aliasParent, "other.ts"))).toBe(join(aliasParent, "other.ts"));
+    expect(respelled(base, `${alias}/../other.ts`)).toBe(join(aliasParent, "other.ts"));
+  });
+
+  it("answers an absent prefix and one below a file as naming nothing, not as a probe failure", () => {
+    const { base, aliasParent } = aliasedBase();
+    writeFileSync(join(aliasParent, "file"), "not a directory\n");
+    expect(respelled(base, join(aliasParent, "absent", "a.ts"))).toBe(join(aliasParent, "absent", "a.ts"));
+    expect(respelled(base, join(aliasParent, "file", "a.ts"))).toBe(join(aliasParent, "file", "a.ts"));
+  });
+
+  // silent-failure-hunter-1: only ENOENT and ENOTDIR mean "names nothing".
+  it("fails, naming the prefix and its errno, when a prefix cannot be resolved (a symlink loop)", () => {
+    const { base, aliasParent } = aliasedBase();
+    const loop = symlinkLoop(aliasParent);
+    const spelled = respellOntoResolvedBase(base, join(loop, "a.ts"));
+    expect(spelled).toMatchObject({ ok: false, error: { kind: "prefix-unprobeable", prefix: loop } });
+    if (!spelled.ok) expect(describePrefixProbeFailure(spelled.error)).toMatch(/^cannot tell whether .+ names the resolved base: ELOOP/);
+  });
+
+  it("fails, naming EACCES, when a prefix sits below a directory it cannot search", () => {
+    if (process.getuid?.() === 0) return; // root searches any directory
+    const { base, aliasParent } = aliasedBase();
+    const sealed = join(aliasParent, "sealed");
+    mkdirSync(join(sealed, "inner"), { recursive: true });
+    chmodSync(sealed, 0o000);
+    try {
+      expect(respellOntoResolvedBase(base, join(sealed, "inner", "a.ts")))
+        .toMatchObject({ ok: false, error: { kind: "prefix-unprobeable", prefix: join(sealed, "inner"), reason: expect.stringMatching(/^EACCES/) } });
+    } finally {
+      chmodSync(sealed, 0o700);
+    }
+  });
+});
+
+/**
+ * `canonicalRepositoryPaths` is the one entry point for repository paths
+ * compared with a resolved base (ADR-0116): every absolute path is re-spelled
+ * onto the base before the lexical parse, and a probe failure is named.
+ */
+describe("canonicalRepositoryPaths", () => {
+  it("names a file spelled through a symlink to the base as that file", () => {
+    const { base, alias } = aliasedBase();
+    expect(canonicalRepositoryPaths(base, [join(alias, "src", "a.ts"), join(base, "src", "b.ts"), "src/c.ts"], "files"))
+      .toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+  });
+
+  it("parses a relative path as given, so a '..' that leaves the base stays outside it, even through an alias", () => {
+    const { base, aliasParent } = aliasedBase();
+    const relativeToAlias = join("..", relative(dirname(base), aliasParent), "repo", "src", "a.ts");
+    expect(() => canonicalRepositoryPaths(base, [relativeToAlias], "files")).toThrow(/files\[0\] must identify a file inside the repository/);
+  });
+
+  it("keeps the lexical parser's verdicts for malformed spellings", () => {
+    const { base, alias } = aliasedBase();
+    expect(() => canonicalRepositoryPaths(base, [`${join(alias, "src", "a.ts")} `], "files")).toThrow(/surrounding whitespace/);
+    expect(() => canonicalRepositoryPaths(base, [""], "files")).toThrow(/files\[0\] must be non-empty/);
+  });
+
+  it("refuses a path no prefix of which names the base", () => {
+    const { base, aliasParent } = aliasedBase();
+    expect(() => canonicalRepositoryPaths(base, [join(aliasParent, "other.ts")], "files"))
+      .toThrow(/files\[0\] must identify a file inside the repository/);
+  });
+
+  it("refuses an unprobeable path by naming the probe failure, not containment", () => {
+    const { base, aliasParent } = aliasedBase();
+    const loop = symlinkLoop(aliasParent);
+    expect(() => canonicalRepositoryPaths(base, ["src/a.ts", join(loop, "a.ts")], "files"))
+      .toThrow(new RegExp(`^files\\[1\\]: cannot tell whether ${loop} names the resolved base: ELOOP`));
+  });
+});
+
+/**
+ * `anchorMarkerPathOnBase` composes the three steps every marker read needs:
+ * re-spell onto the base, apply the pure anchoring rule, and refuse an anchored
+ * path reached through a symlink below the base. The rule here anchors a
+ * marker's `<dir>/marker.json` on `<dir>`, when `<dir>` is `anchors/<name>`.
+ */
+describe("anchorMarkerPathOnBase", () => {
+  const anchorsDirectory = (spelled: SameSpellingPath): string | null => {
+    const directory = dirname(spelled.path);
+    return relative(spelled.root, dirname(directory)) === "anchors" && basename(spelled.path) === "marker.json" ? directory : null;
+  };
+  const anchored = (base: ResolvedBaseDirectory) => {
+    const directory = join(base, "anchors", "a");
+    mkdirSync(directory, { recursive: true });
+    return directory;
+  };
+
+  it("anchors a marker named through a symlink to the base, returning the base's spelling", () => {
+    const { base, alias } = aliasedBase();
+    const directory = anchored(base);
+    expect(anchorMarkerPathOnBase(base, join(alias, "anchors", "a", "marker.json"), "marker", anchorsDirectory))
+      .toEqual({ ok: true, value: directory });
+    expect(anchorMarkerPathOnBase(base, join(directory, "marker.json"), "marker", anchorsDirectory))
+      .toEqual({ ok: true, value: directory });
+  });
+
+  it("hands the rule the marker and the base in one spelling", () => {
+    const { base, alias } = aliasedBase();
+    anchored(base);
+    const seen: SameSpellingPath[] = [];
+    anchorMarkerPathOnBase(base, join(alias, "anchors", "a", "marker.json"), "marker", (spelled) => {
+      seen.push(spelled);
+      return null;
+    });
+    expect(seen).toEqual([{ root: base, path: join(base, "anchors", "a", "marker.json") }]);
+  });
+
+  it("refuses a marker the rule does not anchor", () => {
+    const { base, aliasParent } = aliasedBase();
+    expect(anchorMarkerPathOnBase(base, join(aliasParent, "anchors", "a", "marker.json"), "marker", anchorsDirectory))
+      .toEqual({ ok: false, error: { kind: "unanchored" } });
+  });
+
+  it("refuses an anchored path reached through a symlink below the base, naming it", () => {
+    const { base, alias } = aliasedBase();
+    const outside = tempDir("loom-anchor-outside-");
+    mkdirSync(join(outside, "a"));
+    symlinkSync(outside, join(base, "anchors"));
+    const refused = anchorMarkerPathOnBase(base, join(alias, "anchors", "a", "marker.json"), "marker", anchorsDirectory);
+    expect(refused).toMatchObject({ ok: false, error: { kind: "indirect", reason: expect.stringContaining("marker must not traverse a symlink") } });
+  });
+
+  it("refuses a marker whose prefix cannot be probed, naming the probe failure", () => {
+    const { base, aliasParent } = aliasedBase();
+    const loop = symlinkLoop(aliasParent);
+    const refused = anchorMarkerPathOnBase(base, join(loop, "anchors", "a", "marker.json"), "marker", anchorsDirectory);
+    expect(refused).toMatchObject({ ok: false, error: { kind: "prefix-unprobeable", prefix: loop } });
+    if (!refused.ok) expect(describeMarkerAnchorRefusal(refused.error)).toMatch(/ELOOP/);
+  });
+
+  it("describes an unanchored marker with no cause, and the others by their cause", () => {
+    expect(describeMarkerAnchorRefusal({ kind: "unanchored" })).toBeNull();
+    expect(describeMarkerAnchorRefusal({ kind: "indirect", reason: "r" })).toBe("r");
+    expect(describeMarkerAnchorRefusal({ kind: "prefix-unprobeable", prefix: "/p", reason: "ELOOP: x" }))
+      .toBe("cannot tell whether /p names the resolved base: ELOOP: x");
   });
 });

@@ -32,7 +32,7 @@
 import type { AgentRequestAuthority } from "./orchestration-contract/roster";
 import { parseOrchestrationRunId } from "./orchestration-contract/identity";
 import { RUN_LAYOUT_COMPONENTS } from "./engine-owned-paths";
-import { parseRepositoryPath } from "./repository-path";
+import { parseRepositoryPath, type SameSpellingPath } from "./repository-path";
 
 /** The run directory a spawn belongs to, derived from its LOOM_CONTEXT_PATH
  *  marker (`<runDir>/contexts/<digest>.json`). Returns null when the marker is
@@ -73,18 +73,16 @@ export function runDirectoryFromContextPath(contextPath: string): string | null 
  * Returns the canonical absolute path, or null — and null always means the
  * caller keeps its original block.
  *
- * The check is lexical, so the root and the context path must be spelled the
- * same way: the shell re-spells the marker onto its resolved root first, and
- * refuses an anchored directory reached through a symlink below the root
- * (`anchoredRunDirectory` in `validate-agent-model`, ADR-0116).
+ * The check is lexical, so it takes the context path and the repository root
+ * as one `SameSpellingPath`: the marker already re-spelled onto the root
+ * (ADR-0116). The shell that reads from the result also refuses an anchored
+ * directory reached through a symlink below the root
+ * (`anchorMarkerPathOnBase` in `utils/repository-path`).
  */
-export function anchoredRunDirectoryFromContextPath(
-  repositoryRoot: string,
-  contextPath: string,
-): string | null {
-  const candidate = runDirectoryFromContextPath(contextPath);
+export function anchoredRunDirectoryFromContextPath(contextPath: SameSpellingPath): string | null {
+  const candidate = runDirectoryFromContextPath(contextPath.path);
   if (candidate === null) return null;
-  const contained = parseRepositoryPath(repositoryRoot, candidate, "spawn run directory");
+  const contained = parseRepositoryPath(contextPath.root, candidate, "spawn run directory");
   if (!contained.ok) return null;
   const components = contained.value.relative.split("/");
   if (components.length < 3 || components[0] !== ".claude") return null;

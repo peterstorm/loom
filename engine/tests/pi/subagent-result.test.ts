@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { resolveBaseDirectory } from "../../src/utils/no-follow-fs";
 import { describe, expect, it } from "vitest";
 import type { TaskGraph } from "../../src/types";
 import type { TaskGraphProjectBoundary } from "../../src/config";
@@ -1472,7 +1473,7 @@ describe("unauthorizedImplementationOutcome — pure over the executing Tasks", 
 
 describe("applyImplementationPiResult", () => {
   /** A repository probe pointed at a root, with `isRepo` under test control. */
-  const repositoryAt = (root: string, isRepo = true) => ({ root: () => root, isRepo: () => isRepo });
+  const repositoryAt = (root: string, isRepo = true) => ({ root: () => resolveBaseDirectory(root), isRepo: () => isRepo });
 
   /**
    * Run `body` against a fresh Git repository whose one committed file is an

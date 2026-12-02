@@ -60,6 +60,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
+import { describeCause } from "./describe-cause";
 
 const ANCHORED_DIRECTORY_CAPABILITY: unique symbol = Symbol("loom.anchored-directory");
 const LIVE_ANCHORED_DIRECTORIES = new WeakSet<object>();
@@ -280,10 +281,12 @@ declare const resolvedBaseDirectoryBrand: unique symbol;
 /**
  * A base directory resolved to its real path: no component of it is a
  * symlink. Its brand key is a module-private unique symbol, so no other module
- * can spell the type structurally: `resolveBaseDirectory` is its one minting
- * point (`ensureResolvedBaseDirectory` and `resolveDeclaredWorkingDirectory`
- * go through it), and a function that takes one knows its base was resolved
- * exactly once and holds everything below it to the strict no-follow rule.
+ * can spell the type structurally: `parseBaseDirectory` is its one minting
+ * point, with one error channel, and every exported resolver is a projection
+ * of it (`resolveBaseDirectory` unwraps it, `resolveDeclaredWorkingDirectory`
+ * names its failure, `ensureResolvedBaseDirectory` creates the directory
+ * first). A function that takes one knows its base was resolved exactly once
+ * and holds everything below it to the strict no-follow rule.
  * `no-follow-fs.test.ts` refuses a cast to it anywhere else.
  */
 export type ResolvedBaseDirectory = string & { readonly [resolvedBaseDirectoryBrand]: "resolved-base-directory" };
@@ -308,11 +311,35 @@ export function ensureResolvedBaseDirectory(path: string): ResolvedBaseDirectory
   return resolveBaseDirectory(absolute);
 }
 
+/** Why a path has no resolved base: the error resolving it threw (an fs
+ *  error, which carries its errno), or the one this module raises for a path
+ *  that resolves to something other than a directory. */
+type UnresolvableBaseDirectory = Readonly<{ cause: unknown }>;
+
+/**
+ * The one minting point of `ResolvedBaseDirectory` (ADR-0116): `path`
+ * resolved to its real path without creating it, or the failure that
+ * prevented it, on one channel. Every exported resolver projects this, so
+ * the base a grant is issued against, consumed against and checked against
+ * cannot be minted two ways.
+ */
+function parseBaseDirectory(path: string): DomainResult<ResolvedBaseDirectory, UnresolvableBaseDirectory> {
+  try {
+    const real = realpathSync.native(resolve(path));
+    if (!lstatSync(real).isDirectory()) {
+      return failure({ cause: new Error(`base directory is not a directory: ${real}`) });
+    }
+    return success(real as ResolvedBaseDirectory);
+  } catch (cause) {
+    return failure({ cause });
+  }
+}
+
 /**
  * Resolve a base directory to its real path WITHOUT creating it, minting a
  * `ResolvedBaseDirectory`: an engine-configured base (a run directory, the
- * subagent directory), a declared working directory through
- * `resolveDeclaredWorkingDirectory`, or the process's own working directory.
+ * subagent directory) or the process's own working directory. It is
+ * `parseBaseDirectory` unwrapped, rethrowing the failure's own cause.
  *
  * Snapshot and removal callers treat an absent base as the ONE documented
  * absent answer, so unlike `ensureResolvedBaseDirectory` this propagates
@@ -321,11 +348,9 @@ export function ensureResolvedBaseDirectory(path: string): ResolvedBaseDirectory
  * the strict no-symlink rule.
  */
 export function resolveBaseDirectory(path: string): ResolvedBaseDirectory {
-  const real = realpathSync.native(resolve(path));
-  if (!lstatSync(real).isDirectory()) {
-    throw new Error(`base directory is not a directory: ${real}`);
-  }
-  return real as ResolvedBaseDirectory;
+  const parsed = parseBaseDirectory(path);
+  if (parsed.ok) return parsed.value;
+  throw parsed.error.cause;
 }
 
 /** Why a declared working directory has no resolved base: `reason` names it and its cause. */
@@ -344,19 +369,19 @@ export type UnresolvableWorkingDirectory = Readonly<{ kind: "unresolvable-cwd"; 
  * never a fall-back to its unresolved spelling. The cause is the thrown
  * message alone: a Node fs error already opens with its errno, so the errno
  * appears once. `locateDeclaredTaskGraph` (config) composes this with the
- * TaskGraph locator.
+ * TaskGraph locator; Pi's write grant mints, re-mints and checks its cwd
+ * through it.
  */
 export function resolveDeclaredWorkingDirectory(
   path: string,
 ): DomainResult<ResolvedBaseDirectory, UnresolvableWorkingDirectory> {
-  try {
-    return success(resolveBaseDirectory(path));
-  } catch (error) {
-    return failure({
-      kind: "unresolvable-cwd",
-      reason: `declared working directory ${path} cannot be resolved: ${error instanceof Error ? error.message : String(error)}`,
-    });
-  }
+  const parsed = parseBaseDirectory(path);
+  if (parsed.ok) return parsed;
+  const { cause } = parsed.error;
+  return failure({
+    kind: "unresolvable-cwd",
+    reason: `declared working directory ${path} cannot be resolved: ${describeCause(cause)}`,
+  });
 }
 
 function assertLeafName(name: string): void {

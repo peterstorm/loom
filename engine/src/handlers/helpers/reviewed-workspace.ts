@@ -6,7 +6,7 @@ import {
   type ReviewedWorkspaceObservation,
 } from "../../core/reviewed-workspace";
 import { taskReviewScope } from "../../core/wave-review-authority";
-import { canonicalSuppliedRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
+import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
 import { repositoryRoot } from "../../utils/git";
 import { resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { worktreeLeafBytes, worktreeVisibleLeaves } from "../../utils/git-leaves";
@@ -51,7 +51,7 @@ export function observeReviewedWorkspace(
 ): readonly ReviewedWorkspaceObservation[] {
   const base = resolveBaseDirectory(root);
   return tasks.map((task) => {
-    const scope = canonicalSuppliedRepositoryPaths(base, taskReviewScope(task), `Task ${task.id} review scope`);
+    const scope = canonicalRepositoryPaths(base, taskReviewScope(task), `Task ${task.id} review scope`);
     const byPath = new Map<string, ObservedArtifact>();
     for (const path of scope) {
       for (const artifact of reviewedArtifacts(base, task.id, path)) byPath.set(artifact.path, artifact);

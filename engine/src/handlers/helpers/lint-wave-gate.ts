@@ -18,7 +18,7 @@ import { TASK_GRAPH_PATH, DEFAULT_RULES_DIR, projectRulesDir } from "../../confi
 import { StateManager } from "../../state-manager";
 import { lintFiles as lintFilesBatch, formatOutput, formatBlockMessage } from "../../linter/index";
 import type { LintResult, LintOutput } from "../../linter/index";
-import { canonicalSuppliedRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
+import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
 import { repositoryRoot, visibleLeavesAt } from "../../utils/git";
 import { resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { sha256Bytes } from "../../core/digest";
@@ -68,7 +68,7 @@ export function resolveLintTargets(
 ): readonly string[] {
   const base = resolveBaseDirectory(root);
   const targets = new Set<string>();
-  for (const path of canonicalSuppliedRepositoryPaths(base, files, "task.files_modified")) {
+  for (const path of canonicalRepositoryPaths(base, files, "task.files_modified")) {
     const target = inspectRepositoryPath(base, path, "lint target");
     if (!target.exists) continue;
     const stat = lstatSync(target.absolute);

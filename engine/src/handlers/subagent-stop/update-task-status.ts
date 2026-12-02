@@ -18,6 +18,7 @@ import { StateManager } from "../../state-manager";
 import { stripNamespace } from "../../utils/strip-namespace";
 import { resolveAgentTranscriptPath, resolveAgentType } from "../../utils/agent-transcript-path";
 import { canonicalRepositoryPaths, partitionWriteEvidence } from "../../utils/repository-path";
+import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { readSettledJsonl } from "../../utils/read-settled-jsonl";
 import { parseFilesModified } from "../../parsers/parse-files-modified";
 import { parseBashTestOutput } from "../../parsers/parse-bash-test-output";
@@ -339,9 +340,13 @@ export const runUpdateTaskStatus = async (
     };
   }
 
-  let repositoryRoot: string;
+  // Resolved once (ADR-0116): transcript write evidence and every Task path
+  // settlement compares with the root go through the one supplied-path entry
+  // point, so a write named through a symlinked alias of the repository is
+  // credited as the repository's own.
+  let repositoryRoot: ResolvedBaseDirectory;
   try {
-    repositoryRoot = observeTaskGraphProjectBoundary(mgr.getPath()).root;
+    repositoryRoot = resolveBaseDirectory(observeTaskGraphProjectBoundary(mgr.getPath()).root);
   } catch (error) {
     const reason = `Claude TaskGraph project boundary unavailable: ${error instanceof Error ? error.message : String(error)}`;
     return settleInfrastructureUnavailable(mgr, authority, reason);

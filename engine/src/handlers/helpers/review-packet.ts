@@ -34,6 +34,7 @@ import {
 } from "../../utils/git";
 import { reviewedDirectoryLeafPaths } from "../../utils/git-leaves";
 import { runGit } from "../../utils/git-execution-policy";
+import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 
 const OPERATIONS = ["create", "verify", "show"] as const;
 
@@ -112,8 +113,11 @@ function optionalGit(
   }
 }
 
-function repoRoot(): string {
-  return git(["rev-parse", "--show-toplevel"], process.cwd()).trim();
+/** Git's repository root, resolved once (ADR-0116), so a Task's declared and
+ *  modified files are compared with it through the one supplied-path entry
+ *  point (`canonicalRepositoryPaths`). */
+function repoRoot(): ResolvedBaseDirectory {
+  return resolveBaseDirectory(git(["rev-parse", "--show-toplevel"], process.cwd()).trim());
 }
 
 export function readReviewPacketPostimage(
@@ -194,7 +198,7 @@ function artifact(root: string, baseSha: BaseSha, leaf: PacketLeaf): ReviewPacke
 /** Build the complete task-derived packet authority. Rebuilding this under the
  * state lock makes one packet id the comparison for metadata, findings, scope,
  * proof context, git head, diffs, and artifact bytes. */
-function prepareTaskReviewPacket(root: string, task: Task, baseSha: BaseSha, headSha: HeadSha) {
+function prepareTaskReviewPacket(root: ResolvedBaseDirectory, task: Task, baseSha: BaseSha, headSha: HeadSha) {
   const priorFindings = reviewRunPriorFindings(task);
   const declaredPaths = [...canonicalRepositoryPaths(root, task.file_list ?? [], "task.file_list")];
   const modifiedPaths = [...canonicalRepositoryPaths(root, task.files_modified ?? [], "task.files_modified")];

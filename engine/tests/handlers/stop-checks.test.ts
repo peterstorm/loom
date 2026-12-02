@@ -9,7 +9,7 @@
  * writes, and that every infrastructure fault fails open with a named note.
  */
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -406,6 +406,36 @@ describe("runStopChecks: the changed files", () => {
     const observation = epochChangedFiles<string>({ kind: "read", events }, (_root, path) => present.has(path))(root);
 
     expect(observation).toEqual({ kind: "observed", changed: { kind: "some", files: ["src/ledger.ts", "src/new-name.ts"] } });
+  });
+
+  // ADR-0116, "Comparing supplied paths": the Agent's tool may name the
+  // repository through a symlink to it; that write is still a changed file.
+  it("counts a write named through a symlink to the repository root as the file it names", () => {
+    const root = repositoryRoot();
+    const aliasParent = canonicalTempDir("loom-stop-checks-alias-");
+    roots.push(aliasParent);
+    symlinkSync(root, join(aliasParent, "repo"), "dir");
+    const events: Evidence[] = [{ kind: "FileWrite", path: join(aliasParent, "repo", "src/ledger.ts"), via: "tool" }];
+
+    const observation = epochChangedFiles<string>({ kind: "read", events }, (_root, path) => path === "src/ledger.ts")(root);
+
+    expect(observation).toEqual({ kind: "observed", changed: { kind: "some", files: ["src/ledger.ts"] } });
+  });
+
+  it("is unavailable, naming the prefix, when a write's spelling cannot be probed, rather than dropping the write", () => {
+    const root = repositoryRoot();
+    const loopParent = canonicalTempDir("loom-stop-checks-loop-");
+    roots.push(loopParent);
+    const loop = join(loopParent, "loop");
+    symlinkSync(loop, loop);
+    const events: Evidence[] = [{ kind: "FileWrite", path: join(loop, "src/ledger.ts"), via: "tool" }];
+
+    const observation = epochChangedFiles<string>({ kind: "read", events }, () => true)(root);
+
+    expect(observation).toMatchObject({
+      kind: "unavailable",
+      reason: expect.stringMatching(new RegExp(`cannot be spelled on the repository root: cannot tell whether ${loop} names the resolved base: ELOOP`)),
+    });
   });
 
   it("an unreadable epoch is unavailable rather than no changed files, and the affected check notes it", async () => {

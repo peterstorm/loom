@@ -4,9 +4,10 @@ import {
   parseNewTestEvidence,
 } from "../../src/core/implementation-application";
 import type { ExactImplementationSettlementPorts } from "../../src/handlers/helpers/exact-implementation-settlement";
+import { fakeResolvedBase } from "./canonical-temp-dir";
 
 /** The settlement root both I6 settlement suites observe; nothing is read from it. */
-export const DECLARED_FILES_CHANGED_ROOT = "/fixture";
+export const DECLARED_FILES_CHANGED_ROOT = fakeResolvedBase("/fixture");
 
 const snapshots = (paths: readonly string[], changed: boolean) =>
   [...paths].sort().map((artifact) => ({

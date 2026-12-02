@@ -14,6 +14,7 @@ import {
 } from "../core/artifact-baseline";
 import { sha256Bytes } from "../core/digest";
 import { changedPaths } from "./git";
+import { resolveBaseDirectory } from "./no-follow-fs";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "./repository-path";
 
 type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
@@ -21,13 +22,16 @@ type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
 /** Git-visible tracked and untracked paths whose worktree/index state differs
  * from HEAD. Ignored files are deliberately outside Loom's review/lint scope.
  * Each source runs on the route `changedPathListing` (utils/git.ts) classifies
- * it for, so no clean filter executes while the paths are named. */
+ * it for, so no clean filter executes while the paths are named. Git answers
+ * relative to the root it ran in, so the one repository-path entry point
+ * parses them against the resolved root without probing any of them. */
 export function repositoryChangedPaths(root: string): readonly string[] {
-  return Object.freeze([...canonicalRepositoryPaths(root, [
+  const changed = [
     ...changedPaths(root, "worktree"),
     ...changedPaths(root, "index"),
     ...changedPaths(root, "untracked"),
-  ], "repository change baseline")].sort());
+  ];
+  return Object.freeze([...canonicalRepositoryPaths(resolveBaseDirectory(root), changed, "repository change baseline")].sort());
 }
 
 function snapshotRepositoryArtifact(root: string, artifact: string): ArtifactSnapshot {

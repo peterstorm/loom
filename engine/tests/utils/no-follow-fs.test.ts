@@ -25,6 +25,7 @@ import {
   ensureDirectoryNoFollow,
   ensureRelativeDirectoryNoFollow,
   ensureResolvedBaseDirectory,
+  resolveBaseDirectory,
   resolveDeclaredWorkingDirectory,
   listDirectoryNamesNoFollow,
   openDirectoryNoFollow,
@@ -654,11 +655,26 @@ describe("declared working directory resolution", () => {
 
     expect(resolveDeclaredWorkingDirectory(dangling)).toMatchObject({ ok: false, error: { kind: "unresolvable-cwd" } });
   });
+
+  // architecture-tech-lead-3: one minting seam, two presentations. The throwing
+  // resolver rethrows the seam's own cause, so callers that read its errno
+  // (ENOENT meaning "never written") keep working.
+  it("is the same resolution as resolveBaseDirectory, which throws the underlying errno instead of a Result", () => {
+    const root = workspace();
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(root, "linked"), "dir");
+    const missing = join(root, "missing");
+
+    expect(resolveDeclaredWorkingDirectory(join(root, "linked"))).toEqual({ ok: true, value: resolveBaseDirectory(join(root, "linked")) });
+    expect(() => resolveBaseDirectory(missing)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    expect(resolveDeclaredWorkingDirectory(missing)).toMatchObject({ ok: false, error: { reason: expect.stringContaining("ENOENT") } });
+  });
 });
 
 /** `ResolvedBaseDirectory`'s brand key is a module-private unique symbol, so
  *  no module can spell it structurally; this closes the remaining door, a
- *  cast, so `resolveBaseDirectory` stays its one minting point. */
+ *  cast, so `parseBaseDirectory` in `no-follow-fs` stays its one minting point. */
 describe("ResolvedBaseDirectory minting", () => {
   const ENGINE = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
   const MINTER = join(ENGINE, "src", "utils", "no-follow-fs.ts");

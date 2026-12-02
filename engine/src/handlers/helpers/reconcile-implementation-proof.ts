@@ -33,6 +33,7 @@ import {
 } from "../../utils/declared-artifact-snapshot";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
 import { runGit } from "../../utils/git-execution-policy";
+import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import {
   isWaveComplete,
   redThenGreenDuty,
@@ -130,7 +131,7 @@ function verifyPacketCommitRange(root: string, packet: VerifiedReviewPacketRecov
 }
 
 function recoverPacketEvidence(
-  root: string,
+  root: ResolvedBaseDirectory,
   state: TaskGraph,
   wave: number,
   baselineSha: string,
@@ -383,13 +384,15 @@ const handler: HookHandler = async (_stdin, args) => {
   const statePath = taskGraphPath();
   const manager = StateManager.fromPath(statePath);
   if (!manager) return { kind: "error", message: `No task graph at ${statePath}` };
-  let root: string;
+  let root: ResolvedBaseDirectory;
   try {
     const boundary = observeTaskGraphProjectBoundary(manager.getPath());
     if (boundary.kind !== "git-repository") {
       return { kind: "error", message: "reconcile-implementation-proof requires a git repository" };
     }
-    root = boundary.root;
+    // Resolved once (ADR-0116): a Task's declared files are compared with it
+    // through the one supplied-path entry point.
+    root = resolveBaseDirectory(boundary.root);
   } catch (error) {
     return { kind: "error", message: reconciliationFailureMessage(error) };
   }

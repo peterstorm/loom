@@ -154,7 +154,7 @@ describe("acceptanceSupportModules", () => {
       ] as const;
       fc.assert(fc.property(graph, (imports) => {
         const files = filesOf(imports);
-        const root = canonicalTempDir("loom-support-agreement-");
+        const root: string = canonicalTempDir("loom-support-agreement-");
         try {
           for (const [path, text] of Object.entries(files)) {
             mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -207,7 +207,7 @@ describe("runtimeSeamGaps reads an acceptance file with its support modules", ()
 
 describe("observeAcceptanceContracts", () => {
   it("observes every frozen path and, beside them, each acceptance file's readable support modules, never production code", () => {
-    const root = canonicalTempDir("loom-support-observation-");
+    const root: string = canonicalTempDir("loom-support-observation-");
     const write = (path: string, text: string) => {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), text);

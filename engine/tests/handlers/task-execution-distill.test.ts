@@ -32,6 +32,7 @@ import { preI6DefaultVerificationManifest } from "../../src/core/verification-ma
 import { StateManager } from "../../src/state-manager";
 import { parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import {
   behaviourPreservedBasis as basisOf,
   distillSnapshotRefs,
@@ -60,7 +61,7 @@ const SCOPE = ["src/a.ts", "src/b.ts"] as const;
 const STATE = ".loom-state/active_task_graph.json";
 const NOT_STALE = { kind: "at-registration", anyActiveForGraph: false } as const;
 
-type Repo = Readonly<{ root: string; statePath: string }>;
+type Repo = Readonly<{ root: ResolvedBaseDirectory; statePath: string }>;
 
 const sibling = (id: string, file: string): Task => siblingTaskFixture({ id, status: "implemented", file_list: [file] });
 

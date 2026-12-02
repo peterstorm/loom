@@ -5,6 +5,8 @@ import { dirname, join, relative } from "node:path";
 import validateAgentModel from "../../../src/handlers/pre-tool-use/validate-agent-model";
 import validateAgentSkill from "../../../src/handlers/pre-tool-use/validate-agent-skill";
 import { anchoredRunDirectoryFromContextPath } from "../../../src/core/grandfathered-spawn-model";
+import { respellOntoRoot, type SameSpellingPath } from "../../../src/core/repository-path";
+import { success } from "../../../src/core/orchestration-contract/identity";
 
 /**
  * The grandfathering rescue in `validate-agent-model`, and the anchoring that
@@ -100,12 +102,21 @@ function canonicalRunDirectory(layout = "wave-gate-runs", runId = "run.grandfath
   return directory;
 }
 
+/** The pure anchoring rule's input: `contextPath` spelled on the repository
+ *  root by the core re-spelling, with a filesystem in which no other
+ *  spelling names the root (the shell's probe is pinned in `repository-path.test`). */
+function spelledOnRoot(contextPath: string): SameSpellingPath {
+  const spelled = respellOntoRoot(repositoryRoot, contextPath, () => success(false));
+  if (!spelled.ok) throw new Error("a probe that always answers cannot fail");
+  return spelled.value;
+}
+
 describe("anchoredRunDirectoryFromContextPath", () => {
   it("accepts a run directory under every canonical run-layout root", () => {
     for (const layout of ["panel-runs", "review-runs", "review-and-fix-runs", "wave-gate-runs", "orchestration-runs"]) {
       const directory = canonicalRunDirectory(layout);
       const contextPath = join(directory, "contexts", "digest.json");
-      expect(anchoredRunDirectoryFromContextPath(repositoryRoot, contextPath), layout).toBe(directory);
+      expect(anchoredRunDirectoryFromContextPath(spelledOnRoot(contextPath)), layout).toBe(directory);
     }
   });
 
@@ -113,7 +124,7 @@ describe("anchoredRunDirectoryFromContextPath", () => {
     const directory = join(repositoryRoot, ".claude", "specs", "2026-08-15-feature", "panel-runs", "run.abc123");
     mkdirSync(directory, { recursive: true });
     const contextPath = join(directory, "contexts", "digest.json");
-    expect(anchoredRunDirectoryFromContextPath(repositoryRoot, contextPath)).toBe(directory);
+    expect(anchoredRunDirectoryFromContextPath(spelledOnRoot(contextPath))).toBe(directory);
   });
 
   it.each([
@@ -128,7 +139,7 @@ describe("anchoredRunDirectoryFromContextPath", () => {
     ["a run directory nested below its layout root", ".claude/reviews/wave-gate-runs/deep/run.a/contexts/x.json"],
     ["a context path with no contexts/ tail", ".claude/reviews/wave-gate-runs/run.a/x.json"],
   ])("refuses %s", (_label, contextPath) => {
-    expect(anchoredRunDirectoryFromContextPath(repositoryRoot, contextPath)).toBeNull();
+    expect(anchoredRunDirectoryFromContextPath(spelledOnRoot(contextPath))).toBeNull();
   });
 });
 

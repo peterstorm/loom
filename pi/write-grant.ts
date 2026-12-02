@@ -23,11 +23,7 @@ import {
 } from "../engine/src/machine/evidence";
 import type { PiEvidenceLedgerAddress } from "../engine/src/machine/harness-tool-call-types";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
-import {
-  resolveBaseDirectory,
-  resolveDeclaredWorkingDirectory,
-  type ResolvedBaseDirectory,
-} from "../engine/src/utils/no-follow-fs";
+import { resolveDeclaredWorkingDirectory, type ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 
 const GRANT_VERSION = 1 as const;
 /**
@@ -79,10 +75,11 @@ export interface ConsumedWriteGrant {
    * after every check in `consumePiWriteGrant` has passed.
    */
   readonly agentId: GrantedAgentId;
-  /** The spawn cwd the grant was resolved against: scoped-target checks must
-   *  resolve relative targets against THIS base (the authorizing one), not
-   *  whatever cwd the enforcement site happens to report. */
-  readonly cwd: string;
+  /** The spawn cwd the grant was resolved against, re-minted from the stored
+   *  record: scoped-target checks must resolve relative targets against THIS
+   *  base (the authorizing one), not whatever cwd the enforcement site
+   *  happens to report. */
+  readonly cwd: ResolvedBaseDirectory;
   readonly scopeDirs?: readonly string[];
   /** Where this child records its ledger facts: the parent session and the
    *  agent type of its epoch. Null when the parent issued no address. */
@@ -187,7 +184,34 @@ function scopeDirTouchesGuarded(dir: string): boolean {
 /** A scope dir that is the grant cwd itself or one of its parents is
  *  equivalent to no scope at all — reject it. */
 function scopeIsCwdOrAncestor(dir: string, cwd: ResolvedBaseDirectory): boolean {
-  return cwd.startsWith(dir) || dir === `${cwd}/` || resolve(dir) === cwd;
+  return cwd.startsWith(dir) || resolve(dir) === cwd;
+}
+
+/**
+ * A working directory a grant names, minted through the one resolver every
+ * grant step shares (`resolveDeclaredWorkingDirectory`, ADR-0116): the spawn
+ * cwd at issue, the stored cwd and the child's cwd at consume, and the tool
+ * cwd at the scope check. One minting seam with one error channel, so the
+ * steps cannot drift into comparing two spellings. A cwd that cannot be
+ * resolved throws its reason, refusing the grant step.
+ */
+function grantWorkingDirectory(cwd: string, role: string): ResolvedBaseDirectory {
+  const resolved = resolveDeclaredWorkingDirectory(cwd);
+  if (!resolved.ok) throw new Error(`write grant ${role}: ${resolved.error.reason}`);
+  return resolved.value;
+}
+
+/**
+ * The stored grant's cwd, re-minted at the parse boundary. The record is JSON,
+ * so its cwd is a bare string until it is resolved again; the issuer stored
+ * the resolved spelling, so a stored cwd that no longer resolves to itself
+ * (the directory was removed, or a component of it replaced by a symlink)
+ * fails closed.
+ */
+function storedGrantCwd(stored: string): ResolvedBaseDirectory {
+  const cwd = grantWorkingDirectory(stored, "stored cwd");
+  if (cwd !== stored) throw new Error(`write grant stored cwd ${stored} now resolves to ${cwd}`);
+  return cwd;
 }
 
 /**
@@ -250,7 +274,7 @@ export function issuePiWriteGrant(input: {
   if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) throw new Error("Pi write grant TTL must be a positive integer");
   // The spawn cwd is resolved once: the grant stores it, and every scope dir
   // is normalized against it (ADR-0116). A cwd that is not a directory throws.
-  const cwd = resolveBaseDirectory(input.cwd);
+  const cwd = grantWorkingDirectory(input.cwd, "spawn cwd");
   const scopeDirs = acceptedScopeDirs(input.scopeDirs, cwd);
   const unsigned: Omit<StoredWriteGrant, "bindingMac"> = {
     version: GRANT_VERSION,
@@ -285,6 +309,21 @@ export function revokePiWriteGrant(token: string): void {
   rmSync(grantPath(token), { force: true });
 }
 
+/** Claim the token's stored record, once, and return its parsed JSON. Every
+ *  claim burns the grant, including a malformed or mismatched record. */
+function claimStoredGrant(token: string): unknown {
+  const path = grantPath(token);
+  const claimedPath = `${path}.${process.pid}.${randomBytes(8).toString("hex")}.claim`;
+  // rename(2) is the one-time-capability linearization point: only one child
+  // can move the token's record away from its well-known digest path.
+  renameSync(path, claimedPath);
+  try {
+    return JSON.parse(readFileSync(claimedPath, "utf-8"));
+  } finally {
+    rmSync(claimedPath, { force: true });
+  }
+}
+
 export function consumePiWriteGrant(
   prompt: string,
   cwd: string,
@@ -296,20 +335,7 @@ export function consumePiWriteGrant(
   if (matches.length === 0) return null;
   if (matches.length !== 1) throw new Error("prompt contains multiple Loom Pi write-grant markers");
   const token = matches[0][1];
-  const path = grantPath(token);
-  const claimedPath = `${path}.${process.pid}.${randomBytes(8).toString("hex")}.claim`;
-  // rename(2) is the one-time-capability linearization point: only one child
-  // can move the token's record away from its well-known digest path.
-  renameSync(path, claimedPath);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(claimedPath, "utf-8"));
-  } finally {
-    // Every claimed attempt burns the grant, including malformed or
-    // context-mismatched records.
-    rmSync(claimedPath, { force: true });
-  }
-  const grant = parseStoredGrant(raw);
+  const grant = parseStoredGrant(claimStoredGrant(token));
   if (!grant) throw new Error("write grant is malformed");
   if (grant.tokenSha256 !== tokenDigest(token)) throw new Error("write grant token digest mismatch");
   const expectedMac = bindingMac(token, grant);
@@ -324,7 +350,10 @@ export function consumePiWriteGrant(
   if (!isPhaseGrantTaskId(grant.taskId) && extractTaskId(prompt) !== grant.taskId) {
     throw new Error("write grant Task ID does not match child prompt");
   }
-  if (resolveBaseDirectory(cwd) !== grant.cwd) throw new Error("write grant cwd does not match child process cwd");
+  // The MAC binds the stored spelling, so the cwd is re-minted only after the
+  // MAC verified; the child's cwd is then minted by the same resolver.
+  const grantCwd = storedGrantCwd(grant.cwd);
+  if (grantWorkingDirectory(cwd, "child cwd") !== grantCwd) throw new Error("write grant cwd does not match child process cwd");
   if (!existsSync(grant.taskGraphPath)) throw new Error("write grant task graph no longer exists");
   // Mint through the capability constructor rather than string concatenation:
   // this is the ONE producer the write gate accepts, so the id it hands back
@@ -337,7 +366,7 @@ export function consumePiWriteGrant(
     taskId: grant.taskId,
     taskGraphPath: grant.taskGraphPath,
     agentId,
-    cwd: grant.cwd,
+    cwd: grantCwd,
     scopeDirs: grant.scopeDirs,
     evidenceLedger: consumedEvidenceLedger(grant),
   });
@@ -374,17 +403,17 @@ function consumedEvidenceLedger(grant: StoredWriteGrant): PiEvidenceLedgerAddres
  *
  * Targets are resolved once, against the tool's cwd, for placement and
  * confinement alike. The grant was authorized against `grantCwd`, so the two
- * must be the same directory (consumption already proved it). The tool cwd is
- * resolved by the same resolver that minted `grantCwd` at issue
- * (`resolveDeclaredWorkingDirectory`, ADR-0116), so the two are compared in
- * one spelling. A grant that recorded no authorizing cwd, a tool cwd that
- * cannot be resolved, a mismatch, or any uncanonicalisable dir answers
- * `unresolved` and the guard refuses every write inside its area.
- * `undefined` for a whole-session (unscoped) grant.
+ * must be the same directory (consumption already proved it). `grantCwd` is
+ * the `ResolvedBaseDirectory` consumption re-minted, and the tool cwd is
+ * minted by the same resolver (`resolveDeclaredWorkingDirectory`, ADR-0116),
+ * so the two are compared in one spelling. A grant that recorded no
+ * authorizing cwd, a tool cwd that cannot be resolved, a mismatch, or any
+ * uncanonicalisable dir answers `unresolved` and the guard refuses every
+ * write inside its area. `undefined` for a whole-session (unscoped) grant.
  */
 export function grantWriteScope(
   scopeDirs: readonly string[] | undefined,
-  grantCwd: string | undefined,
+  grantCwd: ResolvedBaseDirectory | undefined,
   toolCwd: string,
 ): WriteGrantScope | undefined {
   const declared = scopeDirs === undefined ? null : nonEmpty(scopeDirs);

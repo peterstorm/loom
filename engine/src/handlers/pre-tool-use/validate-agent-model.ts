@@ -31,8 +31,8 @@ import {
 import { parseIssuedContextPath, parseIssuedTaskIdentity } from "../../core/spawn-task-text";
 import { resolveRepositoryRoot } from "../../utils/git";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
-import { inspectRepositoryPath, respellOntoResolvedBase } from "../../utils/repository-path";
-import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
+import { anchorMarkerPathOnBase, describeMarkerAnchorRefusal } from "../../utils/repository-path";
+import { failure, type DomainResult } from "../../core/orchestration-contract/identity";
 import { parseFrontmatterFields } from "../../utils/frontmatter";
 import { parseStoredAgentRequestAuthority, type AgentRequestAuthority } from "../../core/orchestration-contract";
 import { stripNamespace } from "../../utils/strip-namespace";
@@ -256,24 +256,22 @@ export function engineIssuedClaudeModelFromRunDir(
 const UNANCHORED_CONTEXT = "grandfathered model authority context is not anchored to an in-repository Run Directory";
 
 /**
- * The Run Directory a spawn's context path names, anchored. The resolved root
- * is physical while the marker may spell the repository through a symlink
- * (the declared `CLAUDE_PROJECT_DIR`, macOS `/var/…`), so the path is first
- * re-spelled onto the root (ADR-0116, "Comparing supplied paths"); the pure
- * anchoring rule then compares one spelling. The anchored directory must also
- * be reached from the root through no symlink, as every engine-owned
- * component below a resolved base is: a symlinked run or layout directory
- * would carry the read out of the repository it was anchored to.
+ * The Run Directory a spawn's context path names, anchored on the resolved
+ * repository root by the one composition every marker read uses
+ * (`anchorMarkerPathOnBase`, ADR-0116): the marker is re-spelled onto the
+ * root, the pure anchoring rule decides over that one spelling, and the
+ * anchored directory must be reached from the root through no symlink.
  */
 function anchoredRunDirectory(repositoryRoot: ResolvedBaseDirectory, contextPath: string): DomainResult<string, string> {
-  const runDirectory = anchoredRunDirectoryFromContextPath(repositoryRoot, respellOntoResolvedBase(repositoryRoot, contextPath));
-  if (runDirectory === null) return failure(UNANCHORED_CONTEXT);
-  try {
-    inspectRepositoryPath(repositoryRoot, runDirectory, "spawn run directory");
-  } catch (error) {
-    return failure(`${UNANCHORED_CONTEXT}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  return success(runDirectory);
+  const anchored = anchorMarkerPathOnBase(
+    repositoryRoot,
+    contextPath,
+    "spawn run directory",
+    anchoredRunDirectoryFromContextPath,
+  );
+  if (anchored.ok) return anchored;
+  const cause = describeMarkerAnchorRefusal(anchored.error);
+  return failure(cause === null ? UNANCHORED_CONTEXT : `${UNANCHORED_CONTEXT}: ${cause}`);
 }
 
 /**

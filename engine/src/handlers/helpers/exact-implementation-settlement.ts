@@ -37,6 +37,7 @@ import { observeContractTask } from "../../orchestration/contract-task-observati
 import type { ParsedTaskGraph } from "../../state-manager";
 import { describeCause } from "../../utils/describe-cause";
 import { canonicalRepositoryPaths } from "../../utils/repository-path";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import {
   collectNewTestEvidence,
   describeNewTestObservationError,
@@ -75,7 +76,9 @@ export type ExactImplementationTransportFacts = Readonly<{
 }>;
 
 export type ExactSettlementRepositoryPort = Readonly<{
-  root: string;
+  /** The repository root, resolved once (ADR-0116): every path settlement
+   *  compares with it goes through the one supplied-path entry point. */
+  root: ResolvedBaseDirectory;
   authoritativeStatePath: string;
   observeTaskLocal: (args: TaskLocalCompletionArgs) => TaskLocalByteObservation;
 }>;
@@ -104,7 +107,7 @@ export type ExactImplementationSettlement = Readonly<{
 }>;
 
 export function productionExactSettlementPorts(
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
   authoritativeStatePath: string,
 ): ExactImplementationSettlementPorts {
   return Object.freeze({
@@ -129,7 +132,7 @@ export function productionExactSettlementPorts(
 function currentWaveSiblingOwnedPaths(
   state: TaskGraph,
   task: Task,
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
 ): readonly string[] {
   const paths = state.tasks
     .filter((candidate) => candidate.id !== task.id && candidate.wave === task.wave)

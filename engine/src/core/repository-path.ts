@@ -1,6 +1,7 @@
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fail, ok, type ParseResult } from "./panel-kernel";
 import { compareStrings } from "./ordering";
+import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 
 export interface RepositoryPath {
   readonly relative: string;
@@ -13,10 +14,20 @@ function escapesRoot(path: string): boolean {
 
 /** Every leading prefix of an absolute path, shallowest first, ending with the path itself. */
 function leadingPrefixes(absolute: string): readonly string[] {
-  const prefixes = [absolute];
-  for (let current = absolute; dirname(current) !== current; current = dirname(current)) prefixes.push(dirname(current));
-  return prefixes.reverse();
+  const parent = dirname(absolute);
+  return parent === absolute ? [absolute] : [...leadingPrefixes(parent), absolute];
 }
+
+declare const sameSpellingBrand: unique symbol;
+
+/**
+ * A supplied path and the root it is compared with, spelled the same way
+ * (ADR-0116, "Comparing supplied paths"). A lexical rule over the pair
+ * (containment, anchoring) then means what it says: an in-root path cannot
+ * read as outside because the two were spelled differently. `respellOntoRoot`
+ * is its one minting point, so the precondition is carried by the type.
+ */
+export type SameSpellingPath = Readonly<{ root: string; path: string }> & { readonly [sameSpellingBrand]: true };
 
 /**
  * Re-spell a supplied path onto `root` (ADR-0116, "Comparing supplied paths").
@@ -35,18 +46,29 @@ function leadingPrefixes(absolute: string): readonly string[] {
  * first, and the first that names the root is replaced by it: a symlink
  * further down that also leads to the root is a component below the root,
  * never its spelling. A path no prefix of which names the root is returned as
- * resolved.
+ * resolved. A probe that cannot answer is the failure, returned as given:
+ * nothing is assumed about a prefix nobody could inspect.
  *
  * Only the spelling changes. Whether the result lies inside the root, and
  * whether a component below the root is a symlink, stay the caller's
  * containment and no-follow checks, which then compare one spelling.
  */
-export function respellOntoRoot(root: string, path: string, namesRoot: (prefix: string) => boolean): string {
+export function respellOntoRoot<E>(
+  root: string,
+  path: string,
+  namesRoot: (prefix: string) => DomainResult<boolean, E>,
+): DomainResult<SameSpellingPath, E> {
   const canonicalRoot = resolve(root);
   const absolute = resolve(canonicalRoot, path);
-  if (!escapesRoot(relative(canonicalRoot, absolute))) return absolute;
-  const spelling = leadingPrefixes(absolute).find(namesRoot);
-  return spelling === undefined ? absolute : join(canonicalRoot, relative(spelling, absolute));
+  const spelledOnRoot = (respelled: string): SameSpellingPath =>
+    Object.freeze({ root: canonicalRoot, path: respelled }) as SameSpellingPath;
+  if (!escapesRoot(relative(canonicalRoot, absolute))) return success(spelledOnRoot(absolute));
+  for (const prefix of leadingPrefixes(absolute)) {
+    const answer = namesRoot(prefix);
+    if (!answer.ok) return failure(answer.error);
+    if (answer.value) return success(spelledOnRoot(join(canonicalRoot, relative(prefix, absolute))));
+  }
+  return success(spelledOnRoot(absolute));
 }
 
 /**

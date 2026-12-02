@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,6 +15,7 @@ import { artifactWriteRoots } from "../src/core/artifact-write-scope";
 import { shouldBlockDirectEdit, UNRESOLVED, type ActiveRosterEntry } from "../src/core/block-direct-edits";
 import { canonicalEditTargets } from "../src/handlers/pre-tool-use/block-direct-edits";
 import type { HookResult } from "../src/types";
+import { resolveBaseDirectory } from "../src/utils/no-follow-fs";
 
 /**
  * The direct-edit decision for one scoped-grant holder's write, inside the
@@ -26,7 +27,7 @@ function confined(scopeDirs: readonly string[] | undefined, cwd: string, ...targ
   const grantHolder = [{ agentId: "pi-grant-abcdef0123456789", agentType: null } as ActiveRosterEntry];
   return shouldBlockDirectEdit("write", "scoped-session", () => true, () => grantHolder, {
     locateEdit: () => ({ repository: UNRESOLVED, targets: canonicalEditTargets(targets, cwd) }),
-    grantScope: () => grantWriteScope(scopeDirs, realpathSync(cwd), cwd),
+    grantScope: () => grantWriteScope(scopeDirs, resolveBaseDirectory(cwd), cwd),
   }).kind;
 }
 
@@ -93,7 +94,7 @@ describe("Pi child write grants (incl. scoped phase-agent grants)", () => {
       const { cwd, graph } = fixture();
       const alias = join(root, "alias");
       symlinkSync(cwd, alias, "dir");
-      return { cwd, graph, alias, physical: realpathSync(cwd) };
+      return { cwd, graph, alias, physical: resolveBaseDirectory(cwd) };
     };
     const storedGrant = (): Record<string, unknown> => {
       const grantDir = join(process.env.LOOM_SUBAGENT_DIR!, "pi-write-grants");
@@ -167,7 +168,57 @@ describe("Pi child write grants (incl. scoped phase-agent grants)", () => {
 
       const issued = issuePiWriteGrant({ agent: "code-implementer-agent", taskId: "T1", cwd, taskGraphPath: graph });
       expect(() => consumePiWriteGrant(injectPiWriteGrant("Task ID: T1", issued), file, "code-implementer-agent"))
-        .toThrow(/base directory is not a directory/);
+        .toThrow(/write grant child cwd: declared working directory .* base directory is not a directory/);
+    });
+
+    // type-design-analyzer-2: the stored cwd is JSON, so consumption re-mints
+    // it through the same resolver and refuses one that no longer resolves to
+    // the spelling the issuer stored.
+    it("re-mints the stored cwd at consume, refusing one that now resolves elsewhere", () => {
+      const { cwd, graph } = fixture();
+      const issued = issuePiWriteGrant({ agent: "code-implementer-agent", taskId: "T1", cwd, taskGraphPath: graph });
+      const stored = resolveBaseDirectory(cwd);
+      const moved = join(root, "moved-project");
+      renameSync(cwd, moved);
+      symlinkSync(moved, cwd, "dir");
+      expect(() => consumePiWriteGrant(injectPiWriteGrant("Task ID: T1", issued), moved, "code-implementer-agent"))
+        .toThrow(`write grant stored cwd ${stored} now resolves to ${resolveBaseDirectory(moved)}`);
+    });
+
+    it("re-mints the stored cwd at consume, refusing one that no longer resolves", () => {
+      const { cwd, graph } = fixture();
+      const issued = issuePiWriteGrant({ agent: "code-implementer-agent", taskId: "T1", cwd, taskGraphPath: graph });
+      rmSync(cwd, { recursive: true, force: true });
+      expect(() => consumePiWriteGrant(injectPiWriteGrant("Task ID: T1", issued), root, "code-implementer-agent"))
+        .toThrow(/^write grant stored cwd: declared working directory .* cannot be resolved: ENOENT/);
+    });
+
+    it("hands the consumer the re-minted cwd", () => {
+      const { cwd, graph } = fixture();
+      const issued = issuePiWriteGrant({ agent: "code-implementer-agent", taskId: "T1", cwd, taskGraphPath: graph });
+      expect(consumePiWriteGrant(injectPiWriteGrant("Task ID: T1", issued), cwd, "code-implementer-agent")?.cwd)
+        .toBe(resolveBaseDirectory(cwd));
+    });
+  });
+
+  // pr-test-analyzer-2: each refusal arm keeps its own reason, so the three
+  // cannot collapse into one another unnoticed.
+  it("grantWriteScope answers unresolved with a distinct reason for no grant cwd, an unresolvable tool cwd, and a mismatched cwd", () => {
+    const { cwd } = fixture();
+    const scope = [join(cwd, ".claude", "specs", "x") + "/"];
+    const grantCwd = resolveBaseDirectory(cwd);
+    const missing = join(root, "missing");
+    const other = join(root, "other-cwd");
+    mkdirSync(other);
+
+    expect(grantWriteScope(scope, undefined, cwd)).toEqual({ kind: "unresolved", reason: "the grant recorded no authorizing cwd" });
+    expect(grantWriteScope(scope, grantCwd, missing)).toEqual({
+      kind: "unresolved",
+      reason: `declared working directory ${missing} cannot be resolved: ENOENT: no such file or directory, realpath '${missing}'`,
+    });
+    expect(grantWriteScope(scope, grantCwd, other)).toEqual({
+      kind: "unresolved",
+      reason: `the tool cwd ${other} is not the grant's authorizing cwd ${grantCwd}`,
     });
   });
 
@@ -231,12 +282,12 @@ describe("Pi child write grants (incl. scoped phase-agent grants)", () => {
 
   it("grantWriteScope: unscoped grants confine nothing; scope dirs canonicalise by their real location", () => {
     const { cwd } = fixture();
-    expect(grantWriteScope(undefined, cwd, cwd)).toBeUndefined();
-    expect(grantWriteScope([], cwd, cwd)).toBeUndefined();
+    expect(grantWriteScope(undefined, resolveBaseDirectory(cwd), cwd)).toBeUndefined();
+    expect(grantWriteScope([], resolveBaseDirectory(cwd), cwd)).toBeUndefined();
     const real = join(cwd, ".claude", "specs", "real");
     mkdirSync(real, { recursive: true });
     symlinkSync(real, join(cwd, ".claude", "specs", "alias"));
-    expect(grantWriteScope([join(cwd, ".claude", "specs", "alias") + "/"], realpathSync(cwd), cwd))
+    expect(grantWriteScope([join(cwd, ".claude", "specs", "alias") + "/"], resolveBaseDirectory(cwd), cwd))
       .toEqual({ kind: "resolved", dirs: [realpathSync(real)] });
   });
 
@@ -244,7 +295,7 @@ describe("Pi child write grants (incl. scoped phase-agent grants)", () => {
     const { cwd } = fixture();
     const other = join(root, "other-cwd");
     mkdirSync(other);
-    const scope = grantWriteScope([join(cwd, ".claude", "specs", "x") + "/"], realpathSync(cwd), other);
+    const scope = grantWriteScope([join(cwd, ".claude", "specs", "x") + "/"], resolveBaseDirectory(cwd), other);
     expect(scope).toMatchObject({ kind: "unresolved" });
     if (scope?.kind === "unresolved") expect(scope.reason).toContain("is not the grant's authorizing cwd");
   });
@@ -261,7 +312,7 @@ describe("Pi child write grants (incl. scoped phase-agent grants)", () => {
     const { cwd } = fixture();
     const loop = join(cwd, ".claude", "loop");
     symlinkSync(loop, loop);
-    expect(grantWriteScope([join(loop, "specs") + "/"], realpathSync(cwd), cwd))
+    expect(grantWriteScope([join(loop, "specs") + "/"], resolveBaseDirectory(cwd), cwd))
       .toEqual({ kind: "unresolved", reason: `cannot canonicalize scope dir ${join(loop, "specs")}/` });
   });
 
