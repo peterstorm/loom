@@ -3,8 +3,46 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   parseRepositoryPath,
   parseRepositoryPathSet,
+  respellOntoRoot,
   type RepositoryPath,
 } from "../core/repository-path";
+import type { ResolvedBaseDirectory } from "./no-follow-fs";
+
+/** Whether `prefix` resolves, physically, to `base`. A prefix that cannot be
+ *  resolved (absent, unreadable, a symlink loop) is not proven to be the base,
+ *  so it names nothing and the path keeps its spelling: the containment check
+ *  that follows then refuses it, so the failure closes rather than opens. */
+function resolvesTo(prefix: string, base: ResolvedBaseDirectory): boolean {
+  try {
+    return realpathSync.native(prefix) === base;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A path a caller, a marker or a harness supplied, spelled on a resolved base
+ * (ADR-0116, "Comparing supplied paths"): `respellOntoRoot` with each leading
+ * prefix asked whether it resolves to the base. The base is physical, so a
+ * logical spelling of it (the declared `CLAUDE_PROJECT_DIR`, macOS `/var/…`)
+ * becomes the base's own, and the path can be compared with the base in one
+ * spelling. Components below the base are kept as supplied, for the caller's
+ * containment and no-follow checks.
+ */
+export function respellOntoResolvedBase(base: ResolvedBaseDirectory, supplied: string): string {
+  return respellOntoRoot(base, supplied, (prefix) => resolvesTo(prefix, base));
+}
+
+/** `canonicalRepositoryPaths` for paths supplied against a resolved base (a
+ *  Task's declared or modified files): each is re-spelled onto the base
+ *  first, so one spelled through a symlink to the base names its file. */
+export function canonicalSuppliedRepositoryPaths(
+  base: ResolvedBaseDirectory,
+  raw: readonly string[],
+  label: string,
+): readonly string[] {
+  return canonicalRepositoryPaths(base, raw.map((path) => respellOntoResolvedBase(base, path)), label);
+}
 
 export interface InspectedRepositoryPath extends RepositoryPath {
   readonly exists: boolean;

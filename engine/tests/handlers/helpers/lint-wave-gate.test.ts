@@ -133,6 +133,22 @@ describe("resolveLintTargets", () => {
     }
   });
 
+  it("re-spells an absolute target named through a symlink to the root onto the root (ADR-0116)", () => {
+    // The root is resolved physically; a declared file may still spell the
+    // repository through a symlink (macOS `/var/…`, a symlinked `~/dev`).
+    const root = canonicalTempDir("loom-lint-respell-");
+    const aliasParent = canonicalTempDir("loom-lint-respell-alias-");
+    try {
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "src", "a.ts"), "export {};\n");
+      symlinkSync(root, join(aliasParent, "repo"));
+      expect(resolveLintTargets(root, [join(aliasParent, "repo", "src", "a.ts")])).toEqual([join(root, "src", "a.ts")]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(aliasParent, { recursive: true, force: true });
+    }
+  });
+
   it("rejects external and symlink-traversing transcript paths before lint reads", () => {
     const root = canonicalTempDir("loom-lint-root-");
     const outside = canonicalTempDir("loom-lint-outside-");

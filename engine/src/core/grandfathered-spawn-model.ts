@@ -72,6 +72,11 @@ export function runDirectoryFromContextPath(contextPath: string): string | null 
  * Those are exactly the directories the engine itself creates and guards.
  * Returns the canonical absolute path, or null — and null always means the
  * caller keeps its original block.
+ *
+ * The check is lexical, so the root and the context path must be spelled the
+ * same way: the shell re-spells the marker onto its resolved root first, and
+ * refuses an anchored directory reached through a symlink below the root
+ * (`anchoredRunDirectory` in `validate-agent-model`, ADR-0116).
  */
 export function anchoredRunDirectoryFromContextPath(
   repositoryRoot: string,

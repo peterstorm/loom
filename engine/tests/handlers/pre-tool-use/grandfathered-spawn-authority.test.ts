@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import validateAgentModel from "../../../src/handlers/pre-tool-use/validate-agent-model";
 import validateAgentSkill from "../../../src/handlers/pre-tool-use/validate-agent-skill";
 import { anchoredRunDirectoryFromContextPath } from "../../../src/core/grandfathered-spawn-model";
@@ -289,6 +289,105 @@ describe("validate-agent-model — the grandfathering rescue", () => {
     }), []);
 
     expect(result.kind, JSON.stringify(result)).toBe("allow");
+  });
+});
+
+/**
+ * The rescue under a project directory named through a symlink (ADR-0116,
+ * "Comparing supplied paths"). `resolveRepositoryRoot` answers the PHYSICAL
+ * root, while the harness's `CLAUDE_PROJECT_DIR` and the context path the
+ * engine issued may both be spelled through the symlink, as macOS spells
+ * `tmpdir()` as `/var/folders/…` for `/private/var/folders/…`. The marker's
+ * path is re-spelled onto the resolved root before it is compared with it, so
+ * a logical spelling is not refused; a path that leaves the root through `..`
+ * or through a symlink below it still is.
+ */
+describe("validate-agent-model — the grandfathering rescue under a symlinked project dir", () => {
+  const RUN_ID = "run.grandfather1";
+  const REQUEST_ID = "request:grandfathered-retry";
+  const PACKET = `${"a".repeat(64)}.json`;
+
+  /** `repositoryRoot` (made canonical), named through `alias`, which becomes `CLAUDE_PROJECT_DIR`. */
+  function symlinkedProject(): Readonly<{ alias: string; elsewhere: string }> {
+    const elsewhere = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-grandfather-alias-")));
+    cleanup.push(elsewhere);
+    repositoryRoot = realpathSync.native(repositoryRoot);
+    const alias = join(elsewhere, "project");
+    symlinkSync(repositoryRoot, alias, "dir");
+    process.env.CLAUDE_PROJECT_DIR = alias;
+    return { alias, elsewhere };
+  }
+
+  /** A path under the physical root, spelled under `spelling` instead. */
+  const spelledUnder = (spelling: string, path: string): string => join(spelling, relative(repositoryRoot, path));
+
+  /** A self-consistent authority planted at `<outside>/.claude/reviews/wave-gate-runs/<run>`. */
+  function forgedRunAt(outside: string): void {
+    const forged = join(outside, ".claude", "reviews", "wave-gate-runs", RUN_ID);
+    mkdirSync(forged, { recursive: true });
+    plantAuthority(forged, RUN_ID, REQUEST_ID);
+  }
+
+  const rescueDiagnostics = (result: Awaited<ReturnType<typeof validateAgentModel>>): readonly string[] =>
+    (result.kind === "block" ? result.message : "").split("\n").filter((line) => line.startsWith("  - grandfathered"));
+
+  it("ALLOWS the grandfathered model when the context path is spelled through the project symlink", async () => {
+    const { alias } = symlinkedProject();
+    const contextPath = plantAuthority(canonicalRunDirectory("wave-gate-runs", RUN_ID), RUN_ID, REQUEST_ID);
+
+    const result = await validateAgentModel(spawn(REQUEST_ID, spelledUnder(alias, contextPath), "haiku"), []);
+
+    expect(result.kind, JSON.stringify(result)).toBe("allow");
+  });
+
+  it("ALLOWS the grandfathered model when the context path is spelled physically under a symlinked project dir", async () => {
+    symlinkedProject();
+    const contextPath = plantAuthority(canonicalRunDirectory("wave-gate-runs", RUN_ID), RUN_ID, REQUEST_ID);
+
+    const result = await validateAgentModel(spawn(REQUEST_ID, contextPath, "haiku"), []);
+
+    expect(result.kind, JSON.stringify(result)).toBe("allow");
+  });
+
+  it("BLOCKS a context path that leaves the root through '..' from its symlinked spelling", async () => {
+    const { alias, elsewhere } = symlinkedProject();
+    // `<alias>/..` is `elsewhere` lexically: the forged run sits beside the alias, outside the repository.
+    forgedRunAt(join(elsewhere, "forged"));
+    const escaping = `${alias}/../forged/.claude/reviews/wave-gate-runs/${RUN_ID}/contexts/${PACKET}`;
+
+    const result = await validateAgentModel(spawn(REQUEST_ID, escaping, "haiku"), []);
+
+    expect(result.kind).toBe("block");
+    expect(rescueDiagnostics(result)).toEqual([
+      "  - grandfathered model authority context is not anchored to an in-repository Run Directory",
+    ]);
+  });
+
+  it.each([
+    ["the run directory itself", join(".claude", "reviews", "wave-gate-runs", RUN_ID)],
+    ["a layout ancestor of the run directory", join(".claude", "reviews")],
+  ] as const)("BLOCKS a context path that leaves the root through a symlink below it (%s)", async (_case, linked) => {
+    const { alias } = symlinkedProject();
+    const outside = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-grandfather-outside-")));
+    cleanup.push(outside);
+    forgedRunAt(outside);
+    // The symlink stands where the engine's own directory would be and points at the forged run's.
+    const link = join(repositoryRoot, linked);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(join(outside, linked), link, "dir");
+    const inRepository = join(repositoryRoot, ".claude", "reviews", "wave-gate-runs", RUN_ID, "contexts", PACKET);
+
+    for (const contextPath of [inRepository, spelledUnder(alias, inRepository)]) {
+      const result = await validateAgentModel(spawn(REQUEST_ID, contextPath, "haiku"), []);
+
+      expect(result.kind, contextPath).toBe("block");
+      const [diagnostic, ...rest] = rescueDiagnostics(result);
+      expect(rest, contextPath).toEqual([]);
+      expect(diagnostic, contextPath).toContain(
+        "grandfathered model authority context is not anchored to an in-repository Run Directory: ",
+      );
+      expect(diagnostic, contextPath).toContain("must not traverse a symlink");
+    }
   });
 });
 

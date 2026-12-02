@@ -6,8 +6,9 @@ import {
   type ReviewedWorkspaceObservation,
 } from "../../core/reviewed-workspace";
 import { taskReviewScope } from "../../core/wave-review-authority";
-import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
+import { canonicalSuppliedRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
 import { repositoryRoot } from "../../utils/git";
+import { resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { worktreeLeafBytes, worktreeVisibleLeaves } from "../../utils/git-leaves";
 
 /** A declared path's reviewed files: the file itself, or every Git-visible
@@ -40,16 +41,20 @@ function reviewedArtifacts(root: string, taskId: string, path: string): readonly
 /** I/O adapter for the functional reviewed-workspace core. It reads exact
  * declared bytes, including already-dirty and untracked files, and expands a
  * declared directory into its Git-visible leaf files; Git HEAD is not
- * consulted because it is not the reviewed workspace. */
+ * consulted because it is not the reviewed workspace. The root is resolved
+ * once, and a declared path is re-spelled onto it before it is compared with
+ * it, so a Task that names a file through a symlink to the repository names
+ * that file (ADR-0116, "Comparing supplied paths"). */
 export function observeReviewedWorkspace(
   tasks: readonly Task[],
   root: string = repositoryRoot() ?? process.cwd(),
 ): readonly ReviewedWorkspaceObservation[] {
+  const base = resolveBaseDirectory(root);
   return tasks.map((task) => {
-    const scope = canonicalRepositoryPaths(root, taskReviewScope(task), `Task ${task.id} review scope`);
+    const scope = canonicalSuppliedRepositoryPaths(base, taskReviewScope(task), `Task ${task.id} review scope`);
     const byPath = new Map<string, ObservedArtifact>();
     for (const path of scope) {
-      for (const artifact of reviewedArtifacts(root, task.id, path)) byPath.set(artifact.path, artifact);
+      for (const artifact of reviewedArtifacts(base, task.id, path)) byPath.set(artifact.path, artifact);
     }
     const observation = reviewedWorkspaceObservation(task.id, scope, [...byPath.values()]);
     if (!observation.ok) throw new Error(`Task ${task.id} reviewed workspace: ${observation.error}`);

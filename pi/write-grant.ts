@@ -23,7 +23,11 @@ import {
 } from "../engine/src/machine/evidence";
 import type { PiEvidenceLedgerAddress } from "../engine/src/machine/harness-tool-call-types";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
-import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
+import {
+  resolveBaseDirectory,
+  resolveDeclaredWorkingDirectory,
+  type ResolvedBaseDirectory,
+} from "../engine/src/utils/no-follow-fs";
 
 const GRANT_VERSION = 1 as const;
 /**
@@ -140,14 +144,25 @@ export const PHASE_GRANT_TASK_ID_PREFIX = "phase:" as const;
 export const isPhaseGrantTaskId = (taskId: string): boolean =>
   taskId.startsWith(PHASE_GRANT_TASK_ID_PREFIX);
 
+const withTrailingSlash = (path: string): string => (path.endsWith("/") ? path : `${path}/`);
+
 /** Normalize a scope dir to an absolute trailing-slash path so a prefix test
  *  cannot match a sibling (`…/specs-other/` vs `…/specs/`). It resolves
- *  against the grant's resolved cwd, so a scope and the guarded and cwd paths
- *  it is checked against are spelled the same way even when the spawn named
- *  its cwd through a symlink (ADR-0116). */
+ *  against the grant's resolved cwd, so a scope and the cwd it is checked
+ *  against are spelled the same way even when the spawn named its cwd through
+ *  a symlink (ADR-0116). */
 function normalizeScopeDir(dir: string, cwd: ResolvedBaseDirectory): string {
-  const abs = resolve(cwd, dir);
-  return abs.endsWith("/") ? abs : `${abs}/`;
+  return withTrailingSlash(resolve(cwd, dir));
+}
+
+/** The spellings one directory is compared under: as written, and at its real
+ *  location by the confinement's own canonicalisation (`canonicalWritePath`)
+ *  when that can be proven. Comparing both never refuses less than comparing
+ *  the written spelling alone. */
+function directorySpellings(path: string): readonly string[] {
+  const absolute = resolve(path);
+  const real = canonicalWritePath(absolute);
+  return [...new Set([absolute, ...(real === null ? [] : [real])].map(withTrailingSlash))];
 }
 
 /** Reject scope dirs that reach INTO or ENCOMPASS loom-guarded state: a
@@ -155,14 +170,18 @@ function normalizeScopeDir(dir: string, cwd: ResolvedBaseDirectory): string {
  *  machines, or subagent evidence — and a scope that CONTAINS a guarded dir
  *  (e.g. the repo root or `.claude/`) would authorize writes into it.
  *  Prompt-derived scopes only ever name `.claude/specs/…` / `.claude/plans/…`
- *  dirs, so this is defense-in-depth at the capability boundary. */
+ *  dirs, so this is defense-in-depth at the capability boundary.
+ *
+ *  The scope is spelled from the physical cwd, while a guarded dir is spelled
+ *  as configured (`LOOM_STATE_PATH`, `LOOM_SUBAGENT_DIR`, a relative state
+ *  dir), possibly through a symlink. Both are compared at their real location
+ *  as well as as written (ADR-0116, "Comparing supplied paths"), so neither a
+ *  symlinked spelling of the guarded dir nor a scope dir that is itself a
+ *  symlink into guarded state slips past the check. */
 function scopeDirTouchesGuarded(dir: string): boolean {
-  const normalized = dir.endsWith("/") ? dir : `${dir}/`;
-  return guardedDirs().some((guarded) => {
-    const guardedNorm = resolve(guarded);
-    const g = guardedNorm.endsWith("/") ? guardedNorm : `${guardedNorm}/`;
-    return normalized.startsWith(g) || g.startsWith(normalized);
-  });
+  const scopes = directorySpellings(dir);
+  return guardedDirs().flatMap(directorySpellings).some((guarded) =>
+    scopes.some((scope) => scope.startsWith(guarded) || guarded.startsWith(scope)));
 }
 
 /** A scope dir that is the grant cwd itself or one of its parents is
@@ -355,9 +374,12 @@ function consumedEvidenceLedger(grant: StoredWriteGrant): PiEvidenceLedgerAddres
  *
  * Targets are resolved once, against the tool's cwd, for placement and
  * confinement alike. The grant was authorized against `grantCwd`, so the two
- * must be the same directory (consumption already proved it). A grant that
- * recorded no authorizing cwd, a mismatch, or any uncanonicalisable dir
- * answers `unresolved` and the guard refuses every write inside its area.
+ * must be the same directory (consumption already proved it). The tool cwd is
+ * resolved by the same resolver that minted `grantCwd` at issue
+ * (`resolveDeclaredWorkingDirectory`, ADR-0116), so the two are compared in
+ * one spelling. A grant that recorded no authorizing cwd, a tool cwd that
+ * cannot be resolved, a mismatch, or any uncanonicalisable dir answers
+ * `unresolved` and the guard refuses every write inside its area.
  * `undefined` for a whole-session (unscoped) grant.
  */
 export function grantWriteScope(
@@ -367,13 +389,13 @@ export function grantWriteScope(
 ): WriteGrantScope | undefined {
   const declared = scopeDirs === undefined ? null : nonEmpty(scopeDirs);
   if (declared === null) return undefined;
-  const canonicalToolCwd = canonicalWritePath(resolve(toolCwd));
-  if (grantCwd === undefined || canonicalToolCwd !== grantCwd) {
+  if (grantCwd === undefined) return Object.freeze({ kind: "unresolved", reason: "the grant recorded no authorizing cwd" });
+  const resolvedToolCwd = resolveDeclaredWorkingDirectory(toolCwd);
+  if (!resolvedToolCwd.ok) return Object.freeze({ kind: "unresolved", reason: resolvedToolCwd.error.reason });
+  if (resolvedToolCwd.value !== grantCwd) {
     return Object.freeze({
       kind: "unresolved",
-      reason: grantCwd === undefined
-        ? "the grant recorded no authorizing cwd"
-        : `the tool cwd ${toolCwd} is not the grant's authorizing cwd ${grantCwd}`,
+      reason: `the tool cwd ${toolCwd} is not the grant's authorizing cwd ${grantCwd}`,
     });
   }
   const [first, ...rest] = declared;

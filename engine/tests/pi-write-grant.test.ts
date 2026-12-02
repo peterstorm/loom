@@ -125,6 +125,39 @@ describe("Pi child write grants (incl. scoped phase-agent grants)", () => {
         .not.toThrow();
     });
 
+    it("refuses a scope overlapping guarded state that is configured through the symlink (ADR-0116, comparing supplied paths)", () => {
+      const { graph, alias } = aliased();
+      // The guarded state dir comes from configuration, spelled through the
+      // alias; the scope is normalized against the physical cwd. Compared
+      // lexically the two never overlapped, so the grant was issued.
+      process.env.LOOM_STATE_PATH = join(alias, ".claude", "state", "active_task_graph.json");
+      for (const scopeDir of [".claude/state", ".claude/state/nested", ".claude"]) {
+        expect(() => issuePiWriteGrant({
+          agent: "specify-agent", taskId: "phase:specify", cwd: alias, taskGraphPath: graph, scopeDirs: [scopeDir],
+        }), scopeDir).toThrow(/overlaps loom-guarded state; refusing scoped grant/);
+      }
+    });
+
+    it("refuses a scope whose own directory is a symlink into guarded state", () => {
+      const { cwd, graph } = fixture();
+      mkdirSync(join(cwd, ".claude", "specs"), { recursive: true });
+      symlinkSync(join(cwd, ".claude", "state"), join(cwd, ".claude", "specs", "2026-08-12-foo"), "dir");
+      expect(() => issuePiWriteGrant({
+        agent: "specify-agent", taskId: "phase:specify", cwd, taskGraphPath: graph, scopeDirs: [".claude/specs/2026-08-12-foo"],
+      })).toThrow(/overlaps loom-guarded state; refusing scoped grant/);
+    });
+
+    it("resolves the tool cwd as the grant's cwd was resolved, under either spelling", () => {
+      const { alias, physical } = aliased();
+      for (const toolCwd of [alias, physical]) {
+        expect(grantWriteScope([".claude/specs/x"], physical, toolCwd), toolCwd).toEqual({
+          kind: "resolved",
+          dirs: [join(physical, ".claude", "specs", "x")],
+        });
+      }
+      expect(grantWriteScope([".claude/specs/x"], physical, join(root, "missing"))).toMatchObject({ kind: "unresolved" });
+    });
+
     it("refuses a cwd that is a file, at issue and at consume", () => {
       const { cwd, graph } = fixture();
       const file = join(root, "not-a-directory");

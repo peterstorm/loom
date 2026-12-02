@@ -1,7 +1,8 @@
 # ADR-0116: A declared working directory is resolved once, before its TaskGraph is located
 
 ## Status
-Accepted (2026-12-02). Amends ADR-0115 ("Symlinked paths and the refusal drain").
+Accepted (2026-12-02). Amends ADR-0115 ("Symlinked paths and the refusal drain"). "Comparing supplied paths" was
+added the same day, after macOS CI on PR #303.
 
 ## Context
 `StateManager` holds the State File's parent to the strict no-follow rule: a path with a symlinked component is
@@ -118,6 +119,51 @@ Every path that reaches a TaskGraph locator, `StateManager`, or a strict root ch
 | `agent-transcript-path` | `CLAUDE_PROJECT_DIR` | unchanged: already `realpath`s it |
 | `LOOM_STATE_PATH` | operator override | deliberately strict, see above |
 
+## Comparing supplied paths
+Resolving a base once makes the base physical. A path that a caller, a marker or a harness supplies against it can
+still spell the same directory logically, and a lexical containment check of a logical path against a physical base
+refuses it. macOS CI found this first (PR #303, `verify (macos-15, unit-2-of-4)`): `resolveRepositoryRoot` now answers
+`/private/var/folders/…`, while the test's `CLAUDE_PROJECT_DIR` and the `LOOM_CONTEXT_PATH` marker of a grandfathered
+reviewer retry were spelled `/var/folders/…`. `anchoredRunDirectoryFromContextPath` then refused the engine's own
+Run Directory ("context is not anchored to an in-repository Run Directory") and blocked the retry. A symlinked
+checkout (`~/dev -> /data/dev`) fails the same way.
+
+Rule: a supplied path is compared with a resolved base in the base's spelling, and only the spelling changes.
+- `respellOntoRoot` (`core/repository-path.ts`, pure) resolves the path lexically, against the root when relative,
+  so `..` collapses as `parseRepositoryPath` collapses it. A path already at or under the root is returned as is.
+  Otherwise each leading prefix is asked, shallowest first, whether it names the root, and the first that does is
+  replaced by the root; every component below it is kept as supplied. A symlink further down that also leads to the
+  root is a component below the root, never its spelling.
+- `respellOntoResolvedBase` (`utils/repository-path.ts`) asks whether a prefix resolves physically to the
+  `ResolvedBaseDirectory`. A prefix that cannot be resolved names nothing, so the path keeps its spelling and the
+  containment check that follows refuses it.
+- Containment and the no-follow rule are unchanged and run after the re-spelling, on one spelling. A path that leaves
+  the root through `..` stays outside it. A symlink below the root stays a component, and the no-follow walk
+  (`inspectRepositoryPath`) refuses it. A symlink to a directory below the root is not a spelling of the root.
+
+Sites audited: every consumer of `resolveRepositoryRoot`, `locateDeclaredTaskGraph` and `resolveBaseDirectory` as this
+ADR changed them.
+
+| Site | Base | Supplied path | Verdict |
+| --- | --- | --- | --- |
+| grandfathered model rescue (`validate-agent-model`, `anchoredRunDirectory`) | `resolveRepositoryRoot` | the spawn's `LOOM_CONTEXT_PATH` marker | fixed: re-spelled onto the root, then anchored. The anchored Run Directory must also be reached through no symlink below the root (`inspectRepositoryPath`). Before, a symlinked run or layout directory carried the rescue's reads to a forged authority outside the repository. The reads of `requests/*.json` are unchanged. |
+| `resolveLintTargets` (`lint-wave-gate`) | `repositoryRoot()` | a Task's `files_modified` | fixed: re-spelled through `canonicalSuppliedRepositoryPaths` against the resolved root |
+| `observeReviewedWorkspace` (`reviewed-workspace`) | `repositoryRoot()` | a Task's `file_list` and `files_modified` | fixed: the same |
+| Pi write grant `scopeDirTouchesGuarded` | the resolved spawn cwd | guarded dirs as configured (`LOOM_STATE_PATH`, `LOOM_SUBAGENT_DIR`, `LOOM_MACHINES_DIR`, the cwd-relative state dirs) | fixed: the scope and each guarded dir are compared as written and at their real location (`canonicalWritePath`). A guarded dir configured through a symlink, or a scope dir that is itself a symlink into guarded state, now refuses the grant. Before, both missed the overlap at issue. |
+| Pi `grantWriteScope` cwd check | the grant's cwd, minted by `resolveBaseDirectory` | the tool's `ctx.cwd` | fixed: resolved by the same resolver (`resolveDeclaredWorkingDirectory`), not by `canonicalWritePath`'s `realpathSync`, which need not agree with `realpathSync.native` on a case-insensitive file system |
+| `resolveClaudeAgentDefinitionPath` | `resolveRepositoryRoot` | none: fixed suffixes are joined to the root | safe |
+| `git.ts` helpers (`diffFiles`, `isTracked`, `untrackedLeaves`, …) | `repositoryRoot()` as Git's cwd | repository-relative paths from the State File | safe: Git resolves pathspecs itself |
+| `consumePiWriteGrant` | the stored grant cwd | the child's cwd | safe: both resolved by `resolveBaseDirectory` |
+| `observeSpawnBatchGraph` divergence, `renderTaskImplementationBrief`, Pi pointer binding | `locateDeclaredTaskGraph` | the observed graph path | safe: both sides come from the one entry point, and the pointer binder `realpath`s its target |
+| `registerTaskExecutionBatch`, its rollback | `locateDeclaredTaskGraph` | none: `repositoryContext(base)` asks Git, which answers physically | safe |
+| `locateRuntimeTaskGraph`'s relative return | `process.cwd()` resolved | `process.cwd()` | safe: the OS answers the working directory physically |
+
+Found outside this ADR's bases, and left as they were: settlement (`update-task-status`, `task-local-completion`)
+compares transcript write paths with the State File's Git root, which was already physical before this ADR.
+`partitionWriteEvidence` keeps a symlinked alias of the repository as repository evidence and
+`canonicalRepositoryPaths` then refuses it, so the attempt settles as unobservable: closed, not open. Re-spelling
+there changes settlement evidence and needs its own decision.
+
 ## Consequences
 - A spawn whose declared cwd is reached through a symlink registers and rolls back against the canonical graph, on
   macOS and on a symlinked checkout.
@@ -133,3 +179,7 @@ Every path that reaches a TaskGraph locator, `StateManager`, or a strict root ch
   are spelled physically, so two spellings of one repository no longer look like two graphs.
 - `inspectRepositoryPath` still takes a plain root and re-checks it: its roots also come from `repositoryContext`
   and from callers' own resolution, so requiring the brand there is a wider change than this one.
+- A path supplied against a resolved base (a marker, a Task's declared file, a configured guarded dir) is compared
+  with the base in one spelling. A symlinked project directory no longer refuses the grandfathered model rescue, the
+  Wave lint targets or the reviewed workspace. A symlink below the root still refuses, and the rescue now refuses one
+  it used to follow.

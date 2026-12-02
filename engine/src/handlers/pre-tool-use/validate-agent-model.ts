@@ -30,6 +30,9 @@ import {
 } from "../../core/grandfathered-spawn-model";
 import { parseIssuedContextPath, parseIssuedTaskIdentity } from "../../core/spawn-task-text";
 import { resolveRepositoryRoot } from "../../utils/git";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
+import { inspectRepositoryPath, respellOntoResolvedBase } from "../../utils/repository-path";
+import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import { parseFrontmatterFields } from "../../utils/frontmatter";
 import { parseStoredAgentRequestAuthority, type AgentRequestAuthority } from "../../core/orchestration-contract";
 import { stripNamespace } from "../../utils/strip-namespace";
@@ -250,6 +253,29 @@ export function engineIssuedClaudeModelFromRunDir(
   return lookup.kind === "found" ? lookup.model : null;
 }
 
+const UNANCHORED_CONTEXT = "grandfathered model authority context is not anchored to an in-repository Run Directory";
+
+/**
+ * The Run Directory a spawn's context path names, anchored. The resolved root
+ * is physical while the marker may spell the repository through a symlink
+ * (the declared `CLAUDE_PROJECT_DIR`, macOS `/var/…`), so the path is first
+ * re-spelled onto the root (ADR-0116, "Comparing supplied paths"); the pure
+ * anchoring rule then compares one spelling. The anchored directory must also
+ * be reached from the root through no symlink, as every engine-owned
+ * component below a resolved base is: a symlinked run or layout directory
+ * would carry the read out of the repository it was anchored to.
+ */
+function anchoredRunDirectory(repositoryRoot: ResolvedBaseDirectory, contextPath: string): DomainResult<string, string> {
+  const runDirectory = anchoredRunDirectoryFromContextPath(repositoryRoot, respellOntoResolvedBase(repositoryRoot, contextPath));
+  if (runDirectory === null) return failure(UNANCHORED_CONTEXT);
+  try {
+    inspectRepositoryPath(repositoryRoot, runDirectory, "spawn run directory");
+  } catch (error) {
+    return failure(`${UNANCHORED_CONTEXT}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return success(runDirectory);
+}
+
 /**
  * Did the engine itself issue `requestedModel` for the request this spawn
  * carries? Keyed on the request id of the spawn's authority markers (read by
@@ -257,7 +283,7 @@ export function engineIssuedClaudeModelFromRunDir(
  * rescue), read from the run directory its LOOM_CONTEXT_PATH names
  * (`parseIssuedContextPath`: exactly one path, to the packet the bound digest
  * names) — but only after that directory is ANCHORED to a canonical,
- * in-repository Run Directory (`anchoredRunDirectoryFromContextPath`).
+ * in-repository Run Directory (`anchoredRunDirectory`).
  *
  * The anchor is the whole security property. Both markers are written by the
  * spawning agent, and a stored authority proves only internal self-consistency,
@@ -296,11 +322,9 @@ function grandfatheredModelAuthorization(
   if (repositoryRoot === undefined) {
     return { authorized: false, diagnostic: "grandfathered model authority cannot resolve the repository root" };
   }
-  const runDirectory = anchoredRunDirectoryFromContextPath(repositoryRoot, contextPath.value);
-  if (runDirectory === null) {
-    return { authorized: false, diagnostic: "grandfathered model authority context is not anchored to an in-repository Run Directory" };
-  }
-  const lookup = lookupEngineIssuedClaudeModel(runDirectory, requestId);
+  const runDirectory = anchoredRunDirectory(repositoryRoot, contextPath.value);
+  if (!runDirectory.ok) return { authorized: false, diagnostic: runDirectory.error };
+  const lookup = lookupEngineIssuedClaudeModel(runDirectory.value, requestId);
   if (lookup.kind === "unavailable") {
     return { authorized: false, diagnostic: `grandfathered model authority is unreadable: ${lookup.message}` };
   }
