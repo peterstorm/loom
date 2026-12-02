@@ -566,7 +566,7 @@ export function registerPiEmissionLaunchBridge(
   if (events === undefined) {
     // No launcher can start a child without an event bus to resolve over, so
     // there is no dispatch to guard: a batch without emission launches stages
-    // as nothing, and one with them is refused as before.
+    // as nothing, and one with them is refused.
     return Object.freeze({
       probe: (): PiEmissionLaunchAvailability => Object.freeze({
         kind: "unavailable" as const,

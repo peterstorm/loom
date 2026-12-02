@@ -501,6 +501,10 @@ async function finalizeReservedImplementations(
   }
   const finalizedAt = parseIsoInstant(new Date().toISOString(), "Pi finalization instant");
   if (!finalizedAt.ok) return [finalizedAt.error.errors.join("; ")];
+  const refusedSlots = dispatchRefusedSlots(dispatchRefusal);
+  const refusedCause = dispatchRefusal === null
+    ? null
+    : renderCheckoutMove(dispatchRefusal.move, LOOM_COMMANDS.adoptEngineRevision);
   // Restore the reserved attempts' declared artifacts to their attempt-start
   // bytes for the write boundary's revision comparison, so the settlement of
   // an attempt that (correctly) wrote engine/src or pi files is not refused
@@ -535,8 +539,8 @@ async function finalizeReservedImplementations(
           logs.push(`retired completed/missing implementation reservation for ${item.taskId}`);
           continue;
         }
-        const failure = dispatchRefusal !== null && dispatchRefusedSlots(dispatchRefusal).has(index)
-          ? `${item.agentType} was refused before launch: ${renderCheckoutMove(dispatchRefusal.move, LOOM_COMMANDS.adoptEngineRevision)}`
+        const failure = refusedCause !== null && refusedSlots.has(index)
+          ? `${item.agentType} was refused before launch: ${refusedCause}`
           : reservedImplementationFailure(
               item.agentType,
               item.taskId,

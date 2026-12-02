@@ -128,7 +128,7 @@ describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#22
   const ADMITTED = engineRevisionOf(`sha256:${"a".repeat(64)}`);
   const MOVED = engineRevisionOf(`sha256:${"b".repeat(64)}`);
   const refusalLine = "Loom subagent launch was refused: checkout moved: admitted at …";
-  const refusedResult = () => ({
+  const refusedResult = Object.freeze({
     agent: "code-reviewer",
     task: "review",
     exitCode: 1,
@@ -170,7 +170,7 @@ describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#22
           toolCallId,
           input: {},
           content: [],
-          details: { mode: "parallel", results: [refusedResult(), refusedResult()] },
+          details: { mode: "parallel", results: [refusedResult, refusedResult] },
           isError: true,
         } as unknown as ToolResultEvent,
         { sessionManager: { getSessionId: () => owner } },
