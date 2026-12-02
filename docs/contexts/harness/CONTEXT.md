@@ -65,7 +65,7 @@ The Pi-only transport for one interactive phase Agent: the parent relays the chi
 _Avoid_: Question-file fallback, parent interview, interactive subagent (that is the tool surface, not the transport contract)
 
 **Declared Working Directory**:
-A working directory a caller or harness names rather than the engine: a spawn's `cwd` (on Pi the item's, then the batch's, then the session's) or `CLAUDE_PROJECT_DIR`. It is resolved to its real path once, before any TaskGraph is located from it, so a symlink in it is accepted while every engine-owned component below it stays under the no-follow rule. One that cannot be resolved is refused by name, never used as spelled (ADR-0116).
+A working directory a caller or harness names rather than the engine: a spawn's `cwd` (on Pi the item's, then the batch's, then the session's), `CLAUDE_PROJECT_DIR`, or the working directory the harness started the engine in. It is resolved to its real path once, before any TaskGraph is located from it, so a symlink in it is accepted while every engine-owned component below it stays under the no-follow rule. Resolving it and locating its TaskGraph is one step every stage shares, so one directory names one TaskGraph throughout. One that cannot be resolved, or whose repository Git cannot observe, is refused by name, never used as spelled (ADR-0116).
 _Avoid_: Spawn cwd (alone, when the resolution is meant), project dir, base (that is any resolved base, including engine-configured ones)
 
 **Orchestrated Repository**:

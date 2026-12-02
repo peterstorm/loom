@@ -85,6 +85,59 @@ describe("Pi child write grants (incl. scoped phase-agent grants)", () => {
     expect(consumed.scopeDirs![0]).toBe(join(cwd, ".claude", "specs", "2026-08-12-foo") + "/");
   });
 
+  // ADR-0116: the spawn cwd is resolved once, by the shared base resolver. A
+  // cwd named through a symlink is stored physically and still matches the
+  // child's cwd under either spelling; a cwd that is not a directory is refused.
+  describe("a spawn cwd named through a symlink", () => {
+    const aliased = () => {
+      const { cwd, graph } = fixture();
+      const alias = join(root, "alias");
+      symlinkSync(cwd, alias, "dir");
+      return { cwd, graph, alias, physical: realpathSync(cwd) };
+    };
+    const storedGrant = (): Record<string, unknown> => {
+      const grantDir = join(process.env.LOOM_SUBAGENT_DIR!, "pi-write-grants");
+      return JSON.parse(readFileSync(join(grantDir, readdirSync(grantDir)[0]!), "utf-8")) as Record<string, unknown>;
+    };
+
+    it("stores the physical cwd, and consume matches it from the alias and from the physical path", () => {
+      const { graph, alias, physical } = aliased();
+      for (const childCwd of [alias, physical]) {
+        const issued = issuePiWriteGrant({ agent: "code-implementer-agent", taskId: "T1", cwd: alias, taskGraphPath: graph });
+        expect(storedGrant().cwd).toBe(physical);
+        expect(consumePiWriteGrant(injectPiWriteGrant("Task ID: T1", issued), childCwd, "code-implementer-agent"))
+          .toMatchObject({ taskId: "T1", cwd: physical });
+      }
+    });
+
+    it("normalizes scope dirs against the physical cwd, so the cwd-or-ancestor and guarded-state refusals still hold", () => {
+      const { graph, alias, physical } = aliased();
+      const issued = issuePiWriteGrant({
+        agent: "specify-agent", taskId: "phase:specify", cwd: alias, taskGraphPath: graph, scopeDirs: [".claude/specs/2026-08-12-foo"],
+      });
+      expect(consumePiWriteGrant(injectPiWriteGrant("Write the spec.\n", issued), alias, "specify-agent")?.scopeDirs)
+        .toEqual([join(physical, ".claude", "specs", "2026-08-12-foo") + "/"]);
+      // Spelled through the alias, "." used to escape both checks: it named
+      // the logical cwd while they compared against physical paths.
+      expect(() => issuePiWriteGrant({ agent: "specify-agent", taskId: "phase:specify", cwd: alias, taskGraphPath: graph, scopeDirs: ["."] }))
+        .toThrow(/refusing scoped grant/);
+      expect(() => issuePiWriteGrant({ agent: "specify-agent", taskId: "phase:specify", cwd: alias, taskGraphPath: graph, scopeDirs: ["src"] }))
+        .not.toThrow();
+    });
+
+    it("refuses a cwd that is a file, at issue and at consume", () => {
+      const { cwd, graph } = fixture();
+      const file = join(root, "not-a-directory");
+      writeFileSync(file, "file\n");
+      expect(() => issuePiWriteGrant({ agent: "code-implementer-agent", taskId: "T1", cwd: file, taskGraphPath: graph }))
+        .toThrow(/base directory is not a directory/);
+
+      const issued = issuePiWriteGrant({ agent: "code-implementer-agent", taskId: "T1", cwd, taskGraphPath: graph });
+      expect(() => consumePiWriteGrant(injectPiWriteGrant("Task ID: T1", issued), file, "code-implementer-agent"))
+        .toThrow(/base directory is not a directory/);
+    });
+  });
+
   it("issues the architecture role's full roots — lint-rule dirs included, outside guarded state", () => {
     const { cwd, graph } = fixture();
     const scopeDirs = artifactWriteRoots("architecture-agent")!;

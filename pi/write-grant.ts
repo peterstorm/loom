@@ -23,7 +23,7 @@ import {
 } from "../engine/src/machine/evidence";
 import type { PiEvidenceLedgerAddress } from "../engine/src/machine/harness-tool-call-types";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
-import { resolveBaseDirectory } from "../engine/src/utils/no-follow-fs";
+import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 
 const GRANT_VERSION = 1 as const;
 /**
@@ -141,8 +141,11 @@ export const isPhaseGrantTaskId = (taskId: string): boolean =>
   taskId.startsWith(PHASE_GRANT_TASK_ID_PREFIX);
 
 /** Normalize a scope dir to an absolute trailing-slash path so a prefix test
- *  cannot match a sibling (`…/specs-other/` vs `…/specs/`). */
-function normalizeScopeDir(dir: string, cwd: string): string {
+ *  cannot match a sibling (`…/specs-other/` vs `…/specs/`). It resolves
+ *  against the grant's resolved cwd, so a scope and the guarded and cwd paths
+ *  it is checked against are spelled the same way even when the spawn named
+ *  its cwd through a symlink (ADR-0116). */
+function normalizeScopeDir(dir: string, cwd: ResolvedBaseDirectory): string {
   const abs = resolve(cwd, dir);
   return abs.endsWith("/") ? abs : `${abs}/`;
 }
@@ -164,19 +167,17 @@ function scopeDirTouchesGuarded(dir: string): boolean {
 
 /** A scope dir that is the grant cwd itself or one of its parents is
  *  equivalent to no scope at all — reject it. */
-function scopeIsCwdOrAncestor(dir: string, cwd: string): boolean {
-  const resolvedCwd = resolveBaseDirectory(cwd);
-  return resolvedCwd.startsWith(dir) || dir === `${resolvedCwd}/` ||
-    resolve(dir) === resolvedCwd;
+function scopeIsCwdOrAncestor(dir: string, cwd: ResolvedBaseDirectory): boolean {
+  return cwd.startsWith(dir) || dir === `${cwd}/` || resolve(dir) === cwd;
 }
 
 /**
  * The canonical write scope of a scoped grant: each dir normalized against
- * `cwd`, refused when it traverses upward, overlaps loom-guarded state or
- * covers the spawn cwd, and deduplicated after normalization. Undefined (a
- * whole-session capability) when no dirs are given.
+ * the resolved spawn `cwd`, refused when it traverses upward, overlaps
+ * loom-guarded state or covers the spawn cwd, and deduplicated after
+ * normalization. Undefined (a whole-session capability) when no dirs are given.
  */
-function acceptedScopeDirs(dirs: readonly string[] | undefined, cwd: string): readonly string[] | undefined {
+function acceptedScopeDirs(dirs: readonly string[] | undefined, cwd: ResolvedBaseDirectory): readonly string[] | undefined {
   if (dirs === undefined || dirs.length === 0) return undefined;
   const seen = new Set<string>();
   const accepted: string[] = [];
@@ -228,13 +229,16 @@ export function issuePiWriteGrant(input: {
   const token = randomBytes(32).toString("hex");
   const ttlMs = input.ttlMs ?? PI_WRITE_GRANT_START_WINDOW_MS;
   if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) throw new Error("Pi write grant TTL must be a positive integer");
-  const scopeDirs = acceptedScopeDirs(input.scopeDirs, input.cwd);
+  // The spawn cwd is resolved once: the grant stores it, and every scope dir
+  // is normalized against it (ADR-0116). A cwd that is not a directory throws.
+  const cwd = resolveBaseDirectory(input.cwd);
+  const scopeDirs = acceptedScopeDirs(input.scopeDirs, cwd);
   const unsigned: Omit<StoredWriteGrant, "bindingMac"> = {
     version: GRANT_VERSION,
     tokenSha256: tokenDigest(token),
     agent: input.agent,
     taskId: input.taskId,
-    cwd: resolveBaseDirectory(input.cwd),
+    cwd,
     taskGraphPath: resolve(input.taskGraphPath),
     expiresAt: (input.now ?? Date.now()) + ttlMs,
     scopeDirs,

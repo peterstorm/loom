@@ -6,8 +6,9 @@
  *
  * 1. **Observe** which task graph governs the batch. The admission's gates
  *    consume that polarity, and brief rendering reads that graph, so nothing
- *    may run before it. Diverging authorities, or a declared cwd that cannot
- *    be resolved, refuse the whole batch.
+ *    may run before it. A refused observation (diverging authorities, a
+ *    declared cwd that cannot be resolved, a repository Git cannot observe)
+ *    refuses the whole batch.
  * 2. **Expand** implementation brief markers against the observed graph and
  *    write the rendered briefs into the live payload, so every later gate
  *    judges exactly the bytes the child receives. A batch whose marker cannot
@@ -23,6 +24,7 @@
 import type { SpawnAdmission, SpawnGuardName } from "../engine/src/core/spawn-admission";
 import type { ImplementationBrief, ImplementationBriefRequest } from "../engine/src/core/implementation-brief";
 import type { DomainResult } from "../engine/src/core/orchestration-contract";
+import { match } from "ts-pattern";
 import { expandImplementationBriefMarkers } from "./implementation-brief-expansion";
 import type { SpawnBatchGraphObservation } from "./spawn-graph";
 
@@ -75,10 +77,11 @@ export function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts):
   let guard: SpawnPreparationGuard = "parse-pi-subagent-batch";
   try {
     const observed = ports.observeGraph(input);
-    if (observed.kind === "diverged" || observed.kind === "unresolvable-cwd") {
-      return Object.freeze({ kind: "block", guard, reason: `BLOCKED: ${observed.reason}.` });
-    }
-    const spawnGraphPath = observed.kind === "spawn" ? observed.graphPath : null;
+    if (!observed.ok) return Object.freeze({ kind: "block", guard, reason: `BLOCKED: ${observed.error.reason}.` });
+    const spawnGraphPath = match(observed.value)
+      .with({ kind: "spawn" }, ({ graphPath }) => graphPath)
+      .with({ kind: "runtime" }, () => null)
+      .exhaustive();
     const graph: SpawnBatchGraphAuthority = Object.freeze({
       active: spawnGraphPath !== null || ports.runtimeGraph.active,
       path: spawnGraphPath ?? ports.runtimeGraph.path(),

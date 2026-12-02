@@ -33,7 +33,7 @@ import { VERIFICATION_MANIFEST_SOURCE_PATH } from "./core/verification-manifest"
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./core/guarded-locations";
 import { machineTrustOf, parseMachinePins, type MachinePins, type MachineSource } from "./core/machine-integrity";
 import { SHIPPED_MACHINE_PINS } from "./core/machine-pins";
-import type { NonEmpty } from "./core/orchestration-contract/identity";
+import { failure, success, type DomainResult, type NonEmpty } from "./core/orchestration-contract/identity";
 import { projectRulesLayout } from "./linter/programmatic/config";
 import { findProjectRoot } from "./linter/project-root";
 import { projectRootForStateFile } from "./core/phase-artifact-paths";
@@ -41,7 +41,11 @@ import { observeGitProbe, type GitProbeStep } from "./utils/git-probe";
 import { observePathPresence } from "./utils/path-presence";
 import { claudeShellStateDirs } from "./utils/claude-config-dir";
 import { GIT_PROBE_OUTPUT_LIMIT, spawnGit, type GitSpawn } from "./utils/git-execution-policy";
-import { resolveBaseDirectory, type ResolvedBaseDirectory } from "./utils/no-follow-fs";
+import {
+  resolveDeclaredWorkingDirectory,
+  type ResolvedBaseDirectory,
+  type UnresolvableWorkingDirectory,
+} from "./utils/no-follow-fs";
 import {
   describeGitOutcome,
   diagnoseGitOutcome,
@@ -457,7 +461,7 @@ export function pathExistsFailClosed(path: string): boolean {
 const NOT_A_GIT_REPOSITORY = /^fatal: not a git repository(?: \(or any of the parent directories\))?:/m;
 
 /** Prove no ancestor contains repository metadata; only ENOENT is absence. */
-function proveNoGitMetadataInAncestorsFrom(cwd: string): void {
+function proveNoGitMetadataInAncestorsFrom(cwd: string): DomainResult<null, Error> {
   let directory = cwd;
   while (true) {
     const candidate = join(directory, ".git");
@@ -465,16 +469,16 @@ function proveNoGitMetadataInAncestorsFrom(cwd: string): void {
       lstatSync(candidate);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw new Error(
+        return failure(new Error(
           `cannot inspect repository metadata candidate ${candidate}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        ));
       }
       const parent = dirname(directory);
-      if (parent === directory) return;
+      if (parent === directory) return success(null);
       directory = parent;
       continue;
     }
-    throw new Error(`git reported no repository, but repository metadata exists at ${candidate}`);
+    return failure(new Error(`git reported no repository, but repository metadata exists at ${candidate}`));
   }
 }
 
@@ -553,22 +557,21 @@ function confirmedEmptyRootFailure(cwd: string, probe: EmptyRootAnswer): Error {
  *  the explicit cwd, so the governing graph lives in the repository the caller
  *  declares — the bounded retry here discharges the transients documented at
  *  `observeGitProbe` (an empty root, a lost fatal diagnostic); a confirmed
- *  anomaly throws with the full probe evidence. The probe runs under the
- *  shared `git-execution-policy`, whose `LANG=C`/`LC_ALL=C` keeps the English
- *  diagnostic the not-a-repository match reads. `spawn` is the
+ *  anomaly is the failure, carrying the full probe evidence. The probe runs
+ *  under the shared `git-execution-policy`, whose `LANG=C`/`LC_ALL=C` keeps
+ *  the English diagnostic the not-a-repository match reads. `spawn` is the
  *  status-returning seam as a port, so tests script outcomes directly. Git's
  *  not-a-repository answer is accepted only once no ancestor holds repository
  *  metadata. */
-function gitRepositoryRootFrom(cwd: string, spawn: GitSpawn): string | null {
+function observeGitRepositoryRootFrom(cwd: string, spawn: GitSpawn): DomainResult<string | null, Error> {
   const observed = observeGitProbe(
     () => classifyRootProbe(cwd, spawn(["rev-parse", "--show-toplevel"], { cwd, maxBuffer: GIT_PROBE_OUTPUT_LIMIT })),
     emptyRootProbe,
   );
-  if (observed.kind === "failed") throw observed.error;
-  if (observed.kind === "confirmed-empty") throw confirmedEmptyRootFailure(cwd, observed.third);
-  if (observed.value.kind === "root") return observed.value.root;
-  proveNoGitMetadataInAncestorsFrom(cwd);
-  return null;
+  if (observed.kind === "failed") return failure(observed.error);
+  if (observed.kind === "confirmed-empty") return failure(confirmedEmptyRootFailure(cwd, observed.third));
+  if (observed.value.kind === "root") return success(observed.value.root);
+  return proveNoGitMetadataInAncestorsFrom(cwd);
 }
 
 export type TaskGraphProjectBoundary =
@@ -585,62 +588,123 @@ export type TaskGraphProjectBoundary =
  * `spawn` defaults to the policy-bound `spawnGit`; tests pass a fake. */
 export function observeTaskGraphProjectBoundary(statePath: string, spawn: GitSpawn = spawnGit): TaskGraphProjectBoundary {
   const absolute = resolve(statePath);
-  const root = gitRepositoryRootFrom(dirname(absolute), spawn);
-  return root === null
+  const root = observeGitRepositoryRootFrom(dirname(absolute), spawn);
+  if (!root.ok) throw root.error;
+  return root.value === null
     ? Object.freeze({ kind: "state-layout", root: projectRootForStateFile(absolute) })
-    : Object.freeze({ kind: "git-repository", root: projectRootForStateFile(absolute, root) });
+    : Object.freeze({ kind: "git-repository", root: projectRootForStateFile(absolute, root.value) });
 }
 
-/** Find the task graph from the GIVEN cwd: under it, else at its git root.
+/** Why no TaskGraph can be located from a working directory (ADR-0116): the
+ *  directory cannot be resolved to a real base, or Git cannot be observed for
+ *  the repository holding it. Each `reason` names the directory and cause. */
+export type TaskGraphLocationRefusal =
+  | UnresolvableWorkingDirectory
+  | Readonly<{ kind: "git-unobservable"; reason: string }>;
+
+/** The TaskGraph one Declared Working Directory governs: the base it was
+ *  resolved to, and the absolute graph path located from that base (the
+ *  harness-native creation path when no graph exists yet). */
+export type DeclaredTaskGraph = Readonly<{ base: ResolvedBaseDirectory; graphPath: string }>;
+
+/** Find the task graph from the GIVEN base: under it, else at its git root.
  *  Returns an absolute path so consumers rooted at a different cwd (a spawn
  *  whose declared cwd names a linked worktree) resolve the same file the
  *  observation probed: the graph that governs a repository lives IN that
  *  repository, so the cwd is the boundary-trusted source for which graph
  *  authority a caller targets. The location rule is `locateStateFile`
- *  (`core/state-file-location.ts`), which the engine launcher applies too;
- *  both this finder and the runtime `taskGraphPath()` wrapper below compose
- *  it, so no two callers can disagree about where the graph sits.
+ *  (`core/state-file-location.ts`), which the engine launcher applies too.
  *
  *  This shell's probes: a non-ENOENT-unreadable candidate is PRESENT (fail
  *  closed, and named on stderr), since skipping it would point the caller at
  *  a creation path while the real graph sits unreadable. The root comes from
  *  `git rev-parse`; only a proven non-repository permits the fallback, and
  *  missing Git, permission, safe-directory, I/O and malformed-output failures
- *  throw, so no caller mistakes an unobservable repository-root graph for no
- *  graph.
+ *  are the `git-unobservable` refusal, so no caller mistakes an unobservable
+ *  repository-root graph for no graph.
  *
- *  The cwd is a resolved base (ADR-0116): a caller-declared directory is
- *  parsed once (`resolveDeclaredWorkingDirectory`) before the graph is
- *  located, so a symlink in the caller's own spelling of it never reaches the
- *  State File's strict no-follow parent capture, while every component this
- *  finder appends below it still does. */
-export function findTaskGraphPathFrom(cwd: ResolvedBaseDirectory): string {
-  const located = locateStateFile(cwd, taskGraphRelatives(), {
+ *  The base is resolved (ADR-0116): every component this finder appends below
+ *  it stays under the State File's strict no-follow parent capture. */
+function locateTaskGraphFrom(base: ResolvedBaseDirectory): DomainResult<string, TaskGraphLocationRefusal> {
+  const located = locateStateFile(base, taskGraphRelatives(), {
     isPresent: pathExistsFailClosed,
-    repositoryRootOf: (directory) => gitRepositoryRootFrom(directory, spawnGit),
+    repositoryRootOf: (directory) => observeGitRepositoryRootFrom(directory, spawnGit),
   });
+  if (!located.ok) {
+    return failure({
+      kind: "git-unobservable",
+      reason: `the repository holding ${base} cannot be observed: ${located.error.message}`,
+    });
+  }
   // No graph exists yet: retain the harness-native creation path.
-  return located ?? resolve(cwd, taskGraphRelative());
+  return success(located.value ?? resolve(base, taskGraphRelative()));
 }
 
-/** Find task graph by walking up from cwd to git root. */
-function findTaskGraphPath(): string {
+/**
+ * The one entry point from a Declared Working Directory to its TaskGraph
+ * (ADR-0116): resolve the directory once to its real base, then locate the
+ * graph from that base. Spawn registration and its rollback
+ * (`registerTaskExecutionBatch`, `rollbackTaskExecutionRegistration`), Pi's
+ * batch observation (`observeSpawnBatchGraph`) and the runtime's own graph
+ * (`locateRuntimeTaskGraph`) all ask it, so one declared directory names one
+ * graph in every stage. A symlink in the caller's spelling is legitimate; one
+ * below the base is not. Every failure is a typed refusal on one channel:
+ * nothing here throws, and a directory that cannot be resolved is never used
+ * as spelled.
+ */
+export function locateDeclaredTaskGraph(declared: string): DomainResult<DeclaredTaskGraph, TaskGraphLocationRefusal> {
+  const base = resolveDeclaredWorkingDirectory(declared);
+  if (!base.ok) return base;
+  const graphPath = locateTaskGraphFrom(base.value);
+  return graphPath.ok ? success({ base: base.value, graphPath: graphPath.value }) : graphPath;
+}
+
+/** The process's working directory, or its refusal: `process.cwd()` throws
+ *  ENOENT once the directory it names has been removed. */
+function observeProcessWorkingDirectory(): DomainResult<string, UnresolvableWorkingDirectory> {
+  try {
+    return success(process.cwd());
+  } catch (error) {
+    return failure({
+      kind: "unresolvable-cwd",
+      reason: `the process working directory cannot be observed: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+}
+
+/**
+ * The runtime's own TaskGraph: the explicit `LOOM_STATE_PATH` override when
+ * present, else the graph governing the process's working directory, located
+ * through `locateDeclaredTaskGraph` like any declared directory. A working
+ * directory that was removed, or one Git cannot observe, is a refusal.
+ */
+export function locateRuntimeTaskGraph(): DomainResult<string, TaskGraphLocationRefusal> {
   // The explicit LOOM_STATE_PATH override is authoritative and returned
   // as-written: the composition below relativizes only its own discovery
   // resolutions, and relativizing an absolute override that happens to sit
   // under cwd would rewrite an authoritative path into a bare relative one.
   const override = process.env.LOOM_STATE_PATH;
-  if (override !== undefined && pathExistsFailClosed(override)) return override;
-  // `process.cwd()` is already physical; resolving it only mints the type.
-  const absolute = findTaskGraphPathFrom(resolveBaseDirectory(process.cwd()));
+  if (override !== undefined && pathExistsFailClosed(override)) return success(override);
+  const cwd = observeProcessWorkingDirectory();
+  if (!cwd.ok) return cwd;
+  const located = locateDeclaredTaskGraph(cwd.value);
+  if (!located.ok) return located;
   // The return is RELATIVE exactly when the resolved absolute path sits under
   // process.cwd() — whichever loop found it; every consumer resolves paths
   // against process.cwd(), so the two spellings read the same file. In
   // practice only the first loop produces such a result: the walk-up root is
   // cwd itself or an ancestor, so a root-joined candidate is under cwd only
   // when the cwd-joined probe already found it.
-  const underCwd = relative(process.cwd(), absolute);
-  return underCwd.startsWith("..") ? absolute : underCwd;
+  const underCwd = relative(cwd.value, located.value.graphPath);
+  return success(underCwd.startsWith("..") ? located.value.graphPath : underCwd);
+}
+
+/** The runtime TaskGraph for the many callers that take a plain path: a
+ *  refusal is thrown here, at the shell boundary, naming its cause. */
+function findTaskGraphPath(): string {
+  const located = locateRuntimeTaskGraph();
+  if (!located.ok) throw new Error(`loom: cannot locate the TaskGraph: ${located.error.reason}`);
+  return located.value;
 }
 
 /**

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { SpawnAdmission } from "../../src/core/spawn-admission";
 import { prepareSpawnBatch, type SpawnPreparationPorts } from "../../../pi/spawn-preparation";
-import type { SpawnBatchGraphObservation } from "../../../pi/spawn-graph";
+import type { SpawnBatchGraphObservation, SpawnBatchGraphRefusal } from "../../../pi/spawn-graph";
+import { failure, success } from "../../src/core/orchestration-contract/identity";
 
 type Call = Readonly<{ port: string; detail: unknown }>;
 
@@ -16,7 +17,7 @@ function fakePorts(overrides: Partial<{
   const ports: SpawnPreparationPorts = {
     observeGraph: (input) => {
       calls.push({ port: "observeGraph", detail: structuredClone(input) });
-      return overrides.observed ?? { kind: "runtime" };
+      return overrides.observed ?? success({ kind: "runtime" });
     },
     runtimeGraph: {
       active: overrides.runtimeActive ?? false,
@@ -59,7 +60,7 @@ const markerBatch = (): Record<string, unknown> => ({
 
 describe("prepareSpawnBatch", () => {
   it("observes, then expands against the observed graph, then admits — in that order", () => {
-    const { ports, calls } = fakePorts({ observed: { kind: "spawn", graphPath: "/worktree/graph.json" } });
+    const { ports, calls } = fakePorts({ observed: success({ kind: "spawn", graphPath: "/worktree/graph.json" }) });
     const input = markerBatch();
     expect(prepareSpawnBatch(input, ports)).toEqual({ kind: "pass-through" });
     expect(calls.map(({ port }) => port)).toEqual(["observeGraph", "renderBrief", "rewriteTask", "admit"]);
@@ -79,7 +80,7 @@ describe("prepareSpawnBatch", () => {
 
   it("lets a spawn-cwd graph govern the batch without resolving the runtime graph", () => {
     const admission: SpawnAdmission = { kind: "admit", itemAdmissions: [], needsTaskGraphLifecycle: true };
-    const { ports, calls } = fakePorts({ observed: { kind: "spawn", graphPath: "/worktree/graph.json" }, admission });
+    const { ports, calls } = fakePorts({ observed: success({ kind: "spawn", graphPath: "/worktree/graph.json" }), admission });
     const prepared = prepareSpawnBatch({ agent: "code-reviewer", task: "Review." }, ports);
     expect(prepared).toEqual({
       kind: "admit",
@@ -101,23 +102,20 @@ describe("prepareSpawnBatch", () => {
     }
   });
 
-  it("refuses a batch whose items diverge in graph authority before expanding or admitting anything", () => {
-    const { ports, calls } = fakePorts({ observed: { kind: "diverged", reason: "items resolve to diverging graphs" } });
-    expect(prepareSpawnBatch(markerBatch(), ports)).toEqual({
-      kind: "block",
-      guard: "parse-pi-subagent-batch",
-      reason: "BLOCKED: items resolve to diverging graphs.",
-    });
-    expect(calls.map(({ port }) => port)).toEqual(["observeGraph"]);
-  });
+  // Every refusal the observation can return, one per kind: each blocks the
+  // whole batch, by its reason, before anything is expanded or admitted.
+  const refusals: readonly SpawnBatchGraphRefusal[] = [
+    { kind: "diverged", reason: "items resolve to diverging graphs" },
+    { kind: "unresolvable-cwd", reason: "declared working directory /gone cannot be resolved: ENOENT: no such file or directory, realpath '/gone'" },
+    { kind: "git-unobservable", reason: "the repository holding /repo cannot be observed: git rev-parse failed (exit 128) for /repo" },
+  ];
 
-  it("refuses a batch with an unresolvable declared cwd before expanding or admitting anything", () => {
-    const reason = "declared working directory /gone cannot be resolved (ENOENT): no such file";
-    const { ports, calls } = fakePorts({ observed: { kind: "unresolvable-cwd", reason } });
+  it.each(refusals)("refuses a $kind batch before expanding or admitting anything", (refusal) => {
+    const { ports, calls } = fakePorts({ observed: failure(refusal) });
     expect(prepareSpawnBatch(markerBatch(), ports)).toEqual({
       kind: "block",
       guard: "parse-pi-subagent-batch",
-      reason: `BLOCKED: ${reason}.`,
+      reason: `BLOCKED: ${refusal.reason}.`,
     });
     expect(calls.map(({ port }) => port)).toEqual(["observeGraph"]);
   });

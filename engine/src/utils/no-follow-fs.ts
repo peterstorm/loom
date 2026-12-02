@@ -28,7 +28,7 @@
  * root would refuse every real run directory.
  *
  * These live in `utils/` — the lowest shell layer, importing node builtins
- * only — because every shell layer needs them: the orchestration adapters (the
+ * and the pure core's result type only — because every shell layer needs them: the orchestration adapters (the
  * anchored `RunDirHandle`, panel and report stores, as ADR-0004 assigns), the
  * machine's task-graph pointer, the protected state writer, the CLI and the
  * hook handlers. Placing them here keeps every one of those import edges
@@ -59,6 +59,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 
 const ANCHORED_DIRECTORY_CAPABILITY: unique symbol = Symbol("loom.anchored-directory");
 const LIVE_ANCHORED_DIRECTORIES = new WeakSet<object>();
@@ -274,6 +275,19 @@ const anchorFor = (fd: number, path: string): AnchoredDirectory => {
   return Object.freeze(directory);
 };
 
+declare const resolvedBaseDirectoryBrand: unique symbol;
+
+/**
+ * A base directory resolved to its real path: no component of it is a
+ * symlink. Its brand key is a module-private unique symbol, so no other module
+ * can spell the type structurally: `resolveBaseDirectory` is its one minting
+ * point (`ensureResolvedBaseDirectory` and `resolveDeclaredWorkingDirectory`
+ * go through it), and a function that takes one knows its base was resolved
+ * exactly once and holds everything below it to the strict no-follow rule.
+ * `no-follow-fs.test.ts` refuses a cast to it anywhere else.
+ */
+export type ResolvedBaseDirectory = string & { readonly [resolvedBaseDirectoryBrand]: "resolved-base-directory" };
+
 /**
  * Resolve a configured BASE directory to its real path, creating it if absent.
  *
@@ -295,20 +309,16 @@ export function ensureResolvedBaseDirectory(path: string): ResolvedBaseDirectory
 }
 
 /**
- * A base directory resolved to its real path: no component of it is a
- * symlink. Only the resolvers here mint one, so a function that takes it
- * knows its base was resolved exactly once and holds everything below it to
- * the strict no-follow rule.
- */
-export type ResolvedBaseDirectory = string & { readonly __brand: "ResolvedBaseDirectory" };
-
-/**
- * Resolve a configured BASE directory to its real path WITHOUT creating it.
+ * Resolve a base directory to its real path WITHOUT creating it, minting a
+ * `ResolvedBaseDirectory`: an engine-configured base (a run directory, the
+ * subagent directory), a declared working directory through
+ * `resolveDeclaredWorkingDirectory`, or the process's own working directory.
  *
  * Snapshot and removal callers treat an absent base as the ONE documented
  * absent answer, so unlike `ensureResolvedBaseDirectory` this propagates
- * ENOENT instead of mkdir-ing the base into existence. Everything below the
- * resolved result is still held to the strict no-symlink rule.
+ * ENOENT instead of mkdir-ing the base into existence; a path that is not a
+ * directory throws too. Everything below the resolved result is still held to
+ * the strict no-symlink rule.
  */
 export function resolveBaseDirectory(path: string): ResolvedBaseDirectory {
   const real = realpathSync.native(resolve(path));
@@ -318,31 +328,33 @@ export function resolveBaseDirectory(path: string): ResolvedBaseDirectory {
   return real as ResolvedBaseDirectory;
 }
 
-type DeclaredWorkingDirectoryResolution =
-  | Readonly<{ ok: true; value: ResolvedBaseDirectory }>
-  | Readonly<{ ok: false; error: string }>;
+/** Why a declared working directory has no resolved base: `reason` names it and its cause. */
+export type UnresolvableWorkingDirectory = Readonly<{ kind: "unresolvable-cwd"; reason: string }>;
 
 /**
  * Parse a working directory a caller or harness declared (a spawn's `cwd`,
- * `CLAUDE_PROJECT_DIR`) into its resolved base (ADR-0116).
+ * `CLAUDE_PROJECT_DIR`, the process's own cwd) into its resolved base
+ * (ADR-0116). Git's answer for a repository root is parsed through it too.
  *
  * The declared directory is the caller's choice, not an engine-issued path, so
  * a symlink in it is legitimate (macOS `/tmp`, a symlinked `~/dev`). It is
  * resolved here, once, before anything is located from it; the paths the
  * engine then builds below it stay under the strict no-follow rule. A
- * directory that cannot be resolved is a failure naming it, never a fall-back
- * to its unresolved spelling.
+ * directory that cannot be resolved is a failure naming it and its cause,
+ * never a fall-back to its unresolved spelling. The cause is the thrown
+ * message alone: a Node fs error already opens with its errno, so the errno
+ * appears once. `locateDeclaredTaskGraph` (config) composes this with the
+ * TaskGraph locator.
  */
-export function resolveDeclaredWorkingDirectory(path: string): DeclaredWorkingDirectoryResolution {
+export function resolveDeclaredWorkingDirectory(
+  path: string,
+): DomainResult<ResolvedBaseDirectory, UnresolvableWorkingDirectory> {
   try {
-    return Object.freeze({ ok: true, value: resolveBaseDirectory(path) });
+    return success(resolveBaseDirectory(path));
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    const cause = error instanceof Error ? error.message : String(error);
-    return Object.freeze({
-      ok: false,
-      error: `declared working directory ${path} cannot be resolved` +
-        `${code === undefined ? "" : ` (${code})`}: ${cause}`,
+    return failure({
+      kind: "unresolvable-cwd",
+      reason: `declared working directory ${path} cannot be resolved: ${error instanceof Error ? error.message : String(error)}`,
     });
   }
 }

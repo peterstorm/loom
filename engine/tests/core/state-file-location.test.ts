@@ -1,11 +1,13 @@
 /**
  * The one State File location rule the engine and the engine launcher share
  * (ADR-0115 review follow-up): candidates under the working directory, then
- * at its repository's root, over injected probes.
+ * at its repository's root, over injected probes. A root probe's failure is
+ * the location's failure (ADR-0116), returned, never thrown.
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { canonicalTaskGraphPath } from "../../src/core/engine-owned-paths";
+import { failure, success } from "../../src/core/orchestration-contract/identity";
 import { locateStateFile, stateFileCandidates } from "../../src/core/state-file-location";
 
 const CLAUDE = canonicalTaskGraphPath(".claude");
@@ -32,20 +34,32 @@ describe("locateStateFile", () => {
         let rootAsked = 0;
         const located = locateStateFile(CWD, candidates, {
           isPresent: (path) => present.includes(path),
-          repositoryRootOf: () => { rootAsked += 1; return inRepository ? ROOT : null; },
+          repositoryRootOf: () => { rootAsked += 1; return success(inRepository ? ROOT : null); },
         });
         const here = candidates.map((candidate) => `${CWD}/${candidate}`).find((path) => present.includes(path));
         const atRoot = candidates.map((candidate) => `${ROOT}/${candidate}`).find((path) => present.includes(path));
-        expect(located).toBe(here ?? (inRepository ? atRoot ?? null : null));
+        expect(located).toEqual(success(here ?? (inRepository ? atRoot ?? null : null)));
         expect(rootAsked).toBe(here === undefined ? 1 : 0);
-        expect(located).not.toBe(`/repo/packages/${CLAUDE}`);
+        expect(located).not.toEqual(success(`/repo/packages/${CLAUDE}`));
       },
     ));
   });
 
+  it("property: an unobservable root is the location's failure exactly when no candidate is under the working directory", () => {
+    fc.assert(fc.property(fc.subarray(places), (present) => {
+      const located = locateStateFile(CWD, [PI, CLAUDE], {
+        isPresent: (path) => present.includes(path),
+        repositoryRootOf: () => failure("git cannot be observed"),
+      });
+      const here = [PI, CLAUDE].map((candidate) => `${CWD}/${candidate}`).find((path) => present.includes(path));
+      // A graph at the root is never read past the failure, and absence is never claimed.
+      expect(located).toEqual(here === undefined ? failure("git cannot be observed") : success(here));
+    }));
+  });
+
   it("resolves a relative override against the working directory, and an absolute one as written", () => {
-    const present = (paths: readonly string[]) => ({ isPresent: (path: string) => paths.includes(path), repositoryRootOf: () => null });
-    expect(locateStateFile(CWD, ["graph.json"], present([`${CWD}/graph.json`]))).toBe(`${CWD}/graph.json`);
-    expect(locateStateFile(CWD, ["/elsewhere/graph.json"], present(["/elsewhere/graph.json"]))).toBe("/elsewhere/graph.json");
+    const present = (paths: readonly string[]) => ({ isPresent: (path: string) => paths.includes(path), repositoryRootOf: () => success(null) });
+    expect(locateStateFile(CWD, ["graph.json"], present([`${CWD}/graph.json`]))).toEqual(success(`${CWD}/graph.json`));
+    expect(locateStateFile(CWD, ["/elsewhere/graph.json"], present(["/elsewhere/graph.json"]))).toEqual(success("/elsewhere/graph.json"));
   });
 });

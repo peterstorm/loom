@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { HookResult, TaskGraph } from "../types";
-import { findTaskGraphPathFrom, pathExistsFailClosed, taskGraphPath } from "../config";
+import {
+  locateDeclaredTaskGraph,
+  locateRuntimeTaskGraph,
+  pathExistsFailClosed,
+  type TaskGraphLocationRefusal,
+} from "../config";
 import { StateManager } from "../state-manager";
 import {
   parseIsoInstant,
@@ -38,9 +43,9 @@ import {
   type DistillSnapshotPort,
 } from "../core/distill-snapshot";
 import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
-import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
+import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
-import { resolveDeclaredWorkingDirectory, type ResolvedBaseDirectory } from "../utils/no-follow-fs";
+import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 
 type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
 
@@ -97,19 +102,21 @@ type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory 
 
 /**
  * The State File one registration, or its rollback, targets, with the base it
- * was located from: the runtime graph when the spawn declares no cwd, else the
- * graph governing the declared cwd. The declared cwd is resolved once, to its
- * real base, before the graph is located (ADR-0116): a symlink in the
- * caller's spelling of it is legitimate, while every component the locator
- * appends stays under the State File's no-follow rule. Registration and
- * rollback share this one function, so one declared cwd names one graph for
- * both. A cwd that cannot be resolved is a failure, never its logical
- * spelling; locating may still throw on a Git observation failure.
+ * was located from: the runtime graph (`locateRuntimeTaskGraph`, which
+ * honours `LOOM_STATE_PATH`) when the spawn declares no cwd, else the graph
+ * governing the declared cwd (`locateDeclaredTaskGraph`, ADR-0116). Both
+ * answer on one typed channel: a cwd that cannot be resolved and a Git
+ * observation failure are refusals, never a throw, and never the cwd's
+ * logical spelling. Registration and rollback share this one function, so one
+ * declared cwd names one graph for both.
  */
-function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGraph, string> {
-  if (spawnCwd === undefined) return success({ statePath: taskGraphPath(), base: undefined });
-  const base = resolveDeclaredWorkingDirectory(spawnCwd);
-  return base.ok ? success({ statePath: findTaskGraphPathFrom(base.value), base: base.value }) : failure(base.error);
+function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGraph, TaskGraphLocationRefusal> {
+  if (spawnCwd === undefined) {
+    const runtime = locateRuntimeTaskGraph();
+    return runtime.ok ? success({ statePath: runtime.value, base: undefined }) : runtime;
+  }
+  const declared = locateDeclaredTaskGraph(spawnCwd);
+  return declared.ok ? success({ statePath: declared.value.graphPath, base: declared.value.base }) : declared;
 }
 
 /**
@@ -149,7 +156,7 @@ export async function registerTaskExecutionBatch(
   let state: TaskGraph;
   try {
     const located = spawnTaskGraph(spawnCwd);
-    if (!located.ok) return { kind: "block", message: `BLOCKED: ${located.error}; refusing unchecked implementation spawn` };
+    if (!located.ok) return { kind: "block", message: `BLOCKED: ${located.error.reason}; refusing unchecked implementation spawn` };
     ({ statePath, base } = located.value);
     // Fail CLOSED on an unreadable graph: `existsSync` collapses EACCES/ELOOP/
     // ENOTDIR/EIO into `false`, which would wave the whole implementation batch
@@ -358,7 +365,7 @@ export async function rollbackTaskExecutionRegistration(
   let statePath = "<unresolved>";
   try {
     const located = spawnTaskGraph(spawnCwd);
-    if (!located.ok) return { kind: "block", message: `BLOCKED: Cannot roll back implementation registration: ${located.error}` };
+    if (!located.ok) return { kind: "block", message: `BLOCKED: Cannot roll back implementation registration: ${located.error.reason}` };
     statePath = located.value.statePath;
     const manager = StateManager.fromPath(statePath);
     if (manager === null) {

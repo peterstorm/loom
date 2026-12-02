@@ -19,7 +19,7 @@ import {
   type WorktreeLeafSelection,
 } from "./git-leaves";
 import { runGit, type GitOutput, type GitOutputValue, type GitRun } from "./git-execution-policy";
-import { resolveDeclaredWorkingDirectory } from "./no-follow-fs";
+import { resolveDeclaredWorkingDirectory, type ResolvedBaseDirectory } from "./no-follow-fs";
 
 /**
  * Resolve the git repository root FRESH: CLAUDE_PROJECT_DIR > git rev-parse >
@@ -41,24 +41,30 @@ import { resolveDeclaredWorkingDirectory } from "./no-follow-fs";
  * `context` names the caller so a stderr line identifies which resolution
  * failed, not just that one did.
  *
- * `CLAUDE_PROJECT_DIR` is a harness-declared working directory, resolved once
- * to its real path (ADR-0116): the roots this returns reach readers that
- * refuse a non-canonical root (`inspectRepositoryPath`), and the harness may
- * name the project through a symlink. One that cannot be resolved is named
- * and answers no root, as a failed `git rev-parse` does; it never falls back
- * to its unresolved spelling.
+ * The root is a `ResolvedBaseDirectory` (ADR-0116), so the readers it reaches
+ * that refuse a non-canonical root (`inspectRepositoryPath`) receive one by
+ * type. `CLAUDE_PROJECT_DIR` is a harness-declared working directory, and the
+ * harness may name the project through a symlink: it is resolved once to its
+ * real path. Git answers its root physically, and that answer is parsed
+ * through the same resolution to mint the brand. A root that cannot be
+ * resolved is named and answers no root, as a failed `git rev-parse` does; it
+ * never falls back to its unresolved spelling.
  */
-export function resolveRepositoryRoot(context = "repository root"): string | undefined {
+export function resolveRepositoryRoot(context = "repository root"): ResolvedBaseDirectory | undefined {
   const declared = process.env.CLAUDE_PROJECT_DIR;
-  if (declared) {
-    const base = resolveDeclaredWorkingDirectory(declared);
-    if (base.ok) return base.value;
-    process.stderr.write(
-      `loom: CLAUDE_PROJECT_DIR failed at ${context} (${base.error}) — ` +
-        `git helpers refuse their observations until a repository root resolves\n`,
-    );
-    return undefined;
-  }
+  const spelled = declared || gitToplevel(context);
+  if (spelled === undefined) return undefined;
+  const root = resolveDeclaredWorkingDirectory(spelled);
+  if (root.ok) return root.value;
+  process.stderr.write(
+    `loom: ${declared ? "CLAUDE_PROJECT_DIR" : "git rev-parse --show-toplevel"} failed at ${context} (${root.error.reason}) — ` +
+      `git helpers refuse their observations until a repository root resolves\n`,
+  );
+  return undefined;
+}
+
+/** Git's own answer for the repository root, or undefined once its failure is named on stderr. */
+function gitToplevel(context: string): string | undefined {
   try {
     return probeGitWithEmptyRetry(["rev-parse", "--show-toplevel"], { stdin: "pipe" });
   } catch (error) {
@@ -90,9 +96,9 @@ export function resolveRepositoryRoot(context = "repository root"): string | und
  * `git rev-parse`, and a changed environment re-resolves instead of silently
  * answering for the old one.
  */
-let rootCache: Readonly<{ key: string; root: string | undefined }> | null = null;
+let rootCache: Readonly<{ key: string; root: ResolvedBaseDirectory | undefined }> | null = null;
 
-function currentRepoRoot(context = "git helper"): string | undefined {
+function currentRepoRoot(context = "git helper"): ResolvedBaseDirectory | undefined {
   const key = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
   if (rootCache !== null && rootCache.key === key) return rootCache.root;
   const root = resolveRepositoryRoot(context);
@@ -165,7 +171,7 @@ export function repositoryContext(cwd?: string): GitRepositoryContext {
  * typed result. This one answers only "where do my commands run", and both now
  * resolve against the live environment rather than one captured at module load.
  */
-export function repositoryRoot(): string | undefined {
+export function repositoryRoot(): ResolvedBaseDirectory | undefined {
   return currentRepoRoot("repositoryRoot");
 }
 

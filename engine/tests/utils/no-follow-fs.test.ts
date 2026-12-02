@@ -10,8 +10,9 @@
  * dropping the flag from any one of them must fail a test rather than silently
  * start following links out of the run directory.
  */
-import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
@@ -621,12 +622,15 @@ describe("declared working directory resolution", () => {
     }), { numRuns: 20 });
   });
 
-  it("fails, naming the directory and its errno, when the directory does not exist", () => {
+  it("fails, naming the directory and its errno exactly once, when the directory does not exist", () => {
     const missing = join(workspace(), "missing");
 
     expect(resolveDeclaredWorkingDirectory(missing)).toEqual({
       ok: false,
-      error: expect.stringContaining(`declared working directory ${missing} cannot be resolved (ENOENT)`),
+      error: {
+        kind: "unresolvable-cwd",
+        reason: `declared working directory ${missing} cannot be resolved: ENOENT: no such file or directory, realpath '${missing}'`,
+      },
     });
   });
 
@@ -636,7 +640,10 @@ describe("declared working directory resolution", () => {
 
     expect(resolveDeclaredWorkingDirectory(file)).toEqual({
       ok: false,
-      error: expect.stringContaining(`declared working directory ${file} cannot be resolved: base directory is not a directory`),
+      error: {
+        kind: "unresolvable-cwd",
+        reason: `declared working directory ${file} cannot be resolved: base directory is not a directory: ${file}`,
+      },
     });
   });
 
@@ -645,6 +652,27 @@ describe("declared working directory resolution", () => {
     const dangling = join(root, "dangling");
     symlinkSync(join(root, "gone"), dangling, "dir");
 
-    expect(resolveDeclaredWorkingDirectory(dangling)).toMatchObject({ ok: false });
+    expect(resolveDeclaredWorkingDirectory(dangling)).toMatchObject({ ok: false, error: { kind: "unresolvable-cwd" } });
+  });
+});
+
+/** `ResolvedBaseDirectory`'s brand key is a module-private unique symbol, so
+ *  no module can spell it structurally; this closes the remaining door, a
+ *  cast, so `resolveBaseDirectory` stays its one minting point. */
+describe("ResolvedBaseDirectory minting", () => {
+  const ENGINE = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+  const MINTER = join(ENGINE, "src", "utils", "no-follow-fs.ts");
+  const CAST = /\bas\s+ResolvedBaseDirectory\b|<ResolvedBaseDirectory>/;
+
+  it("is cast to in no production module but its own", () => {
+    const sources = [join(ENGINE, "src"), join(ENGINE, "..", "pi")].flatMap((directory) =>
+      readdirSync(directory, { recursive: true, encoding: "utf8" })
+        .filter((path) => path.endsWith(".ts"))
+        .map((path) => join(directory, path)));
+    const casting = sources.filter((path) => path !== MINTER && CAST.test(readFileSync(path, "utf8")));
+
+    expect(sources).toContain(MINTER);
+    expect(CAST.test(readFileSync(MINTER, "utf8"))).toBe(true);
+    expect(casting.map((path) => relative(ENGINE, path))).toEqual([]);
   });
 });

@@ -571,6 +571,8 @@ describe("resolveRepositoryRoot over a declared CLAUDE_PROJECT_DIR", () => {
       process.stderr.write = write;
       rmSync(elsewhere, { recursive: true, force: true });
     }
-    expect(written.join("")).toContain(`declared working directory ${missing} cannot be resolved (ENOENT)`);
+    expect(written.join("")).toContain(
+      `loom: CLAUDE_PROJECT_DIR failed at missing project dir test (declared working directory ${missing} cannot be resolved: ENOENT: no such file or directory, realpath '${missing}')`,
+    );
   });
 });
