@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SUBAGENT_DIR } from "../../src/config";
 import type { ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
+import { parseRecordedTaskGraphPath, type RecordedTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
 import { derivePendingTaskProof } from "../../src/core/proof-obligations";
 import type { VerificationPolicy } from "../../src/core/verification-policy";
 import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
@@ -97,6 +98,13 @@ function armedTask(fileList: readonly string[], policy: VerificationPolicy): Tas
   });
 }
 
+/** A fixture's State File path as a sidecar records it, parsed the way a reader parses the record. */
+export function recordedTaskGraphPath(statePath: string): RecordedTaskGraphPath {
+  const recorded = parseRecordedTaskGraphPath(statePath);
+  if (recorded === null) throw new Error(`fixture State File path must be absolute and normalised: ${statePath}`);
+  return recorded;
+}
+
 /** The sidecar observation SubagentStop dispatch snapshots for this session's Agent. */
 function sidecarObservation(
   sessionId: SessionId,
@@ -108,7 +116,7 @@ function sidecarObservation(
     kind: "authority-observed",
     sidecar: {
       schemaVersion: 1, kind: "claude-implementation-attempt-sidecar",
-      sessionId, agentId, canonicalTaskGraphPath: statePath, authority,
+      sessionId, agentId, canonicalTaskGraphPath: recordedTaskGraphPath(statePath), authority,
     },
   };
 }

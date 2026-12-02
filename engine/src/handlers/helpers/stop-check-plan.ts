@@ -26,7 +26,6 @@
  * deleted, never adds that note.
  */
 
-import { realpathSync } from "node:fs";
 import { match } from "ts-pattern";
 import type { HookHandler, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
@@ -44,7 +43,14 @@ import {
   readEvidence,
   type AgentType,
 } from "../../machine";
-import { observeTaskGraphImplementationSidecars, type ClaudeImplementationAttemptSidecar } from "../../implementation-attempt-sidecar";
+import {
+  describeUnplaceableSidecar,
+  observeTaskGraphImplementationSidecars,
+  resolveCanonicalTaskGraphPath,
+  type ClaudeImplementationAttemptSidecar,
+  type UnplaceableSidecar,
+} from "../../implementation-attempt-sidecar";
+import type { CanonicalTaskGraphPath } from "../../core/implementation-sidecar-scope";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subagent-stop/acceptance-stop-check";
 import { epochChangedFiles } from "../subagent-stop/stop-checks";
 import { argumentValue, unconsumedValueArguments } from "./cli-args";
@@ -86,8 +92,8 @@ type LiveClaudeAttempt = Readonly<{ sidecar: ClaudeImplementationAttemptSidecar;
  * still exists. A sidecar whose agent is no longer on its session roster
  * belongs to an attempt that has ended.
  */
-function liveClaudeAttempts(taskId: string, canonicalStatePath: string):
-  Readonly<{ attempts: readonly LiveClaudeAttempt[]; unplaceable: readonly string[] }> {
+function liveClaudeAttempts(taskId: string, canonicalStatePath: CanonicalTaskGraphPath):
+  Readonly<{ attempts: readonly LiveClaudeAttempt[]; unplaceable: readonly UnplaceableSidecar[] }> {
   const { sidecars, unplaceable } = observeTaskGraphImplementationSidecars(canonicalStatePath);
   const attempts = sidecars
     .filter((sidecar) => sidecar.authority.taskId === taskId)
@@ -109,13 +115,14 @@ function liveClaudeAttempts(taskId: string, canonicalStatePath: string):
  * reads as no live attempt.
  */
 export const claudeLiveAttemptEvidence: LiveAttemptEvidenceFn = (taskId, statePath) => {
-  const { attempts, unplaceable } = liveClaudeAttempts(taskId, realpathSync.native(statePath));
+  const { attempts, unplaceable } = liveClaudeAttempts(taskId, resolveCanonicalTaskGraphPath(statePath));
   if (attempts.length === 0) {
-    return unplaceable.length === 0
+    const [first] = unplaceable;
+    return first === undefined
       ? NO_LIVE_ATTEMPT
       : Object.freeze({
           kind: "uninspectable",
-          reason: `${unplaceable.length} implementation attempt sidecar(s) could not be read (${unplaceable[0]}), so a live attempt of ${taskId} may be missed`,
+          reason: `${unplaceable.length} implementation attempt sidecar(s) could not be read (${describeUnplaceableSidecar(first)}), so a live attempt of ${taskId} may be missed`,
         });
   }
   if (attempts.length > 1) {

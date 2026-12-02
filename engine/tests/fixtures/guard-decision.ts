@@ -1,6 +1,6 @@
 /**
  * The state-file guard as the vocabulary and coverage suites read it: one
- * verdict per command under the production guarded locations, and the path
+ * verdict per command under a default install's guarded locations, and the path
  * those suites aim at. One definition, so a change to the guard's signature
  * lands here once rather than in every suite that asks the same question.
  * Also the known heredoc word both Bash guards' suites spell commands with.

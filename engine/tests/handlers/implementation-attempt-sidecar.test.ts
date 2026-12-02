@@ -6,22 +6,39 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { recordedTaskGraphPath } from "../fixtures/claude-implementation-attempt";
+import { listDirectoryNamesNoFollow } from "../../src/utils/no-follow-fs";
 import { afterEach, describe, expect, it } from "vitest";
 import markActive from "../../src/handlers/subagent-start/mark-subagent-active";
 import dispatch from "../../src/handlers/subagent-stop/dispatch";
 import cleanupSubagentFlag from "../../src/handlers/subagent-stop/cleanup-subagent-flag";
 import fc from "fast-check";
 import {
+  describeUnplaceableSidecar,
   implementationAttemptSidecarLeaf,
+  observeTaskGraphImplementationSidecars,
   parseClaudeImplementationAttemptSidecar,
   parseImplementationAttemptSidecarLeaf,
   publishImplementationAttemptSidecar,
   publishSidecarBytes,
+  resolveCanonicalTaskGraphPath,
   snapshotImplementationAttemptSidecar,
+  type SubagentDirectoryListing,
+  type TaskGraphImplementationSidecars,
+  type UnplaceableSidecarCause,
 } from "../../src/implementation-attempt-sidecar";
-import { sidecarTaskGraphScope } from "../../src/core/implementation-sidecar-scope";
+import {
+  CanonicalTaskGraphPath,
+  judgeRecordedTaskGraph,
+  parseRecordedTaskGraphPath,
+  sidecarTaskGraphScope,
+  type RecordedTaskGraphFailure,
+  type RecordedTaskGraphJudgement,
+  type RecordedTaskGraphResolution,
+  type SidecarTaskGraphScope,
+} from "../../src/core/implementation-sidecar-scope";
 import {
   createImplementationAttemptAuthority,
   parseIsoInstant,
@@ -973,51 +990,210 @@ describe("Claude implementation authority sidecar", () => {
   });
 });
 
-describe("sidecarTaskGraphScope: placing a sidecar by the TaskGraph it records", () => {
-  const SCOPE = "/work/project/.claude/state/active_task_graph.json";
-  const OTHER = "/work/elsewhere/.claude/state/active_task_graph.json";
-  const LINK = "/work/link/active_task_graph.json";
+const SCOPE_PATH = "/work/project/.claude/state/active_task_graph.json";
+const OTHER_PATH = "/work/elsewhere/.claude/state/active_task_graph.json";
+const LINK_PATH = "/work/link/active_task_graph.json";
+const pathSpelling = fc.constantFrom(SCOPE_PATH, OTHER_PATH, LINK_PATH, "/x/y.json");
+const resolutionOf = fc.oneof(
+  pathSpelling.map((path): RecordedTaskGraphResolution => ({ kind: "resolved", canonicalPath: CanonicalTaskGraphPath(path) })),
+  fc.constant<RecordedTaskGraphResolution>({ kind: "absent" }),
+  fc.string().map((reason): RecordedTaskGraphResolution => ({ kind: "unresolvable", reason })),
+);
 
-  it.each([
-    ["names this TaskGraph, which resolves to itself", SCOPE, { kind: "resolved", canonicalPath: SCOPE }, { kind: "this-task-graph" }],
-    ["names another TaskGraph that resolves elsewhere", OTHER, { kind: "resolved", canonicalPath: OTHER }, { kind: "other-task-graph" }],
-    ["names another TaskGraph that no longer exists", OTHER, { kind: "absent" }, { kind: "other-task-graph" }],
-  ] as const)("%s", (_case, recorded, resolution, expected) => {
-    expect(sidecarTaskGraphScope(recorded, SCOPE, resolution)).toEqual(expected);
+describe("judgeRecordedTaskGraph: a recorded TaskGraph path against where it resolves now", () => {
+  const recorded = recordedTaskGraphPath(SCOPE_PATH);
+
+  it.each<[string, RecordedTaskGraphResolution, RecordedTaskGraphJudgement]>([
+    ["resolves to itself", { kind: "resolved", canonicalPath: CanonicalTaskGraphPath(SCOPE_PATH) },
+      { kind: "canonical", path: CanonicalTaskGraphPath(SCOPE_PATH) }],
+    ["resolves to another path", { kind: "resolved", canonicalPath: CanonicalTaskGraphPath(OTHER_PATH) },
+      { kind: "non-canonical", recorded, resolvesTo: CanonicalTaskGraphPath(OTHER_PATH) }],
+    ["names nothing now", { kind: "absent" }, { kind: "unavailable", recorded, resolution: { kind: "absent" } }],
+    ["cannot be resolved", { kind: "unresolvable", reason: "ELOOP" },
+      { kind: "unavailable", recorded, resolution: { kind: "unresolvable", reason: "ELOOP" } }],
+  ])("a recorded path that %s", (_case, resolution, expected) => {
+    expect(judgeRecordedTaskGraph(recorded, resolution)).toEqual(expected);
   });
 
-  it.each([
-    ["a non-canonical spelling of this TaskGraph", LINK, { kind: "resolved", canonicalPath: SCOPE }, "TaskGraph path is not canonical"],
-    ["this TaskGraph's path, now resolving elsewhere", SCOPE, { kind: "resolved", canonicalPath: OTHER }, "TaskGraph path is not canonical"],
-    ["this TaskGraph's path, now absent", SCOPE, { kind: "absent" }, "TaskGraph path is unavailable"],
-    ["a path that cannot be resolved", OTHER, { kind: "unresolvable", reason: "ELOOP" }, "TaskGraph path is unavailable: ELOOP"],
-  ] as const)("cannot place %s, so it is unplaceable rather than another graph's", (_case, recorded, resolution, message) => {
-    const scope = sidecarTaskGraphScope(recorded, SCOPE, resolution);
-    expect(scope.kind).toBe("unplaceable");
-    expect(scope.kind === "unplaceable" ? scope.reason : "").toContain(message);
+  it("never loses the recorded path: a canonical judgement is it, and every failure names it", () => {
+    fc.assert(fc.property(pathSpelling, resolutionOf, (spelling, resolution) => {
+      const judged = judgeRecordedTaskGraph(recordedTaskGraphPath(spelling), resolution);
+      return (judged.kind === "canonical" ? judged.path : judged.recorded) === spelling;
+    }));
   });
 
-  const path = fc.constantFrom(SCOPE, OTHER, LINK, "/x/y.json");
-  const resolution = fc.oneof(
-    path.map((canonicalPath) => ({ kind: "resolved" as const, canonicalPath })),
-    fc.constant({ kind: "absent" as const }),
-    fc.string().map((reason) => ({ kind: "unresolvable" as const, reason })),
-  );
+  it("parses a recorded path only in absolute, normalised syntax", () => {
+    expect(parseRecordedTaskGraphPath(SCOPE_PATH)).toBe(SCOPE_PATH);
+    for (const raw of ["relative/graph.json", "/work/./graph.json", "/work/a/../graph.json", "/work/graph.json/", 7, null]) {
+      expect(parseRecordedTaskGraphPath(raw)).toBeNull();
+    }
+  });
+});
+
+describe("sidecarTaskGraphScope: placing a judged sidecar against the TaskGraph in scope", () => {
+  const SCOPE = CanonicalTaskGraphPath(SCOPE_PATH);
+  const place = (recorded: string, resolution: RecordedTaskGraphResolution, scope = SCOPE) =>
+    sidecarTaskGraphScope(judgeRecordedTaskGraph(recordedTaskGraphPath(recorded), resolution), scope);
+  const resolvesTo = (path: string): RecordedTaskGraphResolution => ({ kind: "resolved", canonicalPath: CanonicalTaskGraphPath(path) });
+
+  it.each<[string, string, RecordedTaskGraphResolution, SidecarTaskGraphScope["kind"]]>([
+    ["names this TaskGraph, which resolves to itself", SCOPE_PATH, resolvesTo(SCOPE_PATH), "this-task-graph"],
+    ["names another TaskGraph that resolves to itself", OTHER_PATH, resolvesTo(OTHER_PATH), "other-task-graph"],
+    ["names another TaskGraph through a link that resolves elsewhere", LINK_PATH, resolvesTo(OTHER_PATH), "other-task-graph"],
+    ["names another TaskGraph that no longer exists", OTHER_PATH, { kind: "absent" }, "other-task-graph"],
+  ])("%s", (_case, recorded, resolution, expected) => {
+    expect(place(recorded, resolution)).toEqual({ kind: expected });
+  });
+
+  it.each<[string, string, RecordedTaskGraphResolution, RecordedTaskGraphFailure["kind"]]>([
+    ["a non-canonical spelling of this TaskGraph", LINK_PATH, resolvesTo(SCOPE_PATH), "non-canonical"],
+    ["this TaskGraph's path, now resolving elsewhere", SCOPE_PATH, resolvesTo(OTHER_PATH), "non-canonical"],
+    ["this TaskGraph's path, now absent", SCOPE_PATH, { kind: "absent" }, "unavailable"],
+    ["another path that cannot be resolved", OTHER_PATH, { kind: "unresolvable", reason: "ELOOP" }, "unavailable"],
+  ])("cannot place %s, so it is unplaceable rather than another graph's", (_case, recorded, resolution, failure) => {
+    const judgement = judgeRecordedTaskGraph(recordedTaskGraphPath(recorded), resolution);
+    expect(judgement.kind).toBe(failure);
+    expect(sidecarTaskGraphScope(judgement, SCOPE)).toEqual({ kind: "unplaceable", failure: judgement });
+  });
 
   it("never calls a sidecar another TaskGraph's when its record or its resolution names this one", () => {
-    fc.assert(fc.property(path, path, resolution, (recorded, scope, resolved) => {
+    fc.assert(fc.property(pathSpelling, pathSpelling, resolutionOf, (recorded, scope, resolved) => {
       const namesScope = recorded === scope || (resolved.kind === "resolved" && resolved.canonicalPath === scope);
-      const placed = sidecarTaskGraphScope(recorded, scope, resolved);
-      return !namesScope || placed.kind !== "other-task-graph";
+      return !namesScope || place(recorded, resolved, CanonicalTaskGraphPath(scope)).kind !== "other-task-graph";
     }));
   });
 
   it("places a sidecar on this TaskGraph only when its recorded path is the scope and resolves to itself", () => {
-    fc.assert(fc.property(path, path, resolution, (recorded, scope, resolved) => {
-      const placed = sidecarTaskGraphScope(recorded, scope, resolved);
-      return placed.kind !== "this-task-graph" ||
+    fc.assert(fc.property(pathSpelling, pathSpelling, resolutionOf, (recorded, scope, resolved) => {
+      return place(recorded, resolved, CanonicalTaskGraphPath(scope)).kind !== "this-task-graph" ||
         (recorded === scope && resolved.kind === "resolved" && resolved.canonicalPath === scope);
     }));
+  });
+});
+
+describe("observeTaskGraphImplementationSidecars: the scan of the machine-global subagent directory", () => {
+  const leafOf = (agentId: string): string => {
+    const leaf = implementationAttemptSidecarLeaf(SESSION, agentId);
+    if (leaf === null) throw new Error(`fixture agent ${agentId} must name a sidecar`);
+    return leaf;
+  };
+  const sidecarPath = (agentId: string): string => join(process.env.LOOM_SUBAGENT_DIR!, leafOf(agentId));
+  /** A TaskGraph file at `directory`; the scan only resolves it. */
+  const graphIn = (directory: string): string => {
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, "active_task_graph.json");
+    writeFileSync(path, "{}\n");
+    return path;
+  };
+  const publish = (agentId: string, taskGraphPath: string): void => {
+    publishImplementationAttemptSidecar({ sessionId: SESSION, agentId, taskGraphPath, authority: authority() });
+  };
+  const rewrite = (agentId: string, edit: (record: Record<string, unknown>) => Record<string, unknown>): void => {
+    const record: unknown = JSON.parse(readFileSync(sidecarPath(agentId), "utf8"));
+    if (typeof record !== "object" || record === null) throw new Error("fixture sidecar must be an object");
+    writeFileSync(sidecarPath(agentId), `${JSON.stringify(edit(record as Record<string, unknown>))}\n`);
+  };
+  /** Write `AGENT`'s sidecar file by hand, with no publisher behind it; returns its leaf. */
+  const plantSidecar = (write: (path: string) => void): string => {
+    mkdirSync(process.env.LOOM_SUBAGENT_DIR!, { recursive: true });
+    write(sidecarPath(AGENT));
+    return leafOf(AGENT);
+  };
+  const scan = (statePath: string, listEntries?: SubagentDirectoryListing) =>
+    observeTaskGraphImplementationSidecars(resolveCanonicalTaskGraphPath(statePath), listEntries);
+  const agentsOf = (observed: TaskGraphImplementationSidecars): readonly string[] =>
+    observed.sidecars.map(({ agentId }) => agentId);
+
+  it("holds no sidecars when the subagent directory is absent", () => {
+    const statePath = graphIn(root());
+    expect(scan(statePath)).toEqual({ sidecars: [], unplaceable: [] });
+  });
+
+  it("skips a sidecar removed between the listing and the read as an ended attempt, never unplaceable", () => {
+    const statePath = graphIn(root());
+    publish(AGENT, statePath);
+    const observed = scan(statePath, (anchored) => [...listDirectoryNamesNoFollow(anchored), leafOf("agent-vanished")]);
+    expect(observed.unplaceable).toEqual([]);
+    expect(agentsOf(observed)).toEqual([AGENT]);
+  });
+
+  it("sets aside every sidecar of another live TaskGraph, recorded canonically or through a link that resolves there", () => {
+    const dir = root();
+    const ours = graphIn(dir);
+    const theirs = graphIn(join(dir, "elsewhere"));
+    symlinkSync(join(dir, "elsewhere"), join(dir, "elsewhere-link"));
+    publish("agent-ours", ours);
+    publish("agent-theirs", theirs);
+    publish("agent-linked", theirs);
+    rewrite("agent-linked", (record) => ({ ...record, canonicalTaskGraphPath: join(dir, "elsewhere-link", "active_task_graph.json") }));
+    const observed = scan(ours);
+    expect(observed.unplaceable).toEqual([]);
+    expect(agentsOf(observed)).toEqual(["agent-ours"]);
+  });
+
+  it("reports a record whose session or agent is not its file-name key as a key mismatch", () => {
+    const statePath = graphIn(root());
+    publish(AGENT, statePath);
+    rewrite(AGENT, (record) => ({ ...record, agentId: "agent-impostor" }));
+    expect(scan(statePath)).toEqual({ sidecars: [], unplaceable: [{ leaf: leafOf(AGENT), cause: { kind: "key-mismatch" } }] });
+  });
+
+  it.each<[string, (dir: string, statePath: string) => string, UnplaceableSidecarCause["kind"]]>([
+    ["a file name with no valid session and agent key", (dir) => {
+      const leaf = `not a session.${Buffer.from(AGENT).toString("hex")}.implementation-attempt.json`;
+      mkdirSync(join(dir, "subagents"), { recursive: true });
+      writeFileSync(join(dir, "subagents", leaf), "{}");
+      return leaf;
+    }, "invalid-key"],
+    ["a sidecar that is a link", (_dir, statePath) => plantSidecar((path) => symlinkSync(statePath, path)), "unreadable"],
+    ["malformed JSON", () => plantSidecar((path) => writeFileSync(path, "{ not json")), "malformed-json"],
+    ["JSON that is not a sidecar record", () => plantSidecar((path) => writeFileSync(path, "{}")), "invalid-record"],
+  ])("reports %s by its cause", (_case, plant, cause) => {
+    const dir = root();
+    const statePath = graphIn(dir);
+    const leaf = plant(dir, statePath);
+    expect(scan(statePath).unplaceable).toEqual([{ leaf, cause: expect.objectContaining({ kind: cause }) }]);
+  });
+
+  it.each<[string, (dir: string, statePath: string) => string, RecordedTaskGraphFailure["kind"]]>([
+    ["a link to this TaskGraph", (dir, statePath) => {
+      symlinkSync(dir, join(dir, "linked"));
+      return join(dir, "linked", basename(statePath));
+    }, "non-canonical"],
+    ["a TaskGraph path that cannot be resolved", (dir) => {
+      symlinkSync(join(dir, "loop"), join(dir, "loop"));
+      return join(dir, "loop", "active_task_graph.json");
+    }, "unavailable"],
+  ])("reports a sidecar recording %s by its TaskGraph-path failure", (_case, recordedPath, failure) => {
+    const dir = root();
+    const statePath = graphIn(dir);
+    publish(AGENT, statePath);
+    rewrite(AGENT, (record) => ({ ...record, canonicalTaskGraphPath: recordedPath(dir, statePath) }));
+    const [entry, ...rest] = scan(statePath).unplaceable;
+    expect(rest).toEqual([]);
+    expect(entry?.cause).toMatchObject({ kind: "task-graph-path", failure: { kind: failure } });
+  });
+
+  it.each<[string, (dir: string, statePath: string) => void]>([
+    ["a non-canonical TaskGraph path", (dir, statePath) => {
+      symlinkSync(dir, join(dir, "linked"));
+      rewrite(AGENT, (record) => ({ ...record, canonicalTaskGraphPath: join(dir, "linked", basename(statePath)) }));
+    }],
+    ["an unresolvable TaskGraph path", (dir) => {
+      symlinkSync(join(dir, "loop"), join(dir, "loop"));
+      rewrite(AGENT, (record) => ({ ...record, canonicalTaskGraphPath: join(dir, "loop", "active_task_graph.json") }));
+    }],
+    ["a key mismatch", () => rewrite(AGENT, (record) => ({ ...record, sessionId: "another-session" }))],
+    ["a record that is not a sidecar", () => writeFileSync(sidecarPath(AGENT), "[]")],
+  ])("words %s exactly as the per-Agent snapshot does", (_case, damage) => {
+    const dir = root();
+    const statePath = graphIn(dir);
+    publish(AGENT, statePath);
+    damage(dir, statePath);
+    const snapshot = snapshotImplementationAttemptSidecar(SESSION, AGENT);
+    const [entry] = scan(statePath).unplaceable;
+    if (snapshot.kind !== "authority-unavailable" || entry === undefined) throw new Error("both readers must fail");
+    expect(describeUnplaceableSidecar(entry)).toBe(snapshot.failure.message);
   });
 });
 

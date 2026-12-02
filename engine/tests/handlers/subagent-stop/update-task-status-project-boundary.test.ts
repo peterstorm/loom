@@ -13,6 +13,7 @@ import { registerTaskExecutionBatch } from "../../../src/handlers/task-execution
 import { runUpdateTaskStatus } from "../../../src/handlers/subagent-stop/update-task-status";
 import { SUBAGENT_DIR } from "../../../src/config";
 import type { ImplementationAuthorityObservation } from "../../../src/implementation-attempt-sidecar";
+import { recordedTaskGraphPath } from "../../fixtures/claude-implementation-attempt";
 
 const roots: string[] = [];
 const pointers: string[] = [];
@@ -105,7 +106,7 @@ describe("Claude SubagentStop project boundary", () => {
       sidecar: {
         schemaVersion: 1, kind: "claude-implementation-attempt-sidecar",
         sessionId: sessionId as never, agentId: "agent-1" as never,
-        canonicalTaskGraphPath: statePath, authority,
+        canonicalTaskGraphPath: recordedTaskGraphPath(statePath), authority,
       },
     };
     const result = await runUpdateTaskStatus(JSON.stringify({
@@ -191,7 +192,7 @@ describe("Claude SubagentStop project boundary", () => {
       sidecar: {
         schemaVersion: 1, kind: "claude-implementation-attempt-sidecar",
         sessionId: sessionId as never, agentId: "agent-1" as never,
-        canonicalTaskGraphPath: statePath, authority,
+        canonicalTaskGraphPath: recordedTaskGraphPath(statePath), authority,
       },
     };
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -217,7 +218,7 @@ describe("Claude SubagentStop project boundary", () => {
       sidecar: {
         schemaVersion: 1, kind: "claude-implementation-attempt-sidecar",
         sessionId: sessionId as never, agentId: "agent-1" as never,
-        canonicalTaskGraphPath: statePath, authority,
+        canonicalTaskGraphPath: recordedTaskGraphPath(statePath), authority,
       },
     };
 

@@ -68,6 +68,7 @@ import {
 import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
 import { SUBAGENT_DIR } from "../../src/config";
 import type { ImplementationAuthorityObservation } from "../../src/implementation-attempt-sidecar";
+import { recordedTaskGraphPath } from "../fixtures/claude-implementation-attempt";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { manifestedGraphFixture } from "../fixtures/task-lifecycle";
 import {
@@ -964,7 +965,7 @@ describe("update-task-status hands settlement the agent's own epoch ledger (clau
       sidecar: {
         schemaVersion: 1, kind: "claude-implementation-attempt-sidecar",
         sessionId: sessionId as never, agentId: "agent-7" as never,
-        canonicalTaskGraphPath: statePath, authority,
+        canonicalTaskGraphPath: recordedTaskGraphPath(statePath), authority,
       },
     };
     const stop = (snapshot: EvidenceSnapshot) => {

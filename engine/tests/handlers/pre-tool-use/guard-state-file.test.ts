@@ -12,8 +12,8 @@ import { defaultGuardedLocations, guardDecision } from "../../fixtures/guard-dec
 /**
  * Test the REAL pure guard decision (guardStateFileDecision) — the handler
  * only wraps the task-graph-exists FS check around it. `decide` is the full
- * decision under the production guarded locations; `guardDecision` (shared
- * fixture) is its verdict.
+ * decision under a default install's guarded locations
+ * (`defaultGuardedLocations`); `guardDecision` (shared fixture) is its verdict.
  */
 const decide = (command: string): HookResult => guardStateFileDecision(command, defaultGuardedLocations());
 
@@ -947,7 +947,7 @@ describe("guard-state-file — edge cases", () => {
     expect(guardDecision("cp active_task_graph.json /tmp/backup.json")).toBe("block");
   });
 
-  it("subagent ledger/binding/active files AND the directory itself are guarded (derived from SUBAGENT_DIR)", () => {
+  it("subagent ledger/binding/active files AND the directory itself are guarded (derived from DEFAULT_SUBAGENT_DIR)", () => {
     expect(guardDecision(`echo forged >> ${DEFAULT_SUBAGENT_DIR}/s.evidence.jsonl`)).toBe("block");
     expect(guardDecision(`echo a-1 >> ${DEFAULT_SUBAGENT_DIR}/s.active`)).toBe("block");
     expect(guardDecision(`echo bind > ${DEFAULT_SUBAGENT_DIR}/s.machine`)).toBe("block");

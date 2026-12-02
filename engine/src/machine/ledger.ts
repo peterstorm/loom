@@ -109,6 +109,11 @@ import {
 } from "./evidence";
 import type { Epoch, Evidence, EvidenceRecord, MachineDef } from "./types";
 import { parseCanonicalTaskGraphPointer } from "./task-graph-pointer";
+import {
+  rosterTaskGraphScope,
+  type RosterObservation,
+  type TaskGraphPointerObservation,
+} from "../core/roster-task-graph-scope";
 
 /**
  * The single path-construction boundary for session files. It takes the
@@ -418,7 +423,7 @@ export function countActiveAgents(sessionId: SessionId): number {
  * any stray `.active` file veto it everywhere, forever. Scope the question with
  * the `<session>.task_graph` pointer mark-subagent-active already writes.
  *
- * Per roster, by the pointer beside it:
+ * Per roster, by the pointer beside it (`rosterTaskGraphScope`, the pure rule):
  *   - resolves to THIS graph  → active (proven to be serving this project)
  *   - resolves elsewhere      → not ours
  *   - absent (ENOENT)         → not ours; "bound to no graph" is a real answer,
@@ -426,8 +431,9 @@ export function countActiveAgents(sessionId: SessionId): number {
  *   - malformed or unreadable → typed `unavailable` observation
  *
  * An empty roster is idle and needs no pointer. A roster that cannot be
- * stat'ed is `unavailable` only once its pointer resolves to THIS graph, so a
- * broken roster of another project never degrades this one's answer.
+ * stat'ed is set aside only when its pointer names another graph, so a broken
+ * roster of another project never degrades this one's answer; with no pointer
+ * or with this graph's, it may be serving this graph and is `unavailable`.
  *
  * The ENOENT-vs-error split is load-bearing: absence is evidence, failure is
  * not. The compatibility `anyActiveSubagent` adapter maps `unavailable` to
@@ -450,6 +456,37 @@ function rosterServesGraph(session: string): boolean {
   return false;
 }
 
+const OCCUPIED: RosterObservation = Object.freeze({ kind: "occupied" });
+const NO_POINTER: TaskGraphPointerObservation = Object.freeze({ kind: "absent" });
+const describeCause = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+
+/** A non-empty roster's stat, or null for an empty or vanished one: idle whatever graph it serves. */
+function observeRoster(name: string): RosterObservation | null {
+  try {
+    return statSync(`${subagentDir()}/${name}`).size === 0 ? null : OCCUPIED;
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === "ENOENT"
+      ? null
+      : Object.freeze({ kind: "unstatable", reason: describeCause(cause) });
+  }
+}
+
+/** The session's `<session>.task_graph` pointer, read and parsed. */
+function observeTaskGraphPointer(session: string): TaskGraphPointerObservation {
+  let text: string;
+  try {
+    text = readFileSync(`${subagentDir()}/${session}${TASK_GRAPH_POINTER_SUFFIX}`, "utf-8");
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === "ENOENT"
+      ? NO_POINTER
+      : Object.freeze({ kind: "unreadable", reason: describeCause(cause) });
+  }
+  const parsed = parseCanonicalTaskGraphPointer(text);
+  return parsed.ok
+    ? Object.freeze({ kind: "names", path: parsed.value })
+    : Object.freeze({ kind: "malformed", error: parsed.error });
+}
+
 export function observeAnyActiveSubagent(taskGraphPath: string): ActiveSubagentObservation {
   const wanted = resolve(taskGraphPath);
   let entries: readonly string[];
@@ -466,36 +503,12 @@ export function observeAnyActiveSubagent(taskGraphPath: string): ActiveSubagentO
   }
   for (const name of entries.filter((entry) => entry.endsWith(".active"))) {
     const session = name.slice(0, -".active".length);
-    // An empty or vanished roster is idle whatever graph it serves. A roster
-    // that cannot be stat'ed counts against this graph only once its pointer
-    // places it here: another project's broken roster is not this graph's.
-    let rosterFault: string | null = null;
-    try {
-      if (statSync(`${subagentDir()}/${name}`).size === 0) continue;
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
-      rosterFault = `cannot stat roster ${name} (${cause instanceof Error ? cause.message : String(cause)})`;
-    }
-    try {
-      const parsedPointer = parseCanonicalTaskGraphPointer(
-        readFileSync(`${subagentDir()}/${session}${TASK_GRAPH_POINTER_SUFFIX}`, "utf-8"),
-      );
-      if (!parsedPointer.ok) {
-        return Object.freeze({
-          kind: "unavailable",
-          reason: `malformed task-graph pointer for ${session}: ${parsedPointer.error}`,
-        });
-      }
-      if (parsedPointer.value !== wanted) continue;
-      if (rosterFault !== null) return Object.freeze({ kind: "unavailable", reason: rosterFault });
-      if (rosterServesGraph(session)) return Object.freeze({ kind: "observed", anyActiveForGraph: true });
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
-      return Object.freeze({
-        kind: "unavailable",
-        reason: `cannot read the task-graph pointer for ${session} ` +
-          `(${cause instanceof Error ? cause.message : String(cause)})`,
-      });
+    const roster = observeRoster(name);
+    if (roster === null) continue;
+    const scope = rosterTaskGraphScope(session, name, roster, observeTaskGraphPointer(session), wanted);
+    if (scope.kind === "unavailable") return scope;
+    if (scope.kind === "this-task-graph" && rosterServesGraph(session)) {
+      return Object.freeze({ kind: "observed", anyActiveForGraph: true });
     }
   }
   return Object.freeze({ kind: "observed", anyActiveForGraph: false });

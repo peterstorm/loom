@@ -171,6 +171,12 @@
           ],
           "reason": "pure path math: the project root and runs root beside a canonical State File"
         },
+        "engine/src/core/implementation-sidecar-scope.ts": {
+          "allow": [
+            "node:path"
+          ],
+          "reason": "parses a sidecar's recorded TaskGraph path with pure path math: isAbsolute, then resolve of an already absolute path, which never reads the cwd"
+        },
         "engine/src/core/state-file-location.ts": {
           "allow": [
             "node:path"
@@ -613,13 +619,14 @@
     },
     {
       "module": "engine/src/implementation-attempt-sidecar.ts",
-      "description": "The implementation-attempt sidecar file shell. Imports config, the core, the machine, the no-follow filesystem primitives and node builtins.",
+      "description": "The implementation-attempt sidecar file shell. Imports config, the core, the machine, the no-follow filesystem primitives, node builtins and ts-pattern.",
       "allow": [
         "engine/src/config",
         "engine/src/core/",
         "engine/src/machine",
         "engine/src/utils/no-follow-fs",
-        "node:"
+        "node:",
+        "ts-pattern"
       ],
       "deny": []
     },

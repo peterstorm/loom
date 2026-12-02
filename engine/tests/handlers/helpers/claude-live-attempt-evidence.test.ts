@@ -30,7 +30,10 @@ import {
   createStopCheckPlanHandler,
   type LiveAttemptEvidence,
 } from "../../../src/handlers/helpers/stop-check-plan";
-import { publishImplementationAttemptSidecar } from "../../../src/implementation-attempt-sidecar";
+import {
+  implementationAttemptSidecarLeaf,
+  publishImplementationAttemptSidecar,
+} from "../../../src/implementation-attempt-sidecar";
 import {
   appendEvidence,
   epochOf,
@@ -99,9 +102,14 @@ async function live(agentId: string, events: readonly Evidence[] = []): Promise<
   if (events.length > 0) appendEvidence(session, epochOf(id, agentType), events);
 }
 
+/** The path the publisher names `agentId`'s sidecar at in this session. */
+function sidecarPath(agentId: string): string {
+  return join(process.env.LOOM_SUBAGENT_DIR ?? "", required(implementationAttemptSidecarLeaf(SESSION, agentId), "sidecar leaf"));
+}
+
 /** Rewrite `agentId`'s published sidecar record in place, as a later filesystem change or a foreign writer would leave it. */
 function rewriteSidecar(agentId: string, edit: (record: Record<string, unknown>) => Record<string, unknown>): void {
-  const path = join(process.env.LOOM_SUBAGENT_DIR ?? "", `${SESSION}.${Buffer.from(agentId, "utf8").toString("hex")}${IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX}`);
+  const path = sidecarPath(agentId);
   const record: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (typeof record !== "object" || record === null) throw new Error("fixture sidecar must be an object");
   writeFileSync(path, `${JSON.stringify(edit(record as Record<string, unknown>))}\n`);
@@ -160,8 +168,7 @@ describe("claudeLiveAttemptEvidence: the plan view's live-attempt port", () => {
   });
 
   it("is uninspectable, never no live attempt, when a sidecar cannot be read and none names the Task", () => {
-    const leaf = `${SESSION}.${Buffer.from("agent-broken", "utf8").toString("hex")}${IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX}`;
-    writeFileSync(join(process.env.LOOM_SUBAGENT_DIR ?? "", leaf), "{ not a sidecar");
+    writeFileSync(sidecarPath("agent-broken"), "{ not a sidecar");
     const observed = evidence();
     expect(observed.kind).toBe("uninspectable");
     expect(observed.kind === "uninspectable" ? observed.reason : "")
