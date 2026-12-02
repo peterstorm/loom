@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { findTaskGraphPathFrom } from "../src/config";
+import { resolveBaseDirectory } from "../src/utils/no-follow-fs";
 import { engineRevisionOf } from "../src/core/engine-revision-pin";
 import {
   ENGINE_LAUNCHER_ROOT_VARIABLE,
@@ -145,7 +146,7 @@ describe("the State File the launcher and the engine govern by", () => {
       if (between && depth > 1) plant(join(root, "d0"));
       if (atRoot) plant(root);
 
-      const engine = findTaskGraphPathFrom(cwd);
+      const engine = findTaskGraphPathFrom(resolveBaseDirectory(cwd));
       expect(launchTaskGraphPath({}, cwd)).toBe(existsSync(engine) ? engine : null);
     }), { numRuns: 40 }));
   }, 60_000);
@@ -167,11 +168,12 @@ describe("the State File the launcher and the engine govern by", () => {
     symlinkSync(root, join(parent, "alias"));
     const cwd = join(parent, "alias", "d0");
 
-    const engine = asClaudeCodeWithoutOverride(() => findTaskGraphPathFrom(cwd));
+    const engine = asClaudeCodeWithoutOverride(() => findTaskGraphPathFrom(resolveBaseDirectory(cwd)));
     const launcher = launchTaskGraphPath({}, cwd);
     expect(launcher).not.toBeNull();
     expect(realpathSync(launcher ?? "")).toBe(realpathSync(engine));
-    expect(realpathSync(engine)).toBe(graph);
+    // The engine resolves its base first (ADR-0116), so it spells the file physically.
+    expect(engine).toBe(graph);
   });
 });
 

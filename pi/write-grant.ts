@@ -3,7 +3,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -24,6 +23,7 @@ import {
 } from "../engine/src/machine/evidence";
 import type { PiEvidenceLedgerAddress } from "../engine/src/machine/harness-tool-call-types";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
+import { resolveBaseDirectory } from "../engine/src/utils/no-follow-fs";
 
 const GRANT_VERSION = 1 as const;
 /**
@@ -87,10 +87,6 @@ export interface ConsumedWriteGrant {
 
 const tokenDigest = (token: string): string => createHash("sha256").update(token).digest("hex");
 const grantPath = (token: string): string => join(grantDirectory(), `${tokenDigest(token)}.json`);
-
-function canonicalDirectory(path: string): string {
-  return realpathSync(resolve(path));
-}
 
 function parseStoredGrant(raw: unknown): StoredWriteGrant | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
@@ -169,7 +165,7 @@ function scopeDirTouchesGuarded(dir: string): boolean {
 /** A scope dir that is the grant cwd itself or one of its parents is
  *  equivalent to no scope at all — reject it. */
 function scopeIsCwdOrAncestor(dir: string, cwd: string): boolean {
-  const resolvedCwd = canonicalDirectory(cwd);
+  const resolvedCwd = resolveBaseDirectory(cwd);
   return resolvedCwd.startsWith(dir) || dir === `${resolvedCwd}/` ||
     resolve(dir) === resolvedCwd;
 }
@@ -238,7 +234,7 @@ export function issuePiWriteGrant(input: {
     tokenSha256: tokenDigest(token),
     agent: input.agent,
     taskId: input.taskId,
-    cwd: canonicalDirectory(input.cwd),
+    cwd: resolveBaseDirectory(input.cwd),
     taskGraphPath: resolve(input.taskGraphPath),
     expiresAt: (input.now ?? Date.now()) + ttlMs,
     scopeDirs,
@@ -305,7 +301,7 @@ export function consumePiWriteGrant(
   if (!isPhaseGrantTaskId(grant.taskId) && extractTaskId(prompt) !== grant.taskId) {
     throw new Error("write grant Task ID does not match child prompt");
   }
-  if (canonicalDirectory(cwd) !== grant.cwd) throw new Error("write grant cwd does not match child process cwd");
+  if (resolveBaseDirectory(cwd) !== grant.cwd) throw new Error("write grant cwd does not match child process cwd");
   if (!existsSync(grant.taskGraphPath)) throw new Error("write grant task graph no longer exists");
   // Mint through the capability constructor rather than string concatenation:
   // this is the ONE producer the write gate accepts, so the id it hands back

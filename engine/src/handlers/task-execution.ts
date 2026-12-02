@@ -38,8 +38,9 @@ import {
   type DistillSnapshotPort,
 } from "../core/distill-snapshot";
 import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
-import type { DomainResult } from "../core/orchestration-contract";
+import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
+import { resolveDeclaredWorkingDirectory, type ResolvedBaseDirectory } from "../utils/no-follow-fs";
 
 type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
 
@@ -92,6 +93,25 @@ function captureDistillSnapshots(
   return { ok: true, value: Object.freeze(captured) };
 }
 
+type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory | undefined }>;
+
+/**
+ * The State File one registration, or its rollback, targets, with the base it
+ * was located from: the runtime graph when the spawn declares no cwd, else the
+ * graph governing the declared cwd. The declared cwd is resolved once, to its
+ * real base, before the graph is located (ADR-0116): a symlink in the
+ * caller's spelling of it is legitimate, while every component the locator
+ * appends stays under the State File's no-follow rule. Registration and
+ * rollback share this one function, so one declared cwd names one graph for
+ * both. A cwd that cannot be resolved is a failure, never its logical
+ * spelling; locating may still throw on a Git observation failure.
+ */
+function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGraph, string> {
+  if (spawnCwd === undefined) return success({ statePath: taskGraphPath(), base: undefined });
+  const base = resolveDeclaredWorkingDirectory(spawnCwd);
+  return base.ok ? success({ statePath: findTaskGraphPathFrom(base.value), base: base.value }) : failure(base.error);
+}
+
 /**
  * Imperative shell: preflight one snapshot, capture baselines, then register
  * the accepted batch in one locked update. A sibling-hook veto that occurs
@@ -124,10 +144,13 @@ export async function registerTaskExecutionBatch(
   );
   if (inputs.length === 0) return { kind: "registered", authorities: Object.freeze([]) };
   let statePath = "<unresolved>";
+  let base: ResolvedBaseDirectory | undefined;
   let manager: StateManager;
   let state: TaskGraph;
   try {
-    statePath = spawnCwd === undefined ? taskGraphPath() : findTaskGraphPathFrom(spawnCwd);
+    const located = spawnTaskGraph(spawnCwd);
+    if (!located.ok) return { kind: "block", message: `BLOCKED: ${located.error}; refusing unchecked implementation spawn` };
+    ({ statePath, base } = located.value);
     // Fail CLOSED on an unreadable graph: `existsSync` collapses EACCES/ELOOP/
     // ENOTDIR/EIO into `false`, which would wave the whole implementation batch
     // through with no ownership, staleness, or baseline check and no trace.
@@ -169,7 +192,7 @@ export async function registerTaskExecutionBatch(
     if (decision.kind === "ineligible") return { kind: "block", message: `BLOCKED: ${decision.reason}` };
   }
 
-  const repository = repositoryContext(spawnCwd);
+  const repository = repositoryContext(base);
   if (!repository.ok) {
     return {
       kind: "block",
@@ -305,11 +328,11 @@ export async function registerTaskExecutionBatch(
  */
 function discardRolledBackDistillSnapshots(
   rolledBack: readonly ImplementationAttemptAuthority[],
-  spawnCwd: string | undefined,
+  base: ResolvedBaseDirectory | undefined,
   snapshots: DistillSnapshotPort,
 ): void {
   const digests = rolledBack.map(({ authorityDigest }) => authorityDigest);
-  const repository = repositoryContext(spawnCwd);
+  const repository = repositoryContext(base);
   if (repository.ok) {
     discardDistillSnapshots(repository.root, digests, snapshots);
     return;
@@ -323,8 +346,9 @@ function discardRolledBackDistillSnapshots(
 /** Exact rollback used when a harness cannot carry a just-minted capability.
  *  The optional `spawnCwd` must be the SAME repository the registration
  *  resolved: a rollback that targets a different graph would reclaim
- *  reservations the wrong State File still holds. A rolled-back Distill Task
- *  attempt never ran, so its snapshot is discarded with it. */
+ *  reservations the wrong State File still holds. Both locate it through
+ *  `spawnTaskGraph`. A rolled-back Distill Task attempt never ran, so its
+ *  snapshot is discarded with it. */
 export async function rollbackTaskExecutionRegistration(
   authorities: readonly ImplementationAttemptAuthority[],
   spawnCwd?: string,
@@ -333,7 +357,9 @@ export async function rollbackTaskExecutionRegistration(
   if (authorities.length === 0) return { kind: "allow" };
   let statePath = "<unresolved>";
   try {
-    statePath = spawnCwd === undefined ? taskGraphPath() : findTaskGraphPathFrom(spawnCwd);
+    const located = spawnTaskGraph(spawnCwd);
+    if (!located.ok) return { kind: "block", message: `BLOCKED: Cannot roll back implementation registration: ${located.error}` };
+    statePath = located.value.statePath;
     const manager = StateManager.fromPath(statePath);
     if (manager === null) {
       return { kind: "block", message: `BLOCKED: Cannot roll back implementation registration; task graph ${statePath} is unavailable.` };
@@ -345,7 +371,7 @@ export async function rollbackTaskExecutionRegistration(
       value: new Set(state.tasks.filter(isDistillTask).map(({ id }): string => id)),
     }));
     const rolledBackDistill = authorities.filter(({ taskId }) => distillTaskIds.has(taskId));
-    if (rolledBackDistill.length > 0) discardRolledBackDistillSnapshots(rolledBackDistill, spawnCwd, distillSnapshots);
+    if (rolledBackDistill.length > 0) discardRolledBackDistillSnapshots(rolledBackDistill, located.value.base, distillSnapshots);
     return { kind: "allow" };
   } catch (error) {
     return {

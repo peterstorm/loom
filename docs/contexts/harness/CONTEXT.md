@@ -64,6 +64,10 @@ _Avoid_: Write permit, edit allowance, blanket phase write, Scoped Write Grant (
 The Pi-only transport for one interactive phase Agent: the parent relays the child's questions to its own dialogs and returns exactly correlated answers, keeping the same child process and Agent turn. Headless Agents stay on the normal subagent transport.
 _Avoid_: Question-file fallback, parent interview, interactive subagent (that is the tool surface, not the transport contract)
 
+**Declared Working Directory**:
+A working directory a caller or harness names rather than the engine: a spawn's `cwd` (on Pi the item's, then the batch's, then the session's) or `CLAUDE_PROJECT_DIR`. It is resolved to its real path once, before any TaskGraph is located from it, so a symlink in it is accepted while every engine-owned component below it stays under the no-follow rule. One that cannot be resolved is refused by name, never used as spelled (ADR-0116).
+_Avoid_: Spawn cwd (alone, when the resolution is meant), project dir, base (that is any resolved base, including engine-configured ones)
+
 **Orchestrated Repository**:
 The repository that owns a live State File: the root of the Git working tree holding it. The direct-edit guard protects this repository and Loom's own protected directories; a write whose every target lies outside both (another worktree, a scratchpad) is allowed, and a target that cannot be resolved stays guarded.
 _Avoid_: Project dir, cwd, checkout (when the guard's scope is meant)
@@ -132,6 +136,7 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - A spawn batch gets exactly one **Spawn Admission** decision
 - A Pi child holds at most one **Write Grant**; a read-only Agent holds none
 - An interactive Pi phase Agent runs through the **Interactive Phase Transport**; every headless role does not
+- A **Declared Working Directory** is resolved once, and the TaskGraph governing it is located from that resolution
 - A live State File has exactly one **Orchestrated Repository**
 - A Pi spawn batch has exactly one **Spawn Claims Ledger**; an **Orphaned Spawn Claim** belongs to none
 - A session's TaskGraph pointer has one **Session TaskGraph Pointer Lease Registry** with one lease per binder

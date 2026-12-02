@@ -2,7 +2,10 @@
 
 ## Status
 Accepted (2026-12-01) for Claude Code. Pi is left open; see Open questions. Extends the engine revision pin
-(loom#198, Cause 4; #205), which has no ADR of its own.
+(loom#198, Cause 4; #205), which has no ADR of its own. Amended by
+[ADR-0116](ADR-0116-a-declared-working-directory-is-resolved-once-before-its-taskgraph-is-located.md) (2026-12-02):
+the strict no-follow rule did misfire in production, on a spawn's declared working directory, which is now resolved
+once before its TaskGraph is located.
 
 ## Context
 Population pins a TaskGraph to the content-addressed runtime revision of the engine that populated it

@@ -28,6 +28,7 @@
 
 import { resolve } from "node:path";
 import { findTaskGraphPathFrom, pathExistsFailClosed } from "../engine/src/config";
+import { resolveDeclaredWorkingDirectory } from "../engine/src/utils/no-follow-fs";
 
 /** The raw batch entries, whichever spawn shape the caller used (`tasks`,
  *  `chain`, or a bare single entry). `null` = the input is too malformed to
@@ -105,11 +106,16 @@ export function extractSpawnBatchCwds(raw: unknown, defaultCwd?: string): SpawnB
  * graphs, or one graph and one absence): the single-graph registration
  * machinery cannot represent the batch, so it is refused and the operator
  * partitions it by spawn cwd.
+ *
+ * `unresolvable-cwd` — an item's declared cwd cannot be resolved to a real
+ * directory (ADR-0116): no graph can be located from it, and its logical
+ * spelling is never used instead, so the batch is refused.
  */
 export type SpawnBatchGraphObservation =
   | Readonly<{ kind: "runtime" }>
   | Readonly<{ kind: "spawn"; graphPath: string }>
-  | Readonly<{ kind: "diverged"; reason: string }>;
+  | Readonly<{ kind: "diverged"; reason: string }>
+  | Readonly<{ kind: "unresolvable-cwd"; reason: string }>;
 
 const diverged = (first: string, second: string): SpawnBatchGraphObservation =>
   Object.freeze({
@@ -129,14 +135,21 @@ const diverged = (first: string, second: string): SpawnBatchGraphObservation =>
  *  legitimate no-graph answer: collapsing the two made an absence-first
  *  batch adopt a later item's graph via the assignment branch instead of
  *  returning diverged, silently arming against a graph the contract says
- *  the operator partitions by spawn cwd. */
+ *  the operator partitions by spawn cwd.
+ *
+ *  Each cwd is resolved to its real base before its graph is located
+ *  (ADR-0116), as registration resolves it: two spellings of one repository
+ *  observe one graph, and the graph path every later stage records is the
+ *  physical one. */
 export function observeSpawnBatchGraph(raw: unknown, defaultCwd?: string): SpawnBatchGraphObservation {
   const cwds = extractSpawnBatchCwds(raw, defaultCwd);
   if (cwds.kind === "unresolved") return Object.freeze({ kind: "runtime" });
   let seen = false;
   let graphPath: string | null = null;
   for (const cwd of cwds.cwds) {
-    const candidate = findTaskGraphPathFrom(cwd);
+    const base = resolveDeclaredWorkingDirectory(cwd);
+    if (!base.ok) return Object.freeze({ kind: "unresolvable-cwd", reason: base.error });
+    const candidate = findTaskGraphPathFrom(base.value);
     const authority = pathExistsFailClosed(candidate) ? candidate : null;
     if (!seen) {
       seen = true;

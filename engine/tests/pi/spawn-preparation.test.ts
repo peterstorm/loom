@@ -111,6 +111,17 @@ describe("prepareSpawnBatch", () => {
     expect(calls.map(({ port }) => port)).toEqual(["observeGraph"]);
   });
 
+  it("refuses a batch with an unresolvable declared cwd before expanding or admitting anything", () => {
+    const reason = "declared working directory /gone cannot be resolved (ENOENT): no such file";
+    const { ports, calls } = fakePorts({ observed: { kind: "unresolvable-cwd", reason } });
+    expect(prepareSpawnBatch(markerBatch(), ports)).toEqual({
+      kind: "block",
+      guard: "parse-pi-subagent-batch",
+      reason: `BLOCKED: ${reason}.`,
+    });
+    expect(calls.map(({ port }) => port)).toEqual(["observeGraph"]);
+  });
+
   it("refuses an unrenderable brief before admission, with no rewrite applied", () => {
     const { ports, calls } = fakePorts({ renderFails: true });
     expect(prepareSpawnBatch(markerBatch(), ports)).toEqual({

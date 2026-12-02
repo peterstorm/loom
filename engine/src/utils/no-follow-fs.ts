@@ -288,11 +288,19 @@ const anchorFor = (fd: number, path: string): AnchoredDirectory => {
  * may itself contain symlinks and is returned as their real target. Strict
  * no-follow traversal begins below that resolved base.
  */
-export function ensureResolvedBaseDirectory(path: string): string {
+export function ensureResolvedBaseDirectory(path: string): ResolvedBaseDirectory {
   const absolute = resolve(path);
   mkdirSync(absolute, { recursive: true, mode: 0o700 });
   return resolveBaseDirectory(absolute);
 }
+
+/**
+ * A base directory resolved to its real path: no component of it is a
+ * symlink. Only the resolvers here mint one, so a function that takes it
+ * knows its base was resolved exactly once and holds everything below it to
+ * the strict no-follow rule.
+ */
+export type ResolvedBaseDirectory = string & { readonly __brand: "ResolvedBaseDirectory" };
 
 /**
  * Resolve a configured BASE directory to its real path WITHOUT creating it.
@@ -302,12 +310,41 @@ export function ensureResolvedBaseDirectory(path: string): string {
  * ENOENT instead of mkdir-ing the base into existence. Everything below the
  * resolved result is still held to the strict no-symlink rule.
  */
-export function resolveBaseDirectory(path: string): string {
+export function resolveBaseDirectory(path: string): ResolvedBaseDirectory {
   const real = realpathSync.native(resolve(path));
   if (!lstatSync(real).isDirectory()) {
-    throw new Error(`run base directory is not a directory: ${real}`);
+    throw new Error(`base directory is not a directory: ${real}`);
   }
-  return real;
+  return real as ResolvedBaseDirectory;
+}
+
+type DeclaredWorkingDirectoryResolution =
+  | Readonly<{ ok: true; value: ResolvedBaseDirectory }>
+  | Readonly<{ ok: false; error: string }>;
+
+/**
+ * Parse a working directory a caller or harness declared (a spawn's `cwd`,
+ * `CLAUDE_PROJECT_DIR`) into its resolved base (ADR-0116).
+ *
+ * The declared directory is the caller's choice, not an engine-issued path, so
+ * a symlink in it is legitimate (macOS `/tmp`, a symlinked `~/dev`). It is
+ * resolved here, once, before anything is located from it; the paths the
+ * engine then builds below it stay under the strict no-follow rule. A
+ * directory that cannot be resolved is a failure naming it, never a fall-back
+ * to its unresolved spelling.
+ */
+export function resolveDeclaredWorkingDirectory(path: string): DeclaredWorkingDirectoryResolution {
+  try {
+    return Object.freeze({ ok: true, value: resolveBaseDirectory(path) });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const cause = error instanceof Error ? error.message : String(error);
+    return Object.freeze({
+      ok: false,
+      error: `declared working directory ${path} cannot be resolved` +
+        `${code === undefined ? "" : ` (${code})`}: ${cause}`,
+    });
+  }
 }
 
 function assertLeafName(name: string): void {

@@ -6,7 +6,8 @@
  *
  * 1. **Observe** which task graph governs the batch. The admission's gates
  *    consume that polarity, and brief rendering reads that graph, so nothing
- *    may run before it. Diverging authorities refuse the whole batch.
+ *    may run before it. Diverging authorities, or a declared cwd that cannot
+ *    be resolved, refuse the whole batch.
  * 2. **Expand** implementation brief markers against the observed graph and
  *    write the rendered briefs into the live payload, so every later gate
  *    judges exactly the bytes the child receives. A batch whose marker cannot
@@ -74,7 +75,7 @@ export function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts):
   let guard: SpawnPreparationGuard = "parse-pi-subagent-batch";
   try {
     const observed = ports.observeGraph(input);
-    if (observed.kind === "diverged") {
+    if (observed.kind === "diverged" || observed.kind === "unresolvable-cwd") {
       return Object.freeze({ kind: "block", guard, reason: `BLOCKED: ${observed.reason}.` });
     }
     const spawnGraphPath = observed.kind === "spawn" ? observed.graphPath : null;

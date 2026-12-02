@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { observeSpawnBatchGraph } from "../../../pi/spawn-graph";
 import { findTaskGraphPathFrom } from "../../src/config";
 import { collectDiff, realDiffDepsAt } from "../../src/handlers/helpers/task-local-completion";
+import { resolveBaseDirectory } from "../../src/utils/no-follow-fs";
 
 const roots: string[] = [];
 const previousPiAgent = process.env.PI_CODING_AGENT;
@@ -105,6 +106,38 @@ describe("spawn batch graph observation", () => {
     const a = graphed();
     expect(observeSpawnBatchGraph(batch(a, a), undefined).kind).toBe("runtime");
   });
+
+  // loom#296 (ADR-0116): an item's cwd is resolved to its real base before
+  // its graph is located, so a repository named through a symlink observes the
+  // canonical graph, not a logical spelling of it.
+  const aliasOf = (root: string): string => {
+    const elsewhere = canonicalTempDir("loom-spawn-graph-alias-");
+    roots.push(elsewhere);
+    const alias = join(elsewhere, "repository");
+    symlinkSync(root, alias, "dir");
+    return alias;
+  };
+
+  it("observes the canonical graph for an item whose cwd is reached through a symlink", () => {
+    const a = graphed();
+    const graphPath = join(a, ".pi", "state", "active_task_graph.json");
+    expect(observeSpawnBatchGraph(batch(aliasOf(a)), "/tmp")).toEqual({ kind: "spawn", graphPath });
+  });
+
+  it("observes one graph when two items spell one repository differently", () => {
+    const a = graphed();
+    const graphPath = join(a, ".pi", "state", "active_task_graph.json");
+    expect(observeSpawnBatchGraph(batch(aliasOf(a), a), "/tmp")).toEqual({ kind: "spawn", graphPath });
+  });
+
+  it("refuses an item whose cwd cannot be resolved, naming it", () => {
+    const a = graphed();
+    const missing = join(aliasOf(a), "missing");
+    expect(observeSpawnBatchGraph(batch(a, missing), "/tmp")).toEqual({
+      kind: "unresolvable-cwd",
+      reason: expect.stringContaining(`declared working directory ${missing} cannot be resolved (ENOENT)`),
+    });
+  });
 });
 
 describe("findTaskGraphPathFrom cross-cwd polarity", () => {
@@ -112,12 +145,12 @@ describe("findTaskGraphPathFrom cross-cwd polarity", () => {
     const root = graphed();
     const sub = join(root, "packages", "sub");
     mkdirSync(sub, { recursive: true });
-    expect(findTaskGraphPathFrom(sub)).toBe(join(root, ".pi", "state", "active_task_graph.json"));
+    expect(findTaskGraphPathFrom(resolveBaseDirectory(sub))).toBe(join(root, ".pi", "state", "active_task_graph.json"));
   });
 
   it("returns the harness-native creation path when the repository proves no graph", () => {
     const root = graphless();
-    expect(findTaskGraphPathFrom(root)).toBe(join(root, ".pi", "state", "active_task_graph.json"));
+    expect(findTaskGraphPathFrom(resolveBaseDirectory(root))).toBe(join(root, ".pi", "state", "active_task_graph.json"));
   });
 });
 

@@ -41,6 +41,7 @@ import { observeGitProbe, type GitProbeStep } from "./utils/git-probe";
 import { observePathPresence } from "./utils/path-presence";
 import { claudeShellStateDirs } from "./utils/claude-config-dir";
 import { GIT_PROBE_OUTPUT_LIMIT, spawnGit, type GitSpawn } from "./utils/git-execution-policy";
+import { resolveBaseDirectory, type ResolvedBaseDirectory } from "./utils/no-follow-fs";
 import {
   describeGitOutcome,
   diagnoseGitOutcome,
@@ -606,8 +607,14 @@ export function observeTaskGraphProjectBoundary(statePath: string, spawn: GitSpa
  *  `git rev-parse`; only a proven non-repository permits the fallback, and
  *  missing Git, permission, safe-directory, I/O and malformed-output failures
  *  throw, so no caller mistakes an unobservable repository-root graph for no
- *  graph. */
-export function findTaskGraphPathFrom(cwd: string): string {
+ *  graph.
+ *
+ *  The cwd is a resolved base (ADR-0116): a caller-declared directory is
+ *  parsed once (`resolveDeclaredWorkingDirectory`) before the graph is
+ *  located, so a symlink in the caller's own spelling of it never reaches the
+ *  State File's strict no-follow parent capture, while every component this
+ *  finder appends below it still does. */
+export function findTaskGraphPathFrom(cwd: ResolvedBaseDirectory): string {
   const located = locateStateFile(cwd, taskGraphRelatives(), {
     isPresent: pathExistsFailClosed,
     repositoryRootOf: (directory) => gitRepositoryRootFrom(directory, spawnGit),
@@ -624,7 +631,8 @@ function findTaskGraphPath(): string {
   // under cwd would rewrite an authoritative path into a bare relative one.
   const override = process.env.LOOM_STATE_PATH;
   if (override !== undefined && pathExistsFailClosed(override)) return override;
-  const absolute = findTaskGraphPathFrom(process.cwd());
+  // `process.cwd()` is already physical; resolving it only mints the type.
+  const absolute = findTaskGraphPathFrom(resolveBaseDirectory(process.cwd()));
   // The return is RELATIVE exactly when the resolved absolute path sits under
   // process.cwd() — whichever loop found it; every consumer resolves paths
   // against process.cwd(), so the two spellings read the same file. In

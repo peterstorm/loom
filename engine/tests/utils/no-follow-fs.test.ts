@@ -13,6 +13,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { openRunDirectory } from "../../src/orchestration/run-directory-handle";
 import {
@@ -23,6 +24,7 @@ import {
   ensureDirectoryNoFollow,
   ensureRelativeDirectoryNoFollow,
   ensureResolvedBaseDirectory,
+  resolveDeclaredWorkingDirectory,
   listDirectoryNamesNoFollow,
   openDirectoryNoFollow,
   publishStagedRunFile,
@@ -595,5 +597,54 @@ describe("run base resolution", () => {
     symlinkSync(secret, join(base, "authority.json"));
 
     expect(() => readRunFileNoFollow(join(base, "authority.json"))).toThrow(/ELOOP|too many symbolic/i);
+  });
+});
+
+/** A caller-declared working directory is parsed into a resolved base once, before anything is located from it (ADR-0116). */
+describe("declared working directory resolution", () => {
+  it("property: any chain of symlinks resolves to the real directory, and resolving that again changes nothing", () => {
+    fc.assert(fc.property(fc.integer({ min: 0, max: 4 }), fc.boolean(), (links, viaSubdirectory) => {
+      const root = workspace();
+      const real = join(root, "real");
+      mkdirSync(join(real, "sub"), { recursive: true });
+      let spelled = real;
+      for (let index = 0; index < links; index += 1) {
+        const link = join(root, `link-${index}`);
+        symlinkSync(spelled, link, "dir");
+        spelled = link;
+      }
+      const expected = viaSubdirectory ? join(real, "sub") : real;
+      const resolved = resolveDeclaredWorkingDirectory(viaSubdirectory ? join(spelled, "sub") : spelled);
+
+      expect(resolved).toEqual({ ok: true, value: expected });
+      if (resolved.ok) expect(resolveDeclaredWorkingDirectory(resolved.value)).toEqual(resolved);
+    }), { numRuns: 20 });
+  });
+
+  it("fails, naming the directory and its errno, when the directory does not exist", () => {
+    const missing = join(workspace(), "missing");
+
+    expect(resolveDeclaredWorkingDirectory(missing)).toEqual({
+      ok: false,
+      error: expect.stringContaining(`declared working directory ${missing} cannot be resolved (ENOENT)`),
+    });
+  });
+
+  it("fails when the declared path is a file, not a directory", () => {
+    const file = join(workspace(), "file.txt");
+    writeFileSync(file, "not a directory\n");
+
+    expect(resolveDeclaredWorkingDirectory(file)).toEqual({
+      ok: false,
+      error: expect.stringContaining(`declared working directory ${file} cannot be resolved: base directory is not a directory`),
+    });
+  });
+
+  it("fails on a dangling symlink instead of keeping its logical spelling", () => {
+    const root = workspace();
+    const dangling = join(root, "dangling");
+    symlinkSync(join(root, "gone"), dangling, "dir");
+
+    expect(resolveDeclaredWorkingDirectory(dangling)).toMatchObject({ ok: false });
   });
 });

@@ -19,6 +19,7 @@ import {
   type WorktreeLeafSelection,
 } from "./git-leaves";
 import { runGit, type GitOutput, type GitOutputValue, type GitRun } from "./git-execution-policy";
+import { resolveDeclaredWorkingDirectory } from "./no-follow-fs";
 
 /**
  * Resolve the git repository root FRESH: CLAUDE_PROJECT_DIR > git rev-parse >
@@ -39,9 +40,25 @@ import { runGit, type GitOutput, type GitOutputValue, type GitRun } from "./git-
  *
  * `context` names the caller so a stderr line identifies which resolution
  * failed, not just that one did.
+ *
+ * `CLAUDE_PROJECT_DIR` is a harness-declared working directory, resolved once
+ * to its real path (ADR-0116): the roots this returns reach readers that
+ * refuse a non-canonical root (`inspectRepositoryPath`), and the harness may
+ * name the project through a symlink. One that cannot be resolved is named
+ * and answers no root, as a failed `git rev-parse` does; it never falls back
+ * to its unresolved spelling.
  */
 export function resolveRepositoryRoot(context = "repository root"): string | undefined {
-  if (process.env.CLAUDE_PROJECT_DIR) return process.env.CLAUDE_PROJECT_DIR;
+  const declared = process.env.CLAUDE_PROJECT_DIR;
+  if (declared) {
+    const base = resolveDeclaredWorkingDirectory(declared);
+    if (base.ok) return base.value;
+    process.stderr.write(
+      `loom: CLAUDE_PROJECT_DIR failed at ${context} (${base.error}) — ` +
+        `git helpers refuse their observations until a repository root resolves\n`,
+    );
+    return undefined;
+  }
   try {
     return probeGitWithEmptyRetry(["rev-parse", "--show-toplevel"], { stdin: "pipe" });
   } catch (error) {
