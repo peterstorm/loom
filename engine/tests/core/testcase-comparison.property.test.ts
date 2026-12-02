@@ -25,10 +25,10 @@ const armArb = fc.array(testcaseArb, { maxLength: 12 });
 const ran = (arm: readonly ObservedTestcase[]): number => arm.filter(({ outcome }) => outcome !== "skipped").length;
 
 /** A fresh identity no generated arm holds. */
-const fresh = (index: number): ObservedTestcase => {
+const fresh = (index: number, outcome: ObservedOutcome = "passed"): ObservedTestcase => {
   const identity = parseTestcaseIdentity(`brand-new-${index}`);
   if (identity === null) throw new Error("unreachable");
-  return { identity, outcome: "passed" };
+  return { identity, outcome };
 };
 
 /** Apply an injective renaming to every identity of an arm. */
@@ -40,12 +40,14 @@ const renamed = (arm: readonly ObservedTestcase[]): readonly ObservedTestcase[] 
   });
 
 describe("compareArms: what a modified test file's trusted run added beyond its baseline run (ADR-0118)", () => {
-  it("never credits more than the file's testcase count grew, nor more testcases than ran", () => {
+  it("never credits more than the file's count of testcases that ran grew, nor more than it names as new", () => {
     fc.assert(fc.property(armArb, armArb, (baseline, current) => {
-      const { credited } = compareArms(baseline, current);
-      expect(credited).toBeGreaterThanOrEqual(0);
-      expect(credited).toBeLessThanOrEqual(Math.max(0, current.length - baseline.length));
-      expect(credited).toBeLessThanOrEqual(ran(current));
+      const comparison = compareArms(baseline, current);
+      expect(comparison.credited).toBeGreaterThanOrEqual(0);
+      expect(comparison.credited).toBeLessThanOrEqual(Math.max(0, ran(current) - ran(baseline)));
+      expect(comparison.credited).toBeLessThanOrEqual(comparison.newRan.length);
+      expect(comparison.credited).toBeLessThanOrEqual(Math.max(0, comparison.growth));
+      expect([comparison.baselineRan, comparison.currentRan]).toEqual([ran(baseline), ran(current)]);
     }));
   });
 
@@ -83,18 +85,43 @@ describe("compareArms: what a modified test file's trusted run added beyond its 
     }));
   });
 
-  it("credits no renamed testcase: one identity leaves, one arrives, the count does not grow", () => {
+  it("credits no renamed testcase: one identity leaves, one arrives with its outcome, the ran count does not grow", () => {
     fc.assert(fc.property(fc.array(testcaseArb, { minLength: 1, maxLength: 12 }), fc.nat(), (baseline, at) => {
       const index = at % baseline.length;
-      const current = baseline.map((testcase, position) => (position === index ? fresh(0) : testcase));
+      const current = baseline.map((testcase, position) => (position === index ? fresh(0, testcase.outcome) : testcase));
       expect(compareArms(baseline, current).credited).toBe(0);
     }));
   });
 
   it("credits no testcase the runner skipped: a declared but never executed test is no new test", () => {
     fc.assert(fc.property(armArb, fc.integer({ min: 1, max: 5 }), (baseline, k) => {
-      const skipped = Array.from({ length: k }, (_, index) => ({ ...fresh(index), outcome: "skipped" as const }));
+      const skipped = Array.from({ length: k }, (_, index) => fresh(index, "skipped"));
       expect(compareArms(baseline, [...baseline, ...skipped]).credited).toBe(0);
+    }));
+  });
+
+  it("credits no replaced testcase however many skipped ones the change adds: a skipped addition never pays for a replacement", () => {
+    const ranBaseline = fc.array(testcaseArb, { maxLength: 12 }).filter((arm) => arm.some(({ outcome }) => outcome !== "skipped"));
+    fc.assert(fc.property(ranBaseline, fc.nat(), fc.integer({ min: 1, max: 5 }), (baseline, at, k) => {
+      const ranPositions = baseline.flatMap(({ outcome }, position) => (outcome === "skipped" ? [] : [position]));
+      const replaced = ranPositions[at % ranPositions.length];
+      const current = [
+        ...baseline.map((testcase, position) => (position === replaced ? fresh(0) : testcase)),
+        ...Array.from({ length: k }, (_, index) => fresh(index + 1, "skipped")),
+      ];
+      const comparison = compareArms(baseline, current);
+      expect(comparison.newRan.map(String)).toEqual(["brand-new-0"]);
+      expect(comparison.credited).toBe(0);
+    }));
+  });
+
+  it("credits no testcase enabled after the baseline, nor a rename it pays for: the baseline already declared it", () => {
+    fc.assert(fc.property(armArb, fc.nat(), (others, seed) => {
+      const enabled = fresh(100, "skipped");
+      const renamed = fresh(101);
+      const baseline = [...others, enabled, renamed];
+      const current = [...others, { ...enabled, outcome: "passed" as const }, fresh(102, seed % 2 === 0 ? "passed" : "failed")];
+      expect(compareArms(baseline, current).credited).toBe(0);
     }));
   });
 

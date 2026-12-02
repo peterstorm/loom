@@ -14,8 +14,9 @@
  * - **A modified file.** The engine run that passed it also ran it at its
  *   bytes at the Task's `start_sha` (its baseline arm) and recorded both
  *   arms' testcase identities. The testcases it ran beyond the baseline arm,
- *   up to how far the file's count grew (`compareArms`), are new
- *   (`decideModifiedTestFiles`).
+ *   up to how far the file's ran count grew beyond baseline testcases
+ *   enabled since (`compareArms`), are new
+ *   (`decideModifiedTestFiles` in `modified-test-file-decision.ts`).
  * - **Source text.** Every other file, and a modified file no run compared
  *   (with a typed fallback), counts the declarations the diff adds
  *   (`new-test-source-text.ts`). The JVM's built-in test annotations widen to
@@ -31,21 +32,20 @@
  * supplier its shell passes, at most once.
  */
 
-import { match } from "ts-pattern";
 import { parseNewTestEvidence, type NewTestEvidence } from "../types";
 import type { Evidence } from "../machine/types";
-import type { DomainResult } from "./orchestration-contract";
-import { normalizePlanPath } from "./plan-path-match";
-import type { RunRef } from "./red-then-green-types";
-import { passingTestFilesRun, passingTestFilesRuns, ranTestcases } from "./test-files-pass";
-import type { TestEvidencePolicy } from "./test-evidence-policy";
+import type { GitSha } from "./git-sha";
 import {
-  compareArms,
-  MAX_RECORDED_TESTCASES,
-  type ArmUnobservedReason,
-  type TestcaseComparison,
-  type TestcaseIdentity,
-} from "./testcase-comparison";
+  decideModifiedTestFiles,
+  describeModifiedFileFallback,
+  type ModifiedFileDecision,
+} from "./modified-test-file-decision";
+import type { DomainResult } from "./orchestration-contract";
+import type { RunRef } from "./red-then-green-types";
+import { passingTestFilesRun } from "./test-files-pass";
+import { ranTestcases } from "./test-files-run-verdict";
+import type { TestEvidencePolicy } from "./test-evidence-policy";
+import type { TestcaseIdentity } from "./testcase-comparison";
 import type { NewTestWaiverReason, VerificationRequirement } from "./verification-policy";
 import {
   addedJvmAnnotationNames,
@@ -74,8 +74,10 @@ export type NewTestRunEvidence = Readonly<{
   policy: TestEvidencePolicy;
 }>;
 
-/** How many of one file's testcases a trusted green run credited as new: at least one. */
-export type RanTestcaseCount = number & { readonly __brand: "RanTestcaseCount" };
+declare const RAN_TESTCASE_COUNT: unique symbol;
+
+/** How many of a created file's testcases a trusted green run ran: at least one. */
+export type RanTestcaseCount = number & { readonly [RAN_TESTCASE_COUNT]: true };
 
 /** A ran count, or null when it is not a whole number of at least one: no testcase ran, so no new test was observed. */
 export const ranTestcaseCount = (ran: number): RanTestcaseCount | null =>
@@ -107,92 +109,6 @@ export function runObservedNewTestFiles(
     const ran = ranTestcaseCount(ranTestcases(passing.results.get(file) ?? []));
     return ran === null ? [] : [Object.freeze({ file, ran, run: passing.ref })];
   }));
-}
-
-// --- A modified file: its run against its baseline run ---
-
-/**
- * Why a modified file falls back to source text (ADR-0118):
- * - `no-trusted-passing-run`: no admitted run after the epoch's last write to
- *   it passed it (it is no test file, it failed, or its runner's report does
- *   not attribute it, as pytest's class-qualified classname does not);
- * - `no-baseline-arm`: runs passed it, but none compared it with its
- *   baseline (an agent's own command, or an engine run that planned no arm);
- * - `no-baseline-revision`: the Task records no `start_sha`;
- * - `baseline-revision-mismatch`: the arm ran another revision's bytes;
- * - `arm-unobserved`: an arm yielded no identities, for its reason.
- */
-export type ModifiedFileFallback =
-  | Readonly<{ kind: "no-trusted-passing-run" }>
-  | Readonly<{ kind: "no-baseline-arm" }>
-  | Readonly<{ kind: "no-baseline-revision" }>
-  | Readonly<{ kind: "baseline-revision-mismatch"; revision: string }>
-  | Readonly<{ kind: "arm-unobserved"; arm: "baseline" | "current"; reason: ArmUnobservedReason }>;
-
-/**
- * How one modified file is decided: the run credited new testcases to it
- * (`run-observed`), the run compared it and credited none (`run-refuted`, with
- * both arms' testcase counts), or no run could compare it and source text
- * decides (`source-text`, with why).
- */
-export type ModifiedFileDecision =
-  | Readonly<{ kind: "run-observed"; file: ModifiedFile; credited: RanTestcaseCount; newRan: readonly TestcaseIdentity[]; run: RunRef }>
-  | Readonly<{ kind: "run-refuted"; file: ModifiedFile; baseline: number; current: number; run: RunRef }>
-  | Readonly<{ kind: "source-text"; file: ModifiedFile; fallback: ModifiedFileFallback }>;
-
-const sourceText = (file: ModifiedFile, fallback: ModifiedFileFallback): ModifiedFileDecision =>
-  Object.freeze({ kind: "source-text", file, fallback: Object.freeze(fallback) });
-
-/** The comparison the ledger event at `index` carries for `file`, or null. */
-function comparisonAt(events: readonly Evidence[], index: number, file: ModifiedFile): TestcaseComparison | null {
-  const event = events[index];
-  if (event?.kind !== "TestRun") return null;
-  const wanted = normalizePlanPath(file);
-  return event.testcases?.find((comparison) => normalizePlanPath(comparison.file) === wanted) ?? null;
-}
-
-/** One modified file's decision, from the first passing run that compared it. */
-function decideModifiedTestFile(runs: NewTestRunEvidence, file: ModifiedFile, baselineRevision: string | null): ModifiedFileDecision {
-  const passing = passingTestFilesRuns(runs.events, [file], runs.repositoryRoot, runs.policy);
-  if (passing.length === 0) return sourceText(file, { kind: "no-trusted-passing-run" });
-  const compared = passing
-    .map(({ ref }) => ({ run: ref, comparison: comparisonAt(runs.events, ref.index, file) }))
-    .find((entry): entry is Readonly<{ run: RunRef; comparison: TestcaseComparison }> => entry.comparison !== null);
-  if (compared === undefined) return sourceText(file, { kind: "no-baseline-arm" });
-  const { run, comparison } = compared;
-  if (baselineRevision === null) return sourceText(file, { kind: "no-baseline-revision" });
-  if (comparison.baselineRevision !== baselineRevision) {
-    return sourceText(file, { kind: "baseline-revision-mismatch", revision: comparison.baselineRevision });
-  }
-  if (comparison.baseline.kind === "unobserved") {
-    return sourceText(file, { kind: "arm-unobserved", arm: "baseline", reason: comparison.baseline.reason });
-  }
-  if (comparison.current.kind === "unobserved") {
-    return sourceText(file, { kind: "arm-unobserved", arm: "current", reason: comparison.current.reason });
-  }
-  const baseline = comparison.baseline.testcases;
-  const current = comparison.current.testcases;
-  const { newRan, credited } = compareArms(baseline, current);
-  const count = ranTestcaseCount(credited);
-  return count === null
-    ? Object.freeze({ kind: "run-refuted", file, baseline: baseline.length, current: current.length, run })
-    : Object.freeze({ kind: "run-observed", file, credited: count, newRan, run });
-}
-
-/**
- * Each modified file's decision, in `modifiedFiles` order (ADR-0118). A file
- * is decided by the first run `passingTestFilesRuns` finds passing it after
- * the epoch's last write to it that also carries its baseline comparison,
- * which must be of the Task's `baselineRevision`. With no ledger, every file
- * falls back to source text.
- */
-export function decideModifiedTestFiles(
-  runs: NewTestRunEvidence | null,
-  modifiedFiles: readonly ModifiedFile[],
-  baselineRevision: string | null,
-): readonly ModifiedFileDecision[] {
-  return Object.freeze(modifiedFiles.map((file) =>
-    runs === null ? sourceText(file, { kind: "no-trusted-passing-run" }) : decideModifiedTestFile(runs, file, baselineRevision)));
 }
 
 // --- The repository's annotation declarations ---
@@ -250,17 +166,20 @@ const SOURCE_TEXT_ONLY: NewTestObservations = Object.freeze({
   unreadDeclarations: Object.freeze([]),
 });
 
-type RunObservedModifiedFile = Extract<ModifiedFileDecision, { kind: "run-observed" }>;
-type RunRefutedModifiedFile = Extract<ModifiedFileDecision, { kind: "run-refuted" }>;
+type RunComparedModifiedFile = Extract<ModifiedFileDecision, { kind: "run-compared" }>;
 type SourceTextModifiedFile = Extract<ModifiedFileDecision, { kind: "source-text" }>;
 
 const decisionsOf = <K extends ModifiedFileDecision["kind"]>(observations: NewTestObservations, kind: K) =>
   observations.modified.filter((decision): decision is Extract<ModifiedFileDecision, { kind: K }> => decision.kind === kind);
 
+/** The modified files a run compared, split by whether it credited a new testcase. */
+const runCompared = (observations: NewTestObservations, credited: boolean): readonly RunComparedModifiedFile[] =>
+  decisionsOf(observations, "run-compared").filter(({ comparison }) => (comparison.credited > 0) === credited);
+
 /** The files a run decided, created or modified: source text reads none of their added lines. */
 const decidedByRun = (observations: NewTestObservations): ReadonlySet<string> => new Set([
   ...observations.runObserved.map(({ file }) => file),
-  ...observations.modified.filter(({ kind }) => kind !== "source-text").map(({ file }) => file),
+  ...decisionsOf(observations, "run-compared").map(({ file }) => file),
 ]);
 
 const sourceTextDetails = (tests: TestCount): string => [
@@ -281,37 +200,21 @@ const namedIdentities = (identities: readonly TestcaseIdentity[]): string =>
     ? identities.join(", ")
     : `${identities.slice(0, NAMED_IDENTITIES).join(", ")} and ${identities.length - NAMED_IDENTITIES} more`;
 
-function runObservedDetails(created: readonly RunObservedTestFile[], modified: readonly RunObservedModifiedFile[]): string | null {
+function runObservedDetails(created: readonly RunObservedTestFile[], modified: readonly RunComparedModifiedFile[]): string | null {
   if (created.length === 0 && modified.length === 0) return null;
-  const total = created.reduce((sum, { ran }) => sum + ran, 0) + modified.reduce((sum, { credited }) => sum + credited, 0);
+  const total = created.reduce((sum, { ran }) => sum + ran, 0) + modified.reduce((sum, { comparison }) => sum + comparison.credited, 0);
   const files = [
     ...created.map(({ file, ran }) => `${file}: ${ran}`),
-    ...modified.map(({ file, credited, newRan }) => `${file}: ${credited} beyond its baseline run (${namedIdentities(newRan)})`),
+    ...modified.map(({ file, comparison }) => `${file}: ${comparison.credited} beyond its baseline run (${namedIdentities(comparison.newRan)})`),
   ];
   return `${total} new testcases ran and passed in a trusted run (${files.join("; ")})`;
 }
 
-const runRefutedNote = (refuted: readonly RunRefutedModifiedFile[]): string | null =>
+const runRefutedNote = (refuted: readonly RunComparedModifiedFile[]): string | null =>
   refuted.length === 0
     ? null
     : "the trusted run compared each with its baseline run and found no new testcase it ran: " +
-      refuted.map(({ file, baseline, current }) => `${file} (${baseline} testcases at the baseline, ${current} now)`).join(", ");
-
-const ARM_UNOBSERVED: Readonly<Record<ArmUnobservedReason, string>> = Object.freeze({
-  "run-failed": "did not finish with a report",
-  "identities-unreported": "reported no testcase identities",
-  "not-attributed": "attributed no testcase to it",
-  "not-collected": "did not collect it",
-  "over-budget": `reported more than ${MAX_RECORDED_TESTCASES} testcases`,
-});
-
-const fallbackText = (fallback: ModifiedFileFallback): string => match(fallback)
-  .with({ kind: "no-trusted-passing-run" }, () => "no trusted run passed it")
-  .with({ kind: "no-baseline-arm" }, () => "no passing run ran its baseline")
-  .with({ kind: "no-baseline-revision" }, () => "the Task records no start_sha")
-  .with({ kind: "baseline-revision-mismatch" }, ({ revision }) => `its baseline arm ran ${revision}, not the Task's start_sha`)
-  .with({ kind: "arm-unobserved" }, ({ arm, reason }) => `its ${arm} arm ${ARM_UNOBSERVED[reason]}`)
-  .exhaustive();
+      refuted.map(({ file, comparison }) => `${file} (${comparison.baselineRan} testcases ran at the baseline, ${comparison.currentRan} now)`).join(", ");
 
 /**
  * The modified files a passing run judged but could not compare. A file no
@@ -322,7 +225,7 @@ const fallbackNote = (fallbacks: readonly SourceTextModifiedFile[]): string | nu
   return named.length === 0
     ? null
     : "source text decided, as no run compared them with their baseline: " +
-      named.map(({ file, fallback }) => `${file} (${fallbackText(fallback)})`).join(", ");
+      named.map(({ file, fallback }) => `${file} (${describeModifiedFileFallback(fallback)})`).join(", ");
 };
 
 /** Why nothing was observed: unprojectable paths first, else no declaration source text read. */
@@ -359,7 +262,7 @@ const unreadDeclarationsNote = (unread: readonly UnreadJvmAnnotationSource[]): s
 function judgeNewTests(diff: string, observations: NewTestObservations): NewTestEvidence {
   const tests = countNewTests(diff, observations.jvmTestAnnotations, decidedByRun(observations));
   const unattributable = countUnattributableDiffFiles(diff);
-  const fromRun = runObservedDetails(observations.runObserved, decisionsOf(observations, "run-observed"));
+  const fromRun = runObservedDetails(observations.runObserved, runCompared(observations, true));
   const observed = fromRun !== null || tests.total > 0;
   const assertions = observed ? countAssertions(diff) : 0;
   if (observed && assertions > 0) {
@@ -378,7 +281,7 @@ function judgeNewTests(diff: string, observations: NewTestObservations): NewTest
         : `${stubs} but 0 assertions (empty stubs?)`,
     );
   }
-  const refuted = decisionsOf(observations, "run-refuted");
+  const refuted = runCompared(observations, false);
   return parseNewTestEvidence(false, presentParts(
     noneObserved(unattributable, refuted.length > 0),
     runRefutedNote(refuted),
@@ -403,8 +306,8 @@ export type NewTestObservationInput = Readonly<{
   createdFiles: readonly CreatedFile[];
   /** The files the diff changes in place, none of them created against the Task's baseline. */
   modifiedFiles: readonly ModifiedFile[];
-  /** The Task's `start_sha`, the revision a baseline arm must have run; null when it records none. */
-  baselineRevision: string | null;
+  /** The Task's `start_sha`, the revision a baseline arm must have run; null when it records no exact one. */
+  baselineRevision: GitSha | null;
   /** The attempt epoch's ledger, or null when none was read: no run then observes anything. */
   runs: NewTestRunEvidence | null;
 }>;

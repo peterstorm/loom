@@ -9,7 +9,7 @@
  */
 
 import { sha256Hex } from "./digest";
-import { isExactGitSha } from "./git-sha";
+import { parseGitSha, type GitSha } from "./git-sha";
 import { normalizePlanPath } from "./plan-path-match";
 import { attributeReportedFile, repositoryRelative } from "./report-file-attribution";
 import {
@@ -20,8 +20,7 @@ import {
   type TestReportRead,
   type TestReportSummary,
 } from "./structured-test-report";
-import { AGENT_COMMAND_EVIDENCE } from "./test-evidence-policy";
-import { passingTestFilesRun } from "./test-files-pass";
+import { runPassesTestFiles } from "./test-files-run-verdict";
 import {
   MAX_IDENTITY_LENGTH,
   MAX_RECORDED_TESTCASES,
@@ -33,7 +32,6 @@ import {
 } from "./testcase-comparison";
 import type { MatrixTestRun } from "./owner-verification/types";
 import { taskVerificationPolicy } from "./verification-policy";
-import { AGENT_COMMAND_ORIGIN, type Evidence } from "../machine/types";
 import type { Task } from "../types";
 
 // --- Identities ---
@@ -86,7 +84,7 @@ export function armObservationOf(read: TestReportRead, file: string, armRoot: st
 // --- Which files get a baseline arm ---
 
 /** A file the run named that gets a baseline arm, and the Task `start_sha` its baseline bytes are read at. */
-export type PlannedBaselineArm = Readonly<{ file: string; revision: string }>;
+export type PlannedBaselineArm = Readonly<{ file: string; revision: GitSha }>;
 
 const declaredPaths = (task: Task): ReadonlySet<string> =>
   new Set([...(task.file_list ?? []), ...(task.files_modified ?? [])].map(normalizePlanPath));
@@ -105,38 +103,54 @@ export function baselineArmPlan(tasks: readonly Task[], files: readonly string[]
     const owners = executing.filter((task) => declaredPaths(task).has(normalizePlanPath(file)));
     if (owners.length !== 1) return [];
     const [owner] = owners;
-    const revision = owner.start_sha;
-    if (revision === undefined || !isExactGitSha(revision)) return [];
+    const revision = parseGitSha(owner.start_sha);
+    if (revision === null) return [];
     return taskVerificationPolicy(owner).newTests.kind === "required" ? [Object.freeze({ file, revision })] : [];
   }));
 }
 
 /**
- * The planned arms whose file the current arm passed, by the rule
- * test-files-pass judges with (`passingTestFilesRun`, ADR-0106): collected,
- * at least one testcase ran, none failed, the runner exited 0. A red run pays
- * for no baseline arm.
+ * The planned arms whose file the current arm passed, by ADR-0106's one
+ * per-run rule (`runPassesTestFiles`, the rule test-files-pass judges with):
+ * collected, at least one testcase ran, none failed, the runner exited 0. A
+ * red run, and a run whose report records no per-file results, pays for no
+ * baseline arm.
  */
 export function armsTheRunPassed(
   plan: readonly PlannedBaselineArm[],
   run: Readonly<{ exit: number; report: TestReportSummary | null }>,
   repositoryRoot: string,
 ): readonly PlannedBaselineArm[] {
-  if (plan.length === 0) return plan;
-  const events: readonly Evidence[] = [
-    { kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "helper run-tests", exit: run.exit, report: run.report },
-  ];
-  return Object.freeze(plan.filter(({ file }) =>
-    passingTestFilesRun(events, [file], repositoryRoot, AGENT_COMMAND_EVIDENCE) !== null));
+  return Object.freeze(plan.filter(({ file }) => runPassesTestFiles(run, [file], repositoryRoot)));
 }
 
 /**
- * What a baseline arm's run observed of `file`. A run that did not finish
- * with a report (it could not start, timed out, was killed, or wrote none) is
- * `run-failed`; a finished one is read against the root it ran in, whatever
- * its exit: the baseline bytes may fail against the current code.
+ * What a baseline arm's run observed: `finished` with the arm read from its
+ * report, or `run-failed` with why it did not finish with one (it could not
+ * start, timed out, was killed, or left no readable report). The cause is the
+ * helper's to name on its diagnostic stream; the ledger records only the
+ * arm's reason.
  */
-export function baselineArmObservation(run: MatrixTestRun, file: string): ArmObservation {
-  if (run.kind !== "exited" || run.signal !== null || run.report.kind !== "produced") return unobservedArm("run-failed");
-  return armObservationOf(readTestReport(run.report.bytes), file, run.report.runRoot);
+export type BaselineArmResult =
+  | Readonly<{ kind: "finished"; arm: ArmObservation }>
+  | Readonly<{ kind: "run-failed"; cause: string }>;
+
+/** The arm a baseline arm's result records. */
+export const baselineArmOf = (result: BaselineArmResult): ArmObservation =>
+  result.kind === "finished" ? result.arm : unobservedArm("run-failed");
+
+const runFailed = (cause: string): BaselineArmResult => Object.freeze({ kind: "run-failed", cause });
+
+/**
+ * What a baseline arm's run observed of `file`. A finished run is read
+ * against the root it ran in, whatever its exit: the baseline bytes may fail
+ * against the current code.
+ */
+export function baselineArmObservation(run: MatrixTestRun, file: string): BaselineArmResult {
+  if (run.kind === "spawn-failed") return runFailed(`it could not run: ${run.message}`);
+  if (run.kind === "timed-out") return runFailed(`it timed out after ${run.elapsedMs} ms`);
+  if (run.signal !== null) return runFailed(`it was killed by ${run.signal}`);
+  if (run.report.kind === "missing") return runFailed("it wrote no report");
+  if (run.report.kind === "unreadable") return runFailed(`its report could not be read: ${run.report.reason}`);
+  return Object.freeze({ kind: "finished", arm: armObservationOf(readTestReport(run.report.bytes), file, run.report.runRoot) });
 }

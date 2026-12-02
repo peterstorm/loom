@@ -560,6 +560,25 @@ describe("jvmAnnotationSourcesAt over a real repository (ADR-0112)", () => {
     }
   });
 
+  it("ignores a tracked Java source deleted from the worktree: Git still lists it, but there is nothing to read", () => {
+    const { base, root } = annotationRepository();
+    try {
+      writeFileSync(join(root, "src", "SmokeTest.java"), "@Test\n@interface SmokeTest {}\n");
+      execFileSync("git", ["add", "src/SmokeTest.java"], { cwd: root });
+      execFileSync("git", ["-c", "user.name=Loom Test", "-c", "user.email=loom@example.test", "commit", "--quiet", "-m", "smoke"], { cwd: root });
+      rmSync(join(root, "src", "FastTest.java"));
+      expect(execFileSync("git", ["ls-files", "--", "*.java"], { cwd: root, encoding: "utf8" })).toContain("src/FastTest.java");
+
+      expect(jvmAnnotationSourcesAt(root)).toEqual({
+        ok: true,
+        sources: [{ path: "src/SmokeTest.java", content: "@Test\n@interface SmokeTest {}\n" }],
+        unread: [],
+      });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("reads a repository that declares no annotation type (git grep exit 1) as empty, not as a failure", () => {
     const { base, root } = annotationRepository();
     try {

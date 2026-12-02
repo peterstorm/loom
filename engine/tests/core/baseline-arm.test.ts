@@ -11,6 +11,7 @@ import {
   armObservationOf,
   armsTheRunPassed,
   baselineArmObservation,
+  baselineArmOf,
   baselineArmPlan,
   testcaseIdentity,
 } from "../../src/core/baseline-arm";
@@ -19,6 +20,7 @@ import { readTestReportText, testRunSummary } from "../../src/core/structured-te
 import { parseRunRoot } from "../../src/core/report-run-root";
 import type { Task } from "../../src/types";
 import { executingGraphFixture, graphFixture, taskFixture, type TaskFixtureInput } from "../fixtures/task-lifecycle";
+import { gitSha } from "../fixtures/git-sha";
 
 const ROOT = "/work/alert-bridge";
 const ROUTER_TEST = "src/test/java/dk/acme/alert/AlertRouterTest.java";
@@ -159,13 +161,14 @@ describe("baselineArmPlan: which named files get a baseline arm", () => {
     ["two executing Tasks declare it", executing(declaring("T1"), declaring("T2"))],
     ["its Task owes no new tests", executing(declaring("T1", { new_tests_required: false }))],
     ["its Task records no start_sha", executing(declaring("T1", { start_sha: undefined }))],
+    ["its Task's start_sha is no exact Git object id", executing(declaring("T1", { start_sha: "HEAD" }))],
   ])("names nothing when %s", (_label, tasks) => {
     expect(baselineArmPlan(tasks, [WINDOW_TS])).toEqual([]);
   });
 });
 
 describe("armsTheRunPassed: a red run pays for no baseline arm", () => {
-  const plan = [{ file: WINDOW_TS, revision: "3".repeat(40) }];
+  const plan = [{ file: WINDOW_TS, revision: gitSha("3".repeat(40)) }];
   const summary = (xml: string) => testRunSummary(readTestReportText(xml), "junit-xml");
 
   it("keeps a planned file the run collected, ran and passed with exit 0", () => {
@@ -180,26 +183,34 @@ describe("armsTheRunPassed: a red run pays for no baseline arm", () => {
   ])("drops it after %s", (_label, exit, xml) => {
     expect(armsTheRunPassed(plan, { exit, report: summary(xml) }, ROOT)).toEqual([]);
   });
+
+  it("drops it after a run with no report: a zero exit alone passes no file", () => {
+    expect(armsTheRunPassed(plan, { exit: 0, report: null }, ROOT)).toEqual([]);
+  });
 });
 
-describe("baselineArmObservation: what a baseline arm's run observed", () => {
+describe("baselineArmObservation: what a baseline arm's run observed, and why it did not finish", () => {
   const worktree = parseRunRoot("/tmp/loom-isolated-worktree");
   if (!worktree.ok) throw new Error(worktree.error);
   const bytes = (text: string) => new TextEncoder().encode(text);
 
   it("reads a finished run's report against its own root, whatever its exit", () => {
     const report = bytes(junit(testcase(`${worktree.value}/${WINDOW_TS}`, "late", "<failure/>")));
-    expect(baselineArmObservation({ kind: "exited", exitCode: 1, signal: null, report: { kind: "produced", bytes: report, runRoot: worktree.value } }, WINDOW_TS))
-      .toEqual({ kind: "observed", testcases: [{ identity: `${WINDOW_TS}#late`, outcome: "failed" }] });
+    const result = baselineArmObservation({ kind: "exited", exitCode: 1, signal: null, report: { kind: "produced", bytes: report, runRoot: worktree.value } }, WINDOW_TS);
+    const observed = { kind: "observed", testcases: [{ identity: `${WINDOW_TS}#late`, outcome: "failed" }] };
+    expect(result).toEqual({ kind: "finished", arm: observed });
+    expect(baselineArmOf(result)).toEqual(observed);
   });
 
   it.each([
-    ["could not start", { kind: "spawn-failed", message: "worktree-failed" }],
-    ["timed out", { kind: "timed-out", elapsedMs: 240_000 }],
-    ["was killed", { kind: "exited", exitCode: null, signal: "SIGKILL", report: { kind: "missing" } }],
-    ["wrote no report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }],
-    ["left an unreadable report", { kind: "exited", exitCode: 1, signal: null, report: { kind: "unreadable", reason: "EACCES" } }],
-  ] as const)("is run-failed when the run %s", (_label, run) => {
-    expect(baselineArmObservation(run, WINDOW_TS)).toEqual({ kind: "unobserved", reason: "run-failed" });
+    ["could not start", { kind: "spawn-failed", message: "worktree-failed: no space left" }, "it could not run: worktree-failed: no space left"],
+    ["timed out", { kind: "timed-out", elapsedMs: 240_000 }, "it timed out after 240000 ms"],
+    ["was killed", { kind: "exited", exitCode: null, signal: "SIGKILL", report: { kind: "missing" } }, "it was killed by SIGKILL"],
+    ["wrote no report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }, "it wrote no report"],
+    ["left an unreadable report", { kind: "exited", exitCode: 1, signal: null, report: { kind: "unreadable", reason: "EACCES" } }, "its report could not be read: EACCES"],
+  ] as const)("is run-failed, naming why, when the run %s", (_label, run, cause) => {
+    const result = baselineArmObservation(run, WINDOW_TS);
+    expect(result).toEqual({ kind: "run-failed", cause });
+    expect(baselineArmOf(result)).toEqual({ kind: "unobserved", reason: "run-failed" });
   });
 });

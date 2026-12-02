@@ -15,8 +15,9 @@
  * - the baseline arm (ADR-0118): a green run of a file the one executing Task
  *   owing new tests changed since its start_sha runs that file again at its
  *   start_sha bytes, and the receipt carries both arms' identities; a red
- *   run, a created or unchanged file and a Task that owes no new tests run
- *   none, and a baseline that cannot be read or run is recorded unobserved.
+ *   run, a run with no report, a created or unchanged file and a Task that
+ *   owes no new tests run none, and a baseline that cannot be read or run is
+ *   recorded unobserved, with why on stderr.
  */
 
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -250,6 +251,13 @@ describe("helper run-tests: the baseline arm (ADR-0118)", () => {
   const GREEN_RUN: FakeRun = { bytes: GREEN, ending: { ending: { exitCode: 0, timedOut: false, signal: null } } };
   const BASELINE_TEXT = "// the test as it was at the start\n";
 
+  /** The receipt on stdout compared no file: it carries no `testcases` at all. */
+  const comparedNothing = (stdout: string): void => {
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok).toBe(true);
+    expect(receipt.ok && receipt.value).not.toHaveProperty("testcases");
+  };
+
   type Arm = Readonly<{ root: string; file: string; text: string }>;
 
   /** Ports that read the file at the start_sha as `atRevision` says and run its arm once, recording the call. */
@@ -299,32 +307,41 @@ describe("helper run-tests: the baseline arm (ADR-0118)", () => {
     const arms: Arm[] = [];
     const { stdout } = await helper(workspace({}, owesNewTests), undefined, undefined, baselinePorts(arms, BASELINE_TEXT));
     expect(arms).toEqual([]);
-    expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { testcases: [] } });
+    comparedNothing(stdout);
   });
 
   it("runs no baseline arm for a file absent at the start_sha: the created-file rule decides it", async () => {
     const arms: Arm[] = [];
     const { stdout } = await helper(workspace({}, owesNewTests), undefined, GREEN_RUN, baselinePorts(arms, null));
     expect(arms).toEqual([]);
-    expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { testcases: [] } });
+    comparedNothing(stdout);
   });
 
   it("runs no baseline arm for a file unchanged since the start_sha", async () => {
     const arms: Arm[] = [];
     const { stdout } = await helper(workspace({}, owesNewTests), undefined, GREEN_RUN, baselinePorts(arms, "// the test now\n"));
     expect(arms).toEqual([]);
-    expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { testcases: [] } });
+    comparedNothing(stdout);
   });
 
   it("runs no baseline arm for a Task that owes no new tests", async () => {
     const { result, stdout } = await helper(workspace(), undefined, GREEN_RUN);
     expect(result).toEqual({ kind: "passthrough" });
-    expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { testcases: [] } });
+    comparedNothing(stdout);
   });
 
-  it("records a baseline arm that could not run as unobserved, and still prints the receipt", async () => {
+  it("runs no baseline arm for a green run that left no report: it passed no file, so the current arm is never unread", async () => {
     const arms: Arm[] = [];
-    const { result, stdout } = await helper(
+    const { result, stdout } = await helper(workspace({}, owesNewTests), undefined, { bytes: null }, baselinePorts(arms, BASELINE_TEXT));
+    expect(result).toEqual({ kind: "passthrough" });
+    expect(arms).toEqual([]);
+    expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { exit: 0, report: null } });
+    comparedNothing(stdout);
+  });
+
+  it("records a baseline arm that could not run as unobserved, names why on stderr, and still prints the receipt", async () => {
+    const arms: Arm[] = [];
+    const { result, stdout, stderr } = await helper(
       workspace({}, owesNewTests),
       undefined,
       GREEN_RUN,
@@ -332,7 +349,19 @@ describe("helper run-tests: the baseline arm (ADR-0118)", () => {
     );
     expect(result).toEqual({ kind: "passthrough" });
     const receipt = parseEngineTestRunReceipt(stdout);
-    expect(receipt.ok && receipt.value.testcases[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
+    expect(receipt.ok && receipt.value.testcases?.[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
+    expect(stderr).toContain(`the baseline arm of ${TEST} at ${START_SHA} did not finish: it could not run: worktree-failed: no space left`);
+  });
+
+  it.each<[string, MatrixTestRun, string]>([
+    ["timed out", { kind: "timed-out", elapsedMs: 30_000 }, "it timed out after 30000 ms"],
+    ["was killed", { kind: "exited", exitCode: null, signal: "SIGTERM", report: { kind: "missing" } }, "it was killed by SIGTERM"],
+    ["left no report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }, "it wrote no report"],
+  ])("names on stderr a baseline arm that %s, recording it run-failed", async (_label, run, cause) => {
+    const { stdout, stderr } = await helper(workspace({}, owesNewTests), undefined, GREEN_RUN, baselinePorts([], BASELINE_TEXT, run));
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok && receipt.value.testcases?.[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
+    expect(stderr).toContain(`did not finish: ${cause}`);
   });
 
   it("records baseline bytes that cannot be read as an unobserved arm, running nothing", async () => {
@@ -343,7 +372,7 @@ describe("helper run-tests: the baseline arm (ADR-0118)", () => {
     });
     expect(arms).toEqual([]);
     const receipt = parseEngineTestRunReceipt(stdout);
-    expect(receipt.ok && receipt.value.testcases[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
+    expect(receipt.ok && receipt.value.testcases?.[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
     expect(stderr).toContain("cannot be read: bad object");
   });
 });

@@ -64,7 +64,7 @@ The second run `helper run-tests` makes of a test file it just passed, when the 
 _Avoid_: Baseline run (alone — a Wave's baseline is another thing), rerun, old run
 
 **Testcase Comparison**:
-One modified test file's two arms as an engine-run TestRun fact records them: the revision the **Baseline Arm** ran and, per arm, the testcase identities the runner reported for the file with their outcomes, or why the arm yielded none. Settlement credits the testcases the current arm ran beyond the baseline arm's, up to how far the file's count grew; a rename, a shifted parameter index or a skipped test credits nothing.
+One modified test file's two arms as an engine-run TestRun fact records them: the revision the **Baseline Arm** ran and, per arm, the testcase identities the runner reported for the file with their outcomes, or why the arm yielded none. Settlement credits the testcases the current arm ran beyond the baseline arm's, up to how many more ran now than at the baseline, less baseline testcases enabled since; a rename, a shifted parameter index, an enabled test or a skipped test credits nothing. A fact whose comparisons cannot be read records them as unreadable, never as none.
 _Avoid_: Testcase diff, identity ledger, test inventory
 
 **Completion Check Result**:

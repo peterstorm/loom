@@ -1112,8 +1112,9 @@ function engineRunSection(
 const BASELINE_ARM_NOTE =
   "When this call passes a test file that existed at your Task's start SHA and that you changed, it runs that file once more at its " +
   "start-SHA bytes, in an isolated copy of the repository, so it can take about twice as long. Settlement counts as new the testcases the " +
-  "runner executed beyond that baseline run: a test counts when the runner ran it, whatever declares it, and a test it skipped or never " +
-  "collected does not. Run it after your last edit to the file, so that run is the one settlement reads.";
+  "runner executed beyond that baseline run, up to how many more testcases it ran: a test counts when the runner ran it, whatever declares " +
+  "it, and a test it skipped or never collected, or one that only renames or replaces another, does not. Run it after your last edit to " +
+  "the file, so that run is the one settlement reads.";
 
 /**
  * Render one Task's implementation brief, or refuse with the exact reason the

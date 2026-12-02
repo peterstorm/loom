@@ -353,6 +353,14 @@ const appliesAnnotationIn = (code: string, names: ReadonlySet<string>): boolean 
 const RUST_TEST_ATTRIBUTE =
   /#\[\s*(?:[A-Za-z_]\w*\s*::\s*)*(?:test|rstest|test_case|quickcheck|wasm_bindgen_test)\b/;
 
+const NO_FILES: ReadonlySet<string> = Object.freeze(new Set<string>());
+
+/** The added lines of every file but those in `excluded`; a line of an unattributable entry is kept, as every count drops it anyway. */
+const linesOutside = (diffContent: string, excluded: ReadonlySet<string>): readonly AddedExecutableLine[] => {
+  const { lines } = executableAddedLines(diffContent);
+  return excluded.size === 0 ? lines : lines.filter(({ path }) => path === null || !excluded.has(path));
+};
+
 /**
  * Heuristically count added executable test declarations in a diff string
  * (pure): the source-text rule for new tests (ADR-0112). A Java line counts
@@ -400,32 +408,28 @@ export function addedJvmAnnotationNames(diffContent: string, decidedByRun: Reado
     .flatMap(({ code }) => annotationNamesIn(code)));
 }
 
-const NO_FILES: ReadonlySet<string> = Object.freeze(new Set<string>());
-
-/** The added lines of every file but those in `excluded`; a line of an unattributable entry is kept, as every count drops it anyway. */
-const linesOutside = (diffContent: string, excluded: ReadonlySet<string>): readonly AddedExecutableLine[] => {
-  const { lines } = executableAddedLines(diffContent);
-  return excluded.size === 0 ? lines : lines.filter(({ path }) => path === null || !excluded.has(path));
-};
+declare const CREATED_FILE: unique symbol;
 
 /**
  * A file a diff creates: its entry's old side is `/dev/null`, so the diff's
  * old side holds no testcase of it. Minted only by `createdDiffFiles`, so a
  * path read from anywhere else cannot be passed where a created file is owed.
  */
-export type CreatedFile = string & { readonly __brand: "CreatedFile" };
+export type CreatedFile = string & { readonly [CREATED_FILE]: true };
 
 /** The files a diff creates, in diff order (pure). */
 export function createdDiffFiles(diffContent: string): readonly CreatedFile[] {
   return executableAddedLines(diffContent).createdFiles;
 }
 
+declare const MODIFIED_FILE: unique symbol;
+
 /**
  * A file a diff changes in place: its entry's old and new sides are both
  * files, and it has a hunk. Minted only by `modifiedDiffFiles`, so a path read
  * from anywhere else cannot be passed where a modified file is owed (ADR-0118).
  */
-export type ModifiedFile = string & { readonly __brand: "ModifiedFile" };
+export type ModifiedFile = string & { readonly [MODIFIED_FILE]: true };
 
 /** The files a diff changes in place, in diff order, each once (pure). */
 export function modifiedDiffFiles(diffContent: string): readonly ModifiedFile[] {

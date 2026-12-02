@@ -23,7 +23,8 @@
  * Pure.
  */
 
-import { isExactGitSha } from "./git-sha";
+import { parseGitSha, type GitSha } from "./git-sha";
+import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { normalizePlanPath } from "./plan-path-match";
 import { hasExactKeys, isRecord } from "./plain-record";
 
@@ -90,50 +91,109 @@ export const unobservedArm = (reason: ArmUnobservedReason): ArmObservation => Ob
  */
 export type TestcaseComparison = Readonly<{
   file: string;
-  baselineRevision: string;
+  baselineRevision: GitSha;
   baseline: ArmObservation;
   current: ArmObservation;
 }>;
 
 /**
- * A TestRun fact's `testcases` field, as a spread: present only when the run
- * compared a file, so every other TestRun line keeps its shape.
+ * The comparisons one engine run made, one per file it compared. Never
+ * empty: a run that compared nothing carries no `testcases` at all, on its
+ * receipt and on its TestRun fact alike, so absent is the one way to say
+ * "no comparison".
  */
-export const testcasesField = (
-  comparisons: readonly TestcaseComparison[],
-): Readonly<{ testcases?: readonly TestcaseComparison[] }> => (comparisons.length === 0 ? {} : { testcases: comparisons });
+export type TestcaseComparisons = NonEmpty<TestcaseComparison>;
+
+/**
+ * What an engine-run TestRun fact records of its comparisons, when it records
+ * any: the comparisons, or `unreadable` when the ledger line carried a
+ * `testcases` field its parse refused (malformed, truncated, or on an origin
+ * that cannot carry one). Unreadable is damaged evidence, not absent evidence:
+ * it never credits a test, and a file it leaves undecided names it as its own
+ * fallback.
+ */
+export type RecordedComparisons =
+  | Readonly<{ kind: "compared"; comparisons: TestcaseComparisons }>
+  | Readonly<{ kind: "unreadable" }>;
+
+export const UNREADABLE_COMPARISONS: RecordedComparisons = Object.freeze({ kind: "unreadable" });
+
+/** A run's comparisons as its TestRun fact records them. */
+export const recordedComparisons = (comparisons: TestcaseComparisons): RecordedComparisons =>
+  Object.freeze({ kind: "compared", comparisons });
 
 // --- The rule ---
 
+declare const ARM_COMPARISON: unique symbol;
+
 /**
- * What the current arm added beyond the baseline arm: `newRan` lists the
- * identities the current arm ran (passed or failed) beyond how often the
- * baseline arm declared them (any outcome), in current-arm order; `growth` is
- * how many more testcases the current arm declared; `credited` is the smaller
- * of the two, never negative.
+ * What the current arm added beyond the baseline arm, in testcases that ran
+ * (passed or failed):
+ * - `newRan`: the identities the current arm ran beyond how often the baseline
+ *   arm declared them (any outcome), in current-arm order;
+ * - `baselineRan`, `currentRan`: how many testcases each arm ran;
+ * - `growth`: how far the ran count grew, less each baseline testcase the
+ *   current arm now runs (one enabled after the baseline is no new test);
+ * - `credited`: the smaller of `newRan`'s length and `growth`, never negative.
+ *
+ * Only `compareArms` mints one, so `credited` is derived in one place and
+ * never exceeds `newRan`'s length or `growth`.
  */
-export type ArmComparison = Readonly<{ newRan: readonly TestcaseIdentity[]; growth: number; credited: number }>;
+export type ArmComparison = Readonly<{
+  newRan: readonly TestcaseIdentity[];
+  baselineRan: number;
+  currentRan: number;
+  growth: number;
+  credited: number;
+}> & { readonly [ARM_COMPARISON]: true };
+
+type Tally = Readonly<{ declared: number; ran: number }>;
+
+const ran = ({ outcome }: ObservedTestcase): boolean => outcome !== "skipped";
+
+function tallies(arm: readonly ObservedTestcase[]): ReadonlyMap<TestcaseIdentity, Tally> {
+  const byIdentity = new Map<TestcaseIdentity, Tally>();
+  for (const testcase of arm) {
+    const { declared, ran: ranSoFar } = byIdentity.get(testcase.identity) ?? { declared: 0, ran: 0 };
+    byIdentity.set(testcase.identity, { declared: declared + 1, ran: ranSoFar + (ran(testcase) ? 1 : 0) });
+  }
+  return byIdentity;
+}
 
 /**
  * Compare a modified test file's arms (ADR-0118). A testcase is new when the
  * current arm ran an identity the baseline arm did not declare, and only as
- * many are credited as the file's testcase count grew. So a renamed or
- * replaced test (one leaves, one arrives), a parameter row whose insertion
- * shifts every display index, and a test enabled after the baseline credit
- * nothing beyond the count's growth; a test the runner skipped never ran.
+ * many are credited as the file's count of testcases that ran grew, a test
+ * enabled after the baseline not counted. So a renamed or replaced test (one
+ * leaves, one arrives), a parameter row whose insertion shifts every display
+ * index, and a test enabled after the baseline credit nothing beyond that
+ * growth; a test the runner skipped never ran, so it neither counts nor pays
+ * for a replaced one.
  */
 export function compareArms(baseline: readonly ObservedTestcase[], current: readonly ObservedTestcase[]): ArmComparison {
-  const declared = new Map<TestcaseIdentity, number>();
-  for (const { identity } of baseline) declared.set(identity, (declared.get(identity) ?? 0) + 1);
+  const before = tallies(baseline);
+  const after = tallies(current);
+  const unmatched = new Map([...before].map(([identity, { declared }]) => [identity, declared] as const));
   const newRan: TestcaseIdentity[] = [];
-  for (const { identity, outcome } of current) {
-    if (outcome === "skipped") continue;
-    const left = declared.get(identity) ?? 0;
-    if (left > 0) declared.set(identity, left - 1);
-    else newRan.push(identity);
+  for (const testcase of current) {
+    if (!ran(testcase)) continue;
+    const left = unmatched.get(testcase.identity) ?? 0;
+    if (left > 0) unmatched.set(testcase.identity, left - 1);
+    else newRan.push(testcase.identity);
   }
-  const growth = current.length - baseline.length;
-  return Object.freeze({ newRan: Object.freeze(newRan), growth, credited: Math.max(0, Math.min(newRan.length, growth)) });
+  const baselineRan = baseline.filter(ran).length;
+  const currentRan = current.filter(ran).length;
+  // A baseline testcase that runs now and did not then: matched, so never new, and never growth.
+  const enabled = [...before].reduce((sum, [identity, { declared, ran: ranBefore }]) =>
+    sum + Math.max(0, Math.min(after.get(identity)?.ran ?? 0, declared) - ranBefore), 0);
+  const growth = currentRan - baselineRan - enabled;
+  return Object.freeze({
+    newRan: Object.freeze(newRan),
+    baselineRan,
+    currentRan,
+    growth,
+    credited: Math.max(0, Math.min(newRan.length, growth)),
+  }) as ArmComparison;
 }
 
 // --- The wire form ---
@@ -142,6 +202,7 @@ const COMPARISON_KEYS = ["file", "baselineRevision", "baseline", "current"] as c
 const OBSERVED_KEYS = ["kind", "testcases"] as const;
 const UNOBSERVED_KEYS = ["kind", "reason"] as const;
 const TESTCASE_KEYS = ["identity", "outcome"] as const;
+const RECORDED_KEYS = ["kind", "comparisons"] as const;
 
 const isOneOf = <T extends string>(values: readonly T[], raw: unknown): raw is T =>
   typeof raw === "string" && (values as readonly string[]).includes(raw);
@@ -171,17 +232,19 @@ function parseArm(raw: unknown): ArmObservation | null {
 
 function parseComparison(raw: unknown): TestcaseComparison | null {
   if (!isRecord(raw) || !hasExactKeys(raw, COMPARISON_KEYS)) return null;
-  const { file, baselineRevision } = raw;
-  if (typeof file !== "string" || file === "" || !isExactGitSha(baselineRevision)) return null;
+  const { file } = raw;
+  const baselineRevision = parseGitSha(raw.baselineRevision);
+  if (typeof file !== "string" || file === "" || baselineRevision === null) return null;
   const baseline = parseArm(raw.baseline);
   const current = parseArm(raw.current);
   return baseline === null || current === null ? null : Object.freeze({ file, baselineRevision, baseline, current });
 }
 
 /**
- * The comparisons a receipt or a ledger TestRun line carries, re-minted from
- * exactly their fields, or null when any is malformed or two name one file:
- * a comparison is all or nothing, so a damaged one never credits a test.
+ * The comparisons a receipt carries, re-minted from exactly their fields: the
+ * list (empty when the run compared nothing, which the receipt's schema 2
+ * writes as `[]`), or null when any is malformed or two name one file. A
+ * comparison is all or nothing, so a damaged one never credits a test.
  */
 export function parseTestcaseComparisons(raw: unknown): readonly TestcaseComparison[] | null {
   if (!Array.isArray(raw)) return null;
@@ -191,4 +254,16 @@ export function parseTestcaseComparisons(raw: unknown): readonly TestcaseCompari
   return new Set(comparisons.map(({ file }) => normalizePlanPath(file))).size === comparisons.length
     ? Object.freeze(comparisons)
     : null;
+}
+
+/**
+ * A ledger TestRun line's `testcases` field, present: its comparisons,
+ * re-minted through the receipt's own parser, or `unreadable` when it is not
+ * exactly a `compared` record holding at least one well-formed comparison.
+ */
+export function parseRecordedComparisons(raw: unknown): RecordedComparisons {
+  if (!isRecord(raw) || !hasExactKeys(raw, RECORDED_KEYS) || raw.kind !== "compared") return UNREADABLE_COMPARISONS;
+  const parsed = parseTestcaseComparisons(raw.comparisons);
+  const comparisons = parsed === null ? null : nonEmpty(parsed);
+  return comparisons === null ? UNREADABLE_COMPARISONS : recordedComparisons(comparisons);
 }

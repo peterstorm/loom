@@ -20,6 +20,7 @@ import type { ImplementationAttemptAuthority } from "../../core/implementation-c
 import type { DeclaredArtifactBaseline } from "../../core/artifact-baseline";
 import { attemptReopenBaseline } from "../../core/reopen-scope";
 import { sha256Bytes } from "../../core/digest";
+import { parseGitSha } from "../../core/git-sha";
 import { isEngineOwnedRuntimePath } from "../../core/engine-runtime-paths";
 import type { DomainResult } from "../../core/orchestration-contract";
 import type { SkeletonRecord } from "../../core/skeleton/types";
@@ -492,7 +493,7 @@ export function collectNewTestEvidence(
       requirement,
       createdFiles,
       modifiedFiles: modifiedFilesOf(arms.value, createdFiles),
-      baselineRevision: startSha ?? null,
+      baselineRevision: parseGitSha(startSha),
       runs,
     },
     deps.jvmAnnotationSources,

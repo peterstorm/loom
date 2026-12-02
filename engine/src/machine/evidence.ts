@@ -13,7 +13,7 @@ import { AGENT_COMMAND_ORIGIN, type Epoch, type Evidence, type EvidenceRecord, t
 import { parseReportSource, parseReportSummary } from "../core/structured-test-report";
 import { parseSandboxReceiptValue } from "../core/security-sandbox";
 import { parseEngineRunBinding } from "../core/engine-test-run";
-import { parseTestcaseComparisons, testcasesField, type TestcaseComparison } from "../core/testcase-comparison";
+import { parseRecordedComparisons, UNREADABLE_COMPARISONS, type RecordedComparisons } from "../core/testcase-comparison";
 import { hasExactKeys, isRecord } from "../core/plain-record";
 export { judgeTestRun, type TrustedTestVerdict } from "./test-report";
 
@@ -429,14 +429,15 @@ const reportForOrigin = (report: TestReportSummary | null, origin: TestRunOrigin
 
 /**
  * A ledger TestRun's baseline comparisons (ADR-0118), as the spread its fact
- * carries: re-minted by the receipt's own parser, and only on an engine run,
- * the one origin whose receipt can carry them. A malformed field, or one on
- * any other origin, is dropped, so the file falls back to source text and is
- * never credited by it.
+ * carries: absent when the line carries none, else re-minted by the receipt's
+ * own parser. Only an engine run's receipt can carry them, so a field on any
+ * other origin, like a malformed one, reads back as `unreadable`: it never
+ * credits a test, and the verdict names it apart from a run that compared
+ * nothing.
  */
-function testcasesForOrigin(raw: unknown, origin: TestRunOrigin): Readonly<{ testcases?: readonly TestcaseComparison[] }> {
-  if (raw === undefined || origin.kind !== "engine-run") return {};
-  return testcasesField(parseTestcaseComparisons(raw) ?? []);
+function testcasesForOrigin(raw: unknown, origin: TestRunOrigin): Readonly<{ testcases?: RecordedComparisons }> {
+  if (raw === undefined) return {};
+  return { testcases: origin.kind === "engine-run" ? parseRecordedComparisons(raw) : UNREADABLE_COMPARISONS };
 }
 
 function parseEvent(raw: unknown): Evidence | null {

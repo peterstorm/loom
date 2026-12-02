@@ -33,6 +33,8 @@
  * own worktree. The receipt carries both arms' testcase identities
  * (`testcases`), which settlement compares. A baseline arm that fails is
  * recorded as unobserved, never as an error: the run it pairs with finished.
+ * Why it failed (could not run, timed out, was killed, left no readable
+ * report) is named on stderr, since the ledger records only the reason.
  *
  * It never writes the State File or the ledger.
  */
@@ -42,11 +44,12 @@ import type { HookHandler, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { nonEmpty, type NonEmpty } from "../../core/orchestration-contract";
+import type { GitSha } from "../../core/git-sha";
 import { parseReviewPath } from "../../core/review-packet";
 import { sha256Bytes } from "../../core/digest";
 import { engineRunReport, formatEngineTestRunReceipt, type EngineTestRunReceipt } from "../../core/engine-test-run";
-import { readTestReportText } from "../../core/structured-test-report";
-import { armObservationOf, armsTheRunPassed, baselineArmObservation, baselineArmPlan } from "../../core/baseline-arm";
+import { readTestReportText, type TestReportRead } from "../../core/structured-test-report";
+import { armObservationOf, armsTheRunPassed, baselineArmObservation, baselineArmOf, baselineArmPlan } from "../../core/baseline-arm";
 import { unobservedArm, type ArmObservation, type TestcaseComparison } from "../../core/testcase-comparison";
 import type { MatrixTestRun } from "../../core/owner-verification/types";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
@@ -81,7 +84,7 @@ export type RunTestsPorts = Readonly<{
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   /** A file's text at a revision; null when it is absent there (a file created since). */
-  fileAtRevision: (root: CanonicalRepositoryRoot, revision: string, file: string) => DomainResult<string | null, string>;
+  fileAtRevision: (root: CanonicalRepositoryRoot, revision: GitSha, file: string) => DomainResult<string | null, string>;
   /** A workspace file's current text, or null when it cannot be read. */
   currentText: (root: CanonicalRepositoryRoot, file: string) => string | null;
   /** One run of the frozen runner over `file` in an isolated worktree, `file` rewritten to `text`. */
@@ -204,13 +207,20 @@ function runnerOutput(run: CompletionCheckRunnerResult): string {
   ].join("");
 }
 
-/** The receipt of one finished run, or why the run proves nothing. */
-function receiptOf(
+/**
+ * One finished run, before its baseline arms: every receipt field but
+ * `testcases`, which only the arms decide, and the read of the report the
+ * runner wrote (null when it wrote none).
+ */
+type FinishedRun = Readonly<{ receipt: Omit<EngineTestRunReceipt, "testcases">; current: TestReportRead | null }>;
+
+/** One finished run, or why the run proves nothing. */
+function finishedRun(
   run: CompletionCheckRunnerResult,
   files: NonEmpty<string>,
   graph: Readonly<{ root: CanonicalRepositoryRoot; manifestDigest: string }>,
   ports: RunTestsPorts,
-): Readonly<{ ok: true; receipt: EngineTestRunReceipt; reportText: string | null }> | Refusal {
+): Readonly<{ ok: true; finished: FinishedRun }> | Refusal {
   if (!run.ok) return refuse(`the runner did not complete: ${run.error.message}`);
   const outcome = run.value.checkResult.outcome;
   if (outcome.kind === "spawn-failed") return refuse(`the runner could not start: ${outcome.message}`);
@@ -220,18 +230,20 @@ function receiptOf(
   if (outcome.report.kind === "unreadable") return refuse(`the runner's report could not be read: ${outcome.report.message}`);
   const readBack = outcome.report.kind === "produced" ? readBackReport(graph.root, outcome.report, ports) : null;
   if (readBack !== null && !readBack.ok) return refuse(`${readBack.reason}; a run without its report proves nothing`);
+  // Only a runner that wrote no report at all reaches here without text.
+  const text = readBack?.text ?? null;
   return {
     ok: true,
-    receipt: Object.freeze({
-      repositoryRoot: graph.root,
-      manifestDigest: graph.manifestDigest,
-      files,
-      exit: outcome.exitCode,
-      // Only a runner that wrote no report at all reaches here without text.
-      report: engineRunReport(files, outcome.exitCode, readBack?.text ?? null),
-      testcases: Object.freeze([]),
+    finished: Object.freeze({
+      receipt: Object.freeze({
+        repositoryRoot: graph.root,
+        manifestDigest: graph.manifestDigest,
+        files,
+        exit: outcome.exitCode,
+        report: engineRunReport(files, outcome.exitCode, text),
+      }),
+      current: text === null ? null : readTestReportText(text),
     }),
-    reportText: readBack?.text ?? null,
   };
 }
 
@@ -241,13 +253,14 @@ const armText = (arm: ArmObservation): string =>
 /**
  * What `file`'s baseline arm observed, or null when it gets none: absent at
  * `revision` (created since) or unchanged since. Bytes that cannot be read
- * are a `run-failed` arm, and nothing runs.
+ * are a `run-failed` arm, and nothing runs. Why an arm is `run-failed` is
+ * written to the diagnostic stream.
  */
 async function baselineArm(
   root: CanonicalRepositoryRoot,
   runner: AffectedRunner,
   file: string,
-  revision: string,
+  revision: GitSha,
   ports: RunTestsPorts,
 ): Promise<ArmObservation | null> {
   const atRevision = ports.fileAtRevision(root, revision, file);
@@ -256,7 +269,9 @@ async function baselineArm(
     return unobservedArm("run-failed");
   }
   if (atRevision.value === null || atRevision.value === ports.currentText(root, file)) return null;
-  return baselineArmObservation(await ports.runBaselineArm(root, runner, file, atRevision.value), file);
+  const result = baselineArmObservation(await ports.runBaselineArm(root, runner, file, atRevision.value), file);
+  if (result.kind === "run-failed") ports.writeDiagnostic(`run-tests: the baseline arm of ${file} at ${revision} did not finish: ${result.cause}\n`);
+  return baselineArmOf(result);
 }
 
 /**
@@ -264,27 +279,27 @@ async function baselineArm(
  * baseline arm (ADR-0118), in the order named. A file absent at its revision
  * (created since) or unchanged since gets none; one whose baseline bytes
  * cannot be read gets a `run-failed` baseline arm.
+ *
+ * A run that left no report text passed no file: its report is null (exit 0)
+ * or a runner-crash summary (non-zero), neither of which records per-file
+ * results, so `armsTheRunPassed` keeps nothing. The current arm is therefore
+ * always read from a report.
  */
 async function baselineComparisons(
   graph: TaskGraph,
   runner: AffectedRunner,
-  finished: Readonly<{ receipt: EngineTestRunReceipt; reportText: string | null }>,
+  finished: FinishedRun,
   root: CanonicalRepositoryRoot,
   ports: RunTestsPorts,
 ): Promise<readonly TestcaseComparison[]> {
+  const { current } = finished;
+  if (current === null) return Object.freeze([]);
   const arms = armsTheRunPassed(baselineArmPlan(graph.tasks, finished.receipt.files), finished.receipt, root);
-  if (arms.length === 0) return Object.freeze([]);
-  const current = finished.reportText === null ? null : readTestReportText(finished.reportText);
   const comparisons: TestcaseComparison[] = [];
   for (const { file, revision } of arms) {
     const baseline = await baselineArm(root, runner, file, revision, ports);
     if (baseline === null) continue;
-    const comparison = Object.freeze({
-      file,
-      baselineRevision: revision,
-      baseline,
-      current: current === null ? unobservedArm("run-failed") : armObservationOf(current, file, root),
-    });
+    const comparison = Object.freeze({ file, baselineRevision: revision, baseline, current: armObservationOf(current, file, root) });
     ports.writeDiagnostic(`run-tests: ${file} against its baseline at ${revision}: ${armText(comparison.baseline)} then, ${armText(comparison.current)} now\n`);
     comparisons.push(comparison);
   }
@@ -296,7 +311,7 @@ function summaryLine(receipt: EngineTestRunReceipt): string {
   const report = receipt.report === null
     ? "no readable report"
     : `${receipt.report.total} tests, ${receipt.report.failed} failed (${receipt.report.source})`;
-  const compared = receipt.testcases.length === 0 ? "" : `; ${receipt.testcases.length} compared with their baseline run`;
+  const compared = receipt.testcases === undefined ? "" : `; ${receipt.testcases.length} compared with their baseline run`;
   return `run-tests: exit ${receipt.exit} — ${report} over ${receipt.files.length} file(s)${compared}\n`;
 }
 
@@ -335,7 +350,7 @@ export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_RUN_TEST
       try {
         const ran = await ports.runCheck(command.value, root.root);
         // The report is read back while the lock is held, so no stop check can overwrite it first.
-        return { run: ran, outcome: receiptOf(ran, parsed.files, { root: root.root, manifestDigest: manifest.manifestDigest }, ports) };
+        return { run: ran, outcome: finishedRun(ran, parsed.files, { root: root.root, manifestDigest: manifest.manifestDigest }, ports) };
       } finally {
         const released = lock.release();
         if (released !== null) ports.writeDiagnostic(`run-tests: ${released}\n`);
@@ -344,8 +359,8 @@ export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_RUN_TEST
     ports.writeDiagnostic(runnerOutput(run));
     if (!outcome.ok) return { kind: "error", message: outcome.message };
     // The baseline arms run outside the lock: each writes its report in its own worktree.
-    const testcases = await baselineComparisons(loaded.graph, runner, outcome, root.root, ports);
-    const receipt: EngineTestRunReceipt = Object.freeze({ ...outcome.receipt, testcases });
+    const testcases = nonEmpty(await baselineComparisons(loaded.graph, runner, outcome.finished, root.root, ports));
+    const receipt: EngineTestRunReceipt = Object.freeze(testcases === null ? outcome.finished.receipt : { ...outcome.finished.receipt, testcases });
     ports.write(summaryLine(receipt));
     ports.write(`${formatEngineTestRunReceipt(receipt)}\n`);
     return { kind: "passthrough" };

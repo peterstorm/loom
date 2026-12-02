@@ -287,7 +287,9 @@ type CountingRules = Readonly<{
 /**
  * A Vitest/Jest JSON report. `testcases` are its `assertionResults`, each
  * classified as a JUnit entry is (`vitestTestcases`), in report order; null
- * when an entry names no `fullName`, so no testcase identity can be read.
+ * when the report's per-file results are not recorded (they did not parse),
+ * or when an assertion names no `fullName`, so no testcase identity can be
+ * read.
  */
 type VitestReport = CountingRules & Readonly<{ source: "vitest-json"; testcases: readonly ReportTestcase[] | null }>;
 
@@ -458,7 +460,7 @@ function readVitestReport(report: Record<string, unknown>): VitestReport {
   });
 }
 
-/** A Vitest JSON status that is neither a pass nor a failure (skipped, pending, todo, disabled) is a skip. */
+/** The only two Vitest JSON statuses that say an assertion ran. */
 const VITEST_FAILED_STATUS = "failed";
 const VITEST_PASSED_STATUS = "passed";
 
@@ -484,6 +486,7 @@ function vitestTestcases(report: Record<string, unknown>): readonly ReportTestca
         file,
         classname: "",
         name: assertion.fullName,
+        // A status that is neither a pass nor a failure (skipped, pending, todo, disabled) is a skip.
         skipped: assertion.status !== VITEST_PASSED_STATUS && assertion.status !== VITEST_FAILED_STATUS,
         failure: assertion.status === VITEST_FAILED_STATUS ? Object.freeze({ type: null, message: null }) : null,
       }));
@@ -1090,7 +1093,8 @@ export function reportTestcases(read: TestReportRead): JunitTestcasesResult {
  * Every testcase a report names, in report order, from either format: a JUnit
  * report's entries, or a Vitest JSON report's assertion results classified the
  * same way. Null when the read is no report, or a Vitest report whose
- * assertions name no `fullName`. The testcase comparison (ADR-0118) reads
+ * per-file results are not recorded or one of whose assertions names no
+ * `fullName`. The testcase comparison (ADR-0118) reads
  * identities through it; unlike `reportTestcases`, it holds the report to no
  * counting rule, because a baseline run's report may fail.
  */

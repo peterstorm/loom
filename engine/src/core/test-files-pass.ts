@@ -11,9 +11,10 @@
  * A run counts when it qualifies exactly as an I6 run does (an admitted TestRun
  * with an exit code and recorded per-file results, `admitsTestRun`), every
  * reported file reaching a scope test file only through `attributedResults`.
- * It passes when it is I6's green over the scope's test files: exit 0, and each
- * test file collected, with at least one testcase that ran, none failed and no
- * collection error.
+ * It passes by the one per-run rule (`testFilesRunGap` in
+ * `test-files-run-verdict.ts`): I6's green over the scope's test files, exit 0,
+ * and each test file collected, with at least one testcase that ran, none
+ * failed and no collection error.
  *
  * Pure, total and deterministic over the ordered ledger facts.
  */
@@ -24,6 +25,7 @@ import { attributedResults } from "./red-then-green";
 import type { RunRef, TestFileResult } from "./red-then-green-types";
 import { repositoryRelative } from "./report-file-attribution";
 import { admitsTestRun, type TestEvidencePolicy } from "./test-evidence-policy";
+import { testFilesRunGap, type AttributedTestRun, type TestFilesRunGap } from "./test-files-run-verdict";
 
 /**
  * Why the judge found no run proving the scope's test files pass, one named step:
@@ -44,11 +46,7 @@ import { admitsTestRun, type TestEvidencePolicy } from "./test-evidence-policy";
 export type JudgedTestFilesPassGap =
   | Readonly<{ kind: "run-missing"; untrustedOnly: boolean }>
   | Readonly<{ kind: "run-before-last-test-write"; lastTestWrite: string }>
-  | Readonly<{ kind: "test-file-not-collected"; run: RunRef; file: string }>
-  | Readonly<{ kind: "test-file-collection-error"; run: RunRef; file: string }>
-  | Readonly<{ kind: "test-file-failed"; run: RunRef; file: string; failed: number }>
-  | Readonly<{ kind: "test-file-ran-no-tests"; run: RunRef; file: string }>
-  | Readonly<{ kind: "runner-exit-nonzero"; run: RunRef; exit: number }>;
+  | (TestFilesRunGap & Readonly<{ run: RunRef }>);
 
 /**
  * Why a `test-files-pass` obligation failed, as its stored failure carries it:
@@ -80,11 +78,7 @@ export const testFilesPassFailureKind = (gap: TestFilesPassGap): TestFilesPassFa
 
 type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
 
-type QualifyingRun = Readonly<{
-  ref: RunRef;
-  exit: number;
-  results: ReadonlyMap<string, readonly TestFileResult[]>;
-}>;
+type QualifyingRun = AttributedTestRun & Readonly<{ ref: RunRef }>;
 
 /** One epoch read once: the last scope test-file write and every TestRun after it, in ledger order. */
 type EpochReading = Readonly<{
@@ -132,27 +126,26 @@ function readEpoch(
   return Object.freeze({ lastTestWrite, qualifyingRuns: Object.freeze(qualifyingRuns), untrustedRunIndexes: Object.freeze(untrustedRunIndexes) });
 }
 
-/** The first problem of one scope test file in one run, in precedence order, or null when it passed. */
-function fileGap(run: QualifyingRun, file: string): TestFileGap | null {
-  const results = run.results.get(file);
-  if (results === undefined || results.length === 0) return Object.freeze({ kind: "test-file-not-collected", run: run.ref, file });
-  if (results.some(({ collectionError }) => collectionError)) return Object.freeze({ kind: "test-file-collection-error", run: run.ref, file });
-  const failed = results.reduce((sum, result) => sum + result.failed, 0);
-  if (failed > 0) return Object.freeze({ kind: "test-file-failed", run: run.ref, file, failed });
-  return ranTestcases(results) >= 1 ? null : Object.freeze({ kind: "test-file-ran-no-tests", run: run.ref, file });
+/** One run's gap as the judge stores it: naming the run, right after the kind. */
+function namingRun(gap: TestFilesRunGap, run: RunRef): JudgedTestFilesPassGap {
+  switch (gap.kind) {
+    case "runner-exit-nonzero":
+      return Object.freeze({ kind: gap.kind, run, exit: gap.exit });
+    case "test-file-failed":
+      return Object.freeze({ kind: gap.kind, run, file: gap.file, failed: gap.failed });
+    case "test-file-not-collected":
+    case "test-file-collection-error":
+    case "test-file-ran-no-tests":
+      return Object.freeze({ kind: gap.kind, run, file: gap.file });
+    default:
+      return assertNever(gap);
+  }
 }
 
-/** How many of one test file's testcases ran (executed, not skipped), over its attributed results. */
-export const ranTestcases = (results: readonly TestFileResult[]): number =>
-  results.reduce((sum, { executed, skipped }) => sum + executed - skipped, 0);
-
-/** Why one run is no pass of the scope's test files, or null when it is one. */
+/** Why one run is no pass of the scope's test files, naming the run, or null when it is one. */
 function runGap(run: QualifyingRun, scopeTestFiles: readonly string[]): JudgedTestFilesPassGap | null {
-  for (const file of scopeTestFiles) {
-    const gap = fileGap(run, file);
-    if (gap !== null) return gap;
-  }
-  return run.exit === 0 ? null : Object.freeze({ kind: "runner-exit-nonzero", run: run.ref, exit: run.exit });
+  const gap = testFilesRunGap(run, scopeTestFiles);
+  return gap === null ? null : namingRun(gap, run.ref);
 }
 
 const unproven = (gap: JudgedTestFilesPassGap): TestFilesPassObservation => Object.freeze({ kind: "unproven", gap });
@@ -186,9 +179,9 @@ export type PassingTestFilesRun = Readonly<{
 
 /**
  * The run that makes `judgeTestFilesPass` pass, with the results it judged,
- * or null when that judge finds none: every scope test file has at least one
- * testcase that ran (`ranTestcases`), none failed and none hit a collection
- * error, and the runner exited 0.
+ * or null when that judge finds none: by `testFilesRunGap`, every scope test
+ * file has at least one testcase that ran, none failed and none hit a
+ * collection error, and the runner exited 0.
  */
 export function passingTestFilesRun(
   events: readonly Evidence[],

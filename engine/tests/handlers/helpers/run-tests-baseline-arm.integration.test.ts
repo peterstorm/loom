@@ -12,10 +12,16 @@
  * real path: a case the runner executed beyond the baseline counts, and a
  * case it never executed does not. The stub guard stays source text, so the
  * counted case asserts in a form it knows (`assert.throws`).
+ *
+ * The production baseline arm's own failure arms are pinned over the same
+ * repositories: a runner or path it refuses, a workspace it cannot make and a
+ * run that throws each come back as a `spawn-failed` run, never a throw, so
+ * a finished green run always keeps its receipt.
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseEngineTestRunReceipt } from "../../../src/core/engine-test-run";
@@ -93,6 +99,18 @@ function put(root: string, path: string, text: string): void {
 
 type Repository = Readonly<{ root: CanonicalRepositoryRoot; base: string; manifestDigest: string }>;
 
+/** The frozen manifest: the repository's own runner over the named files, writing JUnit to `REPORT`. */
+const manifest = (cwd = ".") => mutationManifest({
+  affectedRunner: { executable: "node", args: [RUNNER, "{files}"], cwd, timeoutMs: 30_000, report: { kind: "required-file", path: REPORT } },
+  testFileSuffixes: [".test.js"],
+});
+
+/** The frozen affected runner, which a manifest that declares none would be a broken fixture. */
+function affectedRunnerOf(frozen: ReturnType<typeof manifest>) {
+  if (frozen.affectedRunner === undefined) throw new Error("fixture manifest declares an affected runner");
+  return frozen.affectedRunner;
+}
+
 /** The base commit holds the implementation and a one-case test file; T1 executes from it, owing new tests. */
 function repository(): Repository {
   const directory = canonicalTempDir("loom-baseline-arm-");
@@ -112,10 +130,7 @@ function repository(): Repository {
   git(root, "commit", "-qm", "base");
   const base = git(root, "rev-parse", "HEAD");
 
-  const frozen = mutationManifest({
-    affectedRunner: { executable: "node", args: [RUNNER, "{files}"], cwd: ".", timeoutMs: 30_000, report: { kind: "required-file", path: REPORT } },
-    testFileSuffixes: [".test.js"],
-  });
+  const frozen = manifest();
   const { proof: _waived, ...declared } = task("T1", 1, [IMPL, TEST]);
   const owing = taskFixture({ ...declared, new_tests_required: true, start_sha: base });
   const graph = executingGraphFixture({ ...graphFixture([owing]), spec_trace_version: 2 }, ["T1"]);
@@ -193,8 +208,48 @@ describe("the baseline arm over a real repository (ADR-0118, loom#297)", () => {
         kind: "not-written",
         written: false,
         evidence: "no test declarations found in modified files outside those a trusted run compared; " +
-          `the trusted run compared each with its baseline run and found no new testcase it ran: ${TEST} (1 testcases at the baseline, 2 now)`,
+          `the trusted run compared each with its baseline run and found no new testcase it ran: ${TEST} (1 testcases ran at the baseline, 1 now)`,
       },
     });
+  });
+});
+
+describe("the production baseline arm never throws: every fault is a run that could not start (ADR-0118)", () => {
+  const runArm = PRODUCTION_RUN_TESTS_PORTS.runBaselineArm;
+
+  it("refuses a file outside the runner's cwd before making any workspace", async () => {
+    const at = repository();
+    expect(await runArm(at.root, affectedRunnerOf(manifest("pkg")), TEST, testFile())).toEqual({
+      kind: "spawn-failed",
+      message: expect.stringContaining(`affectedRunner.cwd pkg does not contain ${TEST}`),
+    });
+  });
+
+  it("refuses a path that is no repository-relative review path", async () => {
+    const at = repository();
+    expect(await runArm(at.root, affectedRunnerOf(manifest()), "../outside.test.js", testFile())).toEqual({
+      kind: "spawn-failed",
+      message: expect.stringContaining("traversal"),
+    });
+  });
+
+  it("returns a workspace it cannot make as spawn-failed, naming the worktree failure", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "loom-baseline-arm-no-repository-"));
+    roots.push(directory);
+    const parsed = parseCanonicalRepositoryRoot(directory);
+    if (!parsed.ok) throw new Error(`fixture root is not canonical: ${directory}`);
+    expect(await runArm(parsed.value, affectedRunnerOf(manifest()), TEST, testFile())).toEqual({
+      kind: "spawn-failed",
+      message: expect.stringMatching(/^worktree-failed: the isolated copy could not be made/),
+    });
+  });
+
+  it("returns a run that throws as spawn-failed, and leaves no isolated copy behind", async () => {
+    const at = repository();
+    // The baseline file's parent is a committed file, so writing its bytes into the copy throws.
+    const nested = `${IMPL}/inner.test.js`;
+    const run = await runArm(at.root, affectedRunnerOf(manifest()), nested, testFile());
+    expect(run).toMatchObject({ kind: "spawn-failed", message: expect.stringMatching(/EEXIST|ENOTDIR/) });
+    expect(git(at.root, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree "))).toHaveLength(1);
   });
 });
