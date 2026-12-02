@@ -14,8 +14,8 @@ import {
   REVIEW_REQUEST_EXPANDING_HARNESSES,
   REVIEW_REQUEST_MARKER,
   reviewRequestMarkerLicense,
-  type ReviewRequestExpandingHarness,
 } from "../../src/core/review-request-marker";
+import type { Harness } from "../../src/core/model-profiles";
 import { parseRequestId, type RequestId } from "../../src/core/orchestration-contract/identity";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { catalogAuthority } from "../fixtures/reviewer-request";
@@ -94,16 +94,17 @@ describe("parseReviewRequestMarker", () => {
 describe("reviewRequestMarkerLicense", () => {
   const retry = (overrides: Parameters<typeof catalogAuthority>[0]) => ({ ...catalogAuthority(overrides), attempt: 2 as const });
 
-  it("licenses every first attempt", () => {
-    expect(reviewRequestMarkerLicense(agentRequestAuthority("run.marker"))).toEqual({ kind: "licensed" });
+  it("licenses every first attempt, with no appendix to observe", () => {
+    expect(reviewRequestMarkerLicense(agentRequestAuthority("run.marker"))).toEqual({ kind: "licensed", appendix: null });
   });
 
   it.each([
-    ["a Wave reviewer retry", { role: "code-reviewer" as const, program: "wave-gate" as const }],
-    ["a refutation verifier retry", { role: "review-verifier-agent" as const, program: "refutation-panel" as const }],
-    ["a standalone reviewer retry", { role: "code-reviewer" as const, program: "standalone-review" as const }],
-  ])("licenses %s, whose appendix words are a run-directory fact", (_label, overrides) => {
-    expect(reviewRequestMarkerLicense(retry({ ...overrides, requestId: "request:retry:2", runId: "run.marker" }))).toEqual({ kind: "licensed" });
+    ["a Wave reviewer retry", { role: "code-reviewer" as const, program: "wave-gate" as const }, "wave-reviewer-retry"],
+    ["a refutation verifier retry", { role: "review-verifier-agent" as const, program: "refutation-panel" as const }, "refutation-retry"],
+    ["a standalone reviewer retry", { role: "code-reviewer" as const, program: "standalone-review" as const }, "standalone-retry"],
+  ])("licenses %s, naming the run-observed appendix its expansion reads", (_label, overrides, appendix) => {
+    expect(reviewRequestMarkerLicense(retry({ ...overrides, requestId: "request:retry:2", runId: "run.marker" })))
+      .toEqual({ kind: "licensed", appendix });
   });
 
   it.each([
@@ -118,8 +119,8 @@ describe("reviewRequestMarkerLicense", () => {
 });
 
 describe("projectReviewRequestMarkers", () => {
-  const parents = fc.constantFrom<ReviewRequestExpandingHarness | null>("pi", "claude-code", null);
-  const expanderSets = fc.subarray<ReviewRequestExpandingHarness>(["pi", "claude-code"]).map((list) => new Set(list));
+  const parents = fc.constantFrom<Harness | null>("pi", "claude-code", null);
+  const expanderSets = fc.subarray<Harness>(["pi", "claude-code"]).map((list) => new Set(list));
   const requests = fc.array(fc.record({ requestId: requestIds, task: fc.string({ maxLength: 40 }), attempt: fc.constantFrom(1 as const, 2 as const) })
     .map(({ requestId, task, attempt }) => ({
       authority: { ...catalogAuthority({ role: "spec-check-invoker", program: "wave-gate", requestId, runId: "run.marker" }), attempt },
@@ -143,7 +144,7 @@ describe("projectReviewRequestMarkers", () => {
     }));
   });
 
-  it("ships with no expanding harness, so every parent keeps the full text until its expansion lands", () => {
+  it("names no harness whose spawn boundary does not call the expansion, so no parent is printed a marker it cannot expand", () => {
     expect([...REVIEW_REQUEST_EXPANDING_HARNESSES]).toEqual([]);
   });
 });

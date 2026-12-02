@@ -672,14 +672,51 @@ describe("production parent tool_call to installed launcher readiness barrier", 
         content: [{ text: expect.stringContaining("retry this same issued request") }],
       });
       expectUncapturedIssuedRequest(fixture);
+      // The refused child never received its task: its claim is kept as
+      // withdrawn (loom#258), so the same request is spawnable again.
+      const { run, first } = issuedRequestsOf(fixture);
+      const refusedAttempt = run.readRequestAttempt(first);
+      expect(refusedAttempt).toMatchObject({ ok: true, value: { kind: "withdrawn", spawn: { harness: "pi" } } });
 
       const retryToolCallId = "tool-call-parent-readiness-retry";
       expect(await invokeExistingParentSpawn(parent.pi, fixture, retryToolCallId)).toBeUndefined();
+      const retriedAttempt = run.readRequestAttempt(first);
+      expect(retriedAttempt).toMatchObject({ ok: true, value: { kind: "live", spawn: { harness: "pi" } } });
+      if (refusedAttempt.ok && refusedAttempt.value.kind === "withdrawn" && retriedAttempt.ok && retriedAttempt.value.kind === "live") {
+        expect(retriedAttempt.value.spawn.nativeId).not.toBe(refusedAttempt.value.spawn.nativeId);
+      }
       expect(qualified.count).toBe(2);
       const retry = await runInstalledChild(installed, bus, fixture, retryToolCallId, "matching");
       expect(retry.result.exitCode).toBe(0);
       expect(retry.result.launchOutcome).toBeUndefined();
       expect(await readFile(retry.log, "utf8")).toBe("emission-task\n");
+      return parent.pi;
+    });
+  });
+
+  it.skipIf(skipWithoutInstalledLauncher)("reports a pre-prompt refusal whose attempt claim cannot be withdrawn as a processing error (loom#258)", async () => {
+    const installed = await loadInstalledLauncherModules();
+    await withPublishedFixture("t5-parent-withdrawal-failure", async (fixture) => {
+      const bus = new SynchronousEventBus();
+      installed.port.advertiseSubagentLaunchPort(bus);
+      const toolCallId = "tool-call-parent-stuck-claim";
+      const parent = await invokeIssuedParentSpawn(fixture, bus, toolCallId, { count: 0 });
+      expect(parent.result).toBeUndefined();
+      const refused = await runInstalledChild(installed, bus, fixture, toolCallId, "wrong-schema");
+      expect(refused.result.launchOutcome).toMatchObject({ kind: "emission-startup-refused", phase: "before-task-prompt" });
+
+      const { run, first } = issuedRequestsOf(fixture);
+      const slot = join(run.runDirectory, "transcripts", first.slotId);
+      await chmod(slot, 0o555);
+      let response: unknown;
+      try {
+        response = await deliverParentToolResult(parent.pi, fixture, toolCallId, [refused.result]);
+      } finally {
+        await chmod(slot, 0o755);
+      }
+      // The failed withdrawal is reported, never dropped: the claim is still live.
+      expect(JSON.stringify(response)).toContain(`cannot withdraw request ${first.requestId} attempt 1 claim safely`);
+      expect(run.readRequestAttempt(first)).toMatchObject({ ok: true, value: { kind: "live", spawn: { harness: "pi" } } });
       return parent.pi;
     });
   });

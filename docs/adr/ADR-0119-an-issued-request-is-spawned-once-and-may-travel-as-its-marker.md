@@ -28,56 +28,92 @@ correlator write was idempotent for one child and silent about a second.
      the most guarded module to buy a guarantee a writable file cannot give.
 
 ## Decision
-**A request attempt has at most one child, and a request's task may travel as `LOOM_REVIEW_REQUEST: <id>`,
-expanded by recomposition.**
+**A request attempt has at most one child that answers it, and a request's task may travel as
+`LOOM_REVIEW_REQUEST: <id>`, expanded by recomposition.**
 
-- **The policy.** `decideSpawnAttempt` (`engine/src/core/request-attempt.ts`) is pure and total. An unspawned
-  attempt admits a spawn. The child the attempt already records, seen again, is `re-observed`. Any other
-  spawn of a live, captured or terminally rejected attempt is `refused`, naming the state and its holder
-  (`describeDuplicateSpawn`). A prospective spawn (no child yet) is never a re-observation. A retry is not a
-  duplicate: attempt 2 is its own request id.
+- **The policy.** `engine/src/core/request-attempt.ts` is pure and total, and decides every question about an
+  attempt against what the run holds for it: `unspawned`, `live`, `withdrawn`, `captured` or `rejected`.
+  - A spawn (`decideSpawnAttempt`): an unspawned or withdrawn attempt admits it. The child the attempt
+    already records, seen again, is `re-observed`. Any other spawn of a live, captured or terminally rejected
+    attempt is `refused` with the state it met (`DuplicateSpawn`, derived from the state type) and its
+    operator text (`describeDuplicateSpawn`). A prospective spawn (no child yet) is never a re-observation.
+    A retry is not a duplicate: attempt 2 is its own request id.
+  - A capture (`judgeAttemptChild`): only the child the attempt records answers it (`holder`). Any other
+    correlated child was superseded by a re-spawn after it withdrew, and its result answers nothing
+    (`superseded`). The one exception is an attempt that records no child: a claim is never erased, so its
+    correlator predates claims, and that child answers as it always did (`pre-claim`).
+  - A withdrawal (`decideClaimWithdrawal`): only the live holder's own claim is withdrawn. An attempt that
+    already admits a spawn, or is settled, has nothing to withdraw; another child's live claim is refused.
+  - A child is a parsed value: `parseAttemptSpawn` mints `AttemptSpawn` with a branded `NativeChildId`, and
+    `PARENT_HARNESS` is the one total mapping from the correlator's harness spelling (`pi`, `claude`) to the
+    parent harness (`pi`, `claude-code`) that every operator text names.
 - **The claim.** `recordHarnessCorrelator` is the one write both harnesses register a child through. A
   byte-identical correlator replays before any claim. Otherwise it decides under the slot's capture lock and
-  writes the claim exclusively before the correlator. `readRequestAttempt` reads the state (captured, then
-  rejected, then the claim). `withdrawAttemptClaim` removes one child's claim from an unsettled attempt, for
-  a child that never received its task, or one that ended and whose capture failed retriably
-  (`captureHarnessResult`): the reservation still awaits a capture, so resume's re-spawn is admitted.
-- **Pi.** `recordPiSpawnCorrelators` refuses a live attempt before any correlator is written, and hands each
-  claim to the spawn ledger as a process-local `request-attempt` claim. An admission that rolls back before
-  dispatch withdraws it. A launcher's proven pre-prompt refusal withdraws it too, so that request stays
-  retriable by a new tool call.
+  writes the claim before the correlator: exclusively for an unspawned attempt, by atomic replacement for a
+  withdrawn one. The claim names its request, its child and its standing (`live` or `withdrawn`), and is
+  parsed into a `DomainResult`; a claim of another request or any other shape is refused. `readRequestAttempt`
+  reads the slot, and refuses a slot holding both a transcript and a capture rejection as corrupt rather than
+  choosing between them. `withdrawAttemptClaim` rewrites the live holder's claim as `withdrawn`, for a child
+  that never received its task, or one that ended and whose capture failed retriably (`captureHarnessResult`):
+  the reservation still awaits a capture, so resume's re-spawn is admitted.
+- **Capture.** `resolveCorrelatedRequest`, the one place every consumer resolves a correlator, judges the
+  child against the attempt. A superseded child is a `terminal-rejection` (`superseded-child`) that writes no
+  tombstone: the attempt belongs to the child that holds it, and a tombstone would end that child's attempt for
+  a result that answers nothing. So one child answers each attempt by construction, on both harnesses, and a
+  settled attempt's withdrawal is a no-op rather than a failure added to its outcome.
+- **One read-only judgment.** `judgeSpawn` (`engine/src/orchestration/run-directory-handle.ts`) reads the
+  attempt and decides a spawn of it, with one failed-read policy: an attempt that cannot be read is a failure
+  ("cannot tell whether issued request R attempt N is already spawned"), which every caller refuses on. The
+  marker expansion, Claude's PreToolUse check and Pi's admission pass all use it.
+- **Pi.** `recordPiSpawnCorrelators` judges each child with `judgeSpawn` before any correlator is written,
+  and hands each claim to the spawn ledger as a process-local `request-attempt` claim. An admission that rolls
+  back before dispatch withdraws it. A launcher's proven pre-prompt refusal withdraws it too
+  (`withdrawPiUndispatchedAttempt`), so that request stays retriable by a new tool call; a withdrawal that
+  fails is reported among the result's processing errors.
 - **Claude Code.** `validate-task-execution` asks `claudeDuplicateSpawnRefusal` before any veto or
-  reservation, refusing the second spawn before a second child exists. Spawns in one message race that read;
-  the correlator claim refuses the loser's correlation, so its result is never captured.
+  reservation, refusing the second spawn before a second child exists. Only a spawn no run issued proceeds
+  unjudged: a prompt with no bound markers, markers no session binding issued (`classifyIssuingRun` answers
+  `unknown`), or an explicit run that issued no such request. A half-set explicit pair, an unreadable binding
+  registry or run, or two bindings that both issued the request block the spawn: whether it is a duplicate is
+  then unknown. Spawns in one message race that read; the correlator claim refuses the loser's correlation, so
+  its result is never captured.
 - **The marker.** `engine/src/core/review-request-marker.ts` is its one writer and reader (lint rule
-  `.claude/linter/rules/inv-12-one-review-request-marker-parser.json`). The
-  whole task must be exactly one canonical marker; any line claiming the token otherwise is `malformed`.
-  `reviewRequestMarkerLicense` admits attempt 1 and the retries whose appendix words are a run-directory
-  fact. Spec-check and security-verifier retries keep their text, because only their frame is knowable at a
-  spawn boundary.
+  `.claude/linter/rules/inv-12-one-review-request-marker-parser.json`). The whole task must be exactly one
+  canonical marker; any line claiming the token otherwise is `malformed`. `reviewRequestMarkerLicense` admits
+  attempt 1 and the retries whose appendix words are a run-directory fact, and the licence names the appendix
+  the expansion must observe (`RunObservedRetryAppendixKind`, or none for attempt 1). Spec-check and
+  security-verifier retries are unlicensed and keep their text, because only their frame is knowable at a
+  spawn boundary, so an expansion never meets a frame-only appendix.
 - **Resolution and expansion.** `resolveRequestIssuingRun` is ADR-0099's rule with an id-only arm: the
   explicit run, else the one session binding listing the id. None is `unknown`, several are `ambiguous` and
   named. `expandReviewRequest` (`handlers/helpers/programs/review-request.ts`) resolves the run, then checks
-  the issued authority, the attempt, the agent and the license. It observes the appendix through
-  `observeIssuedRetryAppendix`, which Pi's dispatch proof now shares, and recomposes with the issuing
-  function. It refuses as `incoherent` unless the result's own markers bind the request and its digest.
+  the issued authority, the attempt (`judgeSpawn`), the agent and the licence. It observes the licensed
+  appendix through `observeRunRetryAppendix`, the run-observed words Pi's dispatch proof
+  (`observeIssuedRetryAppendix`) shares, and recomposes with the issuing function. It refuses as `incoherent`
+  unless the result's own markers bind the request and its digest (`incoherentRecomposition`).
 - **Emission.** `emitRunAction` prints each licensed request's marker in place of its text under a parent in
-  `Emission.reviewRequestExpanders`. Production uses `REVIEW_REQUEST_EXPANDING_HARNESSES`, empty until a
-  harness ships its expansion (slices 3 and 4): a marker printed to a parent that cannot expand it would reach
-  the child as its whole task.
+  `Emission.reviewRequestExpanders`. Production uses `REVIEW_REQUEST_EXPANDING_HARNESSES`, the parent harnesses
+  whose spawn boundary calls the expansion. It is empty in slice 2 and gains each harness as slices 3 and 4
+  ship its expansion: a marker printed to a parent that cannot expand it would reach the child as its whole
+  task.
 
 ## Consequences
 
 **Positive:**
 - The issue's duplicate is refused on both harnesses, with the request, its state and the child holding it.
-- The marker's grammar, license, resolution and expansion are decided once, before either harness wires it.
+- One child answers each attempt: after a withdrawal and a re-spawn, the stale child's late result is refused
+  at capture on both harnesses, and leaves the new child's attempt untouched.
+- The marker's grammar, licence, resolution and expansion are decided once, before either harness wires it.
 - Pi's dispatch proof and the expansion observe a retry's appendix through one function.
 
 **Negative:**
-- An attempt spawned before this change has a correlator but no claim, so it reads `unspawned`: a duplicate
-  spawn of it is admitted once, and capture stays first-writer-wins.
+- An attempt spawned before this change has a correlator but no claim, so it reads `unspawned`: one further
+  spawn of it is admitted and claims it, after which the pre-claim child's result is refused as superseded.
 - A Claude child that loses a same-message race still runs; only its correlation and capture are refused.
-- A failed withdrawal leaves a claim that refuses that request until the run issues its retry. The failure is
-  reported as the admission's cleanup failure or in the capture outcome, never dropped. A retriable failure
-  met before the child's correlator resolves (the run directory unreadable) cannot withdraw at all.
+- A failed withdrawal leaves a live claim that refuses that request until the run issues its retry. The failure
+  is reported as the admission's cleanup failure, among the Pi result's processing errors, or in the capture
+  outcome, never dropped. A retriable failure met before the child's correlator resolves (the run directory
+  unreadable) cannot withdraw at all.
+- A Claude spawn whose issuing run cannot be read is blocked, where before it proceeded to the correlator
+  boundary: an unreadable binding registry now stops the spawn instead of deferring the question.
 - Nothing prints the marker yet; the transcription cost remains until slices 3 and 4 add expanders.

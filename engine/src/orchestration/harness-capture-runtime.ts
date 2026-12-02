@@ -56,6 +56,7 @@ import {
 } from "../core/reviewer-emission-route";
 import { canonicalRecord, parseEffectId, type AgentRequestAuthority, type ArtifactRef, type ContextDigest, type DomainResult } from "../core/orchestration-contract";
 import { sha256Hex } from "../core/digest";
+import { describeSupersededChild, judgeAttemptChild, parseAttemptSpawn, type AttemptSpawn } from "../core/request-attempt";
 import { canonicalJson, type JsonValue } from "../core/review-packet";
 import { parseStandaloneReviewerProtocolV3 } from "../core/standalone-lineage-contract";
 import { verifyStandalonePanelView } from "./standalone-panel-context";
@@ -437,6 +438,9 @@ export type CorrelatedRequest = Readonly<{
   handle: RunDirHandle;
   issued: readonly AgentRequestAuthority[];
   identity: HarnessResultIdentity;
+  /** The native child the correlator names: the attempt's holder, or a child
+   *  of an attempt that predates claims (`judgeAttemptChild`). */
+  child: AttemptSpawn;
   request: AgentRequestAuthority;
   /** The emission decision spawn admission recorded with the correlator. */
   admittedEmission: AdmittedEmission;
@@ -538,10 +542,32 @@ function resolveIssuedMatch(handle: RunDirHandle,
     attempt: binding.attempt,
     nativeId: binding.nativeId,
   });
+  const child = parseAttemptSpawn(binding.harness, binding.nativeId);
+  if (!child.ok) return { ok: false, outcome: retriableFailure("correlator", child.error) };
+  const standing = attemptStanding(handle, request, child.value);
+  if (standing !== null) return { ok: false, outcome: standing };
   return Object.freeze({
     ok: true,
-    value: Object.freeze({ handle, issued: issued.value, identity, request, admittedEmission: binding.admittedEmission }),
+    value: Object.freeze({ handle, issued: issued.value, identity, child: child.value, request, admittedEmission: binding.admittedEmission }),
   });
+}
+
+/**
+ * Whether `child` answers `request`'s attempt (`judgeAttemptChild`): null when
+ * it does — it holds the attempt, or the attempt predates claims — else the
+ * outcome that refuses it. One child answers each attempt: a child superseded
+ * by a re-spawn after it withdrew is refused here, for every consumer of the
+ * correlation, without a tombstone, because the attempt belongs to the child
+ * that superseded it. An unreadable attempt is retriable: whose result this is
+ * cannot be known.
+ */
+function attemptStanding(handle: RunDirHandle, request: AgentRequestAuthority, child: AttemptSpawn): CaptureOutcome | null {
+  const attempt = handle.readRequestAttempt(request);
+  if (!attempt.ok) return retriableFailure("attempt", attempt.error.message);
+  const standing = judgeAttemptChild(attempt.value, child);
+  return standing.kind === "superseded"
+    ? { kind: "terminal-rejection", reason: "superseded-child", message: describeSupersededChild(request, child, standing) }
+    : null;
 }
 
 /**
@@ -555,11 +581,13 @@ function resolveIssuedMatch(handle: RunDirHandle,
  * from an attempt that never happened. Retriable infrastructure failures never
  * tombstone the attempt; environment repair may safely retry it.
  *
- * Two other families write nothing, both because they have nothing to write against.
+ * Three other families write nothing, each because it has nothing to write against.
  * The refusals that never resolved a reservation — `not-an-orchestration-run`,
  * `no-reservation`, `run-authority`, `run-directory`, `correlator`,
- * `requests`, and `unknown-request` — never reached one. And
- * `duplicate-capture` reached a reservation that is already durably FILLED:
+ * `requests`, `unknown-request` and `attempt` — never reached one.
+ * `superseded-child` reached a reservation another child holds (loom#258): a
+ * tombstone would end that child's attempt for a result that answers nothing.
+ * And `duplicate-capture` reached a reservation that is already durably FILLED:
  * `rejectCapture` refuses to tombstone a captured attempt by design. Current v3
  * alone may recover a missing receipt, after a fresh native observation proves
  * the original write-ahead request/context/correlator and exact captured bytes.
@@ -793,18 +821,21 @@ export async function captureHarnessResult(args: CaptureHarnessInput): Promise<C
 
 /**
  * A retriable failure is observed only once its child has ended (Claude's
- * SubagentStop, Pi's tool result), and it lands neither bytes nor a tombstone:
- * the reservation still awaits its capture, which the re-spawn resume asks for
- * supplies. So the ended child withdraws its Request Attempt Claim (loom#258),
- * and that re-spawn is not refused as a duplicate of a child that is gone.
- * A withdrawal that fails is reported in the outcome, never dropped.
+ * SubagentStop, Pi's tool result). When it landed neither bytes nor a
+ * tombstone, the reservation still awaits its capture, which the re-spawn
+ * resume asks for supplies. So the ended child withdraws its Request Attempt
+ * Claim (loom#258) and that re-spawn is admitted; from then on the re-spawned
+ * child holds the attempt and the ended child's result is refused at
+ * resolution (`judgeAttemptChild`). A failure after the bytes landed (a
+ * receipt that could not be written) settled the attempt, whose claim stays as
+ * the record of its child: the withdrawal decides that, and leaves the outcome
+ * as it was. Only a withdrawal that fails is added to the outcome, never dropped.
  */
 async function releaseEndedAttempt(
   correlated: CorrelatedRequest,
   outcome: Extract<CaptureOutcome, { kind: "retriable-failure" }>,
 ): Promise<CaptureOutcome> {
-  const { handle, request, identity } = correlated;
-  const withdrawn = await handle.withdrawAttemptClaim(request, Object.freeze({ harness: identity.harness, nativeId: identity.nativeId }));
+  const withdrawn = await correlated.handle.withdrawAttemptClaim(correlated.request, correlated.child);
   return withdrawn.ok
     ? outcome
     : retriableFailure(outcome.reason, `${outcome.message}; its ended child still claims the attempt: ${withdrawn.error.message}`);

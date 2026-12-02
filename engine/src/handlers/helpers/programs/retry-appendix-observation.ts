@@ -22,7 +22,12 @@
  * refusal, which is the only way a drive can report it without guessing.
  */
 import type { AgentRequestAuthority, DomainResult } from "../../../core/orchestration-contract";
-import { licensedAppendixKind, type RetryAppendix } from "../../../core/issued-request-task";
+import {
+  licensedAppendixKind,
+  type FrameOnlyRetryAppendixKind,
+  type RetryAppendix,
+  type RunObservedRetryAppendixKind,
+} from "../../../core/issued-request-task";
 import type { ContextPacket } from "../../../core/context-packets";
 import { parseWaveRetryDiagnosticSection } from "../../../core/reviewer-retry";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../../core/spec-check";
@@ -267,27 +272,21 @@ const REFUTATION_REJECTION_KIND = "refutation-result-rejected" as const;
 
 /**
  * What one issued request's retry appendix is, observed from the run alone —
- * the one answer every spawn boundary that recomposes an issued task asks
- * (Pi's extraction-only dispatch proof, and the `LOOM_REVIEW_REQUEST` marker
- * expansion, loom#258):
+ * the answer Pi's extraction-only dispatch proof asks of every request it
+ * dispatches:
  *
  *  - `observed`: the appendix the request carries — `none` for attempt 1 and
  *    for a program that licenses none, otherwise the words its durable
- *    rejection record produces (Wave reviewer, refutation verifier, standalone
- *    reviewer);
- *  - `frame-only`: the request's license is spec-check or security-verifier,
+ *    rejection record produces (`observeRunRetryAppendix`);
+ *  - `frame-only`: the request's license is a `FrameOnlyRetryAppendixKind`,
  *    whose diagnostic is a decision under state a spawn boundary may not
- *    re-read (the State File's spec-check reconciliation; the verifier's
- *    rejection), so only the licensed frame is knowable here, never the words.
+ *    re-read, so only the licensed frame is knowable here, never the words.
  *
  * Absence of a durable record is a refusal, never a weaker answer.
  */
 export type IssuedRetryAppendix =
   | Readonly<{ kind: "observed"; appendix: RetryAppendix }>
-  | Readonly<{ kind: "frame-only"; license: "spec-check-retry" | "security-verifier-retry" }>;
-
-const observedAppendix = (appendix: DomainResult<RetryAppendix, string>): DomainResult<IssuedRetryAppendix, string> =>
-  appendix.ok ? { ok: true, value: { kind: "observed", appendix: appendix.value } } : appendix;
+  | Readonly<{ kind: "frame-only"; license: FrameOnlyRetryAppendixKind }>;
 
 const NO_APPENDIX: DomainResult<IssuedRetryAppendix, string> = { ok: true, value: { kind: "observed", appendix: { kind: "none" } } };
 
@@ -307,9 +306,38 @@ export async function observeIssuedRetryAppendix(
     case "security-verifier-retry":
       return { ok: true, value: { kind: "frame-only", license: licensed } };
     case "wave-reviewer-retry":
-      return observedAppendix(observeWaveReviewerRetry(handle, request));
     case "refutation-retry":
-      return observedAppendix(await observeRefutationRetry({ handle, authority: request }));
+    case "standalone-retry": {
+      const observed = await observeRunRetryAppendix(handle, request, licensed, issued);
+      return observed.ok ? { ok: true, value: { kind: "observed", appendix: observed.value } } : observed;
+    }
+    default: {
+      // A new appendix license is a compile error here, never a request whose
+      // tail goes unobserved.
+      const exhaustive: never = licensed;
+      throw new Error(`unhandled retry appendix license ${String(exhaustive)}`);
+    }
+  }
+}
+
+/**
+ * The words of one run-observed retry appendix (`RunObservedRetryAppendixKind`),
+ * read from the request's durable rejection record: the one observation both
+ * Pi's dispatch proof and the `LOOM_REVIEW_REQUEST` marker expansion make, so
+ * the two boundaries cannot recompose a retry differently. `issued` is the
+ * run's issued requests, where a standalone retry finds its attempt 1.
+ */
+export async function observeRunRetryAppendix(
+  handle: RunDirHandle,
+  request: AgentRequestAuthority,
+  kind: RunObservedRetryAppendixKind,
+  issued: readonly AgentRequestAuthority[],
+): Promise<DomainResult<RetryAppendix, string>> {
+  switch (kind) {
+    case "wave-reviewer-retry":
+      return observeWaveReviewerRetry(handle, request);
+    case "refutation-retry":
+      return observeRefutationRetry({ handle, authority: request });
     case "standalone-retry": {
       const attemptOne = issued.find((candidate) => candidate.slotId === request.slotId && candidate.attempt === 1);
       if (attemptOne === undefined) {
@@ -317,13 +345,11 @@ export async function observeIssuedRetryAppendix(
       }
       const schemaVersion = registeredStandaloneSchemaVersion(handle);
       if (!schemaVersion.ok) return schemaVersion;
-      return observedAppendix(await observeStandaloneRetry({ handle, authority: request, attemptOne, schemaVersion: schemaVersion.value }));
+      return observeStandaloneRetry({ handle, authority: request, attemptOne, schemaVersion: schemaVersion.value });
     }
     default: {
-      // A new appendix license is a compile error here, never a request whose
-      // tail goes unobserved.
-      const exhaustive: never = licensed;
-      throw new Error(`unhandled retry appendix license ${String(exhaustive)}`);
+      const exhaustive: never = kind;
+      throw new Error(`unhandled run-observed retry appendix ${String(exhaustive)}`);
     }
   }
 }

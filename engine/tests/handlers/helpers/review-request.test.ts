@@ -3,11 +3,13 @@
  * becomes the text the engine issued, recomposed from the run with the same
  * function that issued it, or one named refusal.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentRequestAuthority, RequestId } from "../../../src/core/orchestration-contract";
+import { describeDuplicateSpawn, parseAttemptSpawn } from "../../../src/core/request-attempt";
+import { incoherentRecomposition } from "../../../src/handlers/helpers/programs/review-request";
 import { renderReviewRequestMarker, REVIEW_REQUEST_MARKER } from "../../../src/core/review-request-marker";
 import {
   describeReviewRequestRefusal,
@@ -154,13 +156,61 @@ describe("expandReviewRequest", () => {
       schemaVersion: 1, harness: "claude", nativeId: "agent-1", requestId: request.requestId, role: request.role, attempt: 1,
     });
 
-    expect(await refusalOf(pinned(run, marker))).toEqual({
+    const live = { kind: "live" as const, spawn: { harness: "claude" as const, nativeId: "agent-1" } };
+    const refusal = await refusalOf(pinned(run, marker));
+    expect(refusal).toEqual({
       kind: "duplicate",
-      request,
-      duplicate: { kind: "live", holder: { harness: "claude", nativeId: "agent-1" } },
+      requestId: request.requestId,
+      duplicate: live,
+      reason: `duplicate spawn refused: issued request ${request.requestId} attempt 1 already has a live attempt ` +
+        "(Claude Code child agent-1); wait for that child to finish — a request is spawned once",
     });
     await handle.captureTranscript(request, [...Buffer.from("RESULT")]);
     expect(await refusalOf(pinned(run, marker))).toMatchObject({ kind: "duplicate", duplicate: { kind: "captured" } });
+  });
+
+  it("expands a withdrawn attempt again: its child never answered it", async () => {
+    const request = verifier();
+    const { run, handle } = await stagedRun(request);
+    await handle.recordHarnessCorrelator({
+      schemaVersion: 1, harness: "claude", nativeId: "agent-1", requestId: request.requestId, role: request.role, attempt: 1,
+    });
+    const child = parseAttemptSpawn("claude", "agent-1");
+    if (!child.ok) throw new Error(child.error);
+    expect(await handle.withdrawAttemptClaim(request, child.value)).toEqual({ ok: true, value: undefined });
+
+    expect(await expandReviewRequest(pinned(run, renderReviewRequestMarker(request.requestId))))
+      .toMatchObject({ kind: "expanded", authority: request });
+  });
+
+  it("refuses as unsettled when the attempt cannot be read: whether it is spawned is unknown", async () => {
+    const request = verifier();
+    const { run, handle } = await stagedRun(request);
+    const slot = join(handle.runDirectory, "transcripts", request.slotId);
+    mkdirSync(slot, { recursive: true });
+    writeFileSync(join(slot, "attempt-1.spawned"), "{not json");
+
+    expect(await refusalOf(pinned(run, renderReviewRequestMarker(request.requestId)))).toMatchObject({
+      kind: "unsettled",
+      requestId: request.requestId,
+      reason: expect.stringContaining(`cannot tell whether issued request ${request.requestId} attempt 1 is already spawned`),
+    });
+  });
+
+  it("refuses as unsettled when the issuing render throws: its text cannot be recomposed", async () => {
+    const request = verifier();
+    const { run, handle } = await stagedRun(request);
+    // The registration is immutable to every writer but this fault: the render
+    // reads it, and a registration it cannot parse is a render that throws.
+    const program = join(handle.runDirectory, "program.json");
+    chmodSync(program, 0o644);
+    writeFileSync(program, JSON.stringify({ schemaVersion: 1, kind: "wave-gate" }));
+
+    expect(await refusalOf(pinned(run, renderReviewRequestMarker(request.requestId)))).toMatchObject({
+      kind: "unsettled",
+      requestId: request.requestId,
+      reason: expect.stringMatching(/^its text cannot be recomposed: /),
+    });
   });
 
   it("refuses a retry whose appendix a spawn boundary cannot re-read", async () => {
@@ -234,7 +284,35 @@ describe("describeReviewRequestRefusal", () => {
 
   it("names a duplicate with the Request Attempt Claim's own words", () => {
     const request = verifier();
-    expect(describeReviewRequestRefusal({ kind: "duplicate", request, duplicate: { kind: "captured", holder: null } }))
-      .toContain(`duplicate spawn refused: issued request ${request.requestId} attempt 1 is already captured (no recorded child)`);
+    const duplicate = { kind: "captured" as const, spawn: null };
+    expect(describeReviewRequestRefusal({
+      kind: "duplicate", requestId: request.requestId, duplicate, reason: describeDuplicateSpawn(request, duplicate),
+    })).toBe(`duplicate spawn refused: issued request ${request.requestId} attempt 1 is already captured (no recorded child); ` +
+      "its result is recorded and resume will not ask for it again");
+  });
+});
+
+/**
+ * The `incoherent` arm: the last check before a recomposed text replaces a
+ * marker. The issuing render binds its own request by construction, so no run
+ * reaches this arm; the check is pinned as the pure function it is.
+ */
+describe("incoherentRecomposition", () => {
+  const request = verifier();
+  const bound = (requestId: string, contextDigest: string) =>
+    `Review.\nLOOM_REQUEST_ID: ${requestId}\nLOOM_CONTEXT_DIGEST: ${contextDigest}\n`;
+
+  it("accepts a text whose own markers bind exactly this request and digest", async () => {
+    const { handle } = await stagedRun(request);
+    expect(incoherentRecomposition(request, renderExtractionOnlyTask({ handle, authority: request }).task)).toBeNull();
+  });
+
+  it("refuses a text that binds another request, another digest, or nothing", () => {
+    const want = `${request.requestId}@${request.contextDigest}`;
+    expect(incoherentRecomposition(request, bound("request:other:1", request.contextDigest)))
+      .toBe(`the recomposed text binds request:other:1@${request.contextDigest}, not ${want}`);
+    expect(incoherentRecomposition(request, bound(request.requestId, "f".repeat(64))))
+      .toBe(`the recomposed text binds ${request.requestId}@${"f".repeat(64)}, not ${want}`);
+    expect(incoherentRecomposition(request, "Review the change.")).toMatch(new RegExp(`^the recomposed text binds \\w+, not ${want}$`));
   });
 });

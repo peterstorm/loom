@@ -57,12 +57,12 @@ The orchestration run that issued a task's identity: the explicit run the `LOOM_
 _Avoid_: Bound run (a run a session binding lists, whether or not it issued this request), current run
 
 **Request Attempt Claim**:
-The run directory's record of the one harness-native child that spawned an issued request attempt (`transcripts/<slot>/attempt-<n>.spawned`), taken atomically when that child's correlator is recorded. Any other spawn of a live, captured or terminally rejected attempt is a **Duplicate Spawn**; the same child seen again is a re-observation. A child withdraws its claim only when it never received its task (a Pi spawn refused before dispatch) or ended with a retriable capture failure, so the request it leaves uncaptured can be spawned again.
+The run directory's record of the last harness-native child that claimed an issued request attempt (`transcripts/<slot>/attempt-<n>.spawned`), taken atomically when that child's correlator is recorded, and standing `live` or `withdrawn`. Any other spawn of a live, captured or terminally rejected attempt is a **Duplicate Spawn**; the same child seen again is a re-observation. A child withdraws its claim only when it never received its task (a Pi spawn refused before dispatch) or ended with a retriable capture failure, so the request it leaves uncaptured can be spawned again. A withdrawn claim is kept, never erased, until the next spawn replaces it; from then on the withdrawn child is superseded and its result is never captured. Only the claim's child answers the attempt; a correlated child of an attempt with no claim predates claims and answers as before.
 _Avoid_: Spawn lock, reservation (the request's slot, which exists before any spawn), correlator (the native-id binding the claim travels with)
 
 **Duplicate Spawn**:
-A second spawn of an issued request attempt that already has a **Request Attempt Claim** or settled evidence, refused on both harnesses with the attempt's state and the child holding it. A retry is never one: attempt 2 is its own request id.
-_Avoid_: Respawn, retry (a new attempt), double capture (capture is first-writer-wins either way)
+A spawn of an issued request attempt whose **Request Attempt Claim** is live, or whose attempt is captured or terminally rejected, by any child other than the one the attempt records: refused on both harnesses with the attempt's state and the child holding it. An attempt whose state cannot be read is refused the same way, since whether a spawn would duplicate it is unknown. A retry is never one: attempt 2 is its own request id.
+_Avoid_: Respawn, retry (a new attempt), double capture (only the claim's child is captured)
 
 **Review Request Marker**:
 `LOOM_REVIEW_REQUEST: <request-id>` as the whole task of a spawn: the façade prints it in place of a run-issued request's text under a parent harness that expands it, and the spawn boundary recomposes the text from the run with the function that issued it. Written only by `renderReviewRequestMarker` and read only by `parseReviewRequestMarker`; resolved through the id-only arm of the **Issuing Run** rule. A spec-check or security-verifier retry never travels as one.
@@ -138,7 +138,7 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - A Pi child runs on exactly one **Launch Route**, which carries one **Served-Model Evidence**
 - An engine-issued Agent request has exactly one **Agent Request Authority**
 - An engine-issued spawn task carries exactly one bound **Issued Task Identity**, which names at most one **Issuing Run**
-- An issued request attempt has at most one **Request Attempt Claim**; every other spawn of it is a **Duplicate Spawn**
+- An issued request attempt has at most one **Request Attempt Claim**, and only its child's result is captured; every other spawn of a live or settled attempt is a **Duplicate Spawn**
 - A **Review Request Marker** names one issued request; its expansion is that request's issued text or one named refusal
 - A Pi-launched mutating CLI process must match the extension's **Runtime Revision**
 - An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists, unless it is an adoption

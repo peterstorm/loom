@@ -4,7 +4,7 @@
  * decision the child was dispatched under (`admittedEmission`) instead of
  * resolving the route again when the result arrives.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -24,8 +24,10 @@ import {
   qualifyPiIssuedReviewRequest,
   recordPiSpawnCorrelators,
   withdrawPiAttemptClaim,
+  withdrawPiUndispatchedAttempt,
 } from "../../../pi/review-run-authority";
 import type { PiAttemptClaim } from "../../../pi/spawn-claims";
+import type { SessionRunBinding } from "../../src/orchestration/session-run-bindings";
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { catalogAuthority } from "../fixtures/reviewer-request";
@@ -482,5 +484,82 @@ describe("a Pi spawn of an already spawned request", () => {
     await withEnvOverlay(env, () =>
       recordPiSpawnCorrelators([admitted], [secondChild], "session-duplicate", { agent: "code-reviewer", task: task(request) }, ledger));
     expect(claimed.map(({ spawn }) => spawn.nativeId)).toEqual([firstChild, secondChild]);
+  });
+
+  it("refuses the spawn when the attempt cannot be read: whether it is spawned is unknown", async () => {
+    const request = agentRequestAuthority(RUN);
+    const { runsRoot, handle } = await stagedRun(request);
+    const env = { [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
+    writeFileSync(join(handle.runDirectory, "transcripts", request.slotId, "attempt-1.spawned"), "{not json");
+
+    await expect(withEnvOverlay(env, () => recordPiSpawnCorrelators([enabledAdmission(request)],
+      [piSpawnRosterId("call-unreadable", 0, "code-reviewer")], "session-unreadable",
+      { agent: "code-reviewer", task: task(request) }, IGNORE_ATTEMPT_CLAIMS)))
+      .rejects.toThrow(`cannot tell whether issued request ${request.requestId} attempt 1 is already spawned: ` +
+        `attempt claim for request ${request.requestId} cannot be read`);
+  });
+
+  /**
+   * A launcher that proves its child refused before the Task prompt hands the
+   * attempt back (`pi/subagent-stop.ts`, the retain-authority branch): the
+   * child's claim is kept as withdrawn, a new tool call may spawn the request,
+   * and every way the withdrawal fails is returned as the operator text
+   * `processingErrors` reports, never dropped.
+   */
+  describe("withdrawPiUndispatchedAttempt", () => {
+    async function spawnedOnce(call: string) {
+      const request = agentRequestAuthority(RUN);
+      const { runsRoot, handle } = await stagedRun(request);
+      const env = { [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
+      const binding = { runId: RUN, runsRoot, runDirectory: handle.runDirectory, requestIds: [request.requestId], resultDigest: null } as unknown as SessionRunBinding;
+      const spawn = (toolCallId: string) => withEnvOverlay(env, () => recordPiSpawnCorrelators([enabledAdmission(request)],
+        [piSpawnRosterId(toolCallId, 0, "code-reviewer")], `session-${toolCallId}`,
+        { agent: "code-reviewer", task: task(request) }, IGNORE_ATTEMPT_CLAIMS));
+      await spawn(call);
+      return { request, handle, binding, spawn };
+    }
+
+    it("keeps the undispatched child's claim as withdrawn, and lets a new tool call spawn the request", async () => {
+      const { request, handle, binding, spawn } = await spawnedOnce("call-refused");
+
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-refused", 0, "code-reviewer")).toBeNull();
+
+      expect(handle.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "withdrawn",
+        spawn: { harness: "pi", nativeId: piSpawnRosterId("call-refused", 0, "code-reviewer") } } });
+      await spawn("call-retry");
+      expect(handle.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "live",
+        spawn: { harness: "pi", nativeId: piSpawnRosterId("call-retry", 0, "code-reviewer") } } });
+      // A late report of the same refusal finds nothing it may withdraw: the
+      // refused child no longer holds the attempt.
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-refused", 0, "code-reviewer"))
+        .toMatch(/^cannot withdraw the attempt claim of code-reviewer\[0\]: .*no longer answers issued request/);
+    });
+
+    it("is idempotent for a child whose claim is already withdrawn", async () => {
+      const { binding } = await spawnedOnce("call-twice");
+
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-twice", 0, "code-reviewer")).toBeNull();
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-twice", 0, "code-reviewer")).toBeNull();
+    });
+
+    it("names a child the run never correlated", async () => {
+      const { binding } = await spawnedOnce("call-known");
+
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-unknown", 0, "code-reviewer"))
+        .toMatch(/^cannot withdraw the attempt claim of code-reviewer\[0\]: /);
+    });
+
+    it("reports a withdrawal the run cannot write, leaving the claim live", async () => {
+      const { request, handle, binding } = await spawnedOnce("call-stuck");
+      const slot = join(handle.runDirectory, "transcripts", request.slotId);
+      chmodSync(slot, 0o555);
+      try {
+        expect(await withdrawPiUndispatchedAttempt(binding, "call-stuck", 0, "code-reviewer"))
+          .toMatch(new RegExp(`^code-reviewer\\[0\\] cannot withdraw request ${request.requestId} attempt 1 claim safely: `));
+      } finally {
+        chmodSync(slot, 0o755);
+      }
+      expect(handle.readRequestAttempt(request)).toMatchObject({ ok: true, value: { kind: "live" } });
+    });
   });
 });

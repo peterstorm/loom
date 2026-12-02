@@ -2,6 +2,7 @@ import { renameSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseOrchestrationRunId, parseRequestId, type RequestId } from "../core/orchestration-contract";
 import { compareStrings } from "../core/ordering";
+import { HARNESS_LABEL, type Harness } from "../core/model-profiles";
 import { isRecord } from "../core/plain-record";
 import type { TaskIdentity } from "../core/spawn-task-text";
 import { ORCHESTRATION_RUNS_SUFFIX, parseSessionId, type SessionId } from "../machine/evidence";
@@ -32,17 +33,10 @@ export type SessionRunBinding = Readonly<RunDirectoryReference & {
  * harness it expects, so a registry Pi published can never authorize a Claude
  * Code hook, nor the reverse, even if the two ever shared a session id.
  */
-const SESSION_BINDING_HARNESSES = ["pi", "claude-code"] as const;
-export type SessionBindingHarness = (typeof SESSION_BINDING_HARNESSES)[number];
-
-/** The operator-facing name of each harness, used in every binding diagnostic. */
-export const HARNESS_LABEL: Readonly<Record<SessionBindingHarness, string>> = Object.freeze({
-  "pi": "Pi",
-  "claude-code": "Claude Code",
-});
+export type SessionBindingHarness = Harness;
 
 const isSessionBindingHarness = (raw: unknown): raw is SessionBindingHarness =>
-  (SESSION_BINDING_HARNESSES as readonly unknown[]).includes(raw);
+  typeof raw === "string" && Object.hasOwn(HARNESS_LABEL, raw);
 
 export type SessionRunBindingRegistry = Readonly<{
   schemaVersion: 1;
@@ -352,23 +346,19 @@ export function resolveIssuingRun(
 }
 
 /**
- * The one session binding whose run issued every one of `identities`, for a
- * shell that keeps the binding itself (Pi keys its review witnesses by it).
- *
- * Exactly one binding must list every request id AND have issued each one
- * under the exact context digest the task names. The digest is part of the
- * match, not a later check: request ids are not unique across runs (a legacy
- * panel request id is caller-chosen), so the digest is what tells two bound
- * runs issuing the same id apart. None or several matching bindings fail
- * closed. The decision is pure over its reads.
+ * Every session binding whose run issued every one of `identities`: each must
+ * list every request id AND have issued each one under the exact context
+ * digest the task names. The digest is part of the match, not a later check:
+ * request ids are not unique across runs (a legacy panel request id is
+ * caller-chosen), so the digest is what tells two bound runs issuing the same
+ * id apart. A read that fails is a failure, never a binding left out.
  */
-export function resolveIssuingSessionBinding(
+function issuingSessionBindings(
   reads: IssuingRunReads,
   identities: readonly TaskIdentity[],
   harness: SessionBindingHarness,
-): BindingResult<SessionRunBinding> {
-  const label = HARNESS_LABEL[harness];
-  if (identities.length === 0) return failed(`${label} session run resolution names no issued request`);
+): BindingResult<readonly SessionRunBinding[]> {
+  if (identities.length === 0) return failed(`${HARNESS_LABEL[harness]} session run resolution names no issued request`);
   const bindings = reads.bindings();
   if (!bindings.ok) return bindings;
   const issuing: SessionRunBinding[] = [];
@@ -380,57 +370,107 @@ export function resolveIssuingSessionBinding(
       candidate.requestId === identity.requestId && candidate.contextDigest === identity.contextDigest));
     if (issuedAll) issuing.push(binding);
   }
-  if (issuing.length === 1) return ok(issuing[0]);
-  return failed(issuing.length === 0
-    ? `no ${label} session run binding contains issued request/context authority ${describeIdentities(identities)}`
-    : `multiple ${label} session run bindings contain issued request/context authority ${describeIdentities(identities)}`);
+  return ok(Object.freeze(issuing));
+}
+
+const noIssuingBinding = (label: string, identities: readonly TaskIdentity[]): string =>
+  `no ${label} session run binding contains issued request/context authority ${describeIdentities(identities)}`;
+
+const severalIssuingBindings = (label: string, identities: readonly TaskIdentity[]): string =>
+  `multiple ${label} session run bindings contain issued request/context authority ${describeIdentities(identities)}`;
+
+/**
+ * The one session binding whose run issued every one of `identities`, for a
+ * shell that keeps the binding itself (Pi keys its review witnesses by it).
+ * None or several matching bindings fail closed. The decision is pure over
+ * its reads.
+ */
+export function resolveIssuingSessionBinding(
+  reads: IssuingRunReads,
+  identities: readonly TaskIdentity[],
+  harness: SessionBindingHarness,
+): BindingResult<SessionRunBinding> {
+  const issuing = issuingSessionBindings(reads, identities, harness);
+  if (!issuing.ok) return issuing;
+  const label = HARNESS_LABEL[harness];
+  if (issuing.value.length === 1) return ok(issuing.value[0]);
+  return failed(issuing.value.length === 0 ? noIssuingBinding(label, identities) : severalIssuingBindings(label, identities));
+}
+
+/**
+ * Which run issued a request, as a closed answer for a caller that must tell
+ * "no run issued it" apart from every other failure:
+ *  - `resolved`: the explicit run, or the one session binding that issued it;
+ *  - `unknown`: no binding of this session issued it;
+ *  - `ambiguous`: several did (request ids are not unique across runs), named;
+ *  - `unreadable`: the explicit pair is half set, or the registry or a bound
+ *    run cannot be read, so no run can be chosen.
+ */
+export type IssuingRunResolution =
+  | Readonly<{ kind: "resolved"; run: RunLocation }>
+  | Readonly<{ kind: "unknown"; message: string }>
+  | Readonly<{ kind: "ambiguous"; runs: readonly RunLocation[]; message: string }>
+  | Readonly<{ kind: "unreadable"; message: string }>;
+
+const unreadableRun = (message: string): IssuingRunResolution => Object.freeze({ kind: "unreadable" as const, message });
+
+/** The resolution `issuing` (the bound runs that issued the request) gives. */
+function resolutionOf(
+  issuing: readonly RunLocation[],
+  unknown: string,
+  ambiguous: string,
+): IssuingRunResolution {
+  if (issuing.length === 1) return Object.freeze({ kind: "resolved" as const, run: issuing[0] });
+  if (issuing.length === 0) return Object.freeze({ kind: "unknown" as const, message: unknown });
+  return Object.freeze({ kind: "ambiguous" as const, runs: Object.freeze([...issuing]), message: ambiguous });
+}
+
+/**
+ * `resolveIssuingRun` as an `IssuingRunResolution`: the same explicit-run
+ * precedence and the same digest-exact binding match, for a gate that lets
+ * only `unknown` — a spawn no run issued — pass and refuses every other
+ * failure (Claude's duplicate-spawn pre-check). Pure over its reads.
+ */
+export function classifyIssuingRun(
+  explicit: BindingResult<RunLocation | null>,
+  reads: IssuingRunReads,
+  identities: readonly TaskIdentity[],
+  harness: SessionBindingHarness,
+): IssuingRunResolution {
+  if (!explicit.ok) return unreadableRun(explicit.message);
+  if (explicit.value !== null) return Object.freeze({ kind: "resolved" as const, run: locationOf(explicit.value) });
+  const issuing = issuingSessionBindings(reads, identities, harness);
+  if (!issuing.ok) return unreadableRun(issuing.message);
+  const label = HARNESS_LABEL[harness];
+  return resolutionOf(issuing.value.map(locationOf), noIssuingBinding(label, identities), severalIssuingBindings(label, identities));
 }
 
 /**
  * Which run issued the request a `LOOM_REVIEW_REQUEST` marker names: the
  * id-only arm of run resolution (loom#258). A marker carries no context
  * digest — the text it stands for is recomposed from the run — so only the
- * request id can choose the run, and each way that choice can fail is its own
- * refusal:
- *  - `resolved`: the explicit run, or the one session binding listing the id;
- *  - `unknown`: no binding of this session lists the id;
- *  - `ambiguous`: several do (request ids are not unique across runs), named;
- *  - `unreadable`: the explicit pair is half set, or the registry cannot be read.
- */
-export type RequestIssuingRun =
-  | Readonly<{ kind: "resolved"; run: RunLocation }>
-  | Readonly<{ kind: "unknown"; message: string }>
-  | Readonly<{ kind: "ambiguous"; runs: readonly RunLocation[]; message: string }>
-  | Readonly<{ kind: "unreadable"; message: string }>;
-
-/**
- * Resolve the run that issued `requestId` (see `RequestIssuingRun`), with the
- * same precedence as `resolveIssuingRun`: an explicit run wins unchanged — the
- * expansion that opens it proves the request is issued there — and only
- * otherwise are the session's bindings read. Pure over its reads.
+ * request id can choose the run. Same precedence as `resolveIssuingRun`: an
+ * explicit run wins unchanged — the expansion that opens it proves the
+ * request is issued there — and only otherwise are the session's bindings
+ * read. Pure over its reads.
  */
 export function resolveRequestIssuingRun(
   explicit: BindingResult<RunLocation | null>,
   bindings: () => BindingResult<readonly SessionRunBinding[]>,
   requestId: RequestId,
   harness: SessionBindingHarness,
-): RequestIssuingRun {
-  if (!explicit.ok) return Object.freeze({ kind: "unreadable" as const, message: explicit.message });
+): IssuingRunResolution {
+  if (!explicit.ok) return unreadableRun(explicit.message);
   if (explicit.value !== null) return Object.freeze({ kind: "resolved" as const, run: locationOf(explicit.value) });
   const read = bindings();
-  if (!read.ok) return Object.freeze({ kind: "unreadable" as const, message: read.message });
+  if (!read.ok) return unreadableRun(read.message);
   const issuing = read.value.filter((binding) => binding.requestIds.includes(requestId)).map(locationOf);
   const label = HARNESS_LABEL[harness];
-  if (issuing.length === 1) return Object.freeze({ kind: "resolved" as const, run: issuing[0] });
-  if (issuing.length === 0) {
-    return Object.freeze({ kind: "unknown" as const, message: `no ${label} session run binding issued request ${requestId}` });
-  }
-  return Object.freeze({
-    kind: "ambiguous" as const,
-    runs: Object.freeze(issuing),
-    message: `${issuing.length} ${label} session run bindings issued request ${requestId}: ` +
-      issuing.map(({ runDirectory }) => runDirectory).join(", "),
-  });
+  return resolutionOf(
+    issuing,
+    `no ${label} session run binding issued request ${requestId}`,
+    `${issuing.length} ${label} session run bindings issued request ${requestId}: ${issuing.map(({ runDirectory }) => runDirectory).join(", ")}`,
+  );
 }
 
 /** The production `issuedIdentities` read: the run's reserved requests. */

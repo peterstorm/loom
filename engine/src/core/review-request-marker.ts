@@ -25,7 +25,8 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 import { match } from "ts-pattern";
-import { licensedAppendixKind } from "./issued-request-task";
+import { licensedAppendixKind, type RunObservedRetryAppendixKind } from "./issued-request-task";
+import type { Harness } from "./model-profiles";
 import { canonicalRecord, parseRequestId } from "./orchestration-contract";
 import type { AgentRequestAuthority, RequestId } from "./orchestration-contract";
 
@@ -82,19 +83,25 @@ export function renderReviewRequestMarker(requestId: RequestId): string {
  * security-verifier retry cannot: its diagnostic is a decision under state a
  * spawn boundary may not re-read, so only its frame is knowable there, and its
  * text keeps travelling in full.
+ *
+ * A licence names the appendix the spawn boundary must observe to recompose
+ * the text: `null` for attempt 1, which carries none, else the run-observed
+ * appendix the retry's program licenses. A frame-only appendix is never
+ * licensed, so an expansion never meets one.
  */
 export type ReviewRequestMarkerLicense =
-  | Readonly<{ kind: "licensed" }>
+  | Readonly<{ kind: "licensed"; appendix: RunObservedRetryAppendixKind | null }>
   | Readonly<{ kind: "unlicensed"; reason: string }>;
 
-const LICENSED: ReviewRequestMarkerLicense = canonicalRecord({ kind: "licensed" as const });
+const licensed = (appendix: RunObservedRetryAppendixKind | null): ReviewRequestMarkerLicense =>
+  canonicalRecord({ kind: "licensed" as const, appendix });
 
 export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): ReviewRequestMarkerLicense {
-  if (authority.attempt === 1) return LICENSED;
+  if (authority.attempt === 1) return licensed(null);
   const unlicensed = (why: string): ReviewRequestMarkerLicense =>
     canonicalRecord({ kind: "unlicensed" as const, reason: `request ${authority.requestId} (attempt 2) ${why}` });
   return match(licensedAppendixKind(authority))
-    .with("wave-reviewer-retry", "refutation-retry", "standalone-retry", () => LICENSED)
+    .with("wave-reviewer-retry", "refutation-retry", "standalone-retry", (appendix) => licensed(appendix))
     .with("spec-check-retry", "security-verifier-retry", (license) =>
       unlicensed(`carries a ${license} appendix whose diagnostic a spawn boundary cannot re-read`))
     .with(null, () => unlicensed("belongs to a program that licenses no retry"))
@@ -102,13 +109,12 @@ export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): Re
 }
 
 /**
- * The parent harnesses whose spawn boundary expands the marker. Empty until a
- * harness ships its expansion (loom#258 slices 3 and 4): a marker printed to a
- * parent that cannot expand it would reach the child as its whole task.
+ * The parent harnesses whose spawn boundary expands the marker. A harness
+ * joins only once its spawn boundary calls `expandReviewRequest`: a marker
+ * printed to a parent that cannot expand it would reach the child as its whole
+ * task.
  */
-export type ReviewRequestExpandingHarness = "pi" | "claude-code";
-export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<ReviewRequestExpandingHarness> =
-  new Set<ReviewRequestExpandingHarness>();
+export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<Harness> = new Set<Harness>();
 
 /**
  * The emitted requests with each licensed request's task replaced by its
@@ -118,8 +124,8 @@ export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<ReviewRequestExpand
  */
 export function projectReviewRequestMarkers<R extends Readonly<{ authority: AgentRequestAuthority; task: string }>>(
   requests: readonly R[],
-  parent: ReviewRequestExpandingHarness | null,
-  expanders: ReadonlySet<ReviewRequestExpandingHarness>,
+  parent: Harness | null,
+  expanders: ReadonlySet<Harness>,
 ): readonly R[] {
   if (parent === null || !expanders.has(parent)) return requests;
   return Object.freeze(requests.map((request) =>

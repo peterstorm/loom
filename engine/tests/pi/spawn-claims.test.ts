@@ -54,6 +54,10 @@ import type { SessionRunBinding } from "../../src/orchestration/session-run-bind
 import { value } from "../fixtures/parse-result";
 import { agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
+import { parseAttemptSpawn } from "../../src/core/request-attempt";
+
+/** A Pi child, minted through the one parser production uses. */
+const piChild = (nativeId: string) => value(parseAttemptSpawn("pi", nativeId));
 
 const sessionId = sessionIdOf("spawn-claims-session");
 const pointer = { directory: "/state", pointerName: "p", registryName: "r", target: "/graph.json" } as unknown as SessionTaskGraphPointerBinding;
@@ -62,7 +66,7 @@ const witnessRun = { runId: "run.spawn-claims", runsRoot: "/runs", runDirectory:
 const attemptClaim = (requestId: string): PiAttemptClaim => ({
   binding: witnessRun,
   request: agentRequestAuthority("run.spawn-claims", { requestId }),
-  spawn: { harness: "pi", nativeId: `pi-${requestId}` },
+  spawn: piChild(`pi-${requestId}`),
 });
 const ATTEMPT = attemptClaim("request:reviewer:1");
 const rosterId = (slot: number): AgentId => agentIdOf(`pi-spawn-claims-${slot}`);
@@ -192,7 +196,7 @@ describe("the ledger is total", () => {
 
   it("refuses a second attempt claim of one request, so one withdrawal can never discharge two claims", () => {
     const claimed = value(claimRequestAttempt(NO_SPAWN_CLAIMS, ATTEMPT));
-    expect(claimRequestAttempt(claimed, { ...ATTEMPT, spawn: { harness: "pi", nativeId: "pi-other" } })).toEqual({
+    expect(claimRequestAttempt(claimed, { ...ATTEMPT, spawn: piChild("pi-other") })).toEqual({
       ok: false,
       error: "spawn batch already holds a claimed attempt of request request:reviewer:1",
     });

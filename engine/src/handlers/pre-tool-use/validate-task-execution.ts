@@ -12,7 +12,8 @@
  *
  * Before any veto or reservation it refuses a duplicate spawn (loom#258): a
  * prompt naming an issued request that already has a live, captured or
- * rejected attempt (`claudeDuplicateSpawnRefusal`).
+ * rejected attempt, or whose issuing run or attempt cannot be read
+ * (`claudeDuplicateSpawnRefusal`).
  */
 
 import { preToolUseRewriteResult, type HookHandler, type HookResult } from "../../types";
@@ -54,9 +55,11 @@ export function createValidateTaskExecutionHandler(
     const expanded = expansion.kind === "expanded" ? expansion : null;
     const toolInput = expanded?.toolInput ?? input.tool_input;
 
+    // A refusal and an unanswerable question block alike: either way the spawn
+    // may be a second child of an attempt that already has one.
     const duplicate = claudeDuplicateSpawnRefusal(claudeRunContext(input.session_id), promptOf(toolInput));
-    if (!duplicate.ok) return { kind: "block", message: `validate-task-execution: BLOCKED: ${duplicate.message}` };
-    if (duplicate.value !== null) return { kind: "block", message: `validate-task-execution: BLOCKED: ${duplicate.value}` };
+    const refusal = duplicate.ok ? duplicate.value : duplicate.message;
+    if (refusal !== null) return { kind: "block", message: `validate-task-execution: BLOCKED: ${refusal}` };
 
     const veto = await firstSpawnVeto({ "spawn-request": stdin, "expanded-brief": expanded?.stdin ?? stdin }, vetoes);
     if (veto !== null) return veto;

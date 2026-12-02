@@ -33,13 +33,15 @@
  * agent — is `unbound`.
  */
 
+import { match } from "ts-pattern";
 import { subagentDir } from "../config";
 import { parseIssuedTaskIdentity, type TaskIdentity } from "../core/spawn-task-text";
 import { parseSessionId } from "../machine/evidence";
-import { decideSpawnAttempt, describeDuplicateSpawn, PROSPECTIVE_SPAWN } from "../core/request-attempt";
+import { PROSPECTIVE_SPAWN } from "../core/request-attempt";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "./harness-capture-runtime";
-import { inspectRunDirectoryEntry, openRegisteredRunDirectory } from "./run-directory-handle";
+import { inspectRunDirectoryEntry, judgeSpawn, openRegisteredRunDirectory } from "./run-directory-handle";
 import {
+  classifyIssuingRun,
   explicitRun,
   failed,
   ok,
@@ -148,10 +150,14 @@ export function resolveClaudeSpawnRun(
  * claim could only refuse to correlate a child already running. It judges a
  * prospective spawn, which is never a re-observation.
  *
- * Only the duplicate question is asked here: a prompt with no markers, or one
- * whose run or request does not resolve, proceeds, and the correlator boundary
- * keeps refusing it as it always has. A run that resolved but cannot be read
- * is a failure: whether the request is spawned is then unknown.
+ * Only the duplicate question is asked here, and only a spawn no run issued
+ * proceeds unjudged: a prompt with no bound markers, markers no session
+ * binding issued, or an explicit run that issued no such request. Every other
+ * way the question cannot be answered — a half-set explicit pair, an
+ * unreadable binding registry or run, two bindings that both issued it — is a
+ * failure, which the PreToolUse gate turns into a block: whether the request
+ * is already spawned is then unknown, and admitting it would let the second
+ * child start before the correlator claim could refuse it.
  */
 export function claudeDuplicateSpawnRefusal(
   context: ClaudeRunContext,
@@ -159,18 +165,35 @@ export function claudeDuplicateSpawnRefusal(
 ): BindingResult<string | null> {
   const identity = parseIssuedTaskIdentity(prompt);
   if (identity.kind !== "bound") return ok(null);
-  const run = resolveClaudeSpawnRun(context, identity);
-  if (!run.ok) return ok(null);
-  const opened = openRegisteredRunDirectory(run.value.runsRoot, run.value.runDirectory);
-  if (!opened.ok) return failed(opened.error.message);
+  const issuing = classifyIssuingRun(
+    explicitRun(context, "claude-code"),
+    { bindings: () => sessionBindings(context), issuedIdentities: readIssuedIdentities },
+    [identity],
+    "claude-code",
+  );
+  return match(issuing)
+    .with({ kind: "unknown" }, () => ok(null))
+    .with({ kind: "ambiguous" }, { kind: "unreadable" }, ({ message }) => unjudged(identity, message))
+    .with({ kind: "resolved" }, ({ run }) => judgeClaudeSpawn(run, identity))
+    .exhaustive();
+}
+
+/** The one failure of a spawn whose duplicate question cannot be answered. */
+const unjudged = (identity: TaskIdentity, cause: string): BindingResult<never> =>
+  failed(`cannot tell whether issued request ${identity.requestId} is already spawned: ${cause}`);
+
+/** The duplicate refusal of `identity`'s prospective spawn in `run`, or null
+ *  when the run did not issue it or the spawn is admitted. */
+function judgeClaudeSpawn(run: RunLocation, identity: TaskIdentity): BindingResult<string | null> {
+  const opened = openRegisteredRunDirectory(run.runsRoot, run.runDirectory);
+  if (!opened.ok) return unjudged(identity, opened.error.message);
   const issued = opened.value.readIssuedRequests();
-  if (!issued.ok) return failed(issued.error.message);
+  if (!issued.ok) return unjudged(identity, issued.error.message);
   const request = issued.value.find(({ requestId }) => requestId === identity.requestId);
   if (request === undefined) return ok(null);
-  const attempt = opened.value.readRequestAttempt(request);
-  if (!attempt.ok) return failed(attempt.error.message);
-  const decision = decideSpawnAttempt(attempt.value, PROSPECTIVE_SPAWN);
-  return ok(decision.kind === "refused" ? describeDuplicateSpawn(request, decision.duplicate) : null);
+  const judged = judgeSpawn(opened.value, request, PROSPECTIVE_SPAWN);
+  if (!judged.ok) return failed(judged.error);
+  return ok(judged.value.kind === "refused" ? judged.value.message : null);
 }
 
 /** Does this bound run hold a Claude correlator for `nativeId`? Absent runs hold nothing. */

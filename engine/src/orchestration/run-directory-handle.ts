@@ -20,10 +20,13 @@
  *   blobs/<section-digest>             immutable section bytes, stored once per digest
  *   transcripts/<slot>/attempt-<n>.raw exact harness bytes
  *   transcripts/<slot>/attempt-<n>.rejected immutable terminal capture refusal
- *   transcripts/<slot>/attempt-<n>.spawned the one child that claimed the attempt
- *                                      (loom#258: a second spawn is refused; a child
- *                                      withdraws it only when it never received its task
- *                                      or ended without a capture or a tombstone)
+ *   transcripts/<slot>/attempt-<n>.spawned the last child that claimed the attempt, live
+ *                                      or withdrawn (loom#258: a second spawn of a live,
+ *                                      captured or rejected attempt is refused; a child
+ *                                      withdraws only when it never received its task or
+ *                                      ended without a capture or a tombstone; the claim
+ *                                      is replaced by the next spawn, never erased, and
+ *                                      only its child's result is captured)
  *   receipts/<effect-id>.json          typed effect/publication receipts
  *   artifacts/...                      domain artifacts and final outputs
  *
@@ -59,13 +62,18 @@ import {
   type OrchestrationRunId,
 } from "../core/orchestration-contract";
 import { captureKey, type CaptureKey } from "../core/harness-capture";
+import { match } from "ts-pattern";
 import {
+  decideClaimWithdrawal,
   decideSpawnAttempt,
-  describeDuplicateSpawn,
+  describeAttemptChild,
   observedSpawn,
-  sameSpawn,
+  parseAttemptSpawn,
   type AttemptSpawn,
+  type ClaimWithdrawal,
   type RequestAttemptState,
+  type SpawnAttemptDecision,
+  type SpawnObservation,
 } from "../core/request-attempt";
 import { parseSemanticAttempt } from "../core/implementation-completion";
 import { canonicalJson, parseJsonValue } from "../core/review-packet";
@@ -85,9 +93,9 @@ import {
   publishStagedRunFile,
   readRunBytesNoFollow,
   readRunFileNoFollow,
-  removeDirectoryRegularFileNoFollow,
   removeRunFileNoFollow,
   withAnchoredDirectoryLock,
+  writeDirectoryFileAtomicNoFollow,
   writeDirectoryFileExclusiveNoFollow,
   writeRunBytesExclusiveNoFollow,
   writeRunFileExclusiveNoFollow,
@@ -555,15 +563,18 @@ export interface RunDirHandle {
   /** Atomically mark one attempt terminally rejected; fails if bytes already landed. */
   rejectCapture(authority: AgentRequestAuthority, diagnostic?: string): Promise<DomainResult<CaptureKey, RunDirectoryError>>;
   readCaptureRejection(authority: AgentRequestAuthority): DomainResult<string | null, RunDirectoryError>;
-  /** What the run holds for one issued request attempt: unspawned, live (the
-   *  child that claimed it), captured or terminally rejected (loom#258). */
+  /** What the run holds for one issued request attempt: unspawned, live or
+   *  withdrawn (the last child that claimed it), captured or terminally
+   *  rejected (loom#258). A slot holding both a transcript and a tombstone is
+   *  corrupt and refused. */
   readRequestAttempt(authority: AgentRequestAuthority): DomainResult<RequestAttemptState, RunDirectoryError>;
   /**
    * Record that a harness-native child answers one issued request, claiming its
    * attempt first: the one seam every harness registers a spawned attempt
    * through. A byte-identical replay of a recorded correlator, or the same
    * child seen again, is idempotent; a second child of a live, captured or
-   * terminally rejected attempt is refused as a duplicate spawn.
+   * terminally rejected attempt is refused as a duplicate spawn; a child of a
+   * withdrawn attempt supersedes the child that withdrew.
    */
   recordHarnessCorrelator(
     binding: HarnessCorrelatorInput,
@@ -578,10 +589,11 @@ export interface RunDirHandle {
    * rolled back after recording its correlators, or a Pi launcher proved it
    * refused before the Task prompt), or it ended and its capture failed
    * retriably, landing neither bytes nor a tombstone (`captureHarnessResult`).
-   * Only that exact claim on an unsettled attempt is withdrawn: a
-   * captured or rejected attempt, or another child's claim, is refused, and an
-   * absent claim is already withdrawn. The correlator itself stays, so the
-   * ended child's final can still be re-observed; capture stays first-writer-wins.
+   * The decision is `decideClaimWithdrawal`'s: only the live holder's own
+   * claim is withdrawn, and it is kept as `withdrawn`, naming the child, so a
+   * re-spawn supersedes it and capture refuses its result from then on. An
+   * attempt with no live claim, or a settled one, has nothing to withdraw and
+   * succeeds unchanged; another child's live claim is refused.
    */
   withdrawAttemptClaim(
     authority: AgentRequestAuthority,
@@ -1737,8 +1749,9 @@ function recordHarnessCorrelatorOperation(directory: string): RunDirHandle["reco
     // and without the attempt claim, so a run that predates claims replays too.
     const recorded = recordedCorrelator(path, body);
     if (recorded !== "absent") return recorded === "identical" ? success(parsed.value) : recorded;
-    const spawn: AttemptSpawn = Object.freeze({ harness: parsed.value.harness, nativeId: parsed.value.nativeId });
-    const attempt = await claimAttempt(directory, reserved.value, spawn);
+    const spawn = parseAttemptSpawn(parsed.value.harness, parsed.value.nativeId);
+    if (!spawn.ok) return failure("correlator", spawn.error);
+    const attempt = await claimAttempt(directory, reserved.value, spawn.value);
     if (!attempt.ok) return attempt;
     const claimed = claimIdempotentWrite(path, body, "correlator",
       (cause) => `cannot record harness correlator: ${cause}`,
@@ -1766,54 +1779,90 @@ function recordedCorrelator(path: string, body: string): "absent" | "identical" 
 /** The attempt claim file of one attempt, beside its transcript and tombstone. */
 const attemptClaimName = (attempt: AgentRequestAuthority["attempt"]): string => `attempt-${attempt}.spawned`;
 
-/** One attempt claim's stored body: the request it answers and its child. */
-const attemptClaimBody = (requestId: AgentRequestAuthority["requestId"], spawn: AttemptSpawn): string =>
-  JSON.stringify(canonicalRecord({ requestId, harness: spawn.harness, nativeId: spawn.nativeId }));
+/**
+ * One attempt claim as stored: the request it answers, its child, and whether
+ * that child still stands for the attempt (`live`) or withdrew (`withdrawn`).
+ * A claim is replaced, never erased, so the last child that claimed an attempt
+ * stays named until another claims it.
+ */
+type StoredAttemptClaim = Readonly<{ spawn: AttemptSpawn; standing: "live" | "withdrawn" }>;
 
-function parseAttemptClaim(raw: unknown, requestId: AgentRequestAuthority["requestId"]): DomainResult<AttemptSpawn, RunDirectoryError> {
-  if (!hasExactPlainKeys(raw, ["requestId", "harness", "nativeId"]) || raw["requestId"] !== requestId ||
-      (raw["harness"] !== "pi" && raw["harness"] !== "claude") || !isNonEmptyString(raw["nativeId"])) {
-    return failure("attempt", `attempt claim for request ${requestId} is malformed or belongs to different authority`);
+const attemptClaimBody = (requestId: AgentRequestAuthority["requestId"], claim: StoredAttemptClaim): string =>
+  JSON.stringify(canonicalRecord({
+    requestId,
+    harness: claim.spawn.harness,
+    nativeId: claim.spawn.nativeId,
+    standing: claim.standing,
+  }));
+
+/** Parse one stored attempt claim; a claim of another request, or of any other shape, is refused. */
+function parseAttemptClaim(raw: unknown, requestId: AgentRequestAuthority["requestId"]): DomainResult<StoredAttemptClaim, RunDirectoryError> {
+  const refused = (): DomainResult<never, RunDirectoryError> =>
+    failure("attempt", `attempt claim for request ${requestId} is malformed or belongs to different authority`);
+  if (!hasExactPlainKeys(raw, ["requestId", "harness", "nativeId", "standing"]) || raw["requestId"] !== requestId) return refused();
+  const standing = raw["standing"];
+  if (standing !== "live" && standing !== "withdrawn") return refused();
+  const spawn = parseAttemptSpawn(raw["harness"], raw["nativeId"]);
+  return spawn.ok ? success(Object.freeze({ spawn: spawn.value, standing })) : refused();
+}
+
+/** Read and parse the attempt claim file `name` inside an open slot directory. */
+function readAttemptClaim(
+  slotDirectory: AnchoredDirectory,
+  name: string,
+  requestId: AgentRequestAuthority["requestId"],
+): DomainResult<StoredAttemptClaim, RunDirectoryError> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readDirectoryFileNoFollow(slotDirectory, name).toString("utf8"));
+  } catch (error) {
+    return failure("attempt", `attempt claim for request ${requestId} cannot be read: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return success(Object.freeze({ harness: raw["harness"], nativeId: raw["nativeId"] }));
+  return parseAttemptClaim(raw, requestId);
 }
 
 /**
- * What one transcript slot holds for `request`'s attempt, read inside an open
- * slot directory: its transcript (captured), its tombstone (rejected), its
- * claim (live), or none of them. A captured or rejected attempt keeps the
- * child that claimed it, when one did.
+ * What one transcript slot holds for `request`'s attempt, parsed inside an
+ * open slot directory: its transcript (captured), its tombstone (rejected),
+ * its claim (live or withdrawn), or none of them. A captured or rejected
+ * attempt keeps the last child that claimed it, when one did. A transcript and
+ * a tombstone together are corrupt — capture and rejection exclude each other
+ * under the capture lock — and are refused, never resolved by precedence.
  */
-function attemptStateIn(slotDirectory: AnchoredDirectory, request: AgentRequestAuthority): RequestAttemptState {
+function attemptStateIn(slotDirectory: AnchoredDirectory, request: AgentRequestAuthority): DomainResult<RequestAttemptState, RunDirectoryError> {
+  const subject = `request ${request.requestId} attempt ${request.attempt}`;
   const names = new Set(listDirectoryNamesNoFollow(slotDirectory));
   const claimName = attemptClaimName(request.attempt);
-  let spawn: AttemptSpawn | null = null;
-  if (names.has(claimName)) {
-    const parsed = parseAttemptClaim(
-      JSON.parse(readDirectoryFileNoFollow(slotDirectory, claimName).toString("utf8")) as unknown,
-      request.requestId,
-    );
-    if (!parsed.ok) throw new Error(parsed.error.message);
-    spawn = parsed.value;
-  }
-  if (names.has(`attempt-${request.attempt}.raw`)) return Object.freeze({ kind: "captured", spawn });
+  const claim = names.has(claimName) ? readAttemptClaim(slotDirectory, claimName, request.requestId) : null;
+  if (claim !== null && !claim.ok) return claim;
+  const spawn = claim === null ? null : claim.value.spawn;
+  const captured = names.has(`attempt-${request.attempt}.raw`);
   const rejectionName = `attempt-${request.attempt}.rejected`;
-  if (names.has(rejectionName)) {
-    const marker = readCaptureRejectionMarker(slotDirectory, rejectionName);
-    if (!marker.ok || marker.value.requestId !== request.requestId) {
-      throw new Error(marker.ok ? "capture rejection marker belongs to different authority" : marker.error.message);
-    }
-    return Object.freeze({ kind: "rejected", spawn, diagnostic: marker.value.diagnostic });
+  const rejected = names.has(rejectionName);
+  if (captured && rejected) {
+    return failure("attempt", `${subject} holds both a captured transcript and a capture rejection; the slot is corrupt`);
   }
-  return spawn === null ? Object.freeze({ kind: "unspawned" }) : Object.freeze({ kind: "live", spawn });
+  if (captured) return success(Object.freeze({ kind: "captured", spawn }));
+  if (rejected) {
+    const marker = readCaptureRejectionMarker(slotDirectory, rejectionName);
+    if (!marker.ok) return failure("attempt", marker.error.message);
+    if (marker.value.requestId !== request.requestId) {
+      return failure("attempt", `${subject} capture rejection marker belongs to different authority`);
+    }
+    return success(Object.freeze({ kind: "rejected", spawn, diagnostic: marker.value.diagnostic }));
+  }
+  if (claim === null) return success(Object.freeze({ kind: "unspawned" }));
+  return success(Object.freeze({ kind: claim.value.standing, spawn: claim.value.spawn }));
 }
 
 /**
  * Claim `request`'s attempt for `spawn` under the capture lock — the lock
  * capture and rejection take — so a claim, a capture and a tombstone of one
- * slot are serialized. The decision is `decideSpawnAttempt`'s: the first
- * child claims (an exclusive write, never check-then-insert), the same child
- * again is a re-observation, and any other child is a refused duplicate.
+ * slot are serialized. The decision is `decideSpawnAttempt`'s: an unspawned
+ * attempt is claimed by an exclusive write (never check-then-insert), a
+ * withdrawn one by an atomic replacement that supersedes the child that
+ * withdrew, the same child again is a re-observation, and any other child is a
+ * refused duplicate.
  */
 async function claimAttempt(
   directory: string,
@@ -1822,11 +1871,14 @@ async function claimAttempt(
 ): Promise<DomainResult<void, RunDirectoryError>> {
   const labels = { anchor: "attempt claim", failure: `cannot claim request ${request.requestId} attempt ${request.attempt} safely` };
   return withLockedAttemptSlot(directory, request, labels, (slotDirectory) => {
-    const decision = decideSpawnAttempt(attemptStateIn(slotDirectory, request), observedSpawn(spawn));
-    if (decision.kind === "refused") return failure("attempt", describeDuplicateSpawn(request, decision.duplicate));
-    if (decision.kind === "admit") {
-      writeDirectoryFileExclusiveNoFollow(slotDirectory, attemptClaimName(request.attempt), attemptClaimBody(request.requestId, spawn));
-    }
+    const state = attemptStateIn(slotDirectory, request);
+    if (!state.ok) return state;
+    const decision = decideSpawnAttempt(request, state.value, observedSpawn(spawn));
+    if (decision.kind === "refused") return failure("attempt", decision.message);
+    if (decision.kind === "re-observed") return success(undefined);
+    const body = attemptClaimBody(request.requestId, { spawn, standing: "live" });
+    if (state.value.kind === "withdrawn") writeDirectoryFileAtomicNoFollow(slotDirectory, attemptClaimName(request.attempt), body);
+    else writeDirectoryFileExclusiveNoFollow(slotDirectory, attemptClaimName(request.attempt), body);
     return success(undefined);
   });
 }
@@ -1859,11 +1911,11 @@ function readRequestAttemptOperation(runId: OrchestrationRunId, directory: strin
     if (supplied.value === null) return failure("request", "internal attempt reservation resolution failed");
     const request = supplied.value;
     try {
-      return success(withOwnedAnchor(
+      return withOwnedAnchor(
         () => openDirectoryNoFollow(join(directory, TRANSCRIPTS, request.slotId)),
         `attempt read for ${request.slotId}`,
         (slotDirectory) => attemptStateIn(slotDirectory, request),
-      ));
+      );
     } catch (error) {
       return failure("attempt", `cannot read request ${request.requestId} attempt ${request.attempt} safely: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1888,17 +1940,41 @@ function withdrawAttemptClaimOperation(runId: OrchestrationRunId, directory: str
     };
     return withLockedAttemptSlot(directory, request, labels, (slotDirectory) => {
       const state = attemptStateIn(slotDirectory, request);
-      if (state.kind === "unspawned") return success(undefined);
-      if (state.kind !== "live") {
-        return failure("attempt", `request ${request.requestId} attempt ${request.attempt} is ${state.kind}; a settled attempt keeps its claim`);
-      }
-      if (!sameSpawn(state.spawn, spawn)) {
-        return failure("attempt", `request ${request.requestId} attempt ${request.attempt} is claimed by ${state.spawn.harness} child ${state.spawn.nativeId}, not ${spawn.harness} child ${spawn.nativeId}`);
-      }
-      removeDirectoryRegularFileNoFollow(slotDirectory, attemptClaimName(request.attempt));
-      return success(undefined);
+      if (!state.ok) return state;
+      return match<ClaimWithdrawal, DomainResult<void, RunDirectoryError>>(decideClaimWithdrawal(state.value, spawn))
+        // Nothing withheld: the attempt already admits a spawn, or is settled
+        // and its claim stays as the record of the child that settled it.
+        .with({ kind: "already-open" }, { kind: "settled" }, () => success(undefined))
+        .with({ kind: "held-by-other" }, ({ holder }) => failure("attempt",
+          `request ${request.requestId} attempt ${request.attempt} is claimed by ${describeAttemptChild(holder)}, ` +
+          `not ${describeAttemptChild(spawn)}; no child withdraws another's claim`))
+        .with({ kind: "withdraw" }, () => {
+          writeDirectoryFileAtomicNoFollow(slotDirectory, attemptClaimName(request.attempt),
+            attemptClaimBody(request.requestId, { spawn, standing: "withdrawn" }));
+          return success(undefined);
+        })
+        .exhaustive();
     });
   };
+}
+
+/**
+ * Judge one spawn of `request` against what its run holds: the one read every
+ * read-only spawn gate makes (Claude's PreToolUse check, Pi's admission pass,
+ * the `LOOM_REVIEW_REQUEST` expansion), so they share one decision, one
+ * wording and one failed-read policy. A failure means whether the attempt is
+ * already spawned is unknown, and every caller refuses the spawn on it.
+ */
+export function judgeSpawn(
+  handle: Pick<RunDirHandle, "readRequestAttempt">,
+  request: AgentRequestAuthority,
+  observation: SpawnObservation,
+): DomainResult<SpawnAttemptDecision, string> {
+  const attempt = handle.readRequestAttempt(request);
+  if (!attempt.ok) {
+    return { ok: false, error: `cannot tell whether issued request ${request.requestId} attempt ${request.attempt} is already spawned: ${attempt.error.message}` };
+  }
+  return { ok: true, value: decideSpawnAttempt(request, attempt.value, observation) };
 }
 
 function readHarnessCorrelatorOperation(directory: string): RunDirHandle["readHarnessCorrelator"] {

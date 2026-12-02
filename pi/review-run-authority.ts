@@ -30,7 +30,7 @@ import {
   terminalizeCaptureRejection,
   type CorrelatedRequestResolution,
 } from "../engine/src/orchestration/harness-capture-runtime";
-import { openRegisteredRunDirectory, type RunDirHandle } from "../engine/src/orchestration/run-directory-handle";
+import { judgeSpawn, openRegisteredRunDirectory, type RunDirHandle } from "../engine/src/orchestration/run-directory-handle";
 import {
   observeIssuedRetryAppendix,
   parseRegisteredFacadeProgram,
@@ -56,7 +56,7 @@ import {
   type SessionRunBinding,
 } from "../engine/src/orchestration/session-run-bindings";
 import { captureKey } from "../engine/src/core/harness-capture";
-import { decideSpawnAttempt, describeDuplicateSpawn, observedSpawn, type AttemptSpawn } from "../engine/src/core/request-attempt";
+import { observedSpawn, parseAttemptSpawn, type AttemptSpawn } from "../engine/src/core/request-attempt";
 import type { PiAttemptClaim } from "./spawn-claims";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
 import type {
@@ -483,15 +483,15 @@ export async function recordPiSpawnCorrelators(
     if (request.contextDigest !== markers.contextDigest) {
       throw new Error(`issued request ${exactRequestId} context digest does not match the Pi spawn marker`);
     }
-    const rosterId = rosterIds[index];
-    if (rosterId === undefined) throw new Error(`Pi spawn item ${index + 1} has no native correlator`);
+    const child = parseAttemptSpawn("pi", rosterIds[index]);
+    if (!child.ok) throw new Error(`Pi spawn item ${index + 1} has no native correlator: ${child.error}`);
+    const spawn = child.value;
     // A live attempt of this request (another tool call's child, or a Claude
-    // child) is a duplicate spawn, refused before any correlator is written.
-    const spawn: AttemptSpawn = Object.freeze({ harness: "pi", nativeId: rosterId });
-    const attempt = handle.readRequestAttempt(request);
-    if (!attempt.ok) throw new Error(attempt.error.message);
-    const decision = decideSpawnAttempt(attempt.value, observedSpawn(spawn));
-    if (decision.kind === "refused") throw new Error(describeDuplicateSpawn(request, decision.duplicate));
+    // child) is a duplicate spawn, refused before any correlator is written;
+    // an attempt whose state cannot be read is refused the same way.
+    const judged = judgeSpawn(handle, request, observedSpawn(spawn));
+    if (!judged.ok) throw new Error(judged.error);
+    if (judged.value.kind === "refused") throw new Error(judged.value.message);
     // Emission admission already authenticated this exact task's issuance
     // markers and descriptor. Re-rendering through the durable fallback here
     // could erase a descriptor selected by an explicit transport-route adapter;
@@ -710,10 +710,8 @@ export async function withdrawPiUndispatchedAttempt(
   if (!correlation.ok) {
     return `cannot withdraw the attempt claim of ${agentType}[${resultIndex}]: ${describeCaptureFailure(correlation.outcome)}`;
   }
-  const withdrawn = await correlation.value.handle.withdrawAttemptClaim(correlation.value.request, Object.freeze({
-    harness: "pi" as const,
-    nativeId: piSpawnRosterId(toolCallId, resultIndex, agentType),
-  }));
+  const { handle, request, child } = correlation.value;
+  const withdrawn = await handle.withdrawAttemptClaim(request, child);
   return withdrawn.ok ? null : `${agentType}[${resultIndex}] ${withdrawn.error.message}`;
 }
 

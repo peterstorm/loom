@@ -11,34 +11,35 @@
  * context packet and the run's durable rejection records. No copy is trusted,
  * because no copy exists.
  *
- * The expansion answers for both harnesses, so each refusal is decided once:
+ * The expansion answers for every harness that expands the marker, so each
+ * refusal is decided once:
  *
  *  1. `malformed` — the task claims the marker but is not exactly one;
  *  2. `unknown` — no bound run issued the id (or the explicit run did not);
  *  3. `ambiguous` — several bound runs issued it; each is named;
  *  4. `unresolvable` — the session's bindings or the explicit run pair cannot
  *     be read, so no run can be chosen;
- *  5. `unsettled` — the request's run, authority, packet or rejection record
- *     cannot be read, so its text cannot be recomposed;
+ *  5. `unsettled` — the request's run, authority, attempt, packet or rejection
+ *     record cannot be read, or its text cannot be rendered from them;
  *  6. `duplicate` — the request already has a live, captured or terminally
- *     rejected attempt (the Request Attempt Claim, `core/request-attempt.ts`);
+ *     rejected attempt (the Request Attempt Claim, `judgeSpawn`);
  *  7. `agent-mismatch` — the spawn names an agent other than the request's role;
  *  8. `unlicensed` — a retry whose appendix words a spawn boundary cannot
  *     re-read (spec-check, security verifier), so its text never travels as a
  *     marker;
  *  9. `incoherent` — the recomposed text's own authority markers do not bind
- *     the named request and its context digest.
+ *     the named request and its context digest (`incoherentRecomposition`).
  *
- * Shell: it opens the run and reads it, and never writes. The harnesses map an
- * expansion to their own wire shape (loom#258 slices 3 and 4).
+ * Shell: it opens the run and reads it, and never writes. Each harness maps an
+ * expansion to its own wire shape.
  */
 import { match } from "ts-pattern";
-import type { AgentRequestAuthority, RequestId } from "../../../core/orchestration-contract";
-import { decideSpawnAttempt, describeDuplicateSpawn, PROSPECTIVE_SPAWN, type DuplicateSpawn } from "../../../core/request-attempt";
+import type { AgentRequestAuthority, DomainResult, RequestId } from "../../../core/orchestration-contract";
+import { PROSPECTIVE_SPAWN, type DuplicateSpawn } from "../../../core/request-attempt";
 import { parseReviewRequestMarker, reviewRequestMarkerLicense } from "../../../core/review-request-marker";
 import { parseIssuedTaskIdentity } from "../../../core/spawn-task-text";
 import type { RetryAppendix } from "../../../core/issued-request-task";
-import { openRegisteredRunDirectory, type RunDirHandle } from "../../../orchestration/run-directory-handle";
+import { judgeSpawn, openRegisteredRunDirectory, type RunDirHandle } from "../../../orchestration/run-directory-handle";
 import {
   resolveRequestIssuingRun,
   type BindingResult,
@@ -47,7 +48,7 @@ import {
   type SessionRunBinding,
 } from "../../../orchestration/session-run-bindings";
 import { stripNamespace } from "../../../utils/strip-namespace";
-import { observeIssuedRetryAppendix } from "./retry-appendix-observation";
+import { observeRunRetryAppendix } from "./retry-appendix-observation";
 import { renderExtractionOnlyTask } from "./spawn-task";
 
 /** Why a marker spawn is refused (see the module header for each arm). */
@@ -57,7 +58,7 @@ export type ReviewRequestRefusal =
   | Readonly<{ kind: "ambiguous"; requestId: RequestId; runs: readonly RunLocation[]; reason: string }>
   | Readonly<{ kind: "unresolvable"; requestId: RequestId; reason: string }>
   | Readonly<{ kind: "unsettled"; requestId: RequestId; reason: string }>
-  | Readonly<{ kind: "duplicate"; request: AgentRequestAuthority; duplicate: DuplicateSpawn }>
+  | Readonly<{ kind: "duplicate"; requestId: RequestId; duplicate: DuplicateSpawn; reason: string }>
   | Readonly<{ kind: "agent-mismatch"; requestId: RequestId; role: string; agent: string }>
   | Readonly<{ kind: "unlicensed"; requestId: RequestId; reason: string }>
   | Readonly<{ kind: "incoherent"; requestId: RequestId; reason: string }>;
@@ -87,7 +88,7 @@ export type ReviewRequestExpansionInput = Readonly<{
 
 const NONE: ReviewRequestExpansion = Object.freeze({ kind: "none" as const });
 const refused = (refusal: ReviewRequestRefusal): ReviewRequestExpansion => Object.freeze({ kind: "refused" as const, refusal });
-const thrownCause = (error: unknown): string => error instanceof Error ? error.message : String(error);
+const NO_APPENDIX: DomainResult<RetryAppendix, string> = Object.freeze({ ok: true as const, value: Object.freeze({ kind: "none" as const }) });
 
 /** Expand one spawn's task (see `ReviewRequestExpansion`). Never throws: a
  *  render that throws is an `unsettled` request. */
@@ -98,10 +99,9 @@ export async function expandReviewRequest(input: ReviewRequestExpansionInput): P
   const { requestId } = parsed;
   return match(resolveRequestIssuingRun(input.explicit, input.bindings, requestId, input.harness))
     .with({ kind: "resolved" }, ({ run }) => expandInRun(run, requestId, input.agent))
-    .with({ kind: "unknown" }, ({ message }) => Promise.resolve(refused({ kind: "unknown", requestId, reason: message })))
-    .with({ kind: "ambiguous" }, ({ runs, message }) =>
-      Promise.resolve(refused({ kind: "ambiguous", requestId, runs, reason: message })))
-    .with({ kind: "unreadable" }, ({ message }) => Promise.resolve(refused({ kind: "unresolvable", requestId, reason: message })))
+    .with({ kind: "unknown" }, ({ message }) => refused({ kind: "unknown", requestId, reason: message }))
+    .with({ kind: "ambiguous" }, ({ runs, message }) => refused({ kind: "ambiguous", requestId, runs, reason: message }))
+    .with({ kind: "unreadable" }, ({ message }) => refused({ kind: "unresolvable", requestId, reason: message }))
     .exhaustive();
 }
 
@@ -119,22 +119,24 @@ async function expandInRun(run: RunLocation, requestId: RequestId, rawAgent: str
     return refused({ kind: "unknown", requestId, reason: `run ${run.runDirectory} issued no request ${requestId}` });
   }
 
-  const attempt = handle.readRequestAttempt(authority);
-  if (!attempt.ok) return unsettled(attempt.error.message);
-  const decision = decideSpawnAttempt(attempt.value, PROSPECTIVE_SPAWN);
-  if (decision.kind === "refused") return refused({ kind: "duplicate", request: authority, duplicate: decision.duplicate });
+  const judged = judgeSpawn(handle, authority, PROSPECTIVE_SPAWN);
+  if (!judged.ok) return unsettled(judged.error);
+  if (judged.value.kind === "refused") {
+    return refused({ kind: "duplicate", requestId, duplicate: judged.value.duplicate, reason: judged.value.message });
+  }
 
   const agent = stripNamespace(rawAgent);
   if (agent !== authority.role) return refused({ kind: "agent-mismatch", requestId, role: authority.role, agent });
 
+  // The licence names the appendix to observe, and never a frame-only one, so
+  // every licensed request's whole text is recomposable here.
   const license = reviewRequestMarkerLicense(authority);
   if (license.kind === "unlicensed") return refused({ kind: "unlicensed", requestId, reason: license.reason });
-  const appendix = await observeIssuedRetryAppendix(handle, authority, issued.value);
+  const appendix = license.appendix === null
+    ? NO_APPENDIX
+    : await observeRunRetryAppendix(handle, authority, license.appendix, issued.value);
   if (!appendix.ok) return unsettled(appendix.error);
-  if (appendix.value.kind === "frame-only") {
-    return refused({ kind: "unlicensed", requestId, reason: `its ${appendix.value.license} appendix is frame-only at a spawn boundary` });
-  }
-  return recomposed(run, handle, authority, appendix.value.appendix);
+  return recomposed(run, handle, authority, appendix.value);
 }
 
 /** The request's text, rendered by the function that issued it, and refused
@@ -145,14 +147,27 @@ function recomposed(run: RunLocation, handle: RunDirHandle, authority: AgentRequ
   try {
     task = renderExtractionOnlyTask({ handle, authority, appendix }).task;
   } catch (error) {
-    return refused({ kind: "unsettled", requestId, reason: `its text cannot be recomposed: ${thrownCause(error)}` });
+    const cause = error instanceof Error ? error.message : String(error);
+    return refused({ kind: "unsettled", requestId, reason: `its text cannot be recomposed: ${cause}` });
   }
-  const identity = parseIssuedTaskIdentity(task);
-  if (identity.kind !== "bound" || identity.requestId !== requestId || identity.contextDigest !== authority.contextDigest) {
-    const found = identity.kind === "bound" ? `${identity.requestId}@${identity.contextDigest}` : identity.kind;
-    return refused({ kind: "incoherent", requestId, reason: `the recomposed text binds ${found}, not ${requestId}@${authority.contextDigest}` });
-  }
+  const incoherence = incoherentRecomposition(authority, task);
+  if (incoherence !== null) return refused({ kind: "incoherent", requestId, reason: incoherence });
   return Object.freeze({ kind: "expanded" as const, run, authority, task });
+}
+
+/**
+ * Why a recomposed `task` does not stand for `authority`, or null when its own
+ * authority markers bind exactly that request and context digest. Pure: the
+ * last check before a recomposed text replaces a marker, so a render that ever
+ * named another request is refused, never dispatched.
+ */
+export function incoherentRecomposition(authority: AgentRequestAuthority, task: string): string | null {
+  const identity = parseIssuedTaskIdentity(task);
+  if (identity.kind === "bound" && identity.requestId === authority.requestId && identity.contextDigest === authority.contextDigest) {
+    return null;
+  }
+  const found = identity.kind === "bound" ? `${identity.requestId}@${identity.contextDigest}` : identity.kind;
+  return `the recomposed text binds ${found}, not ${authority.requestId}@${authority.contextDigest}`;
 }
 
 /** The operator-facing text of one refusal; each arm says its own way forward. */
@@ -167,7 +182,7 @@ export function describeReviewRequestRefusal(refusal: ReviewRequestRefusal): str
       `review request ${requestId} refused: its run cannot be resolved (${reason})`)
     .with({ kind: "unsettled" }, ({ requestId, reason }) =>
       `review request ${requestId} refused: its text cannot be recomposed from the run (${reason})`)
-    .with({ kind: "duplicate" }, ({ request, duplicate }) => describeDuplicateSpawn(request, duplicate))
+    .with({ kind: "duplicate" }, ({ reason }) => reason)
     .with({ kind: "agent-mismatch" }, ({ requestId, role, agent }) =>
       `review request ${requestId} refused: it was issued to ${role}, not ${agent}; spawn it as loom:${role}`)
     .with({ kind: "unlicensed" }, ({ requestId, reason }) =>

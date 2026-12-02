@@ -139,6 +139,21 @@ export type RetryAppendix =
   }>;
 
 /**
+ * The retry appendices whose words are a run-directory fact (a durable
+ * rejection record), so a spawn boundary can observe them from the run alone
+ * (`observeRunRetryAppendix`) and recompose the whole retry text.
+ */
+export type RunObservedRetryAppendixKind = "wave-reviewer-retry" | "refutation-retry" | "standalone-retry";
+
+/**
+ * Every other retry appendix: its diagnostic is a decision under state a
+ * spawn boundary may not re-read (the State File's spec-check reconciliation,
+ * the verifier's rejection), so only its licensed frame is knowable there.
+ * Derived, so the two sets partition the licensed appendices by construction.
+ */
+export type FrameOnlyRetryAppendixKind = Exclude<RetryAppendix["kind"], "none" | RunObservedRetryAppendixKind>;
+
+/**
  * Which retry appendix one render may carry: the request's attempt and its own
  * program (and, for a Wave gate, the slot's role) decide it. A render cannot
  * hand a reviewer another program's rejection block, and an attempt-2 retry

@@ -100,7 +100,6 @@ import { reportUnverifiedRoutes } from "../../core/route-reachability";
 import {
   projectReviewRequestMarkers,
   REVIEW_REQUEST_EXPANDING_HARNESSES,
-  type ReviewRequestExpandingHarness,
 } from "../../core/review-request-marker";
 import {
   gateEmission,
@@ -171,18 +170,14 @@ import {
   type RemediationInspectionLabel,
   type RunInspectionObservation,
 } from "../../core/run-inspection";
-import {
-  HARNESS_LABEL,
-  readSessionRunBindings,
-  registerSessionRunBinding,
-} from "../../orchestration/session-run-bindings";
+import { readSessionRunBindings, registerSessionRunBinding } from "../../orchestration/session-run-bindings";
 import {
   parseEffectId,
   type AgentRequestAuthority,
   type DomainResult,
   type EffectIntent,
 } from "../../core/orchestration-contract";
-import { claudeAgentType, expectedSpawnModel } from "../../core/model-profiles";
+import { claudeAgentType, expectedSpawnModel, HARNESS_LABEL, type Harness } from "../../core/model-profiles";
 import { captureKey } from "../../core/harness-capture";
 import { runDirectoryEffectRunner } from "./programs/run-directory-effects";
 import {
@@ -1221,7 +1216,7 @@ export type Emission = Readonly<{
   routeGateFacts: () => PiRouteGateFacts;
   probe: RouteProbePort;
   output: EmissionOutput;
-  reviewRequestExpanders: ReadonlySet<ReviewRequestExpandingHarness>;
+  reviewRequestExpanders: ReadonlySet<Harness>;
 }>;
 
 /** The production emission: this process's environment and streams, its Pi route-gate facts read on demand, and the HTTP route probe. */

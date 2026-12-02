@@ -27,8 +27,8 @@ import { ROUTE_GATE_VARIABLE, type RouteProbe } from "../../../src/core/route-re
 import {
   renderReviewRequestMarker,
   REVIEW_REQUEST_EXPANDING_HARNESSES,
-  type ReviewRequestExpandingHarness,
 } from "../../../src/core/review-request-marker";
+import type { Harness } from "../../../src/core/model-profiles";
 import { emitRunAction, orchestrationHandler, type Emission } from "../../../src/handlers/helpers/orchestration";
 import { buildContextPacket, encodeByteSection } from "../../../src/orchestration/context-packets";
 import { createRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
@@ -120,7 +120,7 @@ function gateMode(mode: string): void {
  *  review-request expanders unless the case names its own. */
 const emission = (
   probe: RouteProbePort,
-  reviewRequestExpanders: ReadonlySet<ReviewRequestExpandingHarness> = REVIEW_REQUEST_EXPANDING_HARNESSES,
+  reviewRequestExpanders: ReadonlySet<Harness> = REVIEW_REQUEST_EXPANDING_HARNESSES,
 ): Emission => ({
   environment: resolveEmissionEnvironment({ env: parentEnv, bindingDir }),
   routeGateFacts: () => {

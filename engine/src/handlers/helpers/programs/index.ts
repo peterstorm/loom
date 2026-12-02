@@ -22,8 +22,10 @@ export { publishedReviewerRequest } from './durable-requests';
 // The retry appendix observers: the one reading of each program's durable
 // rejection record, shared by the drives that re-issue a retry and by Pi's
 // dispatch check, so both name the same defect the same way.
-// `observeIssuedRetryAppendix` is the per-request answer every spawn boundary
-// that recomposes an issued task asks (Pi's dispatch proof, the marker expansion).
+// `observeIssuedRetryAppendix` is Pi's per-request dispatch answer; it reads
+// its run-observed words through the same function the marker expansion uses
+// (`observeRunRetryAppendix`, internal to this volume), so the two boundaries
+// recompose a retry the same way.
 export {
   observeIssuedRetryAppendix,
   observeRefutationRetry,
@@ -33,7 +35,8 @@ export {
 } from './retry-appendix-observation';
 export { reviewerProtocolResolver } from './reviewer-protocol-resolution';
 // loom#258: the one expansion of a `LOOM_REVIEW_REQUEST` spawn marker into the
-// text the engine issued, recomposed from the run; both harnesses call it.
+// text the engine issued, recomposed from the run — the expansion each
+// harness's spawn boundary is to call.
 export {
   describeReviewRequestRefusal,
   expandReviewRequest,

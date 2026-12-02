@@ -9,7 +9,11 @@
  * roster entries, the pointer lease) outlive the `tool_call` that took them and
  * are what cleanup debt records. Its process-local claims (launches, prompt
  * rewrites, the witness binding, request attempt claims) exist only while
- * admission runs: a dispatched child keeps its attempt claim for good.
+ * admission runs. A dispatched child keeps its attempt claim until its result
+ * is judged: this ledger never withdraws it, and it is withdrawn later only
+ * when the launcher proves the child refused before its Task prompt
+ * (`withdrawPiUndispatchedAttempt`) or its capture fails retriably
+ * (`captureHarnessResult`).
  *
  * Three shells release a ledger. Admission (`reservePiSpawnLifecycle`) records
  * each claim as it takes the capability and, on a refusal, releases the whole
@@ -73,8 +77,9 @@ export type SpawnPromptRewrite = Readonly<{ slot: number; originalTask: string }
  * One issued request attempt this batch claimed for its Pi child when it
  * recorded the child's correlator (loom#258), with the run that holds the
  * claim. Until dispatch the child has not received its task, so a refused
- * admission withdraws the claim; a dispatched child keeps it, which is why the
- * claim is process-local here and never cleanup debt.
+ * admission withdraws the claim. Once dispatched, the claim leaves this ledger
+ * (the run directory decides any later withdrawal), which is why it is
+ * process-local here and never cleanup debt.
  */
 export type PiAttemptClaim = Readonly<{
   binding: SessionRunBinding;
