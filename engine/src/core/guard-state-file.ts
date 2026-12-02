@@ -33,11 +33,13 @@
  *     a name the shell does not read itself (SHELL_STATE_NAMES). A line that
  *     binds puts EVERY chain in scope, so `$NAME` cannot carry a guarded path
  *     into a chain that never names it;
- *   - a directory change: a plain `cd`, `pushd` or `popd` (loom#282). It
- *     writes nothing, but it re-scopes every relative path after it, so a move
- *     that may lead toward guarded state (`mayLeadTowardGuarded`; any move the
- *     head walker resolves, `\cd`, `command cd` and literal `eval` included)
- *     puts EVERY chain in scope too, and the writer that names nothing guarded
+ *   - a directory change: a segment that only moves (`changesDirectoryOnly`:
+ *     `cd`, `pushd` or `popd` in any spelling the one move resolver reads,
+ *     loom#282, ADR-0120). It writes nothing, but it re-scopes every relative
+ *     path after it, so a move that may lead toward guarded state
+ *     (`mayLeadTowardGuarded`; any move core/shell-directory-moves reads,
+ *     `\cd`, `command cd`, `eval`, `time` and `env -C` included) puts EVERY
+ *     chain in scope too, and the writer that names nothing guarded
  *     (`cd .claude && rm -rf state`) is judged.
  *
  * A guarded line that may rebind a command name (`commandNamesRebound`: in
@@ -72,8 +74,9 @@
  * with every other Bash guard (the subagent authority guard included):
  * core/shell-command-head (simple commands, wrappers, read-only heads,
  * pipe-chains), core/shell-redirects (output redirects), core/shell-heredoc
- * (heredoc bodies) and core/shell-match-views (matching views and glob
- * intersection). This module
+ * (heredoc bodies), core/shell-match-views (matching views and glob
+ * intersection) and core/shell-directory-moves (the move each simple command
+ * makes, read the same way by the subagent authority guard). This module
  * keeps only the state-file POLICY: what is guarded, which helpers vouch, and
  * the decision. The names below are those modules' walkers.
  *
@@ -113,7 +116,13 @@
  *    as a spelling a later walker could read as literal text.
  *  - commandWords / splitFusedRedirect / unquote / commandArgs — the simple-
  *    command tokenizer feeding analyzeCommandHead; treats `( ) { }` as
- *    standalone tokens so compound syntax never hides a head.
+ *    standalone tokens so compound syntax never hides a head. Its `written`
+ *    words are the same arguments cut as bash cuts them (shellWords), what a
+ *    move's operand is spelled from.
+ *  - directoryMove (core/shell-directory-moves) — THE one move resolver:
+ *    `stays`, `moves` to a target with one static spelling, or `unknown`.
+ *    Both Bash guards read every `cd`/`pushd`/`popd`, `eval`'d, timed and
+ *    launched move through it; each judges where the move leads.
  *  - openerLineGroups — heredoc opener-line group cut at depth 0 on
  *    `; && || &` with compound tracking ({ }, ( ), if/fi, while…done,
  *    case…esac, [[ ]]); pipe members stay in ONE group.
@@ -129,6 +138,7 @@
  * in the heredoc and edge-case describes below.
  */
 
+import { match } from "ts-pattern";
 import type { HookResult } from "../types";
 import { scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
 import { wordParts, type WordPart } from "./shell-word-parts";
@@ -137,18 +147,23 @@ import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
   bindingNames,
   commandNamesRebound,
-  directoryChanges,
   escapeRegExp,
   hasReadOnlyHead,
-  isPlainDirectoryChange,
   isRedirectsOnly,
   pipeChains,
   SHELL_STATE_NAMES,
   shellWords,
   unquote,
   withoutReservedWords,
-  type DirectoryChange,
 } from "./shell-command-head";
+import {
+  changesDirectoryOnly,
+  directoryMove,
+  mayRebindWorkingDirectory,
+  STAYS,
+  type DirectoryMove,
+  type MoveBindings,
+} from "./shell-directory-moves";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
 import { leadingDotPolicyOf, referencesPattern, staticSpelling, type LeadingDotPolicy } from "./shell-match-views";
@@ -408,7 +423,7 @@ function decide(command: string, depth: number, scope: GuardScope): HookResult {
     if (decide(body, depth + 1, scope).kind === "block") return BLOCK;
   }
 
-  return judgePipeChains(flat.flattened, scope);
+  return judgePipeChains(command, flat.flattened, scope);
 }
 
 /** The block for a guarded line on which a command name may run another program. */
@@ -421,17 +436,6 @@ const REBOUND_BLOCK: HookResult = {
     ALLOWED_LINE,
   ].join("\n"),
 };
-
-/**
- * A directory change spelled plainly on the line, matched as text. A
- * deliberate backstop beside `directoryChanges`, not a second detector to
- * reconcile with it: it matches any `cd`, `pushd` or `popd` word, including
- * one the head walker resolves as no move (an argument, a head it cannot
- * analyze), so it can only mark more lines as moving and more relative
- * redirect targets as unknown. Dropping it needs proof that no form it
- * matches is one `directoryChanges` misses.
- */
-const CHANGES_DIRECTORY = /(?:^|[\s;&|(`{!])(?:cd|pushd|popd)(?=[\s;&|)]|$)/;
 
 /** A `..` path segment anywhere on a line that changes directory, before the
  *  move or after it: a relative path holding one may climb from where the
@@ -448,11 +452,44 @@ const PARENT_SEGMENT = /(?:^|[\s/'"=:])\.\.(?=[/\s'"]|$)/;
  *   -rf state`, or a static move and then a `..` climb) — then a chain that
  *   names nothing guarded is judged too;
  * - `relativeTargetsKnown`: no segment changes directory, so a relative
- *   redirect target can still be judged by its text.
+ *   redirect target can still be judged by its text;
+ * - `moveOf`: the move each segment makes (core/shell-directory-moves).
  */
 interface LineFacts {
   readonly everyChainInScope: boolean;
   readonly relativeTargetsKnown: boolean;
+  readonly moveOf: (segment: string) => DirectoryMove;
+}
+
+/**
+ * What this guard knows about a move operand's values on `command`: no home
+ * and no variable values (it judges words as written), and whether `$PWD` still
+ * names where the shell is — the same reading the subagent authority guard
+ * gives a line whose environment it does not know.
+ */
+const moveBindingsOf = (command: string): MoveBindings => ({
+  home: null,
+  spell: staticSpelling,
+  workingDirectoryKnown: !mayRebindWorkingDirectory(command),
+});
+
+/** Each segment of `flattened` (the line `command` with its substitutions
+ *  replaced) and the move it makes, in line order. */
+const segmentMoves = (command: string, flattened: string): readonly (readonly [string, DirectoryMove])[] => {
+  const bindings = moveBindingsOf(command);
+  return pipeChains(flattened).flat().map((segment) => [segment, directoryMove(segment, bindings)] as const);
+};
+
+/**
+ * The moves this guard reads on a line's own segments (not its nested
+ * bodies), in line order — what `judgePipeChains` judges the line with. Null
+ * when the line cannot be read (an unclosed substitution). The subagent
+ * authority guard answers the same question (`authorityLineMoves`); a
+ * property holds the two to the same answer.
+ */
+export function stateGuardLineMoves(command: string, locations: GuardedLocations): readonly DirectoryMove[] | null {
+  const flat = flattenSubstitutions(splitHeredocs(command).stripped, guardScope(locations, leadingDotPolicyOf(command)));
+  return flat === null ? null : segmentMoves(command, flat.flattened).map(([, move]) => move);
 }
 
 /**
@@ -460,17 +497,20 @@ interface LineFacts {
  * segment can write, not by what it mentions). A line that may rebind a command
  * name trusts no head. Otherwise every segment of an in-scope chain must be a
  * whitelisted helper, a binding, a directory change, or a read whose output
- * redirects all name known, unguarded files.
+ * redirects all name known, unguarded files. `command` is the line as written,
+ * `flattened` the same line with each substitution replaced.
  */
-function judgePipeChains(flattened: string, scope: GuardScope): HookResult {
+function judgePipeChains(command: string, flattened: string, scope: GuardScope): HookResult {
   if (commandNamesRebound(flattened)) return REBOUND_BLOCK;
   const chains = pipeChains(flattened);
-  const changes = directoryChanges(flattened);
+  const moves = new Map(segmentMoves(command, flattened));
+  const moved = [...moves.values()].filter((move) => move.kind !== "stays");
   const facts: LineFacts = {
     everyChainInScope: chains.some((chain) => chain.some((segment) => bindingNames(segment) !== null)) ||
-      changes.some((change) => mayLeadTowardGuarded(change, scope)) ||
-      (changes.length > 0 && PARENT_SEGMENT.test(flattened)),
-    relativeTargetsKnown: changes.length === 0 && !CHANGES_DIRECTORY.test(flattened),
+      moved.some((move) => mayLeadTowardGuarded(move, scope)) ||
+      (moved.length > 0 && PARENT_SEGMENT.test(flattened)),
+    relativeTargetsKnown: moved.length === 0,
+    moveOf: (segment) => moves.get(segment) ?? STAYS,
   };
   for (const chain of chains) {
     // A chain none of whose segments touch a guarded path is out of scope —
@@ -500,31 +540,30 @@ function segmentAdmitted(segment: string, scope: GuardScope, facts: LineFacts): 
   const names = bindingNames(segment);
   if (names !== null) return names.every((name) => !SHELL_STATE_NAMES.has(name)) && !hasOutputRedirect(segment);
   const command = withoutReservedWords(segment);
-  // A plain move writes nothing; where it leads was judged line-wide (`mayLeadTowardGuarded`).
-  const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command) || isPlainDirectoryChange(command);
+  // A move writes nothing; where it leads was judged line-wide (`mayLeadTowardGuarded`).
+  const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command) || changesDirectoryOnly(facts.moveOf(segment));
   return runs && (!hasOutputRedirect(command) || redirectsKnownAndUnguarded(command, facts, scope.guardedState));
 }
 
-/** `cd`/`pushd` options that change how a target resolves, not which one it is. */
-const MOVE_OPTION = /^-[LPe@n]+$/;
-
 /**
- * May this directory change leave the shell somewhere a relative path names
- * guarded state without spelling it? Yes unless it is a plain move to exactly
- * one target with one static spelling — not `-`, `+N`, `~…`, a `..` climb, `.`
- * or `/` — that neither names guarded state nor ends with a leading part of a
- * guarded directory (`.claude`, `/tmp`): from such a target, a write that
- * names nothing guarded writes nothing guarded.
+ * May this move leave the shell (or the command it launches) somewhere a
+ * relative path names guarded state without spelling it? Yes unless it is
+ * placed at a target — not `+N`, a `..` climb, `.` or `/` — that neither names
+ * guarded state nor ends with a leading part of a guarded directory
+ * (`.claude`, `/tmp`): from such a target, a write that names nothing guarded
+ * writes nothing guarded.
  */
-function mayLeadTowardGuarded(change: DirectoryChange, scope: GuardScope): boolean {
-  if (change.kind === "unknown") return true;
-  const operands = change.args.filter((arg, index) =>
-    !(MOVE_OPTION.test(arg) && change.args.slice(0, index).every((before) => MOVE_OPTION.test(before))));
-  const spelled = operands.length === 1 ? staticSpelling(operands[0] as string) : null;
-  if (spelled === null || /^[-+~]/.test(spelled)) return true;
-  const path = lexicalPath(spelled);
-  if (path === "" || path === "/" || path.split("/").includes("..")) return true;
-  return scope.guardedState(spelled) || scope.guardedState(path) || scope.ancestorOfGuarded(path);
+function mayLeadTowardGuarded(move: DirectoryMove, scope: GuardScope): boolean {
+  return match(move)
+    .with({ kind: "stays" }, () => false)
+    .with({ kind: "unknown" }, () => true)
+    .with({ kind: "moves" }, ({ target }) => {
+      if (/^[-+~]/.test(target)) return true;
+      const path = lexicalPath(target);
+      if (path === "" || path === "/" || path.split("/").includes("..")) return true;
+      return scope.guardedState(target) || scope.guardedState(path) || scope.ancestorOfGuarded(path);
+    })
+    .exhaustive();
 }
 
 /**

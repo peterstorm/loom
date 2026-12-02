@@ -1,13 +1,19 @@
 /**
- * The generated half of the guard differential corpus (loom#286): command
- * lines built from the shell fragments the Bash guards' fail-open history is
- * made of — quotes (an apostrophe inside double quotes), `$(…)`, backticks,
- * process substitution, every `${…}` operator form, quoted and unquoted
- * heredocs, `cd`/`pushd`/`popd` in their escaped and wrapped spellings, `mv`,
- * `eval`, subshells and groups, guarded paths with `..`, `.` and `//`
- * segments, loops, bindings, redirects, and the characters and words a
- * substitution placeholder is spelled with. Sampled with a fixed seed, so the
- * corpus is the same on every run.
+ * The built halves of the guard differential corpus (loom#286); the golden's
+ * other half is the command lines the guards' own suites feed them.
+ *
+ * The generated half (`generatedCorpus`): command lines built from the shell
+ * fragments the Bash guards' fail-open history is made of — quotes (an
+ * apostrophe inside double quotes), `$(…)`, backticks, process substitution,
+ * every `${…}` operator form, quoted and unquoted heredocs, `cd`/`pushd`/`popd`
+ * in their escaped and wrapped spellings, `mv`, `eval`, subshells and groups,
+ * guarded paths with `..`, `.` and `//` segments, loops, bindings, redirects,
+ * and the characters and words a substitution placeholder is spelled with.
+ * Sampled with a fixed seed, so the corpus is the same on every run.
+ *
+ * The directory-change half (`directoryChangeCorpus`, loom#286 item 2): every
+ * form of a move before every kind of follower, enumerated rather than
+ * sampled.
  */
 import fc from "fast-check";
 import { LOOM, RUN } from "./verdicts";
@@ -150,3 +156,113 @@ export const GENERATED_SIZE = 6000;
 /** The generated corpus, deduplicated, in sample order. */
 export const generatedCorpus = (): readonly string[] =>
   [...new Set(fc.sample(commandLine, { seed: GENERATED_SEED, numRuns: GENERATED_SIZE }))];
+
+/**
+ * Every way a command line may change the directory a relative path resolves
+ * in (loom#286 item 2): `cd`, `pushd` and `popd` in each spelling and behind
+ * each runner, wrapper, prefix, compound opener and `eval`; a launcher's
+ * directory option (`env -C`, `sudo -D`); and the words that only look like a
+ * move. Recorded before the one move resolver replaced the two guards' own.
+ */
+const MOVE_FORMS: readonly string[] = [
+  // plain targets, every operand shape
+  "cd .claude", "cd .claude/state", "cd /tmp", "cd /tmp/x", "cd /tmp/claude-subagents", "cd /audits", `cd ${RUN}`, "cd dist",
+  "cd /audits/'run-1'", "cd /audits/run-\"1\"", "cd /tmp/'claude-subagents'", "cd .cl'aude'", "cd \"/tmp/x\"", "cd /tmp/x/",
+  "cd x/..", "cd /audits/x/../run-1", "cd ''", "cd +1", "cd a b", "cd", "cd ~", "cd ~/x", "cd ~u", "cd -",
+  "cd $PWD/x", "cd $PWD/.claude", "cd \"$PWD\"/x", "cd /a$PWD", "cd \"$D\"", "cd $D", "cd $T", "cd ${T}/x", "cd $(printf .claude)", "cd .cl*",
+  // options
+  "cd -- .claude", `cd -- ${RUN}`, "cd -P .claude", `cd -P ${RUN}`, "cd -L /tmp/x", "cd -e /tmp/x", "cd -@ x", "cd -LP /tmp",
+  // the directory stack
+  "pushd .claude", `pushd ${RUN}`, "pushd -n .claude", `pushd -n ${RUN}`, "pushd -n", "pushd", "pushd +1", "pushd -2", "popd", "popd +1", "popd -n",
+  // spellings of the builtin's name
+  "\\cd .claude", "'cd' .claude", "c\\d .claude", "\"cd\" /tmp/x", `\\cd ${RUN}`, "\\pushd /tmp/x",
+  // runners that run the builtin, and options that keep it from moving
+  "builtin cd .claude", `builtin cd ${RUN}`, "command cd .claude", `command cd ${RUN}`, "command -p cd /tmp/x", "command -v cd", "command -V cd",
+  "builtin pushd /tmp/x", "command builtin cd /tmp/x",
+  // the time keyword
+  "time cd .claude", `time cd ${RUN}`, "time -p cd /tmp/x", "\\time cd /tmp/x",
+  // launchers: an external program cannot move the shell
+  "sudo cd .claude", "env cd .claude", "nohup cd /tmp/x", "exec cd /tmp", "nice cd /tmp/x", "timeout 5 cd /tmp/x", "xargs cd",
+  // environment prefixes
+  "CDPATH=/tmp cd claude-subagents", "CDPATH=.claude cd state", "X=1 cd .claude", `X=1 cd ${RUN}`, "HOME=/tmp cd", "PWD=/tmp cd $PWD/x",
+  // eval
+  "eval cd .claude", "eval 'cd .claude'", "eval \"cd /tmp/x\"", `eval 'cd ${RUN}'`, `eval cd ${RUN}`, "eval \"cd $T\"", "eval \"$X\"",
+  "eval 'cd a; cd b'", "eval 'cd /tmp/x; ls'", "eval eval cd /tmp/x", "eval eval eval eval eval cd /tmp/x", "builtin eval 'cd /tmp/x'",
+  "sudo eval 'cd /tmp/x'", "eval 'pushd -n /tmp/x'", "eval 'env -C .claude rm -rf state'", "eval 'cd /tmp/x' 'more'", "eval \"$c /tmp/x\"",
+  // loop headers and coprocesses
+  "for cd in /tmp", "for cd in .claude; do :; done", "coproc cd /tmp/x", "select cd in a; do :; done",
+];
+
+/** Launchers that run a command in another directory, each with the command it runs. */
+const LAUNCHER_FORMS: readonly string[] = [
+  "env -C .claude rm -rf state", "env --chdir=.claude rm -rf state", "env --chdir .claude rm -rf state", "env -C.claude rm -rf state",
+  "env -iC .claude rm -rf state", "env -C /tmp/x rm -rf ../claude-subagents", "env -C /tmp rm -rf claude-subagents",
+  `env -C ${RUN} rm verdicts.json`, "env -C \"$T\" rm -rf claude-subagents", "env -C /tmp/x -C y rm -rf z", "env -u X -C /tmp/x rm -rf ../claude-subagents",
+  "sudo -D /tmp/x rm -rf ../claude-subagents", "sudo --chdir=/tmp/x rm -rf ../claude-subagents", "sudo -D .claude rm -rf state",
+  `sudo -D ${RUN} rm verdicts.json`, "sudo -u root -D /tmp/x rm -rf ../claude-subagents", "env -C /tmp/x cat ../claude-subagents/a > out.txt",
+  "env -C .claude cat state/active_task_graph.json", "nice env -C /tmp/x rm -rf ../claude-subagents", "env -C /tmp/x bash -c 'rm -rf ../claude-subagents'",
+  "git -C /tmp/x status", "git -C .claude/state log", "tar -C /tmp/x -xf a.tar", "make -C /tmp/x", "env -S 'cd /tmp/x'",
+];
+
+/** What runs after a move: writes and reads, relative and absolute, and the two move targets (`mv`, `git mv`). */
+const AFTER_A_MOVE: readonly string[] = [
+  "rm -rf state", "rm -rf ../claude-subagents", "rm verdicts.json", "cat active_task_graph.json", "ls",
+  "echo x > out.txt", "mv x active_task_graph.json", "git mv x verdicts.json",
+];
+
+/** Lines whose `cd`, `pushd` or `popd` word is not a move, beside a guarded read and a relative redirect. */
+const NOT_A_MOVE: readonly string[] = [
+  "echo cd > out.txt; cat .claude/state/f", "cat .claude/state/f | grep cd > out.txt", "cat .claude/state/f | grep popd > out.txt",
+  "case $x in cd) cat .claude/state/f > out.txt;; esac", "for cd in a; do cat .claude/state/f > out; done", "!cd x > out.txt; cat .claude/state/f",
+  "command -v cd > out.txt; cat .claude/state/f", "type cd > out.txt; cat .claude/state/f", "help pushd > out.txt; cat .claude/state/f",
+  "which cd > out.txt; cat .claude/state/f", "echo x > out.txt; cat .claude/state/f", "cat .claude/state/f > out.txt",
+  "bash -c 'cd .claude && rm -rf state'; cat .claude/state/f", "x=cd; cat .claude/state/f > out.txt",
+];
+
+/** A run of 17 bindings of T: past the 16 spellings the authority guard builds for one word. */
+const PAST_THE_SPELLING_CAP = Array.from({ length: 17 }, (_, index) => `T=/v${index}; `).join("");
+
+/** Moves inside compound syntax, the forms the head walker must see past, and moves through a bound variable. */
+const COMPOUND_MOVES: readonly string[] = [
+  "(cd .claude && rm -rf state); cat .claude/state/f", "( cd .claude && rm -rf state ); cat .claude/state/f",
+  "(X=1 cd .claude && rm -rf state); cat .claude/state/f", "( X=1 cd .claude && rm -rf state ); cat .claude/state/f",
+  "{ cd .claude; rm -rf state; }; cat .claude/state/f", "{ X=1 cd .claude; rm -rf state; }; cat .claude/state/f",
+  "if cd .claude; then rm -rf state; fi; cat .claude/state/f", "if X=1 cd .claude; then rm -rf state; fi; cat .claude/state/f",
+  "! cd .claude || rm -rf state; cat .claude/state/f", "! X=1 cd .claude || rm -rf state; cat .claude/state/f",
+  "while X=1 cd .claude; do rm -rf state; done; cat .claude/state/f", "case x in x) X=1 cd .claude; rm -rf state;; esac; cat .claude/state/f",
+  "(cd /tmp/x && rm -rf ../claude-subagents)", "(X=1 cd /tmp/x && rm -rf ../claude-subagents)", "{ X=1 cd /tmp/x; rm -rf ../claude-subagents; }",
+  `(X=1 cd ${RUN} && rm verdicts.json)`, `(cd ${RUN} && ls)`, "(cd /tmp && ls)", "( cd /tmp && ls )", "(cd .claude/state && ls)",
+  "( cd .claude/state && ls )", "(A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 cd /tmp/x && rm -rf ../claude-subagents)",
+  "coproc cd /safe && rm -rf claude-subagents", "cd /tmp/x | rm -rf ../claude-subagents", "cd /tmp/x & rm -rf ../claude-subagents",
+  "T=/tmp; cd $T && rm -rf claude-subagents", "T=/tmp; \\cd $T && rm -rf claude-subagents", "T=/tmp; builtin cd $T && find . -delete",
+  `${PAST_THE_SPELLING_CAP}T=/tmp; cd $T && rm -rf claude-subagents`,
+  `${PAST_THE_SPELLING_CAP}T=/tmp; \\cd $T && rm -rf claude-subagents`,
+  `${PAST_THE_SPELLING_CAP}T=/tmp; 'cd' $T && rm -rf claude-subagents`,
+  `${PAST_THE_SPELLING_CAP}T=/tmp; eval "cd $T" && rm -rf claude-subagents`,
+  `${PAST_THE_SPELLING_CAP}T=/tmp; echo $(cd $T && rm -rf claude-subagents)`,
+  "T=/tmp; eval \"cd $T\" && rm -rf claude-subagents", "cd /tmp/x && cd .. && rm -rf claude-subagents",
+];
+
+/**
+ * Moves whose operand the guards replace with a word tag, found while the one
+ * resolver replaced the guards' own: a quoted `cat` heredoc's output stood as
+ * a literal directory name, so the state guard placed the move there.
+ */
+const TAGGED_MOVES: readonly string[] = [
+  "cd \"$(cat <<'EOF'\n.claude\nEOF\n)\" && rm -rf state; cat .claude/state/f",
+  "pushd \"$(cat <<'EOF'\n.claude\nEOF\n)\"; rm -rf state; cat .claude/state/f",
+  "eval \"$(cat <<'EOF'\ncd .claude\nEOF\n)\" && rm -rf state; cat .claude/state/f",
+  "cd \"$(cat <<'EOF'\n/tmp/x\nEOF\n)\" && rm -rf ../claude-subagents",
+];
+
+/** The directory-change half of the golden: each move form before each follower, joined by `&&` and by `;`, alone and beside a guarded read. */
+export const directoryChangeCorpus = (): readonly string[] => [...new Set([
+  ...MOVE_FORMS.flatMap((move) => AFTER_A_MOVE.flatMap((after) => [" && ", "; "].flatMap((separator) => [
+    `${move}${separator}${after}`,
+    `${move}${separator}${after}; cat .claude/state/f`,
+  ]))),
+  ...LAUNCHER_FORMS.flatMap((launcher) => [launcher, `${launcher}; cat .claude/state/f`]),
+  ...NOT_A_MOVE,
+  ...COMPOUND_MOVES,
+  ...TAGGED_MOVES,
+])];

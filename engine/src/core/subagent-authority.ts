@@ -61,8 +61,11 @@
  * (each in every spelling: as registered and its realpath), and each literal
  * path also in its canonical spelling (the realpath of its deepest existing
  * ancestor), so a symlinked alias of a run reaches it. Relative words resolve
- * against every directory the SEGMENT may run in (`lineDirectories`): a
- * line's `cd`/`pushd`/`popd` moves are followed through its separators — after
+ * against every directory the SEGMENT may run in (`lineDirectories`): each
+ * segment's move, as the one move resolver both Bash guards share reads it
+ * (core/shell-directory-moves, ADR-0120: `cd`/`pushd`/`popd` in any spelling,
+ * an `eval`'d or timed move, and a launcher's directory, `env -C`/`sudo -D`,
+ * where only the launched command runs), is followed through its separators — after
  * `&&` only where the move succeeded, after `||` only where it failed, after
  * `;` either way, a move in a pipeline or behind `&` staying in its subshell,
  * a bare relative target searched along `CDPATH` — and a line with compound
@@ -106,7 +109,7 @@
  */
 
 import { isAbsolute, normalize } from "node:path";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
 import { scanSubstitutions, substitutionOutput } from "./shell-substitution";
@@ -115,11 +118,11 @@ import {
   analyzeCommandHead,
   commandNamesRebound,
   commandWords,
-  DIRECTORY_CHANGE_HEADS,
   hasReadOnlyHead,
   isReadOnlySubcommandInvocation,
   headBase,
   loopHeader,
+  mayBindUnseenName,
   mayRebind,
   pipeChains,
   placedPipeChains,
@@ -130,6 +133,17 @@ import {
   unquote,
   withoutReservedWords,
 } from "./shell-command-head";
+import {
+  changesDirectoryOnly,
+  directoryMove,
+  landingOf,
+  mayRebindWorkingDirectory,
+  NO_MOVE_BINDINGS,
+  STAYS,
+  WORKING_DIRECTORY_VARIABLE,
+  type DirectoryMove,
+  type MoveBindings,
+} from "./shell-directory-moves";
 import { inlineProgramArg, MAX_SUBSTITUTION_DEPTH, readsProgramFromStdin, SH_FAMILY_HEADS, splitHeredocs } from "./shell-heredoc";
 import {
   collapseVariants,
@@ -640,9 +654,6 @@ function spliceable(value: string): string | null {
  *  touching authority (`wordTouches`). */
 const MAX_BOUND_SPELLINGS = 16;
 
-/** The variable bash keeps naming the directory the shell is in. */
-const WORKING_DIRECTORY_VARIABLE = "PWD";
-
 /** What one segment's words may read: every value each variable may hold
  *  there, and the one value a variable holds wherever the segment reads it. */
 type SegmentBindings = Readonly<{
@@ -798,14 +809,14 @@ const UNSEEN_VARIABLE_READS = /(?:^|[;&|(`\n]|\$\()\s*(?:source|\.)\s|\bset\s+[-
 
 /**
  * Does `text` read `name` only where the guard splices its bound value — a
- * plain `$name`/`${name}` that is neither a `cd`/`pushd` operand nor part of
- * another assignment's value? Its own assignments and `for name` headers
- * bind it; they are not reads. Any other mention (`${name%x}`, `export name`,
- * `U=name` for an indirection, interpreter code naming it) may read it unseen.
+ * plain `$name`/`${name}` that is not part of another assignment's value? Its
+ * own assignments and `for name` headers bind it; they are not reads. Any
+ * other mention (`${name%x}`, `export name`, `U=name` for an indirection,
+ * interpreter code naming it) may read it unseen. A move's operand is the
+ * other read the guard does not splice (`moveOperandNames`).
  */
 function readsOnlyPlainly(text: string, name: string): boolean {
   const plain = plainReference(name);
-  if (new RegExp(`(?:^|[\\s;&|(\`])(?:cd|pushd)\\s[^;&|\\n]*${plain}`).test(text)) return false;
   if (new RegExp(`(?:^|[\\s;&|(\`])[A-Za-z_][A-Za-z0-9_]*=\\S*${plain}`).test(text)) return false;
   const rest = text.replace(new RegExp(plain, "g"), "")
     .replace(new RegExp(`(?<=^|[\\s;&|(\`])${name}=`, "g"), "")
@@ -814,21 +825,53 @@ function readsOnlyPlainly(text: string, name: string): boolean {
 }
 
 /**
+ * The names a move reads in its operand — the whole segment's names when the
+ * move names no operand (`time cd "$T"`, `eval "cd $T"`) — on the line, in
+ * each body nested in it and each program it executes, or null when the line
+ * nests too deep to read. A move's operand is not spliced: where it lands is
+ * built from its bound spellings, which stop at MAX_BOUND_SPELLINGS, so a
+ * name it reads is never inert. Every move the resolver finds counts, however
+ * it is spelled (`\cd $T`, `builtin cd $T`, `env -C $T`).
+ */
+function moveOperandNames(line: ParsedLine, depth: number): ReadonlySet<string> | null {
+  if (line.kind === "blank") return new Set();
+  if (line.kind === "too-deep") return null;
+  const names = new Set<string>();
+  const nested: string[] = [...line.nestedBodies];
+  for (const site of line.chains.flat()) {
+    nested.push(...site.executed.programs);
+    const move = directoryMove(site.segment, NO_MOVE_BINDINGS);
+    if (move.kind === "stays") continue;
+    for (const name of referencedNames(move.operand ?? site.segment)) names.add(name);
+  }
+  for (const text of nested) {
+    const inner = moveOperandNames(parseLine(text, depth + 1), depth + 1);
+    if (inner === null) return null;
+    for (const name of inner) names.add(name);
+  }
+  return names;
+}
+
+/**
  * The names whose bare assignments on this line write nothing above the path
  * they name — `T=$CLAUDE_JOB_DIR/tmp` binds a path, it does not write `/tmp`.
  * A name is inert when the shell does not read it itself, it is assigned only
- * by bare assignments whose values splice, and the line reads it only where
- * the guard splices that value (`readsOnlyPlainly`): every write through it is
- * then judged with the value in place. Every other assignment reaches, so
- * binding `/tmp` is judged as a write over what `/tmp` holds — the only way
- * the guard can judge a variable it cannot follow.
+ * by bare assignments whose values splice, no move reads it
+ * (`moveOperandNames`), and the line reads it only where the guard splices
+ * that value (`readsOnlyPlainly`): every write through it is then judged with
+ * the value in place. Every other assignment reaches, so binding `/tmp` is
+ * judged as a write over what `/tmp` holds — the only way the guard can judge
+ * a variable it cannot follow.
  */
-function inertNamesOf(text: string, sites: readonly SegmentSite[]): ReadonlySet<string> {
+function inertNamesOf(text: string, line: Extract<ParsedLine, { kind: "parsed" }>, depth: number): ReadonlySet<string> {
   if (UNSEEN_VARIABLE_READS.test(text)) return NO_SHELL.inertNames;
-  const assignments = assignmentsAt(sites);
+  const moveNames = moveOperandNames(line, depth);
+  if (moveNames === null) return NO_SHELL.inertNames;
+  const assignments = assignmentsAt(line.chains.flat());
   const candidates = new Set(assignments.filter((assignment) => assignment.form === "bare").map((assignment) => assignment.name));
   return new Set([...candidates].filter((name) =>
     !SHELL_STATE_NAMES.has(name) &&
+    !moveNames.has(name) &&
     assignments.every((assignment) => assignment.name !== name || (assignment.form === "bare" && spliceable(assignment.value) !== null)) &&
     readsOnlyPlainly(text, name)));
 }
@@ -853,31 +896,25 @@ function splittingRebound(text: string, sites: readonly SegmentSite[]): boolean 
  *  resolves `..` after symlinks. Either breaks the separator walk. */
 const SEPARATORS_UNRELIABLE = /\blastpipe\b|\bset\s+[-+][A-Za-z]*P|\bphysical\b/;
 
-/** Line text that may set a variable whose name the guard does not see
- *  written: a builtin that assigns a name it is given (`read "$n"`, `printf -v`,
- *  `declare`, `export`, …), `eval`, a sourced file, arithmetic. */
-const RUNTIME_NAMED_BINDING =
-  /(?:^|[;&|(`\n{!]|\$\(|\b(?:then|do|else|elif|if|while|until|time|command|builtin)\s)\s*(?:eval|source|\.|read|mapfile|readarray|printf|declare|typeset|local|export|readonly|let|getopts|unset)(?=[\s;&|)]|$)|\(\(/;
-
 /** The pinned names the line `command` leaves pinned: none when it may bind a
  *  name it does not spell, else every name it never mentions but by a plain read. */
 const stillPinned = (command: string, pinned: ReadonlySet<string>): ReadonlySet<string> =>
-  RUNTIME_NAMED_BINDING.test(command)
+  mayBindUnseenName(command)
     ? NO_SHELL.pinned
     : new Set([...pinned].filter((name) => !command.includes(name) || !mayRebind(command, name)));
 
-/** `scope` with what the line `command` (parsed into `sites`) does to the shell. */
-function withLineShell(command: string, sites: readonly SegmentSite[], scope: PathScope): PathScope {
+/** `scope` with what the line `command` (parsed into `line` at `depth`) does to the shell. */
+function withLineShell(command: string, line: Extract<ParsedLine, { kind: "parsed" }>, depth: number, scope: PathScope): PathScope {
   const { shell } = scope;
+  const sites = line.chains.flat();
   return {
     ...scope,
     home: mayRebind(command, "HOME") ? null : scope.home,
     shell: {
       variables: lineVariables(sites, shell.variables),
       pinned: stillPinned(command, shell.pinned),
-      workingDirectoryRebound: shell.workingDirectoryRebound || RUNTIME_NAMED_BINDING.test(command) ||
-        mayRebind(command, WORKING_DIRECTORY_VARIABLE),
-      inertNames: inertNamesOf(command, sites),
+      workingDirectoryRebound: shell.workingDirectoryRebound || mayRebindWorkingDirectory(command),
+      inertNames: inertNamesOf(command, line, depth),
       searchPathRebound: shell.searchPathRebound || mayRebind(command, CD_SEARCH_VARIABLE),
       splittingRebound: shell.splittingRebound || splittingRebound(command, sites),
       separatorsUnreliable: shell.separatorsUnreliable || SEPARATORS_UNRELIABLE.test(command),
@@ -991,104 +1028,101 @@ const redirectTargets = (segment: string): readonly string[] =>
 
 // ── The judgment ─────────────────────────────────────────────────────────────
 
-/** Builtins that run the builtin they name in the current shell (`builtin cd`). */
-const BUILTIN_RUNNERS: ReadonlySet<string> = new Set(["builtin", "command"]);
-
 /** The variable bash searches a bare relative `cd` target in. */
 export const CD_SEARCH_VARIABLE = "CDPATH";
 
-/** Where one segment moves the shell, as far as the guard can tell. */
-type DirectoryMove =
+/**
+ * What this guard knows about a move operand's values in `scope`
+ * (core/shell-directory-moves): the home `~` resolves against, each pinned
+ * inherited variable's one value, and whether `$PWD` still names where the
+ * shell is.
+ */
+const authorityMoveBindings = (scope: PathScope): MoveBindings => ({
+  home: scope.home,
+  spell: (word) => pinnedStaticSpelling(word, inheritedValue(scope.shell)),
+  workingDirectoryKnown: !scope.shell.workingDirectoryRebound,
+});
+
+/** A target the walk can place, and whether it is bare and relative
+ *  (`engine`), so the search path may resolve it elsewhere. */
+type Reached = Readonly<{ target: string; searched: boolean }>;
+
+/** How one segment's move (`directoryMove`) changes where the line's
+ *  segments run, as `lineDirectories` walks it. */
+type DirectoryStep =
   | Readonly<{ kind: "stays" }>
+  /** `cd`, `pushd`, `eval cd`: the shell moves to the target. */
+  | Readonly<{ kind: "moves" } & Reached>
   /** `pushd -n <target>`: the shell stays, but a later `popd` may land on
    *  the target, so it is a directory the line may reach. */
-  | Readonly<{ kind: "stacks"; target: string; searched: boolean }>
-  /** A `cd`/`pushd` to a target the guard can place. `searched`: a bare
-   *  relative target (`cd engine`), which the search path may resolve
-   *  elsewhere than the current directory. */
-  | Readonly<{ kind: "moves"; target: string; searched: boolean }>
-  /** `popd`, `cd -`, a stack rotation, a runtime-built target, `~user`, `~`
-   *  with no known home. `landings`: the targets the guard can name it may
-   *  land on (a runtime-built target's bound spellings), every one of them a
-   *  directory the line may reach — never the only ones. */
-  | Readonly<{ kind: "unknown"; landings: readonly string[] }>;
+  | Readonly<{ kind: "stacks" } & Reached>
+  /** `env -C <target> cmd`: the shell stays; the launched command runs in the
+   *  target (its redirects are still opened where the shell is). */
+  | Readonly<{ kind: "launches"; target: string }>
+  /** A move the guard cannot place. `launched`: only the launched command
+   *  goes there (an unreadable launcher directory), not the shell.
+   *  `landings`: the targets the guard can name it may land on (a
+   *  runtime-built operand's bound spellings), every one of them a directory
+   *  the line may reach — never the only ones. */
+  | Readonly<{ kind: "unknown"; landings: readonly string[]; launched: boolean }>;
 
-/** A move whose target the guard can place (`moves`, `stacks`). */
-type PlacedMove = Extract<DirectoryMove, { target: string }>;
-const placed = (move: DirectoryMove): move is PlacedMove => move.kind === "moves" || move.kind === "stacks";
-
-const STAYS: DirectoryMove = Object.freeze({ kind: "stays" });
-const UNKNOWN_MOVE: DirectoryMove = Object.freeze({ kind: "unknown", landings: [] });
+const STAYS_STEP: DirectoryStep = Object.freeze({ kind: "stays" });
 
 /** Is a `cd` target bare and relative (`engine`), so the search path may resolve it? */
 const searchedTarget = (target: string): boolean => !isAbsolute(target) && !/^\.\.?(?:\/|$)/.test(target);
 
-/** A static `cd` target with `~` and `~/…` resolved against home; null for no
- *  static target, `-` (the previous directory), `~user`, or `~` with no known home. */
-function resolvedCdTarget(target: string | null, home: string | null): string | null {
-  if (target === null || target === "-") return null;
-  if (target === "~" || target.startsWith("~/")) return home === null ? null : `${home}${target.slice(1)}`;
-  return target.startsWith("~") ? null : target;
+/** Every target an unplaced move's operand may spell with the values the line
+ *  and the environment bind (`boundSpellings`), each view of each spelling
+ *  (`landingOf`). */
+function landingsOf(operand: string | null, scope: PathScope): readonly string[] {
+  if (operand === null) return [];
+  return [...new Set((boundSpellings(operand, scope) ?? [])
+    .filter((spelled) => !hasRuntimePart(spelled))
+    .flatMap((spelled) => wordViews(spelled) ?? [])
+    .flatMap((view) => {
+      const target = landingOf(view, scope.home);
+      return target === null ? [] : [target];
+    }))];
 }
 
-/** A `cd` operand that starts by reading `$PWD`, on a line that cannot set
- *  it, read relative to where the shell is (`cd $PWD/sub` is `cd ./sub`). */
-const PWD_LEAD = /^("?)\$(?:\{PWD\}|PWD(?![A-Za-z0-9_]))/;
-
-/** Where one `cd`/`pushd` operand goes (none: home), or null when the guard
- *  cannot know. An operand that reads only pinned variables is placed at
- *  their one value. */
-function cdDestination(head: string, operand: string | undefined, scope: PathScope): string | null {
-  // `pushd` alone swaps the stack's top two; `pushd +N`/`-N` rotates it.
-  if (head === "pushd" && (operand === undefined || /^[+-]\d+$/.test(operand))) return null;
-  const read = operand ?? "~";
-  const written = scope.shell.workingDirectoryRebound ? read : read.replace(PWD_LEAD, "$1.");
-  return resolvedCdTarget(hasRuntimePart(written) ? pinnedStaticSpelling(written, inheritedValue(scope.shell)) : written, scope.home);
+/** The step a segment's move makes in the walk. A line that may set
+ *  `CDPATH` leaves every searched target unplaced. */
+function stepOf(move: DirectoryMove, scope: PathScope): DirectoryStep {
+  return match(move)
+    .returnType<DirectoryStep>()
+    .with({ kind: "stays" }, () => STAYS_STEP)
+    .with({ kind: "unknown" }, ({ via, operand }) => ({ kind: "unknown", landings: landingsOf(operand, scope), launched: via === "launcher" }))
+    .with({ kind: "moves", via: "launcher" }, ({ target }) => ({ kind: "launches", target }))
+    .with({ kind: "moves", via: P.union("builtin", "stack", "indirect") }, ({ via, target }) => {
+      const searched = searchedTarget(target);
+      if (searched && scope.shell.searchPathRebound) return { kind: "unknown", landings: [target], launched: false };
+      return { kind: via === "stack" ? "stacks" : "moves", target, searched };
+    })
+    .exhaustive();
 }
 
-/** Every target a runtime-built `cd` operand may spell with the values the
- *  line and the environment bind (`boundSpellings`). */
-const landingsOf = (operand: string | undefined, scope: PathScope): readonly string[] =>
-  operand === undefined || !hasRuntimePart(operand) ? [] : (boundSpellings(operand, scope) ?? []).flatMap((spelled) => {
-    const resolved = resolvedCdTarget(pinnedStaticSpelling(spelled, () => undefined), scope.home);
-    return resolved === null ? [] : [resolved];
-  });
+/** The targets a step reaches: a placed one, or each named landing. */
+const reachedBy = (step: DirectoryStep): readonly Reached[] =>
+  match(step)
+    .returnType<readonly Reached[]>()
+    .with({ kind: "stays" }, () => [])
+    .with({ kind: "moves" }, { kind: "stacks" }, ({ target, searched }) => [{ target, searched }])
+    .with({ kind: "launches" }, ({ target }) => [{ target, searched: false }])
+    .with({ kind: "unknown" }, ({ landings, launched }) =>
+      landings.map((target) => ({ target, searched: !launched && searchedTarget(target) })))
+    .exhaustive();
 
-/**
- * The directory move one segment's command makes (`cd`, `pushd`, `popd`,
- * also behind `builtin`/`command`), read with what the line binds. `pushd -n`
- * only edits the stack (`stacks`: a later `popd` may land there); every other
- * option but `-L` (`-P` resolves `..` physically, `-e`, `-@`) and `popd` move
- * where the guard cannot follow.
- */
-function directoryMove(segment: string, scope: PathScope): DirectoryMove {
-  const analyzed = analyzeCommandHead(segment);
-  if (analyzed === null) return STAYS;
-  let words: readonly string[] = [analyzed.head, ...analyzed.args];
-  while (words.length > 1 && BUILTIN_RUNNERS.has(words[0])) words = words.slice(1);
-  const [head, ...args] = words;
-  if (!DIRECTORY_CHANGE_HEADS.has(head)) return STAYS;
-  if (head === "popd") return UNKNOWN_MOVE;
-  let index = 0;
-  const options: string[] = [];
-  for (; index < args.length && /^-./.test(args[index]) && !/^-\d+$/.test(args[index]); index++) {
-    if (args[index] === "--") { index++; break; }
-    options.push(args[index]);
-  }
-  const stacks = head === "pushd" && options.some((option) => /^-[A-Za-z]*n/.test(option));
-  if (!stacks && options.some((option) => option !== "-L")) return UNKNOWN_MOVE;
-  const target = cdDestination(head, args[index], scope);
-  if (target === null) return { kind: "unknown", landings: landingsOf(args[index], scope) };
-  return { kind: stacks ? "stacks" : "moves", target, searched: searchedTarget(target) };
-}
+/** A step that moves (or may move) the shell itself: none in a subshell does. */
+const movesShell = (step: DirectoryStep): boolean =>
+  step.kind === "moves" || step.kind === "stacks" || (step.kind === "unknown" && !step.launched);
 
-/** Every directory a placeable move from `from` may land in: a bare relative
+/** Every directory a placed target from `from` may land in: a bare relative
  *  target under each search-path entry, then under `from` itself (bash falls
  *  back to it when no entry holds the target). */
-const destinationsOf = (from: string, move: PlacedMove, cdSearchPath: readonly string[]): readonly string[] =>
-  move.searched
-    ? [...cdSearchPath.map((entry) => absoluteUnder(absoluteUnder(from, entry), move.target)), absoluteUnder(from, move.target)]
-    : [absoluteUnder(from, move.target)];
+const destinationsOf = (from: string, { target, searched }: Reached, cdSearchPath: readonly string[]): readonly string[] =>
+  searched
+    ? [...cdSearchPath.map((entry) => absoluteUnder(absoluteUnder(from, entry), target)), absoluteUnder(from, target)]
+    : [absoluteUnder(from, target)];
 
 /** Words that make a segment compound syntax: a group, a subshell, a loop, a
  *  conditional, a negation or a function body. */
@@ -1122,35 +1156,27 @@ const uniqueStates = (states: readonly DirectoryState[]): readonly DirectoryStat
 type LineDirectories = Readonly<{ everywhere: readonly string[]; cwdUnresolved: boolean; perSegment: readonly (readonly string[])[] }>;
 
 /**
- * Where each segment of a line runs. `everywhere` is the starting set plus
- * every `cd`/`pushd` destination resolved against every directory known so far
- * — sound for any line. A line without compound syntax is then walked in
- * order over (directory, last status) states: a segment after `&&` runs only
- * where the one before succeeded, after `||` only where it failed, after `;`,
- * `&` or `|` everywhere the line may be; a `cd` that succeeds moves the state,
- * one that fails leaves it. So `cd X && tsc -p .` checks `.` in X alone, while
- * `cd X; rm -rf .` and `cd X || rm -rf .` still check the starting directory.
- * A `cd` in a pipeline or behind `&` runs in a subshell and moves nothing; a
- * move the guard cannot place sends the next segment everywhere. A line that
- * may turn on lastpipe or physical `cd` is not walked (`LineShell`), and a
- * line that may set `CDPATH` makes every searched move unknown.
+ * Where each segment of a line runs, from each segment's step (`stepOf`, in
+ * line order). `everywhere` is the starting set plus every destination a step
+ * reaches, resolved against every directory known so far — sound for any
+ * line. A line without compound syntax is then walked in order over
+ * (directory, last status) states: a segment after `&&` runs only where the
+ * one before succeeded, after `||` only where it failed, after `;`, `&` or `|`
+ * everywhere the line may be; a `cd` that succeeds moves the state, one that
+ * fails leaves it. So `cd X && tsc -p .` checks `.` in X alone, while `cd X;
+ * rm -rf .` and `cd X || rm -rf .` still check the starting directory. A `cd`
+ * in a pipeline or behind `&` runs in a subshell and moves nothing; a move the
+ * guard cannot place sends the next segment everywhere. A launcher's directory
+ * (`env -C X cmd`) moves no state: the segment itself runs both where the
+ * shell is (its redirects) and in X (the launched command). A line that may
+ * turn on lastpipe or physical `cd` is not walked (`LineShell`).
  */
-function lineDirectories(sites: readonly SegmentSite[], scope: PathScope): LineDirectories {
-  const moveOf = (site: SegmentSite): DirectoryMove => {
-    const move = directoryMove(site.segment, scope);
-    return placed(move) && move.searched && scope.shell.searchPathRebound ? { kind: "unknown", landings: [move.target] } : move;
-  };
-  // A placed move reaches its target; an unknown one reaches each landing the same way.
-  const reachedBy = (move: DirectoryMove): readonly PlacedMove[] =>
-    move.kind === "unknown"
-      ? move.landings.map((target) => ({ kind: "moves", target, searched: searchedTarget(target) }))
-      : placed(move) ? [move] : [];
+function lineDirectories(sites: readonly SegmentSite[], steps: readonly DirectoryStep[], scope: PathScope): LineDirectories {
   const known = new Set(scope.cwds);
   let cwdUnresolved = scope.cwdUnresolved;
-  for (const site of sites) {
-    const move = moveOf(site);
-    if (move.kind === "unknown") cwdUnresolved = true;
-    for (const reached of reachedBy(move)) {
+  for (const step of steps) {
+    if (step.kind === "unknown") cwdUnresolved = true;
+    for (const reached of reachedBy(step)) {
       for (const base of [...known]) for (const destination of destinationsOf(base, reached, scope.cdSearchPath)) known.add(destination);
       if (isAbsolute(reached.target)) known.add(absoluteUnder("/", reached.target));
     }
@@ -1161,44 +1187,63 @@ function lineDirectories(sites: readonly SegmentSite[], scope: PathScope): LineD
   }
 
   let states: readonly DirectoryState[] = scope.cwds.map((dir) => ({ dir, succeeded: true }));
-  const perSegment = sites.map((site): readonly string[] => {
+  const perSegment = sites.map((site, index): readonly string[] => {
     // Only `&&` and `||` choose by status; after `;`, `&` or `|` it runs wherever the line may be.
     const runsAfter = (state: DirectoryState): boolean =>
       site.opBefore === "&&" ? state.succeeded : site.opBefore === "||" ? !state.succeeded : true;
     const runs = states.filter(runsAfter);
     const skipped = states.filter((state) => !runsAfter(state));
     const subshell = site.opBefore === "|" || site.opAfter === "|" || site.opAfter === "&";
-    const move = subshell ? STAYS : moveOf(site);
+    const stepped = steps[index] ?? STAYS_STEP;
+    const step = subshell && movesShell(stepped) ? STAYS_STEP : stepped;
     const ranFrom = (state: DirectoryState): readonly DirectoryState[] => {
-      const landed = match(move)
+      const landed = match(step)
         .returnType<readonly string[]>()
-        .with({ kind: "stays" }, { kind: "stacks" }, () => [state.dir])
+        .with({ kind: "stays" }, { kind: "stacks" }, { kind: "launches" }, { kind: "unknown", launched: true }, () => [state.dir])
         .with({ kind: "moves" }, (moves) => destinationsOf(state.dir, moves, scope.cdSearchPath))
-        .with({ kind: "unknown" }, () => everywhere)
+        .with({ kind: "unknown", launched: false }, () => everywhere)
         .exhaustive();
       return [...landed.map((dir) => ({ dir, succeeded: true })), { dir: state.dir, succeeded: false }];
     };
     states = uniqueStates([...skipped, ...runs.flatMap(ranFrom)]);
-    const directories = [...new Set(runs.map((state) => state.dir))];
+    const shellDirectories = runs.map((state) => state.dir);
+    const launchedDirectories = match(step)
+      .returnType<readonly string[]>()
+      .with({ kind: "launches" }, ({ target }) =>
+        shellDirectories.flatMap((dir) => destinationsOf(dir, { target, searched: false }, scope.cdSearchPath)))
+      .with({ kind: "unknown", launched: true }, () => everywhere)
+      .otherwise(() => []);
+    const directories = [...new Set([...shellDirectories, ...launchedDirectories])];
     return directories.length === 0 ? everywhere : directories;
   });
   return { everywhere, cwdUnresolved, perSegment };
 }
 
 /** The scopes a parsed line's own segments are judged in: `everywhere`, the
- *  scope widened by every directory a `cd`/`pushd` on the line may lead to,
- *  and each segment's own scope (`lineDirectories`). The ONE directory rule
- *  both judgments apply — the refusal walk and the verify-invocation collector
- *  read a fed script (`cd /b && bash run.sh`) in the same places. */
-type LineScopes = Readonly<{ everywhere: PathScope; of: (site: SegmentSite) => PathScope }>;
+ *  scope widened by every directory a move on the line may lead to, each
+ *  segment's own scope (`lineDirectories`), and the move each segment makes
+ *  (`directoryMove`). The ONE directory rule both judgments apply — the
+ *  refusal walk and the verify-invocation collector read a fed script (`cd /b
+ *  && bash run.sh`) in the same places. */
+type LineScopes = Readonly<{
+  everywhere: PathScope;
+  of: (site: SegmentSite) => PathScope;
+  moveOf: (site: SegmentSite) => DirectoryMove;
+}>;
 
-function lineScopesOf(command: string, line: Extract<ParsedLine, { kind: "parsed" }>, inherited: PathScope): LineScopes {
+function lineScopesOf(command: string, line: Extract<ParsedLine, { kind: "parsed" }>, depth: number, inherited: PathScope): LineScopes {
   const sites = line.chains.flat();
-  const scope = withLineShell(command, sites, inherited);
-  const { everywhere: cwds, cwdUnresolved, perSegment } = lineDirectories(sites, scope);
+  const scope = withLineShell(command, line, depth, inherited);
+  const bindings = authorityMoveBindings(scope);
+  const moves = sites.map((site) => directoryMove(site.segment, bindings));
+  const { everywhere: cwds, cwdUnresolved, perSegment } = lineDirectories(sites, moves.map((move) => stepOf(move, scope)), scope);
   const everywhere: PathScope = { ...scope, cwds, cwdUnresolved };
-  const scopes = new Map(sites.map((site, index) => [site, { ...everywhere, cwds: perSegment[index] }]));
-  return { everywhere, of: (site) => scopes.get(site) ?? everywhere };
+  const scopes = new Map(sites.map((site, index) => [site, { scope: { ...everywhere, cwds: perSegment[index] ?? cwds }, move: moves[index] ?? STAYS }]));
+  return {
+    everywhere,
+    of: (site) => scopes.get(site)?.scope ?? everywhere,
+    moveOf: (site) => scopes.get(site)?.move ?? directoryMove(site.segment, bindings),
+  };
 }
 
 type Judged = SubagentAuthorityRefusal | null;
@@ -1583,7 +1628,7 @@ function judgeLine(command: string, context: SubagentAuthorityContext, scope: Pa
   if (line.kind === "too-deep") return refuseUnparseable(command);
 
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
-  const scopes = lineScopesOf(command, line, scope);
+  const scopes = lineScopesOf(command, line, depth, scope);
   for (const body of line.nestedBodies) {
     const judged = judgeLine(body, context, scopes.everywhere, depth + 1);
     if (judged !== null) return judged;
@@ -1604,7 +1649,7 @@ function judgeLine(command: string, context: SubagentAuthorityContext, scope: Pa
       const siteScope = scopes.of(site);
       const fed = judgeFedPrograms(command, site, context, siteScope, depth);
       if (fed !== null) return fed;
-      const judged = judgeSegment(site, context, siteScope, depth);
+      const judged = judgeSegment(site, scopes.moveOf(site), context, siteScope, depth);
       if (judged.kind === "refused") return judged.refusal;
       facts.push(judged.facts);
     }
@@ -1662,7 +1707,8 @@ function segmentCommand(segment: string): SegmentCommand {
 }
 
 function judgeSegment(
-  { segment, known, command: { literalHead, head, args }, executed }: SegmentSite,
+  { segment, known, command: { head, args }, executed }: SegmentSite,
+  move: DirectoryMove,
   context: SubagentAuthorityContext,
   scope: PathScope,
   depth: number,
@@ -1695,7 +1741,7 @@ function judgeSegment(
   const { pinnedValue } = segmentBindings(scope);
   // Judged as the command after any reserved word (`do bun <reader> …`, `then cat …`).
   const command = withoutReservedWords(known);
-  const readOnly = headsTrusted && (invocation !== null || hasReadOnlyHead(command) || DIRECTORY_CHANGE_HEADS.has(literalHead) ||
+  const readOnly = headsTrusted && (invocation !== null || hasReadOnlyHead(command) || changesDirectoryOnly(move) ||
     runsReadOnlyScript(command, scope, pinnedValue, context.readOnlyScripts) ||
     isReadOnlySubcommandInvocation(command, (word) => pinnedStaticSpelling(word, pinnedValue)));
   return {
@@ -1777,6 +1823,20 @@ function pathScope(command: string, context: SubagentAuthorityContext): PathScop
   };
 }
 
+/**
+ * The moves this guard reads on a line's own segments (not its nested
+ * bodies), in line order — what the walk (`lineDirectories`) and admission
+ * (`judgeSegment`) read the line with. Empty for a blank line or one nested
+ * too deep to read. The state-file guard answers the same question
+ * (`stateGuardLineMoves`); a property holds the two to the same answer.
+ */
+export function authorityLineMoves(command: string, context: SubagentAuthorityContext): readonly DirectoryMove[] {
+  const line = parseLine(command, 0);
+  if (line.kind !== "parsed") return [];
+  const scopes = lineScopesOf(command, line, 0, pathScope(command, context));
+  return line.chains.flat().map(scopes.moveOf);
+}
+
 // ── `security-audit verify` invocations (the Pi parent's import gate) ────────
 
 /**
@@ -1835,7 +1895,7 @@ function collectVerifyInvocations(
   if (line.kind === "blank") return [];
   if (line.kind === "too-deep") return [{ kind: "unresolved", segment: command, reason: "nested too deeply to read" }];
   // The line's segments run where its `cd`s lead, exactly as `judgeLine` reads them.
-  const scopes = lineScopesOf(command, line, scope);
+  const scopes = lineScopesOf(command, line, depth, scope);
   const found: SecurityAuditVerifyInvocation[] = line.nestedBodies
     .flatMap((body) => collectVerifyInvocations(body, context, scopes.everywhere, depth + 1));
   if (line.unparseable && /security-audit/.test(command)) {

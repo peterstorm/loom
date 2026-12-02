@@ -10,9 +10,8 @@
  *  - hasReadOnlyHead — one half of "this segment cannot write a file": a
  *    head from READ_ONLY_STATE_COMMANDS (the other half, no output redirect
  *    except an fd dup or the exact stderr discard, is core/shell-redirects).
- *  - directoryChanges / isPlainDirectoryChange — every move a line may make
- *    (detection, over-resolving), and whether one segment is a move a guard
- *    may admit by name (admission, under-resolving).
+ *    Where a segment moves the shell is core/shell-directory-moves, built on
+ *    the head walker here.
  *  - pipeChains / placedPipeChains — segments grouped into pipe-chains, the
  *    trust unit a guard judges together (placed: with the separators around
  *    each segment, which say whether and where it runs).
@@ -58,7 +57,7 @@ export function unquote(token: string): string {
  * stripped, then backslash escapes removed. The one word-to-name rule every
  * head judgment in this module applies (analyzeCommandHead and hasReadOnlyHead).
  */
-const commandName = (word: string): string => unescapeCommandWord(unquote(word));
+export const commandName = (word: string): string => unescapeCommandWord(unquote(word));
 
 /**
  * Does the segment write no local file and run no program, by its head? Either
@@ -196,7 +195,17 @@ const RESOLUTION_VARIABLES: readonly string[] = ["PATH", "BASH_CMDS", "BASH_ALIA
 const LOADER_VARIABLE = /(?<![A-Za-z0-9_$])(?:LD|DYLD)_[A-Z_]+/;
 
 /** How deep a literal `eval` is followed into the text it runs; deeper fails closed. */
-const MAX_EVAL_DEPTH = 4;
+export const MAX_EVAL_DEPTH = 4;
+
+/**
+ * May `text` set a variable whose name the guard does not see written: a
+ * builtin that assigns a name it is given (`read "$n"`, `printf -v`,
+ * `declare`, `export`, …), `eval`, a sourced file, arithmetic?
+ */
+export const mayBindUnseenName = (text: string): boolean => RUNTIME_NAMED_BINDING.test(text);
+
+const RUNTIME_NAMED_BINDING =
+  /(?:^|[;&|(`\n{!]|\$\(|\b(?:then|do|else|elif|if|while|until|time|command|builtin)\s)\s*(?:eval|source|\.|read|mapfile|readarray|printf|declare|typeset|local|export|readonly|let|getopts|unset)(?=[\s;&|)]|$)|\(\(/;
 
 /**
  * May a command name on this line run something other than the program it
@@ -238,67 +247,6 @@ function segmentRebinds(segment: string, depth: number): boolean {
   if (head !== "eval") return false;
   const program = args.join(" ");
   return hasRuntimePart(program) || reboundAt(program, depth + 1);
-}
-
-/** The builtins that move the shell to another directory. */
-export const DIRECTORY_CHANGE_HEADS: ReadonlySet<string> = new Set(["cd", "pushd", "popd"]);
-
-/**
- * One directory change a line may make: a plain move and its argument words
- * (one layer of quotes removed), or `unknown` — a move behind an environment
- * prefix (`CDPATH=… cd x`) or a wrapper (`builtin cd x`), or an `eval` of
- * runtime text that may hold one.
- */
-export type DirectoryChange =
-  | Readonly<{ kind: "move"; args: readonly string[] }>
-  | Readonly<{ kind: "unknown" }>;
-
-/**
- * Every directory change a line may make in this shell, each segment judged
- * by the command it runs as the head walker resolves it — behind reserved
- * words, quotes, backslashes (`\cd`) and wrappers — and an `eval` followed into
- * its literal text, as `commandNamesRebound` does. The guard's text match
- * (`cd` after a separator) misses `\cd`, `'cd'` and `eval 'cd x'`; this does not.
- *
- * Detection, so it over-resolves: `(cd x` is a move here, though
- * `isPlainDirectoryChange` does not admit that segment.
- */
-export function directoryChanges(line: string): readonly DirectoryChange[] {
-  return changesAt(line, 0);
-}
-
-/**
- * Is the segment a `cd`, `pushd` or `popd` by its literal first word, with no
- * environment prefix (`CDPATH=…` steers it)? Such a segment writes nothing and
- * a guard may admit it (loom#282); where it leads is `directoryChanges`'
- * question, judged line-wide.
- *
- * Admission, so it under-resolves, like `hasReadOnlyHead`: `builtin cd`,
- * `(cd` and `eval cd` are not admitted by name. The two rules answer different
- * questions and must stay different: admitting by the head walker's resolution
- * would trust whatever compound syntax it walks past, and finding moves by
- * this one would miss a move behind `(`.
- */
-export function isPlainDirectoryChange(segment: string): boolean {
-  const head = shellWords(segment)[0];
-  return head !== undefined && stripEnvPrefix(segment) === segment && DIRECTORY_CHANGE_HEADS.has(commandName(head));
-}
-
-function changesAt(line: string, depth: number): readonly DirectoryChange[] {
-  if (depth > MAX_EVAL_DEPTH) return [{ kind: "unknown" }];
-  return pipeChains(line).flat().flatMap((segment): readonly DirectoryChange[] => {
-    const analyzed = analyzeCommandHead(segment);
-    if (analyzed === null) return [];
-    const { head, args } = resolvedInterpreter(analyzed.head, analyzed.args) ?? analyzed;
-    if (DIRECTORY_CHANGE_HEADS.has(head)) {
-      const command = withoutReservedWords(segment);
-      const plain = head === analyzed.head && stripEnvPrefix(command) === command;
-      return [plain ? { kind: "move", args } : { kind: "unknown" }];
-    }
-    if (head !== "eval") return [];
-    const program = args.join(" ");
-    return hasRuntimePart(program) ? [{ kind: "unknown" }] : changesAt(program, depth + 1);
-  });
 }
 
 /** A name word directly followed by `(` `)` (`cat()`, `cat ( )`), or the
@@ -454,17 +402,43 @@ const WRAPPER_FLAG_ARGS: Readonly<Record<string, readonly string[]>> = {
   time: ["-f", "--format", "-o", "--output"],
 };
 
+/** The short option with which a launcher runs its command in another
+ *  directory (`env -C DIR`, `sudo -D DIR`); both also spell it `--chdir`. */
+const LAUNCHER_DIRECTORY_OPTION: Readonly<Record<string, string>> = { env: "C", sudo: "D" };
+const LONG_DIRECTORY_OPTION = "--chdir";
+
+/** One wrapper unwrapped: the wrapped command's tokens, and the directory
+ *  each of its directory options names — null for one the guard cannot read
+ *  (a cluster such as `-iC`, or an option with no value). */
+type Unwrapped = Readonly<{ tokens: readonly string[]; directories: readonly (string | null)[] }>;
+
+/** The directory a launcher's option word names (`-C DIR`, `-CDIR`,
+ *  `--chdir DIR`, `--chdir=DIR`), how many words it takes, or null when the
+ *  word is no directory option of `head`. */
+function directoryOption(head: string, word: string, next: string | undefined): Readonly<{ directory: string | null; width: number }> | null {
+  const letter = LAUNCHER_DIRECTORY_OPTION[head];
+  if (letter === undefined) return null;
+  if (word === `-${letter}` || word === LONG_DIRECTORY_OPTION) return { directory: next ?? null, width: 2 };
+  if (word.startsWith(`${LONG_DIRECTORY_OPTION}=`)) return { directory: word.slice(LONG_DIRECTORY_OPTION.length + 1), width: 1 };
+  if (word.startsWith(`-${letter}`)) return { directory: word.slice(2), width: 1 };
+  return /^-[A-Za-z]+$/.test(word) && word.includes(letter) ? { directory: null, width: 1 } : null;
+}
+
 /** Unwrap one leading wrapper: skip its options (and option arguments) and
  *  return the wrapped command's tokens, or null when `tokens` does not
  *  START with a recognized wrapper. `env -S 'cmd…'` re-splits the option
  *  value as a command line. */
-function unwrapWrapper(tokens: readonly string[]): readonly string[] | null {
+function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
   const head = headBase(commandName(tokens[0] ?? ""));
   if (!WRAPPER_HEADS.has(head)) return null;
   const consume = WRAPPER_FLAG_ARGS[head] ?? [];
+  const directories: (string | null)[] = [];
   let i = 1;
   while (i < tokens.length) {
-    const t = tokens[i];
+    // Options are matched after quote removal (`env "-C" d` is `env -C d`);
+    // the words returned are as the caller passed them.
+    const written = tokens[i] as string;
+    const t = unquote(written);
     if (t === "--") { i++; break; }
     if (head === "env" && (t === "-S" || t === "--split-string")) {
       // `env -S 'bash -c …'` / `env --split-string '…'`: the option VALUE is
@@ -472,7 +446,15 @@ function unwrapWrapper(tokens: readonly string[]): readonly string[] | null {
       // ENV semantic — `sudo -S` (read password from stdin) is a BOOLEAN
       // flag: it is not in WRAPPER_FLAG_ARGS above, so it takes the flag-skip
       // and the following token is the wrapped command, not its value.
-      return tokens.slice(i + 1).join(" ").split(/\s+/).filter((w) => w !== "");
+      return { tokens: tokens.slice(i + 1).map(unquote).join(" ").split(/\s+/).filter((w) => w !== ""), directories };
+    }
+    const directory = directoryOption(head, t, tokens[i + 1]);
+    if (directory !== null) {
+      // A value fused into a quoted option word (`"-Cdir"`) lost its quoting
+      // with the option's: the guard cannot spell it as written.
+      directories.push(directory.width === 2 || written === t ? directory.directory : null);
+      i += directory.width;
+      continue;
     }
     if (t.startsWith("-") && consume.includes(t)) { i += 2; continue; }
     if (t.startsWith("-")) { i++; continue; }
@@ -483,8 +465,12 @@ function unwrapWrapper(tokens: readonly string[]): readonly string[] | null {
     if (head === "nice" && /^-?\d+$/.test(t)) { i++; continue; }
     break;
   }
-  return tokens.slice(i);
+  return { tokens: tokens.slice(i), directories };
 }
+
+/** A command resolved through its wrapper chain: the program it runs, and
+ *  the directories the chain's launcher options run it in, in order. */
+export type ResolvedCommand = Readonly<{ head: string; args: readonly string[]; directories: readonly (string | null)[] }>;
 
 /** Resolve a simple command's head through the wrapper chain to the
  *  interpreter it actually runs, or null when the chain does not land on a
@@ -492,16 +478,17 @@ function unwrapWrapper(tokens: readonly string[]): readonly string[] | null {
  *  so the inline-program checks (`inlineProgramArg`, variable detection,
  *  stdin-inheritance recursion) apply to the RESOLVED interpreter rather
  *  than the wrapper that merely fronted it (`sudo bash -c 'sh'`,
- *  `env -S 'bash -c "sh"'`). */
-export function resolvedInterpreter(
-  head: string,
-  args: readonly string[],
-): { head: string; args: readonly string[] } | null {
+ *  `env -S 'bash -c "sh"'`). A launcher's directory option (`env -C DIR`,
+ *  `sudo -D DIR`) is returned beside it (`directories`): the program runs
+ *  there, not where the shell is. */
+export function resolvedInterpreter(head: string, args: readonly string[]): ResolvedCommand | null {
   let tokens: readonly string[] = [head, ...args];
+  const directories: (string | null)[] = [];
   for (let guard = 0; guard < 8 && tokens.length > 0; guard++) {
     const unwrapped = unwrapWrapper(tokens);
-    if (unwrapped === null || unwrapped.length === 0) break;
-    tokens = unwrapped;
+    if (unwrapped === null || unwrapped.tokens.length === 0) break;
+    tokens = unwrapped.tokens;
+    directories.push(...unwrapped.directories);
   }
   if (tokens.length === 0) return null;
   // The head may carry a fused redirect when it reached the wrapper chain as
@@ -512,8 +499,18 @@ export function resolvedInterpreter(
   // to `bash`, which only errs fail-closed: the body is judged as a script.)
   const rawHead = unquote(tokens[0]);
   const split = splitFusedRedirect(rawHead);
-  return { head: headBase(unescapeCommandWord(split?.head ?? rawHead)), args: tokens.slice(1) };
+  return { head: headBase(unescapeCommandWord(split?.head ?? rawHead)), args: tokens.slice(1), directories };
 }
+
+/** A simple command's head; its argument words cut as commandWords cuts them
+ *  with one layer of quotes off (`args`, what every head judgment reads); the
+ *  same words as written and as bash splits them (`written`: `${PWD}/x` and
+ *  `{a,b}` are one word each, what a move's operand is spelled from); and
+ *  whether an assignment prefix (`X=1 cmd`) steers it. */
+export type AnalyzedCommand = Readonly<{ head: string; args: readonly string[]; written: readonly string[]; prefixed: boolean }>;
+
+/** A `NAME=value` word: before the head, an assignment prefix of the command. */
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** Leading words that are compound syntax, never a command head. */
 const HEAD_KEYWORDS = new Set([
@@ -566,10 +563,17 @@ export function shellWords(text: string): readonly string[] {
  * different cut points.
  */
 export function commandWords(text: string): readonly string[] {
-  const words: string[] = [];
+  return commandTokens(text).map((token) => token.word);
+}
+
+/** One commandWords word and the offset just past it in the text it was cut from. */
+type CommandToken = Readonly<{ word: string; end: number }>;
+
+function commandTokens(text: string): readonly CommandToken[] {
+  const tokens: CommandToken[] = [];
   let start = 0;
   const cut = (end: number): void => {
-    if (end > start) words.push(text.slice(start, end));
+    if (end > start) tokens.push({ word: text.slice(start, end), end });
   };
   scanUnquoted<never>(text, 0, (char, index) => {
     if (/\s/.test(char)) {
@@ -577,13 +581,29 @@ export function commandWords(text: string): readonly string[] {
       start = index + 1;
     } else if (char === "(" || char === ")" || char === "{" || char === "}") {
       cut(index);
-      words.push(char);
+      tokens.push({ word: char, end: index + 1 });
       start = index + 1;
     }
     return CONTINUE;
   });
   cut(text.length);
-  return words;
+  return tokens;
+}
+
+/** `word` up to its first unquoted `)` that closes no `(` opened in it — the
+ *  close of a subshell around the command (`(cd x)`), which bash reads as an
+ *  operator, never word text. */
+function beforeCloser(word: string): string {
+  let depth = 0;
+  const at = scanUnquoted<number>(word, 0, (char, index) => {
+    if (char === "(") depth++;
+    else if (char === ")") {
+      if (depth === 0) return halt(index);
+      depth--;
+    }
+    return CONTINUE;
+  });
+  return at === null ? word : word.slice(0, at);
 }
 
 /** First UNQUOTED redirect operator inside a raw word, split off from its
@@ -603,21 +623,38 @@ const PURE_REDIRECT = /^(?:[0-9]*[<>]{1,2}|<<<|&>+|<<-|<>)$/;
 /** A word that is a redirect fused with its target (`3>file`, `2>&1`, `<<'EOF'`). */
 const FUSED_REDIRECT = /^(?:[0-9]+[<>]|[<>]|&>)[^\s]*$/;
 
-/** Argument words after the head: redirect operators and their
- *  targets/delimiters are consumed (`<< 'EOF'`, `3>file`, `2>&1`),
- *  compound-closing `)`/`}` words are syntax junk (never script-file
- *  arguments). */
-function commandArgs(words: readonly string[], from: number): readonly string[] {
+/** The argument words among the words after a head: redirect operators and
+ *  their targets/delimiters are consumed (`<< 'EOF'`, `3>file`, `2>&1`), and
+ *  compound-closing `)`/`}` words (or the empty word left where a close was cut
+ *  off) are syntax junk, never script-file arguments. */
+function argumentWords(words: readonly string[]): readonly string[] {
   const args: string[] = [];
-  for (let k = from; k < words.length; k++) {
-    const w = words[k];
-    if (w === ")" || w === "}") continue; // compound closes are syntax, never args
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k] as string;
+    if (w === "" || w === ")" || w === "}") continue; // compound closes are syntax, never args
     if (PURE_REDIRECT.test(w)) { k++; continue; } // operator + target/delimiter
     if (FUSED_REDIRECT.test(w)) continue; // `3>file`, `2>&1`, `<<'EOF'`
-    args.push(unquote(w));
+    args.push(w);
   }
   return args;
 }
+
+/** Argument words after the head, cut as commandWords cuts them, with one layer of quotes off. */
+const commandArgs = (words: readonly string[], from: number): readonly string[] =>
+  argumentWords(words.slice(from)).map(unquote);
+
+/** The argument words of the text after a command's head, as written and as
+ *  bash splits them (shellWords: a `${…}` span or a brace expansion stays one
+ *  word, a subshell's close is cut off). */
+const writtenArgs = (rest: string): readonly string[] => argumentWords(shellWords(rest).map(beforeCloser));
+
+/** The analyzed command whose head is `tokens[at]` of `text`. */
+const analyzedCommand = (head: string, text: string, tokens: readonly CommandToken[], at: number, prefixed: boolean): AnalyzedCommand => ({
+  head: commandName(head),
+  args: commandArgs(tokens.map((token) => token.word), at + 1),
+  written: writtenArgs(text.slice(tokens[at]?.end ?? text.length)),
+  prefixed,
+});
 
 /** The head token (and remaining argument tokens) of a simple-command
  *  slice, after comments, env assignments, compound keywords, `case`
@@ -632,18 +669,24 @@ function commandArgs(words: readonly string[], from: number): readonly string[] 
  *  immediately followed by a standalone `)` that has a real word after it —
  *  are skipped with their `)` (F3), while a `)` followed only by redirects
  *  stays a subshell close and does NOT consume its word as a pattern.
- *  `(( … ))` arithmetic is not a command and yields null. Null when
- *  nothing but syntax remains. */
-export function analyzeCommandHead(segment: string): { head: string; args: readonly string[] } | null {
-  const stripped = stripEnvPrefix(stripComment(segment).trim());
+ *  `(( … ))` arithmetic is not a command and yields null. An assignment
+ *  word anywhere before the head (`X=1 cmd`, `(X=1 cmd`, `if X=1 cmd`) is a
+ *  prefix of the command, never its head; `prefixed` says the command has
+ *  one. Null when nothing but syntax remains. */
+export function analyzeCommandHead(segment: string): AnalyzedCommand | null {
+  const comment = stripComment(segment).trim();
+  const stripped = stripEnvPrefix(comment);
   if (stripped === "") return null;
+  let prefixed = stripped !== comment;
   // `(( … ))` is arithmetic/`((`-test syntax, never a command; its internals
   // must not read as a head (`(( bash )) << 'EOF'` stdin is unused).
   if (stripped.replace(/^!\s*/, "").startsWith("((")) return null;
-  const words = commandWords(stripped);
+  const tokens = commandTokens(stripped);
+  const words = tokens.map((token) => token.word);
   let i = 0;
   let inCase = false;
-  for (let guard = 0; guard < 8 && i < words.length; guard++) {
+  // Every branch below that continues consumes at least one word.
+  while (i < words.length) {
     const raw = words[i];
     const w = unquote(raw);
     if (w === "case") { inCase = true; i++; continue; }
@@ -667,16 +710,17 @@ export function analyzeCommandHead(segment: string): { head: string; args: reado
       continue;
     }
     if (HEAD_KEYWORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*\(\)$/.test(w)) { i++; continue; }
+    if (ASSIGNMENT_WORD.test(raw)) { prefixed = true; i++; continue; }
     // A fused redirect on the head word: `bash<<'EOF'` → head `bash`, the
     // remainder is redirect syntax and is discarded. A leading pure-`N>` word
     // (`2>/dev/null`, `>log`, `&>x`) is also redirect syntax — skip it.
     const split = splitFusedRedirect(raw);
     if (split !== null) {
       if (split.head === "" || /^[0-9]+$/.test(split.head)) { i++; continue; }
-      return { head: commandName(split.head), args: commandArgs(words, i + 1) };
+      return analyzedCommand(split.head, stripped, tokens, i, prefixed);
     }
     break;
   }
   if (i >= words.length) return null;
-  return { head: commandName(words[i]), args: commandArgs(words, i + 1) };
+  return analyzedCommand(words[i] as string, stripped, tokens, i, prefixed);
 }

@@ -10,7 +10,6 @@
  *  - every write that reaches guarded state stays blocked, however spelled.
  */
 import { describe, expect, it } from "vitest";
-import { directoryChanges, type DirectoryChange } from "../../src/core/shell-command-head";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
 const MARKER = "/tmp/claude-subagents/agent-1.active";
@@ -276,20 +275,6 @@ describe("read-only awk, cd, pgrep and pidof (loom#282)", () => {
  * cannot be followed — runtime text, or `eval`s nested past the depth the
  * walker follows — is an unknown move, never none.
  */
-describe("directoryChanges (loom#282)", () => {
-  it.each<[string, readonly DirectoryChange[]]>([
-    ["cd /tmp/scratch", [{ kind: "move", args: ["/tmp/scratch"] }]],
-    ["eval eval eval eval cd /tmp/scratch", [{ kind: "move", args: ["/tmp/scratch"] }]],
-    ["eval eval eval eval eval cd /tmp/scratch", [{ kind: "unknown" }]],
-    ['eval "$X"', [{ kind: "unknown" }]],
-    ["builtin cd /tmp/scratch", [{ kind: "unknown" }]],
-    ["CDPATH=/tmp cd scratch", [{ kind: "unknown" }]],
-    ["cat x", []],
-  ])("%s", (line, changes) => {
-    expect(directoryChanges(line)).toEqual(changes);
-  });
-});
-
 /**
  * A path spelled with `.` or `..` segments names the directory it resolves
  * to: `/tmp/./claude-subagents` is the subagent dir, and the front gate must

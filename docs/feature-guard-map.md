@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 650 src files / ~178.4k lines TS; `engine/tests/` holds 1002 TS files / ~277.1k lines (fixtures and helpers included), of which 874 test files are executed (850 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 651 src files / ~178.9k lines TS; `engine/tests/` holds 1004 TS files / ~277.8k lines (fixtures and helpers included), of which 876 test files are executed (852 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 144 docs incl. **115 ADRs** (index test-enforced) | — |
+| `docs/` | 145 docs incl. **116 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -268,11 +268,12 @@ the State File through the old contract). Design, verified in source:
   refused), `pgrep`/`pidof`, reserved words around a command (`do cat "$f"`,
   `if grep …; then`), bindings of names the shell does not read itself (`NAME=value`,
   `for`, `read` — a binding line is judged whole, so `$NAME` cannot carry a guarded path
-  into a chain that never names it), a plain **`cd`/`pushd`/`popd`** (ADR-0113: a move
-  that may lead toward guarded state — an unknown or climbing target, a guarded one, an
-  ancestor such as `.claude`, a wrapped, escaped or `eval`'d move, or a `..` anywhere on
-  the line — puts every chain of the line in scope, as a binding does, so `cd .claude && rm
-  -rf state` is judged at the `rm`), and a read's redirect to a file whose ONE static,
+  into a chain that never names it), a segment that only **moves** — `cd`/`pushd`/`popd`
+  in any spelling the one move resolver reads, behind `builtin`/`command`, an opener or an
+  assignment prefix (ADR-0113, ADR-0120: a move that may lead toward guarded state — an
+  unknown or climbing target, a guarded one, an ancestor such as `.claude`, an `eval`'d,
+  timed or launched move, or a `..` anywhere on the line — puts every chain of the line in
+  scope, as a binding does, so `cd .claude && rm -rf state` is judged at the `rm`), and a read's redirect to a file whose ONE static,
   lexically-normalized spelling names no guarded state (runtime, glob, brace, `~` targets,
   `<>`, `>&file` and relative targets on a `cd` line stay blocked).
 - A **whitelisted helper** (17 helpers, matched token-by-token at the segment head;
@@ -320,6 +321,7 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-normalize.ts` | THE one word normalizer: quote stripping, backslash escapes, line continuation, ANSI-C decode (NUL truncates), `$"…"`, parameter expansion — including the **default** forms (`${x:-w}` yields `w`) and the **alternate** forms (`${x:+w}`/`${x+w}`: empty on unset, `w` on set — the round-24 fail-open). Two entry points: `normalizeShellSpan` (the evidence reader's redirect word, every variable unset) and `normalizeShellVariants` (the guard's matching view: every reveal/empty combination of the optional word forms, null past the bound) | guard vs evidence scanner disagreeing about what a word *is* |
 | `shell-ansi-c.ts` | shared `$'…'` decode | `\x2e`-spelled paths seen by one scanner and not the other |
 | `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
+| `shell-directory-moves.ts` | THE one move resolver (`directoryMove` → `DirectoryMove`: `stays`, `moves` to a target with one static spelling, or `unknown`, each made by the builtin, the stack, indirectly or by a launcher's directory; ADR-0120): what one simple command does to the directory relative paths resolve in, read through the head walker, the as-written words and the caller's `MoveBindings`; `changesDirectoryOnly` is the one admission rule. Each guard judges where a move leads | two guards placing the same `cd` differently (quoted targets, `eval`, `time`, `env -C`, `(cd x`); a regex backstop that read argument words as moves |
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory; the one list of glob characters (`isWildcardStandIn`, `holdsGlob`) the subagent guard's authority shape also reads | guards missing brace/class/parameter spellings of a path |
@@ -1028,8 +1030,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **874 executed test files / ~277.1k lines** — 850 under `engine/tests/` (1002 TS files there
-  including fixtures and helpers; core 337 test files, handlers 194, pi 51,
+- **876 executed test files / ~277.8k lines** — 852 under `engine/tests/` (1004 TS files there
+  including fixtures and helpers; core 339 test files, handlers 194, pi 51,
   linter 47, orchestration 40, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1038,7 +1040,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (115 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (116 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1117,7 +1119,10 @@ one no text guard can see), and a **working-directory walk** (`cd .claude; cd st
 relative redirect target on a `cd` line is never trusted. Since ADR-0113 the single-hop
 form is blocked at its writer, not at the `cd`: a move toward guarded state (into it, to
 an ancestor such as `.claude`, to an unknown target, or with a `..` anywhere on the line)
-puts every chain of the line in scope.
+puts every chain of the line in scope. Since ADR-0120 both guards read that move through one
+resolver (`shell-directory-moves.ts`), so a spelling one guard follows (a quoted target, `eval`,
+`time`, `env -C`, an assignment after `(`) the other follows too; a move it cannot place is
+unknown in both. A tool's own directory option (`git -C`, `make -C`) stays the tool's business.
 
 ### 8.4 The pin boundary is the user account
 
@@ -1436,7 +1441,7 @@ verify-slice.ts — which part of `npm run verify` one invocation runs ·
 wave-* (20 modules) — the Wave Gate: model, machine (LC-1), checks, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
-shell-* (9 modules) — the shared bash grammar (see §4.4) ·
+shell-* (12 modules) — the shared bash grammar, the word-part codec and the one move resolver (see §4.4) ·
 owner-verification/* (21 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), mutation plan, outcome, verdict, integrity ·
 acceptance-contract/* (12 modules) — model, tasks, binding, gate, freeze, wire, stop checks ·
 orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions

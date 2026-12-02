@@ -545,7 +545,11 @@ a protected root, so a writer naming `.` there, or any path under `machines/`, r
     may set `HOME`) fall back to every directory the line may reach. Soundness is a property
     test against a bash oracle that models `&&`/`||` lists, `&` backgrounding a whole list,
     pipelines, the directory stack (`pushd -n`, `popd`), `OLDPWD`, bound variables and `HOME`
-    (`tests/core/subagent-authority-directories.property.test.ts`).
+    (`tests/core/subagent-authority-directories.property.test.ts`). *Amended by ADR-0120: the
+    move each segment makes is read by the one move resolver both Bash guards share
+    (`core/shell-directory-moves.ts`), so the walk also follows a quoted target, `eval` of one
+    move, `time`, an assignment after an opener, and a launcher's directory (`env -C`, `sudo -D`:
+    the launched command runs there, the shell stays).*
   - *Assignments* (`inertNamesOf`, `wordRoles` since ADR-0113). A bare `NAME=value` command names a path
     without writing above it only when its name is INERT: the shell does not read the name
     itself (`HOME`, `CDPATH`, `PATH`, `IFS`, `PWD`, `ENV`, `BASH_ENV`, … are never inert), every

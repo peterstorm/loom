@@ -3,7 +3,9 @@
 ## Status
 Accepted (2026-12-01). Amends ADR-0067 (the subagent authority guard's assignments). Amended by ADR-0117: a
 substitution's output, a known heredoc word and the state guard's placeholders are tagged word parts rendered by one
-codec, no longer the spellings this record names.
+codec, no longer the spellings this record names. Amended by ADR-0120: both guards read every `cd`, `pushd` and
+`popd` through one move resolver, which replaces the detection and admission this record describes for the state
+guard; the scope policy for a move it decided is kept.
 
 ## Context
 loom#282 collected read-only commands that the two Bash guards refused.
@@ -73,8 +75,9 @@ Investigating these turned up fail-opens in the state guard. Each one was allowe
   excluded.
 - **cd, pushd and popd** (`guard-state-file.ts`).
   - Admission: a segment whose literal first word is one of the three, with no environment prefix, is admitted.
-  - Detection: `directoryChanges` in `shell-command-head.ts` finds every move on the line through the head walker,
-    so it sees reserved words, quotes, backslashes and wrappers, and it follows literal `eval` text.
+  - Detection: directoryChanges in `shell-command-head.ts` found every move on the line through the head walker,
+    so it saw reserved words, quotes, backslashes and wrappers, and it followed literal `eval` text. (loom#286 item 2
+    replaced it, and both guards' own move readings, with the one move resolver: ADR-0117, "Item 2".)
   - Every chain on the line is in scope, as it already was for a binding, when a move:
     - is not a plain move;
     - has a target that is not one static word;

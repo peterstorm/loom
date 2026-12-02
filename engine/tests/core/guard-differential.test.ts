@@ -12,15 +12,19 @@
  * gets. An intended change is accepted only by re-recording
  * (`bun tests/fixtures/guard-differential/record.ts`) and reviewing the
  * golden's diff; a change from block to allow is a fail-open until proved
- * otherwise.
+ * otherwise. The verdicts a change moved are pinned below, one named test per
+ * kind of move, each toward-allow one beside the neutral respelling it now
+ * equals (ADR-0117 for loom#286 item 1, ADR-0120 for item 2).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { stateGuardLineMoves } from "../../src/core/guard-state-file";
 import { renderWordParts, KNOWN_WORD_PART, OPAQUE_PART } from "../../src/core/shell-word-parts";
-import { commandLine } from "../fixtures/guard-differential/corpus";
-import { guardDecisions, guardVerdicts, parseGolden } from "../fixtures/guard-differential/verdicts";
+import { authorityLineMoves } from "../../src/core/subagent-authority";
+import { commandLine, directoryChangeCorpus } from "../fixtures/guard-differential/corpus";
+import { guardDecisions, guardVerdicts, LOCATIONS, parseGolden, SUBAGENT_CONTEXTS } from "../fixtures/guard-differential/verdicts";
 
 const GOLDEN_PATH = join(__dirname, "../fixtures/guard-differential/golden.json");
 
@@ -132,10 +136,118 @@ describe("tag characters in the command line", () => {
       .toEqual(["refuse", "refuse", "refuse"]);
   });
 
+  /** Every move each guard reads on `line`, with `from` respelled `to`. */
+  const movesRespelled = (line: string, from: string, to: string): string =>
+    JSON.stringify([stateGuardLineMoves(line, LOCATIONS), ...SUBAGENT_CONTEXTS.map((context) => authorityLineMoves(line, context))])
+      .split(from).join(to);
+
+  /**
+   * The known-word tag reads like every other character outside the literal
+   * class, except as a move's target (ADR-0120): there the guard cannot tell a typed
+   * tag from a heredoc's text it did not read, so the move is unknown — and an
+   * unknown move is never judged more leniently than the placed one.
+   */
   it("reads the known-word tag exactly as it reads any character outside the literal class", () => {
+    let compared = 0;
     fc.assert(fc.property(commandLine.filter((line) => line.includes(KNOWN)), (line) => {
       const respelled = line.split(KNOWN).join("é");
-      expect(decisionsRespelled(respelled, "é", KNOWN)).toBe(JSON.stringify(guardDecisions(line)));
+      if (movesRespelled(respelled, "é", KNOWN) === movesRespelled(line, "é", KNOWN)) {
+        compared++;
+        expect(decisionsRespelled(respelled, "é", KNOWN)).toBe(JSON.stringify(guardDecisions(line)));
+        return;
+      }
+      const tagged = decisionKinds(line);
+      const plain = decisionKinds(respelled);
+      if (plain.state === "block") expect(tagged.state).toBe("block");
+      plain.subagent.forEach((rule, index) => {
+        if (rule !== "allow") expect(tagged.subagent[index]).not.toBe("allow");
+      });
     }), { numRuns: 150 });
+    expect(compared).toBeGreaterThan(75);
   }, 60_000);
+
+  it("reads a move to the known-word tag as unknown, never more leniently than a placed move", () => {
+    expect(decisionKinds(`cd ${KNOWN} && rm -rf state; cat .claude/state/f`).state).toBe("block");
+    expect(decisionKinds("cd é && rm -rf state; cat .claude/state/f").state).toBe("allow");
+    expect(decisionKinds(`cd ${KNOWN} && rm -rf ../claude-subagents`).subagent)
+      .toEqual(decisionKinds("cd é && rm -rf ../claude-subagents").subagent);
+  });
+});
+
+/** A command's decision kinds: the state guard's, and each authority refusal's rule. */
+const decisionKinds = (command: string) => {
+  const decisions = guardDecisions(command);
+  return {
+    state: decisions.state.kind,
+    subagent: decisions.subagent.map((decision) => (decision.kind === "allow" ? "allow" : decision.refusal.rule)),
+  };
+};
+
+const ALLOWED = ["allow", "allow", "allow"] as const;
+const WRITES_EVERYWHERE = ["authority-path-write", "authority-path-write", "authority-path-write"] as const;
+
+/**
+ * loom#286 item 2: both guards read every directory change through one move
+ * resolver (core/shell-directory-moves). Every verdict that moved when it
+ * replaced the guards' own readings is in the golden; these pin one command of
+ * each kind of move.
+ */
+describe("one move resolver for both guards", () => {
+  it("records every directory-change form in the golden", () => {
+    const recorded = new Set(GOLDEN.map((entry) => entry.command));
+    expect(directoryChangeCorpus().filter((command) => !recorded.has(command))).toEqual([]);
+  });
+
+  /**
+   * Toward allow: each command now gets exactly the decisions of a neutral
+   * respelling — the same move spelled as the guards already read it, or the
+   * same words with no move — which the guards gave before the resolver too
+   * (the ADR-0117 standard; ADR-0120).
+   */
+  it.each<[string, string, string, readonly string[]]>([
+    // `builtin`/`command` run the builtin in this shell: the segment moves and writes nothing.
+    ["builtin cd claude-subagents", "cd claude-subagents", "allow", ALLOWED],
+    ["command cd .claude/state", "cd .claude/state", "allow", ALLOWED],
+    // `--` ends the options.
+    ["cd -- /audits/run-1; rm -rf state; cat .claude/state/f", "cd /audits/run-1; rm -rf state; cat .claude/state/f", "allow", ALLOWED],
+    // An assignment prefix leaves a move the guards cannot place, like a runtime operand.
+    ["X=1 cd .claude; ls; cat .claude/state/f", "cd \"$Z\"; ls; cat .claude/state/f", "allow", ALLOWED],
+    // An external program cannot move the shell.
+    ["sudo cd .claude; ls; cat .claude/state/f", "sudo xd .claude; ls; cat .claude/state/f", "allow", ALLOWED],
+    ["env -S 'cd /tmp/x'; cat .claude/state/f", "env -S 'xd /tmp/x'; cat .claude/state/f", "allow", ALLOWED],
+    // A loop header binds the name; describing the command runs none.
+    ["for cd in /tmp && rm -rf ../claude-subagents", "for xd in /tmp && rm -rf ../claude-subagents", "allow", ALLOWED],
+    ["command -v cd; ls; cat .claude/state/f", "command -v xd; ls; cat .claude/state/f", "allow", ALLOWED],
+    // A subshell's move writes nothing, like a group's.
+    ["( cd .claude/state && ls )", "{ cd .claude/state && ls; }", "allow", ALLOWED],
+    // `${T}` is `$T`: one word, one pinned value.
+    ["cd ${T}/x && rm verdicts.json", "cd $T/x && rm verdicts.json", "allow", ["authority-path-write", "allow", "authority-path-write"]],
+  ])("%j is judged as %j", (command, respelling, state, subagent) => {
+    expect(decisionKinds(command)).toEqual({ state, subagent });
+    expect(decisionKinds(command)).toEqual(decisionKinds(respelling));
+  });
+
+  /** Toward block: a move one guard (or both) did not follow, and that its writes now resolve through. */
+  it.each<[string, string, string, readonly string[]]>([
+    ["a quoted target", "cd /tmp/'claude-subagents' && rm -rf ledger.jsonl", "block", WRITES_EVERYWHERE],
+    ["a quoted target", "cd /audits/'run-1' && rm verdicts.json", "allow", WRITES_EVERYWHERE],
+    ["`eval` of one move", "eval 'cd /tmp/x' && rm -rf ../claude-subagents", "allow", WRITES_EVERYWHERE],
+    ["`eval` of several moves", "eval 'cd a; cd b' && rm -rf state; cat .claude/state/f", "block", ALLOWED],
+    ["the `time` keyword", "time cd /tmp/x && rm -rf ../claude-subagents", "allow", WRITES_EVERYWHERE],
+    ["a runner option", "command -p cd /tmp/x && rm -rf ../claude-subagents", "allow", WRITES_EVERYWHERE],
+    ["an assignment after a subshell opener", "(X=1 cd .claude && rm -rf state); cat .claude/state/f", "block", ALLOWED],
+    ["an assignment after a subshell opener", "(X=1 cd /tmp/x && rm -rf ../claude-subagents)", "allow", WRITES_EVERYWHERE],
+    ["a launcher's directory", "env -C .claude rm -rf state; cat .claude/state/f", "block", ALLOWED],
+    ["a launcher's directory", "sudo -D /tmp/x rm -rf ../claude-subagents", "allow", WRITES_EVERYWHERE],
+    [
+      "an escaped builtin past the spelling cap",
+      `${Array.from({ length: 17 }, (_, index) => `T=/v${index}; `).join("")}T=/tmp; \\cd $T && rm -rf claude-subagents`,
+      "allow", WRITES_EVERYWHERE,
+    ],
+    ["a target a quoted `cat` heredoc spells", "cd \"$(cat <<'EOF'\n.claude\nEOF\n)\" && rm -rf state; cat .claude/state/f", "block", ALLOWED],
+    ["a physical `cd`", "cd -P .claude && rm -rf ../claude-subagents", "allow", ["allow", "authority-path-write", "allow"]],
+    ["a quoted `$PWD` lead", "cd \"$PWD\"/x && rm -rf ../claude-subagents", "allow", ["allow", "authority-path-write", "allow"]],
+  ])("follows %s: %j", (_drift, command, state, subagent) => {
+    expect(decisionKinds(command)).toEqual({ state, subagent });
+  });
 });

@@ -92,7 +92,10 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
   scanner wrote, so it reads it as its tag. This errs in one direction only:
   - `∗` reads as unknown text, which is never judged less strictly than literal text. Old and new code agree here.
   - `≡` reads as a static character outside the literal class, exactly as any such character is read. A property
-    test pins this by comparing each corpus command holding `≡` with the same command holding `é`.
+    test pins this by comparing each corpus command holding `≡` with the same command holding `é`. *Amended by
+    ADR-0120: as a directory move's target, `≡` makes the move unknown, because the guard did not read the text
+    a real known-word tag stands for. An unknown move still lands where the `é` spelling would, so the decision is
+    never more lenient; the property compares the two exactly wherever the guards read the same moves.*
 - **The differential golden.** `engine/tests/fixtures/guard-differential/golden.json` pins 11,164 command lines
   (3.0 MB). It holds 5,365 lines captured from every guard test suite plus 5,799 lines sampled with seed 286 from
   a fast-check grammar of the guards' fail-open history (`corpus.ts`). For each line it records 5 verdicts: the
@@ -138,5 +141,6 @@ No line whose text does not spell an old placeholder changes any verdict.
 - A known heredoc word renders as `≡` in a block message, where it rendered as known\_heredoc\_text.
 - Tags are still characters in text, because the grammar is text. Typing a tag character never makes a word read
   as more literal than it is. A grammar that carries parts end to end remains option 2, not taken.
+- loom#286 item 2 (ADR-0120) holds the verdicts its move resolver moved to the neutral-respelling standard above.
 - Later work on loom#286 reuses `substitutionOutput`. The opaque view and the known view render the same parts,
   so one scan can emit both views from a single part list.
