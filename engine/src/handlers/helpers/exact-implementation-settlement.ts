@@ -26,6 +26,7 @@ import type {
 import type { NonEmpty } from "../../core/orchestration-contract";
 import { owedTestFilesPass, type ProofEvaluationPolicy } from "../../core/proof-obligations";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestration/distill-snapshot";
+import type { NewTestRunEvidence } from "../../core/new-test-observation";
 import { judgeRedThenGreen } from "../../core/red-then-green";
 import type { LedgerObservation, RedThenGreenObservation } from "../../core/red-then-green-types";
 import { classifyTaskFiles } from "../../core/test-file-classification";
@@ -64,9 +65,11 @@ export type ExactImplementationTransportFacts = Readonly<{
   /**
    * The attempt epoch's ledger as this transport read it: Claude Code's
    * session ledger folded into the agent's epoch, or the parent ledger read
-   * back under a Pi child's grant epoch. Consulted only for a Task whose
-   * `redThenGreenDuty` is `owed`; for such a Task an `unreadable`
-   * observation settles as infrastructure and never as a semantic retry.
+   * back under a Pi child's grant epoch. New-test observation reads it for
+   * the runs of created test files (ADR-0112), and an `unreadable` one leaves
+   * it to source text. I6 and test-files-pass consult it only for a Task
+   * that owes them; for such a Task an `unreadable` observation settles as
+   * infrastructure and never as a semantic retry.
    */
   ledger: LedgerObservation;
 }>;
@@ -81,6 +84,9 @@ export type ExactNewTestCollectionArgs = Readonly<{
   filesModified: readonly string[];
   requirement: boolean | undefined | VerificationRequirement<NewTestWaiverReason>;
   startSha?: string;
+  /** The attempt epoch's ledger, or null when the transport could not read it:
+   *  new tests are then observed from source text alone (ADR-0112). */
+  runs: NewTestRunEvidence | null;
 }>;
 
 export type ExactSettlementNewTestPort = Readonly<{
@@ -114,6 +120,7 @@ export function productionExactSettlementPorts(
           args.requirement,
           args.startSha,
           realDiffDepsAt(repositoryRoot),
+          args.runs,
         ),
     }),
   });
@@ -297,6 +304,13 @@ function observeAttemptEvidence(
       filesModified: bytes.cumulativeModifiedPaths,
       requirement: taskVerificationPolicy(task).newTests,
       startSha: task.start_sha,
+      runs: facts.ledger.kind === "read"
+        ? {
+            events: facts.ledger.events,
+            repositoryRoot: ports.repository.root,
+            policy: testEvidencePolicyAt(state.test_evidence, ports.repository.root),
+          }
+        : null,
     });
   } catch (error) {
     return withheldBecause(context, "new-test observation", error, bytes);

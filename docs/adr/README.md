@@ -125,4 +125,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088 |
 | [ADR-0110](ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md) | The engine owns the Prior Assessment Ledger, and a refused attempt's findings reach its retry | Accepted (2026-12-01) | amends ADR-0009, ADR-0084 |
 | [ADR-0111](ADR-0111-junit-file-level-entries-and-test-support-files.md) | JUnit file-level entries are read by one rule, and Test Support Files run through the tests that reach them | Accepted (2026-12-01) | amends ADR-0028, ADR-0037 |
+| [ADR-0112](ADR-0112-new-tests-are-observed-from-the-run-first.md) | New tests are observed from the run first | Accepted (2026-12-01) | — |
 | [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) | A pinned TaskGraph runs its materialized engine | Accepted (2026-12-01) | extends the engine revision pin (loom#198, Cause 4) |

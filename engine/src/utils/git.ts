@@ -1,13 +1,16 @@
 /**
- * Git utilities — pure functions for test counting, thin wrappers for I/O.
- * Every Git command here runs through the shared `git-execution-policy` run
- * seam; this module never spawns Git itself.
+ * Git utilities — thin wrappers for Git I/O. Every Git command here runs
+ * through the shared `git-execution-policy` run seam; this module never
+ * spawns Git itself. What a diff's added lines declare and assert is the
+ * functional core's (`core/new-test-source-text.ts`).
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isExactGitSha } from "../core/git-sha";
+import type { JvmAnnotationSourcesRead, UnreadJvmAnnotationSource } from "../core/new-test-observation";
+import type { JvmAnnotationSource } from "../core/new-test-source-text";
 import { observeGitProbe } from "./git-probe";
 import {
   nulSeparatedGitPaths,
@@ -565,635 +568,57 @@ function listedLeaves(
   }
 }
 
-// --- Pure functions for test evidence (no git calls) ---
-
-export interface TestCount {
-  readonly java: number;
-  readonly ts: number;
-  readonly python: number;
-  readonly rust: number;
-  readonly total: number;
-}
-
-/** One added postimage line, projected to executable code. `followsAdded`
- *  holds when the postimage line directly before it, in the same diff entry
- *  and hunk, was itself added; a context line or a hunk header between them
- *  breaks that adjacency. */
-type AddedExecutableLine = Readonly<{ path: string | null; code: string; followsAdded: boolean }>;
-
-const isTestSourcePath = (path: string): boolean =>
-  /(?:^|\/)(?:tests?|__tests__|spec)\//.test(path) ||
-  /(?:Test|Tests|Spec)\.java$/.test(path) ||
-  /(?:^|\/)(?:test_[^/]+|[^/]+_test)\.py$/.test(path) ||
-  /\.(?:test|spec)\.[jt]sx?$/.test(path) ||
-  /\.rs$/.test(path);
+/** The largest Java source read for annotation declarations; an annotation type is a few lines. */
+export const ANNOTATION_SOURCE_BUDGET_BYTES = 1024 * 1024;
 
 /**
- * A path is evidence only when Git emitted a header boundary for it.
- *
- * `+++ b/` is not a content marker: a source line whose text is
- * `++ b/x.test.ts` is rendered as `+++ b/x.test.ts`, indistinguishable from a
- * real header. The parser below therefore accepts the ordered `---`/`+++`
- * header pair only while a `diff --git` entry is in its prelude. The first hunk
- * marker closes that prelude permanently, and malformed/quoted paths are parsed
- * or rejected before any added line can become evidence. Without this, two
- * lines in any non-test file fabricated `new_tests_written: true` for a Task.
+ * Every Git-visible Java source in the worktree (tracked, or untracked and not
+ * ignored) that declares an annotation type, with its bytes, for the JVM
+ * meta-annotation lookup (ADR-0112): the adapter for the core's
+ * `JvmAnnotationSourcesRead` port. `git grep` finds the files under the
+ * shared execution policy, outside the shadow directory for the reason
+ * `git-leaves.ts` gives (ignore rules), and runs no filter or diff driver;
+ * its exit 1 is the one expected "no file declares one". Only regular files
+ * are read, so a symlink never takes the read outside the worktree. A file
+ * over the budget (generated code, never a hand-written annotation type) is
+ * not read either. Each file left unread is returned as unread, with why, so
+ * a verdict it may have changed names it: the lookup only widens the
+ * built-in set, so leaving one out can keep a test uncounted but never
+ * counts a non-test.
  */
-const isAttributedPath = (path: string | null): path is string => path !== null;
-
-type GitPatchPath = Readonly<{ kind: "file"; path: string }> | Readonly<{ kind: "null" }>;
-
-type DiffEntryScanState =
-  | Readonly<{ kind: "outside" }>
-  | Readonly<{ kind: "prelude-old" }>
-  | Readonly<{ kind: "prelude-new" }>
-  | Readonly<{ kind: "prelude-hunk"; path: string | null }>
-  | Readonly<{ kind: "hunk"; path: string | null; lexical: AssertionLexicalState }>
-  | Readonly<{ kind: "invalid" }>;
-
-const GIT_ESCAPES: Readonly<Record<string, number>> = Object.freeze({
-  a: 0x07,
-  b: 0x08,
-  t: 0x09,
-  n: 0x0a,
-  v: 0x0b,
-  f: 0x0c,
-  r: 0x0d,
-  "\\": 0x5c,
-  '"': 0x22,
-});
-
-/** Decode Git's C-quoted path token to UTF-8, rejecting every unknown escape. */
-function decodeGitQuotedPath(token: string): string | null {
-  if (token.length < 2 || token[0] !== '"' || token[token.length - 1] !== '"') return null;
-  const bytes: number[] = [];
-  const encoder = new TextEncoder();
-  for (let index = 1; index < token.length - 1; index += 1) {
-    const char = token[index];
-    if (char !== "\\") {
-      const point = token.codePointAt(index);
-      if (point === undefined) return null;
-      bytes.push(...encoder.encode(String.fromCodePoint(point)));
-      if (point > 0xffff) index += 1;
-      continue;
-    }
-    const escaped = token[++index];
-    if (escaped === undefined || index >= token.length - 1) return null;
-    if (/[0-7]/.test(escaped)) {
-      const octal = token.slice(index).match(/^[0-7]{1,3}/)?.[0];
-      if (octal === undefined) return null;
-      const byte = Number.parseInt(octal, 8);
-      if (byte > 0xff) return null;
-      bytes.push(byte);
-      index += octal.length - 1;
-      continue;
-    }
-    const byte = GIT_ESCAPES[escaped];
-    if (byte === undefined) return null;
-    bytes.push(byte);
+export function jvmAnnotationSourcesAt(root: string): JvmAnnotationSourcesRead {
+  let paths: readonly string[];
+  try {
+    paths = nulSeparatedGitPaths(root, [
+      "grep", "--untracked", "-I", "-l", "-z", "-E", "-e", "@[[:space:]]*interface", "--", "*.java",
+    ]);
+  } catch (error) {
+    const status = typeof error === "object" && error !== null && "status" in error
+      ? (error as { status?: unknown }).status
+      : undefined;
+    if (status === 1) return { ok: true, sources: [], unread: [] };
+    return { ok: false, error: `cannot list Java annotation declarations: ${commandFailure(error)}` };
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes));
-  } catch {
-    return null;
+    const sources: JvmAnnotationSource[] = [];
+    const unread: UnreadJvmAnnotationSource[] = [];
+    for (const path of paths) {
+      const absolute = join(root, path);
+      const stat = lstatSync(absolute);
+      if (!stat.isFile()) unread.push(Object.freeze({ path, reason: "not-a-regular-file" }));
+      else if (stat.size > ANNOTATION_SOURCE_BUDGET_BYTES) unread.push(Object.freeze({ path, reason: "over-read-budget" }));
+      else sources.push(Object.freeze({ path, content: readFileSync(absolute, "utf-8") }));
+    }
+    return { ok: true, sources: Object.freeze(sources), unread: Object.freeze(unread) };
+  } catch (error) {
+    return { ok: false, error: `cannot read Java annotation declarations: ${commandFailure(error)}` };
   }
 }
 
-/** Parse one complete `---`/`+++` path payload; no best-effort normalization. */
-function parseGitPatchPath(raw: string, prefix: "a/" | "b/"): GitPatchPath | null {
-  if (raw === "/dev/null") return Object.freeze({ kind: "null" });
-  const quoted = raw.startsWith('"');
-  if (!quoted && raw.includes("\t") && (!raw.endsWith("\t") || raw.slice(0, -1).includes("\t"))) return null;
-  let token = raw;
-  if (!quoted && raw.endsWith("\t")) token = raw.slice(0, -1);
-  const decoded = quoted ? decodeGitQuotedPath(token) : token;
-  if (decoded === null || !decoded.startsWith(prefix) || decoded.length === prefix.length) return null;
-  return Object.freeze({ kind: "file", path: decoded.slice(prefix.length) });
-}
-
-const isHunkHeader = (line: string): boolean =>
-  /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(?: .*)?$/.test(line);
-
-const languageOfTestSource = (path: string | null): "java" | "ts" | "python" | "rust" | "unknown" | null => {
-  if (path === null) return null; // Lexical projection only; never evidence.
-  if (!isTestSourcePath(path)) return "unknown";
-  if (path.endsWith(".java")) return "java";
-  if (/\.[jt]sx?$/.test(path)) return "ts";
-  if (path.endsWith(".py")) return "python";
-  if (path.endsWith(".rs")) return "rust";
-  return "unknown";
-};
-
-const matchingParenthesis = (code: string, open: number): number | null => {
-  let depth = 1;
-  for (let index = open + 1; index < code.length; index += 1) {
-    if (code[index] === "(") depth += 1;
-    if (code[index] === ")") {
-      depth -= 1;
-      if (depth === 0) return index;
-    }
-  }
-  return null;
-};
-
-/** What one projected line says about a runner invocation. `awaiting-title` is
- *  a call whose open parenthesis ends the line (`test(` with the title on the
- *  next line, as a formatter prints a long title): the line alone proves
- *  nothing, so the next non-blank added line of the same file decides it. */
-type TypeScriptTestCallLine = "call" | "awaiting-title" | "none";
-
-const typeScriptTestCallOf = (code: string): TypeScriptTestCallLine => {
-  const calls = /(?:^|\s)(?:it|test)(?:\.(?:each|concurrent))*\s*\(/g;
-  let awaitingTitle = false;
-  for (const match of code.matchAll(calls)) {
-    const start = match.index ?? 0;
-    const prefix = code.slice(0, start).trimEnd();
-    // A declaration named `test` has the same local token shape as a call once
-    // strings/comments are projected away. Its preceding `function` keyword is
-    // the grammar distinction that prevents helper declarations becoming test
-    // evidence.
-    if (/\bfunction\s*\*?\s*$/.test(prefix)) continue;
-    const open = start + match[0].lastIndexOf("(");
-    const close = matchingParenthesis(code, open);
-    // Evidence requires a complete call expression on this projected line.
-    // A method declaration either opens its body after the parameters or adds
-    // a return-type annotation (`test(): void {}` / interface overload `;`).
-    // Runner callback blocks are nested inside the invocation's parentheses.
-    if (close === null) {
-      // Multiline runner callbacks commonly close on a later added line. Their
-      // title literal is projected away, leaving a leading comma; an unfinished
-      // method signature has no argument separator and proves no test call.
-      const rest = code.slice(open + 1).trim();
-      if (rest.startsWith(",")) return "call";
-      if (rest === "") awaitingTitle = true;
-      continue;
-    }
-    const suffix = code.slice(close + 1).trimStart();
-    if (suffix.startsWith("{") || suffix.startsWith(":")) continue;
-    return "call";
-  }
-  return awaitingTitle ? "awaiting-title" : "none";
-};
-
-/** A runner call left open by an earlier added line, waiting for its title. */
-type RunnerCallCarry =
-  | Readonly<{ kind: "idle" }>
-  | Readonly<{ kind: "awaiting-title"; path: string }>;
-
-const IDLE_RUNNER_CALL: RunnerCallCarry = Object.freeze({ kind: "idle" });
-
-/**
- * One added line of a TypeScript test source: how many runner calls it
- * completes, and what it leaves open for the next line (pure).
- *
- * An open call is a runner invocation when the next non-blank added line of
- * the same file, with no context line or hunk header between, opens with the
- * separator a projected title literal leaves behind. Blank lines (including
- * comment-only lines, projected empty) keep it waiting; any other line decides
- * it. A method signature continues with a parameter (`a: string,`) and an
- * unrelated line with anything else, so neither becomes evidence.
- */
-const stepTypeScriptRunnerCalls = (
-  carry: RunnerCallCarry,
-  path: string,
-  line: AddedExecutableLine,
-): Readonly<{ calls: number; carry: RunnerCallCarry }> => {
-  const pending = carry.kind === "awaiting-title" && carry.path === path && line.followsAdded;
-  if (pending && line.code.trim() === "") return { calls: 0, carry };
-  const completed = pending && line.code.trimStart().startsWith(",") ? 1 : 0;
-  const call = typeScriptTestCallOf(line.code);
-  return {
-    calls: completed + (call === "call" ? 1 : 0),
-    carry: call === "awaiting-title" ? Object.freeze({ kind: "awaiting-title", path }) : IDLE_RUNNER_CALL,
-  };
-};
-
-/** Heuristically count added executable test declarations in a diff string (pure). */
-export function countNewTests(diffContent: string): TestCount {
-  const { lines } = executableAddedLines(diffContent);
-  let java = 0;
-  let ts = 0;
-  let python = 0;
-  let rust = 0;
-  let runnerCall = IDLE_RUNNER_CALL;
-
-  for (const line of lines) {
-    const { path, code } = line;
-    const language = languageOfTestSource(path);
-    const step = isAttributedPath(path) && language === "ts"
-      ? stepTypeScriptRunnerCalls(runnerCall, path, line)
-      : { calls: 0, carry: IDLE_RUNNER_CALL };
-    runnerCall = step.carry;
-    ts += step.calls;
-    if (!isAttributedPath(path)) continue;
-    if (language === "java" && /@(Test|Property|ParameterizedTest)\b/.test(code)) java++;
-    // Python test classes are only collection containers; executable evidence
-    // is a test_* function or method. Counting the class declaration itself
-    // accepts an empty helper-only class that pytest collects as zero tests.
-    if (language === "python" && /\bdef\s+test_/.test(code)) python++;
-    if (language === "rust" && /#\[test\]/.test(code)) rust++;
-  }
-
-  return { java, ts, python, rust, total: java + ts + python + rust };
-}
-
-type AssertionQuote = "'" | '"' | "`" | "'''" | '"""' | null;
-type JsxAttributeQuote = "'" | '"' | null;
-
-type AssertionLexicalState = Readonly<{
-  blockCommentDepth: number;
-  quote: AssertionQuote;
-  rustRawStringHashes: number | null;
-  jsxDepth: number;
-  jsxInTag: boolean;
-  jsxTagClosing: boolean;
-  jsxAttributeQuote: JsxAttributeQuote;
-  jsxExpressionDepth: number;
-  jsxExpressionOwnerDepth: number;
-}>;
-
-const INITIAL_ASSERTION_STATE: AssertionLexicalState = Object.freeze({
-  blockCommentDepth: 0,
-  quote: null,
-  rustRawStringHashes: null,
-  jsxDepth: 0,
-  jsxInTag: false,
-  jsxTagClosing: false,
-  jsxAttributeQuote: null,
-  jsxExpressionDepth: 0,
-  jsxExpressionOwnerDepth: 0,
-});
-
-const isTripleQuote = (quote: AssertionQuote): quote is "'''" | '"""' =>
-  quote === "'''" || quote === '"""';
-
-const isEscapedAt = (line: string, index: number): boolean => {
-  let backslashes = 0;
-  for (let cursor = index - 1; cursor >= 0 && line[cursor] === "\\"; cursor -= 1) backslashes += 1;
-  return backslashes % 2 === 1;
-};
-
-const nonWhitespaceBefore = (line: string, index: number): string | null => {
-  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-    if (!/\s/.test(line[cursor])) return line[cursor];
-  }
-  return null;
-};
-
-const nonWhitespaceAfter = (line: string, index: number): string | null => {
-  for (let cursor = index + 1; cursor < line.length; cursor += 1) {
-    if (!/\s/.test(line[cursor])) return line[cursor];
-  }
-  return null;
-};
-
-/** Find the closing `>` of a TS generic list, ignoring nested generics and quoted type literals. */
-const matchingGenericClose = (line: string, index: number): number | null => {
-  let depth = 1;
-  let quote: "'" | '"' | "`" | null = null;
-  let escaped = false;
-  for (let cursor = index + 1; cursor < line.length; cursor += 1) {
-    const char = line[cursor];
-    if (quote !== null) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === quote) quote = null;
-      continue;
-    }
-    if (char === "'" || char === '"' || char === "`") {
-      quote = char;
-    } else if (char === "<") {
-      depth += 1;
-    } else if (char === ">" && line[cursor - 1] !== "=") {
-      depth -= 1;
-      if (depth === 0) return cursor;
-    }
-  }
-  return null;
-};
-
-/** Detect a TSX generic-arrow prefix without treating it as a root JSX tag. */
-const beginsTsxGenericParameters = (line: string, index: number): boolean => {
-  const close = matchingGenericClose(line, index);
-  const candidate = line.slice(index + 1, close ?? undefined);
-  if (!/^[A-Za-z_$][\w$]*(?:\s+extends\b|\s*=|\s*,)/.test(candidate)) return false;
-  return close === null || nonWhitespaceAfter(line, close) === "(";
-};
-
-/** A root TSX tag can only begin where an expression may begin, never at an operator's `>`. */
-const beginsRootJsxTag = (line: string, index: number, projectedCode: string): boolean => {
-  if (line[index] !== "<" || beginsTsxGenericParameters(line, index)) return false;
-  const next = nonWhitespaceAfter(line, index);
-  if (next === null || !/[A-Za-z_$>]/.test(next)) return false;
-  const previous = nonWhitespaceBefore(line, index);
-  return previous === null || /[=([{,:;!?]|>/.test(previous) ||
-    /(?:^|\W)(?:return|yield)\s*$/.test(projectedCode.trimEnd());
-};
-
-const followsControlFlowCondition = (code: string): boolean => {
-  const trimmed = code.trimEnd();
-  if (!trimmed.endsWith(")")) return false;
-  let depth = 0;
-  for (let cursor = trimmed.length - 1; cursor >= 0; cursor -= 1) {
-    const char = trimmed[cursor];
-    if (char === ")") depth += 1;
-    else if (char === "(") {
-      depth -= 1;
-      if (depth === 0) {
-        return /(?:^|\W)(?:if|while|for)\s*$/.test(trimmed.slice(0, cursor));
-      }
-    }
-  }
-  return false;
-};
-
-const canBeginRegexLiteral = (code: string): boolean => {
-  const trimmed = code.trimEnd();
-  if (trimmed === "" || /[([{,:;=!?&|+*%^~<>}\-]$/.test(trimmed)) return true;
-  if (followsControlFlowCondition(trimmed)) return true;
-  return /(?:^|\s)(?:return|case|throw|else|do|yield|await|typeof|instanceof|in|of|delete|void|new)$/.test(trimmed);
-};
-
-const beginsRustRawString = (line: string, index: number): Readonly<{ length: number; hashes: number }> | null => {
-  if (index > 0 && /[A-Za-z0-9_]/.test(line[index - 1])) return null;
-  const match = /^(?:br|rb|r)(#*)"/.exec(line.slice(index));
-  return match === null ? null : Object.freeze({ length: match[0].length, hashes: match[1].length });
-};
-
-/** Project executable code while retaining language lexical and TSX structure across lines. */
-function assertionCodeLine(
-  line: string,
-  initial: AssertionLexicalState,
-  path: string | null,
-): Readonly<{ code: string; state: AssertionLexicalState }> {
-  let blockCommentDepth = initial.blockCommentDepth;
-  let quote = initial.quote;
-  let rustRawStringHashes = initial.rustRawStringHashes;
-  let regexLiteral = false;
-  let regexCharacterClass = false;
-  let jsxDepth = initial.jsxDepth;
-  let jsxInTag = initial.jsxInTag;
-  let jsxTagClosing = initial.jsxTagClosing;
-  let jsxAttributeQuote = initial.jsxAttributeQuote;
-  let jsxExpressionDepth = initial.jsxExpressionDepth;
-  let jsxExpressionOwnerDepth = initial.jsxExpressionOwnerDepth;
-  let escaped = false;
-  let code = "";
-  const isTsx = path !== null && /\.[jt]sx$/.test(path);
-  const language = languageOfTestSource(path);
-
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    const next = line[index + 1];
-    const inJsxStructure = isTsx && jsxDepth > 0 &&
-      (jsxExpressionDepth === 0 || jsxDepth > jsxExpressionOwnerDepth);
-
-    if (inJsxStructure) {
-      if (jsxInTag) {
-        if (jsxAttributeQuote !== null) {
-          if (char === jsxAttributeQuote) jsxAttributeQuote = null;
-          continue;
-        }
-        if (char === "'" || char === '"') {
-          jsxAttributeQuote = char;
-          continue;
-        }
-        if (char === "{") {
-          jsxExpressionDepth = 1;
-          jsxExpressionOwnerDepth = jsxDepth;
-          code += char;
-          continue;
-        }
-        if (char === ">") {
-          const selfClosing = nonWhitespaceBefore(line, index) === "/";
-          if (jsxTagClosing || selfClosing) jsxDepth = Math.max(0, jsxDepth - 1);
-          jsxInTag = false;
-          jsxTagClosing = false;
-        }
-        continue;
-      }
-      if (char === "{") {
-        jsxExpressionDepth = 1;
-        jsxExpressionOwnerDepth = jsxDepth;
-        code += char;
-        continue;
-      }
-      if (char === "<") {
-        jsxTagClosing = nonWhitespaceAfter(line, index) === "/";
-        if (!jsxTagClosing) jsxDepth += 1;
-        jsxInTag = true;
-      }
-      continue;
-    }
-
-    if (regexLiteral) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === "[") {
-        regexCharacterClass = true;
-      } else if (char === "]") {
-        regexCharacterClass = false;
-      } else if (char === "/" && !regexCharacterClass) {
-        regexLiteral = false;
-      }
-      continue;
-    }
-    if (rustRawStringHashes !== null) {
-      const closing = `"${"#".repeat(rustRawStringHashes)}`;
-      if (line.startsWith(closing, index)) {
-        rustRawStringHashes = null;
-        index += closing.length - 1;
-      }
-      continue;
-    }
-    if (blockCommentDepth > 0) {
-      if (char === "/" && next === "*" && (language === "rust" || language === null)) {
-        blockCommentDepth += 1;
-        index += 1;
-      } else if (char === "*" && next === "/") {
-        blockCommentDepth -= 1;
-        index += 1;
-      }
-      continue;
-    }
-    if (quote !== null) {
-      if (isTripleQuote(quote)) {
-        if (line.startsWith(quote, index) && !isEscapedAt(line, index)) {
-          quote = null;
-          index += 2;
-        }
-      } else if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (char === "/" && next === "*") {
-      blockCommentDepth = 1;
-      index += 1;
-      continue;
-    }
-    if (char === "/" && next === "/") break;
-    if ((language === "ts" || language === null) && char === "/" && canBeginRegexLiteral(code)) {
-      regexLiteral = true;
-      regexCharacterClass = false;
-      continue;
-    }
-    if (language === "python" && char === "#") break;
-    if (language === null && char === "#" && next !== "[") break;
-    const triple = line.slice(index, index + 3);
-    if (triple === "'''" || triple === '"""') {
-      quote = triple;
-      index += 2;
-      continue;
-    }
-    if (language === "rust" || language === null) {
-      const rawString = beginsRustRawString(line, index);
-      if (rawString !== null) {
-        rustRawStringHashes = rawString.hashes;
-        index += rawString.length - 1;
-        continue;
-      }
-    }
-    if (char === "'" || char === '"' || char === "`") {
-      quote = char;
-      continue;
-    }
-    if (isTsx && beginsRootJsxTag(line, index, code)) {
-      jsxDepth += 1;
-      jsxInTag = true;
-      jsxTagClosing = false;
-      continue;
-    }
-    if (isTsx && jsxExpressionDepth > 0) {
-      if (char === "{") jsxExpressionDepth += 1;
-      if (char === "}") jsxExpressionDepth -= 1;
-    }
-    code += char;
-  }
-  // Rust ordinary and byte strings may cross physical lines. A trailing
-  // backslash continues ordinary strings in JS/TS and Python; otherwise
-  // non-Rust ordinary quotes terminate at the physical line.
-  const continuedOrdinaryQuote = escaped &&
-    (language === "ts" || language === "python" || language === null);
-  if (quote === "'" && !continuedOrdinaryQuote) quote = null;
-  if (quote === '"' && language !== "rust" && !continuedOrdinaryQuote) quote = null;
-  const state = Object.freeze({
-    blockCommentDepth,
-    quote,
-    rustRawStringHashes,
-    jsxDepth,
-    jsxInTag,
-    jsxTagClosing,
-    jsxAttributeQuote,
-    jsxExpressionDepth,
-    jsxExpressionOwnerDepth,
-  });
-  return Object.freeze({ code, state });
-}
-
-/** Project path-bound added executable code from complete-postimage patch bytes.
- *
- *  `unattributableFiles` counts diff entries whose header pair could not be
- *  parsed — malformed patch paths, and Git's C-quoted paths whose decoded
- *  bytes are not valid UTF-8. Their added lines are dropped from every count
- *  (fail-closed: nothing is fabricated), and the count lets consumers
- *  distinguish "no test declarations found" from "test evidence could not be
- *  projected" instead of publishing the first as a lie about the second. */
-function executableAddedLines(diffContent: string): Readonly<{ lines: readonly AddedExecutableLine[]; unattributableFiles: number }> {
-  let entry: DiffEntryScanState = Object.freeze({ kind: "outside" });
-  const lines: AddedExecutableLine[] = [];
-  // Removed lines are not in the postimage, so they neither break nor make
-  // adjacency between added lines.
-  let previousWasAdded = false;
-  let unattributableFiles = 0;
-  const invalidate = (): DiffEntryScanState => {
-    unattributableFiles += 1;
-    return Object.freeze({ kind: "invalid" });
-  };
-  for (const diffLine of diffContent.split("\n")) {
-    if (diffLine.startsWith("diff --git ")) {
-      entry = Object.freeze({ kind: "prelude-old" });
-      previousWasAdded = false;
-      continue;
-    }
-    if (entry.kind === "outside" || entry.kind === "invalid") continue;
-
-    if (entry.kind === "prelude-old") {
-      if (diffLine.startsWith("--- ")) {
-        entry = parseGitPatchPath(diffLine.slice(4), "a/") === null
-          ? invalidate()
-          : Object.freeze({ kind: "prelude-new" });
-      } else if (diffLine.startsWith("+++ ") || diffLine.startsWith("@@")) {
-        entry = invalidate();
-      }
-      continue;
-    }
-
-    if (entry.kind === "prelude-new") {
-      if (!diffLine.startsWith("+++ ")) {
-        entry = invalidate();
-        continue;
-      }
-      const parsed = parseGitPatchPath(diffLine.slice(4), "b/");
-      entry = parsed === null
-        ? invalidate()
-        : Object.freeze({ kind: "prelude-hunk", path: parsed.kind === "file" ? parsed.path : null });
-      continue;
-    }
-
-    if (entry.kind === "prelude-hunk") {
-      entry = isHunkHeader(diffLine)
-        ? Object.freeze({ kind: "hunk", path: entry.path, lexical: INITIAL_ASSERTION_STATE })
-        : invalidate();
-      continue;
-    }
-
-    if (isHunkHeader(diffLine)) {
-      previousWasAdded = false;
-      continue;
-    }
-    // Lexical state follows the complete postimage: removed lines do not exist
-    // there, and each file boundary above starts an independent token stream.
-    const isSourceLine = diffLine.startsWith("+") || diffLine.startsWith(" ");
-    if (!isSourceLine) continue;
-    const parsed = assertionCodeLine(diffLine.slice(1), entry.lexical, entry.path);
-    entry = Object.freeze({ ...entry, lexical: parsed.state });
-    const added = diffLine.startsWith("+");
-    if (added) {
-      lines.push(Object.freeze({ path: entry.path, code: parsed.code, followsAdded: previousWasAdded }));
-    }
-    previousWasAdded = added;
-  }
-  return Object.freeze({ lines: Object.freeze(lines), unattributableFiles });
-}
-
-/** Modified files whose Git patch headers could not be parsed (malformed or
- *  undecodable paths), so their added lines reach no count. The count is
- *  bounded evidence ABOUT evidence: it names a projection gap without ever
- *  asserting what the dropped files did or did not contain. */
-export function countUnattributableDiffFiles(diffContent: string): number {
-  return executableAddedLines(diffContent).unattributableFiles;
-}
-
-/** Count executable assertions in added diff lines (pure). */
-export function countAssertions(diffContent: string): number {
-  let count = 0;
-
-  for (const { path, code } of executableAddedLines(diffContent).lines) {
-    if (!isAttributedPath(path)) continue;
-    const language = languageOfTestSource(path);
-    // Match at most one per line to avoid cross-language double-counting.
-    if (language === "java" && /(assertThat|assertEquals|assertNotNull|assertThrows|verify)\s*\(/.test(code)) { count++; continue; }
-    if (language === "ts" && /(expect\s*\(|\.should\.)/.test(code)) { count++; continue; }
-    if (language === "python" && /(assert\w*\(|assert [^=]|self\.assert|pytest\.raises)/.test(code)) { count++; continue; }
-    if (language === "rust" && /(?:assert(?:_eq|_ne)?)!/.test(code)) { count++; continue; }
-  }
-
-  return count;
+/** `jvmAnnotationSourcesAt` from the cached runtime root. */
+export function jvmAnnotationSources(): JvmAnnotationSourcesRead {
+  const root = currentRepoRoot("jvmAnnotationSources");
+  return root === undefined
+    ? { ok: false, error: "cannot list Java annotation declarations outside a Git repository" }
+    : jvmAnnotationSourcesAt(root);
 }
