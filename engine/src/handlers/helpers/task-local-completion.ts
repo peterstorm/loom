@@ -36,7 +36,7 @@ import {
   type NewTestRequirement,
   type NewTestRunEvidence,
 } from "../../core/new-test-observation";
-import { createdDiffFiles, type CreatedFile } from "../../core/new-test-source-text";
+import { createdDiffFiles, modifiedDiffFiles, type CreatedFile, type ModifiedFile } from "../../core/new-test-source-text";
 
 // Callers outside the shell import the pure verdict from here.
 export { analyzeNewTests } from "../../core/new-test-observation";
@@ -450,6 +450,20 @@ function createdFilesOf(arms: readonly DiffArm[], startSha: string | undefined):
 }
 
 /**
+ * The files the Task changed in place: present on both sides of a tracked
+ * arm and not created against its baseline. A run may compare each with its
+ * baseline bytes (ADR-0118).
+ */
+function modifiedFilesOf(arms: readonly DiffArm[], created: readonly CreatedFile[]): readonly ModifiedFile[] {
+  const createdPaths = new Set<string>(created);
+  const modified = arms
+    .filter(({ operation }) => operation !== "diff-untracked")
+    .flatMap(({ diff }) => modifiedDiffFiles(diff))
+    .filter((file) => !createdPaths.has(file));
+  return [...new Set(modified)];
+}
+
+/**
  * Shared Claude/Pi shell operation: collects the Task's diff and hands it to
  * `decideNewTestEvidence` with the repository's annotation declarations as a
  * supplier it calls only when it needs them. Waiver arms avoid unnecessary
@@ -471,8 +485,16 @@ export function collectNewTestEvidence(
   if (waiver !== null) return observationOk(waiver);
   const arms = collectDiffArms(filesModified, deps, startSha);
   if (!arms.ok) return arms;
+  const createdFiles = createdFilesOf(arms.value, startSha);
   const decided = decideNewTestEvidence(
-    { diff: joinedDiff(arms.value), requirement, createdFiles: createdFilesOf(arms.value, startSha), runs },
+    {
+      diff: joinedDiff(arms.value),
+      requirement,
+      createdFiles,
+      modifiedFiles: modifiedFilesOf(arms.value, createdFiles),
+      baselineRevision: startSha ?? null,
+      runs,
+    },
     deps.jvmAnnotationSources,
   );
   return decided.ok

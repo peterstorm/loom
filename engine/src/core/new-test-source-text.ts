@@ -358,13 +358,15 @@ const RUST_TEST_ATTRIBUTE =
  * (pure): the source-text rule for new tests (ADR-0112). A Java line counts
  * when it applies an annotation `jvmTestAnnotations` names, by default every
  * built-in JUnit Platform and jqwik one; the caller widens it with the
- * repository's own meta-annotations (`testDefiningJvmAnnotations`).
+ * repository's own meta-annotations (`testDefiningJvmAnnotations`). The added
+ * lines of a file in `decidedByRun` are not read: a run decided it (ADR-0118).
  */
 export function countNewTests(
   diffContent: string,
   jvmTestAnnotations: ReadonlySet<string> = JVM_TEST_ANNOTATIONS,
+  decidedByRun: ReadonlySet<string> = NO_FILES,
 ): TestCount {
-  const { lines } = executableAddedLines(diffContent);
+  const lines = linesOutside(diffContent, decidedByRun);
   let java = 0;
   let ts = 0;
   let python = 0;
@@ -391,12 +393,20 @@ export function countNewTests(
   return { java, ts, python, rust, total: java + ts + python + rust };
 }
 
-/** The simple names of every annotation an added Java test-source line applies (pure). */
-export function addedJvmAnnotationNames(diffContent: string): ReadonlySet<string> {
-  return new Set(executableAddedLines(diffContent).lines
+/** The simple names of every annotation an added Java test-source line applies, outside `decidedByRun` (pure). */
+export function addedJvmAnnotationNames(diffContent: string, decidedByRun: ReadonlySet<string> = NO_FILES): ReadonlySet<string> {
+  return new Set(linesOutside(diffContent, decidedByRun)
     .filter(({ path }) => languageOfTestSource(path) === "java")
     .flatMap(({ code }) => annotationNamesIn(code)));
 }
+
+const NO_FILES: ReadonlySet<string> = Object.freeze(new Set<string>());
+
+/** The added lines of every file but those in `excluded`; a line of an unattributable entry is kept, as every count drops it anyway. */
+const linesOutside = (diffContent: string, excluded: ReadonlySet<string>): readonly AddedExecutableLine[] => {
+  const { lines } = executableAddedLines(diffContent);
+  return excluded.size === 0 ? lines : lines.filter(({ path }) => path === null || !excluded.has(path));
+};
 
 /**
  * A file a diff creates: its entry's old side is `/dev/null`, so the diff's
@@ -408,6 +418,18 @@ export type CreatedFile = string & { readonly __brand: "CreatedFile" };
 /** The files a diff creates, in diff order (pure). */
 export function createdDiffFiles(diffContent: string): readonly CreatedFile[] {
   return executableAddedLines(diffContent).createdFiles;
+}
+
+/**
+ * A file a diff changes in place: its entry's old and new sides are both
+ * files, and it has a hunk. Minted only by `modifiedDiffFiles`, so a path read
+ * from anywhere else cannot be passed where a modified file is owed (ADR-0118).
+ */
+export type ModifiedFile = string & { readonly __brand: "ModifiedFile" };
+
+/** The files a diff changes in place, in diff order, each once (pure). */
+export function modifiedDiffFiles(diffContent: string): readonly ModifiedFile[] {
+  return Object.freeze([...new Set(executableAddedLines(diffContent).modifiedFiles)]);
 }
 
 type AssertionQuote = "'" | '"' | "`" | "'''" | '"""' | null;
@@ -723,10 +745,13 @@ function executableAddedLines(diffContent: string): Readonly<{
   unattributableFiles: number;
   /** Attributable entries whose old side is `/dev/null`, in diff order. */
   createdFiles: readonly CreatedFile[];
+  /** Attributable entries whose old and new sides are both files, in diff order. */
+  modifiedFiles: readonly ModifiedFile[];
 }> {
   let entry: DiffEntryScanState = Object.freeze({ kind: "outside" });
   const lines: AddedExecutableLine[] = [];
   const createdFiles: CreatedFile[] = [];
+  const modifiedFiles: ModifiedFile[] = [];
   // Removed lines are not in the postimage, so they neither break nor make
   // adjacency between added lines.
   let previousWasAdded = false;
@@ -773,6 +798,7 @@ function executableAddedLines(diffContent: string): Readonly<{
         continue;
       }
       if (entry.created && entry.path !== null) createdFiles.push(entry.path as CreatedFile);
+      if (!entry.created && entry.path !== null) modifiedFiles.push(entry.path as ModifiedFile);
       entry = Object.freeze({ kind: "hunk", path: entry.path, lexical: INITIAL_ASSERTION_STATE });
       continue;
     }
@@ -793,7 +819,12 @@ function executableAddedLines(diffContent: string): Readonly<{
     }
     previousWasAdded = added;
   }
-  return Object.freeze({ lines: Object.freeze(lines), unattributableFiles, createdFiles: Object.freeze(createdFiles) });
+  return Object.freeze({
+    lines: Object.freeze(lines),
+    unattributableFiles,
+    createdFiles: Object.freeze(createdFiles),
+    modifiedFiles: Object.freeze(modifiedFiles),
+  });
 }
 
 /** Modified files whose Git patch headers could not be parsed (malformed or

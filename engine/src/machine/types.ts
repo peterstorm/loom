@@ -14,6 +14,7 @@ import type { AgentType } from "./evidence";
 import type { TestReportSummary } from "../core/structured-test-report";
 export type { TestReportSummary } from "../core/structured-test-report";
 import type { SandboxReceipt } from "../core/security-sandbox";
+import type { TestcaseComparison } from "../core/testcase-comparison";
 
 /**
  * Provenance of a FileWrite: "tool" = the harness's own file-modifying tools
@@ -69,6 +70,12 @@ export type Evidence =
       /** Real exit status captured at execution time; null when the harness didn't expose one. */
       readonly exit: number | null;
       readonly report: TestReportSummary | null;
+      /**
+       * The baseline comparison of each modified test file the engine run
+       * compared (ADR-0118): present only on an `engine-run` fact whose
+       * receipt carried one, absent on every other TestRun.
+       */
+      readonly testcases?: readonly TestcaseComparison[];
     }
   /**
    * One bounded local execution, minted by parsing the receipt line

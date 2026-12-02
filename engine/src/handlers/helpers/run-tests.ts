@@ -24,6 +24,16 @@
  * runner's exit). A run that did not finish (timed out, killed, could not
  * start) prints no receipt and is an error: it proves nothing.
  *
+ * The baseline arm (ADR-0118): when the run passed a test file that the one
+ * executing Task declaring it changed since its `start_sha`, and that Task
+ * owes new tests (`baselineArmPlan`, `armsTheRunPassed`), the helper runs
+ * that file once more at its `start_sha` bytes, in an isolated worktree that
+ * differs from the workspace in that file only (`withMutationWorkspace`),
+ * after the runner lock is released: that run writes its report inside its
+ * own worktree. The receipt carries both arms' testcase identities
+ * (`testcases`), which settlement compares. A baseline arm that fails is
+ * recorded as unobserved, never as an error: the run it pairs with finished.
+ *
  * It never writes the State File or the ledger.
  */
 
@@ -35,10 +45,17 @@ import { nonEmpty, type NonEmpty } from "../../core/orchestration-contract";
 import { parseReviewPath } from "../../core/review-packet";
 import { sha256Bytes } from "../../core/digest";
 import { engineRunReport, formatEngineTestRunReceipt, type EngineTestRunReceipt } from "../../core/engine-test-run";
+import { readTestReportText } from "../../core/structured-test-report";
+import { armObservationOf, armsTheRunPassed, baselineArmObservation, baselineArmPlan } from "../../core/baseline-arm";
+import { unobservedArm, type ArmObservation, type TestcaseComparison } from "../../core/testcase-comparison";
+import type { MatrixTestRun } from "../../core/owner-verification/types";
+import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import { engineRunnable } from "../../core/test-evidence-authority";
-import { affectedRunnerCheck } from "../../core/verification-manifest";
+import { affectedRunnerCheck, type AffectedRunner } from "../../core/verification-manifest";
 import type { StopCheckCommand, StopCheckRunnerLock } from "../../core/affected-stop-check-types";
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
+import { ownerAtBase, readRepositoryText, runOnce } from "../../orchestration/mutation-run-steps";
+import { withMutationWorkspace } from "../../orchestration/owner-mutation-workspace";
 import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
 import { describeCause } from "../../utils/describe-cause";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subagent-stop/acceptance-stop-check";
@@ -63,9 +80,44 @@ export type RunTestsPorts = Readonly<{
   readReport: (path: string) => Uint8Array;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  /** A file's text at a revision; null when it is absent there (a file created since). */
+  fileAtRevision: (root: CanonicalRepositoryRoot, revision: string, file: string) => DomainResult<string | null, string>;
+  /** A workspace file's current text, or null when it cannot be read. */
+  currentText: (root: CanonicalRepositoryRoot, file: string) => string | null;
+  /** One run of the frozen runner over `file` in an isolated worktree, `file` rewritten to `text`. */
+  runBaselineArm: (root: CanonicalRepositoryRoot, runner: AffectedRunner, file: string, text: string) => Promise<MatrixTestRun>;
 }>;
 
-const PRODUCTION_PORTS: RunTestsPorts = Object.freeze({
+/**
+ * The production baseline arm: the frozen runner's command over the one file,
+ * at the runner's own timeout, in the isolated worktree Owner Verification
+ * and the Task Mutation Check run in. Every fault is a run that could not
+ * start, never a throw: the arm is recorded as unobserved.
+ */
+async function runBaselineArmIsolated(
+  root: CanonicalRepositoryRoot,
+  runner: AffectedRunner,
+  file: string,
+  text: string,
+): Promise<MatrixTestRun> {
+  const couldNot = (message: string): MatrixTestRun => Object.freeze({ kind: "spawn-failed", message });
+  const command = affectedRunnerCheck(runner, [file]);
+  if (!command.ok) return couldNot(command.error.errors.join("; "));
+  const ownerPath = parseReviewPath(file, "baseline test file");
+  if (!ownerPath.ok) return couldNot(ownerPath.errors.join("; "));
+  try {
+    const ran = await withMutationWorkspace(
+      { repositoryRoot: root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd },
+      (workspace) => runOnce(workspace, command.value, Object.freeze({ kind: "mutant", text })),
+    );
+    return ran.ok ? ran.value : couldNot(`${ran.error.kind}: ${ran.error.detail}`);
+  } catch (cause) {
+    return couldNot(describeCause(cause));
+  }
+}
+
+/** The helper's production ports; a test replaces only those it pins. */
+export const PRODUCTION_RUN_TESTS_PORTS: RunTestsPorts = Object.freeze({
   write: (text: string) => {
     process.stdout.write(text);
   },
@@ -78,6 +130,15 @@ const PRODUCTION_PORTS: RunTestsPorts = Object.freeze({
   readReport: PRODUCTION_STOP_CHECK_PORTS.readReport,
   sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now: () => Date.now(),
+  fileAtRevision: (root, revision, file) => {
+    const read = ownerAtBase(root, revision, file);
+    return read.ok ? success(read.value) : failure(read.error.detail);
+  },
+  currentText: (root, file) => {
+    const read = readRepositoryText(root, file);
+    return read.kind === "text" ? read.text : null;
+  },
+  runBaselineArm: runBaselineArmIsolated,
 });
 
 type Refusal = Readonly<{ ok: false; message: string }>;
@@ -149,7 +210,7 @@ function receiptOf(
   files: NonEmpty<string>,
   graph: Readonly<{ root: CanonicalRepositoryRoot; manifestDigest: string }>,
   ports: RunTestsPorts,
-): Readonly<{ ok: true; receipt: EngineTestRunReceipt }> | Refusal {
+): Readonly<{ ok: true; receipt: EngineTestRunReceipt; reportText: string | null }> | Refusal {
   if (!run.ok) return refuse(`the runner did not complete: ${run.error.message}`);
   const outcome = run.value.checkResult.outcome;
   if (outcome.kind === "spawn-failed") return refuse(`the runner could not start: ${outcome.message}`);
@@ -168,8 +229,66 @@ function receiptOf(
       exit: outcome.exitCode,
       // Only a runner that wrote no report at all reaches here without text.
       report: engineRunReport(files, outcome.exitCode, readBack?.text ?? null),
+      testcases: Object.freeze([]),
     }),
+    reportText: readBack?.text ?? null,
   };
+}
+
+const armText = (arm: ArmObservation): string =>
+  arm.kind === "observed" ? `${arm.testcases.length} testcases` : arm.reason;
+
+/**
+ * What `file`'s baseline arm observed, or null when it gets none: absent at
+ * `revision` (created since) or unchanged since. Bytes that cannot be read
+ * are a `run-failed` arm, and nothing runs.
+ */
+async function baselineArm(
+  root: CanonicalRepositoryRoot,
+  runner: AffectedRunner,
+  file: string,
+  revision: string,
+  ports: RunTestsPorts,
+): Promise<ArmObservation | null> {
+  const atRevision = ports.fileAtRevision(root, revision, file);
+  if (!atRevision.ok) {
+    ports.writeDiagnostic(`run-tests: ${file} at ${revision} cannot be read: ${atRevision.error}\n`);
+    return unobservedArm("run-failed");
+  }
+  if (atRevision.value === null || atRevision.value === ports.currentText(root, file)) return null;
+  return baselineArmObservation(await ports.runBaselineArm(root, runner, file, atRevision.value), file);
+}
+
+/**
+ * The baseline comparison of each file the finished run passed that gets a
+ * baseline arm (ADR-0118), in the order named. A file absent at its revision
+ * (created since) or unchanged since gets none; one whose baseline bytes
+ * cannot be read gets a `run-failed` baseline arm.
+ */
+async function baselineComparisons(
+  graph: TaskGraph,
+  runner: AffectedRunner,
+  finished: Readonly<{ receipt: EngineTestRunReceipt; reportText: string | null }>,
+  root: CanonicalRepositoryRoot,
+  ports: RunTestsPorts,
+): Promise<readonly TestcaseComparison[]> {
+  const arms = armsTheRunPassed(baselineArmPlan(graph.tasks, finished.receipt.files), finished.receipt, root);
+  if (arms.length === 0) return Object.freeze([]);
+  const current = finished.reportText === null ? null : readTestReportText(finished.reportText);
+  const comparisons: TestcaseComparison[] = [];
+  for (const { file, revision } of arms) {
+    const baseline = await baselineArm(root, runner, file, revision, ports);
+    if (baseline === null) continue;
+    const comparison = Object.freeze({
+      file,
+      baselineRevision: revision,
+      baseline,
+      current: current === null ? unobservedArm("run-failed") : armObservationOf(current, file, root),
+    });
+    ports.writeDiagnostic(`run-tests: ${file} against its baseline at ${revision}: ${armText(comparison.baseline)} then, ${armText(comparison.current)} now\n`);
+    comparisons.push(comparison);
+  }
+  return Object.freeze(comparisons);
 }
 
 /** One line a reader can scan: the exit and what the report says. */
@@ -177,7 +296,8 @@ function summaryLine(receipt: EngineTestRunReceipt): string {
   const report = receipt.report === null
     ? "no readable report"
     : `${receipt.report.total} tests, ${receipt.report.failed} failed (${receipt.report.source})`;
-  return `run-tests: exit ${receipt.exit} — ${report} over ${receipt.files.length} file(s)\n`;
+  const compared = receipt.testcases.length === 0 ? "" : `; ${receipt.testcases.length} compared with their baseline run`;
+  return `run-tests: exit ${receipt.exit} — ${report} over ${receipt.files.length} file(s)${compared}\n`;
 }
 
 function loadGraph(): Readonly<{ ok: true; graph: TaskGraph; statePath: string }> | Refusal {
@@ -191,7 +311,7 @@ function loadGraph(): Readonly<{ ok: true; graph: TaskGraph; statePath: string }
   }
 }
 
-export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_PORTS): HookHandler {
+export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_RUN_TESTS_PORTS): HookHandler {
   return async (_stdin, args) => {
     const parsed = parseFilesArgument(args);
     if (!parsed.ok) return { kind: "error", message: parsed.message };
@@ -223,8 +343,11 @@ export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_PORTS): 
     })();
     ports.writeDiagnostic(runnerOutput(run));
     if (!outcome.ok) return { kind: "error", message: outcome.message };
-    ports.write(summaryLine(outcome.receipt));
-    ports.write(`${formatEngineTestRunReceipt(outcome.receipt)}\n`);
+    // The baseline arms run outside the lock: each writes its report in its own worktree.
+    const testcases = await baselineComparisons(loaded.graph, runner, outcome, root.root, ports);
+    const receipt: EngineTestRunReceipt = Object.freeze({ ...outcome.receipt, testcases });
+    ports.write(summaryLine(receipt));
+    ports.write(`${formatEngineTestRunReceipt(receipt)}\n`);
     return { kind: "passthrough" };
   };
 }

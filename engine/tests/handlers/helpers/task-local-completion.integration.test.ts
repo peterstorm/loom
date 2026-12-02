@@ -694,7 +694,8 @@ describe("New-test evidence for a Java Task over a real repository (loom#281, AD
       value: {
         kind: "written",
         written: true,
-        evidence: `1 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 1); 1 new test methods (java: 1 test-defining annotations), 1 assertions`,
+        // The run decided the file, so its `@Example` line is not counted again from source text (ADR-0118).
+        evidence: `1 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 1), 1 assertions`,
       },
     });
   });

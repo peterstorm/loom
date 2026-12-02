@@ -47,7 +47,7 @@ function wholeOutput(): string {
   });
   if (report === null) throw new Error("fixture report must reconcile");
   const receipt = formatEngineTestRunReceipt({
-    repositoryRoot: repo, manifestDigest: "a".repeat(64), files: [TEST_FILE], exit: 1, report,
+    repositoryRoot: repo, manifestDigest: "a".repeat(64), files: [TEST_FILE], exit: 1, report, testcases: [],
   });
   return `--- runner stdout ---\n${"[ERROR] cannot find symbol: class JobName\n".repeat(1_000)}${receipt}\n`;
 }

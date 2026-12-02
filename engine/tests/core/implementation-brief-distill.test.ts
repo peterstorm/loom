@@ -433,4 +433,10 @@ describe("engine-run test evidence in a brief (loom#198)", () => {
     const text = policy(PASS, { testEvidence: ENGINE_RUN });
     expect(text).toContain(loomCommandsAt("/loom").runTests(["<test file>"]));
   });
+
+  it("tells a Task that owes new tests of the baseline arm, and only such a Task (ADR-0118)", () => {
+    const BASELINE = "runs that file once more at its start-SHA bytes";
+    expect(policy(pending(), { testEvidence: ENGINE_RUN })).toContain(BASELINE);
+    expect(policy(PASS, { testEvidence: ENGINE_RUN })).not.toContain(BASELINE);
+  });
 });

@@ -13,6 +13,7 @@ import { AGENT_COMMAND_ORIGIN, type Epoch, type Evidence, type EvidenceRecord, t
 import { parseReportSource, parseReportSummary } from "../core/structured-test-report";
 import { parseSandboxReceiptValue } from "../core/security-sandbox";
 import { parseEngineRunBinding } from "../core/engine-test-run";
+import { parseTestcaseComparisons, testcasesField, type TestcaseComparison } from "../core/testcase-comparison";
 import { hasExactKeys, isRecord } from "../core/plain-record";
 export { judgeTestRun, type TrustedTestVerdict } from "./test-report";
 
@@ -426,6 +427,18 @@ function parseTestRunOrigin(raw: unknown): TestRunOrigin {
 const reportForOrigin = (report: TestReportSummary | null, origin: TestRunOrigin): TestReportSummary | null =>
   report?.source === "runner-crash" && origin.kind !== "engine-run" ? null : report;
 
+/**
+ * A ledger TestRun's baseline comparisons (ADR-0118), as the spread its fact
+ * carries: re-minted by the receipt's own parser, and only on an engine run,
+ * the one origin whose receipt can carry them. A malformed field, or one on
+ * any other origin, is dropped, so the file falls back to source text and is
+ * never credited by it.
+ */
+function testcasesForOrigin(raw: unknown, origin: TestRunOrigin): Readonly<{ testcases?: readonly TestcaseComparison[] }> {
+  if (raw === undefined || origin.kind !== "engine-run") return {};
+  return testcasesField(parseTestcaseComparisons(raw) ?? []);
+}
+
 function parseEvent(raw: unknown): Evidence | null {
   if (typeof raw !== "object" || raw === null) return null;
   const o = raw as Record<string, unknown>;
@@ -452,7 +465,14 @@ function parseEvent(raw: unknown): Evidence | null {
       if (typeof o.command !== "string") return null;
       const exit = typeof o.exit === "number" ? o.exit : null;
       const origin = parseTestRunOrigin(o.origin);
-      return { kind: "TestRun", origin, command: o.command, exit, report: reportForOrigin(parseReportField(o.report), origin) };
+      return {
+        kind: "TestRun",
+        origin,
+        command: o.command,
+        exit,
+        report: reportForOrigin(parseReportField(o.report), origin),
+        ...testcasesForOrigin(o.testcases, origin),
+      };
     })
     .with("SandboxRun", () => {
       // Re-minted from the strict receipt grammar, never embedded raw: a

@@ -33,6 +33,7 @@ import { headBase, resolvedInterpreter, shellWords, unquote } from "../core/shel
 import { SH_FAMILY_HEADS } from "../core/shell-heredoc";
 import { extractShellWriteTargets } from "../core/shell-write-targets";
 import { parseEngineTestRunReceipt } from "../core/engine-test-run";
+import { testcasesField } from "../core/testcase-comparison";
 import { AGENT_COMMAND_ORIGIN, type Evidence, type TestReportSummary } from "./types";
 
 /** `npx --prefix <dir> vitest …` resolves the runner from `<dir>`'s own
@@ -256,13 +257,14 @@ function engineRunTestRun(command: string, run: BashRun, isEngineCli: IsEngineCl
   if (run.interrupted || !isSoleEngineRunInvocation(command, isEngineCli, shellWrites)) return null;
   const receipt = parseEngineTestRunReceipt(run.stdout);
   if (!receipt.ok) return null;
-  const { repositoryRoot, manifestDigest, exit, report } = receipt.value;
+  const { repositoryRoot, manifestDigest, exit, report, testcases } = receipt.value;
   return {
     kind: "TestRun",
     origin: Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest }),
     command,
     exit,
     report,
+    ...testcasesField(testcases),
   };
 }
 

@@ -196,7 +196,24 @@ export function passingTestFilesRun(
   repositoryRoot: string,
   policy: TestEvidencePolicy,
 ): PassingTestFilesRun | null {
-  return judgeEpoch(events, scopeTestFiles, repositoryRoot, policy).judged.find(({ gap }) => gap === null)?.run ?? null;
+  return passingTestFilesRuns(events, scopeTestFiles, repositoryRoot, policy)[0] ?? null;
+}
+
+/**
+ * Every run `judgeTestFilesPass` would accept, in ledger order: each ran the
+ * final bytes of every scope test file and passed them. The first is
+ * `passingTestFilesRun`'s; the new-test comparison (ADR-0118) reads the first
+ * that also carries a baseline comparison.
+ */
+export function passingTestFilesRuns(
+  events: readonly Evidence[],
+  scopeTestFiles: readonly string[],
+  repositoryRoot: string,
+  policy: TestEvidencePolicy,
+): readonly PassingTestFilesRun[] {
+  return Object.freeze(judgeEpoch(events, scopeTestFiles, repositoryRoot, policy).judged
+    .filter(({ gap }) => gap === null)
+    .map(({ run }) => run));
 }
 
 /**
