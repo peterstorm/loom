@@ -19,13 +19,22 @@ import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capt
 import { createRunDirectory, openRegisteredRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { renderExtractionOnlyTask } from "../../src/handlers/helpers/programs";
 import { appendRefutationRejection } from "../../src/handlers/helpers/programs/refutation-requests";
-import { classifyPiIssuedReviewRequest, qualifyPiIssuedReviewRequest, recordPiSpawnCorrelators } from "../../../pi/review-run-authority";
+import {
+  classifyPiIssuedReviewRequest,
+  qualifyPiIssuedReviewRequest,
+  recordPiSpawnCorrelators,
+  withdrawPiAttemptClaim,
+} from "../../../pi/review-run-authority";
+import type { PiAttemptClaim } from "../../../pi/spawn-claims";
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { catalogAuthority } from "../fixtures/reviewer-request";
 import { nativeLegacyRepository, startNativeLegacyReviewIn } from "../fixtures/standalone-native-history";
 import { withEnvOverlay, withEnvOverlaySync } from "../fixtures/env-overlay";
 import { hostileServedRouting } from "../fixtures/hostile-served-routing";
+
+/** These tests judge the correlator, not the spawn ledger that owns attempt claims. */
+const IGNORE_ATTEMPT_CLAIMS = async (): Promise<void> => {};
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -107,7 +116,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const rawInput = { agent: "code-reviewer", task: task(request) };
 
     await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-enabled", rawInput));
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-enabled", rawInput, IGNORE_ATTEMPT_CLAIMS));
 
     const opened = openRegisteredRunDirectory(runsRoot, RUN);
     if (!opened.ok) throw new Error(opened.error.message);
@@ -145,7 +154,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const rawInput = { agent: "review-verifier-agent", task: issued };
 
     await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled", rawInput));
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled", rawInput, IGNORE_ATTEMPT_CLAIMS));
 
     const opened = openRegisteredRunDirectory(runsRoot, RUN);
     if (!opened.ok) throw new Error(opened.error.message);
@@ -188,7 +197,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const rawInput = { agent: "review-verifier-agent", task: issued };
 
     await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled-retry", rawInput));
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled-retry", rawInput, IGNORE_ATTEMPT_CLAIMS));
 
     expect(rawInput.task).toBe(issued);
     expect(rawInput.task).toContain(diagnostic);
@@ -222,7 +231,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const rosterId = piSpawnRosterId("call-unrecorded-retry", 0, "review-verifier-agent");
 
     await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-unrecorded-retry", { agent: "review-verifier-agent", task: issued })))
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-unrecorded-retry", { agent: "review-verifier-agent", task: issued }, IGNORE_ATTEMPT_CLAIMS)))
       .rejects.toThrow(/has no durable rejection record/);
 
     const opened = openRegisteredRunDirectory(runsRoot, RUN);
@@ -255,7 +264,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const rosterId = piSpawnRosterId("call-rewritten-tail", 0, "review-verifier-agent");
 
     await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-rewritten-tail", { agent: "review-verifier-agent", task: issued })))
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-rewritten-tail", { agent: "review-verifier-agent", task: issued }, IGNORE_ATTEMPT_CLAIMS)))
       .rejects.toThrow(/is not the one the request licenses[\s\S]*its verdict payload could not be parsed/);
   });
 
@@ -276,7 +285,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     const rawInput = { agent: "review-verifier-agent", task: task(request) };
 
     await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled-refused", rawInput)))
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-not-enabled-refused", rawInput, IGNORE_ATTEMPT_CLAIMS)))
       .rejects.toThrow(/does not begin with the fresh render/);
 
     const opened = openRegisteredRunDirectory(runsRoot, RUN);
@@ -317,7 +326,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     ] };
 
     await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators(items, rosterIds, "session-batch-refused", rawInput)))
+      recordPiSpawnCorrelators(items, rosterIds, "session-batch-refused", rawInput, IGNORE_ATTEMPT_CLAIMS)))
       .rejects.toThrow(/does not begin with the fresh render/);
 
     const opened = openRegisteredRunDirectory(runsRoot, RUN);
@@ -354,7 +363,7 @@ describe("the issued task's standalone class is the registration's, never the te
     const rosterId = piSpawnRosterId("call-standalone-stripped", 0, "review-verifier-agent");
 
     await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, run) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-standalone-stripped", { agent: "review-verifier-agent", task: stripped })))
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-standalone-stripped", { agent: "review-verifier-agent", task: stripped }, IGNORE_ATTEMPT_CLAIMS)))
       .rejects.toThrow(/does not begin with the fresh render/);
 
     const opened = openRegisteredRunDirectory(runsRoot, run);
@@ -375,7 +384,7 @@ describe("the issued task's standalone class is the registration's, never the te
     const rawInput = { agent: "review-verifier-agent", task: issued };
 
     await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, run) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-standalone-kept", rawInput));
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-standalone-kept", rawInput, IGNORE_ATTEMPT_CLAIMS));
 
     expect(rawInput.task).toBe(issued);
   });
@@ -402,7 +411,7 @@ describe("the issued task's standalone class is the registration's, never the te
     const rosterId = piSpawnRosterId("call-marker-injected", 0, "review-verifier-agent");
 
     await expect(withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-marker-injected", { agent: "review-verifier-agent", task: injected })))
+      recordPiSpawnCorrelators([admitted], [rosterId], "session-marker-injected", { agent: "review-verifier-agent", task: injected }, IGNORE_ATTEMPT_CLAIMS)))
       .rejects.toThrow(/does not begin with the fresh render/);
 
     const opened = openRegisteredRunDirectory(runsRoot, RUN);
@@ -424,5 +433,54 @@ describe("admission when the child's route cannot be resolved", () => {
       ok: false,
       error: { message: expect.stringMatching(/^cannot resolve the routed launch route for agent 'code-reviewer': routing rule everything-to-the-down-server selects target "down", served by provider 'down-vllm', whose model is unknown: cannot reach provider 'down-vllm'/) },
     });
+  });
+});
+
+/**
+ * The duplicate-spawn refusal under Pi (loom#258): a second tool call spawning
+ * an issued request that a live child already holds is refused before any
+ * correlator is written, and every claim a batch takes is handed to its spawn
+ * ledger so a rolled-back admission can withdraw it.
+ */
+describe("a Pi spawn of an already spawned request", () => {
+  const enabledAdmission = (request: AgentRequestAuthority): AdmittedSpawnItem => {
+    const claim = issuedReviewerPayloadClaim({ schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2 }, request);
+    const binding = issueEmissionBinding({ requestId: claim.requestId, kind: claim.producerKind, version: claim.version, schemaDigest: claim.schemaDigest });
+    if (!binding.ok) throw new Error(binding.error.message);
+    return {
+      item: { agent: "code-reviewer", task: task(request) },
+      taskExecutionSpawn: { kind: "non-implementation" },
+      emissionExpectation: { kind: "emission-enabled", binding: binding.value, contextDigest: request.contextDigest, route: DESKTOP_VLLM_ROUTE },
+    };
+  };
+
+  it("hands each claim to the ledger, refuses a second tool call's child, and re-observes the first", async () => {
+    const request = agentRequestAuthority(RUN);
+    const { runsRoot } = await stagedRun(request);
+    const env = { [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
+    const admitted = enabledAdmission(request);
+    const firstChild = piSpawnRosterId("call-first", 0, "code-reviewer");
+    const secondChild = piSpawnRosterId("call-second", 0, "code-reviewer");
+    const claimed: PiAttemptClaim[] = [];
+    const ledger = async (claim: PiAttemptClaim): Promise<void> => { claimed.push(claim); };
+
+    await withEnvOverlay(env, () =>
+      recordPiSpawnCorrelators([admitted], [firstChild], "session-duplicate", { agent: "code-reviewer", task: task(request) }, ledger));
+    expect(claimed).toEqual([expect.objectContaining({ request, spawn: { harness: "pi", nativeId: firstChild } })]);
+
+    await expect(withEnvOverlay(env, () =>
+      recordPiSpawnCorrelators([admitted], [secondChild], "session-duplicate", { agent: "code-reviewer", task: task(request) }, ledger)))
+      .rejects.toThrow(`duplicate spawn refused: issued request ${request.requestId} attempt 1 already has a live attempt (Pi child ${firstChild})`);
+    expect(claimed).toHaveLength(1);
+    const opened = openRegisteredRunDirectory(runsRoot, RUN);
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(opened.value.readHarnessCorrelator("pi", secondChild)).toEqual({ ok: true, value: null });
+
+    // The ledger's withdrawal (an admission that rolled back before dispatch)
+    // makes the request spawnable again.
+    await withdrawPiAttemptClaim(claimed[0]!);
+    await withEnvOverlay(env, () =>
+      recordPiSpawnCorrelators([admitted], [secondChild], "session-duplicate", { agent: "code-reviewer", task: task(request) }, ledger));
+    expect(claimed.map(({ spawn }) => spawn.nativeId)).toEqual([firstChild, secondChild]);
   });
 });

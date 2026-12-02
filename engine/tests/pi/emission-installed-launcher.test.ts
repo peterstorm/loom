@@ -684,6 +684,26 @@ describe("production parent tool_call to installed launcher readiness barrier", 
     });
   });
 
+  it.skipIf(skipWithoutInstalledLauncher)("refuses a second tool call spawning an issued request whose first child is live (loom#258)", async () => {
+    const installed = await loadInstalledLauncherModules();
+    await withPublishedFixture("t5-parent-duplicate-spawn", async (fixture) => {
+      const bus = new SynchronousEventBus();
+      installed.port.advertiseSubagentLaunchPort(bus);
+      const parent = await invokeIssuedParentSpawn(fixture, bus, "tool-call-first-chunk", { count: 0 });
+      expect(parent.result).toBeUndefined();
+
+      // The issue's evidence: the same request id hand-spawned again in a
+      // later chunk while the first child still runs.
+      const duplicate = await invokeExistingParentSpawn(parent.pi, fixture, "tool-call-second-chunk");
+      expect(duplicate).toMatchObject({
+        block: true,
+        reason: expect.stringMatching(/duplicate spawn refused: issued request \S+ attempt 1 already has a live attempt \(Pi child /),
+      });
+      expectUncapturedIssuedRequest(fixture);
+      return parent.pi;
+    });
+  });
+
   it.skipIf(skipWithoutInstalledLauncher)("terminally rejects an absent attempt-1 result and does not infer startup refusal from untrusted markers", async () => {
     const installed = await loadInstalledLauncherModules();
 

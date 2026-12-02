@@ -20,8 +20,9 @@
  * this module keeps only Claude's correlator I/O.
  *
  * Every function here answers one question for every Claude call site — the
- * PostToolUse spawn correlator, SubagentStop capture, and the SubagentStop
- * dispatcher — so the three cannot disagree about which run a hook belongs to.
+ * PreToolUse duplicate-spawn pre-check, the PostToolUse spawn correlator,
+ * SubagentStop capture, and the SubagentStop dispatcher — so they cannot
+ * disagree about which run a hook belongs to.
  * Decisions are reads only; the one write (recording a spawn correlator) is a
  * separate, explicitly named step its callers perform.
  *
@@ -35,6 +36,7 @@
 import { subagentDir } from "../config";
 import { parseIssuedTaskIdentity, type TaskIdentity } from "../core/spawn-task-text";
 import { parseSessionId } from "../machine/evidence";
+import { decideSpawnAttempt, describeDuplicateSpawn, PROSPECTIVE_SPAWN } from "../core/request-attempt";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "./harness-capture-runtime";
 import { inspectRunDirectoryEntry, openRegisteredRunDirectory } from "./run-directory-handle";
 import {
@@ -133,6 +135,42 @@ export function resolveClaudeSpawnRun(
     [identity],
     "claude-code",
   );
+}
+
+/**
+ * The duplicate-spawn pre-check of a Claude spawn (loom#258): the refusal when
+ * the issued request its prompt names already has a live, captured or
+ * terminally rejected attempt, or null when the spawn may proceed.
+ *
+ * Claude names its child only after the spawn returns, so the binding claim is
+ * the PostToolUse/SubagentStop correlator write (`recordHarnessCorrelator`).
+ * This read refuses the duplicate BEFORE a second child exists, where that
+ * claim could only refuse to correlate a child already running. It judges a
+ * prospective spawn, which is never a re-observation.
+ *
+ * Only the duplicate question is asked here: a prompt with no markers, or one
+ * whose run or request does not resolve, proceeds, and the correlator boundary
+ * keeps refusing it as it always has. A run that resolved but cannot be read
+ * is a failure: whether the request is spawned is then unknown.
+ */
+export function claudeDuplicateSpawnRefusal(
+  context: ClaudeRunContext,
+  prompt: string,
+): BindingResult<string | null> {
+  const identity = parseIssuedTaskIdentity(prompt);
+  if (identity.kind !== "bound") return ok(null);
+  const run = resolveClaudeSpawnRun(context, identity);
+  if (!run.ok) return ok(null);
+  const opened = openRegisteredRunDirectory(run.value.runsRoot, run.value.runDirectory);
+  if (!opened.ok) return failed(opened.error.message);
+  const issued = opened.value.readIssuedRequests();
+  if (!issued.ok) return failed(issued.error.message);
+  const request = issued.value.find(({ requestId }) => requestId === identity.requestId);
+  if (request === undefined) return ok(null);
+  const attempt = opened.value.readRequestAttempt(request);
+  if (!attempt.ok) return failed(attempt.error.message);
+  const decision = decideSpawnAttempt(attempt.value, PROSPECTIVE_SPAWN);
+  return ok(decision.kind === "refused" ? describeDuplicateSpawn(request, decision.duplicate) : null);
 }
 
 /** Does this bound run hold a Claude correlator for `nativeId`? Absent runs hold nothing. */

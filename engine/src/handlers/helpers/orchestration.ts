@@ -98,12 +98,18 @@ import { readPiRouteGateFacts, resolveEmissionEnvironment } from "../../utils/em
 import { httpRouteProbe, observeRouteReachability, type RouteProbePort } from "../../utils/route-endpoint";
 import { reportUnverifiedRoutes } from "../../core/route-reachability";
 import {
+  projectReviewRequestMarkers,
+  REVIEW_REQUEST_EXPANDING_HARNESSES,
+  type ReviewRequestExpandingHarness,
+} from "../../core/review-request-marker";
+import {
   gateEmission,
   refusal,
   SESSION_VARIABLE,
   UNGATED,
   type AnnouncedParent,
   type EmissionEnvironment,
+  type EmissionParent,
   type EmissionVerdict,
   type PiRouteGateFacts,
   type PiSpawnBatch,
@@ -1203,15 +1209,19 @@ export type EmissionOutput = Readonly<{ stdout: (text: string) => void; stderr: 
  * composition root (`processEmission`), the reader of a Pi parent's
  * route-gate facts — called only when the gate asks for them, i.e. for a Pi
  * spawn batch whose requests were admitted — the route probe port and the output
- * channel every run-advancing operation prints through. Tests construct each
- * — a resolved environment, a fact reader, a fake probe and a recording
- * output — instead of mutating the process environment or its streams.
+ * channel every run-advancing operation prints through, and the parent
+ * harnesses whose spawn boundary expands a `LOOM_REVIEW_REQUEST` marker
+ * (loom#258; production: `REVIEW_REQUEST_EXPANDING_HARNESSES`). Tests construct
+ * each — a resolved environment, a fact reader, a fake probe, a recording
+ * output and the expanders under test — instead of mutating the process
+ * environment or its streams.
  */
 export type Emission = Readonly<{
   environment: EmissionEnvironment;
   routeGateFacts: () => PiRouteGateFacts;
   probe: RouteProbePort;
   output: EmissionOutput;
+  reviewRequestExpanders: ReadonlySet<ReviewRequestExpandingHarness>;
 }>;
 
 /** The production emission: this process's environment and streams, its Pi route-gate facts read on demand, and the HTTP route probe. */
@@ -1224,6 +1234,7 @@ function processEmission(): Emission {
       stdout: (text: string) => { process.stdout.write(text); },
       stderr: (text: string) => { process.stderr.write(text); },
     }),
+    reviewRequestExpanders: REVIEW_REQUEST_EXPANDING_HARNESSES,
   });
 }
 
@@ -1271,7 +1282,11 @@ const publishedUnder = (verdict: EmissionVerdict, failure: string | null): Emiss
  * with the routes the gate admitted unverified, which are also reported on
  * stderr as `loom-route-unverified` events. A gate refusal or a publication
  * failure prints and reports nothing, so a later `resume` re-emits the same
- * batch.
+ * batch. Under a parent whose spawn boundary expands it, each licensed
+ * request's task is printed as its `LOOM_REVIEW_REQUEST` marker
+ * (`projectReviewRequestMarkers`, loom#258), so the issued text never passes
+ * through the orchestrator; the gate and the binding judged the authorities,
+ * which the marker does not change.
  */
 export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, emission: Emission): Promise<HookResult> {
   const { bindingDir, parent } = emission.environment;
@@ -1287,7 +1302,15 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
     .otherwise(async () => UNGATED);
   if (verdict.kind === "refuse") return { kind: "error", message: verdict.message };
   for (const event of verdict.events) emission.output.stderr(`${JSON.stringify(event)}\n`);
-  return printed(emission.output, reportUnverifiedRoutes(action, verdict.unverified));
+  return printed(emission.output, reportUnverifiedRoutes(withReviewRequestMarkers(action, parent, emission), verdict.unverified));
+}
+
+/** `action` as printed to `parent`: a spawn batch's licensed requests carry
+ *  their marker instead of their text when the parent expands it. */
+function withReviewRequestMarkers(action: FacadeAction, parent: EmissionParent, emission: Emission): FacadeAction {
+  if (action.kind !== "spawn-batch") return action;
+  const harness = parent.harness === "unannounced" ? null : parent.harness;
+  return Object.freeze({ ...action, requests: projectReviewRequestMarkers(action.requests, harness, emission.reviewRequestExpanders) });
 }
 
 /** The Run Directory a start names: both `--runs-root` and `--run`, or the

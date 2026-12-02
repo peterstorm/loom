@@ -24,6 +24,11 @@ import {
   type AgentRequestAuthority,
 } from "../../../src/core/orchestration-contract";
 import { ROUTE_GATE_VARIABLE, type RouteProbe } from "../../../src/core/route-reachability";
+import {
+  renderReviewRequestMarker,
+  REVIEW_REQUEST_EXPANDING_HARNESSES,
+  type ReviewRequestExpandingHarness,
+} from "../../../src/core/review-request-marker";
 import { emitRunAction, orchestrationHandler, type Emission } from "../../../src/handlers/helpers/orchestration";
 import { buildContextPacket, encodeByteSection } from "../../../src/orchestration/context-packets";
 import { createRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
@@ -110,8 +115,13 @@ function gateMode(mode: string): void {
   parentEnv = { ...parentEnv, [ROUTE_GATE_VARIABLE]: mode };
 }
 
-/** The emission this case's parent resolves to at the composition root, with `probe` as its route probe and a recording output. */
-const emission = (probe: RouteProbePort): Emission => ({
+/** The emission this case's parent resolves to at the composition root, with
+ *  `probe` as its route probe, a recording output, and the production
+ *  review-request expanders unless the case names its own. */
+const emission = (
+  probe: RouteProbePort,
+  reviewRequestExpanders: ReadonlySet<ReviewRequestExpandingHarness> = REVIEW_REQUEST_EXPANDING_HARNESSES,
+): Emission => ({
   environment: resolveEmissionEnvironment({ env: parentEnv, bindingDir }),
   routeGateFacts: () => {
     factReads += 1;
@@ -119,6 +129,7 @@ const emission = (probe: RouteProbePort): Emission => ({
   },
   probe,
   output: { stdout: (text) => { stdout.push(text); }, stderr: (text) => { stderr.push(text); } },
+  reviewRequestExpanders,
 });
 
 /** A recording probe fake: each provider answers as configured; unlisted providers refuse. */
@@ -285,6 +296,35 @@ describe("emitRunAction: Pi route gate wiring", () => {
     }
     expect(probed).toEqual([]);
     expect(factReads).toBe(0);
+  });
+});
+
+/** loom#258: what a spawn batch's task travels as, decided per parent. */
+describe("emitRunAction: the review request marker", () => {
+  const printedTasks = (): readonly string[] =>
+    (JSON.parse(stdout.join("")) as { requests: { task: string }[] }).requests.map(({ task }) => task);
+
+  it("prints a licensed request's marker instead of its text to a parent that expands it", async () => {
+    claudeCodeParent();
+    const authority = storedAuthority();
+
+    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe, new Set(["claude-code"]))))
+      .toEqual({ kind: "allow" });
+
+    expect(printedTasks()).toEqual([renderReviewRequestMarker(authority.requestId)]);
+  });
+
+  it("prints the full text to a parent that does not expand it, and to every parent while none ships its expansion", async () => {
+    claudeCodeParent();
+    const authority = storedAuthority();
+
+    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe, new Set(["pi"]))))
+      .toEqual({ kind: "allow" });
+    expect(printedTasks()).toEqual([`task for ${authority.requestId}`]);
+
+    stdout.length = 0;
+    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe))).toEqual({ kind: "allow" });
+    expect(printedTasks()).toEqual([`task for ${authority.requestId}`]);
   });
 });
 

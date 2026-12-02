@@ -13,6 +13,7 @@ import {
   claimGrantInjection,
   claimOrCompensate,
   claimPointerLease,
+  claimRequestAttempt,
   claimRosterEntry,
   claimWitnessRun,
   claimWriteGrant,
@@ -39,6 +40,7 @@ import {
   type DurableClaimReleasePorts,
   type DurableSpawnClaims,
   type OrphanedSpawnClaim,
+  type PiAttemptClaim,
   type SpawnClaim,
   type SpawnClaimReleasePorts,
   type SpawnClaims,
@@ -51,10 +53,18 @@ import type { AgentId } from "../../src/machine/evidence";
 import type { SessionRunBinding } from "../../src/orchestration/session-run-bindings";
 import { value } from "../fixtures/parse-result";
 import { agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
+import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 
 const sessionId = sessionIdOf("spawn-claims-session");
 const pointer = { directory: "/state", pointerName: "p", registryName: "r", target: "/graph.json" } as unknown as SessionTaskGraphPointerBinding;
 const witnessRun = { runId: "run.spawn-claims", runsRoot: "/runs", runDirectory: "/runs/run.spawn-claims" } as unknown as SessionRunBinding;
+/** The attempt claim slot 0's correlator took for its issued request. */
+const attemptClaim = (requestId: string): PiAttemptClaim => ({
+  binding: witnessRun,
+  request: agentRequestAuthority("run.spawn-claims", { requestId }),
+  spawn: { harness: "pi", nativeId: `pi-${requestId}` },
+});
+const ATTEMPT = attemptClaim("request:reviewer:1");
 const rosterId = (slot: number): AgentId => agentIdOf(`pi-spawn-claims-${slot}`);
 const rosterItem = (slot: number) =>
   legacyReservationItem({ rosterId: rosterId(slot), emissionLaunch: null, kind: "implementation" }, "code-implementer-agent", `T${slot + 1}`);
@@ -65,12 +75,14 @@ const debtContext = {
   orchestrationRunBinding: null,
 } as const;
 
-/** A two-slot batch that claimed everything: roster, pointer, a standalone
- *  witness run, both grants (slot 0 injected), and staged launches. */
+/** A two-slot batch that claimed everything: roster, pointer, a request
+ *  attempt, a standalone witness run, both grants (slot 0 injected), and
+ *  staged launches. */
 const fullClaims = (): SpawnClaims => {
   let claims = value(claimRosterEntry(NO_SPAWN_CLAIMS, rosterItem(0)));
   claims = value(claimRosterEntry(claims, rosterItem(1)));
   claims = value(claimPointerLease(claims, pointer));
+  claims = value(claimRequestAttempt(claims, ATTEMPT));
   claims = value(claimWitnessRun(claims, witnessRun));
   claims = value(claimWriteGrant(claims, { slot: 0, token: "token-0" }));
   claims = value(claimWriteGrant(claims, { slot: 1, token: "token-1" }));
@@ -80,7 +92,8 @@ const fullClaims = (): SpawnClaims => {
 
 type Port = keyof SpawnClaimReleasePorts;
 const PORTS = [
-  "removeEmissionLaunches", "revokeGrant", "restorePrompt", "retractWitnessRun", "removeRosterEntry", "releasePointer",
+  "removeEmissionLaunches", "revokeGrant", "restorePrompt", "withdrawAttemptClaim", "retractWitnessRun", "removeRosterEntry",
+  "releasePointer",
 ] as const satisfies readonly Port[];
 
 /** In-memory release ports recording every call; the named ports throw. */
@@ -94,6 +107,10 @@ const fakePorts = (failing: ReadonlySet<Port> = new Set(), pointerResult = "roll
     revokeGrant: (token) => { calls.push(`revokeGrant:${token}`); fail("revokeGrant"); },
     restorePrompt: (slot, task) => { calls.push(`restorePrompt:${slot}:${task}`); fail("restorePrompt"); },
     retractWitnessRun: (binding) => { calls.push(`retractWitnessRun:${binding.runId}`); fail("retractWitnessRun"); },
+    withdrawAttemptClaim: async ({ request }) => {
+      calls.push(`withdrawAttemptClaim:${request.requestId}`);
+      fail("withdrawAttemptClaim");
+    },
     removeRosterEntry: async (agentId) => { calls.push(`removeRosterEntry:${agentId}`); fail("removeRosterEntry"); },
     releasePointer: async () => { calls.push("releasePointer"); fail("releasePointer"); return pointerResult; },
   };
@@ -110,12 +127,13 @@ const durablePorts = (failing: ReadonlySet<Port> = new Set()) => {
 const admissionLabel = (step: Parameters<typeof spawnRollbackStepLabel>[0]) => spawnRollbackStepLabel(step, "call-1");
 
 describe("planSpawnRollback", () => {
-  it("releases capabilities first, then the witness run, roster entries newest-first, and the pointer lease last", () => {
+  it("releases capabilities first, then attempt claims, the witness run, roster entries newest-first, and the pointer lease last", () => {
     expect(planSpawnRollback(fullClaims()).map(admissionLabel)).toEqual([
       "remove emission launch capabilities for call-1",
       "revoke write grant for spawn item 1",
       "restore child prompt for spawn item 1",
       "revoke write grant for spawn item 2",
+      "withdraw attempt claim of request request:reviewer:1",
       "retract unwitnessed review run run.spawn-claims",
       `remove active roster entry ${rosterId(1)}`,
       `remove active roster entry ${rosterId(0)}`,
@@ -170,6 +188,20 @@ describe("the ledger is total", () => {
       error: `spawn batch already holds claimed roster entry ${rosterId(0)}`,
     });
     expect(value(claimRosterEntry(claimed, rosterItem(1))).roster).toEqual([rosterItem(0), rosterItem(1)]);
+  });
+
+  it("refuses a second attempt claim of one request, so one withdrawal can never discharge two claims", () => {
+    const claimed = value(claimRequestAttempt(NO_SPAWN_CLAIMS, ATTEMPT));
+    expect(claimRequestAttempt(claimed, { ...ATTEMPT, spawn: { harness: "pi", nativeId: "pi-other" } })).toEqual({
+      ok: false,
+      error: "spawn batch already holds a claimed attempt of request request:reviewer:1",
+    });
+    const other = attemptClaim("request:reviewer:2");
+    expect(value(claimRequestAttempt(claimed, other)).attemptClaims).toEqual([ATTEMPT, other]);
+    // A refused attempt claim withdraws exactly the claim it took: the run
+    // directory already holds it.
+    expect(planSpawnRollback(unownedOnRefusal({ kind: "request-attempt", claim: ATTEMPT })))
+      .toEqual([{ kind: "withdraw-attempt-claim", claim: ATTEMPT }]);
   });
 
   it("never refuses staged launches: their one release owes every staging", () => {
@@ -328,6 +360,7 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
       "revokeGrant:token-0",
       "restorePrompt:0:Task ID: T1",
       "revokeGrant:token-1",
+      "withdrawAttemptClaim:request:reviewer:1",
       "retractWitnessRun:run.spawn-claims",
       `removeRosterEntry:${rosterId(1)}`,
       `removeRosterEntry:${rosterId(0)}`,
@@ -343,7 +376,7 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
     const claims = fullClaims();
     const { ports, calls } = fakePorts(new Set<Port>(["removeEmissionLaunches", "revokeGrant", "removeRosterEntry"]));
     const { errors, releases } = await releaseSpawnClaims(claims, admissionLabel, ports);
-    expect(calls).toHaveLength(8);
+    expect(calls).toHaveLength(9);
     expect(errors).toEqual([
       "remove emission launch capabilities for call-1: removeEmissionLaunches unavailable",
       "revoke write grant for spawn item 1: revokeGrant unavailable",
@@ -377,6 +410,7 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
         expect(owed.grants.map(({ token }) => token)).toEqual(failing.has("revokeGrant") ? ["token-0", "token-1"] : []);
         expect(owed.promptRewrites.map(({ slot }) => slot)).toEqual(failing.has("restorePrompt") ? [0] : []);
         expect(owed.witnessRun).toBe(failing.has("retractWitnessRun") ? witnessRun : null);
+        expect(owed.attemptClaims).toEqual(failing.has("withdrawAttemptClaim") ? [ATTEMPT] : []);
         expect(owed.roster).toEqual(failing.has("removeRosterEntry") ? [rosterItem(0), rosterItem(1)] : []);
         expect(owed.pointer).toBe(failing.has("releasePointer") ? pointer : null);
         // A second release of what is still owed, with every port healthy,
@@ -482,6 +516,9 @@ describe("orphaned claims: a failed compensation's capability as session debt", 
     expect([grantOrphan, leaseOrphan].map((claim) => orphanedOnRelease(claim, unreleased))).toEqual([grantOrphan, leaseOrphan]);
     expect(orphanedOnRelease({ kind: "witness-run", binding: witnessRun }, unreleased)).toBeNull();
     expect(orphanedOnRelease({ kind: "emission-launches" }, unreleased)).toBeNull();
+    // An attempt claim is process-local: a failed withdrawal is reported, and
+    // the claim, naming a child that was never dispatched, is not session debt.
+    expect(orphanedOnRelease({ kind: "request-attempt", claim: ATTEMPT }, unreleased)).toBeNull();
   });
 
   it("retries every orphan, revocations first, and discharges the session once each is released", async () => {

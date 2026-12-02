@@ -1,13 +1,15 @@
 /**
  * The claims ledger of one Pi spawn batch: every capability the batch holds —
  * staged emission launches, issued write grants and the child prompts they
- * rewrote, the review run its standalone spawn bound as current, the roster
- * entries reserved, the task-graph pointer lease — as immutable data.
+ * rewrote, the review run its standalone spawn bound as current, the request
+ * attempts its correlators claimed, the roster entries reserved, the task-graph
+ * pointer lease — as immutable data.
  *
  * The ledger has two layers. Its durable claims (`DurableSpawnClaims`: grants,
  * roster entries, the pointer lease) outlive the `tool_call` that took them and
  * are what cleanup debt records. Its process-local claims (launches, prompt
- * rewrites, the witness binding) exist only while admission runs.
+ * rewrites, the witness binding, request attempt claims) exist only while
+ * admission runs: a dispatched child keeps its attempt claim for good.
  *
  * Three shells release a ledger. Admission (`reservePiSpawnLifecycle`) records
  * each claim as it takes the capability and, on a refusal, releases the whole
@@ -43,7 +45,8 @@
  * function over injected release ports, so the release-and-debt state machine
  * runs against in-memory fakes.
  * The plan's order is the security order: capability releases (launches,
- * grants, prompt restores) first, then the witness binding, then roster
+ * grants, prompt restores) first, then attempt claim withdrawals, then the
+ * witness binding, then roster
  * entries newest-first, then the pointer lease; every step runs even when an
  * earlier one fails.
  */
@@ -51,6 +54,8 @@
 import type { SessionTaskGraphPointerBinding } from "../engine/src/machine";
 import type { AgentId } from "../engine/src/machine/evidence";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
+import type { AgentRequestAuthority } from "../engine/src/core/orchestration-contract";
+import type { AttemptSpawn } from "../engine/src/core/request-attempt";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
 import { cleanupFailureSuffix, runPiCleanupActions } from "./cleanup-actions";
 import type {
@@ -63,6 +68,19 @@ import type {
 /** One child prompt rewritten to carry its slot's write grant, with the
  *  prompt a release restores. */
 export type SpawnPromptRewrite = Readonly<{ slot: number; originalTask: string }>;
+
+/**
+ * One issued request attempt this batch claimed for its Pi child when it
+ * recorded the child's correlator (loom#258), with the run that holds the
+ * claim. Until dispatch the child has not received its task, so a refused
+ * admission withdraws the claim; a dispatched child keeps it, which is why the
+ * claim is process-local here and never cleanup debt.
+ */
+export type PiAttemptClaim = Readonly<{
+  binding: SessionRunBinding;
+  request: AgentRequestAuthority;
+  spawn: AttemptSpawn;
+}>;
 
 /** The least a claimed roster entry carries: the id its removal names. */
 export type RosterClaim = Readonly<{ rosterId: AgentId }>;
@@ -87,6 +105,9 @@ export type SpawnClaims = DurableSpawnClaims & Readonly<{
   /** The review run this batch's first exact standalone spawn bound as
    *  current, while that binding is still the batch's to retract. */
   witnessRun: SessionRunBinding | null;
+  /** The request attempts claimed for this batch's children, at most one per
+   *  request, in claim order. */
+  attemptClaims: readonly PiAttemptClaim[];
 }>;
 
 export const NO_DURABLE_SPAWN_CLAIMS: DurableSpawnClaims = Object.freeze({
@@ -100,7 +121,17 @@ export const NO_SPAWN_CLAIMS: SpawnClaims = Object.freeze({
   emissionLaunchesStaged: false,
   promptRewrites: Object.freeze([]),
   witnessRun: null,
+  attemptClaims: Object.freeze([]),
 });
+
+/** Record a request attempt the batch claimed for one child; a second claim of
+ *  one request is refused, because one withdrawal would then discharge both. */
+export function claimRequestAttempt(claims: SpawnClaims, claim: PiAttemptClaim): DomainResult<SpawnClaims, string> {
+  if (claims.attemptClaims.some(({ request }) => request.requestId === claim.request.requestId)) {
+    return failure(`spawn batch already holds a claimed attempt of request ${claim.request.requestId}`);
+  }
+  return success(Object.freeze({ ...claims, attemptClaims: Object.freeze([...claims.attemptClaims, claim]) }));
+}
 
 /** Record a roster entry the batch is about to mark active; an entry already
  *  claimed is refused, because releases are logged by roster id and one
@@ -177,7 +208,8 @@ export type SpawnClaim =
   | Readonly<{ kind: "witness-run"; binding: SessionRunBinding }>
   | Readonly<{ kind: "write-grant"; grant: PiIssuedWriteGrant }>
   | Readonly<{ kind: "grant-injection"; rewrite: SpawnPromptRewrite }>
-  | Readonly<{ kind: "emission-launches" }>;
+  | Readonly<{ kind: "emission-launches" }>
+  | Readonly<{ kind: "request-attempt"; claim: PiAttemptClaim }>;
 
 /** Record any claim under the ledger's one refusal rule: a claim is refused
  *  exactly when recording it would let the ledger owe less than was taken. */
@@ -195,6 +227,8 @@ export function recordSpawnClaim(claims: SpawnClaims, claim: SpawnClaim): Domain
       return claimGrantInjection(claims, claim.rewrite);
     case "emission-launches":
       return success(claimEmissionLaunches(claims));
+    case "request-attempt":
+      return claimRequestAttempt(claims, claim.claim);
   }
 }
 
@@ -217,6 +251,8 @@ export function unownedOnRefusal(claim: SpawnClaim): SpawnClaims {
       return Object.freeze({ ...NO_SPAWN_CLAIMS, grants: Object.freeze([Object.freeze({ ...claim.grant })]) });
     case "emission-launches":
       return Object.freeze({ ...NO_SPAWN_CLAIMS, emissionLaunchesStaged: true });
+    case "request-attempt":
+      return Object.freeze({ ...NO_SPAWN_CLAIMS, attemptClaims: Object.freeze([claim.claim]) });
   }
 }
 
@@ -267,6 +303,7 @@ export type SpawnRollbackStep =
   | Readonly<{ kind: "remove-emission-launches" }>
   | Readonly<{ kind: "restore-prompt"; slot: number; originalTask: string }>
   | Readonly<{ kind: "retract-witness-run"; binding: SessionRunBinding }>
+  | Readonly<{ kind: "withdraw-attempt-claim"; claim: PiAttemptClaim }>
   | DurableReleaseStep;
 
 const revokeStep = ({ slot, token }: PiIssuedWriteGrant): RevokeGrantStep =>
@@ -299,6 +336,7 @@ export function planSpawnRollback(claims: SpawnClaims): readonly SpawnRollbackSt
     ...(claims.emissionLaunchesStaged ? [Object.freeze({ kind: "remove-emission-launches" as const })] : []),
     ...grantReleaseSteps(claims),
     ...orphanRestoreSteps(claims),
+    ...claims.attemptClaims.map((claim) => Object.freeze({ kind: "withdraw-attempt-claim" as const, claim })),
     ...(claims.witnessRun === null ? [] : [Object.freeze({ kind: "retract-witness-run" as const, binding: claims.witnessRun })]),
     ...rosterAndPointerSteps(claims),
   ]);
@@ -349,6 +387,8 @@ export function spawnRollbackStepLabel(step: SpawnRollbackStep, toolCallId: stri
       return `restore child prompt for spawn item ${step.slot + 1}`;
     case "retract-witness-run":
       return `retract unwitnessed review run ${step.binding.runId}`;
+    case "withdraw-attempt-claim":
+      return `withdraw attempt claim of request ${step.claim.request.requestId}`;
     default:
       return durableReleaseStepLabel(step, ADMISSION_RELEASE_PHRASING);
   }
@@ -393,6 +433,8 @@ export type SpawnClaimReleases = DurableClaimReleases & Readonly<{
   launchesRemoved: boolean;
   restoredSlots: ReadonlySet<number>;
   witnessRetracted: boolean;
+  /** The request ids whose attempt claims were withdrawn. */
+  withdrawnAttempts: ReadonlySet<string>;
 }>;
 
 /** The durable claims still owed after a release attempt: exactly those whose
@@ -416,6 +458,7 @@ export function remainingSpawnClaims(claims: SpawnClaims, releases: SpawnClaimRe
     emissionLaunchesStaged: claims.emissionLaunchesStaged && !releases.launchesRemoved,
     promptRewrites: Object.freeze(claims.promptRewrites.filter(({ slot }) => !releases.restoredSlots.has(slot))),
     witnessRun: releases.witnessRetracted ? null : claims.witnessRun,
+    attemptClaims: Object.freeze(claims.attemptClaims.filter(({ request }) => !releases.withdrawnAttempts.has(request.requestId))),
   });
 }
 
@@ -472,6 +515,9 @@ export type SpawnClaimReleasePorts = DurableClaimReleasePorts & Readonly<{
   removeEmissionLaunches: () => void;
   restorePrompt: (slot: number, originalTask: string) => void;
   retractWitnessRun: (binding: SessionRunBinding) => void;
+  /** Withdraw one undispatched child's attempt claim; throws when the run
+   *  directory refused or could not perform the withdrawal. */
+  withdrawAttemptClaim: (claim: PiAttemptClaim) => Promise<void>;
 }>;
 
 /** Release exactly this pointer lease, or throw naming the ownership lost. */
@@ -549,7 +595,12 @@ export async function releaseSpawnClaims(
   ports: SpawnClaimReleasePorts,
 ): Promise<Readonly<{ errors: readonly string[]; releases: SpawnClaimReleases }>> {
   const durable = emptyDurableReleaseLog();
-  const local = { launchesRemoved: false, restoredSlots: new Set<number>(), witnessRetracted: false };
+  const local = {
+    launchesRemoved: false,
+    restoredSlots: new Set<number>(),
+    witnessRetracted: false,
+    withdrawnAttempts: new Set<string>(),
+  };
   const errors = await attemptEvery(planSpawnRollback(claims), labelOf, async (step) => {
     switch (step.kind) {
       case "remove-emission-launches":
@@ -563,6 +614,10 @@ export async function releaseSpawnClaims(
       case "retract-witness-run":
         ports.retractWitnessRun(step.binding);
         local.witnessRetracted = true;
+        return;
+      case "withdraw-attempt-claim":
+        await ports.withdrawAttemptClaim(step.claim);
+        local.withdrawnAttempts.add(step.claim.request.requestId);
         return;
       default:
         return releaseDurableStep(step, ports, durable);
@@ -603,6 +658,7 @@ export function orphanedOnRelease(claim: SpawnClaim, releases: DurableClaimRelea
     case "grant-injection":
     case "witness-run":
     case "emission-launches":
+    case "request-attempt":
       return null;
   }
 }

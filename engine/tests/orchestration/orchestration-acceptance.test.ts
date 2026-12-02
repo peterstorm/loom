@@ -29,6 +29,7 @@ import {
   captureAuditLine,
   captureEmissionObservation,
   captureHarnessResult,
+  captureUnavailable,
   resolveCorrelatedRequest,
   terminalCaptureRefusal,
   terminalizeCaptureRejection,
@@ -516,6 +517,53 @@ describe("Pi and Claude reach the same result", () => {
       const opened = openRunDirectory(runsRoot, directory);
       if (!opened.ok) throw new Error(opened.error.message);
       expect(opened.value.readCaptureRejection(request)).toEqual({ ok: true, value: null });
+    });
+
+    it.each(["pi", "claude"] as const)(
+      "releases a %s child's attempt claim when its capture fails retriably, so resume's re-spawn is not a duplicate (ADR-0119)",
+      async (harness) => {
+        const { runsRoot, directory, request } = await stagedRun();
+        await correlate(runsRoot, directory, harness, `${harness}-ended`, request);
+        const opened = openRunDirectory(runsRoot, directory);
+        if (!opened.ok) throw new Error(opened.error.message);
+        expect(opened.value.readRequestAttempt(request)).toMatchObject({ ok: true, value: { kind: "live" } });
+
+        const outcome = await captureHarnessResult({
+          harness,
+          runsRoot,
+          runDirectory: directory,
+          nativeId: `${harness}-ended`,
+          observe: () => captureUnavailable("transcript", "the final message could not be read"),
+        });
+
+        expect(outcome).toEqual({ kind: "retriable-failure", reason: "transcript", message: "the final message could not be read" });
+        expect(opened.value.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "unspawned" } });
+        await correlate(runsRoot, directory, harness, `${harness}-respawned`, request);
+        expect(opened.value.readRequestAttempt(request)).toEqual({
+          ok: true,
+          value: { kind: "live", spawn: { harness, nativeId: `${harness}-respawned` } },
+        });
+      },
+    );
+
+    it("keeps a captured attempt's claim, so a second child of it is still refused", async () => {
+      const { runsRoot, directory, request } = await stagedRun();
+      await correlate(runsRoot, directory, "pi", "pi-captured", request);
+      expect((await captureHarnessResult({
+        harness: "pi",
+        runsRoot,
+        runDirectory: directory,
+        nativeId: "pi-captured",
+        candidates: piCandidates(AGENT_OUTPUT),
+      })).kind).toBe("captured");
+
+      const opened = openRunDirectory(runsRoot, directory);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.readRequestAttempt(request)).toEqual({
+        ok: true,
+        value: { kind: "captured", spawn: { harness: "pi", nativeId: "pi-captured" } },
+      });
+      await expect(correlate(runsRoot, directory, "claude", "claude-second", request)).rejects.toThrow("duplicate spawn refused");
     });
 
     it("is inert outside an orchestration run", async () => {

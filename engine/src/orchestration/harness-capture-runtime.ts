@@ -787,7 +787,31 @@ function readRunCapturePlan(
 export async function captureHarnessResult(args: CaptureHarnessInput): Promise<CaptureOutcome> {
   const resolved = resolveCorrelatedRequest(args);
   if (!resolved.ok) return resolved.outcome;
-  const { handle, issued, identity, request, admittedEmission } = resolved.value;
+  const outcome = await captureCorrelatedResult(args, resolved.value);
+  return outcome.kind === "retriable-failure" ? releaseEndedAttempt(resolved.value, outcome) : outcome;
+}
+
+/**
+ * A retriable failure is observed only once its child has ended (Claude's
+ * SubagentStop, Pi's tool result), and it lands neither bytes nor a tombstone:
+ * the reservation still awaits its capture, which the re-spawn resume asks for
+ * supplies. So the ended child withdraws its Request Attempt Claim (loom#258),
+ * and that re-spawn is not refused as a duplicate of a child that is gone.
+ * A withdrawal that fails is reported in the outcome, never dropped.
+ */
+async function releaseEndedAttempt(
+  correlated: CorrelatedRequest,
+  outcome: Extract<CaptureOutcome, { kind: "retriable-failure" }>,
+): Promise<CaptureOutcome> {
+  const { handle, request, identity } = correlated;
+  const withdrawn = await handle.withdrawAttemptClaim(request, Object.freeze({ harness: identity.harness, nativeId: identity.nativeId }));
+  return withdrawn.ok
+    ? outcome
+    : retriableFailure(outcome.reason, `${outcome.message}; its ended child still claims the attempt: ${withdrawn.error.message}`);
+}
+
+async function captureCorrelatedResult(args: CaptureHarnessInput, correlated: CorrelatedRequest): Promise<CaptureOutcome> {
+  const { handle, issued, identity, request, admittedEmission } = correlated;
 
   const reject = (reason: string, message: string): Promise<CaptureOutcome> =>
     terminalizeCaptureRejection(handle, request, terminalCaptureRefusal(reason, message));

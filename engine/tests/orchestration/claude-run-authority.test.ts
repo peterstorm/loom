@@ -10,11 +10,13 @@ import { openRunDirectory } from "../../src/orchestration/run-directory-handle";
 import { ORCHESTRATION_RUNS_SUFFIX, registerSessionRunBinding } from "../../src/orchestration/session-run-bindings";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
 import {
+  claudeDuplicateSpawnRefusal,
   resolveClaudeSpawnRun,
   resolveClaudeStopRun,
   type ClaudeRunContext,
 } from "../../src/orchestration/claude-run-authority";
 import { recordClaudeSpawnCorrelation } from "../../src/handlers/post-tool-use/record-orchestration-spawn";
+import { createValidateTaskExecutionHandler } from "../../src/handlers/pre-tool-use/validate-task-execution";
 import captureOrchestrationResult, { establishClaudeStopRun } from "../../src/handlers/subagent-stop/capture-orchestration-result";
 import { projectSlug } from "../../src/utils/agent-transcript-path";
 
@@ -547,5 +549,73 @@ describe("establishClaudeStopRun foreground refusals", () => {
 
     expect(result).toMatchObject({ ok: false, message: expect.stringContaining("cannot resolve the role of Claude agent agent-badmeta") });
     expect(correlator(run, "agent-badmeta")).toBeNull();
+  });
+});
+
+/**
+ * The duplicate-spawn refusal under Claude Code (loom#258). The issue's
+ * evidence: one Wave reviewer request hand-spawned again in a later chunk
+ * while its first child ran, and accepted. PreToolUse now refuses that spawn
+ * before a second child exists, and the correlator write refuses to bind a
+ * second child that got past it (a same-message parallel spawn).
+ */
+describe("a Claude spawn of an already spawned request", () => {
+  const validateTaskExecution = createValidateTaskExecutionHandler([]);
+  const preToolUse = (prompt: string) => JSON.stringify({
+    session_id: SESSION,
+    tool_name: "Agent",
+    tool_input: { subagent_type: "loom:code-reviewer", prompt, description: "review" },
+  });
+
+  it("admits the first spawn, then refuses a second one at PreToolUse while the first child is live", async () => {
+    const run = await stagedRun("duplicate", ["wave-request:91ed0068:1"]);
+    await bind(run);
+    const prompt = issuedPrompt(run.requests[0]!);
+
+    expect(claudeDuplicateSpawnRefusal(context(), prompt)).toEqual({ ok: true, value: null });
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-44"), bindingDirectory)).toEqual({ kind: "allow" });
+
+    const refusal = "duplicate spawn refused: issued request wave-request:91ed0068:1 attempt 1 already has a live attempt " +
+      "(Claude Code child agent-44); wait for that child to finish — a request is spawned once";
+    expect(claudeDuplicateSpawnRefusal(context(), prompt)).toEqual({ ok: true, value: refusal });
+    expect(await validateTaskExecution(preToolUse(prompt), [])).toEqual({
+      kind: "block",
+      message: `validate-task-execution: BLOCKED: ${refusal}`,
+    });
+  });
+
+  it("refuses to correlate a second child that got past PreToolUse, and re-observes the first", async () => {
+    const run = await stagedRun("parallel", ["wave-request:91ed0068:1"]);
+    await bind(run);
+    const prompt = issuedPrompt(run.requests[0]!);
+    await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-44"), bindingDirectory);
+
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-45"), bindingDirectory)).toEqual({
+      kind: "error",
+      message: expect.stringContaining("duplicate spawn refused: issued request wave-request:91ed0068:1 attempt 1 already has a live attempt"),
+    });
+    expect(correlator(run, "agent-45")).toBeNull();
+    // A foreground spawn's PostToolUse after its own SubagentStop recorded it.
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-44"), bindingDirectory)).toEqual({ kind: "allow" });
+  });
+
+  it("refuses a spawn of an already captured request, naming the capture", async () => {
+    const run = await stagedRun("captured", ["wave-request:91ed0068:1"]);
+    await bind(run);
+    const opened = openRunDirectory(run.runsRoot, run.runDirectory);
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect((await opened.value.captureTranscript(run.requests[0]!, [...Buffer.from("RESULT")])).ok).toBe(true);
+
+    expect(claudeDuplicateSpawnRefusal(context(), issuedPrompt(run.requests[0]!))).toMatchObject({
+      ok: true,
+      value: expect.stringContaining("is already captured (no recorded child)"),
+    });
+  });
+
+  it("leaves unmarked prompts and markers no run issued to the boundaries that own them", async () => {
+    await bind(await stagedRun("unowned", ["wave-request:91ed0068:1"]));
+
+    expect(claudeDuplicateSpawnRefusal(context(), "Explain this repository.")).toEqual({ ok: true, value: null });
+    expect(claudeDuplicateSpawnRefusal(context(), markedPrompt("request:stale:1", FOREIGN_DIGEST))).toEqual({ ok: true, value: null });
   });
 });
