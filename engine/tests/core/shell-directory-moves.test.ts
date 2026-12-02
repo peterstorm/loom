@@ -2,8 +2,8 @@
  * core/shell-directory-moves (loom#286 item 2, ADR-0120): the one move
  * resolver both Bash guards read every directory change through. Examples pin
  * each spelling of a move to the `DirectoryMove` it is; the properties prove
- * the resolver total and deterministic, and that a target the guard cannot
- * spell never resolves.
+ * the resolver total and deterministic, that a target the guard cannot spell
+ * never resolves, and that placing a written move changes only its target.
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -13,23 +13,27 @@ import {
   landingOf,
   moveTarget,
   NO_MOVE_BINDINGS,
+  placedMove,
   STAYS,
+  writtenMove,
   type DirectoryMove,
   type MoveBindings,
+  type MoveVia,
+  type WrittenMove,
 } from "../../src/core/shell-directory-moves";
-import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
 import { commandLine } from "../fixtures/guard-differential/corpus";
+import { KNOWN, OPAQUE } from "../fixtures/word-tags";
 
 /** A guard that knows its home and that `$PWD` names where the shell is. */
 const KNOWING: MoveBindings = { ...NO_MOVE_BINDINGS, home: "/home/u", workingDirectoryKnown: true };
 
-const moves = (via: "builtin" | "stack" | "indirect" | "launcher", target: string, operand: string | null = target): DirectoryMove =>
+const moves = (via: MoveVia, target: string, operand: string | null = target): DirectoryMove =>
   ({ kind: "moves", via, target, operand });
-const unknown = (via: "builtin" | "stack" | "indirect" | "launcher", operand: string | null): DirectoryMove =>
+const unknown = (via: MoveVia, operand: string | null): DirectoryMove =>
   ({ kind: "unknown", via, operand });
-
-const KNOWN_WORD = renderWordParts([KNOWN_WORD_PART]);
-const OPAQUE = renderWordParts([OPAQUE_PART]);
+const launches = (target: string, operand: string = target): DirectoryMove => ({ kind: "launches", operand, target });
+const unplacedLauncher = (operand: string | null): DirectoryMove =>
+  operand === null ? { kind: "launches", operand: null, target: null } : { kind: "launches", operand, target: null };
 
 describe("the builtin as the segment's command", () => {
   it.each<[string, DirectoryMove]>([
@@ -88,7 +92,7 @@ describe("the builtin as the segment's command", () => {
     ["if X=1 cd x", unknown("builtin", "x")],
     ["case y in y) X=1 cd x", unknown("builtin", "x")],
     // A word tag stands for text the guard replaced.
-    [`cd "${KNOWN_WORD}"`, unknown("builtin", `"${KNOWN_WORD}"`)],
+    [`cd "${KNOWN}"`, unknown("builtin", `"${KNOWN}"`)],
     [`cd ${OPAQUE}`, unknown("builtin", OPAQUE)],
   ])("%s cannot be placed", (segment, move) => {
     expect(directoryMove(segment, NO_MOVE_BINDINGS)).toEqual(move);
@@ -121,7 +125,7 @@ describe("a move made through another command", () => {
     ["eval 'cd x'", moves("indirect", "x")],
     ["eval \"cd x\"", moves("indirect", "x")],
     ["eval eval eval eval cd x", moves("indirect", "x")],
-    ["eval 'env -C /tmp/x rm y'", moves("launcher", "/tmp/x")],
+    ["eval 'env -C /tmp/x rm y'", launches("/tmp/x")],
   ])("%s is the move its text makes", (segment, move) => {
     expect(directoryMove(segment, NO_MOVE_BINDINGS)).toEqual(move);
   });
@@ -133,7 +137,7 @@ describe("a move made through another command", () => {
     ["eval \"cd $T\"", unknown("indirect", "$T")],
     ["eval \"$X\"", unknown("indirect", null)],
     ["eval \"$c x\"", unknown("indirect", null)],
-    [`eval "${KNOWN_WORD}"`, unknown("indirect", null)],
+    [`eval "${KNOWN}"`, unknown("indirect", null)],
     // Text that does more than one move.
     ["eval 'cd a; cd b'", unknown("indirect", null)],
     ["eval 'cd x; ls'", unknown("indirect", "x")],
@@ -167,28 +171,79 @@ describe("a move made through another command", () => {
 
 describe("a launcher's directory option", () => {
   it.each<[string, DirectoryMove]>([
-    ["env -C /tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["env -C/tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["env --chdir /tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["env --chdir=/tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["env -u X -C /tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["env \"-C\" /tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["env -C '/tmp/x' rm y", moves("launcher", "/tmp/x", "'/tmp/x'")],
-    ["sudo -D /tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["sudo --chdir=/tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["sudo -u root -D /tmp/x rm y", moves("launcher", "/tmp/x")],
-    ["nice env -C /tmp/x rm y", moves("launcher", "/tmp/x")],
+    ["env -C /tmp/x rm y", launches("/tmp/x")],
+    ["env -C/tmp/x rm y", launches("/tmp/x")],
+    ["env --chdir /tmp/x rm y", launches("/tmp/x")],
+    ["env --chdir=/tmp/x rm y", launches("/tmp/x")],
+    ["env -u X -C /tmp/x rm y", launches("/tmp/x")],
+    ["env \"-C\" /tmp/x rm y", launches("/tmp/x")],
+    ["env -C '/tmp/x' rm y", launches("/tmp/x", "'/tmp/x'")],
+    ["sudo -D /tmp/x rm y", launches("/tmp/x")],
+    ["sudo --chdir=/tmp/x rm y", launches("/tmp/x")],
+    ["sudo -u root -D /tmp/x rm y", launches("/tmp/x")],
+    ["nice env -C /tmp/x rm y", launches("/tmp/x")],
   ])("%s runs the launched command in its directory", (segment, move) => {
     expect(directoryMove(segment, NO_MOVE_BINDINGS)).toEqual(move);
   });
 
   it.each<[string, DirectoryMove]>([
-    ["env -iC /tmp/x rm y", unknown("launcher", null)],
-    ["env \"-C/tmp/x\" rm y", unknown("launcher", null)],
-    ["env -C a -C b rm y", unknown("launcher", "a")],
-    ["env -C \"$T\" rm y", unknown("launcher", "\"$T\"")],
+    ["env -iC /tmp/x rm y", unplacedLauncher(null)],
+    ["env \"-C/tmp/x\" rm y", unplacedLauncher(null)],
+    ["env -C a -C b rm y", unplacedLauncher("a")],
+    ["env -C \"$T\" rm y", unplacedLauncher("\"$T\"")],
   ])("%s cannot be placed", (segment, move) => {
     expect(directoryMove(segment, NO_MOVE_BINDINGS)).toEqual(move);
+  });
+
+  it("is never read as a move of the shell", () => {
+    for (const segment of ["env -C /tmp/x rm y", "env -iC /tmp/x rm y", "sudo -D /tmp/x rm y"]) {
+      expect(changesDirectoryOnly(directoryMove(segment, KNOWING))).toBe(false);
+    }
+  });
+});
+
+describe("a move as its words write it, then placed", () => {
+  it.each<[string, WrittenMove]>([
+    ["ls", STAYS],
+    ["cd x", { kind: "shell", via: "builtin", operand: "x", placeable: true }],
+    ["cd", { kind: "shell", via: "builtin", operand: null, placeable: true }],
+    ["cd \"$T\"", { kind: "shell", via: "builtin", operand: "\"$T\"", placeable: true }],
+    ["cd -P x", { kind: "shell", via: "builtin", operand: "x", placeable: false }],
+    ["popd", { kind: "shell", via: "builtin", operand: null, placeable: false }],
+    ["pushd -n x", { kind: "shell", via: "stack", operand: "x", placeable: true }],
+    ["time cd x", { kind: "shell", via: "indirect", operand: "x", placeable: false }],
+    ["eval 'cd x'", { kind: "shell", via: "indirect", operand: "x", placeable: true }],
+    ["env -C '/tmp/x' rm y", { kind: "launcher", operand: "'/tmp/x'", placeable: true }],
+    ["env -C a -C b rm y", { kind: "launcher", operand: "a", placeable: false }],
+    ["env -iC /tmp/x rm y", { kind: "launcher", operand: null, placeable: false }],
+  ])("%s", (segment, written) => {
+    expect(writtenMove(segment)).toEqual(written);
+  });
+
+  it("places an operand with the values the guard binds, and nothing else", () => {
+    const pinned: MoveBindings = { ...NO_MOVE_BINDINGS, spell: (word) => (word === "\"$T\"" ? "/tmp" : null) };
+    expect(placedMove(writtenMove("cd \"$T\""), NO_MOVE_BINDINGS)).toEqual(unknown("builtin", "\"$T\""));
+    expect(placedMove(writtenMove("cd \"$T\""), pinned)).toEqual(moves("builtin", "/tmp", "\"$T\""));
+    expect(placedMove(writtenMove("env -C \"$T\" rm y"), pinned)).toEqual(launches("/tmp", "\"$T\""));
+  });
+
+  it("keeps the written kind, way and operand under any bindings, and places no unplaceable move", () => {
+    fc.assert(fc.property(commandLine, (line) => {
+      const written = writtenMove(line);
+      for (const bindings of [NO_MOVE_BINDINGS, KNOWING]) {
+        const placed = placedMove(written, bindings);
+        expect(placed).toEqual(directoryMove(line, bindings));
+        if (written.kind === "stays") {
+          expect(placed).toEqual(STAYS);
+          continue;
+        }
+        expect(written.kind === "shell" ? ["moves", "unknown"] : ["launches"]).toContain(placed.kind);
+        if (placed.kind === "stays") continue;
+        expect(placed.operand).toBe(written.operand);
+        if (written.kind === "shell" && placed.kind !== "launches") expect(placed.via).toBe(written.via);
+        if (!written.placeable) expect(placed.kind === "moves" || (placed.kind === "launches" && placed.target !== null)).toBe(false);
+      }
+    }), { numRuns: 2000 });
   });
 });
 
@@ -222,7 +277,7 @@ describe("moveTarget", () => {
     ["~u", null],
     ["$X", null],
     ["*.json", null],
-    [KNOWN_WORD, null],
+    [KNOWN, null],
   ])("%j → %j", (operand, target) => {
     expect(moveTarget(operand, KNOWING)).toBe(target);
   });
@@ -234,7 +289,7 @@ describe("landingOf: one directory an unplaced move may land in", () => {
     ["x", "x"],
     ["~/x", "/home/u/x"],
     // A tag typed on the line lands where the same word with any other character would.
-    [`x${KNOWN_WORD}`, `x${KNOWN_WORD}`],
+    [`x${KNOWN}`, `x${KNOWN}`],
     ["-", null],
     ["~u", null],
     ["$X/x", null],
@@ -258,7 +313,7 @@ const moveSpelling = fc.constantFrom(
 
 /** An operand no guard can spell: built at runtime, globbed, a tag, the previous directory, another user's home. */
 const unspellable = fc.oneof(
-  fc.constantFrom("-", "~u", "~u/x", "*", ".cl*", "x?", "[ab]", KNOWN_WORD, OPAQUE, `"${KNOWN_WORD}"`),
+  fc.constantFrom("-", "~u", "~u/x", "*", ".cl*", "x?", "[ab]", KNOWN, OPAQUE, `"${KNOWN}"`),
   fc.stringMatching(/^[a-z./]{0,6}$/).map((stem) => `${stem}$X`),
   fc.stringMatching(/^[a-z./]{0,6}$/).map((stem) => `"${stem}$(pwd)"`),
   fc.stringMatching(/^[a-z./]{0,6}$/).map((stem) => `${stem}{a,b}`),
@@ -270,7 +325,7 @@ describe("properties", () => {
       for (const bindings of [NO_MOVE_BINDINGS, KNOWING]) {
         const first = directoryMove(line, bindings);
         expect(directoryMove(line, bindings)).toEqual(first);
-        expect(["stays", "moves", "unknown"]).toContain(first.kind);
+        expect(["stays", "moves", "unknown", "launches"]).toContain(first.kind);
       }
     }), { numRuns: 2000 });
   });
@@ -278,7 +333,7 @@ describe("properties", () => {
   it("never resolves a target it cannot spell", () => {
     fc.assert(fc.property(moveSpelling, unspellable, (spelling, operand) => {
       expect(directoryMove(`${spelling} ${operand}`, KNOWING).kind).not.toBe("moves");
-      expect(directoryMove(`env -C ${operand} rm x`, KNOWING).kind).not.toBe("moves");
+      expect(directoryMove(`env -C ${operand} rm x`, KNOWING)).toMatchObject({ kind: "launches", target: null });
     }), { numRuns: 1000 });
   });
 

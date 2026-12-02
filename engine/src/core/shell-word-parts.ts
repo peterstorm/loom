@@ -26,17 +26,16 @@
  * character, and no tag is spelled with letters a pattern or a classifier
  * could read as a word.
  *
- * A literal part never holds a tag character: {@link literalPart} refuses such
- * text, so every part list renders and reads back to itself. Text from outside
- * the codec — the command line, or operator configuration such as
- * `LOOM_SUBAGENT_DIR` — is read with {@link wordParts}, which reads a tag
- * character it holds as its tag. That errs in one direction only: an opaque
- * tag is unknown text, which is judged no less strictly than literal text; a
- * known-word tag is judged exactly as a literal character outside the literal
- * class is (static, not a glob, not literal-readable).
+ * A literal part never holds a tag character: {@link wordParts} is its only
+ * minter, and it mints one only from the text between tag characters, so every
+ * part list renders and reads back to itself. Text from outside the codec — the
+ * command line, or operator configuration such as `LOOM_SUBAGENT_DIR` — is
+ * read with {@link wordParts}, which reads a tag character it holds as its tag.
+ * That errs in one direction only: an opaque tag is unknown text, which is
+ * judged no less strictly than literal text; a known-word tag is judged exactly
+ * as a literal character outside the literal class is (static, not a glob, not
+ * literal-readable).
  */
-
-import type { DomainResult } from "./orchestration-contract";
 
 /** The kinds of part the guard did not read from the command line. */
 export type WordTag = "opaque" | "known-word";
@@ -44,17 +43,31 @@ export type WordTag = "opaque" | "known-word";
 /** A tag's part: the tag alone, carrying no text. */
 type TagPart<K extends WordTag = WordTag> = K extends WordTag ? Readonly<{ kind: K }> : never;
 
-/** Text holding no tag character, minted only by this module. */
-export type LiteralText = string & { readonly __brand: "LiteralText" };
+/**
+ * Text the guard read from the command line, holding no tag character. The
+ * class is this module's own and {@link wordParts} alone constructs it. Its
+ * private mark is a name no object built elsewhere can carry, whatever that
+ * object is cast to, and rendering reads a literal's text only through the
+ * mark ({@link LiteralPart.textOf}): a forged literal never becomes guard text.
+ */
+class LiteralPart {
+  readonly kind: "literal" = "literal";
+  readonly #minted = true;
 
-/** Text the guard read from the command line. */
-export type LiteralPart = Readonly<{ kind: "literal"; text: LiteralText }>;
+  constructor(readonly text: string) {
+    Object.freeze(this);
+  }
+
+  /** A literal part's text. A part this module did not mint is a defect in
+   *  its caller, never text: it throws rather than render. */
+  static textOf(part: LiteralPart): string {
+    if (!(#minted in part)) throw new Error(`not a literal part the word-parts codec minted: ${JSON.stringify(part)}`);
+    return part.text;
+  }
+}
 
 /** One part of a guard word. */
 export type WordPart = LiteralPart | TagPart;
-
-/** Why text cannot be one literal part: it holds this tag's character. */
-export type LiteralRefusal = Readonly<{ kind: "holds-tag"; tag: WordTag; text: string }>;
 
 /**
  * The one tag table: each tag's reserved character and its part. `∗` (U+2217)
@@ -81,24 +94,10 @@ export const KNOWN_WORD_PART: WordPart = TAG_TABLE["known-word"].part;
 export const tagAt = (character: string | undefined): WordTag | null =>
   character === undefined ? null : TAG_OF_CHARACTER.get(character) ?? null;
 
-/** A literal part of text already known to hold no tag character. */
-const mintLiteral = (text: string): LiteralPart => Object.freeze({ kind: "literal", text: text as LiteralText });
-
-/**
- * `text` as one literal part, or a refusal naming the first tag it holds. A
- * caller holding text it did not spell itself reads it with
- * {@link wordParts} instead, which never refuses.
- */
-export function literalPart(text: string): DomainResult<LiteralPart, LiteralRefusal> {
-  const tag = [...text].map(tagAt).find((found): found is WordTag => found !== null);
-  return tag === undefined
-    ? Object.freeze({ ok: true, value: mintLiteral(text) })
-    : Object.freeze({ ok: false, error: Object.freeze({ kind: "holds-tag", tag, text }) });
-}
-
-/** The guard text for a sequence of parts. */
+/** The guard text for a sequence of parts. A literal part this module did not
+ *  mint throws (`LiteralPart.textOf`). */
 export const renderWordParts = (parts: readonly WordPart[]): string =>
-  parts.map((part) => (part.kind === "literal" ? part.text : TAG_TABLE[part.kind].character)).join("");
+  parts.map((part) => (part.kind === "literal" ? LiteralPart.textOf(part) : TAG_TABLE[part.kind].character)).join("");
 
 /**
  * Any text read into its parts: each tag character is its tag, and the text
@@ -115,11 +114,11 @@ export function wordParts(text: string): readonly WordPart[] {
       literal += character;
       continue;
     }
-    if (literal !== "") parts.push(mintLiteral(literal));
+    if (literal !== "") parts.push(new LiteralPart(literal));
     literal = "";
     parts.push(TAG_TABLE[tag].part);
   }
-  if (literal !== "") parts.push(mintLiteral(literal));
+  if (literal !== "") parts.push(new LiteralPart(literal));
   return parts;
 }
 

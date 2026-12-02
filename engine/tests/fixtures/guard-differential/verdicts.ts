@@ -8,6 +8,9 @@
  * must read the same in every checkout.
  */
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { GuardedLocations } from "../../../src/core/guarded-locations";
 import { guardStateFileDecision } from "../../../src/core/guard-state-file";
@@ -67,11 +70,15 @@ const context = (overrides: Partial<SubagentAuthorityContext>): SubagentAuthorit
   ...overrides,
 });
 
-/** The subagent guard's contexts: a repository working directory, an ancestor
- *  of the subagent dir with an inherited variable, and an unreadable registry
- *  with no known working directory. */
+/** The subagent guard's base context: a repository working directory, the one
+ *  registered run, nothing inherited. The verify invocations are read in it. */
+export const BASE_CONTEXT: SubagentAuthorityContext = context({});
+
+/** The subagent guard's contexts: the base context, an ancestor of the
+ *  subagent dir with an inherited variable, and an unreadable registry with no
+ *  known working directory. */
 export const SUBAGENT_CONTEXTS: readonly SubagentAuthorityContext[] = [
-  context({}),
+  BASE_CONTEXT,
   context({ cwd: "/tmp", environment: parseInheritedEnvironment({ T: "/tmp", D: `${RUN}` }) }),
   context({ cwd: null, runs: { kind: "unreadable", reason: "fixture" } }),
 ];
@@ -80,7 +87,7 @@ export const SUBAGENT_CONTEXTS: readonly SubagentAuthorityContext[] = [
 export const guardDecisions = (command: string) => ({
   state: guardStateFileDecision(command, LOCATIONS),
   subagent: SUBAGENT_CONTEXTS.map((ctx) => decideSubagentAuthority(command, ctx)),
-  verify: securityAuditVerifyInvocations(command, SUBAGENT_CONTEXTS[0] as SubagentAuthorityContext),
+  verify: securityAuditVerifyInvocations(command, BASE_CONTEXT),
 });
 
 /**
@@ -127,4 +134,29 @@ const goldenSchema = z.array(z.strictObject({
 export const parseGolden = (text: string): readonly GoldenEntry[] => {
   const raw: unknown = JSON.parse(text);
   return goldenSchema.parse(raw);
+};
+
+/** Where the golden lives: the one path the suites and the recorder read. */
+export const GOLDEN_PATH = join(dirname(fileURLToPath(import.meta.url)), "golden.json");
+
+let loaded: readonly GoldenEntry[] | null = null;
+
+/**
+ * The golden's entries, read and parsed (`parseGolden`) once, on first use —
+ * not when the fixture is imported, so a module that needs only the corpus or
+ * the contexts never reads it, and the recorder can rebuild a golden that no
+ * longer parses from captured commands.
+ */
+export const golden = (): readonly GoldenEntry[] => {
+  loaded ??= parseGolden(readFileSync(GOLDEN_PATH, "utf8"));
+  return loaded;
+};
+
+/** The golden in consecutive chunks of `size` entries, each with the index of
+ *  its first entry: what a suite gives one test each, so a failure names the
+ *  lines it is in. */
+export const goldenChunks = (size: number): readonly Readonly<{ start: number; entries: readonly GoldenEntry[] }>[] => {
+  const entries = golden();
+  return Array.from({ length: Math.ceil(entries.length / size) }, (_, index) =>
+    ({ start: index * size, entries: entries.slice(index * size, (index + 1) * size) }));
 };

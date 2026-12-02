@@ -13,14 +13,11 @@
  * accepted: review the diff of golden.json line by line.
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
 import { directoryChangeCorpus, generatedCorpus } from "./corpus";
-import { guardVerdicts, LOOM, parseGolden, type GoldenEntry } from "./verdicts";
+import { GOLDEN_PATH, golden, guardVerdicts, LOOM, type GoldenEntry } from "./verdicts";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const GOLDEN = join(HERE, "golden.json");
-const CHECKOUT = resolve(HERE, "../../../..");
+const CHECKOUT = resolve(dirname(GOLDEN_PATH), "../../../..");
 
 const normalized = (command: string): string =>
   command.split(CHECKOUT).join(LOOM).replace(/\/tmp\/loom-vitest-run-[A-Za-z0-9]+/g, "/tmp/loom-vitest-run");
@@ -32,8 +29,7 @@ const capturedCommands = (file: string): readonly string[] =>
     return normalized(parsed);
   });
 
-const goldenCommands = (): readonly string[] =>
-  parseGolden(readFileSync(GOLDEN, "utf8")).map((entry) => entry.command);
+const goldenCommands = (): readonly string[] => golden().map((entry) => entry.command);
 
 const captured = process.argv[2];
 const commands = [...new Set([
@@ -41,5 +37,5 @@ const commands = [...new Set([
   ...directoryChangeCorpus(),
 ])];
 const entries: GoldenEntry[] = commands.map((command) => ({ command, ...guardVerdicts(command) }));
-writeFileSync(GOLDEN, `[\n${entries.map((entry) => JSON.stringify(entry)).join(",\n")}\n]\n`);
-process.stdout.write(`recorded ${entries.length} commands into ${GOLDEN}\n`);
+writeFileSync(GOLDEN_PATH, `[\n${entries.map((entry) => JSON.stringify(entry)).join(",\n")}\n]\n`);
+process.stdout.write(`recorded ${entries.length} commands into ${GOLDEN_PATH}\n`);

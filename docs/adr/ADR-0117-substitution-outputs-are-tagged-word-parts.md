@@ -54,11 +54,15 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
   total over `WordTag`, pairs each tag with its character and its part. `renderWordParts` writes parts through it,
   and `tagAt`, `wordParts`, `holdsTag` and `holdsAnyTag` read them through it. A new tag is one table entry, and
   the code does not compile until it has one.
-- **A literal part holds no tag character.** Its text is the branded `LiteralText`, which only the codec mints.
-  `literalPart(text)` is the smart constructor. It refuses text holding a tag character with a `holds-tag` error
-  that names the tag, so every part list renders and reads back to itself by construction. The choice is to
-  refuse, not to escape. The grammar is text and has no escape for a tag character, so an escaped tag would still
-  be read as the tag by every later stage.
+- **A literal part holds no tag character.** The literal part is a class the codec does not export, and
+  `wordParts` is its only minter. It mints one only from the text between tag characters, so every part list
+  renders and reads back to itself by construction. The class carries a private mark that no object built
+  elsewhere can carry, whatever it is cast to. `renderWordParts` reads a literal's text only through that mark and
+  throws on a part the codec did not mint, so a forged literal never becomes guard text. An object literal does
+  not even type as a `WordPart`. There is no constructor that takes text and refuses a tag character. Such a
+  constructor had no caller, and its refusal would only have restated what `wordParts` already guarantees. The
+  choice is still to never escape a tag character. The grammar is text and has no escape for one, so an escaped tag
+  would still be read as the tag by every later stage.
 - **Text from outside the codec is read, never wrapped.** The command line and operator configuration go through
   `wordParts`, which is total and reads a tag character as its tag. `renderWordParts(wordParts(text))` is always
   `text`. The protected placeholder spells `LOOM_SUBAGENT_DIR`, which is operator input, so it reads the dir with

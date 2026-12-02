@@ -3,10 +3,11 @@
  * part, rendered into guard text by one codec and read back by it. The tags
  * must round-trip, must be the only characters the codec reads as tags, and
  * must never be shell syntax: a tag inside a word keeps the word one word and
- * the line one segment. A literal part never holds a tag character: the smart
- * constructor refuses one, and text from outside the codec (the command line,
- * an operator's LOOM_SUBAGENT_DIR) is read by `wordParts`, which reads a tag
- * character as its tag and so never widens a verdict.
+ * the line one segment. A literal part never holds a tag character: `wordParts`
+ * is its only minter, a part forged elsewhere is refused where it would become
+ * guard text, and text from outside the codec (the command line, an operator's
+ * LOOM_SUBAGENT_DIR) is read by `wordParts`, which reads a tag character as its
+ * tag and so never widens a verdict.
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -27,7 +28,6 @@ import {
   holdsAnyTag,
   holdsTag,
   KNOWN_WORD_PART,
-  literalPart,
   OPAQUE_PART,
   renderWordParts,
   tagAt,
@@ -49,11 +49,12 @@ const tagText = (tag: WordTag): string => renderWordParts([PART_OF_TAG[tag]]);
 const OPAQUE = tagText("opaque");
 const KNOWN = tagText("known-word");
 
-/** A literal part of text the test knows holds no tag character. */
+/** The literal part of non-empty text the test knows holds no tag character,
+ *  minted the only way one is: by reading the text. */
 const literal = (text: string): WordPart => {
-  const parsed = literalPart(text);
-  if (!parsed.ok) throw new Error(`not literal text: ${JSON.stringify(text)}`);
-  return parsed.value;
+  const [part, ...rest] = wordParts(text);
+  if (part?.kind !== "literal" || rest.length > 0) throw new Error(`not one literal part: ${JSON.stringify(text)}`);
+  return part;
 };
 
 /** Text holding no tag character. */
@@ -65,15 +66,14 @@ const anyText = fc
   .map((characters) => characters.join(""));
 
 const parts = fc.array(
-  fc.oneof(literalText.map(literal), fc.constant(OPAQUE_PART), fc.constant(KNOWN_WORD_PART)),
+  fc.oneof(literalText.filter((text) => text !== "").map(literal), fc.constant(OPAQUE_PART), fc.constant(KNOWN_WORD_PART)),
   { maxLength: 8 },
 );
 
-/** The canonical form of a part list: empty literals dropped, adjacent literals joined. */
+/** The canonical form of a part list: adjacent literals joined. */
 const canonical = (list: readonly WordPart[]): readonly WordPart[] =>
   list.reduce<WordPart[]>((out, part) => {
     if (part.kind !== "literal") return [...out, part];
-    if (part.text === "") return out;
     const last = out[out.length - 1];
     return last?.kind === "literal" ? [...out.slice(0, -1), literal(last.text + part.text)] : [...out, part];
   }, []);
@@ -121,25 +121,25 @@ describe("word parts codec", () => {
 });
 
 describe("a literal part never holds a tag character", () => {
-  it("is minted for exactly the text holding no tag character", () => {
-    fc.assert(fc.property(anyText, (text) => {
-      const parsed = literalPart(text);
-      expect(parsed.ok).toBe(!holdsAnyTag(text));
-      if (parsed.ok) expect(parsed.value).toEqual({ kind: "literal", text });
-    }));
-  });
-
-  it.each(TAGS)("refuses text holding the %s tag and names it", (tag) => {
-    const text = `/tmp/a${tagText(tag)}b`;
-    expect(literalPart(text)).toEqual({ ok: false, error: { kind: "holds-tag", tag, text } });
-  });
-
-  it("every literal part the reader returns is one the constructor mints", () => {
+  it("every literal part the reader mints holds no tag character and is never empty", () => {
     fc.assert(fc.property(anyText, (text) => {
       for (const part of wordParts(text)) {
-        if (part.kind === "literal") expect(literalPart(part.text)).toEqual({ ok: true, value: part });
+        if (part.kind !== "literal") continue;
+        expect(holdsAnyTag(part.text)).toBe(false);
+        expect(part.text).not.toBe("");
       }
     }));
+  });
+
+  it("is not a shape an object literal can take", () => {
+    // @ts-expect-error — the literal part is the codec's own class: no object built elsewhere is one.
+    const forged: WordPart = { kind: "literal", text: "/tmp/a" };
+    expect(() => renderWordParts([forged])).toThrow(/not a literal part the word-parts codec minted/);
+  });
+
+  it.each(TAGS)("refuses to render a forged literal holding the %s tag, whatever it was cast to", (tag) => {
+    const forged = { kind: "literal", text: `/tmp/a${tagText(tag)}b` } as unknown as WordPart;
+    expect(() => renderWordParts([OPAQUE_PART, forged])).toThrow(/not a literal part the word-parts codec minted/);
   });
 });
 

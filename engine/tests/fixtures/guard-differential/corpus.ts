@@ -220,7 +220,7 @@ const NOT_A_MOVE: readonly string[] = [
 ];
 
 /** A run of 17 bindings of T: past the 16 spellings the authority guard builds for one word. */
-const PAST_THE_SPELLING_CAP = Array.from({ length: 17 }, (_, index) => `T=/v${index}; `).join("");
+export const PAST_THE_SPELLING_CAP = Array.from({ length: 17 }, (_, index) => `T=/v${index}; `).join("");
 
 /** Moves inside compound syntax, the forms the head walker must see past, and moves through a bound variable. */
 const COMPOUND_MOVES: readonly string[] = [

@@ -4,31 +4,35 @@
  * directory change through the one resolver (core/shell-directory-moves), each
  * with what it knows; given the same knowledge — no home, no working
  * directory, no inherited value — they must read the same move, of the same
- * kind and via, to the same target, for every segment of every command line
- * the differential golden holds and every generated one.
+ * kind (and `via`, for a move of the shell), to the same target, for every
+ * segment of every command line the differential golden holds and every
+ * generated one.
  *
  * Only lines the state guard can read are compared: a line it cannot flatten
  * (an unclosed substitution) it blocks without reading any move.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import fc from "fast-check";
+import { match } from "ts-pattern";
 import { describe, expect, it } from "vitest";
 import { stateGuardLineMoves } from "../../src/core/guard-state-file";
 import type { DirectoryMove } from "../../src/core/shell-directory-moves";
 import { authorityLineMoves, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
 import { commandLine } from "../fixtures/guard-differential/corpus";
-import { LOCATIONS, parseGolden, SUBAGENT_CONTEXTS } from "../fixtures/guard-differential/verdicts";
+import { BASE_CONTEXT, golden, goldenChunks, LOCATIONS } from "../fixtures/guard-differential/verdicts";
 
-const GOLDEN = parseGolden(readFileSync(join(__dirname, "../fixtures/guard-differential/golden.json"), "utf8"));
 const CHUNK = 2000;
 
 /** The authority guard knowing what the state guard knows: no home, no working directory. */
-const UNKNOWING: SubagentAuthorityContext = { ...(SUBAGENT_CONTEXTS[0] as SubagentAuthorityContext), cwd: null, home: null };
+const UNKNOWING: SubagentAuthorityContext = { ...BASE_CONTEXT, cwd: null, home: null };
 
 /** What a move is, without the operand's spelling: its kind, how it is made and where it leads. */
 const shapeOf = (move: DirectoryMove): string =>
-  move.kind === "stays" ? "stays" : `${move.kind}:${move.via}:${move.kind === "moves" ? move.target : ""}`;
+  match(move)
+    .with({ kind: "stays" }, () => "stays")
+    .with({ kind: "moves" }, ({ via, target }) => `moves:${via}:${target}`)
+    .with({ kind: "unknown" }, ({ via }) => `unknown:${via}:`)
+    .with({ kind: "launches" }, ({ target }) => `launches::${target ?? ""}`)
+    .exhaustive();
 
 /** The two guards' readings of a line, or null when the state guard cannot read it. */
 const readings = (command: string): Readonly<{ state: readonly string[]; authority: readonly string[] }> | null => {
@@ -38,17 +42,22 @@ const readings = (command: string): Readonly<{ state: readonly string[]; authori
 
 describe("the two guards read the same moves", () => {
   it("reads most golden lines, and the moves in them", () => {
-    const read = GOLDEN.flatMap((entry) => {
+    // Floors relative to the golden's size, so a legitimate re-record keeps
+    // them: the comparison below is vacuous unless both guards read most lines
+    // and many of them move.
+    const entries = golden();
+    const read = entries.flatMap((entry) => {
       const both = readings(entry.command);
       return both === null ? [] : [both];
     });
-    expect(read.length).toBeGreaterThan(14_000);
-    expect(read.filter((both) => both.state.some((move) => move.startsWith("moves:"))).length).toBeGreaterThan(2_000);
-    expect(read.filter((both) => both.state.some((move) => move.startsWith("unknown:"))).length).toBeGreaterThan(1_000);
+    const holding = (kind: string): number => read.filter((both) => both.state.some((move) => move.startsWith(`${kind}:`))).length;
+    expect(read.length).toBeGreaterThan(0.9 * entries.length);
+    expect(holding("moves")).toBeGreaterThan(0.1 * entries.length);
+    expect(holding("unknown")).toBeGreaterThan(0.05 * entries.length);
+    expect(holding("launches")).toBeGreaterThan(0);
   }, 120_000);
 
-  for (let start = 0; start < GOLDEN.length; start += CHUNK) {
-    const chunk = GOLDEN.slice(start, start + CHUNK);
+  for (const { start, entries: chunk } of goldenChunks(CHUNK)) {
     it(`on every golden line ${start}–${start + chunk.length - 1}`, () => {
       const disagreements = chunk.flatMap(({ command }) => {
         const both = readings(command);

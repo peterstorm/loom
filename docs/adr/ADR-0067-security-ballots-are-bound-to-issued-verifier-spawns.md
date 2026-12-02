@@ -645,7 +645,7 @@ wins.
     directory and no line on the way may set `PWD`, and a `cd` operand that starts by reading
     it is read relative to where the shell is (`cd $PWD/engine` is `cd ./engine`).
   - *`cd` landings.* A move the guard cannot place keeps the targets it CAN spell
-    (`DirectoryMove.unknown.landings`, from the bound spellings of a runtime-built operand,
+    (`landingsOf` over an unplaced move's operand, from the bound spellings of a runtime-built operand,
     with `~` resolved), and each joins the directories the line may reach exactly as a
     placed move does: searched along `CDPATH`, and an absolute one reached even when the
     starting directory is unknown. A searched move on a line that may set `CDPATH` is unknown

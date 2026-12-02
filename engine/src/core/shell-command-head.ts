@@ -2,11 +2,15 @@
  * The simple-command layer of the shell grammar: how one segment of a command
  * line resolves to the command it runs and whether it can write a file.
  *
- *  - commandWords / splitFusedRedirect / unquote / commandArgs — the simple-
- *    command tokenizer feeding analyzeCommandHead; treats `( ) { }` as
- *    standalone tokens so compound syntax never hides a head.
- *  - resolvedInterpreter — the wrapper unwrap (`sudo`, `env`, `timeout`, …)
- *    to the command a wrapper actually launches.
+ *  - commandWords / splitFusedRedirect / unquote — the simple-command
+ *    tokenizer feeding analyzeCommandHead; treats `( ) { }` as standalone
+ *    tokens so compound syntax never hides a head.
+ *  - analyzeCommandHead — the head walker. The caller names the cut its
+ *    argument words are read in (`WordCut`: `head-judgment` or
+ *    `as-bash-splits`), and the cut travels with the words.
+ *  - resolvedInterpreter / resolvedCommand — the wrapper unwrap (`sudo`,
+ *    `env`, `timeout`, …) to the command a wrapper actually launches;
+ *    resolvedCommand keeps an analyzed command's cut.
  *  - hasReadOnlyHead — one half of "this segment cannot write a file": a
  *    head from READ_ONLY_STATE_COMMANDS (the other half, no output redirect
  *    except an fd dup or the exact stderr discard, is core/shell-redirects).
@@ -240,9 +244,9 @@ function reboundAt(line: string, depth: number): boolean {
 /** Does this one simple command rebind a command name, or run text that may? */
 function segmentRebinds(segment: string, depth: number): boolean {
   if (definesFunction(commandWords(withoutReservedWords(segment)))) return true;
-  const analyzed = analyzeCommandHead(segment);
+  const analyzed = analyzeCommandHead(segment, "head-judgment");
   if (analyzed === null) return false;
-  const { head, args } = resolvedInterpreter(analyzed.head, analyzed.args) ?? analyzed;
+  const { head, args } = resolvedCommand(analyzed) ?? analyzed;
   if (REBINDING_HEADS.has(head)) return true;
   if (head !== "eval") return false;
   const program = args.join(" ");
@@ -445,7 +449,9 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
       // the whole command line, so it must be re-split. Split-string is an
       // ENV semantic — `sudo -S` (read password from stdin) is a BOOLEAN
       // flag: it is not in WRAPPER_FLAG_ARGS above, so it takes the flag-skip
-      // and the following token is the wrapped command, not its value.
+      // and the following token is the wrapped command, not its value. env,
+      // not bash, splits that value, so it is split the same way whichever
+      // cut (`WordCut`) the words it came from were read in.
       return { tokens: tokens.slice(i + 1).map(unquote).join(" ").split(/\s+/).filter((w) => w !== ""), directories };
     }
     const directory = directoryOption(head, t, tokens[i + 1]);
@@ -468,9 +474,13 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
   return { tokens: tokens.slice(i), directories };
 }
 
+/** The directories a wrapper chain's launcher options run its command in,
+ *  in order (`env -C DIR`, `sudo -D DIR`); null for one the guard cannot read. */
+type LauncherDirectories = Readonly<{ directories: readonly (string | null)[] }>;
+
 /** A command resolved through its wrapper chain: the program it runs, and
- *  the directories the chain's launcher options run it in, in order. */
-export type ResolvedCommand = Readonly<{ head: string; args: readonly string[]; directories: readonly (string | null)[] }>;
+ *  the directories the chain's launcher options run it in. */
+export type ResolvedCommand = Readonly<{ head: string; args: readonly string[] }> & LauncherDirectories;
 
 /** Resolve a simple command's head through the wrapper chain to the
  *  interpreter it actually runs, or null when the chain does not land on a
@@ -502,12 +512,43 @@ export function resolvedInterpreter(head: string, args: readonly string[]): Reso
   return { head: headBase(unescapeCommandWord(split?.head ?? rawHead)), args: tokens.slice(1), directories };
 }
 
-/** A simple command's head; its argument words cut as commandWords cuts them
- *  with one layer of quotes off (`args`, what every head judgment reads); the
- *  same words as written and as bash splits them (`written`: `${PWD}/x` and
- *  `{a,b}` are one word each, what a move's operand is spelled from); and
- *  whether an assignment prefix (`X=1 cmd`) steers it. */
-export type AnalyzedCommand = Readonly<{ head: string; args: readonly string[]; written: readonly string[]; prefixed: boolean }>;
+/**
+ * The two cuts of a simple command's argument words. The head walker reads the
+ * head once; the words after it are cut one of two ways, each for its own
+ * readers:
+ *
+ *  - `head-judgment`: cut as commandWords cuts them (`(`, `)`, `{` and `}`
+ *    stand alone, even fused) with one layer of quotes off. Every judgment of
+ *    a command by its head reads it: the wrapper unwrap, interpreters and their
+ *    inline programs, executed programs, helpers, rebinding builtins.
+ *  - `as-bash-splits`: as written and as bash splits them (shellWords: a
+ *    `${…}` span, a brace expansion and a quoted word each stay one word with
+ *    their quotes; a subshell's close is cut off). A directory move's operand
+ *    is spelled from it (core/shell-directory-moves).
+ *
+ * Both drop redirect operators with their targets and compound closes. On
+ * words that hold no brace, paren or `${…}` span they agree word for word once
+ * one quote layer is off (tests/core/shell-command-head-cuts.property.test.ts).
+ */
+export type WordCut = "head-judgment" | "as-bash-splits";
+
+/** A command's head and its argument words under one cut. The cut travels
+ *  with the words, so a reader of one cut cannot be handed the other. */
+export type CutCommand<Cut extends WordCut> = Readonly<{ cut: Cut; head: string; args: readonly string[] }>;
+
+/** A simple command as the head walker reads it, under one cut, and whether
+ *  an assignment prefix (`X=1 cmd`) steers it. */
+export type AnalyzedCommand<Cut extends WordCut> = CutCommand<Cut> & Readonly<{ prefixed: boolean }>;
+
+/**
+ * `command` resolved through its wrapper chain (`resolvedInterpreter`), its
+ * words still under its cut: the builtin behind `time` or `command -p` reads
+ * the same words as the builtin alone. Null when the chain lands on no head.
+ */
+export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): (CutCommand<Cut> & LauncherDirectories) | null {
+  const resolved = resolvedInterpreter(command.head, command.args);
+  return resolved === null ? null : { cut: command.cut, ...resolved };
+}
 
 /** A `NAME=value` word: before the head, an assignment prefix of the command. */
 const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -639,25 +680,26 @@ function argumentWords(words: readonly string[]): readonly string[] {
   return args;
 }
 
-/** Argument words after the head, cut as commandWords cuts them, with one layer of quotes off. */
-const commandArgs = (words: readonly string[], from: number): readonly string[] =>
-  argumentWords(words.slice(from)).map(unquote);
+/** Each cut's argument words of the command whose head is `tokens[at]` of
+ *  `text`. Total over WordCut, so a new cut does not compile until it says how
+ *  it cuts. */
+const ARGUMENT_CUTS: { readonly [Cut in WordCut]: (text: string, tokens: readonly CommandToken[], at: number) => readonly string[] } = {
+  "head-judgment": (_text, tokens, at) => argumentWords(tokens.slice(at + 1).map((token) => token.word)).map(unquote),
+  "as-bash-splits": (text, tokens, at) => argumentWords(shellWords(text.slice(tokens[at]?.end ?? text.length)).map(beforeCloser)),
+};
 
-/** The argument words of the text after a command's head, as written and as
- *  bash splits them (shellWords: a `${…}` span or a brace expansion stays one
- *  word, a subshell's close is cut off). */
-const writtenArgs = (rest: string): readonly string[] => argumentWords(shellWords(rest).map(beforeCloser));
+/** The analyzed command whose head is `tokens[at]` of `text`, its words cut by `cut`. */
+const analyzedCommand = <Cut extends WordCut>(
+  cut: Cut,
+  head: string,
+  text: string,
+  tokens: readonly CommandToken[],
+  at: number,
+  prefixed: boolean,
+): AnalyzedCommand<Cut> => ({ cut, head: commandName(head), args: ARGUMENT_CUTS[cut](text, tokens, at), prefixed });
 
-/** The analyzed command whose head is `tokens[at]` of `text`. */
-const analyzedCommand = (head: string, text: string, tokens: readonly CommandToken[], at: number, prefixed: boolean): AnalyzedCommand => ({
-  head: commandName(head),
-  args: commandArgs(tokens.map((token) => token.word), at + 1),
-  written: writtenArgs(text.slice(tokens[at]?.end ?? text.length)),
-  prefixed,
-});
-
-/** The head token (and remaining argument tokens) of a simple-command
- *  slice, after comments, env assignments, compound keywords, `case`
+/** The head token (and remaining argument words, in the cut the caller
+ *  names) of a simple-command slice, after comments, env assignments, compound keywords, `case`
  *  words/patterns, and `name()` function-definition prefixes are stripped.
  *  Redirect operators (and their targets/delimiters) are removed from the
  *  args so `<< 'EOF'` never reads as a script-file argument; fused
@@ -673,7 +715,7 @@ const analyzedCommand = (head: string, text: string, tokens: readonly CommandTok
  *  word anywhere before the head (`X=1 cmd`, `(X=1 cmd`, `if X=1 cmd`) is a
  *  prefix of the command, never its head; `prefixed` says the command has
  *  one. Null when nothing but syntax remains. */
-export function analyzeCommandHead(segment: string): AnalyzedCommand | null {
+export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cut): AnalyzedCommand<Cut> | null {
   const comment = stripComment(segment).trim();
   const stripped = stripEnvPrefix(comment);
   if (stripped === "") return null;
@@ -717,10 +759,10 @@ export function analyzeCommandHead(segment: string): AnalyzedCommand | null {
     const split = splitFusedRedirect(raw);
     if (split !== null) {
       if (split.head === "" || /^[0-9]+$/.test(split.head)) { i++; continue; }
-      return analyzedCommand(split.head, stripped, tokens, i, prefixed);
+      return analyzedCommand(cut, split.head, stripped, tokens, i, prefixed);
     }
     break;
   }
   if (i >= words.length) return null;
-  return analyzedCommand(words[i] as string, stripped, tokens, i, prefixed);
+  return analyzedCommand(cut, words[i] as string, stripped, tokens, i, prefixed);
 }

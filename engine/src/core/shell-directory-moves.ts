@@ -1,10 +1,17 @@
 /**
  * The one move resolver (loom#286 item 2, ADR-0120): where one simple command
  * sends the directory its line's relative paths resolve in. Both Bash guards
- * read every directory change through `directoryMove` — the state-file guard
- * to decide which chains a move puts in scope, the subagent authority guard
- * to walk where each segment runs — so a spelling one guard follows the other
- * follows too.
+ * read every directory change through it — the state-file guard to decide
+ * which chains a move puts in scope, the subagent authority guard to walk where
+ * each segment runs — so a spelling one guard follows the other follows too.
+ *
+ * A move is read in two steps:
+ *
+ *  - `writtenMove(segment)`: what the command's words say, before any value is
+ *    known. It is read once per segment; the operand and whether any value
+ *    could place it never depend on what a guard knows.
+ *  - `placedMove(written, bindings)`: where it leads, given what a guard knows
+ *    (`MoveBindings`). `directoryMove` is the two in one.
  *
  * A segment moves when its command, as the head walker resolves it behind
  * reserved words, group and subshell openers, assignment prefixes, quotes and
@@ -17,8 +24,8 @@
  *  - a literal `eval` whose text makes one move, or the `time` keyword or a
  *    runner option (`command -p`) in front of the builtin: the shell moves,
  *    through a command that runs other text too (`indirect`);
- *  - a launcher's directory option (`env -C DIR`, `sudo -D DIR`): only the
- *    command it launches runs there (`launcher`).
+ *  - a launcher's directory option (`env -C DIR`, `sudo -D DIR`): the shell
+ *    stays, and only the command it launches runs there (`launches`).
  *
  * A move resolves to a target only when it has exactly one operand with one
  * static spelling (the caller's `spell`), `~` resolved against a known home and
@@ -26,16 +33,16 @@
  * `popd`, `cd -`, a stack rotation, an option that changes how the target
  * resolves, a runtime-built or globbed operand, several operands, an assignment
  * prefix that may steer the builtin, an `eval` of runtime text or of text that
- * does more than move — is `unknown`: never a guess. A command that runs the
+ * does more than move — is unplaced: never a guess. A command that runs the
  * builtin in another process (`sudo cd`, `env cd`, `nohup cd`, `exec cd`, a
- * loop header binding the name `cd`) moves nothing and `stays`.
+ * loop header binding the name `cd`) moves nothing and stays.
  *
  * Where a move leads from where the shell is (the search path, the separators,
  * subshells) is each guard's own question; what the move IS is answered here.
  * Pure.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import {
   analyzeCommandHead,
   commandName,
@@ -44,36 +51,75 @@ import {
   mayBindUnseenName,
   mayRebind,
   pipeChains,
-  resolvedInterpreter,
+  resolvedCommand,
   shellWords,
   unquote,
   withoutReservedWords,
+  type CutCommand,
 } from "./shell-command-head";
 import { hasRuntimePart, staticSpelling } from "./shell-match-views";
-import { wordParts } from "./shell-word-parts";
+import { holdsAnyTag } from "./shell-word-parts";
 
-/** How a move is made, which decides what it moves and whether the segment does anything else. */
+/** How the builtin is reached, which decides what it moves and whether the segment does anything else. */
 export type MoveVia =
   /** `cd`, `pushd` or `popd` is the segment's command: the shell moves, and nothing is written. */
   | "builtin"
   /** `pushd -n`: the shell stays; only the directory stack changes, so a later `popd` may land on the target. */
   | "stack"
   /** An `eval` of a move, or `time`/a runner option in front of the builtin: the shell moves, through a command that may do more. */
-  | "indirect"
-  /** `env -C DIR`, `sudo -D DIR`: the shell stays; only the launched command runs in the target. */
-  | "launcher";
+  | "indirect";
+
+/** The command does nothing to where relative paths resolve. */
+type Stays = Readonly<{ kind: "stays" }>;
+
+/** A launcher's directory option word, as written, and whether a value may
+ *  place it: none when the guard cannot read one (an option cluster such as
+ *  `-iC`, a value fused into a quoted option word). */
+type LauncherOperand = Readonly<{ operand: string; placeable: boolean }> | Readonly<{ operand: null; placeable: false }>;
 
 /**
- * Where one simple command sends the directory relative paths resolve in:
- * nowhere (`stays`), a target with one static spelling (`moves`), or a
- * destination the guard cannot place (`unknown`). `operand` is the word the
- * target is spelled from, as the command wrote it (one layer of quotes off),
- * or null when the move has none (`cd` alone, `popd`, an `eval` of runtime text).
+ * A simple command's move as its words write it, before any value is known
+ * (`writtenMove`). `operand` is the word the target is spelled from, as the
+ * command wrote it — quotes included — or null when the move has none (`cd`
+ * alone, `popd`, an `eval` of runtime text). `placeable`: a value the guard
+ * knows may place the move — at its operand's one spelling, or at home for `cd`
+ * alone. False when none could: `popd`, `cd -P`, an assignment prefix, several
+ * operands, `time cd`, an `eval` of more than one move or of runtime text.
+ *
+ * - `stays`: the command moves nothing;
+ * - `shell`: the move is the shell's own, of its directory or of its directory
+ *   stack (`pushd -n`), made `via` one way;
+ * - `launcher`: a launcher's directory option runs the launched command there,
+ *   in another process.
+ */
+export type WrittenMove =
+  | Stays
+  | Readonly<{ kind: "shell"; via: MoveVia; operand: string | null; placeable: boolean }>
+  | (Readonly<{ kind: "launcher" }> & LauncherOperand);
+
+/** A launcher's directory as placed: its target, or null when the guard
+ *  cannot place it; always null when the option names no word. */
+type LauncherDirectory = Readonly<{ operand: string; target: string | null }> | Readonly<{ operand: null; target: null }>;
+
+/**
+ * Where one simple command sends the directory relative paths resolve in, as
+ * one guard reads it (`placedMove`). `operand` is the word as written, quotes
+ * included, exactly as in its `WrittenMove`; each guard spells it with what it
+ * knows (`MoveBindings`).
+ *
+ * - `stays`: nowhere;
+ * - `moves`: the builtin moves the shell, or its stack, to a target with one
+ *   static spelling;
+ * - `unknown`: the builtin moves where the guard cannot place;
+ * - `launches`: the shell stays, and the launched command runs in the target
+ *   (null when the guard cannot place it). No reader can take it for a move of
+ *   the shell.
  */
 export type DirectoryMove =
-  | Readonly<{ kind: "stays" }>
+  | Stays
   | Readonly<{ kind: "moves"; via: MoveVia; target: string; operand: string | null }>
-  | Readonly<{ kind: "unknown"; via: MoveVia; operand: string | null }>;
+  | Readonly<{ kind: "unknown"; via: MoveVia; operand: string | null }>
+  | (Readonly<{ kind: "launches" }> & LauncherDirectory);
 
 /**
  * What a guard knows about the values a move's operand may read:
@@ -89,7 +135,7 @@ export type MoveBindings = Readonly<{
   workingDirectoryKnown: boolean;
 }>;
 
-export const STAYS: DirectoryMove = Object.freeze({ kind: "stays" });
+export const STAYS: Stays = Object.freeze({ kind: "stays" });
 
 /** A guard that knows no value: no home, each word's static spelling alone, `$PWD` never read as `.`. */
 export const NO_MOVE_BINDINGS: MoveBindings = Object.freeze({ home: null, spell: staticSpelling, workingDirectoryKnown: false });
@@ -149,48 +195,65 @@ function homeResolved(spelled: string, home: string | null): string | null {
   return spelled.startsWith("~") ? null : spelled;
 }
 
-/** The move one simple command makes. */
-export function directoryMove(segment: string, bindings: MoveBindings): DirectoryMove {
-  return moveAt(segment, bindings, 0);
+/** The move one simple command makes, as a guard knowing `bindings` reads it. */
+export const directoryMove = (segment: string, bindings: MoveBindings): DirectoryMove =>
+  placedMove(writtenMove(segment), bindings);
+
+/** The move one simple command's words write. */
+export const writtenMove = (segment: string): WrittenMove => writtenAt(segment, 0);
+
+/** Where a written move leads, as a guard knowing `bindings` reads it. */
+export function placedMove(move: WrittenMove, bindings: MoveBindings): DirectoryMove {
+  return match(move)
+    .returnType<DirectoryMove>()
+    .with({ kind: "stays" }, () => STAYS)
+    .with({ kind: "shell" }, ({ via, operand, placeable }) => {
+      const target = placeable ? moveTarget(operand ?? "~", bindings) : null;
+      return target === null ? { kind: "unknown", via, operand } : { kind: "moves", via, target, operand };
+    })
+    .with({ kind: "launcher", operand: P.string }, ({ operand, placeable }) =>
+      ({ kind: "launches", operand, target: placeable ? moveTarget(operand, bindings) : null }))
+    .with({ kind: "launcher", operand: null }, () => ({ kind: "launches", operand: null, target: null }))
+    .exhaustive();
 }
 
 /** Does the segment do nothing but change directory (or the stack)? Such a
  *  segment writes no file: a guard may admit it, and judge where it leads. */
 export const changesDirectoryOnly = (move: DirectoryMove): boolean =>
   match(move)
-    .with({ kind: "stays" }, () => false)
+    .with({ kind: "stays" }, { kind: "launches" }, () => false)
     .with({ kind: "moves" }, { kind: "unknown" }, ({ via }) => via === "builtin" || via === "stack")
     .exhaustive();
 
-const unknown = (via: MoveVia, operand: string | null): DirectoryMove => ({ kind: "unknown", via, operand });
+const shell = (via: MoveVia, operand: string | null, placeable: boolean): WrittenMove =>
+  ({ kind: "shell", via, operand, placeable });
 
 /** Does `text` hold anything the guard does not read as written: a part built
  *  at runtime, or a word tag standing for text the guard replaced (a
  *  substitution's output, a quoted `cat` heredoc)? */
-const holdsUnreadText = (text: string): boolean =>
-  hasRuntimePart(text) || !wordParts(text).every((part) => part.kind === "literal");
+const holdsUnreadText = (text: string): boolean => hasRuntimePart(text) || holdsAnyTag(text);
 
 /** A move that goes somewhere, placed or not. */
-type Move = Exclude<DirectoryMove, { kind: "stays" }>;
-const isMove = (move: DirectoryMove): move is Move => move.kind !== "stays";
+type Move = Exclude<WrittenMove, Stays>;
+const isMove = (move: WrittenMove): move is Move => move.kind !== "stays";
 
-function moveAt(segment: string, bindings: MoveBindings, depth: number): DirectoryMove {
-  if (depth > MAX_EVAL_DEPTH) return unknown("indirect", null);
-  const analyzed = analyzeCommandHead(segment);
+/** A command's words as a move reads them: as written, cut as bash cuts them. */
+type MoveCommand = CutCommand<"as-bash-splits">;
+
+function writtenAt(segment: string, depth: number): WrittenMove {
+  if (depth > MAX_EVAL_DEPTH) return shell("indirect", null, false);
+  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
   // A loop header binds its name (`for cd in …`); it runs nothing.
   if (analyzed === null || loopHeader(shellWords(withoutReservedWords(segment))) !== null) return STAYS;
-  // The words as written: an operand is spelled once, from what bash reads.
-  let head = analyzed.head;
-  let args = analyzed.written;
-  while (IN_SHELL_RUNNERS.has(head) && args.length > 0 && !unquote(args[0] as string).startsWith("-")) {
-    head = commandName(args[0] as string);
-    args = args.slice(1);
+  let command: MoveCommand = analyzed;
+  for (let first = command.args[0]; IN_SHELL_RUNNERS.has(command.head) && first !== undefined && !unquote(first).startsWith("-"); first = command.args[0]) {
+    command = { cut: command.cut, head: commandName(first), args: command.args.slice(1) };
   }
   // `command -v cd` / `command -V cd` describes the command; it runs nothing.
-  if (head === "command" && /^-[A-Za-z]*[vV]/.test(unquote(args[0] ?? ""))) return STAYS;
-  if (MOVE_BUILTINS.has(head)) return builtinMove(head, args, analyzed.prefixed, bindings);
-  if (head === "eval") return evalMove(args.map(unquote), bindings, depth);
-  return launchedMove(head, args, bindings, depth);
+  if (command.head === "command" && /^-[A-Za-z]*[vV]/.test(unquote(command.args[0] ?? ""))) return STAYS;
+  if (MOVE_BUILTINS.has(command.head)) return builtinMove(command, analyzed.prefixed);
+  if (command.head === "eval") return evalMove(command.args, depth);
+  return launchedMove(command, depth);
 }
 
 /**
@@ -198,10 +261,10 @@ function moveAt(segment: string, bindings: MoveBindings, depth: number): Directo
  * first operand; `-L` is the default, `pushd -n` only edits the stack, and
  * every other option (`-P` resolves `..` physically, `-e`, `-@`) moves where the
  * guard cannot follow. An assignment prefix may steer the builtin (`CDPATH=…`,
- * `HOME=…`), so the move is unknown.
+ * `HOME=…`), so no value places the move.
  */
-function builtinMove(head: string, written: readonly string[], prefixed: boolean, bindings: MoveBindings): DirectoryMove {
-  if (head === "popd") return unknown("builtin", null);
+function builtinMove({ head, args: written }: MoveCommand, prefixed: boolean): WrittenMove {
+  if (head === "popd") return shell("builtin", null, false);
   const args = written.map(unquote);
   let index = 0;
   const options: string[] = [];
@@ -213,61 +276,57 @@ function builtinMove(head: string, written: readonly string[], prefixed: boolean
   const via: MoveVia = head === "pushd" && options.some((option) => /^-[A-Za-z]*n/.test(option)) ? "stack" : "builtin";
   const operand = operands[0] ?? null;
   // `pushd` alone swaps the stack's top two; `pushd +N`/`-N` rotates it: no word names where it lands.
-  if (head === "pushd" && (operand === null || /^[+-]\d+$/.test(unquote(operand)))) return unknown(via, null);
+  if (head === "pushd" && (operand === null || /^[+-]\d+$/.test(unquote(operand)))) return shell(via, null, false);
   const unplaced = prefixed || operands.length > 1 || (via === "builtin" && options.some((option) => option !== "-L"));
-  if (unplaced) return unknown(via, operand);
-  const target = moveTarget(operand ?? "~", bindings);
-  return target === null ? unknown(via, operand) : { kind: "moves", via, target, operand };
+  return shell(via, operand, !unplaced);
 }
 
 /**
  * An `eval`: its text is parsed as a line of its own. Text that moves nothing
  * stays; text that is exactly one move of the builtin is that move, made
- * indirectly, and placed only when the text holds nothing built at runtime (a
- * runtime part may add words or separators once bash reads it); a command name
- * built at runtime may be a move; anything else that moves is unknown.
+ * indirectly, and placeable only when the text holds nothing built at runtime
+ * (a runtime part may add words or separators once bash reads it); a command
+ * name built at runtime may be a move; anything else that moves is unplaced.
  */
-function evalMove(args: readonly string[], bindings: MoveBindings, depth: number): DirectoryMove {
-  const program = args.join(" ");
+function evalMove(words: readonly string[], depth: number): WrittenMove {
+  const program = words.map(unquote).join(" ");
   const segments = pipeChains(program).flat();
   const runtimeHead = segments.some((segment) => {
-    const analyzed = analyzeCommandHead(segment);
+    const analyzed = analyzeCommandHead(segment, "as-bash-splits");
     return analyzed !== null && holdsUnreadText(analyzed.head);
   });
-  if (runtimeHead) return unknown("indirect", null);
-  const moved = segments.map((segment) => moveAt(segment, bindings, depth + 1)).filter(isMove);
+  if (runtimeHead) return shell("indirect", null, false);
+  const moved = segments.map((segment) => writtenAt(segment, depth + 1)).filter(isMove);
   const only = moved.length === 1 ? moved[0] : undefined;
-  if (only === undefined) return moved.length === 0 ? STAYS : unknown("indirect", null);
+  if (only === undefined) return moved.length === 0 ? STAYS : shell("indirect", null, false);
   const alone = segments.length === 1 && !holdsUnreadText(program);
   // A launcher's directory reaches only the command it launches, wherever the text is run.
-  if (alone && only.via === "launcher") return only;
-  if (alone && only.kind === "moves" && (only.via === "builtin" || only.via === "indirect")) {
-    return { kind: "moves", via: "indirect", target: only.target, operand: only.operand };
-  }
-  return unknown("indirect", only.operand);
+  if (alone && only.kind === "launcher") return only;
+  // Only a move of the working directory itself is placed through `eval`; a stack edit is not.
+  const movesWorkingDirectory = only.kind === "shell" && (only.via === "builtin" || only.via === "indirect");
+  return shell("indirect", only.operand, alone && movesWorkingDirectory && only.placeable);
 }
 
 /**
  * A command that is neither the builtin nor `eval`, resolved through its
- * wrapper chain. The builtin or `eval` behind `time` or a runner option may
- * still run in this shell: unknown, keeping the operand the move it fronts
- * names, so a guard still knows where it may land; behind any other launcher
- * it runs in another process and moves nothing. A launcher's directory option
- * runs the launched command in its target.
+ * wrapper chain with its words in the same cut (`resolvedCommand`). The
+ * builtin or `eval` behind `time` or a runner option may still run in this
+ * shell: unplaced, keeping the operand the move it fronts names, so a guard
+ * still knows where it may land; behind any other launcher it runs in another
+ * process and moves nothing. A launcher's directory option runs the launched
+ * command in its directory: placeable when it is the chain's one directory.
  */
-function launchedMove(head: string, args: readonly string[], bindings: MoveBindings, depth: number): DirectoryMove {
-  const resolved = resolvedInterpreter(head, args);
+function launchedMove(command: MoveCommand, depth: number): WrittenMove {
+  const resolved = resolvedCommand(command);
   if (resolved === null) return STAYS;
   if (MOVE_BUILTINS.has(resolved.head) || resolved.head === "eval") {
-    if (!MAY_RUN_IN_SHELL.has(head)) return STAYS;
-    const fronted = resolved.head === "eval"
-      ? evalMove(resolved.args.map(unquote), bindings, depth)
-      : builtinMove(resolved.head, resolved.args, false, bindings);
-    return unknown("indirect", isMove(fronted) ? fronted.operand : null);
+    if (!MAY_RUN_IN_SHELL.has(command.head)) return STAYS;
+    const fronted = resolved.head === "eval" ? evalMove(resolved.args, depth) : builtinMove(resolved, false);
+    return shell("indirect", isMove(fronted) ? fronted.operand : null, false);
   }
   const [directory, ...more] = resolved.directories;
   if (directory === undefined) return STAYS;
-  if (directory === null || more.length > 0) return unknown("launcher", directory);
-  const target = moveTarget(directory, bindings);
-  return target === null ? unknown("launcher", directory) : { kind: "moves", via: "launcher", target, operand: directory };
+  return directory === null
+    ? { kind: "launcher", operand: null, placeable: false }
+    : { kind: "launcher", operand: directory, placeable: more.length === 0 };
 }

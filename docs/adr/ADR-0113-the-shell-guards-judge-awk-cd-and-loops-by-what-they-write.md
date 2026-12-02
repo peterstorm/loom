@@ -77,7 +77,7 @@ Investigating these turned up fail-opens in the state guard. Each one was allowe
   - Admission: a segment whose literal first word is one of the three, with no environment prefix, is admitted.
   - Detection: directoryChanges in `shell-command-head.ts` found every move on the line through the head walker,
     so it saw reserved words, quotes, backslashes and wrappers, and it followed literal `eval` text. (loom#286 item 2
-    replaced it, and both guards' own move readings, with the one move resolver: ADR-0117, "Item 2".)
+    replaced it, and both guards' own move readings, with the one move resolver: ADR-0120.)
   - Every chain on the line is in scope, as it already was for a binding, when a move:
     - is not a plain move;
     - has a target that is not one static word;

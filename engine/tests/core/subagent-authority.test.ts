@@ -18,11 +18,11 @@ import {
   type SubagentAuthorityRefusal,
 } from "../../src/core/subagent-authority";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES, SECURITY_AUDIT_RUN_FILES } from "../../src/core/audit-run-authority";
-import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
 import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../src/handlers/pre-tool-use/subagent-authority-operations";
 import { SECURITY_AUDIT_OPERATIONS } from "../../src/handlers/helpers/security-audit-operations";
 import { ORCHESTRATION_OPERATIONS } from "../../src/handlers/helpers/orchestration-operations";
 import { heredocWord } from "../fixtures/guard-decision";
+import { KNOWN, OPAQUE } from "../fixtures/word-tags";
 
 const R = "/audits/run-1";
 
@@ -954,6 +954,49 @@ describe("moves the guard cannot follow fall back to every directory (#177 revie
     expect(verdict("pushd -n /opt/loom && rm -rf machines", context({ cwd: "/repo" }))).toBe("allow");
   });
 
+  /**
+   * A launcher's directory the guard cannot place (a variable, an option
+   * cluster, a second directory option) runs its command in every directory
+   * the line may reach, not only where the shell is: `pushd -n /tmp/x` leaves
+   * the shell in /repo but makes /tmp/x reachable. Each placed spelling, from
+   * the same line, lands outside every protected directory and is allowed.
+   */
+  it.each([
+    ["an unbound variable", "pushd -n /tmp/x; env -C \"$T\" rm -rf ../claude-subagents", "pushd -n /tmp/x; env -C /repo/a rm -rf ../claude-subagents"],
+    ["an option cluster", "pushd -n /tmp/x; env -iC /repo/a rm -rf ../claude-subagents", "pushd -n /tmp/x; env -i -C /repo/a rm -rf ../claude-subagents"],
+    ["a second directory option", "pushd -n /tmp/x; env -C /repo/a -C b rm -rf ../claude-subagents", "pushd -n /tmp/x; env -C /repo/a rm -rf ../claude-subagents"],
+    ["sudo's directory, unbound", "pushd -n /tmp/x; sudo -D \"$T\" rm -rf ../claude-subagents", "pushd -n /tmp/x; sudo -D /repo/a rm -rf ../claude-subagents"],
+  ])("a launcher whose directory the guard cannot place runs its command everywhere: %s", (_name, command, placed) => {
+    expect(verdict(command, context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict(placed, context({ cwd: "/repo" }))).toBe("allow");
+  });
+
+  it("a launcher whose directory a bound variable names runs its command there", () => {
+    expect(verdict("T=/tmp/x; env -C \"$T\" rm -rf ../claude-subagents", context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict("T=/tmp/x; env -C \"$T\" rm -rf ../claude-subagents", context({ cwd: "/repo", environment: parseInheritedEnvironment({ T: "/repo/a" }) })))
+      .toBe("authority-path-write");
+  });
+
+  /**
+   * In a pipeline or behind `&` the segment runs in a subshell, which moves
+   * nothing the line sees — but the launcher's directory is the launched
+   * command's own, so it still runs there.
+   */
+  it.each([
+    ["in a pipeline", "env -C /tmp/x rm -rf ../claude-subagents | cat", "rm -rf ../claude-subagents | cat"],
+    ["at a pipeline's end", "true | env -C /tmp/x rm -rf ../claude-subagents", "true | rm -rf ../claude-subagents"],
+    ["behind &", "env -C /tmp/x rm -rf ../claude-subagents & wait", "rm -rf ../claude-subagents & wait"],
+    ["sudo's directory in a pipeline", "sudo -D /tmp/x rm -rf ../claude-subagents | cat", "rm -rf ../claude-subagents | cat"],
+  ])("a launcher in a subshell still runs its command in its directory: %s", (_name, command, unlaunched) => {
+    expect(verdict(command, context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict(unlaunched, context({ cwd: "/repo" }))).toBe("allow");
+  });
+
+  it("a shell move in a subshell moves nothing, where a launcher's directory still launches", () => {
+    expect(verdict("cd /tmp/x | rm -rf ../claude-subagents", context({ cwd: "/repo" }))).toBe("allow");
+    expect(verdict("env -C /tmp/x true | rm -rf ../claude-subagents", context({ cwd: "/repo" }))).toBe("allow");
+  });
+
   it.each([
     ["a script by bare name is looked up on PATH", `${LOOM}/scripts`, "read-context-packet.ts --file /opt/loom/machines"],
     ["hash rebinds bun", LOOM, `hash -p /bin/rm bun; bun ${READER} -r /opt/loom/machines`],
@@ -1278,8 +1321,6 @@ describe("a for loop binds its words; the write is judged where the name is read
  * the 16-spelling cap (`MAX_BOUND_SPELLINGS`) shows which values spliced.
  */
 describe("a bound opaque output splices; a bound known word never does (ADR-0117)", () => {
-  const OPAQUE = renderWordParts([OPAQUE_PART]);
-  const KNOWN = renderWordParts([KNOWN_WORD_PART]);
   const FIFTEEN_BINDINGS = Array.from({ length: 15 }, (_, index) => `T=/v${index}`).join("; ");
 
   it("an opaque output is one more spelling, as literal path text is: the sixteenth tips the cap", () => {

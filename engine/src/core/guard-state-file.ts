@@ -114,15 +114,16 @@
  *    the only case whose output the guard treats as known. Each output stands
  *    in the rebuilt text as a tagged word part (core/shell-word-parts), never
  *    as a spelling a later walker could read as literal text.
- *  - commandWords / splitFusedRedirect / unquote / commandArgs — the simple-
- *    command tokenizer feeding analyzeCommandHead; treats `( ) { }` as
- *    standalone tokens so compound syntax never hides a head. Its `written`
- *    words are the same arguments cut as bash cuts them (shellWords), what a
- *    move's operand is spelled from.
+ *  - commandWords / splitFusedRedirect / unquote — the simple-command
+ *    tokenizer feeding analyzeCommandHead; treats `( ) { }` as standalone
+ *    tokens so compound syntax never hides a head. The caller names the cut
+ *    of the words after the head (`WordCut`): `head-judgment` for a judgment
+ *    by the head, `as-bash-splits` for a move's operand.
  *  - directoryMove (core/shell-directory-moves) — THE one move resolver:
- *    `stays`, `moves` to a target with one static spelling, or `unknown`.
- *    Both Bash guards read every `cd`/`pushd`/`popd`, `eval`'d, timed and
- *    launched move through it; each judges where the move leads.
+ *    `stays`, `moves` to a target with one static spelling, `unknown`, or
+ *    `launches` (a launcher's directory, where only the launched command
+ *    runs). Both Bash guards read every `cd`/`pushd`/`popd`, `eval`'d, timed
+ *    and launched move through it; each judges where the move leads.
  *  - openerLineGroups — heredoc opener-line group cut at depth 0 on
  *    `; && || &` with compound tracking ({ }, ( ), if/fi, while…done,
  *    case…esac, [[ ]]); pipe members stay in ONE group.
@@ -138,7 +139,7 @@
  * in the heredoc and edge-case describes below.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { HookResult } from "../types";
 import { scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
 import { wordParts, type WordPart } from "./shell-word-parts";
@@ -547,17 +548,17 @@ function segmentAdmitted(segment: string, scope: GuardScope, facts: LineFacts): 
 
 /**
  * May this move leave the shell (or the command it launches) somewhere a
- * relative path names guarded state without spelling it? Yes unless it is
- * placed at a target — not `+N`, a `..` climb, `.` or `/` — that neither names
- * guarded state nor ends with a leading part of a guarded directory
- * (`.claude`, `/tmp`): from such a target, a write that names nothing guarded
- * writes nothing guarded.
+ * relative path names guarded state without spelling it? Yes unless the move,
+ * or the launcher's directory, is placed at a target — not `+N`, a `..` climb,
+ * `.` or `/` — that neither names guarded state nor ends with a leading part of
+ * a guarded directory (`.claude`, `/tmp`): from such a target, a write that
+ * names nothing guarded writes nothing guarded.
  */
 function mayLeadTowardGuarded(move: DirectoryMove, scope: GuardScope): boolean {
   return match(move)
     .with({ kind: "stays" }, () => false)
-    .with({ kind: "unknown" }, () => true)
-    .with({ kind: "moves" }, ({ target }) => {
+    .with({ kind: "unknown" }, { kind: "launches", target: null }, () => true)
+    .with({ kind: "moves" }, { kind: "launches", target: P.string }, ({ target }) => {
       if (/^[-+~]/.test(target)) return true;
       const path = lexicalPath(target);
       if (path === "" || path === "/" || path.split("/").includes("..")) return true;

@@ -56,24 +56,50 @@ The issue's own example, `(cd x`, was admitted by the authority guard and refuse
 - **The module.** `core/shell-directory-moves.ts` is pure. `directoryMove(segment, bindings)` returns the move one
   simple command makes:
   - `stays`: the command moves nothing;
-  - `moves { via, target, operand }`: a target with one static spelling;
-  - `unknown { via, operand }`: a move the guard cannot place. It never guesses, and it keeps the operand it was
-    written with so a guard can still name where the move may land.
+  - `moves { via, target, operand }`: the builtin moves the shell, or its stack, to a target with one static
+    spelling;
+  - `unknown { via, operand }`: the builtin moves where the guard cannot place. It never guesses, and it keeps the
+    operand it was written with so a guard can still name where the move may land;
+  - `launches { operand, target }`: a launcher's directory option (`env -C`/`--chdir`, `sudo -D`/`--chdir`). The
+    shell stays and only the launched command runs in the target. The target is null when the guard cannot place
+    it (a runtime operand, an option cluster such as `-iC`, a second directory option). The operand is null when
+    the option names no word the guard can read. A launcher's directory is its own variant, so no reader can take
+    it for a move of the shell.
 
-  `via` says how the move is made:
+  `via` says how the shell's own move is made:
   - `builtin`: `cd`, `pushd` or `popd`, also behind `builtin` or `command`;
   - `stack`: `pushd -n`, which edits only the directory stack;
-  - `indirect`: an `eval` of exactly one move, or `time` or a runner option (`command -p`) in front of the builtin;
-  - `launcher`: `env -C`/`--chdir`, `sudo -D`/`--chdir`. Only the launched command runs in the target.
+  - `indirect`: an `eval` of exactly one move, or `time` or a runner option (`command -p`) in front of the builtin.
+
+  Every `operand` is the word as written, quotes included.
 
   `MoveBindings` carries what a guard knows: the home `~` expands to, a word's one static spelling with any value
   the guard pins, and whether `$PWD` still names where the shell is. `NO_MOVE_BINDINGS` knows nothing.
+- **Written, then placed.** `directoryMove` is two phases, and both are exported:
+  - `writtenMove(segment)` reads what the words write, before any value is known: `stays`, a `shell` move (its
+    `via`, its operand, and whether a value may place it), or a `launcher` directory (its operand, and whether a
+    value may place it). It reads no binding.
+  - `placedMove(written, bindings)` places it: a placeable operand with one static spelling becomes `moves` or a
+    placed `launches`, and anything else `unknown` or an unplaced `launches`. Placement changes only the target;
+    the kind, `via` and operand are the written move's. A property holds `placedMove(writtenMove(s), b)` to
+    `directoryMove(s, b)` with exactly that relation.
+
+  A guard that reads one line under several bindings reads the words once.
 - **What the resolver reads.**
   - The head walker finds the command behind reserved words, group and subshell openers, quotes and backslashes.
     It now also skips an assignment word after an opener (`(X=1 cd`, `if X=1 cd`, `case … X=1 cd`) and reports
     that the command has an assignment prefix (`prefixed`).
-  - The operand is spelled from the words as written, cut as bash cuts them (`AnalyzedCommand.written`), so a
-    quoted target, `${PWD}/x` and `{a,b}` are each one word.
+  - The walker reads the head once and cuts the argument words in the cut its caller names (`WordCut`), which
+    travels with them (`CutCommand`):
+    - `head-judgment`: as the command tokenizer cuts them, with one quote layer off. Every judgment of a command
+      by its head reads it.
+    - `as-bash-splits`: as written and as bash splits them. The move operand is spelled from it, so a quoted
+      target, `${PWD}/x` and `{a,b}` are each one word.
+
+    `resolvedCommand` unwraps a command through its wrapper chain and keeps its cut, so the builtin behind `time`
+    or `command -p` reads the same words as the builtin reached directly. A property
+    (`shell-command-head-cuts.property.test.ts`) holds the two cuts to the same head and prefix on every line,
+    and to the same words, one quote layer off, wherever no word holds a brace, paren or expansion.
   - Unknown is: `popd`; `pushd` alone or with `±N`; `cd -`; `~user`; `~` with no known home; an option other than
     `-L` (`-P`, `-e`, `-@`); several operands; an assignment prefix; a runtime-built, globbed or tagged operand;
     an `eval` of runtime text or of text that does more than one move; and `time` or `command -p` in front of
@@ -85,32 +111,44 @@ The issue's own example, `(cd x`, was admitted by the authority guard and refuse
   - Stays: `command -v`/`-V`, a loop header binding the name `cd`, and the builtin behind any launcher that runs
     it in another process (`sudo cd`, `env cd`, `nohup cd`, `exec cd`).
 - **The admission rule.** `changesDirectoryOnly(move)` is true for a move made by the builtin or the stack. Such a
-  segment writes nothing, so both guards admit it and judge where it leads. An indirect or launched move runs
-  other text too and is judged as the command it is.
+  segment writes nothing, so both guards admit it and judge where it leads. An indirect move or a launcher's
+  directory runs other text too, and its segment is judged as the command it is.
 - **The state guard.** It reads each segment's move once (`segmentMoves`) and keeps the policy ADR-0113 gave it:
-  - Any `unknown` move puts every chain in scope, and so does a placed move whose target may lead toward guarded
-    state (`mayLeadTowardGuarded`, a match over the ADT).
+  - Any `unknown` move, and any launcher directory it cannot place, puts every chain in scope. So does a placed
+    move or launcher directory whose target may lead toward guarded state (`mayLeadTowardGuarded`, a match over
+    the ADT).
   - A line with any move trusts no relative redirect target.
   - CHANGES_DIRECTORY and MOVE_OPTION are deleted. The walker now reads every form the regex existed to catch,
     and the regex over-read argument words (`echo cd > out.txt`).
-- **The authority guard.** It turns each move into a walk step (`stepOf`):
-  - `stays`;
-  - `moves` and `stacks`;
-  - `launches`: the segment runs both where the shell is (its redirects) and in the target (the launched
-    command);
-  - `unknown`, with the landings the operand may spell given what the line and the environment bind
-    (`landingOf` over each bound spelling's views).
+- **The authority guard.** It walks the placed moves directly, with no translation into a type of its own. Three
+  small matches over `DirectoryMove` carry its walk policy:
+  - `unplaced`: an `unknown` move, a launcher directory with no target, and a placed bare relative target on a
+    line that may set `CDPATH` cannot be placed, and send what follows everywhere;
+  - `reachedBy`: the directories a move reaches. That is its placed target, or each landing its operand may spell
+    given what the line and the environment bind (`landingOf` over each bound spelling's views). A `pushd -n`
+    target is reached, because a later `popd` may land there. A launcher's directory is never searched;
+  - `movesShell`: `moves` and `unknown` move the shell (or its stack), so in a pipeline or behind `&` they move
+    nothing. A launcher's directory is the launched command's own, so it still launches there.
+
+  The segment with a launcher's directory runs both where the shell is (its redirects) and in the target (the
+  launched command), or everywhere when the target cannot be placed.
 
   Its own `directoryMove`, resolvedCdTarget, cdDestination, BUILTIN_RUNNERS and the DIRECTORY_CHANGE_HEADS
   admission are deleted. The inertness check names the variables a move's operand reads through the same resolver
   (`moveOperandNames`), recursing through nested bodies and executed programs.
+- **One parse per line.** The authority guard parses a line once into a tree (`parseLine`). Each segment carries
+  its written move, and each nested heredoc or substitution body and each executed program is parsed there, one
+  level deeper. The refusal walk, the verify-invocation collector and the inertness check fold that same tree.
+  None of them re-parses a body or re-reads a move's operand; each places the written move with its own bindings.
 - **Shared names.** `MAX_EVAL_DEPTH`, `mayBindUnseenName` and `commandName` move to or are exported from
   `shell-command-head.ts`, so the resolver and both guards read one definition.
   `resolvedInterpreter` returns the launcher directories it unwrapped beside the interpreter.
 - **The agreement seam.** `stateGuardLineMoves` and `authorityLineMoves` expose each guard's per-segment reading.
   A property test asserts that, given the same knowledge (no home, no working directory), the two read the same
-  move (kind, via, target) on every segment of every golden line the state guard can read: 14,194 lines, none
-  disagreeing. The other 463 hold an unclosed substitution that the state guard blocks unread.
+  move on every segment of every golden line the state guard can read: the same kind, the same `via` for a move
+  of the shell, and the same target. That covers 14,194 lines with none disagreeing. The other 463 hold an
+  unclosed substitution that the state guard blocks unread. The test's floors against a vacuous comparison are
+  fractions of the golden's size, so a legitimate re-record keeps them.
 
 ## Verdict changes
 The differential golden (ADR-0117) was first extended with a directory-change half: every move form before every

@@ -12,6 +12,7 @@ import { literalSpelling, staticSpelling } from "../../src/core/shell-match-view
 import { isReadOnlyGhInvocation } from "../../src/core/read-only-gh";
 import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts } from "../../src/core/shell-word-parts";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
+import { KNOWN, OPAQUE } from "../fixtures/word-tags";
 
 describe("read-only git and gh invocations that mention guarded state", () => {
   it.each([
@@ -71,8 +72,6 @@ describe("git and gh forms that write a file or run a program stay blocked", () 
 
 /** The state guard's placeholders for a substitution whose body names guarded
  *  state: the guarded class as literal text, then the substitution's output. */
-const OPAQUE = renderWordParts([OPAQUE_PART]);
-const KNOWN = renderWordParts([KNOWN_WORD_PART]);
 const GUARDED_OPAQUE = renderWordParts([...wordParts("active_task_graph_"), OPAQUE_PART]);
 const GUARDED_KNOWN = renderWordParts([...wordParts("active_task_graph_"), KNOWN_WORD_PART]);
 

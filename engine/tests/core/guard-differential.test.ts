@@ -16,19 +16,23 @@
  * kind of move, each toward-allow one beside the neutral respelling it now
  * equals (ADR-0117 for loom#286 item 1, ADR-0120 for item 2).
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { stateGuardLineMoves } from "../../src/core/guard-state-file";
-import { renderWordParts, KNOWN_WORD_PART, OPAQUE_PART } from "../../src/core/shell-word-parts";
 import { authorityLineMoves } from "../../src/core/subagent-authority";
-import { commandLine, directoryChangeCorpus } from "../fixtures/guard-differential/corpus";
-import { guardDecisions, guardVerdicts, LOCATIONS, parseGolden, SUBAGENT_CONTEXTS } from "../fixtures/guard-differential/verdicts";
+import { commandLine, directoryChangeCorpus, PAST_THE_SPELLING_CAP } from "../fixtures/guard-differential/corpus";
+import {
+  golden,
+  goldenChunks,
+  guardDecisions,
+  guardVerdicts,
+  LOCATIONS,
+  parseGolden,
+  SUBAGENT_CONTEXTS,
+} from "../fixtures/guard-differential/verdicts";
+import { KNOWN, OPAQUE } from "../fixtures/word-tags";
 
-const GOLDEN_PATH = join(__dirname, "../fixtures/guard-differential/golden.json");
-
-const GOLDEN = parseGolden(readFileSync(GOLDEN_PATH, "utf8"));
+const GOLDEN = golden();
 const CHUNK = 1000;
 
 describe("the golden's one parser (shared with the recorder)", () => {
@@ -43,8 +47,8 @@ describe("the golden's one parser (shared with the recorder)", () => {
     ["an entry without a command", [{ ...ENTRY, command: undefined }]],
     ["an entry whose subagent verdicts are not strings", [{ ...ENTRY, subagent: [1] }]],
     ["an entry with a field no verdict records", [{ ...ENTRY, extra: "x" }]],
-  ])("refuses %s", (_label, golden) => {
-    expect(() => parseGolden(JSON.stringify(golden))).toThrow();
+  ])("refuses %s", (_label, malformed) => {
+    expect(() => parseGolden(JSON.stringify(malformed))).toThrow();
   });
 });
 
@@ -58,8 +62,7 @@ describe("guard differential golden", () => {
     expect(GOLDEN.filter((entry) => entry.subagent.some((verdict) => !verdict.startsWith("allow "))).length).toBeGreaterThan(2_000);
   });
 
-  for (let start = 0; start < GOLDEN.length; start += CHUNK) {
-    const chunk = GOLDEN.slice(start, start + CHUNK);
+  for (const { start, entries: chunk } of goldenChunks(CHUNK)) {
     it(`reproduces every verdict of entries ${start}–${start + chunk.length - 1}`, () => {
       const moved = chunk.flatMap((entry) => {
         const { command, ...recorded } = entry;
@@ -76,6 +79,15 @@ describe("guard differential golden", () => {
 /** Every decision for `command`, as one text with `from` respelled `to`. */
 const decisionsRespelled = (command: string, from: string, to: string): string =>
   JSON.stringify(guardDecisions(command)).split(from).join(to);
+
+/** A command's decision kinds: the state guard's, and each authority refusal's rule. */
+const decisionKinds = (command: string) => {
+  const decisions = guardDecisions(command);
+  return {
+    state: decisions.state.kind,
+    subagent: decisions.subagent.map((decision) => (decision.kind === "allow" ? "allow" : decision.refusal.rule)),
+  };
+};
 
 /**
  * loom#286 item 1: a substitution's output is a tagged word part, so the words
@@ -127,9 +139,6 @@ describe("words that once spelled a placeholder are literal text", () => {
 
 /** A tag character the command line itself holds reads as its tag (core/shell-word-parts). */
 describe("tag characters in the command line", () => {
-  const OPAQUE = renderWordParts([OPAQUE_PART]);
-  const KNOWN = renderWordParts([KNOWN_WORD_PART]);
-
   it("reads the opaque tag as unknown text, which may complete a guarded path", () => {
     expect(guardDecisions(`rm -rf .claude/stat${OPAQUE}`).state.kind).toBe("block");
     expect(guardDecisions(`rm -rf /tmp/claude-sub${OPAQUE}`).subagent.map((decision) => decision.kind))
@@ -173,15 +182,6 @@ describe("tag characters in the command line", () => {
       .toEqual(decisionKinds("cd é && rm -rf ../claude-subagents").subagent);
   });
 });
-
-/** A command's decision kinds: the state guard's, and each authority refusal's rule. */
-const decisionKinds = (command: string) => {
-  const decisions = guardDecisions(command);
-  return {
-    state: decisions.state.kind,
-    subagent: decisions.subagent.map((decision) => (decision.kind === "allow" ? "allow" : decision.refusal.rule)),
-  };
-};
 
 const ALLOWED = ["allow", "allow", "allow"] as const;
 const WRITES_EVERYWHERE = ["authority-path-write", "authority-path-write", "authority-path-write"] as const;
@@ -241,7 +241,7 @@ describe("one move resolver for both guards", () => {
     ["a launcher's directory", "sudo -D /tmp/x rm -rf ../claude-subagents", "allow", WRITES_EVERYWHERE],
     [
       "an escaped builtin past the spelling cap",
-      `${Array.from({ length: 17 }, (_, index) => `T=/v${index}; `).join("")}T=/tmp; \\cd $T && rm -rf claude-subagents`,
+      `${PAST_THE_SPELLING_CAP}T=/tmp; \\cd $T && rm -rf claude-subagents`,
       "allow", WRITES_EVERYWHERE,
     ],
     ["a target a quoted `cat` heredoc spells", "cd \"$(cat <<'EOF'\n.claude\nEOF\n)\" && rm -rf state; cat .claude/state/f", "block", ALLOWED],

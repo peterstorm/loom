@@ -126,7 +126,7 @@ import {
   mayRebind,
   pipeChains,
   placedPipeChains,
-  resolvedInterpreter,
+  resolvedCommand,
   SHELL_STATE_NAMES,
   shellWords,
   splitFusedRedirect,
@@ -135,14 +135,15 @@ import {
 } from "./shell-command-head";
 import {
   changesDirectoryOnly,
-  directoryMove,
   landingOf,
   mayRebindWorkingDirectory,
-  NO_MOVE_BINDINGS,
+  placedMove,
   STAYS,
   WORKING_DIRECTORY_VARIABLE,
+  writtenMove,
   type DirectoryMove,
   type MoveBindings,
+  type WrittenMove,
 } from "./shell-directory-moves";
 import { inlineProgramArg, MAX_SUBSTITUTION_DEPTH, readsProgramFromStdin, SH_FAMILY_HEADS, splitHeredocs } from "./shell-heredoc";
 import {
@@ -831,21 +832,21 @@ function readsOnlyPlainly(text: string, name: string): boolean {
  * nests too deep to read. A move's operand is not spliced: where it lands is
  * built from its bound spellings, which stop at MAX_BOUND_SPELLINGS, so a
  * name it reads is never inert. Every move the resolver finds counts, however
- * it is spelled (`\cd $T`, `builtin cd $T`, `env -C $T`).
+ * it is spelled (`\cd $T`, `builtin cd $T`, `env -C $T`). Each site's move was
+ * read once, when the line was parsed (`SegmentSite.move`).
  */
-function moveOperandNames(line: ParsedLine, depth: number): ReadonlySet<string> | null {
+function moveOperandNames(line: ParsedLine): ReadonlySet<string> | null {
   if (line.kind === "blank") return new Set();
   if (line.kind === "too-deep") return null;
   const names = new Set<string>();
-  const nested: string[] = [...line.nestedBodies];
+  const nested: ParsedLine[] = [...line.nested];
   for (const site of line.chains.flat()) {
     nested.push(...site.executed.programs);
-    const move = directoryMove(site.segment, NO_MOVE_BINDINGS);
-    if (move.kind === "stays") continue;
-    for (const name of referencedNames(move.operand ?? site.segment)) names.add(name);
+    if (site.move.kind === "stays") continue;
+    for (const name of referencedNames(site.move.operand ?? site.segment)) names.add(name);
   }
-  for (const text of nested) {
-    const inner = moveOperandNames(parseLine(text, depth + 1), depth + 1);
+  for (const body of nested) {
+    const inner = moveOperandNames(body);
     if (inner === null) return null;
     for (const name of inner) names.add(name);
   }
@@ -863,9 +864,10 @@ function moveOperandNames(line: ParsedLine, depth: number): ReadonlySet<string> 
  * judged as a write over what `/tmp` holds — the only way the guard can judge
  * a variable it cannot follow.
  */
-function inertNamesOf(text: string, line: Extract<ParsedLine, { kind: "parsed" }>, depth: number): ReadonlySet<string> {
+function inertNamesOf(line: ParsedText): ReadonlySet<string> {
+  const { text } = line;
   if (UNSEEN_VARIABLE_READS.test(text)) return NO_SHELL.inertNames;
-  const moveNames = moveOperandNames(line, depth);
+  const moveNames = moveOperandNames(line);
   if (moveNames === null) return NO_SHELL.inertNames;
   const assignments = assignmentsAt(line.chains.flat());
   const candidates = new Set(assignments.filter((assignment) => assignment.form === "bare").map((assignment) => assignment.name));
@@ -903,9 +905,10 @@ const stillPinned = (command: string, pinned: ReadonlySet<string>): ReadonlySet<
     ? NO_SHELL.pinned
     : new Set([...pinned].filter((name) => !command.includes(name) || !mayRebind(command, name)));
 
-/** `scope` with what the line `command` (parsed into `line` at `depth`) does to the shell. */
-function withLineShell(command: string, line: Extract<ParsedLine, { kind: "parsed" }>, depth: number, scope: PathScope): PathScope {
+/** `scope` with what the parsed line does to the shell. */
+function withLineShell(line: ParsedText, scope: PathScope): PathScope {
   const { shell } = scope;
+  const { text: command } = line;
   const sites = line.chains.flat();
   return {
     ...scope,
@@ -914,7 +917,7 @@ function withLineShell(command: string, line: Extract<ParsedLine, { kind: "parse
       variables: lineVariables(sites, shell.variables),
       pinned: stillPinned(command, shell.pinned),
       workingDirectoryRebound: shell.workingDirectoryRebound || mayRebindWorkingDirectory(command),
-      inertNames: inertNamesOf(command, line, depth),
+      inertNames: inertNamesOf(line),
       searchPathRebound: shell.searchPathRebound || mayRebind(command, CD_SEARCH_VARIABLE),
       splittingRebound: shell.splittingRebound || splittingRebound(command, sites),
       separatorsUnreliable: shell.separatorsUnreliable || SEPARATORS_UNRELIABLE.test(command),
@@ -1047,27 +1050,6 @@ const authorityMoveBindings = (scope: PathScope): MoveBindings => ({
  *  (`engine`), so the search path may resolve it elsewhere. */
 type Reached = Readonly<{ target: string; searched: boolean }>;
 
-/** How one segment's move (`directoryMove`) changes where the line's
- *  segments run, as `lineDirectories` walks it. */
-type DirectoryStep =
-  | Readonly<{ kind: "stays" }>
-  /** `cd`, `pushd`, `eval cd`: the shell moves to the target. */
-  | Readonly<{ kind: "moves" } & Reached>
-  /** `pushd -n <target>`: the shell stays, but a later `popd` may land on
-   *  the target, so it is a directory the line may reach. */
-  | Readonly<{ kind: "stacks" } & Reached>
-  /** `env -C <target> cmd`: the shell stays; the launched command runs in the
-   *  target (its redirects are still opened where the shell is). */
-  | Readonly<{ kind: "launches"; target: string }>
-  /** A move the guard cannot place. `launched`: only the launched command
-   *  goes there (an unreadable launcher directory), not the shell.
-   *  `landings`: the targets the guard can name it may land on (a
-   *  runtime-built operand's bound spellings), every one of them a directory
-   *  the line may reach — never the only ones. */
-  | Readonly<{ kind: "unknown"; landings: readonly string[]; launched: boolean }>;
-
-const STAYS_STEP: DirectoryStep = Object.freeze({ kind: "stays" });
-
 /** Is a `cd` target bare and relative (`engine`), so the search path may resolve it? */
 const searchedTarget = (target: string): boolean => !isAbsolute(target) && !/^\.\.?(?:\/|$)/.test(target);
 
@@ -1085,36 +1067,40 @@ function landingsOf(operand: string | null, scope: PathScope): readonly string[]
     }))];
 }
 
-/** The step a segment's move makes in the walk. A line that may set
- *  `CDPATH` leaves every searched target unplaced. */
-function stepOf(move: DirectoryMove, scope: PathScope): DirectoryStep {
-  return match(move)
-    .returnType<DirectoryStep>()
-    .with({ kind: "stays" }, () => STAYS_STEP)
-    .with({ kind: "unknown" }, ({ via, operand }) => ({ kind: "unknown", landings: landingsOf(operand, scope), launched: via === "launcher" }))
-    .with({ kind: "moves", via: "launcher" }, ({ target }) => ({ kind: "launches", target }))
-    .with({ kind: "moves", via: P.union("builtin", "stack", "indirect") }, ({ via, target }) => {
-      const searched = searchedTarget(target);
-      if (searched && scope.shell.searchPathRebound) return { kind: "unknown", landings: [target], launched: false };
-      return { kind: via === "stack" ? "stacks" : "moves", target, searched };
-    })
+/**
+ * Can the walk not place where this move leads? An `unknown` move and a
+ * launcher directory with no target cannot be placed; nor can a placed bare
+ * relative target on a line that may set `CDPATH`, because the search path may
+ * resolve it anywhere. The walk then sends what follows everywhere.
+ */
+const unplaced = (move: DirectoryMove, scope: PathScope): boolean =>
+  match(move)
+    .with({ kind: "stays" }, () => false)
+    .with({ kind: "unknown" }, () => true)
+    .with({ kind: "launches" }, ({ target }) => target === null)
+    .with({ kind: "moves" }, ({ target }) => scope.shell.searchPathRebound && searchedTarget(target))
     .exhaustive();
-}
 
-/** The targets a step reaches: a placed one, or each named landing. */
-const reachedBy = (step: DirectoryStep): readonly Reached[] =>
-  match(step)
+/** The targets a move reaches: its placed target, or each landing its operand
+ *  may name (`landingsOf`) — every one a directory the line may reach, never
+ *  the only ones. A launcher's directory is never searched. `pushd -n` reaches
+ *  its target too: a later `popd` may land there. */
+const reachedBy = (move: DirectoryMove, scope: PathScope): readonly Reached[] =>
+  match(move)
     .returnType<readonly Reached[]>()
     .with({ kind: "stays" }, () => [])
-    .with({ kind: "moves" }, { kind: "stacks" }, ({ target, searched }) => [{ target, searched }])
-    .with({ kind: "launches" }, ({ target }) => [{ target, searched: false }])
-    .with({ kind: "unknown" }, ({ landings, launched }) =>
-      landings.map((target) => ({ target, searched: !launched && searchedTarget(target) })))
+    .with({ kind: "moves" }, ({ target }) => [{ target, searched: searchedTarget(target) }])
+    .with({ kind: "unknown" }, ({ operand }) =>
+      landingsOf(operand, scope).map((target) => ({ target, searched: searchedTarget(target) })))
+    .with({ kind: "launches", target: P.string }, ({ target }) => [{ target, searched: false }])
+    .with({ kind: "launches", target: null }, ({ operand }) =>
+      landingsOf(operand, scope).map((target) => ({ target, searched: false })))
     .exhaustive();
 
-/** A step that moves (or may move) the shell itself: none in a subshell does. */
-const movesShell = (step: DirectoryStep): boolean =>
-  step.kind === "moves" || step.kind === "stacks" || (step.kind === "unknown" && !step.launched);
+/** A move of the shell itself, or of its directory stack: in a subshell
+ *  (a pipeline, `&`) it moves nothing the line sees. A launcher's directory
+ *  never moves the shell. */
+const movesShell = (move: DirectoryMove): boolean => move.kind === "moves" || move.kind === "unknown";
 
 /** Every directory a placed target from `from` may land in: a bare relative
  *  target under each search-path entry, then under `from` itself (bash falls
@@ -1156,8 +1142,8 @@ const uniqueStates = (states: readonly DirectoryState[]): readonly DirectoryStat
 type LineDirectories = Readonly<{ everywhere: readonly string[]; cwdUnresolved: boolean; perSegment: readonly (readonly string[])[] }>;
 
 /**
- * Where each segment of a line runs, from each segment's step (`stepOf`, in
- * line order). `everywhere` is the starting set plus every destination a step
+ * Where each segment of a line runs, from each segment's placed move (in line
+ * order). `everywhere` is the starting set plus every destination a move
  * reaches, resolved against every directory known so far — sound for any
  * line. A line without compound syntax is then walked in order over
  * (directory, last status) states: a segment after `&&` runs only where the
@@ -1166,17 +1152,18 @@ type LineDirectories = Readonly<{ everywhere: readonly string[]; cwdUnresolved: 
  * fails leaves it. So `cd X && tsc -p .` checks `.` in X alone, while `cd X;
  * rm -rf .` and `cd X || rm -rf .` still check the starting directory. A `cd`
  * in a pipeline or behind `&` runs in a subshell and moves nothing; a move the
- * guard cannot place sends the next segment everywhere. A launcher's directory
- * (`env -C X cmd`) moves no state: the segment itself runs both where the
- * shell is (its redirects) and in X (the launched command). A line that may
+ * guard cannot place (`unplaced`) sends the next segment everywhere. `pushd -n`
+ * moves no state. A launcher's directory (`env -C X cmd`) moves no state either:
+ * the segment itself runs both where the shell is (its redirects) and in X (the
+ * launched command), or everywhere when X cannot be placed. A line that may
  * turn on lastpipe or physical `cd` is not walked (`LineShell`).
  */
-function lineDirectories(sites: readonly SegmentSite[], steps: readonly DirectoryStep[], scope: PathScope): LineDirectories {
+function lineDirectories(sites: readonly SegmentSite[], moves: readonly DirectoryMove[], scope: PathScope): LineDirectories {
   const known = new Set(scope.cwds);
   let cwdUnresolved = scope.cwdUnresolved;
-  for (const step of steps) {
-    if (step.kind === "unknown") cwdUnresolved = true;
-    for (const reached of reachedBy(step)) {
+  for (const move of moves) {
+    if (unplaced(move, scope)) cwdUnresolved = true;
+    for (const reached of reachedBy(move, scope)) {
       for (const base of [...known]) for (const destination of destinationsOf(base, reached, scope.cdSearchPath)) known.add(destination);
       if (isAbsolute(reached.target)) known.add(absoluteUnder("/", reached.target));
     }
@@ -1194,25 +1181,29 @@ function lineDirectories(sites: readonly SegmentSite[], steps: readonly Director
     const runs = states.filter(runsAfter);
     const skipped = states.filter((state) => !runsAfter(state));
     const subshell = site.opBefore === "|" || site.opAfter === "|" || site.opAfter === "&";
-    const stepped = steps[index] ?? STAYS_STEP;
-    const step = subshell && movesShell(stepped) ? STAYS_STEP : stepped;
+    const placed = moves[index] ?? STAYS;
+    const move = subshell && movesShell(placed) ? STAYS : placed;
     const ranFrom = (state: DirectoryState): readonly DirectoryState[] => {
-      const landed = match(step)
+      const landed = match(move)
         .returnType<readonly string[]>()
-        .with({ kind: "stays" }, { kind: "stacks" }, { kind: "launches" }, { kind: "unknown", launched: true }, () => [state.dir])
-        .with({ kind: "moves" }, (moves) => destinationsOf(state.dir, moves, scope.cdSearchPath))
-        .with({ kind: "unknown", launched: false }, () => everywhere)
+        .with({ kind: "stays" }, { kind: "launches" }, () => [state.dir])
+        .with({ kind: "unknown" }, () => everywhere)
+        .with({ kind: "moves" }, ({ via, target }) => {
+          if (unplaced(move, scope)) return everywhere;
+          return via === "stack" ? [state.dir] : destinationsOf(state.dir, { target, searched: searchedTarget(target) }, scope.cdSearchPath);
+        })
         .exhaustive();
       return [...landed.map((dir) => ({ dir, succeeded: true })), { dir: state.dir, succeeded: false }];
     };
     states = uniqueStates([...skipped, ...runs.flatMap(ranFrom)]);
     const shellDirectories = runs.map((state) => state.dir);
-    const launchedDirectories = match(step)
+    const launchedDirectories = match(move)
       .returnType<readonly string[]>()
-      .with({ kind: "launches" }, ({ target }) =>
+      .with({ kind: "launches", target: P.string }, ({ target }) =>
         shellDirectories.flatMap((dir) => destinationsOf(dir, { target, searched: false }, scope.cdSearchPath)))
-      .with({ kind: "unknown", launched: true }, () => everywhere)
-      .otherwise(() => []);
+      .with({ kind: "launches", target: null }, () => everywhere)
+      .with({ kind: "stays" }, { kind: "moves" }, { kind: "unknown" }, () => [])
+      .exhaustive();
     const directories = [...new Set([...shellDirectories, ...launchedDirectories])];
     return directories.length === 0 ? everywhere : directories;
   });
@@ -1221,28 +1212,29 @@ function lineDirectories(sites: readonly SegmentSite[], steps: readonly Director
 
 /** The scopes a parsed line's own segments are judged in: `everywhere`, the
  *  scope widened by every directory a move on the line may lead to, each
- *  segment's own scope (`lineDirectories`), and the move each segment makes
- *  (`directoryMove`). The ONE directory rule both judgments apply — the
- *  refusal walk and the verify-invocation collector read a fed script (`cd /b
- *  && bash run.sh`) in the same places. */
+ *  segment's own scope (`lineDirectories`), and where each segment's move
+ *  leads (its written move, placed with what the line binds: `placedMove`).
+ *  The ONE directory rule both judgments apply — the refusal walk and the
+ *  verify-invocation collector read a fed script (`cd /b && bash run.sh`) in
+ *  the same places. */
 type LineScopes = Readonly<{
   everywhere: PathScope;
   of: (site: SegmentSite) => PathScope;
   moveOf: (site: SegmentSite) => DirectoryMove;
 }>;
 
-function lineScopesOf(command: string, line: Extract<ParsedLine, { kind: "parsed" }>, depth: number, inherited: PathScope): LineScopes {
+function lineScopesOf(line: ParsedText, inherited: PathScope): LineScopes {
   const sites = line.chains.flat();
-  const scope = withLineShell(command, line, depth, inherited);
+  const scope = withLineShell(line, inherited);
   const bindings = authorityMoveBindings(scope);
-  const moves = sites.map((site) => directoryMove(site.segment, bindings));
-  const { everywhere: cwds, cwdUnresolved, perSegment } = lineDirectories(sites, moves.map((move) => stepOf(move, scope)), scope);
+  const moves = sites.map((site) => placedMove(site.move, bindings));
+  const { everywhere: cwds, cwdUnresolved, perSegment } = lineDirectories(sites, moves, scope);
   const everywhere: PathScope = { ...scope, cwds, cwdUnresolved };
   const scopes = new Map(sites.map((site, index) => [site, { scope: { ...everywhere, cwds: perSegment[index] ?? cwds }, move: moves[index] ?? STAYS }]));
   return {
     everywhere,
     of: (site) => scopes.get(site)?.scope ?? everywhere,
-    moveOf: (site) => scopes.get(site)?.move ?? directoryMove(site.segment, bindings),
+    moveOf: (site) => scopes.get(site)?.move ?? placedMove(site.move, bindings),
   };
 }
 
@@ -1538,31 +1530,42 @@ type SegmentSite = Readonly<{
   chain: readonly string[];
   index: number;
   command: SegmentCommand;
-  /** The programs the segment executes as shell text of their own. */
-  executed: ExecutedPrograms;
+  /** The directory move the segment's words write (`writtenMove`), read once
+   *  here: inertness reads its operand, and the walk and admission read where
+   *  it leads once the line's bindings place it (`lineScopesOf`). */
+  move: WrittenMove;
+  /** The programs the segment executes as shell text of their own, each
+   *  parsed one level deeper, and the argument words they are made of. */
+  executed: Readonly<{ programs: readonly ParsedLine[]; words: ReadonlySet<string> }>;
 }>;
 
 /**
  * One command line as both authority judgments read it — the refusal walk
- * (`judgeLine`) and the verify-invocation collector. The traversal is decided
- * HERE, once: which heredoc and substitution bodies execute as lines of their
- * own, how the line splits into pipe-chains once each substitution is replaced
- * by its opaque (runtime) output, the command each segment runs behind its
- * wrappers, and the programs it executes. The two judgments differ only in
- * what they conclude from it, so a grammar fix lands in both or in neither.
+ * (`judgeLine`) and the verify-invocation collector — and as the inertness
+ * check reads it (`moveOperandNames`). The traversal is decided HERE, once:
+ * which heredoc and substitution bodies execute as lines of their own, how the
+ * line splits into pipe-chains once each substitution is replaced by its
+ * opaque (runtime) output, the command each segment runs behind its wrappers,
+ * the move its words write, and the programs it executes. The judgments differ
+ * only in what they conclude from it, so a grammar fix lands in all or in none.
  *
- * Not recursive: each judgment recurses into `nestedBodies` and the executed
- * programs itself, at `depth + 1`, with its own scope.
+ * Parsed whole, once: every nested body and executed program is parsed here,
+ * one level deeper, and each reader folds the same tree with its own scope.
  */
 type ParsedLine =
-  | Readonly<{ kind: "blank" }>
+  | Readonly<{ kind: "blank"; text: string }>
   /** Nested past MAX_SUBSTITUTION_DEPTH: nobody's legitimate command. */
-  | Readonly<{ kind: "too-deep" }>
+  | Readonly<{ kind: "too-deep"; text: string }>
   | Readonly<{
       kind: "parsed";
+      /** The line as written. */
+      text: string;
+      /** How deep it is nested: the programs a segment is fed at judgment
+       *  (scripts, pipes, here-strings) are parsed one level deeper. */
+      depth: number;
       /** Executed heredoc bodies, then substitution bodies. Inert heredoc
        *  bodies are data and drop out. */
-      nestedBodies: readonly string[];
+      nested: readonly ParsedLine[];
       /** An unclosed span: the line cannot be parsed in full. */
       unparseable: boolean;
       /** The line with heredoc bodies stripped but substitutions NOT
@@ -1571,24 +1574,31 @@ type ParsedLine =
       chains: readonly (readonly SegmentSite[])[];
     }>;
 
-function parseLine(command: string, depth: number): ParsedLine {
-  if (command.trim() === "") return { kind: "blank" };
-  if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep" };
-  const heredocs = splitHeredocs(command);
+/** A line that parsed. */
+type ParsedText = Extract<ParsedLine, { kind: "parsed" }>;
+
+function parseLine(text: string, depth: number): ParsedLine {
+  if (text.trim() === "") return { kind: "blank", text };
+  if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep", text };
+  const heredocs = splitHeredocs(text);
   const substitutions = scanSubstitutions(heredocs.stripped, () => [OPAQUE_PART]);
   const placedChains = placedPipeChains(substitutions.rebuilt);
   const knownChains = knownViewOf(heredocs.stripped, placedChains);
+  const deeper = (program: string): ParsedLine => parseLine(program, depth + 1);
   return {
     kind: "parsed",
-    nestedBodies: [...heredocs.bodies, ...substitutions.bodies],
+    text,
+    depth,
+    nested: [...heredocs.bodies, ...substitutions.bodies].map(deeper),
     unparseable: heredocs.unparseable || substitutions.unclosed,
     unflattened: heredocs.stripped,
     chains: placedChains.map((placed, chainIndex) => {
-      const chain = placed.map(({ text }) => text);
+      const chain = placed.map(({ text: segment }) => segment);
       return placed.map(({ text: segment, opBefore, opAfter }, index): SegmentSite => {
         const command = segmentCommand(segment);
         const known = knownChains?.[chainIndex]?.[index] ?? segment;
-        return { segment, known, opBefore, opAfter, chain, index, command, executed: executedPrograms(command.head, command.args) };
+        const { programs, words } = executedPrograms(command.head, command.args);
+        return { segment, known, opBefore, opAfter, chain, index, command, move: writtenMove(segment), executed: { programs: programs.map(deeper), words } };
       });
     }),
   };
@@ -1622,15 +1632,14 @@ type SegmentJudgment =
   | Readonly<{ kind: "refused"; refusal: SubagentAuthorityRefusal }>
   | Readonly<{ kind: "judged"; facts: SegmentFacts }>;
 
-function judgeLine(command: string, context: SubagentAuthorityContext, scope: PathScope, depth: number): Judged {
-  const line = parseLine(command, depth);
+function judgeLine(line: ParsedLine, context: SubagentAuthorityContext, scope: PathScope): Judged {
   if (line.kind === "blank") return null;
-  if (line.kind === "too-deep") return refuseUnparseable(command);
+  if (line.kind === "too-deep") return refuseUnparseable(line.text);
 
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
-  const scopes = lineScopesOf(command, line, depth, scope);
-  for (const body of line.nestedBodies) {
-    const judged = judgeLine(body, context, scopes.everywhere, depth + 1);
+  const scopes = lineScopesOf(line, scope);
+  for (const body of line.nested) {
+    const judged = judgeLine(body, context, scopes.everywhere);
     if (judged !== null) return judged;
   }
 
@@ -1647,9 +1656,9 @@ function judgeLine(command: string, context: SubagentAuthorityContext, scope: Pa
     const facts: SegmentFacts[] = [];
     for (const site of chain) {
       const siteScope = scopes.of(site);
-      const fed = judgeFedPrograms(command, site, context, siteScope, depth);
+      const fed = judgeFedPrograms(line, site, context, siteScope);
       if (fed !== null) return fed;
-      const judged = judgeSegment(site, scopes.moveOf(site), context, siteScope, depth);
+      const judged = judgeSegment(site, scopes.moveOf(site), context, siteScope);
       if (judged.kind === "refused") return judged.refusal;
       facts.push(judged.facts);
     }
@@ -1670,22 +1679,22 @@ function judgeLine(command: string, context: SubagentAuthorityContext, scope: Pa
  *  interpreter code by its literal authority content, and an unreadable
  *  script by whether the LINE may concern authority at all. */
 function judgeFedPrograms(
-  line: string,
+  line: ParsedText,
   { segment, chain, index }: SegmentSite,
   context: SubagentAuthorityContext,
   scope: PathScope,
-  depth: number,
 ): Judged {
   for (const program of fedPrograms(chain, index, scope, context.filesystem)) {
     const judged = match(program)
       .returnType<Judged>()
-      .with({ kind: "shell" }, ({ text, from }) => judgeLine(text, context, from === "file" ? { ...scope, mode: "script" } : scope, depth + 1))
+      .with({ kind: "shell" }, ({ text, from }) =>
+        judgeLine(parseLine(text, line.depth + 1), context, from === "file" ? { ...scope, mode: "script" } : scope))
       .with({ kind: "code" }, ({ text, source }) => {
         const reason = codeAuthorityReason(text, context);
         return reason === null ? null : { rule: "interpreter-authority-code", segment, reason: `${source}: ${reason}` };
       })
       .with({ kind: "unreadable" }, ({ path, reason }) =>
-        lineMayConcernAuthority(line, scope) ? { rule: "unreadable-script", segment, path, reason } : null)
+        lineMayConcernAuthority(line.text, scope) ? { rule: "unreadable-script", segment, path, reason } : null)
       .exhaustive();
     if (judged !== null) return judged;
   }
@@ -1697,8 +1706,8 @@ function judgeFedPrograms(
 type SegmentCommand = Readonly<{ literalHead: string; head: string; args: readonly string[] }>;
 
 function segmentCommand(segment: string): SegmentCommand {
-  const analyzed = analyzeCommandHead(segment);
-  const resolved = analyzed === null ? null : resolvedInterpreter(analyzed.head, analyzed.args);
+  const analyzed = analyzeCommandHead(segment, "head-judgment");
+  const resolved = analyzed === null ? null : resolvedCommand(analyzed);
   return {
     literalHead: analyzed?.head ?? "",
     head: resolved?.head ?? analyzed?.head ?? "",
@@ -1711,10 +1720,9 @@ function judgeSegment(
   move: DirectoryMove,
   context: SubagentAuthorityContext,
   scope: PathScope,
-  depth: number,
 ): SegmentJudgment {
   for (const program of executed.programs) {
-    const judged = judgeLine(program, context, scope, depth + 1);
+    const judged = judgeLine(program, context, scope);
     if (judged !== null) return { kind: "refused", refusal: judged };
   }
 
@@ -1791,7 +1799,7 @@ function runsReadOnlyScript(
  * guard's no-opinion answer; every refusal names its rule and the segment.
  */
 export function decideSubagentAuthority(command: string, context: SubagentAuthorityContext): SubagentAuthorityDecision {
-  const refusal = judgeLine(command, context, pathScope(command, context), 0);
+  const refusal = judgeLine(parseLine(command, 0), context, pathScope(command, context));
   return refusal === null ? ALLOW : { kind: "refuse", refusal };
 }
 
@@ -1833,7 +1841,7 @@ function pathScope(command: string, context: SubagentAuthorityContext): PathScop
 export function authorityLineMoves(command: string, context: SubagentAuthorityContext): readonly DirectoryMove[] {
   const line = parseLine(command, 0);
   if (line.kind !== "parsed") return [];
-  const scopes = lineScopesOf(command, line, 0, pathScope(command, context));
+  const scopes = lineScopesOf(line, pathScope(command, context));
   return line.chains.flat().map(scopes.moveOf);
 }
 
@@ -1886,18 +1894,17 @@ const asFed = (found: readonly SecurityAuditVerifyInvocation[], source: string):
  *  the programs it is FED (scripts, pipes, here-strings, interpreter code) —
  *  collecting verify invocations. */
 function collectVerifyInvocations(
-  command: string,
+  line: ParsedLine,
   context: SubagentAuthorityContext,
   scope: PathScope,
-  depth: number,
 ): readonly SecurityAuditVerifyInvocation[] {
-  const line = parseLine(command, depth);
   if (line.kind === "blank") return [];
-  if (line.kind === "too-deep") return [{ kind: "unresolved", segment: command, reason: "nested too deeply to read" }];
+  if (line.kind === "too-deep") return [{ kind: "unresolved", segment: line.text, reason: "nested too deeply to read" }];
+  const { text: command } = line;
   // The line's segments run where its `cd`s lead, exactly as `judgeLine` reads them.
-  const scopes = lineScopesOf(command, line, depth, scope);
-  const found: SecurityAuditVerifyInvocation[] = line.nestedBodies
-    .flatMap((body) => collectVerifyInvocations(body, context, scopes.everywhere, depth + 1));
+  const scopes = lineScopesOf(line, scope);
+  const found: SecurityAuditVerifyInvocation[] = line.nested
+    .flatMap((body) => collectVerifyInvocations(body, context, scopes.everywhere));
   if (line.unparseable && /security-audit/.test(command)) {
     found.push({ kind: "unresolved", segment: command, reason: "the command cannot be parsed" });
   }
@@ -1908,7 +1915,8 @@ function collectVerifyInvocations(
       for (const program of fedPrograms(texts, index, lineScope, context.filesystem)) {
         found.push(...match(program)
           .returnType<readonly SecurityAuditVerifyInvocation[]>()
-          .with({ kind: "shell" }, ({ text, source }) => asFed(collectVerifyInvocations(text, context, lineScope, depth + 1), source))
+          .with({ kind: "shell" }, ({ text, source }) =>
+            asFed(collectVerifyInvocations(parseLine(text, line.depth + 1), context, lineScope), source))
           .with({ kind: "code" }, ({ text, source }) => /security-audit/.test(text) && /verify/.test(text)
             ? [{ kind: "unresolved", segment, reason: `${source} may import a verification run` }]
             : [])
@@ -1917,7 +1925,7 @@ function collectVerifyInvocations(
             : [])
           .exhaustive());
       }
-      for (const program of executed.programs) found.push(...collectVerifyInvocations(program, context, lineScope, depth + 1));
+      for (const program of executed.programs) found.push(...collectVerifyInvocations(program, context, lineScope));
       const invocation = verifyInvocationOf(segment, helperInvocation(context.helperOperations, head, args, "typed"));
       if (invocation !== null) found.push(invocation);
     }
@@ -1929,7 +1937,7 @@ function collectVerifyInvocations(
 export const securityAuditVerifyInvocations = (
   command: string,
   context: SubagentAuthorityContext,
-): readonly SecurityAuditVerifyInvocation[] => collectVerifyInvocations(command, context, pathScope(command, context), 0);
+): readonly SecurityAuditVerifyInvocation[] => collectVerifyInvocations(parseLine(command, 0), context, pathScope(command, context));
 
 /** The refusal text both harnesses show the subagent: the rule, the segment,
  *  and what to do instead. */

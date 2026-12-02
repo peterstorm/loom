@@ -132,7 +132,7 @@ describe("guard-state-file walker divergence net", () => {
         fc.array(fc.oneof(HEAD, QUOTED, SPAN, fc.constant(" "), fc.constant("<<"), fc.constant("'EOF'"), fc.constant("2>/dev/null")), { minLength: 1, maxLength: 8 }),
         (fragments) => {
           const text = fragments.join(" ");
-          const analyzed = analyzeCommandHead(text);
+          const analyzed = analyzeCommandHead(text, "head-judgment");
           if (analyzed === null) return;
           const { head } = analyzed;
           // The head is one WORD: no whitespace, no redirect operators (a
