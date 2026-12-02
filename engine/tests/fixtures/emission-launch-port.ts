@@ -155,13 +155,18 @@ export const launchResolveEnvelope = (
  * handshake: a fresh bridge over a bus advertising the installed launch port,
  * the launch staged, and its exact resolve envelope answered. Throws unless
  * staging succeeded and the bridge answered with exactly one emission-rpc
- * directive — the verifier tests read only what differs per test.
+ * directive — the verifier tests read only what differs per test. The batch
+ * is admitted at `admittedAt`, the revision the directive's readiness check
+ * expects the child to report, over a checkout that has not moved from it.
  */
-export const issuedLaunchDirective = (launch: PiEmissionLaunchExpectation): PiEmissionRpcDirective => {
+export const issuedLaunchDirective = (
+  launch: PiEmissionLaunchExpectation,
+  admittedAt: EngineRevision = FIXTURE_ADMISSION_REVISION,
+): PiEmissionRpcDirective => {
   const bus = new SynchronousEventBus();
   advertiseInstalledLaunchPort(bus);
-  const bridge = registerPiEmissionLaunchBridge(bus, steadyCheckout);
-  const staged = bridge.stage(admissionOf(launch), [launch]);
+  const bridge = registerPiEmissionLaunchBridge(bus, checkoutAt(admittedAt));
+  const staged = bridge.stage(admissionOf(launch, admittedAt), [launch]);
   if (!staged.ok) throw new Error(`the bridge refused to stage ${launch.toolCallId}: ${staged.reason}`);
   const replies: PiSubagentLaunchReply[] = [];
   bus.emit(LOOM_SUBAGENT_LAUNCH_CHANNEL, launchResolveEnvelope(launch, {
