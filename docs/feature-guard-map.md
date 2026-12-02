@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 648 src files / ~177.6k lines TS; `engine/tests/` holds 995 TS files / ~275.4k lines (fixtures and helpers included), of which 870 test files are executed (846 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 648 src files / ~177.9k lines TS; `engine/tests/` holds 996 TS files / ~275.9k lines (fixtures and helpers included), of which 871 test files are executed (847 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 141 docs incl. **112 ADRs** (index test-enforced) | — |
+| `docs/` | 142 docs incl. **113 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -98,9 +98,10 @@ cleanup helper. *(docs — verified against phase-init and the operations doc.)*
 spawn prompt that does not name it. The Wave review roster is **derived, never
 configured**: `waveTaskReviewRoster` answers the base five (`code-reviewer`,
 `silent-failure-hunter`, `pr-test-analyzer`, `type-design-analyzer`,
-`comment-analyzer`), plus `architecture-tech-lead` sixth when the Task's packets carry
-the owner map or the contract surface — each reason also rendered as a digest-bound
-packet section, so roster and packet cannot disagree.
+`comment-analyzer`), less `pr-test-analyzer` when the Task's review scope holds only
+documents (ADR-0114, `reviewedScopeClassOf`), plus `architecture-tech-lead` last when the
+Task's packets carry the owner map or the contract surface — each lens reason also
+rendered as a digest-bound packet section, so roster and packet cannot disagree.
 
 ### 3.3 Rules & the rules gate
 
@@ -653,6 +654,17 @@ acceptance, and reported per Task on stderr (`wave-gate-start-roster`). A narrow
 longer fits the derived roster widens to the whole roster — loudly, never silently. A carried
 Task (above) is never narrowed.
 
+A first review follows the same file classes (ADR-0114, loom#285): `reviewedFileClass`
+(`core/review-change.ts`) is the one classifier the Change Class and the derived roster both
+ask — a test file by the frozen Test-File Classification, then a document by suffix, else
+source (config included). `reviewedScopeClassOf` and `reviewChangeOf`
+(`core/wave-review-authority.ts`) are its only graph-bound callers, so both read the same frozen
+suffixes. A Task whose whole review scope is documents derives the base five without
+`pr-test-analyzer`; tests-only, source and mixed scopes keep all five. Every roster is the one
+ordered role table filtered by the reasons the Task holds. The Subject
+Digest, both carries and narrowing read that derived roster, so nothing else changes; a
+Review Run installed before the rule keeps its roster and settles as issued.
+
 ### 4.10 Acceptance Contracts and Skeletons
 
 A plan's `CT-N` declaration becomes **executable before implementation**:
@@ -698,7 +710,7 @@ For a plan-declared invariant **owned** by one function with sibling entry point
   workspace — each a named infrastructure result, never a kill and never a pass
   (ADR-0037);
 - the check is part of the completion-suite digest, and a Task touching an owned
-  family earns the `owner-map` packet section + the sixth reviewer + brief duties.
+  family earns the `owner-map` packet section + `architecture-tech-lead` + brief duties.
 
 *Why it works:* "the invariant holds" becomes "a generated matrix test imports the
 owner through every sibling, and every mutant of the owner's changed lines was
@@ -960,6 +972,7 @@ per-mechanism *why it works* and *what remains*.
 | 40 | A fresh start re-reviews every accepted Task | Succession carry by a Subject Digest sealed into the acceptance (ADR-0091, #225) | Carries only when the whole review subject is unchanged; `--fresh-review` opts out | Pre-digest acceptances reviewed in full once |
 | 41 | A test-row fix pays for a full re-implementation | Reopen scope: `reopen-task --needs tests` derives a tests-only Proof (ADR-0093, #234) | Implementation files unchanged is proven, not instructed; no cosmetic write can satisfy it | A graph that never names `--needs` is byte-identical |
 | 42 | A one-line comment fix re-issues five reviewers | Roster narrowing against the Review Basis (ADR-0094, #233) | Comment/doc/test classes issued only the roles they need; selection frozen into the registration | Unreadable or missing basis ⇒ full roster; JSX/TSX and non-C-family comments count as code |
+| 43 | A document-only Task is issued `pr-test-analyzer` on its first review | The derived roster follows the review scope's file classes (ADR-0114, #285) | One classifier shared with the Change Class; only `pr-test-analyzer` drops, and only for an all-document scope | Config and unrecognised files count as source; pre-rule acceptances of documents Tasks are re-reviewed once (Subject Digest drift) |
 
 ---
 
@@ -1001,8 +1014,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **870 executed test files / ~275.4k lines** — 846 under `engine/tests/` (995 TS files there
-  including fixtures and helpers; core 333 test files, handlers 194, pi 51,
+- **871 executed test files / ~275.9k lines** — 847 under `engine/tests/` (996 TS files there
+  including fixtures and helpers; core 334 test files, handlers 194, pi 51,
   linter 47, orchestration 40, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1011,7 +1024,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (112 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (113 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

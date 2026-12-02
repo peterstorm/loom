@@ -6,7 +6,11 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS, BASE_WAVE_REVIEW_AGENTS } from "../../src/core/agent-catalog-projections";
+import {
+  ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS,
+  BASE_WAVE_REVIEW_AGENTS,
+  DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS,
+} from "../../src/core/agent-catalog-projections";
 import { advisoryDisposition, anchorDigest } from "../../src/core/advisory-disposition";
 import { attributeFindings, reviewRunError } from "../../src/core/findings";
 import { parseRegisteredFacadeProgram } from "../../src/handlers/helpers/programs/registration";
@@ -456,6 +460,43 @@ describe("an advisory disposition recorded after an acceptance never breaks its 
     const added = findingFixture("code-reviewer-6", "advisory", "src/t1.ts");
     const graph = withTask({ ...advised(), advisory_dispositions: [disposition("dismissed", true)] }, "T1",
       (task) => ({ ...task, findings: [...(task.findings ?? []), added] }));
+    expect(succeed(graph).notCarried).toEqual([{ taskId: "T1", reason: { kind: "drift", fields: ["subject"] } }]);
+  });
+});
+
+describe("a documents Task's smaller roster carries like any other (ADR-0114)", () => {
+  /** A Wave of Tasks that each wrote one decision record, each accepted by `run.previous` under the roster it derives. */
+  function decisionRecordWave(): TaskGraph {
+    const unsealed = graphFixture(["T1", "T2", "T3", "T4", "T5", "T6"].map((id) => {
+      const file = `docs/adr/ADR-000${id.slice(1)}-a-decision.md`;
+      return taskFixture({ id, description: `${id} work`, agent: "adr-writer-agent", wave: 1, depends_on: [],
+        status: "implemented", proof: satisfiedProof([file]), file_list: [file], files_modified: [file],
+        spec_anchors: [], spec_contributions: [], test_result: { verdict: "trusted-pass" },
+        review_generation: 0, review_status: "passed", findings: [], critical_findings: [], advisory_findings: [] });
+    }));
+    return {
+      ...unsealed,
+      tasks: unsealed.tasks.map((task) => ({ ...task, accepted_review_authority: sealedAcceptance(unsealed, task) })),
+      retired_wave_review_runs: [PREVIOUS],
+    };
+  }
+
+  it("the Subject Digest binds the documents roster, so an unchanged Wave carries whole with it", () => {
+    const plan = succeed(decisionRecordWave());
+    expect(plan.notCarried).toEqual([]);
+    expect(plan.succession?.carry.carried.map(({ roster }) => roster))
+      .toEqual(Array.from({ length: 6 }, () => DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS));
+  });
+
+  it("an acceptance sealed under the base five before the rule does not carry: its Subject Digest names another roster", () => {
+    const wave = decisionRecordWave();
+    const graph = withTask(wave, "T1", (task) => {
+      const review = derivedWaveTaskReview(wave, 2, task);
+      if (review.kind !== "roster") throw new Error("T1 must be reviewed");
+      const bytes = observe(task);
+      const subject = waveTaskSubjectDigest(wave, task, { ...review, roster: BASE_WAVE_REVIEW_AGENTS }, V4, bytes);
+      return { ...task, accepted_review_authority: { ...task.accepted_review_authority!, subject_digest: acceptedSubjectDigest(subject, task) } };
+    });
     expect(succeed(graph).notCarried).toEqual([{ taskId: "T1", reason: { kind: "drift", fields: ["subject"] } }]);
   });
 });
