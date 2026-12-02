@@ -7,7 +7,9 @@
  * processing error rather than released under the wrong one.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import { engineRevisionOf } from "../../src/core/engine-revision-pin";
 import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -18,7 +20,7 @@ import {
   settleEmptyBatch,
 } from "../fixtures/held-spawn-batch";
 import { fsSessionRegistry } from "../../src/machine";
-import { issuedGrantTokens, type PiSubagentStopPorts } from "../../../pi/subagent-stop";
+import { dispatchPiSubagentStop, issuedGrantTokens, type PiSubagentStopPorts } from "../../../pi/subagent-stop";
 import { createPiParentSessions, type PiSpawnReservation } from "../../../pi/spawn-reservation";
 import { createTrustedReviewWitnesses } from "../../../pi/trusted-review-witness";
 import { piDurableClaimReleasePorts } from "../../../pi/spawn-claim-shell";
@@ -119,5 +121,73 @@ describe("issuedGrantTokens — each result slot's ledger address, read before t
     expect(issuedGrantTokens({ sessionId: owner, toolCallId }, parentSessions).size).toBe(0);
     parentSessions.runtimeFor(otherSession).issuedWriteGrants.set(toolCallId, Object.freeze([Object.freeze({ slot: 0, token: "a".repeat(64) })]));
     expect(issuedGrantTokens({ sessionId: owner, toolCallId }, parentSessions).size).toBe(0);
+  });
+});
+
+describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#226)", () => {
+  const ADMITTED = engineRevisionOf(`sha256:${"a".repeat(64)}`);
+  const MOVED = engineRevisionOf(`sha256:${"b".repeat(64)}`);
+  const refusalLine = "Loom subagent launch was refused: checkout moved: admitted at …";
+  const refusedResult = () => ({
+    agent: "code-reviewer",
+    task: "review",
+    exitCode: 1,
+    stopReason: "error",
+    errorMessage: refusalLine,
+    messages: [],
+  });
+
+  it("names the one cause once, before settlement removes the staged batch, in place of a guess per child", async () => {
+    const rosterIds = [agentIdOf("pi-refused-roster-0"), agentIdOf("pi-refused-roster-1")];
+    const parentSessions = await parentSessionsHoldingActive(owner, toolCallId, reviewerReservationNaming(owner, rosterIds, null));
+    const calls: string[] = [];
+    const refusal = Object.freeze({
+      move: Object.freeze({ kind: "checkout-moved" as const, admittedAt: ADMITTED, now: MOVED }),
+      slots: Object.freeze([{ kind: "parallel" as const, index: 0 }, { kind: "parallel" as const, index: 1 }]),
+    });
+    const ports: PiSubagentStopPorts = {
+      parentSessions,
+      emissionLaunchBridge: {
+        ...inertEmissionLaunchBridge,
+        dispatchRefusal: (_session, call) => {
+          calls.push(`dispatchRefusal:${call}`);
+          return refusal;
+        },
+        removeToolCall: (_session, call) => { calls.push(`removeToolCall:${call}`); },
+      },
+      reviewWitnesses: createTrustedReviewWitnesses(),
+      durableClaimReleases: piDurableClaimReleasePorts,
+    };
+    const stderr: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    try {
+      const response = await dispatchPiSubagentStop(
+        {
+          toolName: "subagent",
+          toolCallId,
+          input: {},
+          content: [],
+          details: { mode: "parallel", results: [refusedResult(), refusedResult()] },
+          isError: true,
+        } as unknown as ToolResultEvent,
+        { sessionManager: { getSessionId: () => owner } },
+        ports,
+      );
+      const text = JSON.stringify(response);
+      const headline = `Loom refused 2 of 2 children of this batch before launch: checkout moved: admitted at ${ADMITTED}, now ${MOVED} — /reload and resume`;
+      expect(text.split(headline)).toHaveLength(2);
+      expect(text).toContain("adopt-engine-revision");
+      // No per-child "absent or unusable", and no generic shared-fault guess.
+      expect(text).not.toContain("absent or unusable");
+      expect(stderr.join("")).not.toContain("slots in this batch failed");
+      expect(stderr.join("")).toContain("code-reviewer[1] was refused before launch for the batch's checkout move");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toEqual([`dispatchRefusal:${toolCallId}`, `removeToolCall:${toolCallId}`]);
+    expect(fsSessionRegistry.readActiveRoster(owner)).toEqual([]);
   });
 });

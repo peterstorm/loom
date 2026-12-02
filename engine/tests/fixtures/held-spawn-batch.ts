@@ -68,11 +68,12 @@ export async function parentSessionsHoldingActive(
   return parentSessions;
 }
 
-/** A launcher that is always available, stages everything, and removes
- *  nothing observable. */
+/** A launcher that is always available, stages everything, refuses no
+ *  child, and removes nothing observable. */
 export const inertEmissionLaunchBridge: PiEmissionLaunchBridge = Object.freeze({
   probe: () => ({ kind: "available" as const }),
   stage: () => ({ ok: true as const }),
+  dispatchRefusal: () => null,
   removeToolCall: () => undefined,
   removeSession: () => undefined,
 });

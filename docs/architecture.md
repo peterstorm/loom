@@ -234,6 +234,8 @@ It is orchestration authority: an Agent that could edit it could forge phase com
 
 **Runtime Revision (Pi).** The extension hashes `engine/src/`, `pi/`, and runtime package metadata when it loads. Mutating CLI routes hash the checkout again before dynamic import, while `StateManager` repeats the check immediately before any chmod/lock/write. A missing or unequal Runtime Revision refuses the operation with a `/reload`/restart diagnostic. Status remains available during skew. This prevents a fresh CLI writer from emitting state that the stale in-memory extension cannot parse.
 
+**Admission Revision (Pi).** A spawn batch is admitted once, at the loaded Runtime Revision, but its children start over minutes and each one loads the checkout. The staged batch therefore records that revision as its typed `admittedAt`. The launcher's resolve handshake, answered in the parent just before each child spawns, re-hashes the checkout through `core/checkout-move.ts`. After a move, that child and every later child of the batch are refused before launch with one Checkout Move, `checkout moved: admitted at X, now Y — /reload and resume`. Refused children are not captured or rejected, so they stay retriable ([ADR-0121](adr/ADR-0121-a-pi-batch-dispatches-only-at-its-admission-revision.md)).
+
 **Shape at initialization.** `cli.ts init-state` writes the State File before the first phase. Nobody authors it by hand.
 
 | Field | At `init-state` | Later |

@@ -3,16 +3,21 @@
  * synchronous event bus standing in for `pi.events`, a fake ExtensionAPI with
  * no event bus, the launcher's v2 capability advertisement, the admitted
  * launch expectation and resolve envelope the parent bridge
- * (`pi/emission-launch-bridge.ts`) exchanges with it, and the directive that
+ * (`pi/emission-launch-bridge.ts`) exchanges with it, the batch admission and
+ * checkout observer it stages and judges children by, and the directive that
  * exact handshake mints (`issuedLaunchDirective`).
  */
 
 import { resolve } from "node:path";
 import { renderEmissionDescriptor } from "../../src/core/issued-emission-capability";
+import { engineRevisionOf } from "../../src/core/engine-revision-pin";
+import type { EngineRevision } from "../../src/types";
 import {
   LOOM_SUBAGENT_LAUNCH_CHANNEL,
   registerPiEmissionLaunchBridge,
+  type PiCheckoutObserver,
   type PiEmissionLaunchExpectation,
+  type PiLaunchBatchAdmission,
   type PiSubagentLaunchReply,
   type PiSubagentLaunchSlot,
 } from "../../../pi/emission-launch-bridge";
@@ -78,6 +83,22 @@ export const advertiseInstalledLaunchPort = (events: SynchronousEventBus): (() =
     }
   });
 
+/** The Admission Revision every fixture batch is staged at. */
+export const FIXTURE_ADMISSION_REVISION: EngineRevision = engineRevisionOf(`sha256:${"e".repeat(64)}`);
+
+/** A checkout that hashes to `revision` at every child dispatch. */
+export const checkoutAt = (revision: EngineRevision): PiCheckoutObserver =>
+  () => Object.freeze({ kind: "observed" as const, revision });
+
+/** A checkout that never moves from the fixture Admission Revision. */
+export const steadyCheckout: PiCheckoutObserver = checkoutAt(FIXTURE_ADMISSION_REVISION);
+
+/** The admission of the batch `launch` belongs to. */
+export const admissionOf = (
+  launch: Pick<PiEmissionLaunchExpectation, "sessionId" | "toolCallId">,
+  admittedAt: EngineRevision = FIXTURE_ADMISSION_REVISION,
+): PiLaunchBatchAdmission => Object.freeze({ sessionId: launch.sessionId, toolCallId: launch.toolCallId, admittedAt });
+
 export const bridgeLaunchExpectation = (
   cell: RegistryCell,
   toolCallId: string,
@@ -102,7 +123,6 @@ export const bridgeLaunchExpectation = (
         model: "glm-5.3-flash-spark-tp2-v14",
       }),
     }),
-    revision: "sha256:installed-launch-runtime",
   });
 };
 
@@ -140,8 +160,8 @@ export const launchResolveEnvelope = (
 export const issuedLaunchDirective = (launch: PiEmissionLaunchExpectation): PiEmissionRpcDirective => {
   const bus = new SynchronousEventBus();
   advertiseInstalledLaunchPort(bus);
-  const bridge = registerPiEmissionLaunchBridge(bus);
-  const staged = bridge.stage([launch]);
+  const bridge = registerPiEmissionLaunchBridge(bus, steadyCheckout);
+  const staged = bridge.stage(admissionOf(launch), [launch]);
   if (!staged.ok) throw new Error(`the bridge refused to stage ${launch.toolCallId}: ${staged.reason}`);
   const replies: PiSubagentLaunchReply[] = [];
   bus.emit(LOOM_SUBAGENT_LAUNCH_CHANNEL, launchResolveEnvelope(launch, {

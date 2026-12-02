@@ -15,6 +15,7 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { value } from "../fixtures/parse-result";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { inertEmissionLaunchBridge, settleEmptyBatch } from "../fixtures/held-spawn-batch";
+import { FIXTURE_ADMISSION_REVISION } from "../fixtures/emission-launch-port";
 import { createRunDirectory } from "../../src/orchestration/run-directory-handle";
 import type { SessionRunBinding } from "../../src/orchestration/session-run-bindings";
 import { shutdownPiSession } from "../../../pi/session-shutdown";
@@ -130,7 +131,7 @@ const fakePorts = (
     },
     reviewWitnesses: options.reviewWitnesses ?? createTrustedReviewWitnesses(),
     durableClaimReleases: releases.durableClaimReleases,
-    runtimeRevision: "r".repeat(64),
+    admissionRevision: FIXTURE_ADMISSION_REVISION,
     graphExists: () => options.graphExists ?? false,
     enterGuard: () => undefined,
   };

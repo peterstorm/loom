@@ -17,9 +17,11 @@ import loomPiExtension from "../../../pi/extension";
 import {
   LOOM_SUBAGENT_LAUNCH_CHANNEL,
   registerPiEmissionLaunchBridge,
+  type PiCheckoutObserver,
   type PiEmissionLaunchExpectation,
   type PiSubagentLaunchEventBus,
 } from "../../../pi/emission-launch-bridge";
+import { engineRevisionOf } from "../../src/core/engine-revision-pin";
 import {
   LOOM_EMISSION_BINDING_ENV,
 } from "../../../pi/emission-tool";
@@ -33,8 +35,12 @@ import {
 import { sha256Hex } from "../../src/core/digest";
 import { JUDGE_V1_CELL, REVIEWER_V2_CELL } from "../fixtures/emission-registry-cells";
 import {
+  admissionOf,
   advertiseInstalledLaunchPort,
   bridgeLaunchExpectation,
+  checkoutAt,
+  FIXTURE_ADMISSION_REVISION,
+  steadyCheckout,
   issuedLaunchDirective,
   launchResolveEnvelope,
   NoEventBusFakePi,
@@ -49,7 +55,7 @@ const honestReadinessFor = (launch: PiEmissionLaunchExpectation): Readonly<Recor
   version: launch.expectation.binding.version,
   toolName: launch.expectation.binding.toolName,
   schemaDigest: launch.expectation.binding.schemaDigest,
-  revision: launch.revision,
+  revision: FIXTURE_ADMISSION_REVISION,
   active: true,
   childPid: 4242,
   registeredTools: [launch.expectation.binding.toolName],
@@ -87,11 +93,14 @@ const fakeReadinessClient = (
 
 describe("the parent emission adapter over the installed synchronous launch port", () => {
   it("keeps ordinary extension initialization available when the event bus is absent and reports the launcher unavailable", async () => {
-    const bridge = registerPiEmissionLaunchBridge(undefined);
+    const bridge = registerPiEmissionLaunchBridge(undefined, steadyCheckout);
     expect(bridge.probe()).toEqual({ kind: "unavailable", reason: "this Pi runtime exposes no extension event bus" });
-    expect(bridge.stage([
-      bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-no-event-bus", { kind: "single", index: 0 }),
-    ])).toEqual({
+    const launch = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-no-event-bus", { kind: "single", index: 0 });
+    // No launcher can start a child without a bus: a batch with no emission
+    // launches stages as nothing, one with them is refused.
+    expect(bridge.stage(admissionOf(launch), [])).toEqual({ ok: true });
+    expect(bridge.dispatchRefusal(launch.sessionId, launch.toolCallId)).toBeNull();
+    expect(bridge.stage(admissionOf(launch), [launch])).toEqual({
       ok: false,
       reason: "Emission launch unavailable: this Pi runtime exposes no extension event bus",
     });
@@ -110,7 +119,7 @@ describe("the parent emission adapter over the installed synchronous launch port
 
   it("fails its synchronous capability probe closed when the installed launcher is missing", () => {
     const bus = new SynchronousEventBus();
-    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, steadyCheckout);
     expect(bridge.probe()).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("does not advertise") });
   });
 
@@ -124,7 +133,7 @@ describe("the parent emission adapter over the installed synchronous launch port
       const probe = recordOf(event);
       if (probe?.["kind"] === "capability" && typeof probe["respond"] === "function") probe["respond"](reply);
     });
-    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, steadyCheckout);
     const probe = bridge.probe();
     expect(probe.kind).toBe("unavailable");
     if (probe.kind === "unavailable") {
@@ -140,7 +149,7 @@ describe("the parent emission adapter over the installed synchronous launch port
     bus.on(LOOM_SUBAGENT_LAUNCH_CHANNEL, (event) => {
       if (recordOf(event)?.["kind"] === "capability") throw new Error(`launcher capability crashed ${"x".repeat(10_000)}`);
     });
-    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, steadyCheckout);
     const probe = bridge.probe();
     expect(probe.kind).toBe("unavailable");
     if (probe.kind === "unavailable") {
@@ -153,7 +162,7 @@ describe("the parent emission adapter over the installed synchronous launch port
   it("binds single, parallel, and chain slots only on the exact call/slot/agent/cwd/route/task tuple", () => {
     const bus = new SynchronousEventBus();
     advertiseInstalledLaunchPort(bus);
-    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, steadyCheckout);
     expect(bridge.probe()).toEqual({ kind: "available" });
     advertiseInstalledLaunchPort(bus);
     expect(bridge.probe()).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("multiple launcher capabilities") });
@@ -166,7 +175,8 @@ describe("the parent emission adapter over the installed synchronous launch port
       bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-batch", { kind: "parallel", index: 1 }),
       bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-batch", { kind: "chain", index: 2 }),
     ] as const;
-    expect(bridge.stage(launches)).toEqual({ ok: true });
+    expect(bridge.stage(admissionOf(launches[0]), [launches[0]])).toEqual({ ok: true });
+    expect(bridge.stage(admissionOf(launches[1]), [launches[1], launches[2]])).toEqual({ ok: true });
 
     for (const launch of launches) {
       const wrongEnvelopes = [
@@ -212,10 +222,10 @@ describe("the parent emission adapter over the installed synchronous launch port
   it("consumes only the exact matched launch slot, rejecting replay without disturbing a parallel sibling", () => {
     const bus = new SynchronousEventBus();
     advertiseInstalledLaunchPort(bus);
-    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, steadyCheckout);
     const first = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-one-shot", { kind: "parallel", index: 0 });
     const sibling = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-one-shot", { kind: "parallel", index: 1 });
-    expect(bridge.stage([first, sibling])).toEqual({ ok: true });
+    expect(bridge.stage(admissionOf(first), [first, sibling])).toEqual({ ok: true });
 
     const wrongProbe = launchResolveEnvelope(first, { task: `${first.task}\nwrong probe` });
     bus.emit(LOOM_SUBAGENT_LAUNCH_CHANNEL, wrongProbe);
@@ -240,9 +250,9 @@ describe("the parent emission adapter over the installed synchronous launch port
   ] as const)("answers a $label resolve exactly once with the bounded malformed refusal, never an emission-rpc directive", ({ overrides }) => {
     const bus = new SynchronousEventBus();
     advertiseInstalledLaunchPort(bus);
-    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, steadyCheckout);
     const launch = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-malformed-resolve", { kind: "single", index: 0 });
-    expect(bridge.stage([launch])).toEqual({ ok: true });
+    expect(bridge.stage(admissionOf(launch), [launch])).toEqual({ ok: true });
 
     const envelope = launchResolveEnvelope(launch, overrides);
     expect(() => bus.emit(LOOM_SUBAGENT_LAUNCH_CHANNEL, envelope)).not.toThrow();
@@ -400,19 +410,154 @@ describe("the parent emission adapter over the installed synchronous launch port
   it("retains capabilities until exact tool-result/session cleanup, allowing a fresh retry after refusal", () => {
     const bus = new SynchronousEventBus();
     advertiseInstalledLaunchPort(bus);
-    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, steadyCheckout);
     const first = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-cleanup-a", { kind: "single", index: 0 });
     const sibling = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-cleanup-b", { kind: "single", index: 0 });
-    expect(bridge.stage([first, sibling])).toEqual({ ok: true });
-    expect(bridge.stage([first])).toMatchObject({ ok: false });
+    expect(bridge.stage(admissionOf(first), [first])).toEqual({ ok: true });
+    expect(bridge.stage(admissionOf(sibling), [sibling])).toEqual({ ok: true });
+    expect(bridge.stage(admissionOf(first), [first])).toMatchObject({ ok: false });
+
+    expect(bridge.stage(admissionOf(first), [])).toMatchObject({ ok: false, reason: expect.stringContaining("already staged") });
 
     bridge.removeToolCall(first.sessionId, first.toolCallId);
-    expect(bridge.stage([first])).toEqual({ ok: true });
+    expect(bridge.stage(admissionOf(first), [first])).toEqual({ ok: true });
     bridge.removeSession(first.sessionId);
     for (const launch of [first, sibling]) {
       const envelope = launchResolveEnvelope(launch);
       bus.emit(LOOM_SUBAGENT_LAUNCH_CHANNEL, envelope);
       expect(envelope["reply"]).toEqual({ kind: "not-admitted" });
     }
+  });
+});
+
+/**
+ * loom#226, tier 1: one run, one revision. The resolve handshake is where the
+ * parent sees each child of an admitted batch just before it starts, so the
+ * bridge judges every child there against the batch's Admission Revision.
+ */
+describe("the launcher port's dispatch guard", () => {
+  const MOVED = engineRevisionOf(`sha256:${"f".repeat(64)}`);
+
+  /** A checkout the test moves, counting each observation. */
+  const movableCheckout = () => {
+    const state = { revision: FIXTURE_ADMISSION_REVISION, observations: 0 };
+    const observe: PiCheckoutObserver = () => {
+      state.observations += 1;
+      return { kind: "observed", revision: state.revision };
+    };
+    return { state, observe };
+  };
+
+  const resolveSlot = (bus: SynchronousEventBus, launch: PiEmissionLaunchExpectation) => {
+    const envelope = launchResolveEnvelope(launch);
+    bus.emit(LOOM_SUBAGENT_LAUNCH_CHANNEL, envelope);
+    return envelope;
+  };
+
+  const checkoutMovedHeadline = `checkout moved: admitted at ${FIXTURE_ADMISSION_REVISION}, now ${MOVED} — /reload and resume`;
+
+  it("regression pin for #226: a chunk whose checkout moves after its first child refuses every later child with one cause", () => {
+    // Run wg-w1-20261117-a4, Wave 1 chunk 1: 8 children. The spec-check child
+    // starts before the parallel session's merge and captures; the 7 reviewer
+    // children start after it and used to load the moved checkout and die at
+    // readiness, each recorded as "absent or unusable".
+    const bus = new SynchronousEventBus();
+    advertiseInstalledLaunchPort(bus);
+    const checkout = movableCheckout();
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, checkout.observe);
+    const toolCallId = "tool-call-wg-w1-chunk-1";
+    const specCheck = bridgeLaunchExpectation(REVIEWER_V2_CELL, toolCallId, { kind: "parallel", index: 0 });
+    const reviewers = [1, 2, 3, 4, 5, 6, 7].map((index) =>
+      bridgeLaunchExpectation(REVIEWER_V2_CELL, toolCallId, { kind: "parallel", index }));
+    // The spec-check child carries no emission launch: only the reviewers stage one.
+    expect(bridge.stage(admissionOf(specCheck), reviewers)).toEqual({ ok: true });
+
+    expect(resolveSlot(bus, specCheck)["reply"]).toEqual({ kind: "not-admitted" });
+    expect(bridge.dispatchRefusal(specCheck.sessionId, toolCallId)).toBeNull();
+
+    checkout.state.revision = MOVED;
+    const replies = reviewers.map((reviewer) => resolveSlot(bus, reviewer));
+    for (const envelope of replies) {
+      expect(envelope["replyCount"]).toBe(1);
+      expect(envelope["reply"]).toMatchObject({ kind: "refused", reason: expect.stringContaining(checkoutMovedHeadline) });
+      expect(String((envelope["reply"] as { reason: string }).reason)).toContain("adopt-engine-revision");
+    }
+    expect(new Set(replies.map((envelope) => JSON.stringify(envelope["reply"])))).toHaveProperty("size", 1);
+    expect(bridge.dispatchRefusal(specCheck.sessionId, toolCallId)).toEqual({
+      move: { kind: "checkout-moved", admittedAt: FIXTURE_ADMISSION_REVISION, now: MOVED },
+      slots: reviewers.map(({ slot }) => slot),
+    });
+    // Observed once for the spec-check child and once for the first refusal; the
+    // batch's later children reuse its one cause.
+    expect(checkout.state.observations).toBe(2);
+  });
+
+  it("keeps the batch refused after the checkout moves back, and never mints a directive for a refused slot", () => {
+    const bus = new SynchronousEventBus();
+    advertiseInstalledLaunchPort(bus);
+    const checkout = movableCheckout();
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, checkout.observe);
+    const first = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-sticky", { kind: "parallel", index: 0 });
+    const second = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-sticky", { kind: "parallel", index: 1 });
+    expect(bridge.stage(admissionOf(first), [first, second])).toEqual({ ok: true });
+
+    checkout.state.revision = MOVED;
+    expect(resolveSlot(bus, first)["reply"]).toMatchObject({ kind: "refused" });
+    checkout.state.revision = FIXTURE_ADMISSION_REVISION;
+    expect(resolveSlot(bus, second)["reply"]).toMatchObject({ kind: "refused", reason: expect.stringContaining(checkoutMovedHeadline) });
+    // A refused slot's launch is gone: a replay is refused again, never admitted.
+    expect(resolveSlot(bus, first)["reply"]).toMatchObject({ kind: "refused" });
+    expect(bridge.dispatchRefusal(first.sessionId, first.toolCallId)?.slots).toEqual([first.slot, second.slot]);
+  });
+
+  it("refuses, fail closed, when the checkout cannot be hashed", () => {
+    const bus = new SynchronousEventBus();
+    advertiseInstalledLaunchPort(bus);
+    const bridge = registerPiEmissionLaunchBridge(
+      bus as PiSubagentLaunchEventBus,
+      () => ({ kind: "unreadable", cause: "ENOENT: engine/src/cli.ts" }),
+    );
+    const launch = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-unreadable", { kind: "single", index: 0 });
+    expect(bridge.stage(admissionOf(launch), [launch])).toEqual({ ok: true });
+    expect(resolveSlot(bus, launch)["reply"]).toMatchObject({
+      kind: "refused",
+      reason: expect.stringContaining(`checkout unreadable: admitted at ${FIXTURE_ADMISSION_REVISION}, the checkout could not be hashed (ENOENT: engine/src/cli.ts)`),
+    });
+    expect(bridge.dispatchRefusal(launch.sessionId, launch.toolCallId)?.move.kind).toBe("checkout-unreadable");
+  });
+
+  it("judges only batches Loom staged, and forgets a batch's refusal with the batch", () => {
+    const bus = new SynchronousEventBus();
+    advertiseInstalledLaunchPort(bus);
+    const checkout = movableCheckout();
+    checkout.state.revision = MOVED;
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, checkout.observe);
+    const unstaged = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-not-loom", { kind: "single", index: 0 });
+    expect(resolveSlot(bus, unstaged)["reply"]).toEqual({ kind: "not-admitted" });
+    expect(checkout.state.observations).toBe(0);
+
+    const staged = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-forgotten", { kind: "single", index: 0 });
+    expect(bridge.stage(admissionOf(staged), [])).toEqual({ ok: true });
+    expect(resolveSlot(bus, staged)["reply"]).toMatchObject({ kind: "refused" });
+    bridge.removeToolCall(staged.sessionId, staged.toolCallId);
+    expect(bridge.dispatchRefusal(staged.sessionId, staged.toolCallId)).toBeNull();
+  });
+
+  it("admits a child whose checkout still hashes to the Admission Revision and binds readiness to it", () => {
+    const bus = new SynchronousEventBus();
+    advertiseInstalledLaunchPort(bus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, checkoutAt(MOVED));
+    const launch = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-admitted-at-moved", { kind: "single", index: 0 });
+    // Admitted at MOVED, dispatched at MOVED: one revision, admitted.
+    expect(bridge.stage(admissionOf(launch, MOVED), [launch])).toEqual({ ok: true });
+    expect(resolveSlot(bus, launch)["reply"]).toMatchObject({ kind: "emission-rpc" });
+    expect(bridge.dispatchRefusal(launch.sessionId, launch.toolCallId)).toBeNull();
+  });
+
+  it("refuses a launch staged under another batch's tool call", () => {
+    const bridge = registerPiEmissionLaunchBridge(new SynchronousEventBus() as PiSubagentLaunchEventBus, steadyCheckout);
+    const launch = bridgeLaunchExpectation(REVIEWER_V2_CELL, "tool-call-own", { kind: "single", index: 0 });
+    expect(bridge.stage(admissionOf({ ...launch, toolCallId: "tool-call-other" }), [launch]))
+      .toMatchObject({ ok: false, reason: expect.stringContaining("does not belong to the staged batch") });
   });
 });

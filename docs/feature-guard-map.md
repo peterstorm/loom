@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 649 src files / ~178.3k lines TS; `engine/tests/` holds 997 TS files / ~276.3k lines (fixtures and helpers included), of which 872 test files are executed (848 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
+| `engine/` | The engine: 650 src files / ~178.4k lines TS; `engine/tests/` holds 999 TS files / ~276.8k lines (fixtures and helpers included), of which 874 test files are executed (850 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 40 modules / 13.9k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 143 docs incl. **114 ADRs** (index test-enforced) | — |
+| `docs/` | 144 docs incl. **115 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -170,8 +170,23 @@ Fail-closed on crash.
   them even when the handler swallowed the throw, and after a harness hook publishes them as
   notes (one per Agent, latest wins) that
   `surface-stop-check-notes` renders on the orchestrator's next Task/Agent result, with both
-  revisions and the exact adoption command. Pi is not redirected (#226, open); its refusals
-  reach the parent in the subagent tool result as processing errors.
+  revisions and the exact adoption command. Pi is not redirected; its refusals reach the
+  parent in the subagent tool result as processing errors.
+- **One run, one revision on Pi (#226, ADR-0121)** — Pi children load the plugin checkout
+  when they start, and a batch's launcher starts them over minutes, so a merge into the
+  checkout mid-batch used to kill every later child at readiness. Each of those children
+  was then terminally rejected as "absent or unusable", with no cause named. The staged
+  launch batch now records its **Admission Revision** (`admittedAt`, a typed
+  `EngineRevision`). The launcher's resolve handshake, which the parent answers for each
+  child just before it starts, re-hashes the checkout through `core/checkout-move.ts`. On
+  a difference it refuses that child and every later child of the batch with one
+  **Checkout Move** (`checkout moved: admitted at X, now Y — /reload and resume`, plus the
+  adoption recovery). Refused children are neither captured nor rejected: an
+  implementation attempt settles as unavailable, and an issued request keeps its
+  authority. Every other missing-slot rejection now carries what the launcher left at
+  the slot (`errorMessage`, `stopReason`, `exitCode`), and a batch rejected whole is named
+  once as a shared-infrastructure signature. Claude Code has no such gap: its admission
+  runs per Task call, and its hooks run the pinned engine.
 
 ### 4.2 The spawn gates (PreToolUse on `Task|Agent|subagent`)
 
@@ -818,7 +833,9 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
   before any Task prompt is delivered; the seam was proven by a frozen probe under
   `probes/emission-readiness/`); the batch's capabilities — staged launches, issued
   write grants, rewritten child prompts, bound review runs — live in one **claims
-  ledger** (`pi/spawn-claims.ts`) released by two orchestrators; **write grants** are
+  ledger** (`pi/spawn-claims.ts`) released by two orchestrators; every child of a
+  staged batch is dispatched only at the batch's **Admission Revision**, or refused
+  with its one **Checkout Move** (ADR-0121); **write grants** are
   one-time, scoped, and enforced per write; a child without a valid grant records no
   evidence and says so on stderr; `reserved-results.ts` treats a short return as
   missing, never as success.
@@ -1017,8 +1034,9 @@ per-mechanism *why it works* and *what remains*.
 Plus the **non-hook guards**: StateManager (mode/lock/rename/no-follow/Runtime
 Revision), RunDirHandle (anchoring/exclusivity), effect receipts, capture
 attestations, sandbox contract, coverage-ledger publication refusal, remediation
-exclusions, digest pins, route-reachability gate, emission readiness barrier, write
-grants, claims ledger, reserved-slot authority, stdin caps, ReDoS wrapper, decay
+exclusions, digest pins, route-reachability gate, emission readiness barrier, the Pi
+dispatch guard (Admission Revision, ADR-0121), write grants, claims ledger,
+reserved-slot authority, stdin caps, ReDoS wrapper, decay
 checks — plus, since the #201–#223 wave: the TaskGraph engine-revision pin, the
 per-repository runner lock, the restart carry plan, and the population-time
 roster-provability checks.
@@ -1027,8 +1045,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **872 executed test files / ~276.3k lines** — 848 under `engine/tests/` (997 TS files there
-  including fixtures and helpers; core 335 test files, handlers 194, pi 51,
+- **874 executed test files / ~276.8k lines** — 850 under `engine/tests/` (999 TS files there
+  including fixtures and helpers; core 336 test files, handlers 194, pi 52,
   linter 47, orchestration 40, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1037,7 +1055,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (114 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (115 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1527,7 +1545,7 @@ task-addition-operations, and the rest of the whitelisted-helper surface
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 720 ln); spawn machinery (spawn-{claims,
+extension.ts (registration shell, 730 ln); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, preparation, reservation}, reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission
 machinery (emission-{tool,readiness,readiness-gate,readiness-protocol,

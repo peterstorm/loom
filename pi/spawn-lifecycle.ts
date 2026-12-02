@@ -5,7 +5,9 @@
  * After `prepareSpawnBatch` admits a batch, this orchestrator reserves its
  * roster identities, task-graph pointer lease, request correlators, review
  * and spec-check authorities and write grants, injects the grants into the
- * child prompts, stages emission launches, registers task execution, and
+ * child prompts, stages the batch at the launcher port (its Admission
+ * Revision, which every child's dispatch is judged against, and its emission
+ * launches), registers task execution, and
  * records the reservation the `tool_result` side settles against. Every
  * capability it takes — the standalone review run it binds as current
  * included — is recorded in the batch's claims ledger (`pi/spawn-claims.ts`)
@@ -98,6 +100,7 @@ import {
 } from "./spawn-reservation";
 import type { SpawnBatchGraphAuthority } from "./spawn-preparation";
 import type { DomainResult } from "../engine/src/core/orchestration-contract/identity";
+import type { EngineRevision } from "../engine/src/types";
 
 /** A `tool_call` refusal in the shape Pi reads. */
 export type PiSpawnRefusal = Readonly<{ block: true; reason: string }>;
@@ -123,8 +126,10 @@ export type PiSpawnLifecyclePorts = Readonly<{
    *  `pi/spawn-claim-shell.ts`, in production) a refusal releases the
    *  session's grants, roster entries and lease by. */
   durableClaimReleases: (sessionId: PiSessionId) => DurableClaimReleasePorts;
-  /** The content-addressed runtime revision staged emission launches carry. */
-  runtimeRevision: string;
+  /** The batch's Admission Revision: the Runtime Revision the parent loaded and
+   *  admitted it at. Every child is dispatched only while the checkout still
+   *  hashes to it, and an emission-enabled child's readiness must report it. */
+  admissionRevision: EngineRevision;
   /** Fail-closed existence probe for the governing task graph. */
   graphExists: (path: string) => boolean;
   /** Names the lifecycle stage about to run, for fail-closed attribution. */
@@ -167,7 +172,7 @@ async function reserveFromLedger(
     emissionLaunchBridge,
     reviewWitnesses,
     durableClaimReleases,
-    runtimeRevision,
+    admissionRevision,
     graphExists,
     enterGuard,
   } = ports;
@@ -252,7 +257,7 @@ async function reserveFromLedger(
   let specCheckAuthority: PiSpecCheckAttemptAuthority | null = null;
   const releasePorts: SpawnClaimReleasePorts = Object.freeze({
     ...durableClaimReleases(safeSessionId),
-    removeEmissionLaunches: () => emissionLaunchBridge.removeToolCall(safeSessionId, toolCallId),
+    removeStagedLaunches: () => emissionLaunchBridge.removeToolCall(safeSessionId, toolCallId),
     restorePrompt: (slot: number, originalTask: string) => replacePiSpawnTask(event.input, slot, originalTask),
     retractWitnessRun: (binding: SessionRunBinding) => reviewWitnesses.retract(safeSessionId, binding),
   });
@@ -464,14 +469,17 @@ async function reserveFromLedger(
         task: finalTask,
         cwd: piSpawnCwd(event.input, state.slot, cwd),
         expectation,
-        revision: runtimeRevision,
       })];
     });
-    if (launchExpectations.length > 0) {
-      const staged = emissionLaunchBridge.stage(launchExpectations);
-      if (!staged.ok) throw new Error(staged.reason);
-      await claim({ kind: "emission-launches" });
-    }
+    // Every admitted batch is staged, with or without emission launches: the
+    // launcher port judges each of its children against the Admission
+    // Revision when the child is about to start (loom#226).
+    const staged = emissionLaunchBridge.stage(
+      Object.freeze({ sessionId: safeSessionId, toolCallId, admittedAt: admissionRevision }),
+      launchExpectations,
+    );
+    if (!staged.ok) throw new Error(staged.reason);
+    await claim({ kind: "staged-launches" });
   } catch (error) {
     const cleanupErrors = await rollbackLifecycle();
     return {

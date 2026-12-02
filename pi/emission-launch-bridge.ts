@@ -2,9 +2,18 @@
  * Installed subagent launcher port (AD-4 / FR-008 / FR-031).
  *
  * The synchronous request/reply bridge between this extension and the shared
- * normal subagent launcher: capability probing, staging of admitted
- * emission-enabled launches, the launcher's resolve handshake, and the
- * readiness verifier the launcher runs before any Task prompt. The verifier is
+ * normal subagent launcher: capability probing, staging of each admitted
+ * batch (its Admission Revision and its emission-enabled launches), the
+ * launcher's resolve handshake, and the readiness verifier the launcher runs
+ * before any Task prompt.
+ *
+ * The resolve handshake is the one point where the parent sees each child of a
+ * batch just before it starts, so it is also the batch's dispatch guard
+ * (loom#226, ADR-0121): every child of a staged batch is judged against the
+ * batch's Admission Revision by `judgeChildDispatch`, and a child whose
+ * checkout moved is refused with the batch's one Checkout Move before it can
+ * load another engine. The refusals are kept as data for settlement
+ * (`dispatchRefusal`), which leaves the refused slots retriable. The verifier is
  * RPC I/O plus response parsing only: its steps run in the one launcher order
  * of `pi/emission-readiness-sequence.ts`, and every child readiness and route
  * state it observes is decided by the pure gate in `pi/emission-readiness-gate.ts`, so
@@ -24,6 +33,14 @@ import {
 } from "../engine/src/core/orchestration-contract/identity";
 import type { ContextDigest } from "../engine/src/core/orchestration-contract";
 import type { IssuedEmissionBinding, IssuedEmissionBindingOf } from "../engine/src/core/emission-tool";
+import {
+  judgeChildDispatch,
+  renderCheckoutMove,
+  type CheckoutMove,
+  type CheckoutObservation,
+} from "../engine/src/core/checkout-move";
+import type { EngineRevision } from "../engine/src/types";
+import { LOOM_COMMANDS } from "../engine/src/utils/loom-package-root";
 import { EMISSION_READINESS_COMMAND, EMISSION_READINESS_ENTRY_TYPE } from "./emission-readiness-protocol";
 import type { EmissionStartupExpectation, ReadinessObservation, RouteObservation } from "./emission-readiness-gate";
 import {
@@ -97,7 +114,25 @@ export type PiEmissionLaunchExpectation = Readonly<{
   task: string;
   cwd: string;
   expectation: Extract<SpawnEmissionExpectation, { kind: "emission-enabled" }>;
-  revision: string;
+}>;
+
+/**
+ * One admitted batch, as the launcher port stages it: its tool call and its
+ * **Admission Revision**, the Runtime Revision the parent admitted it at.
+ * Every child of the batch is dispatched only while the checkout still hashes
+ * to it, and an emission-enabled child's readiness must report it.
+ */
+export type PiLaunchBatchAdmission = Readonly<{
+  sessionId: string;
+  toolCallId: string;
+  admittedAt: EngineRevision;
+}>;
+
+/** What a batch's dispatch guard refused: its one Checkout Move and every
+ *  slot refused for it, in refusal order. */
+export type PiBatchDispatchRefusal = Readonly<{
+  move: CheckoutMove;
+  slots: readonly PiSubagentLaunchSlot[];
 }>;
 
 type PiEmissionLaunchStage =
@@ -110,13 +145,21 @@ type PiEmissionLaunchAvailability =
 
 export type PiEmissionLaunchBridge = Readonly<{
   probe: () => PiEmissionLaunchAvailability;
-  stage: (expectations: readonly PiEmissionLaunchExpectation[]) => PiEmissionLaunchStage;
+  /** Stage one admitted batch: its Admission Revision and its
+   *  emission-enabled launches, each of which must belong to the batch. */
+  stage: (admission: PiLaunchBatchAdmission, launches: readonly PiEmissionLaunchExpectation[]) => PiEmissionLaunchStage;
+  /** What the batch's dispatch guard refused, or null when it refused no child. */
+  dispatchRefusal: (sessionId: string, toolCallId: string) => PiBatchDispatchRefusal | null;
   removeToolCall: (sessionId: string, toolCallId: string) => void;
   removeSession: (sessionId: string) => void;
 }>;
 
-const launchSlotKey = (sessionId: string, toolCallId: string, slot: PiSubagentLaunchSlot): string =>
-  `${sessionId}\u0000${toolCallId}\u0000${slot.kind}\u0000${slot.index}`;
+/** How the bridge observes the checkout a child about to start would load. */
+export type PiCheckoutObserver = () => CheckoutObservation;
+
+const batchKey = (sessionId: string, toolCallId: string): string => `${sessionId}\u0000${toolCallId}`;
+
+const slotKey = (slot: PiSubagentLaunchSlot): string => `${slot.kind}\u0000${slot.index}`;
 
 export const sameLaunchSlot = (left: PiSubagentLaunchSlot, right: PiSubagentLaunchSlot): boolean =>
   left.kind === right.kind && left.index === right.index;
@@ -354,10 +397,13 @@ const parseRouteState = (state: unknown): RouteObservation => {
   });
 };
 
-const startupExpectationOf = (launch: PiEmissionLaunchExpectation): EmissionStartupExpectation => Object.freeze({
+const startupExpectationOf = (
+  launch: PiEmissionLaunchExpectation,
+  admittedAt: EngineRevision,
+): EmissionStartupExpectation => Object.freeze({
   binding: launch.expectation.binding,
   contextDigest: launch.expectation.contextDigest,
-  revision: launch.revision,
+  revision: admittedAt,
   readinessCommand: EMISSION_READINESS_COMMAND,
   route: Object.freeze({
     kind: "issued-model" as const,
@@ -409,35 +455,136 @@ const verifierSteps = (client: PiSubagentReadinessClient): EmissionStartupSteps<
  */
 const readinessVerifier = (
   launch: PiEmissionLaunchExpectation,
+  admittedAt: EngineRevision,
 ): PiEmissionRpcDirective["verifyReadiness"] => async (client) => {
-  const run = await runEmissionStartupSequence(startupExpectationOf(launch), verifierSteps(client));
+  const run = await runEmissionStartupSequence(startupExpectationOf(launch, admittedAt), verifierSteps(client));
   if (!run.ok) return run.error;
   const decision = run.value.decision;
   return decision.kind === "open" ? Object.freeze({ ok: true as const }) : readinessRefusal(decision.message);
 };
 
+/** One staged batch: its Admission Revision, the emission launches not yet
+ *  resolved, and what its dispatch guard refused. */
+type StagedLaunchBatch = {
+  readonly sessionId: string;
+  readonly admittedAt: EngineRevision;
+  readonly launches: Map<string, PiEmissionLaunchExpectation>;
+  refusal: PiBatchDispatchRefusal | null;
+};
+
+/** The batch's launches, parsed against its admission: each belongs to the
+ *  batch's tool call and session, and no slot is staged twice. */
+const parseStagedLaunches = (
+  admission: PiLaunchBatchAdmission,
+  launches: readonly PiEmissionLaunchExpectation[],
+): DomainResult<Map<string, PiEmissionLaunchExpectation>, string> => {
+  const bySlot = new Map<string, PiEmissionLaunchExpectation>();
+  for (const launch of launches) {
+    const label = `${launch.toolCallId}/${launch.slot.kind}[${launch.slot.index}]`;
+    if (launch.sessionId !== admission.sessionId || launch.toolCallId !== admission.toolCallId) {
+      return failure(`emission launch ${label} does not belong to the staged batch ${admission.toolCallId}`);
+    }
+    const key = slotKey(launch.slot);
+    if (bySlot.has(key)) return failure(`emission launch capability already exists for ${label}`);
+    bySlot.set(key, Object.freeze(launch));
+  }
+  return success(bySlot);
+};
+
+/** The batch's refusal with `slot` added once, under the batch's one cause. */
+const withRefusedSlot = (
+  refusal: PiBatchDispatchRefusal | null,
+  move: CheckoutMove,
+  slot: PiSubagentLaunchSlot,
+): PiBatchDispatchRefusal => {
+  const slots = refusal?.slots ?? [];
+  return Object.freeze({
+    move,
+    slots: slots.some((refused) => sameLaunchSlot(refused, slot)) ? slots : Object.freeze([...slots, slot]),
+  });
+};
+
+/**
+ * The reply to one child of a staged batch, or `null` when the child is not
+ * admitted to emission (it carries no staged launch). One run, one revision:
+ * the child starts only while the checkout still hashes to the batch's
+ * Admission Revision, and a refused child leaves the batch's one cause for
+ * every child it has left. Consumes the child's staged launch either way.
+ */
+const resolveStagedChild = (
+  batch: StagedLaunchBatch,
+  request: PiSubagentLaunchResolveRequest,
+  observeCheckout: PiCheckoutObserver,
+): Exclude<PiSubagentLaunchReply, { kind: "not-admitted" }> | null => {
+  const key = slotKey(request.slot);
+  const verdict = judgeChildDispatch(
+    { admittedAt: batch.admittedAt, refusal: batch.refusal?.move ?? null },
+    observeCheckout,
+  );
+  if (verdict.kind === "refused") {
+    batch.refusal = withRefusedSlot(batch.refusal, verdict.move, request.slot);
+    batch.launches.delete(key);
+    return Object.freeze({
+      kind: "refused" as const,
+      reason: renderCheckoutMove(verdict.move, LOOM_COMMANDS.adoptEngineRevision),
+    });
+  }
+  const launch = batch.launches.get(key);
+  if (launch === undefined) return null;
+
+  const mismatch = launchRequestMismatch(request, launch);
+  if (mismatch !== null) {
+    return Object.freeze({
+      kind: "refused" as const,
+      reason: `staged emission launch ${request.toolCallId}/${request.slot.kind}[${request.slot.index}] does not match its issued ${mismatch}`,
+    });
+  }
+
+  batch.launches.delete(key);
+  return Object.freeze({
+    kind: "emission-rpc" as const,
+    directive: Object.freeze({
+      kind: "emission-rpc" as const,
+      bindingEnv: emissionBindingEnvironment(launch.expectation),
+      expectedProvider: launch.expectation.route.provider,
+      expectedModel: launch.expectation.route.model,
+      expectedToolName: launch.expectation.binding.toolName,
+      verifyReadiness: readinessVerifier(launch, batch.admittedAt),
+    }),
+  });
+};
+
 /** Register the synchronous request/reply adapter consumed by the installed
  * normal subagent launcher. The bridge owns no model process; it retains only
- * admitted, request-bound launch capabilities until result/shutdown cleanup. */
+ * admitted batches and their request-bound launch capabilities until
+ * result/shutdown cleanup, and judges every child of a staged batch against
+ * the batch's Admission Revision through `observeCheckout` before it starts. */
 export function registerPiEmissionLaunchBridge(
   events: PiSubagentLaunchEventBus | undefined,
+  observeCheckout: PiCheckoutObserver,
 ): PiEmissionLaunchBridge {
   if (events === undefined) {
+    // No launcher can start a child without an event bus to resolve over, so
+    // there is no dispatch to guard: a batch without emission launches stages
+    // as nothing, and one with them is refused as before.
     return Object.freeze({
       probe: (): PiEmissionLaunchAvailability => Object.freeze({
         kind: "unavailable" as const,
         reason: "this Pi runtime exposes no extension event bus",
       }),
-      stage: (): PiEmissionLaunchStage => Object.freeze({
-        ok: false as const,
-        reason: "Emission launch unavailable: this Pi runtime exposes no extension event bus",
-      }),
+      stage: (_admission, launches): PiEmissionLaunchStage => launches.length === 0
+        ? Object.freeze({ ok: true as const })
+        : Object.freeze({
+            ok: false as const,
+            reason: "Emission launch unavailable: this Pi runtime exposes no extension event bus",
+          }),
+      dispatchRefusal: (): PiBatchDispatchRefusal | null => null,
       removeToolCall: (): void => undefined,
       removeSession: (): void => undefined,
     });
   }
 
-  const pending = new Map<string, PiEmissionLaunchExpectation>();
+  const batches = new Map<string, StagedLaunchBatch>();
   events.on(LOOM_SUBAGENT_LAUNCH_CHANNEL, (raw) => {
     const parsed = parsePiSubagentLaunchResolveRequest(raw);
     if (parsed.kind === "silent") return;
@@ -452,31 +599,11 @@ export function registerPiEmissionLaunchBridge(
       return;
     }
     const request = parsed.request;
-    const key = launchSlotKey(request.sessionId, request.toolCallId, request.slot);
-    const launch = pending.get(key);
-    if (launch === undefined) return;
-
-    const mismatch = launchRequestMismatch(request, launch);
-    if (mismatch !== null) {
-      request.respond(Object.freeze({
-        kind: "refused" as const,
-        reason: `staged emission launch ${request.toolCallId}/${request.slot.kind}[${request.slot.index}] does not match its issued ${mismatch}`,
-      }));
-      return;
-    }
-
-    pending.delete(key);
-    request.respond(Object.freeze({
-      kind: "emission-rpc" as const,
-      directive: Object.freeze({
-        kind: "emission-rpc" as const,
-        bindingEnv: emissionBindingEnvironment(launch.expectation),
-        expectedProvider: launch.expectation.route.provider,
-        expectedModel: launch.expectation.route.model,
-        expectedToolName: launch.expectation.binding.toolName,
-        verifyReadiness: readinessVerifier(launch),
-      }),
-    }));
+    const batch = batches.get(batchKey(request.sessionId, request.toolCallId));
+    // A child of no batch Loom admitted is no Loom dispatch: not admitted.
+    if (batch === undefined) return;
+    const reply = resolveStagedChild(batch, request, observeCheckout);
+    if (reply !== null) request.respond(reply);
   });
 
   return Object.freeze({
@@ -517,34 +644,29 @@ export function registerPiEmissionLaunchBridge(
       }
       return Object.freeze({ kind: "available" as const });
     },
-    stage: (expectations): PiEmissionLaunchStage => {
-      const staged = new Set<string>();
-      for (const expectation of expectations) {
-        const key = launchSlotKey(expectation.sessionId, expectation.toolCallId, expectation.slot);
-        if (staged.has(key) || pending.has(key)) {
-          return Object.freeze({
-            ok: false as const,
-            reason: `emission launch capability already exists for ${expectation.toolCallId}/${expectation.slot.kind}[${expectation.slot.index}]`,
-          });
-        }
-        staged.add(key);
+    stage: (admission, launches): PiEmissionLaunchStage => {
+      const key = batchKey(admission.sessionId, admission.toolCallId);
+      if (batches.has(key)) {
+        return Object.freeze({ ok: false as const, reason: `launch batch ${admission.toolCallId} is already staged` });
       }
-      for (const expectation of expectations) {
-        pending.set(
-          launchSlotKey(expectation.sessionId, expectation.toolCallId, expectation.slot),
-          Object.freeze(expectation),
-        );
-      }
+      const parsed = parseStagedLaunches(admission, launches);
+      if (!parsed.ok) return Object.freeze({ ok: false as const, reason: parsed.error });
+      batches.set(key, {
+        sessionId: admission.sessionId,
+        admittedAt: admission.admittedAt,
+        launches: parsed.value,
+        refusal: null,
+      });
       return Object.freeze({ ok: true as const });
     },
+    dispatchRefusal: (sessionId, toolCallId): PiBatchDispatchRefusal | null =>
+      batches.get(batchKey(sessionId, toolCallId))?.refusal ?? null,
     removeToolCall: (sessionId, toolCallId): void => {
-      for (const [key, launch] of pending) {
-        if (launch.sessionId === sessionId && launch.toolCallId === toolCallId) pending.delete(key);
-      }
+      batches.delete(batchKey(sessionId, toolCallId));
     },
     removeSession: (sessionId): void => {
-      for (const [key, launch] of pending) {
-        if (launch.sessionId === sessionId) pending.delete(key);
+      for (const [key, batch] of batches) {
+        if (batch.sessionId === sessionId) batches.delete(key);
       }
     },
   });

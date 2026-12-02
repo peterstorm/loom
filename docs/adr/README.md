@@ -128,4 +128,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0112](ADR-0112-new-tests-are-observed-from-the-run-first.md) | New tests are observed from the run first | Accepted (2026-12-01) | — |
 | [ADR-0113](ADR-0113-the-shell-guards-judge-awk-cd-and-loops-by-what-they-write.md) | The shell guards judge awk, cd and loops by what they write | Accepted (2026-12-01) | amends ADR-0067 |
 | [ADR-0114](ADR-0114-a-first-reviews-roster-follows-what-the-tasks-scope-holds.md) | A first review's roster follows what the Task's scope holds | Accepted (2026-12-01) | amends ADR-0047, ADR-0069; extends ADR-0094 |
-| [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) | A pinned TaskGraph runs its materialized engine | Accepted (2026-12-01) | extends the engine revision pin (loom#198, Cause 4) |
+| [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) | A pinned TaskGraph runs its materialized engine | Accepted (2026-12-01) | extends the engine revision pin (loom#198, Cause 4); amended by ADR-0121 |
+| [ADR-0121](ADR-0121-a-pi-batch-dispatches-only-at-its-admission-revision.md) | A Pi batch dispatches only at its Admission Revision | Accepted (2026-12-02) | amends ADR-0115 |

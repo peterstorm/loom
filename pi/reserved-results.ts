@@ -17,7 +17,12 @@ import { stripNamespace } from "../engine/src/utils/strip-namespace";
 import { type TaskExecutionSpawn } from "../engine/src/core/validate-task-execution";
 import type { ImplementationAttemptAuthority } from "../engine/src/core/implementation-completion";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
-import { parsePiSubagentResults, type PiSubagentResultEntry } from "./subagent-result-batch";
+import {
+  parsePiSubagentResults,
+  renderPiLauncherSignal,
+  type PiLauncherSignal,
+  type PiSubagentResultEntry,
+} from "./subagent-result-batch";
 
 /**
  * The reservation fields the classification actually reads.
@@ -131,15 +136,24 @@ export function unrecordableMissingEvidenceDiagnostic(args: Readonly<{
     "no TaskGraph was active at spawn";
 }
 
+const NO_REFUSED_SLOTS: ReadonlySet<number> = new Set();
+
+/**
+ * Every reserved slot whose result is absent or does not answer for it, by
+ * category. A slot the batch's own dispatch guard refused before launch
+ * (`dispatchRefusedSlots`, loom#226) is never one of them: the parent knows
+ * why it has no result, and its attempt and request stay retriable.
+ */
 export function classifyMissingReservedResults<T extends ReservedResultItem>(
   items: readonly T[],
   rawResults: readonly unknown[],
   orchestrationRunBound: boolean,
+  dispatchRefusedSlots: ReadonlySet<number> = NO_REFUSED_SLOTS,
 ): MissingReservedResults<T> {
   const entries = parsePiSubagentResults(rawResults);
   const missing = (predicate: (item: T) => boolean): readonly MissingReservedResult<T>[] =>
     Object.freeze(items.flatMap((item, index) =>
-      predicate(item) && !returnedResultMatchesReservation(entries, index, item)
+      !dispatchRefusedSlots.has(index) && predicate(item) && !returnedResultMatchesReservation(entries, index, item)
         ? [Object.freeze({ item, index })]
         : []));
 
@@ -159,4 +173,50 @@ export function classifyMissingReservedResults<T extends ReservedResultItem>(
       item.kind !== "standalone" && item.agentType === "spec-check-invoker"),
     runResults: Object.freeze([]),
   });
+}
+
+/** The two diagnostics one absent or unusable request-bound result raises:
+ *  the processing error the parent reads, and the capture rejection the Run
+ *  Directory records. */
+export type MissingRunResultDiagnostics = Readonly<{ result: string; capture: string }>;
+
+const TERMINAL_MISSING_CLAUSE = "no typed pre-prompt outcome exists; terminal capture rejection";
+
+/**
+ * The missing/mismatched branch's diagnostics, carrying what the launcher left
+ * at the slot (loom#226): its cause line, stop reason and exit code, or that it
+ * left nothing. The #27 fix carried the same signals on the agent-failed
+ * branch; without them every infrastructure kill reads as an agent contract
+ * failure.
+ */
+export function missingRunResultDiagnostics(
+  index: number,
+  agentType: string,
+  signal: PiLauncherSignal,
+): MissingRunResultDiagnostics {
+  const launcher = renderPiLauncherSignal(signal);
+  const slot = `request-bound result ${index + 1} for ${agentType}`;
+  return Object.freeze({
+    result: `${slot} was absent or unusable (${launcher}); ${TERMINAL_MISSING_CLAUSE}`,
+    capture: `${slot} was missing or mismatched (${launcher}); ${TERMINAL_MISSING_CLAUSE}`,
+  });
+}
+
+/**
+ * Every reserved slot of a batch rejected as absent or unusable at once is a
+ * shared-infrastructure signature, invisible from inside any one slot's
+ * rejection: name it once, at batch level, with each distinct launcher cause.
+ * `null` below two slots, or when any reserved slot was not rejected this way:
+ * one slot is not a pattern, and a surviving sibling refutes it.
+ */
+export function allRunResultsRejectedNote(
+  rejected: readonly PiLauncherSignal[],
+  reservedSlots: number,
+): string | null {
+  if (reservedSlots < 2 || rejected.length !== reservedSlots) return null;
+  const causes = [...new Set(rejected.map(renderPiLauncherSignal))];
+  return `all ${reservedSlots} request-bound results in this batch were absent or unusable (${causes.join(" | ")}) — ` +
+    "every slot rejected at once is a shared-infrastructure signature (a plugin checkout that moved mid-batch, " +
+    `the launcher, the model endpoint), not ${reservedSlots} independent agent faults; ` +
+    "read the launcher cause before dispatching again, and after a checkout move /reload and resume";
 }

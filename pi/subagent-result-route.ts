@@ -8,6 +8,9 @@
  * observations lives here, over plain facts, so the ordering invariants the
  * dispatcher depends on are testable at one interface:
  *
+ * - a child the batch's dispatch guard refused before launch (a checkout
+ *   move, loom#226) is never captured or settled, and the batch names that one
+ *   cause once;
  * - a result whose agent contradicts its reserved slot is ignored before any
  *   capture;
  * - a proven pre-prompt emission startup refusal retains semantic capture
@@ -34,6 +37,7 @@ import { describeCaptureFailure, type CaptureOutcome } from "../engine/src/orche
 // move of a shared symbol fails a test instead of silently disarming Pi.
 import { isReviewAgent, PHASE_AGENT_MAP, IMPL_AGENTS } from "../engine/src/core/agent-catalog-projections";
 import type { TaskExecutionSpawn } from "../engine/src/core/validate-task-execution";
+import { renderCheckoutMove, type CheckoutMove } from "../engine/src/core/checkout-move";
 import type { Phase } from "../engine/src/types";
 
 /** One operator-visible stderr line (without its newline) and the processing
@@ -125,6 +129,33 @@ export function routeEmissionStartup(
     }
   }
 }
+
+/**
+ * A batch whose dispatch guard refused children before launch because the
+ * checkout moved (loom#226): one processing error for the whole batch, naming
+ * the one cause, how many children it refused and the recovery. The parent
+ * model reads it in place of one "absent or unusable" per killed child.
+ */
+export function checkoutMoveBatchNotice(
+  move: CheckoutMove,
+  refusedSlots: number,
+  reservedSlots: number,
+  adoptCommand: string,
+): PiResultNotice {
+  const diagnostic = `Loom refused ${refusedSlots} of ${reservedSlots} children of this batch before launch: ` +
+    renderCheckoutMove(move, adoptCommand);
+  return notice(`loom(pi): ${diagnostic}`, diagnostic);
+}
+
+/** One child the dispatch guard refused: its result is neither captured nor
+ *  applied, so its issued request keeps its authority (an implementation
+ *  attempt was released as unavailable, which spends no retry budget). The
+ *  batch's notice carries the cause; this line only names the slot. */
+export const dispatchRefusedSlotNotice = (agentType: string, resultIndex: number): PiResultNotice =>
+  notice(
+    `loom(pi): ${agentType}[${resultIndex}] was refused before launch for the batch's checkout move; ` +
+      "its result was not captured or applied, and its attempt and issued request stay retriable",
+  );
 
 /** Which named applier in `pi/subagent-result` settles a result. */
 export type PiResultApplier =

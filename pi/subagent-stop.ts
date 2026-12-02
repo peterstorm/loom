@@ -68,6 +68,7 @@ import {
 } from "./subagent-result";
 import {
   piAllSlotsFailedNote,
+  piLauncherSignal,
   piSilentStopNote,
   parsePiSubagentResults,
   piSubagentFailureSignals,
@@ -86,11 +87,14 @@ import {
   type PiResultOutcome,
 } from "./subagent-settlement";
 import {
+  allRunResultsRejectedNote,
   classifyMissingReservedResults,
+  missingRunResultDiagnostics,
   unrecordableMissingEvidenceDiagnostic,
 } from "./reserved-results";
 import { piSpawnRosterId } from "./tool-input";
-import type { PiEmissionLaunchBridge } from "./emission-launch-bridge";
+import type { PiBatchDispatchRefusal, PiEmissionLaunchBridge } from "./emission-launch-bridge";
+import { renderCheckoutMove } from "../engine/src/core/checkout-move";
 import {
   piIssuingRun,
   piResultAuthorityProblem,
@@ -110,6 +114,8 @@ import {
 } from "./spawn-claims";
 import { releaseHeldSpawnClaims, releaseOrphanedSpawnClaims } from "./spawn-claim-shell";
 import {
+  checkoutMoveBatchNotice,
+  dispatchRefusedSlotNotice,
   missingResultMarkersProblem,
   missingTaskGraphNotice,
   reservedAgentMismatch,
@@ -299,8 +305,17 @@ type PiStopBatch = Readonly<{
   /** Each spawn item's write-grant token, captured before settlement releases
    *  the grants: the parent reads each child's ledger epoch through it. */
   grantTokens: ReadonlyMap<number, string>;
+  /** What the batch's dispatch guard refused before launch (loom#226), read
+   *  from the launcher port before settlement removes the staged batch. Its
+   *  slots are never captured or reconciled as missing, and their attempts
+   *  and requests are left retriable. */
+  dispatchRefusal: PiBatchDispatchRefusal | null;
   notifyOperator: (line: string) => void;
 }>;
+
+/** The result indexes of the slots a batch's dispatch guard refused. */
+const dispatchRefusedSlots = (refusal: PiBatchDispatchRefusal | null): ReadonlySet<number> =>
+  new Set(refusal?.slots.map(({ index }) => index) ?? []);
 
 /** How one batch's reservation resolved against its owner. */
 type PiStopReservationResolution = Readonly<{
@@ -443,10 +458,16 @@ async function settleReservedImplementationCrash(
   }
 }
 
-/** Finalize every reserved implementation attempt the batch settles. */
+/**
+ * Finalize every reserved implementation attempt the batch settles. A slot
+ * the dispatch guard refused before launch settles as unavailable under the
+ * batch's checkout move: the reservation is released and no retry budget is
+ * spent, so the Task is dispatched again after /reload.
+ */
 async function finalizeReservedImplementations(
   reservation: OwnedPiSpawnReservation | undefined,
   entries: readonly PiSubagentResultEntry[],
+  dispatchRefusal: PiBatchDispatchRefusal | null,
 ): Promise<readonly string[]> {
   if (!reservation || !reservation.items.some((item) => item.kind === "implementation")) return [];
   let manager: StateManager | null;
@@ -514,12 +535,14 @@ async function finalizeReservedImplementations(
           logs.push(`retired completed/missing implementation reservation for ${item.taskId}`);
           continue;
         }
-        const failure = reservedImplementationFailure(
-          item.agentType,
-          item.taskId,
-          item.authority.taskId,
-          entries[index],
-        );
+        const failure = dispatchRefusal !== null && dispatchRefusedSlots(dispatchRefusal).has(index)
+          ? `${item.agentType} was refused before launch: ${renderCheckoutMove(dispatchRefusal.move, LOOM_COMMANDS.adoptEngineRevision)}`
+          : reservedImplementationFailure(
+              item.agentType,
+              item.taskId,
+              item.authority.taskId,
+              entries[index],
+            );
         if (failure === null) continue;
 
         const applied = settleUnavailableImplementation(state, item.authority, finalizedAt.value, failure);
@@ -558,12 +581,17 @@ async function finalizeReservedImplementations(
  * A reservation is the authoritative expected batch. Pi may return a shorter
  * or reordered results array after a child disappears. Reconcile every
  * gate-owned slot before any malformed-details early return so stale
- * review/spec evidence cannot remain authoritative.
+ * review/spec evidence cannot remain authoritative. A slot the batch's
+ * dispatch guard refused is not missing: the parent knows why it has no
+ * result, and it stays retriable. Each terminal rejection carries what the
+ * launcher left at its slot, and a batch rejected whole is named once as the
+ * shared-infrastructure signature it is (loom#226).
  */
 async function reconcileMissingReservedResults(
   reservation: OwnedPiSpawnReservation,
   rawResults: readonly unknown[],
   toolCallId: unknown,
+  dispatchRefusal: PiBatchDispatchRefusal | null,
 ): Promise<readonly string[]> {
   const processingErrors: string[] = [];
   const { reviews: missingReviews, specChecks: missingSpecChecks, runResults: missingRunResults } =
@@ -571,13 +599,20 @@ async function reconcileMissingReservedResults(
       reservation.items,
       rawResults,
       reservation.orchestrationRunBinding !== null,
+      dispatchRefusedSlots(dispatchRefusal),
     );
-  for (const { item, index } of missingRunResults) {
-    const diagnostic = "no typed pre-prompt outcome exists; terminal capture rejection";
-    const resultDiagnostic =
-      `request-bound result ${index + 1} for ${item.agentType} was absent or unusable; ${diagnostic}`;
-    const captureDiagnostic =
-      `request-bound result ${index + 1} for ${item.agentType} was missing or mismatched; ${diagnostic}`;
+  const rejectedRunResults = missingRunResults.map((missing) =>
+    Object.freeze({ ...missing, signal: piLauncherSignal(rawResults, missing.index) }));
+  const wholeBatchRejected = allRunResultsRejectedNote(
+    rejectedRunResults.map(({ signal }) => signal),
+    reservation.items.length,
+  );
+  if (wholeBatchRejected !== null) {
+    processingErrors.push(wholeBatchRejected);
+    process.stderr.write(`loom(pi): ${wholeBatchRejected}\n`);
+  }
+  for (const { item, index, signal } of rejectedRunResults) {
+    const { result: resultDiagnostic, capture: captureDiagnostic } = missingRunResultDiagnostics(index, item.agentType, signal);
     processingErrors.push(resultDiagnostic);
     process.stderr.write(`loom(pi): ${resultDiagnostic}\n`);
     const runBinding = reservation.orchestrationRunBinding;
@@ -737,6 +772,11 @@ async function processPiResult(
     if (notice !== null) processingErrors.push(...emitNotice(notice));
   };
   const agentType = stripNamespace(result.agent);
+  // A child the dispatch guard refused never ran: nothing it returned is
+  // evidence, and capturing or rejecting it would spend a retriable request.
+  if (dispatchRefusedSlots(batch.dispatchRefusal).has(resultIndex)) {
+    return record(dispatchRefusedSlotNotice(agentType, resultIndex));
+  }
   const reservedItem = reservation?.items[resultIndex];
   const markers = piTaskIdentity(result.task, `Pi result ${resultIndex + 1}/${agentType}`);
   // Without a reservation, only the session's own bindings can name the run:
@@ -987,9 +1027,11 @@ async function settleBatchResults(
     process.stderr.write(`loom(pi): ${diagnostic}\n`);
   }
   const authorizedEntries = reservation ? entries.slice(0, reservation.items.length) : entries;
-  const allSlotsFailed = piAllSlotsFailedNote(
-    authorizedEntries.flatMap((entry) => (entry.ok ? [entry.result] : [])),
-  );
+  // A batch its dispatch guard refused already names its one cause; the
+  // generic shared-fault guess would only blur it.
+  const allSlotsFailed = batch.dispatchRefusal === null
+    ? piAllSlotsFailedNote(authorizedEntries.flatMap((entry) => (entry.ok ? [entry.result] : [])))
+    : null;
   if (allSlotsFailed !== null) process.stderr.write(`loom(pi): ${allSlotsFailed}\n`);
   for (const [resultIndex, entry] of authorizedEntries.entries()) {
     // A malformed element keeps its slot rather than shifting the ones after
@@ -1073,6 +1115,10 @@ export async function dispatchPiSubagentStop(
   const { parentSessions, emissionLaunchBridge, reviewWitnesses, durableClaimReleases } = ports;
   const toolCallId = (event as { toolCallId?: unknown }).toolCallId;
   const rawSessionId = ctx.sessionManager.getSessionId() ?? "";
+  // What the dispatch guard refused is read before the staged batch is removed.
+  const dispatchRefusal = typeof toolCallId === "string"
+    ? emissionLaunchBridge.dispatchRefusal(rawSessionId, toolCallId)
+    : null;
   if (typeof toolCallId === "string") emissionLaunchBridge.removeToolCall(rawSessionId, toolCallId);
   const resultSessionId = parseSessionId(rawSessionId);
   const owner = typeof toolCallId === "string" && resultSessionId !== null
@@ -1087,9 +1133,18 @@ export async function dispatchPiSubagentStop(
     parentSessions,
     durableClaimReleases,
     grantTokens: issuedGrantTokens(owner, parentSessions),
+    dispatchRefusal,
     notifyOperator: ports.notifyOperator ?? piStderrNote,
   });
   const processingErrors: string[] = [
+    // One run, one revision: the batch's one named cause leads, in place of a
+    // diagnosis per refused child.
+    ...(dispatchRefusal === null ? [] : emitNotice(checkoutMoveBatchNotice(
+      dispatchRefusal.move,
+      dispatchRefusal.slots.length,
+      resolved.reservation?.items.length ?? dispatchRefusal.slots.length,
+      LOOM_COMMANDS.adoptEngineRevision,
+    ))),
     ...(resolved.resolutionFailure === null ? [] : [resolved.resolutionFailure]),
     ...await releaseSettledClaims(batch, withoutPointerLease),
   ];
@@ -1105,7 +1160,7 @@ export async function dispatchPiSubagentStop(
   // and exact returned Task identity have both parsed.
   const entries = parsePiSubagentResults(rawResults);
   if (!spawnedWithoutTaskGraph(reservation)) {
-    processingErrors.push(...await finalizeReservedImplementations(reservation, entries));
+    processingErrors.push(...await finalizeReservedImplementations(reservation, entries, dispatchRefusal));
   }
   // Silent-stop observability: an exit-0 result with no assistant text is the
   // failure mode the appliers cannot name — they parse the empty transcript
@@ -1120,7 +1175,7 @@ export async function dispatchPiSubagentStop(
   }
 
   if (reservation) {
-    processingErrors.push(...await reconcileMissingReservedResults(reservation, rawResults, toolCallId));
+    processingErrors.push(...await reconcileMissingReservedResults(reservation, rawResults, toolCallId, dispatchRefusal));
   }
 
   // Shape guard: a pi version drifting details.results away from an array

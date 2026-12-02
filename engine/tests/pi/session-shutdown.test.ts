@@ -59,6 +59,7 @@ const unused = (port: string) => (): never => {
 const failingBridge = (removed: string[]): PiEmissionLaunchBridge => ({
   probe: unused("probe"),
   stage: unused("stage"),
+  dispatchRefusal: unused("dispatchRefusal"),
   removeToolCall: unused("removeToolCall"),
   removeSession: (sessionId) => {
     removed.push(sessionId);
