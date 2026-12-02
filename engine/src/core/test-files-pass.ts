@@ -139,9 +139,12 @@ function fileGap(run: QualifyingRun, file: string): TestFileGap | null {
   if (results.some(({ collectionError }) => collectionError)) return Object.freeze({ kind: "test-file-collection-error", run: run.ref, file });
   const failed = results.reduce((sum, result) => sum + result.failed, 0);
   if (failed > 0) return Object.freeze({ kind: "test-file-failed", run: run.ref, file, failed });
-  const ran = results.reduce((sum, { executed, skipped }) => sum + executed - skipped, 0);
-  return ran >= 1 ? null : Object.freeze({ kind: "test-file-ran-no-tests", run: run.ref, file });
+  return ranTestcases(results) >= 1 ? null : Object.freeze({ kind: "test-file-ran-no-tests", run: run.ref, file });
 }
+
+/** How many of one test file's testcases ran (executed, not skipped), over its attributed results. */
+export const ranTestcases = (results: readonly TestFileResult[]): number =>
+  results.reduce((sum, { executed, skipped }) => sum + executed - skipped, 0);
 
 /** Why one run is no pass of the scope's test files, or null when it is one. */
 function runGap(run: QualifyingRun, scopeTestFiles: readonly string[]): JudgedTestFilesPassGap | null {
@@ -153,6 +156,48 @@ function runGap(run: QualifyingRun, scopeTestFiles: readonly string[]): JudgedTe
 }
 
 const unproven = (gap: JudgedTestFilesPassGap): TestFilesPassObservation => Object.freeze({ kind: "unproven", gap });
+
+/** The qualifying runs after the epoch's last scope test-file write, each with its gap (null when it passed). */
+type JudgedEpoch = Readonly<{
+  epoch: EpochReading;
+  after: number;
+  judged: readonly Readonly<{ run: QualifyingRun; gap: JudgedTestFilesPassGap | null }>[];
+}>;
+
+function judgeEpoch(
+  events: readonly Evidence[],
+  scopeTestFiles: readonly string[],
+  repositoryRoot: string,
+  policy: TestEvidencePolicy,
+): JudgedEpoch {
+  const epoch = readEpoch(events, scopeTestFiles, repositoryRoot, policy);
+  const after = epoch.lastTestWrite?.index ?? -1;
+  const judged = epoch.qualifyingRuns
+    .filter((run) => run.ref.index > after)
+    .map((run) => Object.freeze({ run, gap: runGap(run, scopeTestFiles) }));
+  return Object.freeze({ epoch, after, judged: Object.freeze(judged) });
+}
+
+/** The run `judgeTestFilesPass` finds passing, with every scope test file's attributed results. */
+export type PassingTestFilesRun = Readonly<{
+  ref: RunRef;
+  results: ReadonlyMap<string, readonly TestFileResult[]>;
+}>;
+
+/**
+ * The run that makes `judgeTestFilesPass` pass, with the results it judged,
+ * or null when that judge finds none: every scope test file has at least one
+ * testcase that ran (`ranTestcases`), none failed and none hit a collection
+ * error, and the runner exited 0.
+ */
+export function passingTestFilesRun(
+  events: readonly Evidence[],
+  scopeTestFiles: readonly string[],
+  repositoryRoot: string,
+  policy: TestEvidencePolicy,
+): PassingTestFilesRun | null {
+  return judgeEpoch(events, scopeTestFiles, repositoryRoot, policy).judged.find(({ gap }) => gap === null)?.run ?? null;
+}
 
 /**
  * Judge test-files-pass over one epoch's ordered events, for a tests-only
@@ -173,14 +218,10 @@ export function judgeTestFilesPass(
   untrustedEvidence: boolean,
   policy: TestEvidencePolicy,
 ): TestFilesPassObservation {
-  const epoch = readEpoch(events, scopeTestFiles, repositoryRoot, policy);
-  const after = epoch.lastTestWrite?.index ?? -1;
-  const judged = epoch.qualifyingRuns
-    .filter((run) => run.ref.index > after)
-    .map((run) => ({ run: run.ref, gap: runGap(run, scopeTestFiles) }));
+  const { epoch, after, judged } = judgeEpoch(events, scopeTestFiles, repositoryRoot, policy);
   const passing = judged.find(({ gap }) => gap === null);
   if (passing !== undefined) {
-    return Object.freeze({ kind: "passed", run: passing.run, lastTestWrite: epoch.lastTestWrite?.path ?? null });
+    return Object.freeze({ kind: "passed", run: passing.run.ref, lastTestWrite: epoch.lastTestWrite?.path ?? null });
   }
   const lastGap = judged.at(-1)?.gap;
   if (lastGap !== undefined && lastGap !== null) return unproven(lastGap);

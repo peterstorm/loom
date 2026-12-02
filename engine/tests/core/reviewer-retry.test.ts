@@ -13,6 +13,7 @@ import {
   standaloneRetryAppendixFrame,
   WAVE_RETRY_FIXED_TAIL,
   WAVE_RETRY_PREAMBLE,
+  WAVE_REVIEWER_RETRY_REASON_BYTES,
   waveRetryDiagnostic,
   waveRetryDiagnosticFrame,
   waveReviewerRetryAppendixFrame,
@@ -49,6 +50,28 @@ describe("waveRetryDiagnostic ↔ parseWaveRetryDiagnosticSection", () => {
       // dispatch equality needs, and the bound without a separate length check.
       expect(frameText(waveRetryDiagnosticFrame(2), parsed.reason)).toBe(diagnostic);
     }));
+  });
+
+  it("keeps a current Wave reason up to its 8 KiB budget, so a refused attempt's findings note reaches the retry whole (ADR-0110)", () => {
+    const escaped = (text: string) => new TextEncoder().encode(JSON.stringify(text).slice(1, -1)).byteLength;
+    const reason = `${"r".repeat(3000)}\n\nThe refused attempt also reported 1 finding(s) (1 critical)\n${"n".repeat(4000)}`;
+    expect(escaped(reason)).toBeLessThanOrEqual(WAVE_REVIEWER_RETRY_REASON_BYTES);
+    expect(parseWaveRetryDiagnosticSection(bytes(waveRetryDiagnostic(reason, 2)), 2)).toEqual({ ok: true, reason });
+    const over = "x".repeat(WAVE_REVIEWER_RETRY_REASON_BYTES + 10);
+    expect(parseWaveRetryDiagnosticSection(bytes(waveRetryDiagnostic(over, 2)), 2))
+      .toEqual({ ok: true, reason: "x".repeat(WAVE_REVIEWER_RETRY_REASON_BYTES) });
+  });
+
+  it("still reads a section an earlier engine bounded at 2048 bytes as canonical", () => {
+    const legacy = `${WAVE_RETRY_PREAMBLE}${JSON.stringify("y".repeat(2048))}${waveRetryDiagnosticFrame(2).after}`;
+    expect(parseWaveRetryDiagnosticSection(bytes(legacy), 2)).toEqual({ ok: true, reason: "y".repeat(2048) });
+  });
+
+  it("leaves every other retry frame at its 2048-byte bound", () => {
+    const long = "z".repeat(5000);
+    for (const frame of [specCheckRetryAppendixFrame(), securityVerifierRetryAppendixFrame()]) {
+      expect(frame.encode(long)).toBe(JSON.stringify("z".repeat(2048)));
+    }
   });
 
   it("refuses a diagnostic rendered for the other protocol version", () => {

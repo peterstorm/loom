@@ -193,6 +193,8 @@ timeout and infrastructure runs against a git fixture.
 - Collection errors are recognized by a heuristic (`name === classname`). A runner that reports
   collection failures in another shape could make an import-breaking mutant read as `killed` instead of
   `invalid`. The rule is shared with I6, so both gates would be wrong in the same way and would be fixed
-  in one place.
+  in one place. ADR-0111 narrowed it there: a file-level entry (an empty name, or the name of its own
+  classname) is a collection error only when it reports a failure, and a matrix test that shows only
+  Surefire class-level errors is `matrix-test-not-collected`.
 - Attribution passes a `null` repository root, so a runner that writes absolute classnames is always
   `matrix-test-not-collected` until it reports repository-relative or runner-cwd-relative paths.

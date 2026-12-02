@@ -16,6 +16,8 @@ import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from ".
 import { VERIFICATION_RESULT_KIND } from "./security-verification";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
 import { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
+import { escapedPrefix } from "./json-escaped-bytes";
+import { REFUSAL_DIAGNOSTIC_BYTES, REJECTED_ATTEMPT_NOTE_BYTES } from "./rejected-attempt-findings";
 
 export { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
 
@@ -224,23 +226,29 @@ export const WAVE_RETRY_FIXED_TAIL = [
 
 const CURRENT_WAVE_RETRY_TAIL = REVIEWER_EXTRACTION_RETRY_INSTRUCTION;
 
+/** A retry reason's escaped-byte budget everywhere but the current Wave reviewer retry. */
+const RETRY_REASON_BYTES = 2048;
+
+/**
+ * A current Wave reviewer retry reason's escaped-byte budget (ADR-0110): the
+ * refusal's diagnostic budget plus the refused attempt's findings note budget,
+ * each bounded on its own (`refusalDiagnostic`), so the retry hears every
+ * finding the refused attempt reported and the note is never what this bound
+ * cuts. Defined as their sum, so neither part can grow past it. A section an
+ * earlier engine bounded at 2048 bytes is still canonical: its decoded reason
+ * re-encodes to the same bytes.
+ */
+export const WAVE_REVIEWER_RETRY_REASON_BYTES = REFUSAL_DIAGNOSTIC_BYTES + REJECTED_ATTEMPT_NOTE_BYTES;
+
 /** The bounded JSON escape of a retry reason: raw characters are admitted
- *  while their escape fits the 2048-byte budget, then the collected prefix is
- *  encoded whole. The stored bytes are therefore ALWAYS one valid JSON string
- *  — the old escape-then-truncate could cut mid-escape and store bytes no
- *  parse could invert — and `parseWaveRetryDiagnosticSection` inverts them
- *  exactly. */
-function boundedRetryReason(reason: string): string {
-  let bounded = "";
-  let length = 0;
-  for (const character of reason) {
-    const escapedSize = new TextEncoder().encode(JSON.stringify(character).slice(1, -1)).length;
-    if (length + escapedSize > 2048) break;
-    bounded += character;
-    length += escapedSize;
-  }
-  return JSON.stringify(bounded);
-}
+ *  while their escape fits the budget, then the collected prefix is encoded
+ *  whole. The stored bytes are therefore ALWAYS one valid JSON string — the
+ *  old escape-then-truncate could cut mid-escape and store bytes no parse
+ *  could invert — and `parseWaveRetryDiagnosticSection` inverts them exactly. */
+const boundedJsonReason = (budget: number) => (reason: string): string => JSON.stringify(escapedPrefix(reason, budget));
+
+const boundedRetryReason = boundedJsonReason(RETRY_REASON_BYTES);
+const boundedWaveReviewerReason = boundedJsonReason(WAVE_REVIEWER_RETRY_REASON_BYTES);
 
 /** The fixed footer contract a rejected spec-check must follow on retry: the
  *  parser reads finding lines only inside the WAVE…VERDICT block, so findings
@@ -271,7 +279,7 @@ export function waveRetryDiagnosticFrame(protocolVersion: 1 | 2): DiagnosticFram
   return Object.freeze({
     before: WAVE_RETRY_PREAMBLE,
     after: `\n\n${protocolVersion === 1 ? WAVE_RETRY_FIXED_TAIL : CURRENT_WAVE_RETRY_TAIL}`,
-    encode: protocolVersion === 1 ? rawDiagnostic : boundedRetryReason,
+    encode: protocolVersion === 1 ? rawDiagnostic : boundedWaveReviewerReason,
   });
 }
 
@@ -352,14 +360,15 @@ export function parseWaveRetryDiagnosticSection(
   }
   // The v2 section bytes are the bounded JSON escape of the raw reason; the
   // canonical form is the one string whose re-encode is byte-identical, which
-  // also enforces the 2048-byte bound without a separate length check.
+  // also enforces the WAVE_REVIEWER_RETRY_REASON_BYTES bound without a
+  // separate length check.
   let decoded: unknown;
   try {
     decoded = JSON.parse(encoded);
   } catch {
     return { ok: false, message: "current Wave retry diagnostic is not one bounded JSON escape" };
   }
-  if (typeof decoded !== "string" || boundedRetryReason(decoded) !== encoded) {
+  if (typeof decoded !== "string" || boundedWaveReviewerReason(decoded) !== encoded) {
     return { ok: false, message: "current Wave retry diagnostic is not one canonical bounded JSON escape" };
   }
   if (decoded.trim().length === 0) {

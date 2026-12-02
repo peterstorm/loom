@@ -47,6 +47,7 @@ import type { InvariantId } from "./invariant-id";
 import { parseOwedInvariantIds, parseOwnerVerificationObservation, type OwnerVerificationParseError } from "./owner-verification/parse";
 import { ownerVerificationFailures, renderOwnerVerificationFailure } from "./owner-verification/verdict";
 import type { OwnerVerificationFailure, OwnerVerificationObservation } from "./owner-verification/types";
+import { classLevelErrorOf, describeClassLevelError, type ClassLevelError, type JunitTestcasesResult } from "./structured-test-report";
 
 const CHECK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$/;
 const RESERVED_CHECK_PREFIX = "loom:";
@@ -259,7 +260,19 @@ export type CompletionInfrastructureFailure =
       path: ReviewPath;
       message: FailureMessage;
     }>
-  | Readonly<{ kind: "owner-verification-infrastructure"; checkId: CompletionCheckId; failures: NonEmpty<OwnerInfrastructureFinding> }>;
+  | Readonly<{ kind: "owner-verification-infrastructure"; checkId: CompletionCheckId; failures: NonEmpty<OwnerInfrastructureFinding> }>
+  | ClassLevelErrorFailure;
+
+/**
+ * A project check whose report holds Surefire class-level errors: classes that
+ * failed outside any one test (a container that did not start, a Spring
+ * context that did not load, a failing `@AfterAll`), each with its class and
+ * exception, rendered only at the edge (`classLevelErrorLines`). Such a class
+ * may have run none, or only some, of its tests, so its report is not a
+ * trustworthy verdict on the Wave: a retry at the same workspace runs the
+ * suite again (ADR-0111).
+ */
+export type ClassLevelErrorFailure = Readonly<{ kind: "class-level-error"; checkId: CompletionCheckId; errors: NonEmpty<ClassLevelError> }>;
 
 export type CompletionSemanticFailure =
   | Readonly<{ kind: "timed-out"; checkId: CompletionCheckId }>
@@ -371,6 +384,51 @@ export const publicationSlotOf = (rejection: RejectedCompletionSuite): Publicati
     .with("owner-undecided", (): PublicationSlot => "owner-attempt")
     .with("authority", "infrastructure", (): PublicationSlot => "none")
     .exhaustive();
+
+/**
+ * A rejection read beside the class-level errors the checks' reports hold: an
+ * `authority` rejection, and any rejection when no report holds one, is
+ * unchanged; otherwise the errors are infrastructure failures and the
+ * rejection becomes `infrastructure`, which is never published, so a retry at
+ * the same workspace runs the suite again. The failures already decided stay
+ * listed beside them (ADR-0111).
+ */
+export function withClassLevelErrors(
+  rejection: RejectedCompletionSuite,
+  classLevel: readonly ClassLevelErrorFailure[],
+): RejectedCompletionSuite {
+  if (!isNonEmpty(classLevel)) return rejection;
+  const infrastructure = (
+    others: readonly Exclude<CompletionInfrastructureFailure, OwnerUndecidedFailure>[],
+    ownerUndecided: OwnerUndecidedFailure | null,
+    semanticFailures: readonly CompletionSemanticFailure[],
+  ): RejectedCompletionSuite => freeze({
+    kind: "rejected",
+    cause: "infrastructure",
+    infrastructureFailures: concatNonEmpty(others, classLevel),
+    ownerUndecided,
+    semanticFailures: freezeArray(semanticFailures),
+  });
+  return match(rejection)
+    .with({ cause: "authority" }, (authority): RejectedCompletionSuite => authority)
+    .with({ cause: "infrastructure" }, ({ infrastructureFailures, ownerUndecided, semanticFailures }) =>
+      infrastructure(infrastructureFailures, ownerUndecided, semanticFailures))
+    .with({ cause: "owner-undecided" }, ({ ownerUndecided }) => infrastructure([], ownerUndecided, []))
+    .with({ cause: "semantic" }, ({ semanticFailures, ownerUndecided }) => infrastructure([], ownerUndecided, semanticFailures))
+    .exhaustive();
+}
+
+/** The class-level errors one project check's report holds; null when it holds none or does not parse. */
+export function classLevelErrorsOf(checkId: CompletionCheckId, projection: JunitTestcasesResult): ClassLevelErrorFailure | null {
+  if (!projection.ok) return null;
+  const errors = nonEmpty(projection.value.flatMap((testcase) => testcase.kind === "class-level-error" ? [classLevelErrorOf(testcase)] : []));
+  return errors === null ? null : freeze({ kind: "class-level-error", checkId, errors });
+}
+
+/** One line per class-level error a rejection holds, each prefixed by its check: the diagnostic's detail lines. */
+export const classLevelErrorLines = (rejection: RejectedCompletionSuite): readonly string[] =>
+  rejectionFailures(rejection).infrastructure.flatMap((failure) =>
+    failure.kind === "class-level-error" ? failure.errors.map((error) => `${failure.checkId}: ${describeClassLevelError(error)}`) : []);
 
 type Parsed<T> = DomainResult<T, CompletionSuiteParseError>;
 

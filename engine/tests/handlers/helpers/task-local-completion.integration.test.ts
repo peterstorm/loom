@@ -18,6 +18,9 @@ import {
 import { captureDeclaredArtifactBaseline } from "../../../src/utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../../../src/utils/repository-change-baseline";
 import { taskFixture } from "../../fixtures/task-lifecycle";
+import { readTestReportText, testRunSummary } from "../../../src/core/structured-test-report";
+import { AGENT_COMMAND_EVIDENCE } from "../../../src/core/test-evidence-policy";
+import { AGENT_COMMAND_ORIGIN } from "../../../src/machine/types";
 
 const roots: string[] = [];
 
@@ -549,5 +552,128 @@ describe("New-test evidence below a declared directory artifact", () => {
     );
 
     expect(evidence).toMatchObject({ ok: true, value: { kind: "written", written: true } });
+  });
+});
+
+describe("New-test evidence for a Java Task over a real repository (loom#281, ADR-0112)", () => {
+  const SUPPORT = "src/test/java/dk/acme/support/FastTest.java";
+  const ROUTER_TEST = "src/test/java/dk/acme/alert/AlertRouterTest.java";
+  const WINDOW_TEST = "src/test/java/dk/acme/alert/AlertWindowTest.java";
+
+  const FAST_TEST = [
+    "package dk.acme.support;",
+    "",
+    "import java.lang.annotation.*;",
+    "import org.junit.jupiter.api.Tag;",
+    "import org.junit.jupiter.api.Test;",
+    "",
+    "@Target({ElementType.METHOD, ElementType.ANNOTATION_TYPE})",
+    "@Retention(RetentionPolicy.RUNTIME)",
+    "@Tag(\"fast\")",
+    "@Test",
+    "public @interface FastTest {}",
+    "",
+  ].join("\n");
+
+  const ROUTER_BEFORE = [
+    "package dk.acme.alert;",
+    "",
+    "class AlertRouterTest {",
+    "    @FastTest",
+    "    void routesByTenant() {",
+    "        assertThat(router.route(DK)).isEqualTo(EU);",
+    "    }",
+    "}",
+    "",
+  ].join("\n");
+
+  /** T57's retry: jqwik `@Example` cases only, in a test class the Task creates. */
+  const WINDOW_EXAMPLES = [
+    "package dk.acme.alert;",
+    "",
+    "import net.jqwik.api.Example;",
+    "",
+    "class AlertWindowTest {",
+    "    @Example",
+    "    void oneSecondAfterTheWindowIsLate() {",
+    "        assertThat(window.classify(Duration.ofMillis(1_000_4))).isEqualTo(LATE);",
+    "    }",
+    "}",
+    "",
+  ].join("\n");
+
+  const SUREFIRE_WINDOW = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0" name="AlertWindowTest" time="0.012" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="oneSecondAfterTheWindowIsLate" classname="AlertWindowTest" time="0.004"/>
+</testsuite>
+`;
+
+  function javaRepository(): Readonly<{ root: string; head: string }> {
+    const root = canonicalTempDir("loom-new-test-java-");
+    roots.push(root);
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "loom@example.test"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Loom Test"], { cwd: root });
+    for (const [path, text] of [[SUPPORT, FAST_TEST], [ROUTER_TEST, ROUTER_BEFORE]] as const) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    execFileSync("git", ["add", "."], { cwd: root });
+    execFileSync("git", ["commit", "--quiet", "-m", "seed"], { cwd: root });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    return { root, head };
+  }
+
+  it("resolves the repository's own meta-annotated @FastTest for a test added to an existing class", () => {
+    const { root, head } = javaRepository();
+    writeFileSync(join(root, ROUTER_TEST), ROUTER_BEFORE.replace(
+      "}\n",
+      "}\n\n    @FastTest\n    void routesUnknownTenantsToTheDefault() {\n        assertThat(router.route(XX)).isEqualTo(DEFAULT);\n    }\n",
+    ));
+
+    expect(collectNewTestEvidence([ROUTER_TEST], { kind: "required" }, head, realDiffDepsAt(root), null)).toEqual({
+      ok: true,
+      value: { kind: "written", written: true, evidence: "1 new test methods, 1 assertions (java: 1 test-defining annotations)" },
+    });
+  });
+
+  it("reads a repository that declares no annotation type as no meta-annotation, not as a failure", () => {
+    const { root, head } = javaRepository();
+    execFileSync("git", ["rm", "--quiet", SUPPORT], { cwd: root });
+    execFileSync("git", ["commit", "--quiet", "-m", "drop the support annotation"], { cwd: root });
+    writeFileSync(join(root, ROUTER_TEST), ROUTER_BEFORE.replace(
+      "}\n",
+      "}\n\n    @FastTest\n    void routesUnknownTenantsToTheDefault() {\n        assertThat(router.route(XX)).isEqualTo(DEFAULT);\n    }\n",
+    ));
+
+    expect(collectNewTestEvidence([ROUTER_TEST], { kind: "required" }, head, realDiffDepsAt(root), null)).toEqual({
+      ok: true,
+      value: { kind: "not-written", written: false, evidence: "no test declarations found in modified files" },
+    });
+  });
+
+  it("decides a created jqwik class from its trusted Surefire run", () => {
+    const { root, head } = javaRepository();
+    writeFileSync(join(root, WINDOW_TEST), WINDOW_EXAMPLES);
+    const report = testRunSummary(readTestReportText(SUREFIRE_WINDOW), "junit-xml");
+    if (report === null) throw new Error("fixture must parse");
+
+    const evidence = collectNewTestEvidence([WINDOW_TEST], { kind: "required" }, head, realDiffDepsAt(root), {
+      events: [
+        { kind: "FileWrite", path: join(root, WINDOW_TEST), via: "tool" },
+        { kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "mvn -q test", exit: 0, report },
+      ],
+      repositoryRoot: root,
+      policy: AGENT_COMMAND_EVIDENCE,
+    });
+
+    expect(evidence).toEqual({
+      ok: true,
+      value: {
+        kind: "written",
+        written: true,
+        evidence: `1 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 1); 1 new test methods (java: 1 test-defining annotations), 1 assertions`,
+      },
+    });
   });
 });

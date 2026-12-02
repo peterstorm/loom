@@ -119,8 +119,9 @@ describe("both attempt-1 emission sites render through the one function", () => 
   it.each(sites)("%s renders the issued task rather than composing one", (site) => {
     const text = read(site);
     // Publication composes the head render (the facade appends nothing); the
-    // collection re-emission renders the complete task. Both through the core.
-    expect(text).toMatch(/renderIssuedRequest(Task|Head)\(/);
+    // collection re-emission renders the complete task. Both through the core,
+    // a batch at a time.
+    expect(text).toMatch(/renderIssuedRequest(Task|Head|Batch|Heads)\(/);
     expect(text).not.toContain("Review Task ");
     expect(text).not.toContain("Spec-check Wave ");
   });

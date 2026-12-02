@@ -40,9 +40,10 @@ import type { AuthorizedWaveCompletionCheck } from "./completion-suite";
 import type { NonEmpty } from "./orchestration-contract";
 import type { ReviewPath } from "./review-packet";
 import type { StopCheckOffReason, StopCheckPlanRendering, StopCheckPlanView, StopCheckRunnerCommand } from "./stop-check-plan-types";
-import type { JunitTestcasesResult } from "./structured-test-report";
+import type { ClassLevelError, JunitTestcasesResult } from "./structured-test-report";
 import type { FrozenTestFiles } from "./test-file-classification";
-import type { AffectedRunner } from "./verification-manifest";
+import type { SupportFileReach, TestSupportReach } from "./test-support-reach";
+import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
 import type { Evidence } from "../machine/types";
 import type { TaskGraph } from "../types";
 
@@ -116,21 +117,87 @@ export type ChangedFilesAtStopFn = (
 export type StopCheckCommand = Extract<AuthorizedWaveCompletionCheck, { readonly kind: "project-command" }>;
 
 /** Why the affected check does nothing at this Task's stop. Exactly one
- *  applies, in this precedence: no runner, then no changed files, then the
- *  command refused. */
+ *  applies, in this precedence: no runner, then no changed files, then
+ *  nothing to run for the Test Support Files, then the command refused. */
 export type AffectedOffReason =
   | Readonly<{ kind: "no-runner" }>
   /** `outsideCwd` holds the changed files that existed but lie outside
    *  `affectedRunner.cwd`; it is null when the epoch had no changed file at all. */
   | Readonly<{ kind: "no-changed-files"; outsideCwd: NonEmpty<ChangedFilePath> | null }>
+  /** Every changed file beneath the cwd is a Test Support File no test
+   *  reaches (ADR-0111): there is nothing to run. */
+  | Readonly<{ kind: "only-unreached-test-support"; files: NonEmpty<ChangedFilePath> }>
+  /** Every changed file beneath the cwd is a Test Support File, and those
+   *  some test reaches are reached only by tests outside the cwd, which the
+   *  runner cannot be given (`files`); `unreached` names the rest, which no
+   *  test reaches. There is nothing to run. */
+  | Readonly<{ kind: "test-support-tests-outside-cwd"; files: NonEmpty<ChangedFilePath>; unreached: readonly ChangedFilePath[] }>
   /** The runner-command builder refused these files; `errors` holds its refusal text. */
   | Readonly<{ kind: "command-refused"; errors: NonEmpty<string> }>;
 
-/** What the TaskGraph and the changed files decide about the affected check. An
- *  `on` plan always has the files beneath the runner cwd and the command formed over them. */
+/** One changed Test Support File beneath the runner cwd and what the stop
+ *  resolved for it (`SupportFileReach`). */
+export type TestSupportSelection = Readonly<{ path: ChangedFilePath; reach: SupportFileReach }>;
+
+/** One changed file beneath the runner cwd, in first-write order: an ordinary
+ *  changed file, or a Test Support File with its reach (ADR-0111). What the
+ *  runner gets for it is derived (`selectionRunnerFiles`), never stored. */
+export type AffectedSelection =
+  | Readonly<{ kind: "changed"; path: ChangedFilePath }>
+  | (Readonly<{ kind: "test-support" }> & TestSupportSelection);
+
+/** What the TaskGraph and the changed files decide about the affected check.
+ *  An `on` plan holds one selection per changed file beneath the runner cwd,
+ *  in first-write order, and the command formed over the runner's files. The
+ *  selections are the single source of what the runner gets
+ *  (`affectedRunnerFiles`: each changed file as itself, or a reached Test
+ *  Support File's tests beneath the cwd, in selection order, each file once),
+ *  of the changed files that go to it as themselves (`selectedChangedFiles`)
+ *  and of the Test Support Files with their reach (`selectedTestSupport`). */
 export type AffectedPlan =
   | Readonly<{ kind: "off"; reason: AffectedOffReason }>
-  | Readonly<{ kind: "on"; files: NonEmpty<ChangedFilePath>; command: StopCheckCommand; reportPath: string }>;
+  | Readonly<{ kind: "on"; selections: NonEmpty<AffectedSelection>; command: StopCheckCommand; reportPath: string }>;
+
+/** Whether a repository-relative path lies beneath a runner's cwd. */
+export const beneathCwd = (cwd: string, path: string): boolean => cwd === "." || path.startsWith(`${cwd}/`);
+
+/** The tests reaching a Test Support File that the runner can be given: those beneath its cwd. */
+const testsBeneath = (cwd: string, tests: readonly ChangedFilePath[]): readonly ChangedFilePath[] =>
+  tests.filter((test) => beneathCwd(cwd, test));
+
+/**
+ * What the runner gets for one selection (ADR-0111): a changed file as
+ * itself; a Test Support File's reaching tests beneath the cwd when it is
+ * reached, nothing when no test reaches it, and itself when its reach is
+ * unresolved.
+ */
+export function selectionRunnerFiles(cwd: string, selection: AffectedSelection): readonly ChangedFilePath[] {
+  if (selection.kind === "changed") return [selection.path];
+  switch (selection.reach.kind) {
+    case "reached":
+      return testsBeneath(cwd, selection.reach.tests);
+    case "unreached":
+      return [];
+    case "unresolved":
+      return [selection.path];
+    default: {
+      const unreachable: never = selection.reach;
+      return unreachable;
+    }
+  }
+}
+
+/** The runner's files: every selection's (`selectionRunnerFiles`), in selection order, each file once. */
+export const affectedRunnerFiles = (cwd: string, selections: readonly AffectedSelection[]): readonly ChangedFilePath[] =>
+  [...new Set(selections.flatMap((selection) => selectionRunnerFiles(cwd, selection)))];
+
+/** The changed files that go to the runner as themselves: every one but a resolved Test Support File. */
+export const selectedChangedFiles = (selections: readonly AffectedSelection[]): readonly ChangedFilePath[] =>
+  selections.flatMap((selection) => selection.kind === "changed" || selection.reach.kind === "unresolved" ? [selection.path] : []);
+
+/** The changed Test Support Files among the selections, each with its reach. */
+export const selectedTestSupport = (selections: readonly AffectedSelection[]): readonly TestSupportSelection[] =>
+  selections.flatMap((selection) => selection.kind === "test-support" ? [selection] : []);
 
 /** The acceptance check's plan: slice 1's `off | on` decision, unchanged,
  *  produced by `planStopChecks` whatever the changed files. */
@@ -144,19 +211,22 @@ export type StopChecksPlan =
   | Readonly<{ kind: "known"; wave: number; acceptance: AcceptancePlan; affected: AffectedPlan }>;
 
 /** `planStopChecks`: the single pure, total decision point for both checks
- *  (FR-027). The live stop shell and the plan view both consume it. */
-export type PlanStopChecksFn = (graph: TaskGraph, taskId: string, changed: ChangedFiles) => StopChecksPlan;
+ *  (FR-027). The live stop shell and the plan view both consume it. `support`
+ *  is what the shell resolved for the changed Test Support Files
+ *  (`resolveTestSupportReach`); a support file absent from it goes to the
+ *  runner as itself. */
+export type PlanStopChecksFn = (graph: TaskGraph, taskId: string, changed: ChangedFiles, support: TestSupportReach) => StopChecksPlan;
 
 // --- Judging an affected run ---
 
 /** One affected testcase the report shows not passing. `file` is the declared
  *  acceptance path when the Wave Gate's attribution places the testcase in an
- *  owed acceptance file, otherwise the file as reported (CT-2 amendment A1). */
-export type FailingAffectedTestcase = Readonly<{
-  file: string;
-  name: string;
-  outcome: "failed" | "collection-error";
-}>;
+ *  owed acceptance file, otherwise the file as reported (CT-2 amendment A1).
+ *  A Surefire class-level error has no test name: it is the `ClassLevelError`
+ *  the report wrote, its class shown by that same file identity. */
+export type FailingAffectedTestcase =
+  | Readonly<{ file: string; name: string; outcome: "failed" | "collection-error" }>
+  | (ClassLevelError & Readonly<{ outcome: "class-level-error" }>);
 
 /** One failing testcase of a frozen acceptance file that the Task's Wave
  *  expects RED, by the Wave Gate's rule (`isExpectedRedAcceptanceFailure`):
@@ -250,6 +320,12 @@ export type StopChecksPorts<Root extends string, RunResult> = Readonly<{
   /** Whether a changed file exists at stop time. This is the existence
    *  predicate the shell hands `changedFilesAtStop`. */
   pathExists: (root: Root, path: ChangedFilePath) => boolean;
+  /** Resolves the reach of each changed Test Support File (ADR-0111): in
+   *  production, `observeTestSupportReach` over the Java test source roots,
+   *  read bounded and never following a link. Optional: without it no
+   *  support file is resolved, and every changed file goes to the runner as
+   *  itself (`NO_TEST_SUPPORT_REACH`). Never throws. */
+  testSupportReach?: (root: Root, manifest: FrozenVerificationManifest | undefined, changed: ChangedFiles) => TestSupportReach;
   /** The clock that measures the hook budget, in epoch ms. The dispatcher's
    *  first reading at hook entry is `hookStartedAtMs`, and every later
    *  reading is measured against that deadline. */
@@ -272,6 +348,8 @@ export type AffectedStopCheckNoteKind =
   | "cap-reached"
   | "counter-unreadable"
   | "command-refused"
+  | "only-unreached-test-support"
+  | "test-support-tests-outside-cwd"
   | "lock-held"
   | "repository-unavailable"
   | "crashed";
@@ -279,6 +357,16 @@ export type AffectedStopCheckNoteKind =
 /** The one sentence for a refused runner command: the `command-refused` note
  *  and the `command-refused` plan-view off reason both read it. */
 const COMMAND_REFUSED_TEXT = "the affected runner command could not be formed for the changed files";
+
+/** The one sentence for a stop whose every changed file beneath the cwd is a
+ *  Test Support File no test reaches: the note and the off reason both read it. */
+const ONLY_UNREACHED_TEST_SUPPORT_TEXT = "every changed file beneath the affected runner cwd is test support that no test reaches, so there is nothing to run";
+
+/** The one sentence for a stop whose every changed file beneath the cwd is a
+ *  Test Support File, those reached being reached only by tests outside the
+ *  cwd, which the runner cannot be given: the note and the off reason both read it. */
+const TEST_SUPPORT_TESTS_OUTSIDE_CWD_TEXT =
+  "every changed file beneath the affected runner cwd is test support reached only by tests outside that cwd, or by none, so there is nothing to run";
 
 /** The subject the affected check's notes name it by. */
 export const AFFECTED_STOP_CHECK_SUBJECT = "the affected stop check";
@@ -305,6 +393,8 @@ export const AFFECTED_NOTE_TEXT: Readonly<Record<AffectedStopCheckNoteKind, stri
   "cap-reached": capReachedNote(AFFECTED_STOP_CHECK_SUBJECT, AFFECTED_STOP_CHECK_MAX_BLOCKS),
   "counter-unreadable": counterUnreadableNote(AFFECTED_STOP_CHECK_SUBJECT),
   "command-refused": COMMAND_REFUSED_TEXT,
+  "only-unreached-test-support": `the affected stop check is skipped: ${ONLY_UNREACHED_TEST_SUPPORT_TEXT}`,
+  "test-support-tests-outside-cwd": `the affected stop check is skipped: ${TEST_SUPPORT_TESTS_OUTSIDE_CWD_TEXT}`,
   "lock-held": "another stop holds the stop-check runner lock",
   "repository-unavailable": "the repository root is unavailable to the affected stop check",
   "crashed": "the affected stop check crashed and did not decide",
@@ -337,11 +427,12 @@ export const AFFECTED_EXCUSED_HEADING = "Not blocking — acceptance tests this 
 
 // --- Plan view ---
 
-/** The affected check's part of the plan view. An `on` view always has the
- *  changed files the runner gets and the command over them. */
+/** The affected check's part of the plan view. An `on` view holds the plan's
+ *  selections, from which the changed files and Test Support Files it shows
+ *  derive, and the command formed over the runner's files. */
 export type AffectedStopCheckView =
   | Readonly<{ kind: "off"; reason: AffectedOffReason }>
-  | Readonly<{ kind: "on"; files: NonEmpty<ChangedFilePath>; command: StopCheckRunnerCommand }>;
+  | Readonly<{ kind: "on"; selections: NonEmpty<AffectedSelection>; command: StopCheckRunnerCommand }>;
 
 /** Both checks' view of one known Task. `acceptance` is the CT-1 view, unchanged. */
 export type StopChecksPlanView =
@@ -355,8 +446,8 @@ export type StopChecksPlanView =
 /** The plan as the shell consumes it: lines to print, or a refusal naming the id. */
 export type StopChecksPlanRendering = StopCheckPlanRendering;
 
-/** Project a TaskGraph, a Task id and its changed files into the view. Pure and total. */
-export type StopChecksPlanViewFn = (graph: TaskGraph, taskId: string, changed: ChangedFiles) => StopChecksPlanView;
+/** Project a TaskGraph, a Task id, its changed files and their Test Support reach into the view. Pure and total. */
+export type StopChecksPlanViewFn = (graph: TaskGraph, taskId: string, changed: ChangedFiles, support: TestSupportReach) => StopChecksPlanView;
 
 /**
  * Render both plans for one Task. Pure and total, and it never runs a runner.
@@ -365,8 +456,10 @@ export type StopChecksPlanViewFn = (graph: TaskGraph, taskId: string, changed: C
  * lines, unchanged), then the affected section. An `on` section is:
  *
  *   affected tests:
- *     changed files:
- *       <file>                  one line per file the runner gets, in first-write order
+ *     changed files:            present when the runner gets any changed file as itself
+ *       <file>                  one line per such file, in first-write order
+ *     test support files:       present when a changed Test Support File lies beneath the cwd
+ *       <renderTestSupportSelection>   one line per support file, in first-write order
  *     cwd: <cwd>
  *     argv: <JSON array>        the executable and its args after {files} expansion
  *     report: <report path>
@@ -377,10 +470,42 @@ export type StopChecksPlanViewFn = (graph: TaskGraph, taskId: string, changed: C
  *     affected stop check off — <AFFECTED_OFF_REASON_TEXT[reason.kind]>
  *       <error>                 command-refused: one line per refusal error
  *       outside the affected runner cwd: <file>   no-changed-files with outsideCwd: one line per file
+ *       test support no test reaches: <file>      only-unreached-test-support: one line per file
+ *       test support reached only by tests outside the affected runner cwd: <file>
+ *                               test-support-tests-outside-cwd: one line per reached file, then
+ *                               one `test support no test reaches` line per unreached file
  *
  * An unknown id is refused exactly as in CT-1.
  */
-export type RenderStopChecksPlanFn = (graph: TaskGraph, taskId: string, changed: ChangedFiles) => StopChecksPlanRendering;
+export type RenderStopChecksPlanFn = (graph: TaskGraph, taskId: string, changed: ChangedFiles, support: TestSupportReach) => StopChecksPlanRendering;
+
+/** The heading of an `on` section's Test Support Files. */
+export const AFFECTED_TEST_SUPPORT_HEADING = "test support files:";
+
+/** The prefix of each unreached Test Support File's detail line, under
+ *  `only-unreached-test-support` and `test-support-tests-outside-cwd`:
+ *  `${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`. */
+export const AFFECTED_UNREACHED_SUPPORT_PREFIX = "test support no test reaches";
+
+/** The prefix of each reached file's detail line under
+ *  `test-support-tests-outside-cwd`: `${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${file}`. */
+export const AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX = "test support reached only by tests outside the affected runner cwd";
+
+/** One Test Support File and what the runner gets for it. */
+export const renderTestSupportSelection = ({ path, reach }: TestSupportSelection): string => {
+  switch (reach.kind) {
+    case "reached":
+      return `${path} — run through the tests that reach it: ${reach.tests.join(", ")}`;
+    case "unreached":
+      return `${path} — no test reaches it: not run`;
+    case "unresolved":
+      return `${path} — its reach could not be resolved (${reach.reason}): run as itself`;
+    default: {
+      const unreachable: never = reach;
+      return unreachable;
+    }
+  }
+};
 
 /** The first line of the affected section. */
 export const AFFECTED_SECTION_HEADING = "affected tests:";
@@ -392,6 +517,8 @@ export const AFFECTED_STOP_CHECK_OFF = "affected stop check off";
 export const AFFECTED_OFF_REASON_TEXT: Readonly<Record<AffectedOffReason["kind"], string>> = {
   "no-runner": "no affected runner is frozen in this TaskGraph",
   "no-changed-files": "this Task's attempt has no changed files beneath the affected runner cwd",
+  "only-unreached-test-support": ONLY_UNREACHED_TEST_SUPPORT_TEXT,
+  "test-support-tests-outside-cwd": TEST_SUPPORT_TESTS_OUTSIDE_CWD_TEXT,
   "command-refused": COMMAND_REFUSED_TEXT,
 };
 

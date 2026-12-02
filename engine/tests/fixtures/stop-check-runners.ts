@@ -130,6 +130,8 @@ export type RecordingStopCheckPortsOptions = Readonly<{
   blocks?: StopCheckBlockCounters;
   /** Defaults to every changed file existing. */
   pathExists?: (root: CanonicalRepositoryRoot, path: ChangedFilePath) => boolean;
+  /** The Test Support reach capability; absent by default, so no support file is resolved. */
+  testSupportReach?: StopCheckShellPorts["testSupportReach"];
   /** The clock's first reading; defaults to 0. */
   startMs?: number;
   /** How far each launch advances the clock; defaults to 0. */
@@ -158,6 +160,7 @@ export function recordingStopCheckPorts(options: RecordingStopCheckPortsOptions)
     readReport: (path) => reports.get(path) ?? new Uint8Array(),
     blocks: options.blocks ?? UNKEPT_BLOCK_COUNTERS,
     pathExists: options.pathExists ?? (() => true),
+    ...(options.testSupportReach === undefined ? {} : { testSupportReach: options.testSupportReach }),
     now: () => clock.ms,
   };
   return { ports, launches };

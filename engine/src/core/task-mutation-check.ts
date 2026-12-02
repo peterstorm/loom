@@ -34,7 +34,7 @@
 
 import { match } from "ts-pattern";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
-import { judgeAffectedRun } from "./affected-stop-check";
+import { judgeAffectedRun, renderFailingAffectedTestcase } from "./affected-stop-check";
 import type { AffectedRunVerdict } from "./affected-stop-check-types";
 import { taskRolePolicy } from "./distill-task";
 import { DECISION_RECORD_AGENT } from "./model-profiles";
@@ -273,7 +273,7 @@ export function classifyTaskBaseline(run: MatrixTestRun, expectation: Acceptance
     case "excused":
       return GREEN;
     case "failing":
-      return Object.freeze({ kind: "red", failures: mapNonEmpty(verdict.testcases, ({ name, file }) => `'${name}' (${file})`) });
+      return Object.freeze({ kind: "red", failures: mapNonEmpty(verdict.testcases, (testcase) => renderFailingAffectedTestcase(testcase)) });
     default: {
       const unreachable: never = verdict;
       return unreachable;
@@ -287,8 +287,8 @@ const INVALID: TaskMutantOutcome = Object.freeze({ kind: "invalid" });
 
 /**
  * One mutant's run, after a green baseline. A timeout is a kill: the mutant
- * changed what the tests do. A run whose every failure is a collection error,
- * or that ran no testcase, is `invalid`.
+ * changed what the tests do. A run whose every failure is a collection error
+ * (a class-level error among them), or that ran no testcase, is `invalid`.
  */
 export function classifyTaskMutantRun(run: MatrixTestRun, expectation: AcceptanceExpectation): TaskMutantOutcome {
   const judged = judgedRun(run, expectation);
@@ -301,7 +301,7 @@ export function classifyTaskMutantRun(run: MatrixTestRun, expectation: Acceptanc
     case "excused":
       return SURVIVED;
     case "failing":
-      return verdict.testcases.every(({ outcome }) => outcome === "collection-error") ? INVALID : KILLED;
+      return verdict.testcases.every(({ outcome }) => outcome !== "failed") ? INVALID : KILLED;
     default: {
       const unreachable: never = verdict;
       return unreachable;

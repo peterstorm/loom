@@ -10,7 +10,7 @@ import { applyReviewResolution } from '../../../core/review-output';
 import { specCheckNeedsReapplication } from '../../../core/spec-check';
 import { applyCurrentSpecCheckCaptureRejection, specCheckSlotBelongsToWaveEpoch, waveReviewerSlotProblem } from '../../../core/wave-gate-membership';
 import { durableCaptureRejection } from './durable-requests';
-import { renderIssuedRequestTask } from './spawn-task';
+import { renderIssuedRequestBatch } from './spawn-task';
 import { proceed, settled, waveBlocked, type WavePhase, type WaveResumeContext } from './wave-gate-outcome';
 import { applyWaveFacadeSubmission } from './wave-gate-submission';
 import { issuedWaveProtocol, readWaveRequestContext } from './wave-review-context';
@@ -148,12 +148,14 @@ export async function reconcileCurrentReviewEvidence(
     // request whose first spawn was lost is re-issued with identical text —
     // including the Task/Wave binding the capture matcher re-derives from the
     // child's echo, which this path used to drop.
+    const spawns = renderIssuedRequestBatch(handle, uncapturedInitialReviews.map((authority) =>
+      ({ authority, emissionAuthority: registration })));
     return settled({ ok: true, action: {
       kind: "spawn-batch", runId: handle.runId,
-      requests: uncapturedInitialReviews.map((authority) => ({
+      requests: uncapturedInitialReviews.map((authority, index) => ({
         authority,
         context: { digest: authority.contextDigest, slot: { kind: "fixed-artifact-slot", path: `contexts/${authority.contextDigest}.json` } },
-        task: renderIssuedRequestTask({ handle, authority, emissionAuthority: registration, options: { standalone: false } }).task,
+        task: spawns[index].task,
       })),
     } });
   }

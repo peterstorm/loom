@@ -39,7 +39,10 @@ import { planStopChecks } from "../../core/acceptance-contract/stop-check-planne
 import {
   AFFECTED_NOTE_TEXT,
   AFFECTED_OUTSIDE_CWD_PREFIX,
+  AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX,
+  AFFECTED_UNREACHED_SUPPORT_PREFIX,
   AFFECTED_STOP_CHECK_MAX_BLOCKS,
+  affectedRunnerFiles,
   SETTLEMENT_RESERVE_MS,
   STOP_CHECK_NAMES,
   STOP_HOOK_BUDGET_MS,
@@ -53,6 +56,7 @@ import {
   type StopCheckBlockCount,
   type StopCheckName,
   type StopChecksOutcome,
+  type StopChecksPlan,
 } from "../../core/affected-stop-check-types";
 import {
   blockAdmission,
@@ -85,6 +89,7 @@ import {
 } from "../../core/task-owner-check";
 import { TASK_RECORD_CHECK_OFF, type TaskRecordStopVerdict, type TaskRecordUnavailable } from "../../core/task-record";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
+import { NO_TEST_SUPPORT_REACH } from "../../core/test-support-reach";
 import { sha256Bytes } from "../../core/digest";
 import type { LedgerObservation } from "../../core/red-then-green-types";
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
@@ -210,6 +215,12 @@ function affectedArm(taskId: string, plan: AffectedPlan, observation: AffectedOb
     .with({ kind: "no-changed-files" }, ({ outsideCwd }) => affectedNote(taskId, "no-changed-files", outsideCwd === null
       ? null
       : outsideCwd.map((file) => `${AFFECTED_OUTSIDE_CWD_PREFIX}: ${file}`).join("; ")))
+    .with({ kind: "only-unreached-test-support" }, ({ files }) =>
+      affectedNote(taskId, "only-unreached-test-support", files.map((file) => `${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`).join("; ")))
+    .with({ kind: "test-support-tests-outside-cwd" }, ({ files, unreached }) => affectedNote(taskId, "test-support-tests-outside-cwd", [
+      ...files.map((file) => `${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${file}`),
+      ...unreached.map((file) => `${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`),
+    ].join("; ")))
     .with({ kind: "command-refused" }, ({ errors }) => affectedNote(taskId, "command-refused", errors.join("; ")))
     .exhaustive();
 }
@@ -332,7 +343,7 @@ async function runAffected(
       return note("no-readable-report", verdict.reason);
     case "failing": {
       const output = runnerOutput(run);
-      const attribution = Object.freeze({ declared: [...declared, ...plan.files], repositoryRoot: root });
+      const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });
       return Object.freeze({ kind: "failing", part: (remaining) => renderAffectedBlock(verdict.testcases, verdict.excused, attribution, output, remaining) });
     }
   }
@@ -397,12 +408,30 @@ function settle({ taskId, agentKey }: Stopper, results: Results, issued: Issued,
   });
 }
 
+/**
+ * The stop's plan over what the shell observed: the changed files, and the
+ * reach of each changed Test Support File (ADR-0111). Without a root there
+ * are neither.
+ */
+function observedPlan(
+  input: StopChecksInput,
+  graph: TaskGraph,
+  resolvedRoot: ResolvedRoot,
+  testSupportReach: StopCheckShellPorts["testSupportReach"],
+): Readonly<{ observation: AffectedObservation; plan: StopChecksPlan }> {
+  const observation = resolvedRoot.ok ? input.changedFiles(resolvedRoot.root) : Object.freeze({ kind: "no-root" as const, reason: resolvedRoot.reason });
+  const changed = observation.kind === "observed" ? observation.changed : NO_CHANGED_FILES;
+  const support = resolvedRoot.ok
+    ? testSupportReach?.(resolvedRoot.root, graph.verification_manifest, changed) ?? NO_TEST_SUPPORT_REACH
+    : NO_TEST_SUPPORT_REACH;
+  return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, support) });
+}
+
 async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promise<StopChecksOutcome> {
   const { taskId } = input;
   const graph = input.loadGraph();
   const resolvedRoot = ports.repositoryRoot(input.stateFilePath);
-  const observation = resolvedRoot.ok ? input.changedFiles(resolvedRoot.root) : Object.freeze({ kind: "no-root" as const, reason: resolvedRoot.reason });
-  const plan = planStopChecks(graph, taskId, observation.kind === "observed" ? observation.changed : NO_CHANGED_FILES);
+  const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports.testSupportReach);
   if (plan.kind === "unknown-task") return Object.freeze({ kind: "skip" });
 
   const planned = Object.freeze({

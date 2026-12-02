@@ -26,6 +26,7 @@ import {
   type FrozenPathObservations,
 } from "../../core/acceptance-contract";
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
+import type { JunitTestcasesResult } from "../../core/structured-test-report";
 import { sha256Bytes } from "../../core/digest";
 import type { ArtifactDigest, DomainResult } from "../../core/orchestration-contract";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
@@ -33,6 +34,8 @@ import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestr
 import {
   FULL_TIER_LINT_CHECK_ID_TEXT,
   boundedFailureMessage,
+  classLevelErrorLines,
+  classLevelErrorsOf,
   evaluateWaveCompletionSuite,
   ownerCheckOf,
   engineCheckResult,
@@ -43,7 +46,9 @@ import {
   parseWaveCompletionSuiteResult,
   publicationSlotOf,
   rejectionFailures,
+  withClassLevelErrors,
   type AcceptedWaveCompletionReceipt,
+  type ClassLevelErrorFailure,
   type AuthorizedWaveCompletionCheck,
   type AuthorizedWaveCompletionSuite,
   type CompletionCheckId,
@@ -500,35 +505,47 @@ function exactActiveAuthorityProblem(
 }
 
 /**
- * The acceptance facts of every project check that produced its report, read
- * back and bound to the digest the runner recorded — a report that changed
- * after the check is unprojectable, never re-read as a different run. Absent
- * when the gate owes no contract anything.
+ * One produced report, read back once and bound to the digest the runner
+ * recorded: a report that changed after the check is unreadable, never
+ * re-read as a different run.
  */
-function observeAcceptance(
-  root: CanonicalRepositoryRoot,
-  expectation: AcceptanceExpectation,
-  checks: readonly CompletionCheckResult[],
-): AcceptanceObservation | undefined {
-  if (!owesAcceptance(expectation)) return undefined;
-  const facts = checks.flatMap((check) => {
+type ReadBackReport = Readonly<{
+  checkId: CompletionCheckId;
+  digest: ArtifactDigest;
+  read: Readonly<{ ok: true; projection: JunitTestcasesResult }> | Readonly<{ ok: false; reason: string }>;
+}>;
+
+function readBackReports(root: CanonicalRepositoryRoot, checks: readonly CompletionCheckResult[]): readonly ReadBackReport[] {
+  return checks.flatMap((check): ReadBackReport[] => {
     if (check.outcome.kind !== "observed" || check.outcome.report.kind !== "produced") return [];
     const report = check.outcome.report;
+    const readBack = (read: ReadBackReport["read"]): ReadBackReport[] => [freeze({ checkId: check.checkId, digest: report.digest, read })];
     let bytes: Uint8Array;
     try {
       bytes = Uint8Array.from(readRunBytesNoFollow(join(root, report.path)));
     } catch (cause) {
-      return [unprojectableFacts(check.checkId, report.digest,
-        `report ${report.path} could not be read back: ${describeCause(cause)}`)];
+      return readBack({ ok: false, reason: `report ${report.path} could not be read back: ${describeCause(cause)}` });
     }
-    if (sha256Bytes(bytes) !== report.digest) {
-      return [unprojectableFacts(check.checkId, report.digest, `report ${report.path} changed after the check produced it`)];
-    }
+    if (sha256Bytes(bytes) !== report.digest) return readBack({ ok: false, reason: `report ${report.path} changed after the check produced it` });
     // The suite runs every project check in the repository, so a runner that names files absolutely names them beneath it.
-    return [observeAcceptanceFacts(expectation, check.checkId, report.digest, parseJunitTestcasesUnder(bytes, root))];
+    return readBack({ ok: true, projection: parseJunitTestcasesUnder(bytes, root) });
   });
-  return acceptanceObservation(expectation, facts);
 }
+
+/** The acceptance facts of every read-back report. Absent when the gate owes no contract anything. */
+function observeAcceptance(expectation: AcceptanceExpectation, reports: readonly ReadBackReport[]): AcceptanceObservation | undefined {
+  if (!owesAcceptance(expectation)) return undefined;
+  return acceptanceObservation(expectation, reports.map(({ checkId, digest, read }) => read.ok
+    ? observeAcceptanceFacts(expectation, checkId, digest, read.projection)
+    : unprojectableFacts(checkId, digest, read.reason)));
+}
+
+/** The class-level errors every read-back report holds, one entry per check that holds any (ADR-0111). */
+const observeClassLevelErrors = (reports: readonly ReadBackReport[]): readonly ClassLevelErrorFailure[] =>
+  reports.flatMap(({ checkId, read }) => {
+    const errors = read.ok ? classLevelErrorsOf(checkId, read.projection) : null;
+    return errors === null ? [] : [errors];
+  });
 
 /**
  * The bytes of every frozen path, and of each acceptance file's support
@@ -687,7 +704,7 @@ function infrastructureEvaluationDiagnostic(evaluation: RejectedCompletionSuite)
     infrastructure.map((failure) => failure.checkId),
     `Wave completion suite infrastructure failure: ${infrastructure
       .map((failure) => failure.kind)
-      .join(", ")}` + detailLines(ownerVerificationFindingLines(evaluation)),
+      .join(", ")}` + detailLines([...classLevelErrorLines(evaluation), ...ownerVerificationFindingLines(evaluation)]),
   );
 }
 
@@ -915,8 +932,11 @@ async function runAuthorizedSuite(proven: ProvenSuiteInputs): Promise<EnsureWave
   return blocked(before, ["artifact"], replayed.checkIds, `${relativePath}: ${replayed.message}`);
 }
 
-/** The suite's checks, run outside the protected-state lock, and the result they observed. */
-type ExecutedSuite = Readonly<{ result: WaveCompletionSuiteResult; lintRefusal: string | null }>;
+/**
+ * The suite's checks, run outside the protected-state lock, the result they
+ * observed, and the class-level errors their reports hold (ADR-0111).
+ */
+type ExecutedSuite = Readonly<{ result: WaveCompletionSuiteResult; lintRefusal: string | null; classLevel: readonly ClassLevelErrorFailure[] }>;
 
 /**
  * Run every authorized check against an unchanged workspace: the reserved
@@ -941,7 +961,8 @@ async function runSuiteChecks(
   const owner = await observeOwnerCheck(context, authorized);
   const drift = unchangedWorkspace(graph, repositoryRoot, before);
   if (drift !== null) return freeze({ ok: false, error: drift });
-  const acceptance = observeAcceptance(repositoryRoot, expectation, projectResults.results);
+  const reports = readBackReports(repositoryRoot, projectResults.results);
+  const acceptance = observeAcceptance(expectation, reports);
   const parsedResult = parseWaveCompletionSuiteResult({
     kind: "wave-completion-suite-result",
     runId: authorized.runId,
@@ -956,7 +977,7 @@ async function runSuiteChecks(
     ...(owner === null ? {} : { ownerVerification: owner.observation }),
   });
   if (!parsedResult.ok) return freeze({ ok: false, error: blocked(before, ["authority"], [], parsedResult.error.errors.join("; ")) });
-  return freeze({ ok: true, value: freeze({ result: parsedResult.value, lintRefusal: lint.refusal }) });
+  return freeze({ ok: true, value: freeze({ result: parsedResult.value, lintRefusal: lint.refusal, classLevel: observeClassLevelErrors(reports) }) });
 }
 
 /**
@@ -995,6 +1016,9 @@ async function publishResult(handle: RunDirHandle, relativePath: string, bytes: 
  * rejection whose sole failures are the owner check's undecided findings
  * (`owner-undecided`) is published as an attempt record beside the slot: the
  * evidence persists, and a retry at the same workspace runs the check again.
+ * A rejection beside a report's class-level errors is infrastructure
+ * (`withClassLevelErrors`): it is never published, so `resume` runs the suite
+ * again once the class's environment is fixed (ADR-0111).
  */
 async function executeSuite(
   context: SuiteContext,
@@ -1003,9 +1027,11 @@ async function executeSuite(
   const { handle, manager, graph, repositoryRoot, before, expectation } = context;
   const executed = await runSuiteChecks(context, authorized);
   if (!executed.ok) return executed.error;
-  const { result, lintRefusal } = executed.value;
+  const { result, lintRefusal, classLevel } = executed.value;
   const evaluation = evaluateWaveCompletionSuite(authorized, result, expectation);
-  if (evaluation.kind === "rejected") return rejectSuite(context, authorized, evaluation, result, lintRefusal);
+  if (evaluation.kind === "rejected") {
+    return rejectSuite(context, authorized, withClassLevelErrors(evaluation, classLevel), result, lintRefusal);
+  }
   const failed = await publishResult(handle, completionResultArtifactPath(authorized), canonicalResultBytes(result));
   if (failed !== null) return blocked(before, ["artifact"], [], failed);
   return installAcceptedReceiptAndVerifyWorkspace(manager, graph, evaluation.receipt, repositoryRoot, before);

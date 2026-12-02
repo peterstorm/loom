@@ -6,7 +6,7 @@ import { unprojectedFloor } from "../src/core/requirement-coverage";
 /** Transcript defects short-circuit before this unavailable projection can refuse settlement. */
 const UNAVAILABLE_FLOOR = unprojectedFloor("test fixture: no projection");
 import { extractTestEvidence } from "../src/core/test-evidence";
-import { countNewTests } from "../src/utils/git";
+import { countNewTests } from "../src/core/new-test-source-text";
 
 const passedSpecFooter = [
   "SPEC_CHECK_WAVE: 1",
