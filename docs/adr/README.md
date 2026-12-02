@@ -23,7 +23,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0006](ADR-0006-lc1-reaches-production-by-projection.md) | LC-1 reaches production by projection, not by checkpoint | Accepted | — |
 | [ADR-0007](ADR-0007-curated-public-surface.md) | A facade publishes a curated Public Surface, not the union of its volumes | Accepted | — |
 | [ADR-0008](ADR-0008-versioned-defect-family-installation-authority.md) | Version Defect-Family evidence at the verified-index installation seam | Accepted | — |
-| [ADR-0009](ADR-0009-versioned-reviewer-protocol.md) | Version reviewer evidence at issued protocol authority | Accepted (2026-09-10) | Wave packet/generation join superseded by ADR-0084 |
+| [ADR-0009](ADR-0009-versioned-reviewer-protocol.md) | Version reviewer evidence at issued protocol authority | Accepted (2026-09-10) | Wave packet/generation join superseded by ADR-0084; prior roster rule amended by ADR-0110 |
 | [ADR-0010](ADR-0010-standalone-finding-lineage.md) | Explicit standalone Finding and disposition lineage | Accepted (2026-09-16) | — |
 | [ADR-0011](ADR-0011-type-driven-fp-approach-and-panel-provenance.md) | Retain the selected type-driven FP approach and panel provenance | Accepted | — |
 | [ADR-0012](ADR-0012-preferred-strict-sampling-with-exact-route-qualification.md) | Preferred strict sampling, with exact-route qualification | Accepted | — |
@@ -42,7 +42,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0025](ADR-0025-the-i6-era-marker-is-the-frozen-test-file-classification.md) | The I6-era marker is the frozen test-file classification | Accepted | — |
 | [ADR-0026](ADR-0026-i6-enters-proof-as-one-obligation-one-failure-variant-and-one-evidence-variant.md) | I6 enters proof as one obligation, one failure variant and one evidence variant | Accepted (2026-10-17) | — |
 | [ADR-0027](ADR-0027-pi-ledger-capture-through-one-shared-minting-rule.md) | Pi ledger capture through one shared minting rule | Accepted (2026-10-17) | — |
-| [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md) | One stop shell runs both checks: sequence, lock, budget and counters | Accepted (2026-10-17) | — |
+| [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md) | One stop shell runs both checks: sequence, lock, budget and counters | Accepted (2026-10-17) | amended by ADR-0111 |
 | [ADR-0029](ADR-0029-program-durability-is-the-run-directory-journal.md) | Program durability is the Run Directory journal; Fugue leaves the engine | Accepted (2026-10-18) | amends ADR-0004, ADR-0005; amended by ADR-0096 |
 | [ADR-0030](ADR-0030-the-architecture-panel-has-one-durable-form.md) | The architecture panel has one durable form: the registered driver's journal | Accepted (2026-10-18) | resolves ADR-0029; premise superseded by ADR-0096 |
 | [ADR-0031](ADR-0031-owner-verification-is-an-engine-reserved-completion-suite-check.md) | Owner verification is an engine-reserved completion-suite check (approach B) | Accepted (2026-10-23) | — |
@@ -51,7 +51,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0034](ADR-0034-family-scope-keeps-changesfamily-selection-has-one-owner.md) | Family scope keeps G5a's changesFamily; selection has one owner | Accepted (2026-10-23) | amended by ADR-0063 |
 | [ADR-0035](ADR-0035-sibling-coverage-is-direct-imports-closed-under-re-exports.md) | Sibling coverage is direct imports closed under re-exports | Accepted (2026-10-23) | amended by ADR-0063 |
 | [ADR-0036](ADR-0036-deterministic-mutation-plan-over-changed-owner-lines.md) | Deterministic mutation plan over changed owner lines | Accepted (2026-10-23) | — |
-| [ADR-0037](ADR-0037-outcome-classification-reads-only-the-structured-report.md) | Outcome classification reads only the structured report | Accepted (2026-10-23) | amended in place by the complexity trim (`reportTestcases`) |
+| [ADR-0037](ADR-0037-outcome-classification-reads-only-the-structured-report.md) | Outcome classification reads only the structured report | Accepted (2026-10-23) | amended in place by the complexity trim (`reportTestcases`); amended by ADR-0111 |
 | [ADR-0038](ADR-0038-isolation-via-one-detached-worktree-per-invariant.md) | Isolation via one detached worktree per Invariant | Accepted (2026-10-23) | — |
 | [ADR-0039](ADR-0039-the-second-copy-lens-is-an-engine-issued-packet-section.md) | The second-copy lens is an engine-issued packet section | Accepted (2026-10-23) | amended by ADR-0047 |
 | [ADR-0040](ADR-0040-brief-duties-and-status-projection.md) | Brief duties and status projection | Accepted (2026-10-23) | — |
@@ -61,7 +61,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0044](ADR-0044-the-acceptance-freeze-is-stamped-by-the-completion-commit.md) | The Acceptance Freeze is stamped by the completion commit, not at receipt installation | Accepted (2026-10-25) | — |
 | [ADR-0045](ADR-0045-an-implemented-task-is-reopened-through-one-engine-operation.md) | An implemented Task is reopened through one engine operation that reuses the Contract Revision transition | Accepted (2026-10-25) | — |
 | [ADR-0046](ADR-0046-the-direct-edit-guard-protects-only-the-orchestrated-repository.md) | The direct-edit guard protects only the Orchestrated Repository | Accepted (2026-10-25) | — |
-| [ADR-0047](ADR-0047-the-wave-review-roster-is-derived-per-task-from-owner-map-presence.md) | The Wave review roster is derived per Task from owner-map presence | Accepted (2026-10-25) | amends ADR-0039 |
+| [ADR-0047](ADR-0047-the-wave-review-roster-is-derived-per-task-from-owner-map-presence.md) | The Wave review roster is derived per Task from owner-map presence | Accepted (2026-10-25) | amends ADR-0039; amended by ADR-0114 |
 | [ADR-0048](ADR-0048-skeletons-materialize-per-task-inside-the-shared-spawn-reservation.md) | Skeletons materialize per Task inside the shared spawn reservation | Accepted (2026-11-07) | — |
 | [ADR-0049](ADR-0049-skeletons-freeze-only-consumer-facing-signatures-and-adts.md) | Skeletons freeze only consumer-facing signatures and ADTs | Accepted (2026-11-07) | amended by ADR-0108 |
 | [ADR-0050](ADR-0050-binding-grammar-contract-qualified-export-bindings-list.md) | Binding grammar as a contract-qualified Export bindings list in File Structure | Accepted (2026-11-07) | — |
@@ -83,7 +83,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
 | [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113 |
 | [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | — |
-| [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | — |
+| [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | amended by ADR-0114 |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
 | [ADR-0071](ADR-0071-the-task-mutation-check-names-surviving-mutants-before-the-stop.md) | The Task mutation check names surviving mutants before the stop | Accepted (2026-11-12) | — |
 | [ADR-0072](ADR-0072-wire-output-typed-without-a-parse-is-refused-at-the-edit.md) | Wire output typed without a parse is refused at the edit | Accepted (2026-11-12) | — |
@@ -98,7 +98,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0081](ADR-0081-the-active-wave-plan-is-edited-by-audited-operations.md) | The active Wave's plan is edited by audited operations | Accepted (2026-11-17) | — |
 | [ADR-0082](ADR-0082-a-package-manifest-and-its-lockfile-belong-to-one-task.md) | A package manifest and its lockfile belong to one Task | Accepted (2026-11-17) | — |
 | [ADR-0083](ADR-0083-a-run-records-its-friction-and-a-retro-reads-it-first.md) | A run records its friction, and a retro reads it first | Accepted (2026-11-17) | — |
-| [ADR-0084](ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md) | Wave reviewer payloads carry no packet identity; the issued subject binds it | Accepted (2026-11-17) | partly supersedes ADR-0009; restart reissue bullet superseded by ADR-0089 |
+| [ADR-0084](ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md) | Wave reviewer payloads carry no packet identity; the issued subject binds it | Accepted (2026-11-17) | partly supersedes ADR-0009; restart reissue bullet superseded by ADR-0089; prior roster bullet amended by ADR-0110 |
 | [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | — |
 | [ADR-0086](ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md) | A Task joins the active Wave through a plan edit | Accepted (2026-11-18) | supersedes the Forward Fix fallback of ADR-0077 |
 | [ADR-0087](ADR-0087-the-spec-is-amended-by-an-audited-operation.md) | The spec is amended by an audited operation | Accepted (2026-11-18) | — |
@@ -108,7 +108,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0091](ADR-0091-a-fresh-wave-gate-carries-unchanged-tasks-accepted-reviews.md) | A fresh Wave Gate carries unchanged Tasks' accepted reviews | Accepted (2026-11-18) | amends ADR-0089; extended by ADR-0094 |
 | [ADR-0092](ADR-0092-owner-verification-runs-at-the-stop-of-a-task-that-writes-the-family.md) | Owner Verification runs at the stop of a Task that writes the family | Accepted (2026-11-18) | — |
 | [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md) | A reopen names what the Finding needs | Accepted (2026-11-18) | amended by ADR-0106 |
-| [ADR-0094](ADR-0094-a-re-reviewed-tasks-roster-follows-what-changed.md) | A re-reviewed Task's roster follows what changed | Accepted (2026-11-18) | extends ADR-0091 |
+| [ADR-0094](ADR-0094-a-re-reviewed-tasks-roster-follows-what-changed.md) | A re-reviewed Task's roster follows what changed | Accepted (2026-11-18) | extends ADR-0091; extended by ADR-0114 |
 | [ADR-0095](ADR-0095-the-linter-measures-functions-through-a-lazy-compiler-seam.md) | The linter measures functions through a lazy compiler seam | Accepted (2026-11-18) | amends ADR-0042 |
 | [ADR-0096](ADR-0096-each-panel-has-one-driver-and-the-manual-review-helpers-retire.md) | Each panel has one driver, and the manual review helpers retire | Accepted (2026-11-20) | partly supersedes ADR-0030; amends ADR-0004, ADR-0018, ADR-0029; amended by ADR-0098 |
 | [ADR-0098](ADR-0098-legacy-state-file-shapes-are-refused-at-load.md) | Legacy State File shapes are refused at load | Accepted (2026-11-20) | amends ADR-0004, ADR-0052, ADR-0096 |
@@ -123,4 +123,9 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0107](ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md) | Phase Artifacts are stored project-relative, and relocated by an audited edit | Accepted (2026-11-29) | — |
 | [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) | A TypeScript skeleton binds overloaded and generic call signatures | Accepted (2026-11-29) | amends ADR-0049, ADR-0053, ADR-0055 |
 | [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088 |
+| [ADR-0110](ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md) | The engine owns the Prior Assessment Ledger, and a refused attempt's findings reach its retry | Accepted (2026-12-01) | amends ADR-0009, ADR-0084 |
+| [ADR-0111](ADR-0111-junit-file-level-entries-and-test-support-files.md) | JUnit file-level entries are read by one rule, and Test Support Files run through the tests that reach them | Accepted (2026-12-01) | amends ADR-0028, ADR-0037 |
+| [ADR-0112](ADR-0112-new-tests-are-observed-from-the-run-first.md) | New tests are observed from the run first | Accepted (2026-12-01) | — |
 | [ADR-0113](ADR-0113-the-shell-guards-judge-awk-cd-and-loops-by-what-they-write.md) | The shell guards judge awk, cd and loops by what they write | Accepted (2026-12-01) | amends ADR-0067 |
+| [ADR-0114](ADR-0114-a-first-reviews-roster-follows-what-the-tasks-scope-holds.md) | A first review's roster follows what the Task's scope holds | Accepted (2026-12-01) | amends ADR-0047, ADR-0069; extends ADR-0094 |
+| [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) | A pinned TaskGraph runs its materialized engine | Accepted (2026-12-01) | extends the engine revision pin (loom#198, Cause 4) |

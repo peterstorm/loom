@@ -179,10 +179,12 @@ For every Wave Task except the Wave's Distill Task, which is exempt from review,
 
 - `code-reviewer`;
 - `silent-failure-hunter`;
-- `pr-test-analyzer`;
+- `pr-test-analyzer`, unless every file the Task declared or modified is a document ([ADR-0114](adr/ADR-0114-a-first-reviews-roster-follows-what-the-tasks-scope-holds.md));
 - `type-design-analyzer`;
 - `comment-analyzer`;
 - `architecture-tech-lead`, appended last, only for a Task that touches an owned Invariant's family (ADR-0047) or writes an Acceptance Contract's types file (ADR-0069).
+
+A document is a `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc` or `.txt` file that the frozen Test-File Classification does not call a test. Any other file, config included, counts as source, so tests-only, source and mixed Tasks keep all five. An `adr-writer-agent` Task with one ADR is reviewed by four reviewers. Its `type-design-analyzer` and `silent-failure-hunter` still check the decision against the plan and the code.
 
 A re-reviewed Task gets only the roles its change needs ([ADR-0094](adr/ADR-0094-a-re-reviewed-tasks-roster-follows-what-changed.md)). Its Review Basis is its last accepted review, which `reopen-task` and a completed-Wave reopening keep as `review_basis`. `start` reads the basis run's frozen packet bytes, proves them against the accepted head, and compares them with the current bytes and Task context:
 
@@ -194,14 +196,15 @@ A re-reviewed Task gets only the roles its change needs ([ADR-0094](adr/ADR-0094
 
 Comment-only is judged by a conservative lexer for TypeScript, JavaScript and Java. Anything it cannot read counts as code, including a lone carriage return, U+2028 or U+2029. The selection is frozen into the registration (`narrowedReviews`) and a restart inherits it. The run and its acceptance record it as `narrowing`, and a new acceptance replaces the kept basis. In a narrowed run a prior Finding retires only on its owner's vote. `start` reports each Task's roster in a `wave-gate-start-roster` line on stderr. If a narrowed Task's derived roster has moved since the start, it is reviewed in full: registration refuses the narrowing, or batch install reports it in a `wave-gate-narrowing-widened` line.
 
-`spec-check-invoker` runs once for the Wave. Each reviewer returns exactly one JSON payload under the schema and rubric its packet carries; the engine derives counts and Finding ids. A critical must state its full basis and an advisory its reason. Structure is not proof of truth or impact. Malformed output is recorded as failed evidence, never as a Finding. See [protocol operations](standalone-review.md#reviewer-protocol-v2).
+`spec-check-invoker` runs once for the Wave. Each reviewer returns exactly one JSON payload under the schema and rubric its packet carries; the engine derives counts and Finding ids. A critical must state its full basis and an advisory its reason. Structure is not proof of truth or impact. Malformed output is recorded as failed evidence, never as a Finding. The refusal names every finding the refused attempt reported, so the retry is told to re-emit each one that still holds and the operator's status shows them ([ADR-0110](adr/ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md)). See [protocol operations](standalone-review.md#reviewer-protocol-v2).
 
 ### Remediation-aware reviews
 
-Implementation changes increment `review_generation`. A new Review Run snapshots prior active Finding ids. Every expected reviewer must assess each prior Finding exactly once:
+Implementation changes increment `review_generation`. A new Review Run snapshots prior active Finding ids. Every expected reviewer is asked to assess each prior Finding once. The engine completes each reviewer's Prior Assessment Ledger in issued order: a prior the reviewer omitted is recorded as `not_assessed`, and the payload and its new findings are still admitted. An unissued or repeated ID refuses the payload ([ADR-0110](adr/ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md)). Then:
 
 - it retires into `resolved_findings` when the reviewer role that raised it (its owner) assesses `resolved_by_remediation` and no other reviewer's `still_present` cites concrete counter-evidence — a `file.ext:line` reference in the reason;
 - the owner's own `still_present`, or a dissent with such a reference, keeps it active; a bare "not re-verified" or a file name without a line does not;
+- `not_assessed` is neither a resolution nor counter-evidence: the owner's keeps its Finding active, and another reviewer's never blocks the owner;
 - a Finding whose owner is not on the roster (recovered view claims, operator overrides) still needs `resolved_by_remediation` from the complete roster;
 - new Findings become active only at atomic finalization.
 
@@ -223,7 +226,7 @@ A Wave with surviving advisories reaches `await-user`. The user records a dispos
 
 ### Completion suite, full lint, and completion
 
-After every implementation Agent of the Wave has stopped and Task proof passes, the Wave Gate runs the frozen completion suite against the integrated workspace: the project's manifest checks, full-tier lint (`loom:full-tier-lint`), and owner verification where the plan declares owned Invariants. Exit code, timeout, signal, spawn failure and report production are recorded as separate facts. A missing, duplicate, stale, malformed or conflicting result fails closed, and an infrastructure failure stays distinct from a failing check.
+After every implementation Agent of the Wave has stopped and Task proof passes, the Wave Gate runs the frozen completion suite against the integrated workspace: the project's manifest checks, full-tier lint (`loom:full-tier-lint`), and owner verification where the plan declares owned Invariants. Exit code, timeout, signal, spawn failure and report production are recorded as separate facts. A missing, duplicate, stale, malformed or conflicting result fails closed, and an infrastructure failure stays distinct from a failing check. A rejection whose report holds a Class-Level Error (a JUnit testcase with no name and an error: Surefire's record of a test class that failed outside its tests, such as a Testcontainers start) is infrastructure: it names each class and its exception, it is not published, and the next `resume` runs the suite again at the same workspace once the environment is repaired ([ADR-0111](adr/ADR-0111-junit-file-level-entries-and-test-support-files.md)).
 
 The exact result is published immutably in the Wave's Run Directory and, when accepted, bound into protected state together with the workspace digest. Resume reuses that receipt; it never reruns commands over evidence it cannot tell apart. `/loom --status` reports `required`, `accepted`, `rejected`, `stale` or unavailable suite authority without executing anything.
 

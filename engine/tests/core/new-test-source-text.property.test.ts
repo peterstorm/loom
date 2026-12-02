@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
-import { countNewTests, countAssertions } from "../../src/utils/git";
+import { countNewTests, countAssertions } from "../../src/core/new-test-source-text";
 
 /**
  * Wrap generated lines in the patch shape Git actually emits: one entry, its

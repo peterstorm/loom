@@ -35,6 +35,9 @@ import {
   type TaskGraphStore,
 } from "../../../pi/subagent-result";
 import { parsePiSubagentResults, type PiSubagentResult } from "../../../pi/subagent-result-batch";
+import { piStopResponse } from "../../../pi/subagent-stop";
+import { engineRevisionOf } from "../../src/core/engine-revision-pin";
+import { EngineRevisionRefusedError } from "../../src/engine-revision-refusal";
 import {
   currentPiReviewAuthority,
   currentPiSpecCheckAuthority,
@@ -849,6 +852,30 @@ describe("applyFailedPiResult", () => {
     expect(failedPersistence.processingErrors).toEqual([
       "spec-check settlement persistence failed: injected settlement write failure",
     ]);
+  });
+
+  it("hands an engine-revision refusal to the parent's tool result as an error, both revisions and the recovery named (loom#245)", async () => {
+    const fixture = graphWithSpecCheckAuthority();
+    const pinned = engineRevisionOf(`sha256:${"a".repeat(64)}`);
+    const running = engineRevisionOf(`sha256:${"b".repeat(64)}`);
+    const refused: TaskGraphStore = {
+      load: () => fixture.state,
+      update: async () => {},
+      updateAndReturn: async () => { throw new EngineRevisionRefusedError({ statePath: "/g", mismatch: { pinned, running } }); },
+    };
+    const applied = await applyFailedPiResult({
+      store: refused,
+      agentType: "spec-check-invoker",
+      result: result({ agent: "spec-check-invoker", exitCode: 1 }),
+      reservedSlot: fixture.reservedSlot,
+      now: NOW,
+    });
+    const response = piStopResponse({ content: [] }, applied.processingErrors, []);
+    expect(response).toMatchObject({ isError: true });
+    const text = response !== undefined && "isError" in response ? response.content[0]!.text : "";
+    for (const fragment of [`pinned to Loom engine revision ${pinned}`, `the running engine is ${running}`, "adopt-engine-revision"]) {
+      expect(text).toContain(fragment);
+    }
   });
 
   it("names failed spec-check document observation separately", async () => {

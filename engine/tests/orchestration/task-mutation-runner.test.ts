@@ -136,7 +136,7 @@ describe("runFileMutants", () => {
   it("launches no mutant over a red baseline, and says a sibling's work may be the cause", async () => {
     const port = scripted(() => KILLED);
     const ran = await runFileMutants(port.run, FILE, SOURCE, NO_CONTRACTS, AMPLE(port));
-    expect(ran).toEqual({ ok: false, error: expect.stringContaining(`the unmutated tests of src/ledger.ts fail ('refuses zero' (${TEST_FILE}))`) });
+    expect(ran).toEqual({ ok: false, error: expect.stringContaining(`the unmutated tests of src/ledger.ts fail ('refuses zero' (${TEST_FILE}) — failed)`) });
     expect(ran.ok ? "" : ran.error).toContain("a sibling Task's unfinished work may be the cause");
     expect(port.variants).toHaveLength(1);
   });
@@ -377,7 +377,7 @@ describe("helper mutation-check over a real repository", () => {
     const at = taskMutationRepo({ tests: "red" });
     const { result, printed, records } = await helper(at);
     expect(result).toEqual({ kind: "passthrough" });
-    expect(printed).toContain(`Task mutation check for T1: unavailable — the unmutated tests of ${LEDGER.impl} fail ('debits' (${LEDGER.test}))`);
+    expect(printed).toContain(`Task mutation check for T1: unavailable — the unmutated tests of ${LEDGER.impl} fail ('debits' (${LEDGER.test}) — failed)`);
     expect(printed).toContain("It did not decide and will not block your stop.");
     expect(printed).not.toContain("survived");
     expect(standingOf(at, records)).toMatchObject({ kind: "current", result: { kind: "unavailable" } });

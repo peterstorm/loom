@@ -137,7 +137,7 @@ The accepted review a Task's re-review is judged against: its current-protocol a
 _Avoid_: Baseline (the implementation proof's pre-attempt bytes), previous review
 
 **Change Class**:
-What changed in a reviewed Task since its Review Basis: comment-only, doc-only, test-only or code, per file; or a scope or context change. It decides a re-review's roster: comment or doc gives `comment-analyzer`, test gives `code-reviewer` and `pr-test-analyzer`, anything else the full roster, and the owners of the issued prior Findings are always added. Anything the classifier cannot read with certainty is code (ADR-0094).
+What changed in a reviewed Task since its Review Basis: comment-only, doc-only, test-only or code, per file; or a scope or context change. It decides a re-review's roster: comment or doc gives `comment-analyzer`, test gives `code-reviewer` and `pr-test-analyzer`, anything else the full roster, and the owners of the issued prior Findings are always added. Anything the classifier cannot read with certainty is code (ADR-0094). A file's class is the one the Reviewed Scope Class reads (ADR-0114), so a first review and a re-review class the same file the same way.
 _Avoid_: Diff type, change kind
 
 **Review Packet**:

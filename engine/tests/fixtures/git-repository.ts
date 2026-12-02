@@ -55,6 +55,19 @@ export function write(root: string, path: string, contents: string): void {
 }
 
 /**
+ * A fixture repository at `root` holding exactly `files` (path to contents),
+ * every file committed in one commit under the fixed fixture identity. What a
+ * suite seeds stays its own; how it is committed lives here once.
+ */
+export function committedRepository(root: string, files: Readonly<Record<string, string>>, message = "fixture"): string {
+  for (const [path, contents] of Object.entries(files)) write(root, path, contents);
+  git(root, ["init", "-q"]);
+  git(root, ["add", "-A"]);
+  git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message]);
+  return root;
+}
+
+/**
  * The fixture repository's in-repository runs root, `<root>/runs`, created and
  * ignored. A Run Directory is engine output, never Wave workspace: the Wave
  * completion suite digests the repository's workspace, so a runs root Git can

@@ -11,6 +11,7 @@ import type { HookResult, TaskGraph } from "../../../src/types";
 import { gitProject, statePathIn, task, writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
 import { frozenContract, frozenRunnerManifest, runStopCheckPlanCli, stopCheckGraph } from "../../fixtures/stop-check-plan-fixtures";
+import { NO_TEST_SUPPORT_REACH } from "../../../src/core/test-support-reach";
 
 const LEDGER_TYPES = "engine/src/core/ledger-types.ts";
 const LEDGER = "engine/tests/acceptance/ledger.acceptance.test.ts";
@@ -226,7 +227,7 @@ describe("stop-check-plan through the real CLI", () => {
     const manager = StateManager.fromPath(statePath);
     if (manager === null) throw new Error("fixture State File was not written");
     // No live attempt: the helper renders both checks over no changed files (FR-028).
-    const expected = renderStopChecksPlan(manager.load(), "T2", NO_CHANGED_FILES);
+    const expected = renderStopChecksPlan(manager.load(), "T2", NO_CHANGED_FILES, NO_TEST_SUPPORT_REACH);
     if (expected.kind !== "rendered") throw new Error("fixture Task T2 is unknown to the renderer");
 
     const result = runStopCheckPlanCli(statePath, "T2");

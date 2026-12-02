@@ -33,7 +33,7 @@ import { waveRequests } from "../src/handlers/helpers/programs/wave-review-reque
 import type { AgentRequestAuthority } from "../src/core/orchestration-contract";
 import { fsSessionRegistry, TASK_GRAPH_POINTER_LEASES_SUFFIX } from "../src/machine";
 import { openRunDirectory, type RunDirHandle } from "../src/orchestration/run-directory-handle";
-import { buildContextPacket, encodeByteSection } from "../src/orchestration/context-packets";
+import { buildContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from "../src/orchestration/context-packets";
 import { registerSessionRunBinding } from "../src/orchestration/session-run-bindings";
 import {
   captureLoomRuntimeIdentity,
@@ -41,6 +41,8 @@ import {
   PI_EXTENSION_RUNTIME_ROOT_ENV,
 } from "../src/runtime-compatibility";
 import { preI6DefaultVerificationManifest } from "../src/core/verification-manifest";
+import { NATIVE_LEGACY_SCOPE_FILES, startNativeLegacyReview } from "./fixtures/standalone-native-history";
+import { committedRepository } from "./fixtures/git-repository";
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
 
@@ -269,13 +271,7 @@ async function withTaskGraphRepository(
   const previous = process.env.LOOM_STATE_PATH;
   try {
     // Ignored like the live checkout's, so the graph's own writes are never Task bytes.
-    for (const [path, bytes] of Object.entries({ ".gitignore": ".claude/state/\n", ...tracked })) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), bytes);
-    }
-    execFileSync("git", ["init", "-q"], { cwd: root });
-    execFileSync("git", ["add", "-A"], { cwd: root });
-    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], { cwd: root });
+    committedRepository(root, { ".gitignore": ".claude/state/\n", ...tracked });
     mkdirSync(dirname(repositoryStatePath), { recursive: true });
     process.env.LOOM_STATE_PATH = repositoryStatePath;
     await body({ root, statePath: repositoryStatePath });
@@ -383,63 +379,158 @@ const FIXTURE_ISSUANCE = Object.freeze({
 });
 type FixtureIssuance = keyof typeof FIXTURE_ISSUANCE;
 
+/** One request the fixture genuinely issued, the bytes Pi dispatches for it,
+ *  and the run-relative path its capture lands at — the request's own output
+ *  slot, so the fixture names no path a re-issued issuance could change. */
+type StagedFixtureRequest = Readonly<{
+  request: AgentRequestAuthority;
+  task: string;
+  transcriptPath: string;
+}>;
+
+/** Which run the fixture stages. Both arms are GENUINE issuances. A standalone
+ *  review registers a parsed standalone program (through
+ *  `startNativeLegacyReview`) and publishes that program's own roster requests,
+ *  so the `LOOM_REVIEW_CONTEXT: standalone` marker its issued tasks carry is the
+ *  REGISTRATION's — the class Pi's reserved lifecycle gates read. A Wave Gate
+ *  run registers a wave-gate program and publishes its own reviewer packets for
+ *  two reviewed Tasks, which is how a Wave honestly issues two same-role
+ *  requests. Neither arm can paint a marker its registration does not grant: the
+ *  render reads the run's program, and Pi's dispatch refuses the divergence.
+ *  Only the Wave arm names an issuance: the standalone arm's requests are its
+ *  preparation's own minted roster, issued under today's catalog. */
+type FixtureProgram =
+  | Readonly<{ kind: "standalone" }>
+  | Readonly<{ kind: "wave"; issuance: FixtureIssuance }>;
+
+const STANDALONE_FIXTURE: FixtureProgram = Object.freeze({ kind: "standalone" });
+const WAVE_FIXTURE: FixtureProgram = Object.freeze({ kind: "wave", issuance: "catalog" });
+
 async function piCaptureRun(
   runSuffix: string,
   contextText = "Pi capture context",
-  issuance: FixtureIssuance = "catalog",
-  /** The program the fixture publishes as: a standalone reviewer run by default
-   *  (the marker the fixtures' prompts used to hand-write), or an archived
-   *  wave-gate run for the few tests that need its non-standalone shape. */
-  standalone = true,
-): Promise<Readonly<{
+  program: FixtureProgram = STANDALONE_FIXTURE,
+): Promise<StagedFixtureRequest & Readonly<{
   runsRoot: string;
   runDir: string;
-  request: AgentRequestAuthority;
   handle: RunDirHandle;
-  /** The task publication issued for this request — the bytes Pi dispatches. */
-  task: string;
-  standalone: boolean;
+  /** The run's second genuinely issued request of the same role (the Wave arm's
+   *  second reviewed Task), or null when the run issues only one. */
+  second: StagedFixtureRequest | null;
 }>> {
   const runsRoot = join(temp, `orchestration-runs-${runSuffix}`);
   const runDir = join(runsRoot, `run.${runSuffix}`);
   mkdirSync(runDir, { recursive: true });
   const opened = openRunDirectory(runsRoot, runDir);
   if (!opened.ok) throw new Error(opened.error.message);
-  const requestId = "request:reviewer:1" as AgentRequestAuthority["requestId"];
   const section = encodeByteSection("test", contextText);
   if (!section.ok) throw new Error(section.error.message);
   // Historical transport fixtures still need genuine registered subject and
-  // publication authority; a generic self-hashed context is not issuance.
-  const repository = join(temp, `capture-source-${runSuffix}`);
-  mkdirSync(repository, { recursive: true });
-  writeFileSync(join(repository, "source.ts"), "export const fixture = 1;\n");
-  execFileSync("git", ["init", "-q"], { cwd: repository });
-  execFileSync("git", ["add", "source.ts"], { cwd: repository });
-  execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], { cwd: repository });
-  const parsedGraph = parseTaskGraph(graphFixture([taskFixture({ id: "T1", description: "historical transport fixture",
-    agent: "code-implementer-agent", depends_on: [], wave: 1, file_list: ["source.ts"], files_modified: ["source.ts"],
-    review_generation: 0, review_status: "pending", findings: [], critical_findings: [], advisory_findings: [] })]));
-  if (!parsedGraph.ok) throw new Error(parsedGraph.error);
-  const graph = parsedGraph.value;
-  const registration = { schemaVersion: 1 as const, kind: "wave-gate" as const, input: { wave: 1 }, taskIds: ["T1"],
-    authorityDigest: waveGateAuthorityDigest(1, ["T1"], graph) };
-  const registered = await opened.value.registerProgram(registration);
-  if (!registered.ok) throw new Error(registered.error.message);
+  // publication authority; a generic self-hashed context is not issuance. One
+  // repository backs both arms: the standalone roster's frozen scope reads its
+  // files, and the Wave reviewer's packet observes its diffs.
+  const repository = committedRepository(join(temp, `capture-source-${runSuffix}`), {
+    ...NATIVE_LEGACY_SCOPE_FILES,
+    "source.ts": "export const fixture = 1;\n",
+    "source2.ts": "export const second = 2;\n",
+  });
   const previousCwd = process.cwd();
   try {
     process.chdir(repository);
-    const batch = waveRequests(opened.value, registration, graph, 1, { kind: "git-repository", root: repository });
-    const source = batch.packets.find(({ role }) => role === "code-reviewer");
-    if (source === undefined) throw new Error("historical Wave fixture lacks reviewer packet");
-    const packet = buildContextPacket({ ...source, requestId, fixedContext: [...source.fixedContext, section.value] });
+    const issued = program.kind === "standalone"
+      ? [await standaloneCaptureRequest(opened.value, section.value)]
+      : await waveCaptureRequests(opened.value, repository, program.issuance, section.value);
+    const [first, second] = issued;
+    if (first === undefined) throw new Error(`historical ${program.kind} transport fixture issued no code-reviewer request`);
+    return { runsRoot, runDir, handle: opened.value, second: second ?? null, ...first };
+  } finally {
+    process.chdir(previousCwd);
+  }
+}
+
+/** The Wave arm's reviewer spawns are orchestration spawns, so the execute
+ *  phase's own prerequisite must be on disk: an architecture artifact. (A
+ *  standalone run's spawn is exempt from phase order, which is why the default
+ *  arm needs no TaskGraph at all.) */
+function writeWaveSpawnGraph(): void {
+  const planPath = join(temp, `pi-wave-spawn-plan-${process.pid}.md`);
+  writeFileSync(planPath, "# Plan\n");
+  writeState({
+    ...initialGraph(),
+    phase_artifacts: { architecture: planPath },
+    skipped_phases: ["plan-alignment"],
+    plan_file: planPath,
+  });
+}
+
+/** The request's own output slot: the path its capture lands at. */
+function transcriptPathOf(request: AgentRequestAuthority): string {
+  if (request.outputSlot.kind !== "fixed-artifact-slot") {
+    throw new Error(`transport fixture request ${request.requestId} names a non-artifact output slot`);
+  }
+  return request.outputSlot.path;
+}
+
+/** The standalone arm: a genuine archived standalone review over the fixture
+ *  repository. Its requests are the production preparation's minted roster
+ *  identities and its tasks are the publication's own renders, so the marker
+ *  those tasks carry is the registered program's. */
+async function standaloneCaptureRequest(handle: RunDirHandle, section: ByteSection): Promise<StagedFixtureRequest> {
+  const started = await startNativeLegacyReview(handle, [section]);
+  const reviewer = started.action.requests.find(({ authority }) =>
+    authority.role === "code-reviewer" && authority.attempt === 1);
+  if (reviewer === undefined) throw new Error("standalone fixture issued no code-reviewer attempt-1 request");
+  return Object.freeze({ request: reviewer.authority, task: reviewer.task, transcriptPath: transcriptPathOf(reviewer.authority) });
+}
+
+/** The Wave arm: one registered two-Task Wave, so the run issues a code-reviewer
+ *  request per Task and a duplicate-role batch is a real one. */
+async function waveCaptureRequests(
+  handle: RunDirHandle,
+  repository: string,
+  issuance: FixtureIssuance,
+  section: ByteSection,
+): Promise<readonly StagedFixtureRequest[]> {
+  const requestIds: readonly AgentRequestAuthority["requestId"][] = [
+    "request:reviewer:1" as AgentRequestAuthority["requestId"],
+    "request:reviewer:2" as AgentRequestAuthority["requestId"],
+  ];
+  const parsedGraph = parseTaskGraph(graphFixture([
+    taskFixture({ id: "T1", description: "historical transport fixture", agent: "code-implementer-agent",
+      depends_on: [], wave: 1, file_list: ["source.ts"], files_modified: ["source.ts"], review_generation: 0,
+      review_status: "pending", findings: [], critical_findings: [], advisory_findings: [] }),
+    taskFixture({ id: "T2", description: "historical transport fixture, second Task", agent: "code-implementer-agent",
+      depends_on: [], wave: 1, file_list: ["source2.ts"], files_modified: ["source2.ts"], review_generation: 0,
+      review_status: "pending", findings: [], critical_findings: [], advisory_findings: [] }),
+  ]));
+  if (!parsedGraph.ok) throw new Error(parsedGraph.error);
+  const graph = parsedGraph.value;
+  const registration = { schemaVersion: 1 as const, kind: "wave-gate" as const, input: { wave: 1 }, taskIds: ["T1", "T2"],
+    authorityDigest: waveGateAuthorityDigest(1, ["T1", "T2"], graph) };
+  const registered = await handle.registerProgram(registration);
+  if (!registered.ok) throw new Error(registered.error.message);
+  const batch = waveRequests(handle, registration, graph, 1, { kind: "git-repository", root: repository });
+  const reviewers = batch.subjects.flatMap((subject, index): readonly ContextPacket[] => {
+    if (subject.role !== "code-reviewer") return [];
+    const source = batch.packets[index];
+    if (source === undefined) throw new Error("historical Wave fixture lacks the reviewer packet of a subject");
+    return [source];
+  });
+  if (reviewers.length !== requestIds.length) {
+    throw new Error(`historical Wave fixture issued ${reviewers.length} code-reviewer requests, expected ${requestIds.length}`);
+  }
+  const staged: StagedFixtureRequest[] = [];
+  for (const [index, source] of reviewers.entries()) {
+    const packet = buildContextPacket({ ...source, requestId: requestIds[index],
+      fixedContext: [...source.fixedContext, section] });
     if (!packet.ok) throw new Error(packet.error.message);
-    const published = await opened.value.publishContext(packet.value);
+    const published = await handle.publishContext(packet.value);
     if (!published.ok) throw new Error(published.error.message);
     const profile = FIXTURE_ISSUANCE[issuance].profile();
     const request = {
-      runId: `run.${runSuffix}`,
-      requestId,
-      slotId: "slot-1",
+      runId: handle.runId,
+      requestId: requestIds[index],
+      slotId: `slot-${index + 1}`,
       program: "wave-gate",
       role: "code-reviewer",
       attempt: 1,
@@ -450,55 +541,32 @@ async function piCaptureRun(
       },
       requiredSkill: null,
       contextDigest: packet.value.digest,
-      outputSlot: { kind: "fixed-artifact-slot", path: "transcripts/slot-1/attempt-1.raw" },
+      outputSlot: { kind: "fixed-artifact-slot", path: `transcripts/slot-${index + 1}/attempt-1.raw` },
     } as AgentRequestAuthority;
-    const task = await publishPiFixtureRequest(opened.value, request, issuance, standalone);
-    return { runsRoot, runDir, request, handle: opened.value, task, standalone };
-  } finally {
-    process.chdir(previousCwd);
+    staged.push(await publishPiFixtureRequest(handle, request, issuance));
   }
+  return Object.freeze(staged);
 }
 
 async function publishPiFixtureRequest(
   handle: RunDirHandle,
   raw: AgentRequestAuthority,
   issuance: FixtureIssuance = "catalog",
-  standalone = true,
-): Promise<string> {
+): Promise<StagedFixtureRequest> {
   const request = FIXTURE_ISSUANCE[issuance].parse(raw);
   if (!request.ok) throw new Error(JSON.stringify(request.error));
   const packet = handle.readContext(request.value.contextDigest);
   if (!packet.ok) throw new Error(packet.error.message);
   // The fixture dispatches what it published: Pi dispatches the issued task
-  // verbatim, and a hand-written stand-in is refused at admission.
+  // verbatim, and a hand-written stand-in is refused at admission. The label is
+  // durable effect identity only — the task's shape is the registration's.
   const published = await publishLegacyInitialBatch(handle, [{ authority: request.value,
     context: { digest: packet.value.digest, slot: `contexts/${packet.value.digest}.json` } }], [packet.value],
-    standalone ? "standalone-pi-transport-fixture" : "pi-transport-fixture");
+    "pi-transport-fixture");
   if (!published.ok) throw new Error(published.message);
   const issued = published.action.requests[0];
   if (issued === undefined) throw new Error("the fixture publication issued no request");
-  return issued.task;
-}
-
-async function additionalPiFixtureRequest(staged: Awaited<ReturnType<typeof piCaptureRun>>, text: string): Promise<Readonly<{
-  request: AgentRequestAuthority;
-  task: string;
-}>> {
-  const source = staged.handle.readContext(staged.request.contextDigest);
-  if (!source.ok) throw new Error(source.error.message);
-  const section = encodeByteSection("test", text);
-  if (!section.ok) throw new Error(section.error.message);
-  const requestId = "request:reviewer:10" as AgentRequestAuthority["requestId"];
-  const packet = buildContextPacket({ ...source.value, requestId,
-    fixedContext: source.value.fixedContext.map((entry) => entry.label === "test" ? section.value : entry) });
-  if (!packet.ok) throw new Error(packet.error.message);
-  const published = await staged.handle.publishContext(packet.value);
-  if (!published.ok) throw new Error(published.error.message);
-  const request = parseAgentRequestAuthority({ ...staged.request, requestId, slotId: "slot-2", contextDigest: packet.value.digest,
-    outputSlot: { kind: "fixed-artifact-slot", path: "transcripts/slot-2/attempt-1.raw" } });
-  if (!request.ok) throw new Error(JSON.stringify(request.error));
-  const task = await publishPiFixtureRequest(staged.handle, request.value, "catalog", staged.standalone);
-  return Object.freeze({ request: request.value, task });
+  return Object.freeze({ request: request.value, task: issued.task, transcriptPath: transcriptPathOf(request.value) });
 }
 
 /** The Pi tool-input and review-capture modules, merged, resolved by dynamic
@@ -553,6 +621,41 @@ describe("Pi extension review tool_result integration", () => {
     requestIds,
     resultDigest: null,
   }, "pi");
+
+  /**
+   * Record the durable correlator, then capture one reviewer result through the
+   * extension boundary and assert the bytes landed at the request's own output
+   * slot without touching protected task state. The two capture arms below
+   * differ ONLY in the issuance history they staged, so the shared tail is one
+   * helper: a copy per arm would drift away from the seam they both prove.
+   */
+  const captureThroughExtension = async (
+    pi: FakePi,
+    staged: Awaited<ReturnType<typeof piCaptureRun>>,
+    run: Readonly<{ toolCallId: string; claim: string }>,
+  ): Promise<void> => {
+    const nativeId = await rosterId(run.toolCallId, 0, "code-reviewer");
+    const correlated = await staged.handle.recordHarnessCorrelator({
+      schemaVersion: 1,
+      harness: "pi",
+      nativeId,
+      requestId: staged.request.requestId,
+      role: staged.request.role,
+      attempt: staged.request.attempt,
+    });
+    expect(correlated.ok).toBe(true);
+    process.env.LOOM_ORCHESTRATION_RUNS_ROOT = staged.runsRoot;
+    process.env.LOOM_ORCHESTRATION_RUN_DIR = staged.runDir;
+    const result = reviewResult("Task: T1", run.claim);
+    const expected = (result.details.results[0].messages[0].content[0] as { text: string }).text;
+
+    await pi.emit("tool_result", { ...result, toolCallId: run.toolCallId }, {
+      sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad499" },
+    });
+
+    expect(readFileSync(join(staged.runDir, staged.transcriptPath), "utf-8")).toBe(expected);
+    expect(JSON.parse(readFileSync(statePath, "utf-8")).tasks[0].critical_findings).toBeUndefined();
+  };
 
   const reviewRunFixture = (generation: number, marker: string) => ({
     generation,
@@ -737,28 +840,7 @@ describe("Pi extension review tool_result integration", () => {
     // Today's catalog issues the reviewer onto the one local Pi route.
     expect(staged.request.modelProfile).toBe("general-review");
     expect(staged.request.harnessBinding.pi).toMatchObject(DESKTOP_VLLM_ROUTE);
-    const toolCallId = "call-request-bound-capture";
-    const nativeId = await rosterId(toolCallId, 0, "code-reviewer");
-    const correlated = await staged.handle.recordHarnessCorrelator({
-      schemaVersion: 1,
-      harness: "pi",
-      nativeId,
-      requestId: staged.request.requestId,
-      role: staged.request.role,
-      attempt: staged.request.attempt,
-    });
-    expect(correlated.ok).toBe(true);
-    process.env.LOOM_ORCHESTRATION_RUNS_ROOT = staged.runsRoot;
-    process.env.LOOM_ORCHESTRATION_RUN_DIR = staged.runDir;
-    const result = reviewResult("Task: T1", "request-bound finding");
-    const expected = (result.details.results[0].messages[0].content[0] as { text: string }).text;
-
-    await pi.emit("tool_result", { ...result, toolCallId }, {
-      sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad499" },
-    });
-
-    expect(readFileSync(join(staged.runDir, "transcripts", "slot-1", "attempt-1.raw"), "utf-8")).toBe(expected);
-    expect(JSON.parse(readFileSync(statePath, "utf-8")).tasks[0].critical_findings).toBeUndefined();
+    await captureThroughExtension(pi, staged, { toolCallId: "call-request-bound-capture", claim: "request-bound finding" });
   });
 
   it("captures a REAL recorded Pi tool_result through the extension handler, byte-exactly", async () => {
@@ -788,42 +870,19 @@ describe("Pi extension review tool_result integration", () => {
     });
 
     expect(responses).not.toContainEqual(expect.objectContaining({ isError: true }));
-    expect(readFileSync(join(staged.runDir, "transcripts", "slot-1", "attempt-1.raw"), "utf-8")).toBe(event.payload);
+    expect(readFileSync(join(staged.runDir, staged.transcriptPath), "utf-8")).toBe(event.payload);
   });
 
   it("captures Pi tool_result bytes identically for a stored authority recorded under the retired qualified-local-review profile (FR-012)", async () => {
     const pi = await extension();
-    const staged = await piCaptureRun("pi-retired-qualified-route", "Pi capture context", "retired-qualified-local");
+    const staged = await piCaptureRun("pi-retired-qualified-route", "Pi capture context", { kind: "wave", issuance: "retired-qualified-local" });
     // The recorded authority is history: issued under the since-retired
     // profile, bound to the local emission route it lowered to.
     expect(staged.request.modelProfile).toBe("qualified-local-review");
     expect(staged.request.harnessBinding.pi).toMatchObject(DESKTOP_VLLM_ROUTE);
     // Today's catalog would refuse to mint it: only stored history may name it.
     expect(parseAgentRequestAuthority(staged.request).ok).toBe(false);
-    const toolCallId = "call-retired-qualified-route-capture";
-    const nativeId = await rosterId(toolCallId, 0, "code-reviewer");
-    const correlated = await staged.handle.recordHarnessCorrelator({
-      schemaVersion: 1,
-      harness: "pi",
-      nativeId,
-      requestId: staged.request.requestId,
-      role: staged.request.role,
-      attempt: staged.request.attempt,
-    });
-    expect(correlated.ok).toBe(true);
-    process.env.LOOM_ORCHESTRATION_RUNS_ROOT = staged.runsRoot;
-    process.env.LOOM_ORCHESTRATION_RUN_DIR = staged.runDir;
-    const result = reviewResult("Task: T1", "retired-profile finding");
-    const expected = (result.details.results[0].messages[0].content[0] as { text: string }).text;
-
-    await pi.emit("tool_result", { ...result, toolCallId }, {
-      sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad499" },
-    });
-
-    // The request-bound capture flow reads the request as recorded: the same
-    // final payload lands byte-identically under a retired issuing profile.
-    expect(readFileSync(join(staged.runDir, "transcripts", "slot-1", "attempt-1.raw"), "utf-8")).toBe(expected);
-    expect(JSON.parse(readFileSync(statePath, "utf-8")).tasks[0].critical_findings).toBeUndefined();
+    await captureThroughExtension(pi, staged, { toolCallId: "call-retired-qualified-route-capture", claim: "retired-profile finding" });
   });
 
   it("retains malformed Pi transcript diagnostics in the capture rejection", async () => {
@@ -2413,7 +2472,7 @@ describe("Pi extension review tool_result integration", () => {
     });
 
     expect(responses.every((response) => response === undefined)).toBe(true);
-    expect(readFileSync(join(staged.runDir, "transcripts", "slot-1", "attempt-1.raw"), "utf-8"))
+    expect(readFileSync(join(staged.runDir, staged.transcriptPath), "utf-8"))
       .toBe(expected);
   });
 
@@ -2443,13 +2502,15 @@ describe("Pi extension review tool_result integration", () => {
       isError: true,
       content: [expect.objectContaining({ text: expect.stringContaining("could not be recovered unambiguously") })],
     }));
-    expect(() => readFileSync(join(current.runDir, "transcripts", "slot-1", "attempt-1.raw"), "utf-8")).toThrow();
+    expect(() => readFileSync(join(current.runDir, current.transcriptPath), "utf-8")).toThrow();
   });
 
   it("preserves same-role result index authority across a Pi extension reload", async () => {
+    writeWaveSpawnGraph();
     const beforeReload = await extension();
-    const staged = await piCaptureRun("pi-session-binding-reload-same-role");
-    const second = await additionalPiFixtureRequest(staged, "second same-role context");
+    const staged = await piCaptureRun("pi-session-binding-reload-same-role", "Pi capture context", WAVE_FIXTURE);
+    const second = staged.second;
+    if (second === null) throw new Error("the wave transport fixture issued no second same-role request");
     const session = "019fca39-f989-7510-8e62-50dadbcad445";
     const toolCallId = "call-session-binding-reload-same-role";
     expect((await bindSession(session, staged, [staged.request.requestId, second.request.requestId])).ok).toBe(true);
@@ -2472,8 +2533,8 @@ describe("Pi extension review tool_result integration", () => {
     }, { sessionManager: { getSessionId: () => session } });
 
     expect(responses.every((response) => response === undefined)).toBe(true);
-    expect(readFileSync(join(staged.runDir, "transcripts", "slot-1", "attempt-1.raw"), "utf8")).toBe(output);
-    expect(readFileSync(join(staged.runDir, "transcripts", "slot-2", "attempt-1.raw"), "utf8")).toBe(output);
+    expect(readFileSync(join(staged.runDir, staged.transcriptPath), "utf8")).toBe(output);
+    expect(readFileSync(join(staged.runDir, second.transcriptPath), "utf8")).toBe(output);
   });
 
   it("reports missing request-bound results after Pi extension reload", async () => {
@@ -2526,7 +2587,7 @@ describe("Pi extension review tool_result integration", () => {
       isError: true,
       content: [expect.objectContaining({ text: expect.stringContaining("agent-failed") })],
     }));
-    expect(() => readFileSync(join(staged.runDir, "transcripts", "slot-1", "attempt-1.raw"), "utf-8"))
+    expect(() => readFileSync(join(staged.runDir, staged.transcriptPath), "utf-8"))
       .toThrow();
 
     // The recorded rejection is the run's OWN evidence for why the slot
@@ -2706,7 +2767,7 @@ describe("Pi extension review tool_result integration", () => {
       plan_file: planPath,
     });
     const pi = await extension();
-    const staged = await piCaptureRun("pi-run-bound-missing-wave-result", "Pi capture context", "catalog", false);
+    const staged = await piCaptureRun("pi-run-bound-missing-wave-result", "Pi capture context", WAVE_FIXTURE);
     const session = "019fca39-f989-7510-8e62-50dadbcad442";
     const toolCallId = "call-run-bound-missing-wave-result";
     const prompt = staged.task;
@@ -2756,9 +2817,10 @@ describe("Pi extension review tool_result integration", () => {
   });
 
   it("uses context authority to disambiguate identical request ids across active runs", async () => {
+    writeWaveSpawnGraph();
     const pi = await extension();
-    const first = await piCaptureRun("pi-duplicate-request-first", "first context");
-    const second = await piCaptureRun("pi-duplicate-request-second", "second context");
+    const first = await piCaptureRun("pi-duplicate-request-first", "first context", WAVE_FIXTURE);
+    const second = await piCaptureRun("pi-duplicate-request-second", "second context", WAVE_FIXTURE);
     const session = "019fca39-f989-7510-8e62-50dadbcad441";
     const toolCallId = "call-duplicate-request-context";
     for (const staged of [first, second]) {
@@ -2827,13 +2889,14 @@ describe("Pi extension review tool_result integration", () => {
     // re-derives the reserved Task ID from the child's echoed task. The
     // extraction-only canonical re-render at the production site must dispatch
     // that issued task verbatim (the keep arm), not a suffix-less re-render.
+    writeWaveSpawnGraph();
     const pi = await extension();
-    const staged = await piCaptureRun("pi-canonical-binding-kept");
+    const staged = await piCaptureRun("pi-canonical-binding-kept", "Pi capture context", WAVE_FIXTURE);
     const session = "019fca39-f989-7510-8e62-50dadbcad4b3";
     expect((await bindSession(session, staged)).ok).toBe(true);
     // The one render already appends the packet's Task binding, so the issued
     // task IS the render: admission must dispatch it verbatim (the keep arm).
-    const rendered = renderExtractionOnlyTask({ handle: staged.handle, authority: staged.request, options: { standalone: true } }).task;
+    const rendered = renderExtractionOnlyTask({ handle: staged.handle, authority: staged.request }).task;
     expect(rendered.trimEnd().endsWith("\nReview Task T1.")).toBe(true);
     const input = { agent: "code-reviewer", task: rendered, agentScope: "user" };
 
@@ -2852,8 +2915,9 @@ describe("Pi extension review tool_result integration", () => {
 
   it("binds duplicate-role Pi batch items by exact request marker instead of lexical request order", async () => {
     const pi = await extension();
-    const staged = await piCaptureRun("pi-duplicate-role-correlator");
-    const second = await additionalPiFixtureRequest(staged, "Pi capture context");
+    const staged = await piCaptureRun("pi-duplicate-role-correlator", "Pi capture context", WAVE_FIXTURE);
+    const second = staged.second;
+    if (second === null) throw new Error("the wave transport fixture issued no second same-role request");
     process.env.LOOM_ORCHESTRATION_RUNS_ROOT = staged.runsRoot;
     process.env.LOOM_ORCHESTRATION_RUN_DIR = staged.runDir;
     const session = "019fca39-f989-7510-8e62-50dadbcad43b";
@@ -2905,8 +2969,8 @@ describe("Pi extension review tool_result integration", () => {
         isError: true,
         content: [expect.objectContaining({ text: expect.stringContaining("does not match correlated request") })],
       }));
-      expect(() => readFileSync(join(staged.runDir, "transcripts", "slot-1", "attempt-1.raw"))).toThrow();
-      expect(() => readFileSync(join(staged.runDir, "transcripts", "slot-2", "attempt-1.raw"))).toThrow();
+      expect(() => readFileSync(join(staged.runDir, staged.transcriptPath))).toThrow();
+      expect(() => readFileSync(join(staged.runDir, second.transcriptPath))).toThrow();
     } finally {
       rmSync(join(subagentDir, `${session}.active`), { force: true });
       renameSync(backup, statePath);

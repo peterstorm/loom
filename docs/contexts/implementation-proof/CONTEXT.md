@@ -55,6 +55,10 @@ _Avoid_: Boundary flag, capture status, Git health
 A Task's explicit, independently modeled requirements for regression execution and new-test creation, including typed waiver reasons.
 _Avoid_: Test flag, new-tests flag, test exemption
 
+**New-Test Observation**:
+How settlement decides the `new-tests` **Proof Obligation**: from the run where the run can answer (every testcase a trusted run executed from a test file the Task created is new), otherwise from the test declarations the diff adds; either way the diff must add an assertion.
+_Avoid_: New-test detector, annotation check, test count (alone)
+
 **Completion Check Result**:
 One engine-observed deterministic check outcome carrying independent exit-code, timeout, signal, and report-production facts under an exact check identity and Task-or-Wave scope. Spawn failure is a separate arm, never disguised as a failed test.
 _Avoid_: Test evidence, command output, exit status
@@ -71,6 +75,14 @@ _Avoid_: Test coverage, project-check pass, verification waiver, persisted cover
 The one read of a structured test report's bytes (`readTestReport`), from which every reader projects what it needs: the TestRun summary a TestRun fact carries (the declared count, every declared testcase with skipped ones included and per-file results, held to the executed count wherever that rule reads the report, so it never proves a test ran that did not); the executed count (only testcases that ran) a Completion Check Result's counts carry; and a JUnit report's testcases. The two counting rules accept different reports, so neither is derived from the other.
 _Avoid_: Legacy parser, strict parser, report summary (alone — that is the TestRun summary projection)
 
+**Class-Level Error**:
+A JUnit testcase entry with no name that reports a failure: Surefire's record of a test class that failed outside any one test (a container that did not start, a `@BeforeAll`, a Spring context that did not load). It is attributed to its class, counts as a collection error, and is named with its exception. At the Wave Gate it is infrastructure, never a verdict on the Wave, so the suite reruns at the same workspace.
+_Avoid_: Unnamed testcase, malformed testcase, setup failure (alone)
+
+**Zero-Test Entry**:
+A JUnit testcase entry named after its own class that reports no failure: Surefire's record of a class it ran and found no test in. It is neither a test nor a collection error, and no reader counts it as one.
+_Avoid_: Empty test, collection error (it is not one)
+
 ### Test-first proof
 
 **Red-Then-Green Obligation**:
@@ -80,6 +92,10 @@ _Avoid_: TDD check, test-first gate, red/green (alone)
 **Test-File Classification**:
 The frozen split of paths into test files and implementation files, made by file-name suffix only. Every declared path that is not a test file is an implementation file, fixtures and helpers included. Its presence in a TaskGraph is what makes the Red-Then-Green Obligation owed.
 _Avoid_: Test glob, test pattern (alone), spec file
+
+**Test Support File**:
+A changed Java file under a test source root (src/test/java) that the **Test-File Classification** does not call a test file: a fixture, a builder, a harness. Only a classification that can call a `.java` file a test names one. The **Affected-Test Stop Check** never runs it as a target; it runs the test files that reach it, by Java's reach rule and through other support files, and runs nothing for one no test reaches.
+_Avoid_: Test helper, fixture (alone), non-test test file
 
 **Evidence Minting Rule**:
 The one rule that turns a tool call into Evidence Ledger facts on both harnesses: each harness reduces its event to one normalized tool call, and a single pure extraction mints the facts from it.
@@ -92,7 +108,7 @@ _Avoid_: Diff, modified files, touched files
 ### Stop checks
 
 **Affected-Test Stop Check**:
-At every implementation Agent's stop, the engine runs the manifest's affected runner over the attempt's **Changed Files**; a failing affected test blocks the stop, a bounded number of times, so the same Agent keeps working. It fails open on every fault, is report-only on Pi, and is never completion evidence.
+At every implementation Agent's stop, the engine runs the manifest's affected runner over the attempt's **Changed Files**, each **Test Support File** among them replaced by the tests that reach it; a failing affected test blocks the stop, a bounded number of times, so the same Agent keeps working. It fails open on every fault, is report-only on Pi, and is never completion evidence.
 _Avoid_: Affected gate, regression check, test cadence
 
 **Task Mutation Check**:
@@ -152,6 +168,8 @@ _Avoid_: using it for new work
 - A **Completion Suite Result** holds one or more **Completion Check Results**
 - An **Implementation Attempt** is settled on exactly one **Byte Scope Outcome**; a Task has no completion suite
 - A TaskGraph has at most one **Test-File Classification**
+- A **Test Support File** is never a test file, and the **Affected-Test Stop Check** never hands one to the runner while its reach is resolved
+- A **Class-Level Error** is always a collection error; a **Zero-Test Entry** never is
 - The **Evidence Minting Rule** is the only source of Evidence Ledger facts on either harness
 - **Changed Files** feed only the **Affected-Test Stop Check** and the **Stop-Check Plan**
 - A Task has at most one **Task Mutation Record** and at most one **Task Owner Record**

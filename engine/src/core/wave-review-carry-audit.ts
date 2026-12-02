@@ -11,15 +11,9 @@
  * Pure: no I/O.
  */
 import { isWaveReviewRunRetirement } from "../types";
-import {
-  ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS,
-  BASE_WAVE_REVIEW_AGENTS,
-  parseNarrowedWaveReviewRoster,
-  type WaveReviewRoster,
-} from "./agent-catalog-projections";
+import { parseNarrowedWaveReviewRoster, parseWaveReviewRoster } from "./agent-catalog-projections";
 import { parseBasisAuthority, parseNarrowingChange, parseRoles } from "./review-narrowing";
 import {
-  canonicalStructuralEquals,
   isNonEmpty,
   parseArtifactDigest,
   parseOrchestrationRunId,
@@ -99,16 +93,10 @@ function parseCarryAudit<Entry extends WaveReviewCarry>(
   return { ok: true, value: Object.freeze({ lineage: Object.freeze(runs), carried: Object.freeze(entries) }) };
 }
 
-/** The derived roster `raw` names exactly, or null. */
-function parseDerivedRoster(raw: unknown): WaveReviewRoster | null {
-  const rosters: readonly WaveReviewRoster[] = [BASE_WAVE_REVIEW_AGENTS, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS];
-  return rosters.find((roster) => canonicalStructuralEquals(roster, raw)) ?? null;
-}
-
 function parseNarrowedTaskReview(raw: unknown): NarrowedTaskReview | null {
   if (!exactKeys(raw, ["taskId", "roster", "from", "change", "basis"])) return null;
   const taskId = parseTaskId(raw.taskId);
-  const from = parseDerivedRoster(raw.from);
+  const from = parseWaveReviewRoster(raw.from);
   const roles = parseRoles(raw.roster);
   const roster = from === null || roles === null ? null : parseNarrowedWaveReviewRoster(from, roles);
   const change = parseNarrowingChange(raw.change);

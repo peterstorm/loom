@@ -14,7 +14,7 @@ import { parseSpecCheckOutput, settleSpecCheck, specCheckAuthorityProblem } from
 import { reconcileWaveBlock } from '../../../core/wave-gate-model';
 import { epochSettledFloor, readWaveReviewContext, waveSpecCheckDocumentsMatch } from '../../../core/wave-review-authority';
 import { waveReviewerSlotProblem } from '../../../core/wave-gate-membership';
-import { resolveWaveReviewerTranscript } from '../../../core/wave-reviewer-transcript';
+import { acceptedNotAssessedPriorFindings, resolveWaveReviewerTranscript } from '../../../core/wave-reviewer-transcript';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { reportUncaughtWaveGateFailure } from './wave-gate-outcome';
 import { issuedWaveProtocol, readRegisteredWaveProgram } from './wave-review-context';
@@ -89,7 +89,7 @@ export async function applyWaveFacadeSubmission(
     const captured = handle.readTranscriptBytes(authority);
     if (!captured.ok) return { ok: false, message: captured.error.message };
     const bytes = captured.value;
-    return manager.updateAndReturn<WaveFacadeSubmissionResult>((locked) => {
+    return manager.updateAndReturn<WaveFacadeSubmissionResult & Readonly<{ notAssessed?: readonly string[] }>>((locked) => {
       const target = locked.tasks.find((task) => task.id === taskId);
       if (target === undefined) {
         return {
@@ -109,16 +109,26 @@ export async function applyWaveFacadeSubmission(
         };
       }
       const resolution = resolveWaveReviewerTranscript(target, authority.role, bytes, protocol);
-      const tasks = locked.tasks.map((task) =>
-        task.id === taskId ? applyReviewResolution(task, resolution, slot) : task);
+      const applied = applyReviewResolution(target, resolution, slot);
+      const tasks = locked.tasks.map((task) => task.id === taskId ? applied : task);
       return {
         state: {
           ...locked,
           tasks,
           wave_gates: reconcileWaveBlock(locked.wave_gates, tasks, locked.spec_check, context.wave),
         },
-        value: { ok: true as const },
+        value: { ok: true as const, notAssessed: acceptedNotAssessedPriorFindings(target, authority.role, resolution, applied) },
       };
+    }).then((submitted): WaveFacadeSubmissionResult => {
+      if (!submitted.ok) return submitted;
+      // ADR-0110: an omitted prior assessment is admitted and recorded as
+      // not_assessed, which keeps its Finding active. Say so as it happens, so
+      // the default is observable without reading stored evidence.
+      if (submitted.notAssessed !== undefined && submitted.notAssessed.length > 0) {
+        process.stderr.write(`${JSON.stringify({ kind: "wave-review-prior-not-assessed", runId: authority.runId, taskId,
+          agent: authority.role, findingIds: submitted.notAssessed })}\n`);
+      }
+      return { ok: true };
     });
   } catch (error) {
     return { ok: false, message: reportUncaughtWaveGateFailure(authority.runId, error) };

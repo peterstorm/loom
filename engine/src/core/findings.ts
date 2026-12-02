@@ -62,6 +62,9 @@ import { scopeCovers } from "./path-coverage";
 import { reviewerDraftV2Schema, reviewerPayloadV2Schema, parseWaveReviewerProtocolDescriptor } from "./reviewer-contract";
 import { acceptedSubjectDigest, parseSubjectDigest } from "./review-subject";
 import { narrowingOf, narrowsRoster, parseReviewNarrowing, parseRoles } from "./review-narrowing";
+import {
+  parseCompletedLedgerEntry, parseHistoricalAssessment, parseStoredPriorAssessments, parseWireAssessment,
+} from "./prior-assessment-ledger";
 
 // The Finding/ReviewRun/Refutation SHAPES live in ./findings-shape — a leaf
 // volume of this concept (it imports only ./reviewer-contract), so the
@@ -70,7 +73,7 @@ import { narrowingOf, narrowsRoster, parseReviewNarrowing, parseRoles } from "./
 // keeps its type-only Task/ReviewStatus edge to types.ts. This module owns
 // the concept and re-exports the whole shape surface, so "where findings come
 // from" stays one answer and every existing import site keeps working.
-import { FINDING_SEVERITIES, PRIOR_FINDING_VERDICTS } from "./findings-shape";
+import { FINDING_SEVERITIES } from "./findings-shape";
 import type {
   CurrentReviewRunEvidence,
   LegacyDraftFinding,
@@ -78,18 +81,20 @@ import type {
   Finding,
   FindingId,
   FindingIdentity,
+  FindingResolution,
   FindingResolutionAssessment,
   FindingSeverity,
+  NonEmptyPriorAssessments,
   NonEmptyRefutations,
   PriorFindingAssessment,
-  PriorFindingVerdict,
   Refutation,
   RefutedFinding,
+  ResolutionLedger,
   ResolvedFinding,
   ReviewRun,
   ReviewRunEvidence,
 } from "./findings-shape";
-export { FINDING_SEVERITIES, PRIOR_FINDING_VERDICTS } from "./findings-shape";
+export { FINDING_SEVERITIES, NOT_ASSESSED_REASON, PRIOR_FINDING_VERDICTS } from "./findings-shape";
 export type {
   AcceptedReviewAuthority,
   CarriedReviewRunSlotAuthority,
@@ -106,6 +111,7 @@ export type {
   FindingResolutionAssessment,
   FindingSeverity,
   IssuedReviewRunSlotAuthority,
+  JudgedPriorFindingAssessment,
   LegacyAcceptedReviewAuthority,
   LegacyDraftFinding,
   LegacyReviewRun,
@@ -113,10 +119,12 @@ export type {
   LegacyReviewRunSlotAuthority,
   NonEmptyPriorAssessments,
   NonEmptyRefutations,
+  NotAssessedPriorFinding,
   PriorFindingAssessment,
   PriorFindingVerdict,
   Refutation,
   RefutedFinding,
+  ResolutionLedger,
   ResolvedFinding,
   ReviewRun,
   ReviewRunEvidence,
@@ -485,20 +493,6 @@ function readStoredFinding(raw: unknown): Finding | null {
   return draft.protocolVersion === 2 ? Object.freeze(finding) : finding;
 }
 
-function parseStoredAssessment(raw: unknown): PriorFindingAssessment | null {
-  if (!isRecord(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  const findingId = typeof record.finding_id === "string" ? record.finding_id.trim() : "";
-  const reason = typeof record.reason === "string" ? record.reason.trim() : "";
-  if (findingId === "" || reason === "") return null;
-  if (!(PRIOR_FINDING_VERDICTS as readonly unknown[]).includes(record.verdict)) return null;
-  return {
-    finding_id: findingId,
-    verdict: record.verdict as PriorFindingAssessment["verdict"],
-    reason,
-  };
-}
-
 /** The one definition of a well-formed stored refutation record. */
 function parseStoredRefutation(raw: unknown): RefutedFinding | null {
   if (!isRecord(raw)) return null;
@@ -524,29 +518,47 @@ function parseStoredRefutation(raw: unknown): RefutedFinding | null {
   return { finding, refutations: nonEmpty };
 }
 
-function parseResolutionAssessments(input: Readonly<{
-  finding: Finding; generation: number; packetId: string; assessments: readonly unknown[];
-}>): readonly FindingResolutionAssessment[] | null {
-  const currentAssessments = input.finding.protocolVersion === 2 ? reviewerPayloadV2Schema.safeParse({
-    schemaVersion: 2, kind: "wave-review", packetId: input.packetId, generation: input.generation,
-    findings: [], prior_findings: input.assessments.map((raw) => {
-      if (!isRecord(raw)) return raw;
-      const { agent: _agent, ...assessment } = raw as Record<string, unknown>;
-      return assessment;
-    }),
-  }) : null;
-  if (currentAssessments !== null && (!currentAssessments.success || currentAssessments.data.kind !== "wave-review")) return null;
-  const assessments = input.assessments.map((raw, index) => {
-    const assessment = parseStoredAssessment(raw);
-    if (assessment === null || !isRecord(raw)) return null;
-    const agent = typeof (raw as Record<string, unknown>).agent === "string"
-      ? ((raw as Record<string, unknown>).agent as string).trim()
-      : "";
-    const exact = currentAssessments?.success && currentAssessments.data.kind === "wave-review"
-      ? currentAssessments.data.prior_findings[index] : assessment;
-    return agent === "" || exact === undefined ? null : { ...exact, agent };
+/**
+ * A resolution's per-reviewer ledger entries, each parsed with the reviewer it
+ * names, so an entry and its reviewer are one value. Null unless every entry
+ * names a reviewer and reads under `parse`.
+ */
+function parseResolutionAssessments<A extends PriorFindingAssessment>(
+  raw: readonly unknown[],
+  parse: (raw: unknown) => A | null,
+): NonEmptyPriorAssessments<A> | null {
+  const assessments = raw.map((entry): FindingResolutionAssessment<A> | null => {
+    if (!isRecord(entry) || typeof entry.agent !== "string" || entry.agent.trim() === "") return null;
+    const { agent, ...rest } = entry;
+    const assessment = parse(rest);
+    return assessment === null ? null : { ...assessment, agent: agent.trim() };
   });
-  return assessments.some((assessment) => assessment === null) ? null : assessments as FindingResolutionAssessment[];
+  const [first, ...others] = assessments;
+  if (first === undefined || first === null) return null;
+  const rest = others.filter((assessment): assessment is FindingResolutionAssessment<A> => assessment !== null);
+  return rest.length === others.length ? [first, ...rest] : null;
+}
+
+/**
+ * A resolution's assessments under the ledger of the run that retired its
+ * Finding (ADR-0110): an engine-completed ledger (a current run, stamped)
+ * admits the engine's `not_assessed` record whatever protocol the Finding was
+ * raised under. An unstamped resolution was written by a historical run or
+ * before ADR-0110, so its votes are judged only, read as its Finding's
+ * protocol was then: exactly for a current Finding, leniently for a historical one.
+ */
+function parseResolutionLedger(
+  finding: Finding,
+  stamp: unknown,
+  raw: readonly unknown[],
+): ResolutionLedger | null {
+  if (stamp === "engine-completed") {
+    const assessments = parseResolutionAssessments(raw, parseCompletedLedgerEntry);
+    return assessments === null ? null : { ledger: "engine-completed", assessments };
+  }
+  if (stamp !== undefined) return null;
+  const assessments = parseResolutionAssessments(raw, finding.protocolVersion === 2 ? parseWireAssessment : parseHistoricalAssessment);
+  return assessments === null ? null : { assessments };
 }
 
 function parseStoredResolution(raw: unknown): ResolvedFinding | null {
@@ -571,15 +583,14 @@ function parseStoredResolution(raw: unknown): ResolvedFinding | null {
   // A narrowed run's resolution names the roster it was narrowed from (ADR-0094) and is judged by the narrowed rule.
   const narrowedFrom = resolution.narrowed_from === undefined ? undefined : parseNarrowedFrom(resolution.narrowed_from, expectedAgents);
   if (narrowedFrom === null) return null;
-  const parsed = parseResolutionAssessments({ finding, generation: resolution.generation, packetId: resolution.packet_id, assessments: resolution.assessments });
-  if (parsed === null) return null;
+  const ledger = parseResolutionLedger(finding, resolution.ledger, resolution.assessments);
+  if (ledger === null) return null;
+  const parsed: readonly FindingResolutionAssessment[] = ledger.assessments;
   if (parsed.some((assessment) => assessment.finding_id !== finding.id) ||
       !priorFindingRetires(finding.agent, parsed, narrowedFrom === undefined ? "whole" : "narrowed")) return null;
   if (new Set(parsed.map((assessment) => assessment.agent)).size !== parsed.length) return null;
   if (parsed.length !== expectedAgents.length ||
       parsed.some((assessment, index) => assessment.agent !== expectedAgents[index])) return null;
-  const [first, ...rest] = parsed;
-  if (first === undefined) return null;
   return {
     finding,
     resolution: {
@@ -588,7 +599,7 @@ function parseStoredResolution(raw: unknown): ResolvedFinding | null {
       packet_id: resolution.packet_id,
       head_sha: resolution.head_sha,
       expected_agents: [firstExpectedAgent, ...remainingExpectedAgents],
-      assessments: [first, ...rest],
+      ...ledger,
       ...(narrowedFrom === undefined ? {} : { narrowed_from: narrowedFrom }),
     },
   };
@@ -912,18 +923,21 @@ function parseCurrentRunEvidence(raw: Record<string, unknown> | ReviewRunEvidenc
       typeof raw.context_digest !== "string" || (raw.attempted !== 1 && raw.attempted !== 2) || !Array.isArray(raw.new_findings)) return null;
   const drafts = raw.new_findings.map(parseStoredDraft);
   if (drafts.some((draft) => draft?.protocolVersion !== 2)) return null;
+  // The engine completes a current ledger (ADR-0110), so its entries are exact
+  // wire assessments or the engine's own `not_assessed` record.
+  const priorAssessments = parseStoredPriorAssessments(raw.prior_assessments, "current");
   const payload = reviewerPayloadV2Schema.safeParse({ schemaVersion: 2, kind: "wave-review", packetId, generation,
-    prior_findings: raw.prior_assessments,
+    prior_findings: [],
     findings: drafts.map((draft) => {
       if (draft === null) return null;
       const { protocolVersion: _version, ...wire } = draft;
       return wire;
     }),
   });
-  if (!payload.success || payload.data.kind !== "wave-review") return null;
+  if (priorAssessments === null || !payload.success || payload.data.kind !== "wave-review") return null;
   return Object.freeze({ protocolVersion: 2, agent: raw.agent, slot_id: raw.slot_id, attempted: raw.attempted,
     request_id: raw.request_id, context_digest: raw.context_digest,
-    prior_assessments: payload.data.prior_findings,
+    prior_assessments: priorAssessments,
     new_findings: Object.freeze(payload.data.findings.map((draft) => Object.freeze({ protocolVersion: 2 as const, ...draft }))),
   });
 }
@@ -1084,9 +1098,9 @@ export function reviewRunError(
       }
     }
     if (!Array.isArray(evidence.prior_assessments)) return `${evidenceLabel}.prior_assessments must be an array`;
-    const assessments = evidence.prior_assessments.map(parseStoredAssessment);
-    if (assessments.some((assessment) => assessment === null)) return `${evidenceLabel}.prior_assessments is malformed`;
-    const ids = (assessments as PriorFindingAssessment[]).map((assessment) => assessment.finding_id);
+    const assessments = parseStoredPriorAssessments(evidence.prior_assessments, current ? "current" : "historical");
+    if (assessments === null) return `${evidenceLabel}.prior_assessments is malformed`;
+    const ids = assessments.map((assessment) => assessment.finding_id);
     if (ids.length !== priorIds.length || ids.some((id, at) => id !== priorIds[at])) {
       return `${evidenceLabel}.prior_assessments must cover every prior finding exactly once in order`;
     }
@@ -1601,7 +1615,33 @@ export function preserveAcceptedReviewRunFindings(task: Task): Task {
 /** Concrete counter-evidence: a `file.ext:line` reference in a dissenting reason. */
 const COUNTER_EVIDENCE = /[\w./-]+\.[A-Za-z0-9]+:\d+/u;
 
-type RetirementVote = Readonly<{ agent: string; verdict: PriorFindingVerdict; reason: string }>;
+type RetirementVote = Readonly<{ agent: string; verdict: PriorFindingAssessment["verdict"]; reason: string }>;
+
+/**
+ * What one vote does to a prior Finding's retirement: resolve it, dispute it
+ * with concrete counter-evidence, or neither (a dissent without a
+ * `file.ext:line` reference, or the engine's `not_assessed` default).
+ */
+type VoteWeight = "resolves" | "counter-evidence" | "no-weight";
+
+/**
+ * Total over the verdicts: a new verdict is a compile error at the `never`
+ * default, not a silent abstention. A plain switch, not ts-pattern: this
+ * module sits in the audited reviewer-codec closure, which grants no package
+ * beyond zod and jsonc-parser.
+ */
+function voteWeight({ verdict, reason }: RetirementVote): VoteWeight {
+  switch (verdict) {
+    case "resolved_by_remediation": return "resolves";
+    case "still_present": return COUNTER_EVIDENCE.test(reason) ? "counter-evidence" : "no-weight";
+    case "not_assessed": return "no-weight";
+    default: return assertNever(verdict);
+  }
+}
+
+function assertNever(verdict: never): never {
+  throw new Error(`unreachable prior-assessment verdict: ${JSON.stringify(verdict)}`);
+}
 
 /** Whether the votes came from a run's whole derived roster or a narrowed part of it (ADR-0094). */
 export type RetirementRoster = "whole" | "narrowed";
@@ -1618,18 +1658,20 @@ export type RetirementRoster = "whole" | "narrowed";
  * owner is not on the roster (recovered view claims, operator overrides) still
  * needs every reviewer to resolve it — on a whole roster. A narrowed roster
  * (ADR-0094) left reviewers out, so there a Finding whose owner did not vote
- * never retires; it carries forward to a review its owner sits on. Shared by
- * settlement and the stored resolution validator, so a record can only exist
- * if this rule admitted it.
+ * never retires; it carries forward to a review its owner sits on. A
+ * `not_assessed` vote (ADR-0110) is neither a resolution nor counter-evidence:
+ * an owner's keeps its Finding, another reviewer's never blocks the owner.
+ * Shared by settlement and the stored resolution validator, so a record can
+ * only exist if this rule admitted it.
  */
 export function priorFindingRetires(owner: string, votes: readonly RetirementVote[], roster: RetirementRoster): boolean {
   if (votes.length === 0) return false;
   const ownerVote = votes.find(({ agent }) => agent === owner);
   if (ownerVote === undefined) {
-    return roster === "whole" && votes.every(({ verdict }) => verdict === "resolved_by_remediation");
+    return roster === "whole" && votes.every((vote) => voteWeight(vote) === "resolves");
   }
-  return ownerVote.verdict === "resolved_by_remediation" && !votes.some(({ agent, verdict, reason }) =>
-    agent !== owner && verdict === "still_present" && COUNTER_EVIDENCE.test(reason));
+  return voteWeight(ownerVote) === "resolves" &&
+    !votes.some((vote) => vote.agent !== owner && voteWeight(vote) === "counter-evidence");
 }
 
 function retirementVotes(run: ReviewRun, findingId: string): readonly RetirementVote[] | null {
@@ -1653,6 +1695,35 @@ function resolvedPriorFindingIds(
   }));
 }
 
+/** One Finding's votes in roster order, each with its reviewer, or null when any expected reviewer's vote is missing. */
+function rosterVotes<A extends PriorFindingAssessment>(
+  expectedAgents: readonly string[],
+  evidence: readonly Readonly<{ agent: string; prior_assessments: readonly A[] }>[],
+  findingId: string,
+): NonEmptyPriorAssessments<A> | null {
+  const assessments = expectedAgents.flatMap((agent) => {
+    const assessment = evidence.find((candidate) => candidate.agent === agent)
+      ?.prior_assessments.find((candidate) => candidate.finding_id === findingId);
+    return assessment === undefined ? [] : [{ ...assessment, agent }];
+  });
+  const [first, ...rest] = assessments;
+  return first === undefined || assessments.length !== expectedAgents.length ? null : [first, ...rest];
+}
+
+/**
+ * The ledger a retiring run leaves on its resolution. It follows the run
+ * (ADR-0110): a current run's ledger is engine-completed and says so, whatever
+ * protocol the retired Finding was raised under.
+ */
+function retiringLedger(run: ReviewRun, findingId: string): ResolutionLedger | null {
+  if (run.reviewer_protocol === undefined) {
+    const judged = rosterVotes(run.expected_agents, run.evidence, findingId);
+    return judged === null ? null : { assessments: judged };
+  }
+  const completed = rosterVotes(run.expected_agents, run.evidence, findingId);
+  return completed === null ? null : { ledger: "engine-completed", assessments: completed };
+}
+
 function retiredPriorFindings(
   run: ReviewRun,
   prior: ReadonlyMap<string, Finding>,
@@ -1663,25 +1734,19 @@ function retiredPriorFindings(
     if (finding === undefined || !resolvedIds.has(id)) return [];
     // resolvedIds holds only findings every reviewer assessed (retirementVotes),
     // so each expected agent has its assessment; a gap retires nothing.
-    const assessments = run.expected_agents.flatMap((agent) => {
-      const assessment = run.evidence.find((candidate) => candidate.agent === agent)
-        ?.prior_assessments.find((candidate) => candidate.finding_id === id);
-      return assessment === undefined ? [] : [{ ...assessment, agent }];
-    });
-    const [firstAssessment, ...remainingAssessments] = assessments;
+    const ledger = retiringLedger(run, id);
+    if (ledger === null) return [];
     const narrowing = narrowingOf(run);
-    return firstAssessment === undefined || assessments.length !== run.expected_agents.length ? [] : [{
-      finding,
-      resolution: {
-        kind: "resolved_by_remediation" as const,
-        generation: run.generation,
-        packet_id: run.packet_id,
-        head_sha: run.head_sha,
-        expected_agents: run.expected_agents,
-        assessments: [firstAssessment, ...remainingAssessments],
-        ...(narrowing === undefined ? {} : { narrowed_from: narrowing.from }),
-      },
-    }];
+    const resolution: FindingResolution = {
+      kind: "resolved_by_remediation",
+      generation: run.generation,
+      packet_id: run.packet_id,
+      head_sha: run.head_sha,
+      expected_agents: run.expected_agents,
+      ...ledger,
+      ...(narrowing === undefined ? {} : { narrowed_from: narrowing.from }),
+    };
+    return [{ finding, resolution }];
   });
 }
 

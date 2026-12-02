@@ -150,29 +150,118 @@ export function assertPanelJudgeProfileUnique(
 // first import of this module, so an invalid catalog can never execute.
 assertPanelJudgeProfileUnique();
 
-/** The base Wave review roster: every Wave Task's reviewers — a selection FROM
- *  the catalog, not a second identity source. Ordering is load-bearing:
- *  wave-gate slot authority binds reviewers by index. Lives in this pure leaf
- *  so both config and the wave-gate machine can import it cycle-free. */
-export const BASE_WAVE_REVIEW_AGENTS = Object.freeze([
-  "code-reviewer",
-  "silent-failure-hunter",
-  "pr-test-analyzer",
-  "type-design-analyzer",
-  "comment-analyzer",
-] as const satisfies readonly LoomAgentName[]);
+/**
+ * Why a Wave Task's roster holds a role beyond the ones every reviewed Task is
+ * issued: `test-coverage`, the Task owes test coverage (ADR-0114), and
+ * `architecture-lens`, its review carries the architecture lens (ADR-0047,
+ * ADR-0069).
+ */
+const WAVE_REVIEW_ROSTER_REASONS = Object.freeze(["test-coverage", "architecture-lens"] as const);
+type WaveReviewRosterReason = (typeof WAVE_REVIEW_ROSTER_REASONS)[number];
+
+/** One row of the Wave review role table: a role, and when a roster holds it. */
+type WaveReviewRoleRow = Readonly<{ role: LoomAgentName; on: "always" | WaveReviewRosterReason }>;
+
+/**
+ * The ordered Wave review role table: every role a Wave Task's roster can name,
+ * in slot order, each issued always or for one roster reason. Every derived
+ * roster is this table filtered by the reasons the Task holds, so on every
+ * roster the order is the table's (wave-gate slot authority binds reviewers by
+ * index), a Task that owes no test coverage loses only `pr-test-analyzer`, and
+ * `architecture-tech-lead` is last, so every other reviewer keeps its index and
+ * its slot identity under the lens. A selection FROM the catalog, not a second
+ * identity source; it lives in this pure leaf so both config and the wave-gate
+ * machine can import it cycle-free.
+ */
+const WAVE_REVIEW_ROLE_TABLE = Object.freeze([
+  { role: "code-reviewer", on: "always" },
+  { role: "silent-failure-hunter", on: "always" },
+  { role: "pr-test-analyzer", on: "test-coverage" },
+  { role: "type-design-analyzer", on: "always" },
+  { role: "comment-analyzer", on: "always" },
+  { role: "architecture-tech-lead", on: "architecture-lens" },
+] as const satisfies readonly WaveReviewRoleRow[]);
+
+/** The roles of `Rows` a roster holds when the conditions `On` hold, in table order. */
+type RolesOn<Rows extends readonly WaveReviewRoleRow[], On> =
+  Rows extends readonly [infer Row extends WaveReviewRoleRow, ...infer Rest extends readonly WaveReviewRoleRow[]]
+    ? Row["on"] extends On ? [Row["role"], ...RolesOn<Rest, On>] : RolesOn<Rest, On>
+    : [];
+
+/** The roster of a Task holding exactly the roster reasons `Held`. */
+type RosterOn<Held extends WaveReviewRosterReason> = Readonly<RolesOn<typeof WAVE_REVIEW_ROLE_TABLE, "always" | Held>>;
+
+/** `RosterOn` of every combination of `Reasons` (with the reasons already `Held`). */
+type RostersOver<Reasons extends readonly WaveReviewRosterReason[], Held extends WaveReviewRosterReason = never> =
+  Reasons extends readonly [infer Reason extends WaveReviewRosterReason, ...infer Rest extends readonly WaveReviewRosterReason[]]
+    ? RostersOver<Rest, Held> | RostersOver<Rest, Held | Reason>
+    : RosterOn<Held>;
+
+/** A Wave Task's ordered reviewer roster: the role table under one combination
+ *  of roster reasons, so no other ordering or subset is representable. */
+export type WaveReviewRoster = RostersOver<typeof WAVE_REVIEW_ROSTER_REASONS>;
+
+/** The roles a Task holding exactly the reasons `held` is issued, in table order. */
+function rolesOn(held: readonly WaveReviewRosterReason[]): readonly LoomAgentName[] {
+  return WAVE_REVIEW_ROLE_TABLE.filter(({ on }) => on === "always" || held.includes(on)).map(({ role }) => role);
+}
+
+/** Every combination of the roster reasons, each once. */
+function rosterReasonCombinations(): readonly (readonly WaveReviewRosterReason[])[] {
+  return WAVE_REVIEW_ROSTER_REASONS.reduce<readonly (readonly WaveReviewRosterReason[])[]>(
+    (combinations, reason) => [...combinations, ...combinations.map((held) => [...held, reason])],
+    [[]],
+  );
+}
+
+/** The closed set of derived rosters: the role table under every combination
+ *  of roster reasons, built once. Every roster below is one of its members. */
+const WAVE_REVIEW_ROSTERS: readonly WaveReviewRoster[] = Object.freeze(
+  rosterReasonCombinations().map((held) => Object.freeze(rolesOn(held)) as unknown as WaveReviewRoster),
+);
+
+/** The derived roster `raw` names exactly, role for role and in order, or null. */
+export function parseWaveReviewRoster(raw: unknown): WaveReviewRoster | null {
+  if (!Array.isArray(raw)) return null;
+  const roles: readonly unknown[] = raw;
+  return WAVE_REVIEW_ROSTERS.find((roster) =>
+    roster.length === roles.length && roster.every((role, index) => roles[index] === role)) ?? null;
+}
+
+/**
+ * The derived roster of a Task holding exactly the reasons `held`. The closed
+ * set holds every combination by construction, and the named rosters below
+ * read it at module load, so a miss fails the first import, never a review.
+ */
+function derivedRoster(held: readonly WaveReviewRosterReason[]): WaveReviewRoster {
+  const roster = parseWaveReviewRoster(rolesOn(held));
+  if (roster === null) {
+    throw new Error(`loom roster invariant violated: no derived Wave review roster holds [${held.join(", ")}]`);
+  }
+  return roster;
+}
+
+/** The derived roster of `held`, typed as the one member of the closed set it
+ *  is: `rolesOn` filters the table at run time exactly as `RolesOn` does in
+ *  the type, which the compiler cannot see, so the cast states it once here. */
+const rosterOn = <const Held extends readonly WaveReviewRosterReason[]>(held: Held): RosterOn<Held[number]> =>
+  derivedRoster(held) as unknown as RosterOn<Held[number]>;
+
+/** The base Wave review roster: the four every reviewed Task is issued, with
+ *  `pr-test-analyzer` for a Task that owes test coverage. */
+export const BASE_WAVE_REVIEW_AGENTS = rosterOn(["test-coverage"]);
 
 /** The roster of a Task whose Wave review carries the architecture lens
- *  (ADR-0047, ADR-0069): the base five with `architecture-tech-lead` appended
- *  LAST, so every base reviewer keeps its index and its slot identity. */
-export const ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS = Object.freeze([
-  ...BASE_WAVE_REVIEW_AGENTS,
-  "architecture-tech-lead",
-] as const satisfies readonly LoomAgentName[]);
+ *  (ADR-0047, ADR-0069): the base five with `architecture-tech-lead` last. */
+export const ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS = rosterOn(["test-coverage", "architecture-lens"]);
 
-/** A Wave Task's ordered reviewer roster: exactly one of the two rosters above,
- *  so no other ordering or subset is representable. */
-export type WaveReviewRoster = typeof BASE_WAVE_REVIEW_AGENTS | typeof ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS;
+/** The roster of a Task whose reviewed scope holds only documents (ADR-0114):
+ *  the base five without `pr-test-analyzer`, which has no behaviour and no
+ *  test to judge there. */
+export const DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS = rosterOn([]);
+
+/** The documents roster under the architecture lens. */
+export const DOCUMENT_SCOPE_ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS = rosterOn(["architecture-lens"]);
 
 /** Any role a Wave review roster can name. */
 export type WaveReviewRole = WaveReviewRoster[number];
@@ -221,16 +310,67 @@ export function parseNarrowedWaveReviewRoster(derived: WaveReviewRoster, roles: 
  */
 export type ArchitectureLensReasons = Readonly<{ ownerMap: boolean; contractSurface: boolean }>;
 
-/** The roster of one Wave Task, from why its review carries the architecture
- *  lens: the six when any reason holds, the base five when none does. Which
- *  reasons hold for a Task is decided elsewhere, once (wave-review-authority);
- *  this is only the reasons → roster mapping. */
-export const waveReviewRoster = (reasons: ArchitectureLensReasons): WaveReviewRoster =>
-  reasons.ownerMap || reasons.contractSurface ? ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS : BASE_WAVE_REVIEW_AGENTS;
+/**
+ * Why a Wave Task owes test coverage, which puts `pr-test-analyzer` on its
+ * roster (ADR-0114):
+ * - `scope-holds-behaviour`: its reviewed scope holds a source or test file;
+ * - `pre-rule-run-issued-with-it`: its scope holds only documents, but its
+ *   installed Review Run was derived with `pr-test-analyzer` before the rule,
+ *   and keeps the roster it was issued.
+ */
+export type TestCoverageReason = "scope-holds-behaviour" | "pre-rule-run-issued-with-it";
 
-/** Whether `role` is one some Wave review roster names. */
+/**
+ * Every reason a Wave Task's roster holds a role beyond the four every
+ * reviewed Task is issued: the architecture-lens reasons, and `testCoverage`,
+ * why the Task owes test coverage, or null when it owes none. Closed like
+ * `ArchitectureLensReasons`.
+ */
+export type WaveReviewRosterReasons = ArchitectureLensReasons & Readonly<{ testCoverage: TestCoverageReason | null }>;
+
+/** Whether `reasons` hold the roster reason `reason`. */
+function holdsRosterReason(reasons: WaveReviewRosterReasons, reason: WaveReviewRosterReason): boolean {
+  switch (reason) {
+    case "test-coverage":
+      return reasons.testCoverage !== null;
+    case "architecture-lens":
+      return reasons.ownerMap || reasons.contractSurface;
+    default:
+      return assertNever(reason);
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`unknown Wave review roster reason ${JSON.stringify(value)}`);
+}
+
+/** The roster of one Wave Task, from its reasons: the role table under the
+ *  roster reasons they hold. Which reasons hold for a Task is decided
+ *  elsewhere, once (wave-review-authority); this is only the reasons → roster
+ *  mapping. */
+export function waveReviewRoster(reasons: WaveReviewRosterReasons): WaveReviewRoster {
+  return derivedRoster(WAVE_REVIEW_ROSTER_REASONS.filter((reason) => holdsRosterReason(reasons, reason)));
+}
+
+/** Whether a derived roster holds the roles the role table issues for `reason`. */
+function carriesRosterReason(roster: WaveReviewRoster, reason: WaveReviewRosterReason): boolean {
+  const roles: readonly string[] = roster;
+  return WAVE_REVIEW_ROLE_TABLE.some(({ role, on }) => on === reason && roles.includes(role));
+}
+
+/** Whether a derived roster carries the architecture lens: `architecture-tech-lead` is on it. */
+export function carriesArchitectureLens(roster: WaveReviewRoster): boolean {
+  return carriesRosterReason(roster, "architecture-lens");
+}
+
+/** Whether a derived roster was derived owing test coverage: `pr-test-analyzer` is on it. */
+export function carriesTestCoverage(roster: WaveReviewRoster): boolean {
+  return carriesRosterReason(roster, "test-coverage");
+}
+
+/** Whether `role` is one some Wave review roster names: a row of the role table. */
 export const isWaveReviewRole = (role: string): role is WaveReviewRole =>
-  (ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS as readonly string[]).includes(role);
+  WAVE_REVIEW_ROLE_TABLE.some((row) => row.role === role);
 
 export const LOOM_OWNED_AGENTS: readonly LoomAgentName[] = Object.freeze(
   AGENT_POLICIES.map(({ agent }) => agent),

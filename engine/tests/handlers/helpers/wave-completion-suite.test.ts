@@ -151,6 +151,23 @@ else if (mode === "mutate-workspace") {
     '</testsuite>',
   ].join("\\n"));
   process.exit(failing > 0 ? 1 : 0);
+} else if (mode === "surefire-class-level") {
+  // Surefire's shape for a class whose Testcontainers start failed (loom#280):
+  // an unnamed testcase with an <error>, until the environment is repaired
+  // (an ignored marker, outside the Wave workspace).
+  let repaired = true;
+  try { readFileSync(".loom/bin/environment-repaired"); } catch { repaired = false; }
+  writeFileSync(report, [
+    '<testsuites>',
+    '<testsuite name="com.acme.LedgerTest" tests="1" failures="0" errors="0"><testcase name="balances" classname="com.acme.LedgerTest"/></testsuite>',
+    '<testsuite name="com.acme.ReaderIT" tests="1" failures="0" errors="' + (repaired ? 0 : 1) + '">',
+    repaired
+      ? '<testcase name="reads" classname="com.acme.ReaderIT"/>'
+      : '<testcase name="" classname="com.acme.ReaderIT"><error message="Container startup failed for image postgres:16" type="org.testcontainers.containers.ContainerLaunchException">trace</error></testcase>',
+    '</testsuite>',
+    '</testsuites>',
+  ].join("\\n"));
+  process.exit(repaired ? 0 : 1);
 } else process.exit(3);
 `;
 }
@@ -670,6 +687,28 @@ describe("modern Wave completion suite shell", () => {
     });
     const persisted = f.handle.readArtifactBytes(relativePath);
     expect(persisted.ok && persisted.value !== null).toBe(true);
+  });
+
+  it("loom#280: a class-level error is an unpublished infrastructure failure naming class and exception; a resume after repair accepts", async () => {
+    const f = fixture("surefire-class-level");
+    const relativePath = resultArtifactRelativePath(f);
+    const failed = await ensure(f);
+    expect(failed).toMatchObject({
+      ok: false,
+      error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:completion"] } },
+    });
+    if (failed.ok) return;
+    expect(failed.error.diagnostic.message).toBe(
+      "Wave completion suite infrastructure failure: class-level-error\n" +
+      "  - project:completion: com.acme.ReaderIT failed outside any one test (a class-level error): " +
+      "org.testcontainers.containers.ContainerLaunchException: Container startup failed for image postgres:16",
+    );
+    // Not the terminal semantic rejection a non-zero exit alone would be: the result slot stays free.
+    expect(f.handle.readArtifactBytes(relativePath)).toEqual({ ok: true, value: null });
+    expect(f.manager.load().active_wave_completion_suite).toBeUndefined();
+
+    write(f.root, ".loom/bin/environment-repaired", "docker is up\n");
+    expect(await ensure(f)).toMatchObject({ ok: true, value: { disposition: "installed" } });
   });
 
   it("recovers an accepted receipt from its immutable result after a publication-to-state crash", async () => {

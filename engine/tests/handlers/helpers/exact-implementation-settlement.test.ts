@@ -16,6 +16,7 @@ import {
 } from "../../../src/core/proof-obligations";
 import {
   settleExactImplementation,
+  type ExactNewTestCollectionArgs,
   type ExactImplementationSettlementPorts,
   type ExactImplementationTransportFacts,
 } from "../../../src/handlers/helpers/exact-implementation-settlement";
@@ -176,6 +177,31 @@ describe("shared exact implementation settlement shell", () => {
     );
     expect(observedSiblingPaths).toEqual(["other.ts", "sibling.ts"]);
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "implemented" } });
+  });
+
+  it.each(TRANSPORTS)("hands %s's attempt-epoch ledger to new-test observation, and no runs when it is unreadable (ADR-0112)", (transport) => {
+    const attempt = authority(`new-test-runs-${transport}`);
+    const observed: ExactNewTestCollectionArgs[] = [];
+    const recordingPorts: ExactImplementationSettlementPorts = {
+      ...ports(),
+      newTests: {
+        collect: (args) => {
+          observed.push(args);
+          return { ok: true, value: parseNewTestEvidence(false, "verification waived") };
+        },
+      },
+    };
+    const write = { kind: "FileWrite" as const, path: "/fixture/src/window.test.ts", via: "tool" as const };
+    settleExactImplementation(graph(attempt), { ...facts(transport, attempt), ledger: { kind: "read", events: [write] } }, recordingPorts);
+    settleExactImplementation(
+      graph(authority(`new-test-no-runs-${transport}`)),
+      { ...facts(transport, authority(`new-test-no-runs-${transport}`)), ledger: { kind: "unreadable", reason: "ledger gone" } },
+      recordingPorts,
+    );
+    expect(observed.map(({ runs }) => runs)).toEqual([
+      { events: [write], repositoryRoot: "/fixture", policy: { kind: "agent-command" } },
+      null,
+    ]);
   });
 
   it.each(TRANSPORTS)("settles accepted %s facts through the same operation", (transport) => {

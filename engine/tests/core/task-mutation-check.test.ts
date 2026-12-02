@@ -206,7 +206,7 @@ describe("classifyTaskBaseline", () => {
 
   it("is red, naming each failure, when a testcase fails or a file fails to collect: never a survivor", () => {
     expect(classifyTaskBaseline(exited(junitReport([passed("debits"), failed("credits")])), NO_CONTRACTS))
-      .toEqual({ kind: "red", failures: [`'credits' (${TEST})`] });
+      .toEqual({ kind: "red", failures: [`'credits' (${TEST}) — failed`] });
     expect(classifyTaskBaseline(exited(junitReport([uncollected])), NO_CONTRACTS)).toMatchObject({ kind: "red" });
   });
 
@@ -269,6 +269,28 @@ describe("classifyTaskMutantRun", () => {
     ["a runner that could not start is unobservable", { kind: "spawn-failed", message: "ENOENT" }, "unobservable"],
   ])("%s", (_label, run, kind) => {
     expect(classifyTaskMutantRun(run, NO_CONTRACTS).kind).toBe(kind);
+  });
+
+  it("loom#280: a run whose only failure is a class-level error is invalid; beside a real failure it kills", () => {
+    expect(classifyTaskMutantRun(exited(surefire([CLASS_LEVEL_ERROR])), NO_CONTRACTS)).toEqual({ kind: "invalid" });
+    expect(classifyTaskMutantRun(exited(surefire([CLASS_LEVEL_ERROR, NAMED_FAILURE])), NO_CONTRACTS)).toEqual({ kind: "killed" });
+  });
+});
+
+/** A Surefire report of `testcases`, each a `<testcase>` element as Surefire writes it. */
+const surefire = (testcases: readonly string[]): Uint8Array => encode(
+  `<?xml version="1.0"?><testsuite name="com.acme.ReaderIT" tests="${testcases.length}" errors="${testcases.length}">${testcases.join("")}</testsuite>`);
+/** Surefire's entry for a class that failed outside any one test: no name, an `<error>`. */
+const CLASS_LEVEL_ERROR = '<testcase name="" classname="com.acme.ReaderIT">' +
+  '<error type="org.testcontainers.containers.ContainerLaunchException" message="Container startup failed"/></testcase>';
+const NAMED_FAILURE = '<testcase name="reads" classname="com.acme.ReaderIT"><failure type="AssertionError" message="expected 1"/></testcase>';
+
+describe("classifyTaskBaseline over a class-level error", () => {
+  it("loom#280: is red, naming the class and its exception in the one class-level sentence", () => {
+    expect(classifyTaskBaseline(exited(surefire([CLASS_LEVEL_ERROR])), NO_CONTRACTS)).toEqual({
+      kind: "red",
+      failures: ["com.acme.ReaderIT failed outside any one test (a class-level error): org.testcontainers.containers.ContainerLaunchException: Container startup failed"],
+    });
   });
 });
 

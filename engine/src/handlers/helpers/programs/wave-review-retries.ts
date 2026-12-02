@@ -11,11 +11,14 @@ import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { StateManager } from '../../../state-manager';
 import type { IssuedWaveReviewerProtocol } from '../../../core/review-output';
 import { waveRetryDiagnostic } from '../../../core/reviewer-retry';
+import type { RetryAppendix } from '../../../core/issued-request-task';
 import {
+  classifyStoredWaveRetry,
   deriveWaveAttemptTwoAuthority,
   persistedWaveAttemptTwoCompatibilityProblem,
   waveAttemptTwoRequestId,
 } from '../../../core/wave-gate-membership';
+import { match } from 'ts-pattern';
 import { reviewerRejectionReason } from '../../../core/wave-reviewer-transcript';
 import { markWaveSpecCheckRetryIssuedTransition, markWaveTaskReviewRetriesIssuedTransition, type WaveTaskReviewRetry } from '../../../core/wave-review-issuance';
 import { epochSettledFloor, waveRunRosterProblem } from '../../../core/wave-review-authority';
@@ -24,7 +27,7 @@ import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program'
 import { durableCaptureRejection, durableRefutationRequests, isCaptureRejectionOf, publicationResolver } from './durable-requests';
 import { failed, type FacadeSpawnRequest } from './program-result';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
-import { renderExtractionOnlyTask, renderIssuedRequestTask } from './spawn-task';
+import { renderExtractionOnlyTask, renderIssuedRequestBatch } from './spawn-task';
 import { observeWaveReviewerRetry, observeSpecCheckRetry } from './retry-appendix-observation';
 import { proceed, rederive, settled, waveBlocked, type WavePhase, type WaveResumeContext } from './wave-gate-outcome';
 import { applyWaveFacadeSubmission } from './wave-gate-submission';
@@ -74,27 +77,48 @@ export function deriveWaveAttemptTwo(
   });
 }
 
-function persistedWaveReviewerRetry(
+type AttemptTwo = ReturnType<typeof deriveWaveAttemptTwo>;
+
+/**
+ * The slot's retry: the one this pass derived, or the compatible one an earlier
+ * pass stored, adopted as `classifyStoredWaveRetry` decides. Only a
+ * re-observed retry carries its own reason (the one its packet records);
+ * every other retry keeps the reason this pass derived.
+ */
+export function persistedWaveReviewerRetry(
   handle: RunDirHandle,
   taskId: string,
-  protocol: IssuedWaveReviewerProtocol,
-  derived: ReturnType<typeof deriveWaveAttemptTwo>,
+  protocol: Pick<IssuedWaveReviewerProtocol, "request" | "packet" | "protocolVersion">,
+  derived: AttemptTwo,
   storedRequests: readonly AgentRequestAuthority[],
-): ReturnType<typeof deriveWaveAttemptTwo> {
+  slot: Readonly<{ attempted: 1 | 2; request_id?: string; context_digest?: string }>,
+): Readonly<{ retry: AttemptTwo; observedReason?: string }> {
   const first = protocol.request;
   const stored = storedRequests.filter((request) => request.program === "wave-gate" &&
     request.slotId === first.slotId && request.role === first.role && request.attempt === 2);
   if (stored.length > 1) throw new Error(`Task ${taskId}/${first.role} has multiple stored retry authorities`);
-  if (stored[0] === undefined) return derived;
-  const second = handle.readContext(stored[0].contextDigest);
+  const [issued] = stored;
+  if (issued === undefined) return { retry: derived };
+  const second = handle.readContext(issued.contextDigest);
   if (!second.ok) throw new Error(second.error.message);
-  const problem = persistedWaveAttemptTwoCompatibilityProblem(first, stored[0], protocol.packet, second.value);
+  const problem = persistedWaveAttemptTwoCompatibilityProblem(first, issued, protocol.packet, second.value);
   if (problem !== null) throw new Error(problem);
-  if (protocol.protocolVersion === 2 && derived.packet.digest !== second.value.digest) {
-    throw new Error("current retry diagnostic differs from the captured attempt-1 rejection");
-  }
-  return { request: { authority: stored[0], context: { digest: second.value.digest,
+  const retry: AttemptTwo = { request: { authority: issued, context: { digest: second.value.digest,
     slot: { kind: "fixed-artifact-slot", path: `contexts/${second.value.digest}.json` } } }, packet: second.value };
+  const adoption = classifyStoredWaveRetry({
+    protocolVersion: protocol.protocolVersion, derivedContextDigest: derived.packet.digest, stored: issued, slot,
+  });
+  return match(adoption)
+    .with("as-derived", () => ({ retry }))
+    .with("re-observe", () => {
+      const observed = observeWaveReviewerRetry(handle, issued);
+      if (!observed.ok) throw new Error(observed.error);
+      return { retry, observedReason: observed.value.reason };
+    })
+    .with("incompatible", (): never => {
+      throw new Error("current retry diagnostic differs from the captured attempt-1 rejection");
+    })
+    .exhaustive();
 }
 
 export async function currentWaveTaskReviewRetries(
@@ -146,16 +170,16 @@ export async function currentWaveTaskReviewRetries(
           : rejectionReason(attemptOne) ?? task.review_error ?? captured.error.message;
         const protocol = issuedWaveProtocol(handle, registration, attemptOne);
         const derived = deriveWaveAttemptTwo(handle, attemptOne, retryReason);
-        const retry = persistedWaveReviewerRetry(handle, task.id, protocol, derived, storedRequests.value);
+        const resolved = persistedWaveReviewerRetry(handle, task.id, protocol, derived, storedRequests.value, slot);
         return [Object.freeze({
           taskId: task.id,
           packetId: run.packet_id,
           agent,
           slotId: slot.slot_id,
-          retryReason,
+          retryReason: resolved.observedReason ?? retryReason,
           protocol,
-          request: retry.request,
-          packet: retry.packet,
+          request: resolved.retry.request,
+          packet: resolved.retry.packet,
         })];
       });
     });
@@ -221,7 +245,7 @@ export async function driveWaveReviewRetries(
     // frozen packet section that same derivation wrote. A request whose packet
     // carries neither is refused rather than re-issued with a generic notice.
     const spawnRetries = (requests: readonly SpawnRequest[]): WavePhase => {
-      const rendered: FacadeSpawnRequest[] = [];
+      const appendices: RetryAppendix[] = [];
       for (const request of requests) {
         const retry = retries.find(({ slotId }) => slotId === request.authority.slotId);
         const appendix = retry === undefined
@@ -232,15 +256,11 @@ export async function driveWaveReviewRetries(
             protocolVersion: retry.protocol.protocolVersion,
           } };
         if (!appendix.ok) return settled(waveBlocked(handle, appendix.error));
-        const spawn = renderIssuedRequestTask({
-          handle,
-          authority: request.authority,
-          emissionAuthority: registration,
-          options: { standalone: false },
-          appendix: appendix.value,
-        });
-        rendered.push({ ...request, task: spawn.task });
+        appendices.push(appendix.value);
       }
+      const spawns = renderIssuedRequestBatch(handle, requests.map(({ authority }, index) =>
+        ({ authority, emissionAuthority: registration, appendix: appendices[index] })));
+      const rendered: FacadeSpawnRequest[] = requests.map((request, index) => ({ ...request, task: spawns[index].task }));
       return settled({ ok: true, action: { kind: "spawn-batch", runId: handle.runId, requests: rendered } });
     };
     const captureRejected: { request: SpawnRequest; rejection: string }[] = [];
@@ -385,7 +405,6 @@ export async function driveWaveSpecCheckRetry(
         task: renderExtractionOnlyTask({
           handle,
           authority: durable.authority,
-          options: { standalone: false },
           appendix: appendix.value,
         }).task,
       }],

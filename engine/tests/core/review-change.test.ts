@@ -2,6 +2,7 @@
  * Change Class (ADR-0094, loom#213 Cause 5b): what changed in a reviewed
  * Task since its last accepted review, and the reviewer roles that change
  * needs. A pure classifier over a before/after view, and a pure selection.
+ * The same file classifier decides a first review's roster (ADR-0114).
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
@@ -11,12 +12,15 @@ import {
 } from "../../src/core/agent-catalog-projections";
 import {
   classifyReviewChange,
+  reviewedFileClass,
+  reviewedScopeClass,
   selectReviewRoles,
   type ChangeClass,
   type ReviewChange,
   type ReviewChangeSide,
   type ReviewContextFacts,
   type ReviewedFile,
+  type ReviewedFileClass,
 } from "../../src/core/review-change";
 import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
 
@@ -183,6 +187,96 @@ describe("selectReviewRoles follows the operator's role table", () => {
       for (const { path, body } of edits) edited[path] = `${edited[path] ?? original[path]}${body}`;
       const withCode = { ...edited, "src/a.ts": `${edited["src/a.ts"] ?? SOURCE}export const changed = 1;\n` };
       expect(selectReviewRoles(BASE_WAVE_REVIEW_AGENTS, classify(after(withCode)), owners)).toEqual({ kind: "whole" });
+    }));
+  });
+});
+
+/**
+ * The initial roster rubric (ADR-0114, loom#285): one file classifier, shared
+ * with the Change Class above, decides what a Task's whole reviewed scope
+ * holds, and so whether its first review owes `pr-test-analyzer`.
+ */
+describe("reviewedFileClass is the one file classifier of the Change Class and the initial roster", () => {
+  it.each([
+    ["src/a.test.ts", "test"],
+    ["src/a.spec.tsx", "test"],
+    ["docs/adr/ADR-0001-a-decision.md", "doc"],
+    ["README.MD", "doc"],
+    ["docs/guide.mdx", "doc"],
+    ["docs/guide.markdown", "doc"],
+    ["docs/guide.rst", "doc"],
+    ["docs/guide.adoc", "doc"],
+    ["NOTES.txt", "doc"],
+    ["src/a.ts", "source"],
+    ["src/A.java", "source"],
+    ["scripts/build.py", "source"],
+    ["package.json", "source"],
+    ["config/app.yaml", "source"],
+    ["Cargo.toml", "source"],
+    ["Makefile", "source"],
+    ["assets/logo.png", "source"],
+  ] as const)("%s is %s", (path, expected) => {
+    expect(reviewedFileClass(path, DEFAULT_TEST_FILE_SUFFIXES)).toBe(expected);
+  });
+
+  it("the frozen Test-File Classification decides what a test file is, ahead of the document suffixes", () => {
+    expect(reviewedFileClass("src/a.test.ts", [".spec.ts"])).toBe("source");
+    expect(reviewedFileClass("docs/a.check.md", [".check.md"])).toBe("test");
+  });
+
+  it("property: a changed file's Change Class is its file class, a source file's being comment or code", () => {
+    const changeClassFor: Readonly<Record<ReviewedFileClass, readonly ChangeClass[]>> = {
+      test: ["test"], doc: ["doc"], source: ["comment", "code"],
+    };
+    const path = fc.constantFrom(
+      "src/a.ts", "src/a.test.ts", "src/a.spec.tsx", "docs/a.md", "a.mdx", "a.markdown", "a.rst", "a.adoc", "a.txt",
+      "package.json", "a.yaml", "a.py", "Makefile", "a.png", "A.java",
+    );
+    fc.assert(fc.property(path, fc.string(), fc.string(), (file, before, next) => {
+      fc.pre(before !== next);
+      const sideOf = (body: string): ReviewChangeSide => ({ files: [text(file, body)], context: CONTEXT });
+      const change = classifyReviewChange(sideOf(before), sideOf(next), DEFAULT_TEST_FILE_SUFFIXES);
+      expect(change.kind).toBe("changed");
+      if (change.kind !== "changed") return;
+      expect(changeClassFor[reviewedFileClass(file, DEFAULT_TEST_FILE_SUFFIXES)]).toContain(change.classes[0]);
+    }));
+  });
+});
+
+describe("reviewedScopeClass names what a whole reviewed scope holds", () => {
+  const scopeClass = (...paths: string[]) => reviewedScopeClass({ paths, testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES });
+
+  it("a scope of documents only is documents: the adr-writer-agent Task of loom#285", () => {
+    expect(scopeClass("docs/adr/ADR-0001-a-decision.md")).toBe("documents");
+    expect(scopeClass("README.md", "docs/guide.rst", "CHANGELOG.txt")).toBe("documents");
+  });
+
+  it("tests only, source only, source with docs, tests with docs, and config files all hold behaviour", () => {
+    expect(scopeClass("src/a.test.ts")).toBe("behaviour");
+    expect(scopeClass("src/a.ts")).toBe("behaviour");
+    expect(scopeClass("src/a.ts", "docs/a.md")).toBe("behaviour");
+    expect(scopeClass("src/a.test.ts", "docs/a.md")).toBe("behaviour");
+    expect(scopeClass("package.json")).toBe("behaviour");
+    expect(scopeClass("docs/a.md", ".github/workflows/ci.yml")).toBe("behaviour");
+  });
+
+  it("an empty scope proves nothing, so it holds behaviour", () => {
+    expect(scopeClass()).toBe("behaviour");
+  });
+
+  it("property: a scope is documents exactly when it is non-empty and every file in it is a document", () => {
+    const file = fc.constantFrom("docs/a.md", "b.txt", "c.rst", "src/a.ts", "src/a.test.ts", "x.json", "Makefile");
+    fc.assert(fc.property(fc.array(file, { maxLength: 6 }), (paths) => {
+      const documents = paths.length > 0 && paths.every((path) => reviewedFileClass(path, DEFAULT_TEST_FILE_SUFFIXES) === "doc");
+      expect(scopeClass(...paths)).toBe(documents ? "documents" : "behaviour");
+    }));
+  });
+
+  it("property: adding a source or test file to any scope makes it hold behaviour", () => {
+    const file = fc.constantFrom("docs/a.md", "b.txt", "src/a.ts", "src/a.test.ts", "x.json");
+    const behaviour = fc.constantFrom("src/b.ts", "src/b.test.ts", "config.yaml");
+    fc.assert(fc.property(fc.array(file, { maxLength: 5 }), behaviour, (paths, added) => {
+      expect(scopeClass(...paths, added)).toBe("behaviour");
     }));
   });
 });
