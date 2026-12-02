@@ -335,9 +335,11 @@ export function isRedirectsOnly(text: string): boolean {
  * before decides WHETHER it runs (`&&` only after a success, `||` only after a
  * failure); the one after decides WHERE its effects land — a segment followed
  * by `|` or `&` runs in a subshell of its own, so a `cd` there moves nothing.
- * Null at either end of the line.
+ * Null at either end of the line. `start` is where `text` starts in the line,
+ * so the same span of an aligned rendering of the line (`knownViewOf`) is the
+ * same segment.
  */
-export type PlacedSegment = Readonly<{ text: string; opBefore: SegmentOp | null; opAfter: SegmentOp | null }>;
+export type PlacedSegment = Readonly<{ text: string; start: number; opBefore: SegmentOp | null; opAfter: SegmentOp | null }>;
 
 /** Segments grouped into pipe-chains, each with its separators: `|` links
  *  segments into one chain (data flows through it), every other separator
@@ -346,8 +348,10 @@ export type PlacedSegment = Readonly<{ text: string; opBefore: SegmentOp | null;
 export function placedPipeChains(command: string): readonly (readonly PlacedSegment[])[] {
   const segments = splitCommandSegmentsWithOps(command);
   const chains: PlacedSegment[][] = [];
-  segments.forEach(({ text, opBefore }, index) => {
-    const placed = { text: stripComment(text).trim(), opBefore, opAfter: segments[index + 1]?.opBefore ?? null };
+  segments.forEach(({ text, start, opBefore }, index) => {
+    const uncommented = stripComment(text);
+    const leading = uncommented.length - uncommented.trimStart().length;
+    const placed = { text: uncommented.trim(), start: start + leading, opBefore, opAfter: segments[index + 1]?.opBefore ?? null };
     if (opBefore === "|" && chains.length > 0) chains[chains.length - 1].push(placed);
     else chains.push([placed]);
   });

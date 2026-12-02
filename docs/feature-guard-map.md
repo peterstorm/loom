@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 651 src files / ~179.0k lines TS; `engine/tests/` holds 1006 TS files / ~278.0k lines (fixtures and helpers included), of which 877 test files are executed (853 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 651 src files / ~179.1k lines TS; `engine/tests/` holds 1007 TS files / ~278.2k lines (fixtures and helpers included), of which 878 test files are executed (854 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 13.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
@@ -283,8 +283,9 @@ the State File through the old contract). Design, verified in source:
 - A **known heredoc word** (`"$(cat <<'EOF' … EOF)"` standing as a whole double-quoted
   word) is static text to the classifiers, so a `gh` comment body may mention a state path;
   its placeholder keeps the guarded class for every writer and redirect, and a word whose
-  text starts with `-` stays opaque (it could be an option). Path views also fold `.` and
-  `x/..` segments beside the unfolded spelling.
+  text starts with `-` stays opaque (it could be an option). Its body never cuts the line,
+  as in bash: the subagent guard cuts a line once and reads each segment's known words off
+  that cut. Path views also fold `.` and `x/..` segments beside the unfolded spelling.
 - Pattern tests run against a **quote-collapsed view** (`.cl'aude'/state/active_'task_graph'.json`
   still names the file) — collapse only errs fail-closed.
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
@@ -316,7 +317,7 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | Module | Owns | Divergence it killed |
 |---|---|---|
 | `shell-quoting.ts` | THE one quote lexer (`lexShellQuotes`) and its unquoted projection (`scanUnquoted`): the segment splitter, env-prefix strip, fused-redirect split, redirect scans and the evidence word reader all walk it | backtick-as-opener drift (round 15–18 class); six later hand-copied loops |
-| `shell-substitution.ts` | THE one substitution traversal (`scanSubstitutions`: quote state `'"/null`, `'` inside `"…"` literal, `$(…)`/backticks live in double quotes) and the one mapping from a substitution to the word part its output stands as (`substitutionOutput`) | the round-20 double-quoted-apostrophe regression, round-21's incomplete fix |
+| `shell-substitution.ts` | THE one substitution traversal (`findSubstitutions`: quote state `'"/null`, `'` inside `"…"` literal, `$(…)`/backticks live in double quotes), whose one walk every rendering derives from (`renderSubstitutions`; `scanSubstitutions` is one walk rendered once), and the one mapping from a substitution to the word part its output stands as (`substitutionOutput`). The subagent guard's opaque and known views of a line come from one walk (`substitutionViews`): each substitution is one tag position in both, so the line is cut once, on the opaque view, and a segment's known view is its span of the known text (`knownViewOf`; ADR-0117, Item 3) | the round-20 double-quoted-apostrophe regression, round-21's incomplete fix; a second cut of the known view that had to be lined up with the first, with a fallback for when it did not (loom#286 item 3) |
 | `shell-word-parts.ts` | THE one codec for word parts a guard did not read from the line (`WordPart`: literal, `opaque`, `known-word`; ADR-0117): the scanner's callers return parts, the codec renders each tag as one reserved character outside every shell syntax class, and every later stage reads tags through `tagAt`/`holdsTag`. One table pairs each tag with its character and part; a literal part never holds a tag character (`wordParts` is its only minter, and rendering refuses a literal the codec did not mint), and outside text (the line, `LOOM_SUBAGENT_DIR`) is read through `wordParts` | in-band placeholder spellings a stage could read as literal letters, and a regex that had to escape the sentinel |
 | `shell-normalize.ts` | THE one word normalizer: quote stripping, backslash escapes, line continuation, ANSI-C decode (NUL truncates), `$"…"`, parameter expansion — including the **default** forms (`${x:-w}` yields `w`) and the **alternate** forms (`${x:+w}`/`${x+w}`: empty on unset, `w` on set — the round-24 fail-open). Two entry points: `normalizeShellSpan` (the evidence reader's redirect word, every variable unset) and `normalizeShellVariants` (the guard's matching view: every reveal/empty combination of the optional word forms, null past the bound) | guard vs evidence scanner disagreeing about what a word *is* |
 | `shell-ansi-c.ts` | shared `$'…'` decode | `\x2e`-spelled paths seen by one scanner and not the other |
@@ -1030,8 +1031,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **877 executed test files / ~278.0k lines** — 853 under `engine/tests/` (1006 TS files there
-  including fixtures and helpers; core 340 test files, handlers 194, pi 51,
+- **878 executed test files / ~278.2k lines** — 854 under `engine/tests/` (1007 TS files there
+  including fixtures and helpers; core 341 test files, handlers 194, pi 51,
   linter 47, orchestration 40, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1212,7 +1213,7 @@ closed by giving one module sole ownership of a judgment and pinning it with tes
 not by patching the incident's spelling. Round-24 (`${x:+w}` fail-open) is now
 encoded as the `alternate` form in `shell-normalize.ts` with the mirror semantics
 documented and tested; round-20/21 (double-quoted apostrophe) died with the single
-`scanSubstitutions` walker.
+`findSubstitutions` walker.
 
 ### 8.11 Resolved since earlier scans (for the record)
 

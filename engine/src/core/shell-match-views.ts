@@ -11,7 +11,7 @@
 
 import { match } from "ts-pattern";
 import { normalizeShellVariants } from "./shell-normalize";
-import { scanSubstitutions, substitutionOutput } from "./shell-substitution";
+import { findSubstitutions, renderSubstitutions, substitutionOutput, type SubstitutionRendering } from "./shell-substitution";
 import { holdsAnyTag, holdsTag, tagAt } from "./shell-word-parts";
 
 /** Maximum per-expansion parameter-state views before the guard fails closed. */
@@ -282,6 +282,9 @@ function tokenGlobHitsGuardedDir(
   );
 }
 
+/** Each substitution as empty output: the rendering behind `blankSubstitutions`. */
+const BLANK: SubstitutionRendering = () => [];
+
 /**
  * A matching view where command/process substitutions and backticks are
  * collapsed to EMPTY — one output a substitution can produce (`$(:)` → "",
@@ -293,13 +296,13 @@ function tokenGlobHitsGuardedDir(
  * + recursive judging still engages for a write hidden in a substitution.
  * Reveal-monotonic: emptying a span only JOINS the literal fragments around it,
  * exactly as an empty-output substitution does. Quote-awareness is delegated to
- * scanSubstitutions (single quotes suppress substitution; a `'` inside double
+ * findSubstitutions (single quotes suppress substitution; a `'` inside double
  * quotes stays literal); an unclosed opener blanks to end (maximal reveal —
  * decide() fails such unbalanced lines closed anyway).
  *
  * EXPORTED for the walker-divergence property net. */
 export function blankSubstitutions(text: string): string {
-  return scanSubstitutions(text, () => []).rebuilt;
+  return renderSubstitutions(findSubstitutions(text), BLANK);
 }
 
 /**
@@ -322,9 +325,9 @@ export function blankSubstitutions(text: string): string {
  * `.claude/state` dir; `.claude/*` reaches it too). Reveal-monotonic and
  * strictly ADDITIVE — this base is tested ALONGSIDE the empty and literal bases
  * (see referencesPattern), never instead of them, so it can only surface MORE
- * references, never hide one. Quote-awareness and the opener set are delegated
- * to the shared scanSubstitutions, so the completion view cannot diverge from
- * the empty view on quoting. Nested forms (`${x:-$(printf e)}` default,
+ * references, never hide one. referencesPattern renders this view and the
+ * empty view from ONE walk (`findSubstitutions`), so the completion view
+ * cannot diverge from the empty view on where a substitution is. Nested forms (`${x:-$(printf e)}` default,
  * `${PWD:+$(printf e)}` alternate) are covered because the wildcard is left in
  * the default/alternate word for collapseVariants to reveal (`${x:-*}` → `*`).
  *
@@ -344,9 +347,7 @@ export function blankSubstitutions(text: string): string {
  * error and nothing runs. Any shorter span it could pick still lies inside the
  * body, whose text is judged for guarded references either way.
  */
-function wildcardSubstitutions(text: string): string {
-  return scanSubstitutions(text, (_body, context) => [substitutionOutput(context)]).rebuilt;
-}
+const WILDCARD: SubstitutionRendering = (_body, context) => [substitutionOutput(context)];
 
 /** Characters an unquoted word may hold and still mean exactly themselves:
  *  no expansion, glob, brace, tilde, comment or operator character. */
@@ -456,8 +457,9 @@ export function referencesPattern(
   dirs: readonly (readonly string[])[],
   policy: LeadingDotPolicy,
 ): boolean {
-  const blanked = blankSubstitutions(text);
-  const completed = wildcardSubstitutions(text);
+  const found = findSubstitutions(text);
+  const blanked = renderSubstitutions(found, BLANK);
+  const completed = renderSubstitutions(found, WILDCARD);
   // Reveal-monotonic bases, deduped: substitutions LITERAL vs EMPTY vs WILDCARD,
   // each under every bounded per-expansion parameter-state cross-product. An
   // unbounded parameter view set fails closed, exactly like brace expansion.

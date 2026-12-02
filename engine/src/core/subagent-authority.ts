@@ -112,7 +112,7 @@ import { isAbsolute, normalize } from "node:path";
 import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
-import { scanSubstitutions, substitutionOutput } from "./shell-substitution";
+import { knownViewOf, substitutionViews } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
 import {
   analyzeCommandHead,
@@ -157,7 +157,7 @@ import {
   wordViews,
   type LeadingDotPolicy,
 } from "./shell-match-views";
-import { OPAQUE_PART, wordParts } from "./shell-word-parts";
+import { wordParts } from "./shell-word-parts";
 
 // ── Inputs and decision ──────────────────────────────────────────────────────
 
@@ -1519,7 +1519,9 @@ type SegmentSite = Readonly<{
    *  `cat` heredoc standing as a whole double-quoted word) as the known-word
    *  tag, a static operand, instead of the opaque output — read by the read-only classifiers
    *  alone (loom#282: `gh issue comment --body "$(cat <<'EOF' … EOF)"`).
-   *  Every path judgment keeps the opaque `segment`. */
+   *  It is the segment's own span of the line's known view (`knownViewOf`),
+   *  never a segment of a second cut. Every path judgment keeps the opaque
+   *  `segment`. */
   known: string;
   /** The separators around the segment (`PlacedSegment`): whether it runs
    *  after the one before, and whether it runs in a subshell. */
@@ -1581,42 +1583,31 @@ function parseLine(text: string, depth: number): ParsedLine {
   if (text.trim() === "") return { kind: "blank", text };
   if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep", text };
   const heredocs = splitHeredocs(text);
-  const substitutions = scanSubstitutions(heredocs.stripped, () => [OPAQUE_PART]);
-  const placedChains = placedPipeChains(substitutions.rebuilt);
-  const knownChains = knownViewOf(heredocs.stripped, placedChains);
+  // One walk, one cut (loom#286 item 3): the line is cut on its opaque view
+  // only, and each segment's known view is the same span of the same walk's
+  // known view — a substitution's output never cuts a line.
+  const views = substitutionViews(heredocs.stripped);
   const deeper = (program: string): ParsedLine => parseLine(program, depth + 1);
   return {
     kind: "parsed",
     text,
     depth,
-    nested: [...heredocs.bodies, ...substitutions.bodies].map(deeper),
-    unparseable: heredocs.unparseable || substitutions.unclosed,
+    nested: [...heredocs.bodies, ...views.bodies].map(deeper),
+    unparseable: heredocs.unparseable || views.unclosed,
     unflattened: heredocs.stripped,
-    chains: placedChains.map((placed, chainIndex) => {
+    chains: placedPipeChains(views.opaque).map((placed) => {
       const chain = placed.map(({ text: segment }) => segment);
-      return placed.map(({ text: segment, opBefore, opAfter }, index): SegmentSite => {
+      return placed.map((site, index): SegmentSite => {
+        const { text: segment, opBefore, opAfter } = site;
         const command = segmentCommand(segment);
-        const known = knownChains?.[chainIndex]?.[index] ?? segment;
         const { programs, words } = executedPrograms(command.head, command.args);
-        return { segment, known, opBefore, opAfter, chain, index, command, move: writtenMove(segment), executed: { programs: programs.map(deeper), words } };
+        return {
+          segment, known: knownViewOf(views, site), opBefore, opAfter, chain, index, command,
+          move: writtenMove(segment), executed: { programs: programs.map(deeper), words },
+        };
       });
     }),
   };
-}
-
-/**
- * The segment texts of `text` with each known heredoc word as its static text,
- * chain by chain, or null when they do not line up one-to-one with the opaque
- * view's segments (a placeholder that split differently): then every segment
- * keeps its opaque text.
- */
-function knownViewOf(
-  text: string,
-  opaque: ReturnType<typeof placedPipeChains>,
-): readonly (readonly string[])[] | null {
-  const known = placedPipeChains(scanSubstitutions(text, (_, context) => [substitutionOutput(context)]).rebuilt);
-  const aligned = known.length === opaque.length && known.every((chain, index) => chain.length === opaque[index]?.length);
-  return aligned ? known.map((chain) => chain.map(({ text: segment }) => segment)) : null;
 }
 
 type SegmentFacts = Readonly<{

@@ -99,12 +99,14 @@
  *    evidence reader's redirectTargetsOf are projections of it by kind, so
  *    the guard and the ledger cannot disagree on which redirects a segment
  *    has.
- *  - scanSubstitutions (core/shell-substitution) — the ONE shared substitution
+ *  - findSubstitutions (core/shell-substitution) — the ONE shared substitution
  *    traversal (quote state `'"' | "'" | null`; a `'` inside `"…"` is literal;
  *    `$(…)`/backticks stay LIVE inside double quotes; `<(…)`/`>(…)` is live
- *    only unquoted). Shared by blankSubstitutions + flattenSubstitutions so the
- *    two views cannot diverge, and by test-evidence classification so the
- *    guard and the evidence ledger agree on substitution spans.
+ *    only unquoted); scanSubstitutions is one walk rendered once. Shared by
+ *    blankSubstitutions + flattenSubstitutions so the two views cannot
+ *    diverge, by the subagent guard's opaque and known views, and by
+ *    test-evidence classification so the guard and the evidence ledger agree
+ *    on substitution spans.
  *  - findClosingParen / findClosingBacktick (core/shell-substitution) and
  *    findClosingBrace — span closers, quote-aware; used by every scanner that
  *    must skip a whole span. findClosingParen first tries staticHeredocCat:

@@ -1368,6 +1368,41 @@ describe("a known heredoc word is static to the read-only classifiers (loom#282)
   });
 });
 
+/**
+ * loom#286 item 3: the line is cut once, on its opaque view, and a segment's
+ * known view is its own span of the same walk's known view. A known word's
+ * body is the output of one substitution, so no separator, quote or paren in it
+ * cuts the line, as in bash. These are the forms the old second cut and its
+ * alignment fallback existed for: each keeps its verdict, and a separator in a
+ * body never merges or splits the segments around it.
+ */
+describe("a known word's body never cuts its line (loom#286 item 3)", () => {
+  const inLoom = context({ cwd: LOOM });
+
+  it.each([
+    ["a body holding every separator", `gh issue comment 227 --body ${heredocWord("a; rm -rf machines && echo x | tee y & z\nrm -rf machines")}`],
+    ["a body holding quotes, parens, a substitution and a comment", `gh pr create --title t --body ${heredocWord("(a) 'b' \"c\" $(rm -rf machines) `x` # y")}`],
+    ["two known words, each in its own segment", `gh pr comment 1 --body ${heredocWord("x;y")} && gh issue comment 2 --body ${heredocWord("p|q")}`],
+    ["a known pattern feeding a pipe", `git grep -n ${heredocWord("a|b")} -- machines | head -1`],
+  ])("allows: %s", (_label, command) => {
+    expect(verdict(command, inLoom)).toBe("allow");
+  });
+
+  it.each([
+    ["a writer after a known word whose body holds `;`", `gh issue comment 1 --body ${heredocWord("x; y")} && rm -rf machines`],
+    ["a writer piped to after a body holding `|`", `gh issue comment 1 --body ${heredocWord("x | y")} | tee machines/x`],
+    ["a writer before a known word whose body holds `&&`", `rm -rf machines; gh issue comment 1 --body ${heredocWord("a && b")}`],
+  ])("refuses: %s", (_label, command) => {
+    expect(verdict(command, inLoom)).toBe("authority-path-write");
+  });
+
+  it("reads a segment's known words by position: a typed opaque tag beside one stays opaque", () => {
+    const typed = `gh issue comment ${OPAQUE} --body ${heredocWord("x; y")}`;
+    expect(verdict(typed, inLoom)).toBe(verdict(`gh issue comment $(cat n) --body ${heredocWord("x; y")}`, inLoom));
+    expect(verdict(`echo ${OPAQUE}; ${typed}`, inLoom)).toBe(verdict(typed, inLoom));
+  });
+});
+
 describe("read-only awk and pgrep (loom#282)", () => {
   it.each([
     ["awk reading a protected file", "awk '{print $1}' /tmp/claude-subagents/x.active"],

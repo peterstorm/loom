@@ -41,7 +41,7 @@
 export type WordTag = "opaque" | "known-word";
 
 /** A tag's part: the tag alone, carrying no text. */
-type TagPart<K extends WordTag = WordTag> = K extends WordTag ? Readonly<{ kind: K }> : never;
+export type TagPart<K extends WordTag = WordTag> = K extends WordTag ? Readonly<{ kind: K }> : never;
 
 /**
  * Text the guard read from the command line, holding no tag character. The
@@ -73,7 +73,11 @@ export type WordPart = LiteralPart | TagPart;
  * The one tag table: each tag's reserved character and its part. `∗` (U+2217)
  * is the opaque output, which a refusal shows where a substitution's output
  * goes, and `≡` (U+2261) is a known word. Total over {@link WordTag}, so a new
- * tag does not compile until it has a character and a part here.
+ * tag does not compile until it has a character and a part here. Each
+ * character is one UTF-16 code unit, so a tag renders as exactly one position
+ * of guard text: two renderings of one scan that differ only in which tag a
+ * substitution stands as are aligned position for position
+ * (`substitutionViews` in core/shell-substitution relies on it).
  */
 const TAG_TABLE: { readonly [K in WordTag]: Readonly<{ character: string; part: TagPart<K> }> } = Object.freeze({
   opaque: Object.freeze({ character: "\u2217", part: Object.freeze({ kind: "opaque" }) }),
@@ -85,10 +89,10 @@ const TAG_OF_CHARACTER: ReadonlyMap<string, WordTag> = new Map(
 );
 
 /** A substitution's output the guard cannot know. */
-export const OPAQUE_PART: WordPart = TAG_TABLE.opaque.part;
+export const OPAQUE_PART: TagPart = TAG_TABLE.opaque.part;
 
 /** A known heredoc word's output: a static operand. */
-export const KNOWN_WORD_PART: WordPart = TAG_TABLE["known-word"].part;
+export const KNOWN_WORD_PART: TagPart = TAG_TABLE["known-word"].part;
 
 /** The tag one character of guard text stands for, or null for literal text. */
 export const tagAt = (character: string | undefined): WordTag | null =>

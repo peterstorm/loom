@@ -2,7 +2,8 @@
 
 ## Status
 Accepted (2026-12-02). Amends ADR-0113 (known heredoc words and the state guard's placeholders) and ADR-0067 (the
-subagent authority guard's spliceable values). loom#286 item 1.
+subagent authority guard's spliceable values). loom#286 item 1. Amended (2026-12-02) by "Item 3: one walk, both
+views" below (loom#286 item 3).
 
 ## Context
 Both Bash guards judge a command line through one shell grammar of text scanners. Before either guard splits a
@@ -147,4 +148,80 @@ No line whose text does not spell an old placeholder changes any verdict.
   as more literal than it is. A grammar that carries parts end to end remains option 2, not taken.
 - loom#286 item 2 (ADR-0120) holds the verdicts its move resolver moved to the neutral-respelling standard above.
 - Later work on loom#286 reuses `substitutionOutput`. The opaque view and the known view render the same parts,
-  so one scan can emit both views from a single part list.
+  so one scan can emit both views from a single part list. Item 3 below does that.
+
+## Amendment (2026-12-02), Item 3: one walk, both views
+loom#286 item 3 (architecture-tech-lead-3 of the loom#282 review).
+
+### Context
+The subagent authority guard reads each line two ways. Every path judgment reads the **opaque view**, where each
+substitution is the opaque tag. The read-only classifiers read the **known view**, where a known heredoc word is the
+known-word tag. Before this amendment `parseLine` built the two views with two walks:
+
+- it scanned the line with every output opaque and cut the result into pipe-chains;
+- it scanned the line a second time with `substitutionOutput`, and cut that text again;
+- it kept the second cut's segments only when its chain and segment counts matched the first. Otherwise every
+  segment fell back to its opaque text.
+
+The second cut had no basis in bash. A substitution's output never introduces a separator or a segment, so a line
+has exactly one cut. Pairing two cuts by counting made "the known view of this segment" a lookup that could miss.
+
+The fallback was never reached. A known word has never stood in the known view as its literal body. Since loom#282
+it stood as letters with no separator, and since item 1 as the one tag character `≡`. So the two cuts always agreed.
+The risk was structural: a later rendering that took more than one position, or that held a separator, would
+silently have turned the known view off, or paired segments wrongly.
+
+### Decision
+- **One walk.** `findSubstitutions(text)` is the one quote-aware walk. It returns the text as pieces in order, each
+  written run and each substitution with its body and `SubstitutionContext`, ending before an unclosed opener.
+  `renderSubstitutions(found, onBody)` derives any rendering from those pieces. `scanSubstitutions` is one walk
+  rendered once, and keeps its signature for its callers.
+- **Both views from it.** `substitutionViews(text)` renders the one walk twice. In `opaque`, each substitution is the
+  opaque tag. In `known`, each is its `substitutionOutput`. Each rendering is exactly one `TagPart`, and the codec's
+  table gives each tag one position of text. The two views therefore have the same length and differ only where a
+  known word stands. `substitutionOutput` now returns a `TagPart`, so a rendering that is not one tag does not
+  compile. `SubstitutionViews` is branded, and only `substitutionViews` makes one.
+- **One cut.** The splitter records where each segment starts (`CommandSegment.start`, `PlacedSegment.start`).
+  `parseLine` cuts the opaque view once. Each `SegmentSite.known` is that segment's span of the known view
+  (`knownViewOf`). The span cannot miss, because the views are aligned position for position. The second cut, the
+  alignment check and the fallback are deleted.
+- **The state guard.** It runs no such double scan. `flattenSubstitutions` walks once. `referencesPattern` tests
+  whole-text matching bases (literal, empty, wildcard) that are never cut and never paired, so they need no
+  alignment. Its empty and wildcard bases now render from one walk.
+- **Left alone.** `classifyTestCommandDetailed` in `machine/extract-evidence.ts` compares the raw line's segment
+  count with the emptied line's. That check asks a different question: whether a substitution hides a separator in
+  the raw cut. It refuses to classify when one does.
+
+### Verdict changes
+None. The differential golden was re-recorded from this implementation. It is byte-identical to the one recorded
+before, sha256 `d9fe01c9ab8cb773e336323f49e58ba463fc4b5bf5324d47c518216a88d3071e`, 14,657 lines.
+
+A verdict can hide a changed known segment, so the known segments were also compared directly. The old two-cut
+code and the new one-cut code read every golden line and, recursively, every heredoc and substitution body:
+
+- 22,963 texts and 50,771 segments;
+- 552 segments hold a known word;
+- the old code found no misalignment, and no segment's opaque or known text differs.
+
+### Tests
+- `tests/core/shell-substitution-views.test.ts`:
+  - unit pins: a known word whose body holds every separator, quotes, parens, backticks or `#`; several known
+    words in several segments; a typed tag beside a known word; an unclosed opener; one position per tag;
+  - properties, on generated lines whose static heredoc words hold separators, quotes and parens, mixed with
+    arbitrary shell text:
+    - each view equals what the old second scan rendered;
+    - the known view has the opaque view's chain and segment shape;
+    - each segment's span equals its re-cut known segment;
+    - a known segment differs from its opaque segment only at a substitution's output position;
+    - in generated lines, the views differ at exactly the known words the generator placed (with a floor against
+      a vacuous run).
+- `tests/core/subagent-authority.test.ts`, "a known word's body never cuts its line": verdict pins for the forms
+  the fallback existed for. A body holding every separator is still allowed. A writer before or after such a word
+  is still refused. A typed opaque tag beside a known word stays opaque.
+- `tests/core/shell-command.test.ts` pins `start` on every splitter case, and its rebuild property checks it.
+
+### Consequences
+- "The known view of this segment" is a total function of one walk and one cut. Two cuts that disagree cannot
+  be represented.
+- A new rendering of a substitution in the known view must be one tag, or the code does not compile.
+- Every rendering of a text derives from one walk, so no two renderings can place a substitution differently.
