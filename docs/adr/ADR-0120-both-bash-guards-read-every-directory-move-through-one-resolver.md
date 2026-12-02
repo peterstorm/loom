@@ -113,7 +113,9 @@ The issue's own example, `(cd x`, was admitted by the authority guard and refuse
 - **The admission rule.** `changesDirectoryOnly(move)` is true for a move made by the builtin or the stack. Such a
   segment writes nothing, so both guards admit it and judge where it leads. An indirect move or a launcher's
   directory runs other text too, and its segment is judged as the command it is.
-- **The state guard.** It reads each segment's move once (`segmentMoves`) and keeps the policy ADR-0113 gave it:
+- **The state guard.** It reads each segment's move once (`stateGuardLineMoves`), on the pipe-chains it cuts the
+  flattened line into, and judges each segment paired with its own move: there is no second cut, no lookup keyed
+  by segment text, and no default for a segment whose move was not found. It keeps the policy ADR-0113 gave it:
   - Any `unknown` move, and any launcher directory it cannot place, puts every chain in scope. So does a placed
     move or launcher directory whose target may lead toward guarded state (`mayLeadTowardGuarded`, a match over
     the ADT).
@@ -133,18 +135,27 @@ The issue's own example, `(cd x`, was admitted by the authority guard and refuse
   The segment with a launcher's directory runs both where the shell is (its redirects) and in the target (the
   launched command), or everywhere when the target cannot be placed.
 
+  Each segment is placed once and carried with its move, its directories and its scope (`scopedLine`): the walk
+  maps the line's own chains, so a segment cannot be judged without the move and the directories the walk gave
+  it, and nothing falls back to "stays" or to the line's starting directories.
+
   Its own `directoryMove`, resolvedCdTarget, cdDestination, BUILTIN_RUNNERS and the DIRECTORY_CHANGE_HEADS
   admission are deleted. The inertness check names the variables a move's operand reads through the same resolver
   (`moveOperandNames`), recursing through nested bodies and executed programs.
 - **One parse per line.** The authority guard parses a line once into a tree (`parseLine`). Each segment carries
   its written move, and each nested heredoc or substitution body and each executed program is parsed there, one
-  level deeper. The refusal walk, the verify-invocation collector and the inertness check fold that same tree.
-  None of them re-parses a body or re-reads a move's operand; each places the written move with its own bindings.
+  level deeper. A program a segment is FED (a script, a pipe, a here-string) is known only once the walk places
+  the segment, so the tree parses it on demand (`ParsedLine.fed`) through the same memoized parser
+  (`lineParser`, keyed by text and depth): the refusal walk and the verify-invocation collector, which both read
+  it, get one parse. They and the inertness check fold that same tree. None of them re-parses a body or re-reads
+  a move's operand; each places the written move with its own bindings.
 - **Shared names.** `MAX_EVAL_DEPTH`, `mayBindUnseenName` and `commandName` move to or are exported from
   `shell-command-head.ts`, so the resolver and both guards read one definition.
   `resolvedInterpreter` returns the launcher directories it unwrapped beside the interpreter.
-- **The agreement seam.** `stateGuardLineMoves` and `authorityLineMoves` expose each guard's per-segment reading.
-  A property test asserts that, given the same knowledge (no home, no working directory), the two read the same
+- **The agreement seam.** Each guard's per-segment reading is the one its decision judges from, not a copy for
+  tests. The state guard's judgment of every line calls `stateGuardLineMoves(command, flattened)`; both subagent
+  decisions (`decideSubagentAuthority`, `securityAuditVerifyInvocations`) start from `readAuthorityLine`, whose
+  `moves` are the line's own segments with the moves its walk reads. A property test asserts that, given the same knowledge (no home, no working directory), the two read the same
   move on every segment of every golden line the state guard can read: the same kind, the same `via` for a move
   of the shell, and the same target. That covers 14,194 lines with none disagreeing. The other 463 hold an
   unclosed substitution that the state guard blocks unread. The test's floors against a vacuous comparison are

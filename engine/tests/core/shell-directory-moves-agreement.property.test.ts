@@ -8,17 +8,20 @@
  * segment of every command line the differential golden holds and every
  * generated one.
  *
+ * Each guard's reading is the one its own decision judges from, not a copy of
+ * it: the state guard's judgment of every line calls `stateGuardLineMoves`,
+ * and both subagent decisions start from `readAuthorityLine`.
+ *
  * Only lines the state guard can read are compared: a line it cannot flatten
  * (an unclosed substitution) it blocks without reading any move.
  */
 import fc from "fast-check";
 import { match } from "ts-pattern";
 import { describe, expect, it } from "vitest";
-import { stateGuardLineMoves } from "../../src/core/guard-state-file";
 import type { DirectoryMove } from "../../src/core/shell-directory-moves";
-import { authorityLineMoves, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
+import type { SubagentAuthorityContext } from "../../src/core/subagent-authority";
 import { commandLine } from "../fixtures/guard-differential/corpus";
-import { BASE_CONTEXT, golden, goldenChunks, LOCATIONS } from "../fixtures/guard-differential/verdicts";
+import { authorityMoves, BASE_CONTEXT, golden, goldenChunks, stateGuardMoves } from "../fixtures/guard-differential/verdicts";
 
 const CHUNK = 2000;
 
@@ -36,8 +39,8 @@ const shapeOf = (move: DirectoryMove): string =>
 
 /** The two guards' readings of a line, or null when the state guard cannot read it. */
 const readings = (command: string): Readonly<{ state: readonly string[]; authority: readonly string[] }> | null => {
-  const state = stateGuardLineMoves(command, LOCATIONS);
-  return state === null ? null : { state: state.map(shapeOf), authority: authorityLineMoves(command, UNKNOWING).map(shapeOf) };
+  const state = stateGuardMoves(command);
+  return state === null ? null : { state: state.map(shapeOf), authority: authorityMoves(command, UNKNOWING).map(shapeOf) };
 };
 
 describe("the two guards read the same moves", () => {

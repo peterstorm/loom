@@ -515,7 +515,7 @@ below contradicts one above, this one wins.
   or `pushd` on the same line may lead to; `securityAuditVerifyInvocations` read it only in the
   starting cwd, so `cd /b && bash run.sh` missed a verify import inside `/b/run.sh` and the Pi
   import gate let it through unproven. Both now widen the line's scope through one rule
-  (`lineScopesOf`, `core/subagent-authority.ts`; per segment since note K), so the gate and the
+  (`scopedLine`, `core/subagent-authority.ts`; per segment since note K), so the gate and the
   fence cannot disagree about where a script lives.
 - **`childAgentEnvironment` takes only the environment.** Its session parameter had one caller,
   which always passed `null`; the launching session is read from the inherited

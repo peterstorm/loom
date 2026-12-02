@@ -6,7 +6,8 @@
  * its output part, a known heredoc word as the known-word tag (what the
  * read-only classifiers read). Both views now come from ONE walk
  * (`substitutionViews`), the line is cut ONCE, on the opaque view, and each
- * segment's known view is the same span of the known text (`knownViewOf`).
+ * segment's known view is the same span of the known text
+ * (`viewedPipeChains`, which cuts the views it is given and no other text).
  * There is no second cut to line up, so the old alignment check and its
  * fallback are gone.
  *
@@ -14,22 +15,20 @@
  * one position in both views, so the two views have the same cut, and they
  * differ only where a known word stands. A known word's body may hold any
  * separator, quote or paren; bash never cuts a line on a substitution's output.
+ * Views that would differ in length are never made: minting them throws.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
-import { placedPipeChains } from "../../src/core/shell-command-head";
-import { knownViewOf, scanSubstitutions, substitutionOutput, substitutionViews } from "../../src/core/shell-substitution";
-import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts } from "../../src/core/shell-word-parts";
+import { placedPipeChains, viewedPipeChains } from "../../src/core/shell-command-head";
+import { outputRendering, scanSubstitutions, substitutionViews } from "../../src/core/shell-substitution";
+import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts, type WordPart } from "../../src/core/shell-word-parts";
 import { heredocWord } from "../fixtures/guard-decision";
 import { shellText } from "../fixtures/shell-text-arbitrary";
 import { KNOWN, OPAQUE } from "../fixtures/word-tags";
 
 /** Each segment of the line's one cut, as its opaque and its known text. */
-const cutViews = (line: string): readonly (readonly Readonly<{ opaque: string; known: string }>[])[] => {
-  const views = substitutionViews(line);
-  return placedPipeChains(views.opaque).map((chain) =>
-    chain.map((segment) => ({ opaque: segment.text, known: knownViewOf(views, segment) })));
-};
+const cutViews = (line: string): readonly (readonly Readonly<{ opaque: string; known: string }>[])[] =>
+  viewedPipeChains(substitutionViews(line)).map((chain) => chain.map(({ text, known }) => ({ opaque: text, known })));
 
 describe("substitutionViews: one walk, rendered opaque and known", () => {
   it("renders a known word as the known-word tag in the known view and as the opaque tag in the other", () => {
@@ -67,9 +66,42 @@ describe("substitutionViews: one walk, rendered opaque and known", () => {
     expect(renderWordParts([OPAQUE_PART])).toHaveLength(1);
     expect(renderWordParts([KNOWN_WORD_PART])).toHaveLength(1);
   });
+
+  it("refuses to make views of different lengths: a tag rendered wider than one code unit throws at the mint", async () => {
+    // A codec whose known-word tag renders as two code units: the views it
+    // would give a known word could never be cut together.
+    vi.resetModules();
+    vi.doMock("../../src/core/shell-word-parts", async (importOriginal) => {
+      const codec = await importOriginal<typeof import("../../src/core/shell-word-parts")>();
+      return {
+        ...codec,
+        renderWordParts: (parts: readonly WordPart[]): string =>
+          parts.map((part) => (part.kind === "known-word" ? KNOWN + KNOWN : codec.renderWordParts([part]))).join(""),
+      };
+    });
+    try {
+      const widened = await import("../../src/core/shell-substitution");
+      expect(() => widened.substitutionViews(`gh pr comment 1 --body ${heredocWord("x")}`)).toThrow(/not aligned with the opaque view/);
+      expect(widened.substitutionViews("echo $(x)").opaque).toBe(`echo ${OPAQUE}`);
+    } finally {
+      vi.doUnmock("../../src/core/shell-word-parts");
+      vi.resetModules();
+    }
+  });
 });
 
-describe("knownViewOf: the known view of a segment is its span of the known text", () => {
+describe("viewedPipeChains: the known view of a segment is its span of the known text", () => {
+  it("cuts the views it is given, and carries each segment's place in the line", () => {
+    const views = substitutionViews(`echo a && gh pr comment 1 --body ${heredocWord("x")} | cat`);
+    expect(viewedPipeChains(views)).toEqual([
+      [{ text: "echo a", start: 0, opBefore: null, opAfter: "&&", known: "echo a" }],
+      [
+        { text: `gh pr comment 1 --body "${OPAQUE}"`, start: 10, opBefore: "&&", opAfter: "|", known: `gh pr comment 1 --body "${KNOWN}"` },
+        { text: "cat", start: 39, opBefore: "|", opAfter: null, known: "cat" },
+      ],
+    ]);
+  });
+
   it("a known word whose body holds every separator stays inside its one segment", () => {
     const line = `gh issue comment 1 --body ${heredocWord("a; b && c || d | e & f\ng")} && echo done`;
     expect(cutViews(line)).toEqual([
@@ -155,7 +187,7 @@ describe("properties: one walk gives both views the same cut", () => {
     fc.assert(fc.property(anyLine, (line) => {
       const views = substitutionViews(line);
       const opaque = scanSubstitutions(line, () => [OPAQUE_PART]);
-      const known = scanSubstitutions(line, (_body, context) => [substitutionOutput(context)]);
+      const known = scanSubstitutions(line, outputRendering);
       expect(views.opaque).toBe(opaque.rebuilt);
       expect(views.known).toBe(known.rebuilt);
       expect(views.bodies).toEqual(opaque.bodies);
@@ -172,7 +204,7 @@ describe("properties: one walk gives both views the same cut", () => {
         chain.map(({ start, text, opBefore, opAfter }) => ({ start, length: text.length, opBefore, opAfter })));
       expect(shape(known)).toEqual(shape(opaque));
       // Wherever a second cut lines up — here, always — it reads what the one cut reads.
-      expect(opaque.map((chain) => chain.map((placed) => knownViewOf(views, placed))))
+      expect(viewedPipeChains(views).map((chain) => chain.map((viewed) => viewed.known)))
         .toEqual(known.map((chain) => chain.map(({ text }) => text)));
     }), { numRuns: 2000 });
   });
@@ -183,8 +215,8 @@ describe("properties: one walk gives both views the same cut", () => {
       const marked = scanSubstitutions(line, () => wordParts(MARK)).rebuilt;
       expect(views.known).toHaveLength(views.opaque.length);
       expect(marked).toHaveLength(views.opaque.length);
-      for (const placed of placedPipeChains(views.opaque).flat()) {
-        const known = knownViewOf(views, placed);
+      for (const placed of viewedPipeChains(views).flat()) {
+        const { known } = placed;
         expect(known).toHaveLength(placed.text.length);
         [...placed.text].forEach((character, offset) => {
           if (known[offset] === character) return;

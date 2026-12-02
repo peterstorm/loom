@@ -13,10 +13,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { GuardedLocations } from "../../../src/core/guarded-locations";
-import { guardStateFileDecision } from "../../../src/core/guard-state-file";
+import { flattenSubstitutions, guardScope, guardStateFileDecision, stateGuardLineMoves } from "../../../src/core/guard-state-file";
+import type { DirectoryMove } from "../../../src/core/shell-directory-moves";
+import { splitHeredocs } from "../../../src/core/shell-heredoc";
+import { leadingDotPolicyOf } from "../../../src/core/shell-match-views";
 import {
   decideSubagentAuthority,
   parseInheritedEnvironment,
+  readAuthorityLine,
   securityAuditVerifyInvocations,
   type SubagentAuthorityContext,
   type SubagentFilesystemView,
@@ -82,6 +86,23 @@ export const SUBAGENT_CONTEXTS: readonly SubagentAuthorityContext[] = [
   context({ cwd: "/tmp", environment: parseInheritedEnvironment({ T: "/tmp", D: `${RUN}` }) }),
   context({ cwd: null, runs: { kind: "unreadable", reason: "fixture" } }),
 ];
+
+/**
+ * The moves the state guard reads on a line's own segments, in line order, or
+ * null when it cannot read the line (an unclosed substitution, which it blocks
+ * unread): its own reading (`stateGuardLineMoves`, which its judgment of
+ * every line calls) of the line flattened exactly as its decision flattens it.
+ */
+export function stateGuardMoves(command: string): readonly DirectoryMove[] | null {
+  const flat = flattenSubstitutions(splitHeredocs(command).stripped, guardScope(LOCATIONS, leadingDotPolicyOf(command)));
+  return flat === null ? null : stateGuardLineMoves(command, flat.flattened).flat().map(({ move }) => move);
+}
+
+/** The moves the subagent guard reads on a line's own segments, in line
+ *  order, in `context`: its own reading (`readAuthorityLine`, which both of
+ *  its decisions start from). */
+export const authorityMoves = (command: string, context: SubagentAuthorityContext): readonly DirectoryMove[] =>
+  readAuthorityLine(command, context).moves.flat().map(({ move }) => move);
 
 /** Every decision the golden pins for one command, in full. */
 export const guardDecisions = (command: string) => ({

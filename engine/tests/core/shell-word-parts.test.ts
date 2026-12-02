@@ -26,12 +26,16 @@ import {
 import { scanSubstitutions, substitutionOutput } from "../../src/core/shell-substitution";
 import {
   holdsAnyTag,
-  holdsTag,
+  holdsRuntimeTag,
   KNOWN_WORD_PART,
   OPAQUE_PART,
   renderWordParts,
   tagAt,
+  tagMeaning,
+  tagMeaningAt,
   wordParts,
+  type TagMeaning,
+  type TagPart,
   type WordPart,
   type WordTag,
 } from "../../src/core/shell-word-parts";
@@ -43,7 +47,18 @@ import {
  * Typed as a total record, so a new tag does not compile until this oracle
  * names its part too.
  */
-const PART_OF_TAG: Readonly<Record<WordTag, WordPart>> = { opaque: OPAQUE_PART, "known-word": KNOWN_WORD_PART };
+const PART_OF_TAG: Readonly<Record<WordTag, TagPart>> = { opaque: OPAQUE_PART, "known-word": KNOWN_WORD_PART };
+
+/**
+ * What each tag means, as an independent oracle in the same way (ADR-0117):
+ * the opaque output is unknown text that stands in like `*`, may produce a
+ * leading `.`, is completed at runtime and splices as what the substitution
+ * prints; a known word is one static operand, none of those.
+ */
+const MEANING_OF_TAG: Readonly<Record<WordTag, TagMeaning>> = {
+  opaque: { standsIn: true, leadingDot: true, runtime: true, splices: true },
+  "known-word": { standsIn: false, leadingDot: false, runtime: false, splices: false },
+};
 const TAGS = Object.keys(PART_OF_TAG) as readonly WordTag[];
 const tagText = (tag: WordTag): string => renderWordParts([PART_OF_TAG[tag]]);
 const OPAQUE = tagText("opaque");
@@ -101,10 +116,24 @@ describe("word parts codec", () => {
   it.each(TAGS)("renders the %s tag as one character it alone decodes to", (tag) => {
     const text = tagText(tag);
     expect([...text]).toHaveLength(1);
+    expect(text).toHaveLength(1);
     expect(tagAt(text)).toBe(tag);
     expect(wordParts(text)).toEqual([PART_OF_TAG[tag]]);
-    expect(holdsTag(`a${text}b`, tag)).toBe(true);
-    for (const other of TAGS.filter((t) => t !== tag)) expect(holdsTag(text, other)).toBe(false);
+    expect(wordParts(`a${text}b`)).toContainEqual(PART_OF_TAG[tag]);
+  });
+
+  it.each(TAGS)("gives the %s tag one meaning, read the same from its part and from its character", (tag) => {
+    expect(tagMeaning(PART_OF_TAG[tag])).toEqual(MEANING_OF_TAG[tag]);
+    expect(tagMeaningAt(tagText(tag))).toEqual(MEANING_OF_TAG[tag]);
+    expect(holdsRuntimeTag(`a${tagText(tag)}b`)).toBe(MEANING_OF_TAG[tag].runtime);
+  });
+
+  it("gives literal text no meaning of a tag", () => {
+    fc.assert(fc.property(literalText, (text) => {
+      expect([...text].every((character) => tagMeaningAt(character) === null)).toBe(true);
+      expect(holdsRuntimeTag(text)).toBe(false);
+    }));
+    expect(tagMeaningAt(undefined)).toBeNull();
   });
 
   it("gives the two tags two characters", () => {

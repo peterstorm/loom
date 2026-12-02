@@ -9,10 +9,9 @@
  * on referencesPattern.
  */
 
-import { match } from "ts-pattern";
 import { normalizeShellVariants } from "./shell-normalize";
-import { findSubstitutions, renderSubstitutions, substitutionOutput, type SubstitutionRendering } from "./shell-substitution";
-import { holdsAnyTag, holdsTag, tagAt } from "./shell-word-parts";
+import { findSubstitutions, outputRendering, renderSubstitutions, type SubstitutionRendering } from "./shell-substitution";
+import { holdsAnyTag, holdsRuntimeTag, tagMeaningAt } from "./shell-word-parts";
 
 /** Maximum per-expansion parameter-state views before the guard fails closed. */
 const MAX_PARAMETER_VIEWS = 256;
@@ -160,22 +159,23 @@ function collapseSingleCharClass(text: string): string {
 }
 
 /**
- * Is this one character a wildcard stand-in: `*`, `?`, or a substitution's
- * opaque output (the `opaque` word part), which matches like `*` but may
- * produce a leading `.` (segmentGlobMatches)? A stand-in carries no literal
- * text of its own, so a path segment made only of stand-ins names nothing.
- * Every stand-in is a glob.
+ * Is this one character a wildcard stand-in: `*`, `?`, or a tag that stands in
+ * like `*` (the codec's `TagMeaning.standsIn`: a substitution's opaque output,
+ * which may also produce a leading `.`, segmentGlobMatches)? A stand-in
+ * carries no literal text of its own, so a path segment made only of
+ * stand-ins names nothing. Every stand-in is a glob.
  */
 export const isWildcardStandIn = (character: string): boolean =>
-  character === "*" || character === "?" || tagAt(character) === "opaque";
+  character === "*" || character === "?" || tagMeaningAt(character)?.standsIn === true;
 
 /** Does the text hold a glob for the guarded-dir intersection: a wildcard
  *  stand-in, or the `[` that opens a bracket expression? */
 export const holdsGlob = (text: string): boolean =>
   [...text].some((character) => character === "[" || isWildcardStandIn(character));
 
-/** Text the shell completes at runtime: an expansion, a backtick, or a substitution's opaque output. */
-export const hasRuntimePart = (word: string): boolean => /[$`]/.test(word) || holdsTag(word, "opaque");
+/** Text the shell completes at runtime: an expansion, a backtick, or a tag
+ *  the codec says is completed at runtime (a substitution's opaque output). */
+export const hasRuntimePart = (word: string): boolean => /[$`]/.test(word) || holdsRuntimeTag(word);
 
 /** Every spelling bash could give one word (quote collapse, parameter
  *  states, brace expansion). Null when the view set is unbounded. */
@@ -218,12 +218,13 @@ export const leadingDotPolicyOf = (command: string): LeadingDotPolicy =>
   DOT_GLOB_ENABLERS.test(command) ? "wildcards-match" : "explicit-only";
 
 /** Under the default policy, can this glob segment's first character match a
- *  literal leading `.`? Only an explicit `.`, a substitution's opaque output,
- *  or a non-negated bracket expression listing `.` (POSIX leaves that case
+ *  literal leading `.`? Only an explicit `.`, a tag that may produce one (the
+ *  codec's `TagMeaning.leadingDot`: a substitution's opaque output), or a
+ *  non-negated bracket expression listing `.` (POSIX leaves that case
  *  unspecified — fail closed). `*`, `?`, ranges, and negated classes cannot. */
 function leadingDotReachable(glob: string): boolean {
   const first = glob[0];
-  if (first === "." || tagAt(first) === "opaque") return true;
+  if (first === "." || tagMeaningAt(first)?.leadingDot === true) return true;
   if (first !== "[") return false;
   const close = glob.indexOf("]", 1);
   if (close === -1) return false; // a lone `[` is the literal `[`, never `.`
@@ -235,19 +236,19 @@ function leadingDotReachable(glob: string): boolean {
 const literalPattern = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** fnmatch one path segment: does the glob segment (bash `*`/`?`/`[…]`, none
- *  crossing `/`, plus a substitution's opaque output, matched like `*`) match
- *  the literal segment exactly? A known word's tag matches only itself, as a
- *  literal character would. Bash's leading-dot rule applies unless `policy`
- *  says a dotglob switch may be on. A malformed class fails closed (matches). */
+ *  crossing `/`, plus a tag that stands in like `*`: a substitution's opaque
+ *  output) match the literal segment exactly? A tag that does not stand in (a
+ *  known word's) matches only itself, as a literal character would. Bash's
+ *  leading-dot rule applies unless `policy` says a dotglob switch may be on. A
+ *  malformed class fails closed (matches). */
 export function segmentGlobMatches(glob: string, literal: string, policy: LeadingDotPolicy): boolean {
   if (policy === "explicit-only" && literal.startsWith(".") && !leadingDotReachable(glob)) return false;
   let re = "^";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i] as string;
-    const tag = tagAt(c);
-    if (tag !== null) {
-      re += match(tag).with("opaque", () => "[^/]*").with("known-word", () => literalPattern(c)).exhaustive();
-    } else if (c === "*") re += "[^/]*";
+    const meaning = tagMeaningAt(c);
+    if (meaning !== null) re += meaning.standsIn ? "[^/]*" : literalPattern(c);
+    else if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
     else if (c === "[") {
       const close = glob.indexOf("]", i + 1);
@@ -346,8 +347,11 @@ export function blankSubstitutions(text: string): string {
  * quote-tracked paren scanning; an apostrophe in the body is then a syntax
  * error and nothing runs. Any shorter span it could pick still lies inside the
  * body, whose text is judged for guarded references either way.
+ *
+ * It is the one output rendering (`outputRendering`): the subagent guard's
+ * known view of a line renders each substitution the same way.
  */
-const WILDCARD: SubstitutionRendering = (_body, context) => [substitutionOutput(context)];
+const WILDCARD: SubstitutionRendering = outputRendering;
 
 /** Characters an unquoted word may hold and still mean exactly themselves:
  *  no expansion, glob, brace, tilde, comment or operator character. */

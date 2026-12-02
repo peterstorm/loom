@@ -971,6 +971,39 @@ describe("moves the guard cannot follow fall back to every directory (#177 revie
     expect(verdict(placed, context({ cwd: "/repo" }))).toBe("allow");
   });
 
+  /**
+   * Every spelling of a launcher's directory option places the launched
+   * command in the directory it names (rf-286c pr-test-analyzer-1): `-C DIR`
+   * fused or apart, `--chdir DIR` and `--chdir=DIR`, for `env` and `sudo`. From
+   * /tmp/x, `../claude-subagents` is the protected directory; from /repo/a it
+   * is not.
+   */
+  it.each([
+    ["env's fused -CDIR", "env -C/tmp/x", "env -C/repo/a"],
+    ["env --chdir DIR", "env --chdir /tmp/x", "env --chdir /repo/a"],
+    ["env --chdir=DIR", "env --chdir=/tmp/x", "env --chdir=/repo/a"],
+    ["sudo --chdir DIR", "sudo --chdir /tmp/x", "sudo --chdir /repo/a"],
+    ["sudo --chdir=DIR", "sudo --chdir=/tmp/x", "sudo --chdir=/repo/a"],
+  ])("a launcher runs its command in the directory its option names: %s", (_name, launcher, placed) => {
+    expect(verdict(`${launcher} rm -rf ../claude-subagents`, context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict(`${placed} rm -rf ../claude-subagents`, context({ cwd: "/repo" }))).toBe("allow");
+  });
+
+  /**
+   * A value fused into a QUOTED option word lost its quoting with the
+   * option's, so the guard cannot spell it; and a chain of two launchers names
+   * two directories. Neither is placed, so the launched command runs
+   * everywhere the line may reach (`pushd -n /tmp/x` makes /tmp/x reachable).
+   * The placed spelling of each, from the same line, is allowed.
+   */
+  it.each([
+    ["a quoted fused option word", "pushd -n /tmp/x; env \"-C/tmp/x\" rm -rf ../claude-subagents", "pushd -n /tmp/x; env -C/repo/a rm -rf ../claude-subagents"],
+    ["a chain of two launchers", "pushd -n /tmp/x; env -C /repo/a env -C /tmp/x rm -rf ../claude-subagents", "pushd -n /tmp/x; env -C /repo/a rm -rf ../claude-subagents"],
+  ])("a launcher directory spelled so the guard cannot place it runs everywhere: %s", (_name, command, placed) => {
+    expect(verdict(command, context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict(placed, context({ cwd: "/repo" }))).toBe("allow");
+  });
+
   it("a launcher whose directory a bound variable names runs its command there", () => {
     expect(verdict("T=/tmp/x; env -C \"$T\" rm -rf ../claude-subagents", context({ cwd: "/repo" }))).toBe("authority-path-write");
     expect(verdict("T=/tmp/x; env -C \"$T\" rm -rf ../claude-subagents", context({ cwd: "/repo", environment: parseInheritedEnvironment({ T: "/repo/a" }) })))

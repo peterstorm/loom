@@ -122,6 +122,14 @@ export type DirectoryMove =
   | (Readonly<{ kind: "launches" }> & LauncherDirectory);
 
 /**
+ * One segment of a line and the move it makes, as one guard reads the line:
+ * the unit each guard's reading of a line's moves is made of, so the two
+ * guards' readings can be held to the same answer
+ * (tests/core/shell-directory-moves-agreement.property.test.ts).
+ */
+export type SegmentMove = Readonly<{ segment: string; move: DirectoryMove }>;
+
+/**
  * What a guard knows about the values a move's operand may read:
  * - `home`: the directory `~` expands to, or null when unknown;
  * - `spell`: a word's one static spelling — with any variable whose one value

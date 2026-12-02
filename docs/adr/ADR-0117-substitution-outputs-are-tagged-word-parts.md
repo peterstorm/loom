@@ -52,9 +52,12 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
 - **The codec.** Only this module knows the tag characters: `∗` (U+2217) for `opaque`, kept so that refusals still
   show `∗` where a substitution's output goes, and `≡` (U+2261) for `known-word`. Each is one character outside
   every shell syntax class, so a word holding a tag stays one word and the line keeps its segments. One table,
-  total over `WordTag`, pairs each tag with its character and its part. `renderWordParts` writes parts through it,
-  and `tagAt`, `wordParts`, `holdsTag` and `holdsAnyTag` read them through it. A new tag is one table entry, and
-  the code does not compile until it has one.
+  total over `WordTag`, pairs each tag with its character, its part and its meaning (`TagMeaning`: whether it
+  stands in like `*`, may produce a leading `.`, is completed at runtime, and splices as what a substitution
+  prints). `renderWordParts` writes parts through it, and `tagAt`, `wordParts`, `holdsAnyTag`, `holdsRuntimeTag`,
+  `tagMeaning` and `tagMeaningAt` read them through it. No stage outside the codec compares a tag's name: each
+  asks the table what the tag means. A new tag is one table entry, and the code does not compile until it has
+  one. The table refuses, when the module loads, a tag character that is not exactly one UTF-16 code unit.
 - **A literal part holds no tag character.** The literal part is a class the codec does not export, and
   `wordParts` is its only minter. It mints one only from the text between tag characters, so every part list
   renders and reads back to itself by construction. The class carries a private mark that no object built
@@ -101,13 +104,15 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
     ADR-0120: as a directory move's target, `≡` makes the move unknown, because the guard did not read the text
     a real known-word tag stands for. An unknown move still lands where the `é` spelling would, so the decision is
     never more lenient; the property compares the two exactly wherever the guards read the same moves.*
-- **The differential golden.** `engine/tests/fixtures/guard-differential/golden.json` pins 11,164 command lines
-  (3.0 MB). It holds 5,365 lines captured from every guard test suite plus 5,799 lines sampled with seed 286 from
-  a fast-check grammar of the guards' fail-open history (`corpus.ts`). For each line it records 5 verdicts: the
-  state guard's decision, the subagent guard's decision in three contexts, and its verify invocations. Each
-  verdict is kept as its kind and a digest of its exact JSON. `tests/core/guard-differential.test.ts` asserts every
-  verdict byte for byte. `record.ts` re-records the golden, and re-recording is the only way to accept a change.
-  The test and the recorder read `golden.json` through one parser, `parseGolden` in `verdicts.ts`.
+- **The differential golden.** `engine/tests/fixtures/guard-differential/golden.json` pins 14,657 command lines.
+  As recorded for this item it held 11,164 (5,365 captured from every guard test suite plus 5,799 sampled with
+  seed 286 from a fast-check grammar of the guards' fail-open history, `corpus.ts`). ADR-0120 added the
+  directory-change half, and item 3 re-recorded it byte-identical (see "Amendment (2026-12-02), Item 3"). For each
+  line it records 5 verdicts: the state guard's decision, the subagent guard's decision in three contexts, and its
+  verify invocations. Each verdict is kept as its kind and a digest of its exact JSON.
+  `tests/core/guard-differential.test.ts` asserts every verdict byte for byte. `record.ts` re-records the golden,
+  and re-recording is the only way to accept a change. The test and the recorder read `golden.json` through one
+  parser, `parseGolden` in `verdicts.ts`.
 
 ## Verdict changes
 The golden was recorded from the implementation before this change and then replayed against the new one:
@@ -172,22 +177,30 @@ The risk was structural: a later rendering that took more than one position, or 
 silently have turned the known view off, or paired segments wrongly.
 
 ### Decision
-- **One walk.** `findSubstitutions(text)` is the one quote-aware walk. It returns the text as pieces in order, each
-  written run and each substitution with its body and `SubstitutionContext`, ending before an unclosed opener.
-  `renderSubstitutions(found, onBody)` derives any rendering from those pieces. `scanSubstitutions` is one walk
-  rendered once, and keeps its signature for its callers.
+- **One walk.** `findSubstitutions(text)` is the one quote-aware walk. It returns the text as pieces in order
+  (`SubstitutionPiece`), each written run and each substitution with its body and `SubstitutionContext`, ending
+  before an unclosed opener. `renderSubstitutions(found, onBody)` derives any rendering from those pieces.
+  `scanSubstitutions` is one walk rendered once, and keeps its signature for its callers.
 - **Both views from it.** `substitutionViews(text)` renders the one walk twice. In `opaque`, each substitution is the
-  opaque tag. In `known`, each is its `substitutionOutput`. Each rendering is exactly one `TagPart`, and the codec's
-  table gives each tag one position of text. The two views therefore have the same length and differ only where a
-  known word stands. `substitutionOutput` now returns a `TagPart`, so a rendering that is not one tag does not
-  compile. `SubstitutionViews` is branded, and only `substitutionViews` makes one.
+  opaque tag. In `known`, each is its output part, through `outputRendering`, the one exported rendering of a
+  substitution as its `substitutionOutput`. Both renderings are `TagRendering`s, which return exactly one `TagPart`,
+  and the codec's table refuses a tag character that is not one code unit. The two views therefore have the same
+  length and differ only where a known word stands. `substitutionOutput` now returns a `TagPart`, so a rendering
+  that is not one tag does not compile. `SubstitutionViews` is branded, and only `substitutionViews` makes one; it
+  checks the two lengths as it mints them and throws on a mismatch, so a misaligned pair is a loud defect at the
+  seam, never a distant miscut segment.
 - **One cut.** The splitter records where each segment starts (`CommandSegment.start`, `PlacedSegment.start`).
-  `parseLine` cuts the opaque view once. Each `SegmentSite.known` is that segment's span of the known view
-  (`knownViewOf`). The span cannot miss, because the views are aligned position for position. The second cut, the
-  alignment check and the fallback are deleted.
+  `viewedPipeChains(views)` in `shell-command-head.ts` cuts the opaque view once and gives each segment
+  (`ViewedSegment`) its span of the known view. It takes only the views, so a segment cut from any other text
+  cannot be paired with them. `parseLine` reads each `SegmentSite.known` from it. The span cannot miss, because the
+  views are aligned position for position. The second cut, the alignment check and the fallback are deleted.
 - **The state guard.** It runs no such double scan. `flattenSubstitutions` walks once. `referencesPattern` tests
   whole-text matching bases (literal, empty, wildcard) that are never cut and never paired, so they need no
-  alignment. Its empty and wildcard bases now render from one walk.
+  alignment. Its empty and wildcard bases now render from one walk, and the wildcard base is `outputRendering`
+  itself: the known view's rendering, not a copy of it.
+- **Tags by meaning.** Every stage that treats a tag differently from another (the matching views, the
+  authority guard's check that a bound value splices faithfully, `splicesFaithfully`) asks the codec what it means (`tagMeaning`, `tagMeaningAt`,
+  `holdsRuntimeTag`) instead of comparing its name, so the table is the one place a tag's semantics live.
 - **Left alone.** `classifyTestCommandDetailed` in `machine/extract-evidence.ts` compares the raw line's segment
   count with the emptied line's. That check asks a different question: whether a substitution hides a separator in
   the raw cut. It refuses to classify when one does.
@@ -214,7 +227,10 @@ code and the new one-cut code read every golden line and, recursively, every her
     - each segment's span equals its re-cut known segment;
     - a known segment differs from its opaque segment only at a substitution's output position;
     - in generated lines, the views differ at exactly the known words the generator placed (with a floor against
-      a vacuous run).
+      a vacuous run);
+  - the mint check: a codec whose known-word tag renders as two code units makes `substitutionViews` throw.
+- `tests/core/shell-word-parts.test.ts`: each tag's meaning, read from its part and from its character, against an
+  independent oracle; each tag character is one code unit; literal text has no tag meaning.
 - `tests/core/subagent-authority.test.ts`, "a known word's body never cuts its line": verdict pins for the forms
   the fallback existed for. A body holding every separator is still allowed. A writer before or after such a word
   is still refused. A typed opaque tag beside a known word stays opaque.

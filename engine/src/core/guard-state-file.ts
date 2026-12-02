@@ -163,9 +163,9 @@ import {
   changesDirectoryOnly,
   directoryMove,
   mayRebindWorkingDirectory,
-  STAYS,
   type DirectoryMove,
   type MoveBindings,
+  type SegmentMove,
 } from "./shell-directory-moves";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
@@ -455,13 +455,11 @@ const PARENT_SEGMENT = /(?:^|[\s/'"=:])\.\.(?=[/\s'"]|$)/;
  *   -rf state`, or a static move and then a `..` climb) — then a chain that
  *   names nothing guarded is judged too;
  * - `relativeTargetsKnown`: no segment changes directory, so a relative
- *   redirect target can still be judged by its text;
- * - `moveOf`: the move each segment makes (core/shell-directory-moves).
+ *   redirect target can still be judged by its text.
  */
 interface LineFacts {
   readonly everyChainInScope: boolean;
   readonly relativeTargetsKnown: boolean;
-  readonly moveOf: (segment: string) => DirectoryMove;
 }
 
 /**
@@ -476,23 +474,18 @@ const moveBindingsOf = (command: string): MoveBindings => ({
   workingDirectoryKnown: !mayRebindWorkingDirectory(command),
 });
 
-/** Each segment of `flattened` (the line `command` with its substitutions
- *  replaced) and the move it makes, in line order. */
-const segmentMoves = (command: string, flattened: string): readonly (readonly [string, DirectoryMove])[] => {
-  const bindings = moveBindingsOf(command);
-  return pipeChains(flattened).flat().map((segment) => [segment, directoryMove(segment, bindings)] as const);
-};
-
 /**
- * The moves this guard reads on a line's own segments (not its nested
- * bodies), in line order — what `judgePipeChains` judges the line with. Null
- * when the line cannot be read (an unclosed substitution). The subagent
- * authority guard answers the same question (`authorityLineMoves`); a
- * property holds the two to the same answer.
+ * This guard's reading of a line's moves: each pipe-chain of `flattened` (the
+ * line `command` with its substitutions replaced, `flattenSubstitutions`),
+ * each segment paired with the move it makes (core/shell-directory-moves).
+ * `judgePipeChains` judges every line from it, so each segment's move is the
+ * one it was cut with, never a lookup. The subagent authority guard reads the
+ * same moves (`readAuthorityLine`); a property holds the two to the same
+ * answer (tests/core/shell-directory-moves-agreement.property.test.ts).
  */
-export function stateGuardLineMoves(command: string, locations: GuardedLocations): readonly DirectoryMove[] | null {
-  const flat = flattenSubstitutions(splitHeredocs(command).stripped, guardScope(locations, leadingDotPolicyOf(command)));
-  return flat === null ? null : segmentMoves(command, flat.flattened).map(([, move]) => move);
+export function stateGuardLineMoves(command: string, flattened: string): readonly (readonly SegmentMove[])[] {
+  const bindings = moveBindingsOf(command);
+  return pipeChains(flattened).map((chain) => chain.map((segment) => ({ segment, move: directoryMove(segment, bindings) })));
 }
 
 /**
@@ -505,30 +498,28 @@ export function stateGuardLineMoves(command: string, locations: GuardedLocations
  */
 function judgePipeChains(command: string, flattened: string, scope: GuardScope): HookResult {
   if (commandNamesRebound(flattened)) return REBOUND_BLOCK;
-  const chains = pipeChains(flattened);
-  const moves = new Map(segmentMoves(command, flattened));
-  const moved = [...moves.values()].filter((move) => move.kind !== "stays");
+  const chains = stateGuardLineMoves(command, flattened);
+  const moved = chains.flat().map(({ move }) => move).filter((move) => move.kind !== "stays");
   const facts: LineFacts = {
-    everyChainInScope: chains.some((chain) => chain.some((segment) => bindingNames(segment) !== null)) ||
+    everyChainInScope: chains.some((chain) => chain.some(({ segment }) => bindingNames(segment) !== null)) ||
       moved.some((move) => mayLeadTowardGuarded(move, scope)) ||
       (moved.length > 0 && PARENT_SEGMENT.test(flattened)),
     relativeTargetsKnown: moved.length === 0,
-    moveOf: (segment) => moves.get(segment) ?? STAYS,
   };
   for (const chain of chains) {
     // A chain none of whose segments touch a guarded path is out of scope —
     // `npm install && jq . <state>` must not block on the npm segment —
     // unless a binding or a directory change on the line may carry a guarded
     // path there. (Tested quote-collapsed, like every pattern site.)
-    if (!facts.everyChainInScope && !chain.some(scope.guardedState)) continue;
-    const refused = chain.find((segment) => !segmentAdmitted(segment, scope, facts));
-    if (refused !== undefined) return blockFor(chain, refused);
+    if (!facts.everyChainInScope && !chain.some(({ segment }) => scope.guardedState(segment))) continue;
+    const refused = chain.find((segmentMove) => !segmentAdmitted(segmentMove, scope, facts));
+    if (refused !== undefined) return blockFor(chain.map(({ segment }) => segment), refused.segment);
   }
   return { kind: "allow" };
 }
 
-/** May this segment of an in-scope chain run? */
-function segmentAdmitted(segment: string, scope: GuardScope, facts: LineFacts): boolean {
+/** May this segment of an in-scope chain, making `move`, run? */
+function segmentAdmitted({ segment, move }: SegmentMove, scope: GuardScope, facts: LineFacts): boolean {
   if (segmentInvokesHelper(segment)) {
     // The helper vouches for its own segment (including a redirect of its
     // output into a state file) — but NEVER for a protected-dir write:
@@ -544,17 +535,18 @@ function segmentAdmitted(segment: string, scope: GuardScope, facts: LineFacts): 
   if (names !== null) return names.every((name) => !SHELL_STATE_NAMES.has(name)) && !hasOutputRedirect(segment);
   const command = withoutReservedWords(segment);
   // A move writes nothing; where it leads was judged line-wide (`mayLeadTowardGuarded`).
-  const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command) || changesDirectoryOnly(facts.moveOf(segment));
+  const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command) || changesDirectoryOnly(move);
   return runs && (!hasOutputRedirect(command) || redirectsKnownAndUnguarded(command, facts, scope.guardedState));
 }
 
 /**
  * May this move leave the shell (or the command it launches) somewhere a
  * relative path names guarded state without spelling it? Yes unless the move,
- * or the launcher's directory, is placed at a target — not `+N`, a `..` climb,
- * `.` or `/` — that neither names guarded state nor ends with a leading part of
- * a guarded directory (`.claude`, `/tmp`): from such a target, a write that
- * names nothing guarded writes nothing guarded.
+ * or the launcher's directory, is placed at a target — not one starting `-`,
+ * `+N` or `~…`, not a `..` climb, `.` or `/` — that neither names guarded
+ * state nor ends with a leading part of a guarded directory (`.claude`,
+ * `/tmp`): from such a target, a write that names nothing guarded writes
+ * nothing guarded.
  */
 function mayLeadTowardGuarded(move: DirectoryMove, scope: GuardScope): boolean {
   return match(move)

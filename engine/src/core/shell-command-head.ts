@@ -18,7 +18,8 @@
  *    the head walker here.
  *  - pipeChains / placedPipeChains — segments grouped into pipe-chains, the
  *    trust unit a guard judges together (placed: with the separators around
- *    each segment, which say whether and where it runs).
+ *    each segment, which say whether and where it runs); viewedPipeChains
+ *    cuts a line's substitution views once and gives each segment both.
  *
  * Pure. Extracted from core/guard-state-file so every Bash guard (the
  * state-file guard, the subagent authority guard) judges commands through ONE
@@ -32,6 +33,7 @@ import { GH_INERT_ENVIRONMENT, isReadOnlyGhInvocation } from "./read-only-gh";
 import { isReadOnlyGitInvocation } from "./read-only-git";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 import { collapseVariants, hasRuntimePart, literalSpelling, staticSpelling } from "./shell-match-views";
+import type { SubstitutionViews } from "./shell-substitution";
 import {
   splitCommandSegmentsWithOps,
   stripComment,
@@ -336,10 +338,25 @@ export function isRedirectsOnly(text: string): boolean {
  * failure); the one after decides WHERE its effects land — a segment followed
  * by `|` or `&` runs in a subshell of its own, so a `cd` there moves nothing.
  * Null at either end of the line. `start` is where `text` starts in the line,
- * so the same span of an aligned rendering of the line (`knownViewOf`) is the
- * same segment.
+ * so the same span of an aligned rendering of the line is the same segment
+ * (`viewedPipeChains`).
  */
 export type PlacedSegment = Readonly<{ text: string; start: number; opBefore: SegmentOp | null; opAfter: SegmentOp | null }>;
+
+/** A segment of a line's opaque view (`SubstitutionViews`), with its known
+ *  view: the same span of the known text. */
+export type ViewedSegment = PlacedSegment & Readonly<{ known: string }>;
+
+/**
+ * A line's one cut, made on its opaque view, each segment with its known view
+ * (core/shell-substitution `substitutionViews`). The views are cut here, from
+ * their own opaque text, so a segment is only ever read against the views it
+ * was cut from; their equal length (checked where they are made) makes each
+ * segment's span of the known text total.
+ */
+export const viewedPipeChains = (views: SubstitutionViews): readonly (readonly ViewedSegment[])[] =>
+  placedPipeChains(views.opaque).map((chain) =>
+    chain.map((segment) => ({ ...segment, known: views.known.slice(segment.start, segment.start + segment.text.length) })));
 
 /** Segments grouped into pipe-chains, each with its separators: `|` links
  *  segments into one chain (data flows through it), every other separator
@@ -415,10 +432,9 @@ const WRAPPER_FLAG_ARGS: Readonly<Record<string, readonly string[]>> = {
 const LAUNCHER_DIRECTORY_OPTION: Readonly<Record<string, string>> = { env: "C", sudo: "D" };
 const LONG_DIRECTORY_OPTION = "--chdir";
 
-/** One wrapper unwrapped: the wrapped command's tokens, and the directory
- *  each of its directory options names — null for one the guard cannot read
- *  (a cluster such as `-iC`, or an option with no value). */
-type Unwrapped = Readonly<{ tokens: readonly string[]; directories: readonly (string | null)[] }>;
+/** One wrapper unwrapped: the wrapped command's tokens, and the directories
+ *  its own directory options name (`ResolvedCommand.directories`). */
+type Unwrapped = Readonly<{ tokens: readonly string[] }> & Pick<ResolvedCommand, "directories">;
 
 /** The directory a launcher's option word names (`-C DIR`, `-CDIR`,
  *  `--chdir DIR`, `--chdir=DIR`), how many words it takes, or null when the
@@ -478,13 +494,17 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
   return { tokens: tokens.slice(i), directories };
 }
 
-/** The directories a wrapper chain's launcher options run its command in,
- *  in order (`env -C DIR`, `sudo -D DIR`); null for one the guard cannot read. */
-type LauncherDirectories = Readonly<{ directories: readonly (string | null)[] }>;
-
 /** A command resolved through its wrapper chain: the program it runs, and
  *  the directories the chain's launcher options run it in. */
-export type ResolvedCommand = Readonly<{ head: string; args: readonly string[] }> & LauncherDirectories;
+export type ResolvedCommand = Readonly<{
+  head: string;
+  args: readonly string[];
+  /** Each directory a launcher option of the chain names, in order (`env -C
+   *  DIR`, `sudo -D DIR`, `--chdir`); null for one the guard cannot read (a
+   *  cluster such as `-iC`, an option with no value, a value fused into a
+   *  quoted option word). */
+  directories: readonly (string | null)[];
+}>;
 
 /** Resolve a simple command's head through the wrapper chain to the
  *  interpreter it actually runs, or null when the chain does not land on a
@@ -549,7 +569,7 @@ export type AnalyzedCommand<Cut extends WordCut> = CutCommand<Cut> & Readonly<{ 
  * words still under its cut: the builtin behind `time` or `command -p` reads
  * the same words as the builtin alone. Null when the chain lands on no head.
  */
-export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): (CutCommand<Cut> & LauncherDirectories) | null {
+export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): (CutCommand<Cut> & Pick<ResolvedCommand, "directories">) | null {
   const resolved = resolvedInterpreter(command.head, command.args);
   return resolved === null ? null : { cut: command.cut, ...resolved };
 }

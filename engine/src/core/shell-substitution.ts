@@ -34,7 +34,7 @@ export interface SubstitutionScan {
 
 /** One piece of a walked text: text the walk copied as written, or one
  *  substitution with what the walk knows of it. */
-type ScannedPiece =
+export type SubstitutionPiece =
   | Readonly<{ kind: "written"; text: string }>
   | Readonly<{ kind: "substitution"; body: string; context: SubstitutionContext }>;
 
@@ -44,7 +44,7 @@ type ScannedPiece =
  * before an opener that never closed. Every rendering is derived from it.
  */
 export type FoundSubstitutions = Readonly<{
-  pieces: readonly ScannedPiece[];
+  pieces: readonly SubstitutionPiece[];
   /** An opener had no matching closer: `pieces` end before it. */
   unclosed: boolean;
 }>;
@@ -78,6 +78,22 @@ export const substitutionOutput = (context: SubstitutionContext): TagPart =>
     .with({ kind: "known-word" }, ({ literal }) => (literal.startsWith("-") ? OPAQUE_PART : KNOWN_WORD_PART))
     .with({ kind: "opaque" }, () => OPAQUE_PART)
     .exhaustive();
+
+/** A rendering that stands each substitution as exactly one tag: the shape of
+ *  both views' renderings (`substitutionViews`). */
+export type TagRendering =(body: string, context: SubstitutionContext) => readonly [TagPart];
+
+/**
+ * The one output rendering: each substitution as its output part
+ * (`substitutionOutput`). It renders the subagent guard's known view of a line
+ * (`substitutionViews`) and the state guard's wildcard matching base
+ * (`referencesPattern` in core/shell-match-views), so both read a
+ * substitution's output the same way.
+ */
+export const outputRendering: TagRendering = (_body, context) => [substitutionOutput(context)];
+
+/** Each substitution as the opaque tag. */
+const opaqueRendering: TagRendering = () => [OPAQUE_PART];
 
 const WORD_EDGE_BEFORE = (c: string | undefined): boolean => c === undefined || /\s/.test(c);
 const WORD_EDGE_AFTER = (c: string | undefined): boolean => c === undefined || /[\s;&|)]/.test(c);
@@ -114,7 +130,7 @@ function parenSubstitution(
  * substitution defense.
  */
 export function findSubstitutions(text: string): FoundSubstitutions {
-  const pieces: ScannedPiece[] = [];
+  const pieces: SubstitutionPiece[] = [];
   // Text outside a substitution is copied as written, so each written piece is
   // the slice from where the last substitution closed.
   let writtenFrom = 0;
@@ -195,13 +211,15 @@ declare const substitutionViewsBrand: unique symbol;
  *            known heredoc word as the known-word tag, the static operand the
  *            read-only classifiers read.
  *
- * Each substitution renders as exactly one tag in both (`TagPart`), and a tag
- * is one position of text, so the two views are the same length and differ
- * only at the position where a known word stands. A span of the opaque view is
- * therefore the same span of the known view: a line is cut once, on the
- * opaque view, and each segment's known view is that span of the known text
- * (`knownViewOf`). A substitution's output never cuts a line, in bash or here.
- * Only {@link substitutionViews} makes one.
+ * Each substitution renders as exactly one tag in both (`TagRendering`), and
+ * the codec gives each tag one code unit of text, so the two views are the
+ * same length and differ only at the position where a known word stands. A
+ * span of the opaque view is therefore the same span of the known view: a line
+ * is cut once, on the opaque view, and each segment's known view is that span
+ * of the known text (`viewedPipeChains` in core/shell-command-head, which cuts
+ * the views it is given and no other text). A substitution's output never
+ * cuts a line, in bash or here. Only {@link substitutionViews} makes one, and
+ * it refuses to make one whose views differ in length.
  */
 export type SubstitutionViews = Readonly<{
   opaque: string;
@@ -212,19 +230,19 @@ export type SubstitutionViews = Readonly<{
   unclosed: boolean;
 }> & { readonly [substitutionViewsBrand]: true };
 
+/** One line's two views from one walk. Two views of different lengths would
+ *  pair every segment after a misaligned substitution with the wrong span, so
+ *  making one is a defect, never a line: it throws. */
 export function substitutionViews(text: string): SubstitutionViews {
   const found = findSubstitutions(text);
-  const asTag = (tagOf: (context: SubstitutionContext) => TagPart): string =>
-    renderSubstitutions(found, (_body, context) => [tagOf(context)]);
-  const views = { opaque: asTag(() => OPAQUE_PART), known: asTag(substitutionOutput), bodies: bodiesOf(found), unclosed: found.unclosed };
+  const opaque = renderSubstitutions(found, opaqueRendering);
+  const known = renderSubstitutions(found, outputRendering);
+  if (known.length !== opaque.length) {
+    throw new Error(`the known view (${known.length} code units) is not aligned with the opaque view (${opaque.length}): a tag renders as more than one code unit`);
+  }
+  const views = { opaque, known, bodies: bodiesOf(found), unclosed: found.unclosed };
   return Object.freeze(views) as SubstitutionViews;
 }
-
-/** The known view of a segment cut from `views.opaque` (its text, starting at
- *  `start`): the same span of `views.known`. Total — the views are aligned
- *  position for position, so no segment's known view can be missing. */
-export const knownViewOf = (views: SubstitutionViews, segment: Readonly<{ start: number; text: string }>): string =>
-  views.known.slice(segment.start, segment.start + segment.text.length);
 
 /**
  * A substitution body that is exactly `cat` reading one QUOTED here-document

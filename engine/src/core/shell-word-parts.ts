@@ -20,11 +20,13 @@
  * syntax class: it can never form a redirect, separator, quote, glob or
  * expansion, and a word holding one stays one word. This module is the only
  * place that knows those characters, in one table that pairs each tag with its
- * character and its part; rendering and reading are both derived from it. Code
+ * character, its part and what it means ({@link TagMeaning}); rendering,
+ * reading and every stage's judgment of a tag are derived from it. Code
  * writes a tag by rendering a {@link WordPart} and reads one through
- * {@link tagAt} / {@link wordParts}; nothing compares text against a tag
- * character, and no tag is spelled with letters a pattern or a classifier
- * could read as a word.
+ * {@link tagAt} / {@link wordParts} / {@link tagMeaningAt}; nothing compares
+ * text against a tag character, no stage outside this module compares a tag's
+ * name, and no tag is spelled with letters a pattern or a classifier could
+ * read as a word.
  *
  * A literal part never holds a tag character: {@link wordParts} is its only
  * minter, and it mints one only from the text between tag characters, so every
@@ -70,18 +72,50 @@ class LiteralPart {
 export type WordPart = LiteralPart | TagPart;
 
 /**
- * The one tag table: each tag's reserved character and its part. `∗` (U+2217)
- * is the opaque output, which a refusal shows where a substitution's output
- * goes, and `≡` (U+2261) is a known word. Total over {@link WordTag}, so a new
- * tag does not compile until it has a character and a part here. Each
- * character is one UTF-16 code unit, so a tag renders as exactly one position
- * of guard text: two renderings of one scan that differ only in which tag a
- * substitution stands as are aligned position for position
- * (`substitutionViews` in core/shell-substitution relies on it).
+ * What a tag means to every stage that reads guard text. Each stage asks this
+ * record, never a tag's name, so what a tag means is decided once, here:
+ *
+ * - `standsIn`: it matches like the glob `*`, any text inside one path segment,
+ *   and carries no literal text of its own (a wildcard stand-in). A tag that
+ *   does not stand in matches only itself, as a literal character does.
+ * - `leadingDot`: it may produce a path segment's leading `.`, which bash's
+ *   leading-dot rule never lets `*`, `?` or a range match.
+ * - `runtime`: the shell completes its text at runtime.
+ * - `splices`: a bound value holding it splices faithfully in place of a plain
+ *   reference to the name (it stands for exactly what the shell would print).
  */
-const TAG_TABLE: { readonly [K in WordTag]: Readonly<{ character: string; part: TagPart<K> }> } = Object.freeze({
-  opaque: Object.freeze({ character: "\u2217", part: Object.freeze({ kind: "opaque" }) }),
-  "known-word": Object.freeze({ character: "\u2261", part: Object.freeze({ kind: "known-word" }) }),
+export type TagMeaning = Readonly<{ standsIn: boolean; leadingDot: boolean; runtime: boolean; splices: boolean }>;
+
+/** One row of the tag table: the tag's reserved character, its part and its meaning. */
+type TagRow<K extends WordTag> = Readonly<{ character: string; part: TagPart<K>; meaning: TagMeaning }>;
+
+/**
+ * A table row whose character is exactly one UTF-16 code unit, so the tag
+ * renders as one position of guard text: two renderings of one scan that
+ * differ only in which tag a substitution stands as are then aligned position
+ * for position (`substitutionViews` in core/shell-substitution relies on it).
+ * A row that breaks this throws when the module loads, so no build ships it.
+ */
+function tagRow<K extends WordTag>(kind: K, character: string, meaning: TagMeaning): TagRow<K> {
+  if (character.length !== 1) {
+    throw new Error(`the ${kind} tag's character must be one UTF-16 code unit, got ${JSON.stringify(character)}`);
+  }
+  return Object.freeze({ character, part: Object.freeze({ kind }) as TagPart<K>, meaning: Object.freeze(meaning) });
+}
+
+/**
+ * The one tag table: each tag's reserved character, its part and what it
+ * means (`TagMeaning`). `∗` (U+2217) is the opaque output, which a refusal
+ * shows where a substitution's output goes: unknown text that matches like
+ * `*`, may produce a leading `.`, is completed at runtime and splices as what
+ * the substitution prints. `≡` (U+2261) is a known word: one static operand
+ * whose text the guard reads from the body, so it matches only itself and
+ * never splices. Total over {@link WordTag}, so a new tag does not compile
+ * until it has a character, a part and a meaning here.
+ */
+const TAG_TABLE: { readonly [K in WordTag]: TagRow<K> } = Object.freeze({
+  opaque: tagRow("opaque", "∗", { standsIn: true, leadingDot: true, runtime: true, splices: true }),
+  "known-word": tagRow("known-word", "≡", { standsIn: false, leadingDot: false, runtime: false, splices: false }),
 });
 
 const TAG_OF_CHARACTER: ReadonlyMap<string, WordTag> = new Map(
@@ -97,6 +131,15 @@ export const KNOWN_WORD_PART: TagPart = TAG_TABLE["known-word"].part;
 /** The tag one character of guard text stands for, or null for literal text. */
 export const tagAt = (character: string | undefined): WordTag | null =>
   character === undefined ? null : TAG_OF_CHARACTER.get(character) ?? null;
+
+/** What a tag part means. */
+export const tagMeaning = (part: TagPart): TagMeaning => TAG_TABLE[part.kind].meaning;
+
+/** What the tag one character of guard text stands for means, or null for literal text. */
+export function tagMeaningAt(character: string | undefined): TagMeaning | null {
+  const tag = tagAt(character);
+  return tag === null ? null : TAG_TABLE[tag].meaning;
+}
 
 /** The guard text for a sequence of parts. A literal part this module did not
  *  mint throws (`LiteralPart.textOf`). */
@@ -126,8 +169,8 @@ export function wordParts(text: string): readonly WordPart[] {
   return parts;
 }
 
-/** Does the text hold a part of this kind? */
-export const holdsTag = (text: string, tag: WordTag): boolean => [...text].some((character) => tagAt(character) === tag);
+/** Does the text hold a tag whose text the shell completes at runtime ({@link TagMeaning}`.runtime`)? */
+export const holdsRuntimeTag = (text: string): boolean => [...text].some((character) => tagMeaningAt(character)?.runtime === true);
 
 /** Does the text hold any part the guard did not read from the command line? */
 export const holdsAnyTag = (text: string): boolean => [...text].some((character) => tagAt(character) !== null);

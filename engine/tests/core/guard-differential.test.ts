@@ -18,16 +18,15 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { stateGuardLineMoves } from "../../src/core/guard-state-file";
-import { authorityLineMoves } from "../../src/core/subagent-authority";
 import { commandLine, directoryChangeCorpus, PAST_THE_SPELLING_CAP } from "../fixtures/guard-differential/corpus";
 import {
+  authorityMoves,
   golden,
   goldenChunks,
   guardDecisions,
   guardVerdicts,
-  LOCATIONS,
   parseGolden,
+  stateGuardMoves,
   SUBAGENT_CONTEXTS,
 } from "../fixtures/guard-differential/verdicts";
 import { KNOWN, OPAQUE } from "../fixtures/word-tags";
@@ -147,7 +146,7 @@ describe("tag characters in the command line", () => {
 
   /** Every move each guard reads on `line`, with `from` respelled `to`. */
   const movesRespelled = (line: string, from: string, to: string): string =>
-    JSON.stringify([stateGuardLineMoves(line, LOCATIONS), ...SUBAGENT_CONTEXTS.map((context) => authorityLineMoves(line, context))])
+    JSON.stringify([stateGuardMoves(line), ...SUBAGENT_CONTEXTS.map((context) => authorityMoves(line, context))])
       .split(from).join(to);
 
   /**
