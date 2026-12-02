@@ -94,7 +94,10 @@ export function runObservedNewTestFiles(
 // --- The repository's annotation declarations ---
 
 /** A Java source the annotation lookup left unread, and why. */
-export type UnreadJvmAnnotationSource = Readonly<{ path: string; reason: "not-a-regular-file" | "over-read-budget" }>;
+export type UnreadJvmAnnotationSource = Readonly<{
+  path: string;
+  reason: "not-a-regular-file" | "over-read-budget" | "unreadable";
+}>;
 
 /**
  * What reading the repository's annotation declarations returned: the sources
@@ -107,6 +110,7 @@ export type JvmAnnotationSourcesRead =
 const UNREAD_REASON: Readonly<Record<UnreadJvmAnnotationSource["reason"], string>> = Object.freeze({
   "not-a-regular-file": "not a regular file",
   "over-read-budget": "over the read budget",
+  unreadable: "unreadable",
 });
 
 // --- The verdict ---
