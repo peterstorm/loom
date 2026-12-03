@@ -61,13 +61,11 @@ reason, so write each one from the unit's ledger record.
 ## Verifying
 
 Run `status` and follow the doc's Verification steps: start the run it prints,
-spawn each `loom:security-verifier-agent` request with its printed `task` as
-the whole prompt, exactly as printed, `resume` until `done`, then
-`verify --from`. Under a Claude Code or Pi parent an attempt-1 `task` is one
-line, `LOOM_REVIEW_REQUEST: <request-id>`, which the spawn boundary expands into
-the issued brief; a retry, and any task under another parent, is the full
-text. Never retype, rebuild, shorten or add to a request's text. The harness
-captures each verifier's answer; you do not submit it.
+spawn each `loom:security-verifier-agent` request as
+[`/review-pr` step 4](review-pr.md#4-execute-returned-actions) says (its
+printed `task` passed whole, never retyped; a verifier retry is printed in full
+even under Claude Code or Pi), `resume` until `done`, then `verify --from`. The
+harness captures each verifier's answer; you do not submit it.
 
 ## Before stopping
 

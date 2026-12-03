@@ -92,23 +92,36 @@ Execute only the one typed action `start` or `resume` returns:
 
 - `spawn-batch` — spawn every request as given: its Agent
   (`loom:<authority.role>`), its model and its cwd, with its printed `task` as
-  the whole prompt, exactly as printed. Under a Claude Code or Pi parent that
-  `task` is one line naming the request:
+  the whole prompt, exactly as printed. This is the one statement of how an
+  issued request is spawned; every other protocol document links here.
+
+  Under a Claude Code or Pi parent a request's `task` is one line naming it:
 
   <!-- wire-example: review-request-marker -->
   ```text
   LOOM_REVIEW_REQUEST: request:f6e01837ae9a6d0c9314dd9f2b7d5b26d820ad4fcd3d99f78ccae0611e5cbdbf
   ```
 
-  The spawn boundary recomposes the issued text (required Skill, Context
-  Packet reference, `LOOM_REQUEST_ID` and all) from the run that issued it,
-  before any gate or the reviewer reads it. Under any other parent, `task` is
-  the full issued text. Never retype, rebuild, shorten or add to a request's
-  text: the engine authors it from protected state
+  The id is opaque, and its form depends on the program that issued it (a
+  standalone reviewer's is `request:<64 hex>`, a Wave reviewer's
+  `wave-request:<32 hex>:<attempt>`); pass it as printed. The spawn boundary
+  recomposes the issued text (required Skill, Context Packet reference,
+  `LOOM_REQUEST_ID` and all) from the run that issued it, before any gate or
+  the child reads it.
+
+  `task` is the full issued text instead under any other parent, and under
+  Claude Code or Pi for a retry whose diagnostic the spawn boundary cannot
+  re-read: a Wave spec-check retry or a security-verifier retry. Pass that text
+  whole, the same way.
+
+  Never retype, rebuild, shorten or add to a request's text, in either form:
+  the engine authors it from protected state
   ([ADR-0119](../docs/adr/ADR-0119-an-issued-request-is-spawned-once-and-may-travel-as-its-marker.md)).
   A marker that cannot expand (malformed, issued by no run bound to this
   session, already spawned, or spawned as another Agent) blocks the spawn and
-  names why. Claude may send the batch in one message. Pi
+  names why.
+
+  Claude may send the batch in one message. Pi
   accepts at most eight requests per native subagent call: partition a larger
   batch into ordered chunks of at most eight, without changing, dropping or
   duplicating a request, and wait for every chunk before resuming.

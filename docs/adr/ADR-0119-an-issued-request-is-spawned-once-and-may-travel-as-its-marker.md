@@ -143,24 +143,21 @@ correlator write was idempotent for one child and silent about a second.
   contract test (`engine/tests/handlers/review-request-boundaries.test.ts`) holds a
   `Record<ReviewRequestExpandingHarness, …>` of each listed harness's production boundary and drives each on a
   real marker, so a harness listed without a boundary that expands fails to compile or fails the suite.
-- **Protocol text (slice 5).** The orchestrator authors no request text on any parent. Every document that
-  tells it how to spawn an issued batch (`commands/review-pr.md`, `commands/wave-gate.md`,
-  `commands/security-audit.md`, `docs/security-audit.md`, `skills/review-and-fix/SKILL.md`) says the same
-  thing: spawn each request as its Agent on its model, with its printed `task` as the whole prompt, exactly as
-  printed. Under a parent in the expanding set that `task` is one line:
-
-  ```text
-  LOOM_REVIEW_REQUEST: request:f6e01837ae9a6d0c9314dd9f2b7d5b26d820ad4fcd3d99f78ccae0611e5cbdbf
-  ```
-
-  Under any other parent, and for an unlicensed retry, it is the full issued text. Never retype, rebuild,
-  shorten or add to it. `commands/review-pr.md` teaches the line under the `review-request-marker` wire
-  example, which `engine/tests/docs/doc-wire-examples.test.ts` admits only through `parseReviewRequestMarker`,
-  so the documented form cannot drift from the one grammar (decision records are not governed by that suite,
-  so the example lives in the protocol document, not here). `engine/tests/docs/protocol-spawn-text.test.ts`
-  fails any governed document that instructs copying a request's task text, any spawn protocol document that
-  does not state the rule, and any orchestrator document that teaches a review `spawn-batch` without stating
-  it or linking `/review-pr` step 4, the one full statement of it.
+- **Protocol text (slice 5).** The orchestrator authors no request text on any parent: it spawns each
+  request as its Agent on its model, with its printed `task` as the whole prompt, exactly as printed. That
+  `task` is the marker under a parent in the expanding set, and the full issued text under any other parent
+  or for an unlicensed retry. Never retype, rebuild, shorten or add to it. The rule has one statement,
+  `commands/review-pr.md` step 4, which also teaches the marker line under the `review-request-marker` wire
+  example; `engine/tests/docs/doc-wire-examples.test.ts` admits that example only through
+  `parseReviewRequestMarker` (decision records are outside that suite, so the example does not live here).
+  Every other protocol document links to that step and adds only its own program's exception (a Wave
+  spec-check retry, a security-verifier retry). `engine/tests/docs/protocol-spawn-text.test.ts` holds the one
+  roster of those documents (`SPAWN_PROTOCOL_DOCS`) and fails: a statement missing the marker, a full-text
+  case or "never retype"; a roster document whose link does not resolve to it; an orchestrator document that
+  names a `spawn-batch` and is neither on the roster nor exempt with a reason; a concrete marker in any
+  governed document, Pi's tool arguments included, that `parseReviewRequestMarker` refuses; and a governed
+  sentence that instructs copying task text, where a negation exempts a copy only when it governs the copying
+  verb.
 
 ## Consequences
 

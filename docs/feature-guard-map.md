@@ -206,10 +206,10 @@ unresolvable, unsettled, a duplicate, spawned as another agent, unlicensed or in
 blocked with its own reason. *Why:* the issued text never passes through the parent's context,
 so it cannot be transcribed wrongly, and a second spawn of an attempt is refused before a
 second child exists. Pi expands the same marker at spawn preparation; any other parent is
-printed the full text. The protocol documents (`/review-pr`, `/wave-gate`, `/security-audit`,
-`/review-and-fix`) tell the orchestrator to pass the printed `task` unchanged and never to
-retype or rebuild request text, and `engine/tests/docs/protocol-spawn-text.test.ts` fails a
-governed doc that instructs copying it.
+printed the full text. `/review-pr` step 4 is the one statement that the orchestrator passes
+the printed `task` unchanged and never retypes request text; the protocol documents that defer
+to it are the roster `SPAWN_PROTOCOL_DOCS` in `engine/tests/docs/protocol-spawn-text.test.ts`,
+which also fails a governed doc that instructs copying request text.
 
 **Phase placement by identity (#223).** The phase gate's `detectPhase` used to fall back
 to regexes over the spawn prompt for any agent type it did not know — a general-purpose
