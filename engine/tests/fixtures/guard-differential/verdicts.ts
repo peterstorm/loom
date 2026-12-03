@@ -17,7 +17,7 @@ import { flattenSubstitutions, guardScope, guardStateFileDecision, stateGuardLin
 import type { DirectoryMove } from "../../../src/core/shell-directory-moves";
 import { splitHeredocs } from "../../../src/core/shell-heredoc";
 import { leadingDotPolicyOf } from "../../../src/core/shell-match-views";
-import { literalText } from "../../../src/core/shell-word-parts";
+import { literalFields, literalText } from "../../../src/core/shell-word-parts";
 import {
   decideSubagentAuthority,
   parseInheritedEnvironment,
@@ -93,11 +93,12 @@ export const SUBAGENT_CONTEXTS: readonly SubagentAuthorityContext[] = [
  * null when it cannot read the line (an unclosed substitution, which it blocks
  * unread): its own reading (`stateGuardLineMoves`, which its judgment of
  * every line calls) of the line flattened exactly as its decision flattens it,
- * the line first read as outside text (`literalText`), as the decision reads it.
+ * the line and the locations first read as outside text (`literalText`,
+ * `literalFields`), as the decision reads them.
  */
 export function stateGuardMoves(raw: string): readonly DirectoryMove[] | null {
   const command = literalText(raw);
-  const flat = flattenSubstitutions(splitHeredocs(command).stripped, guardScope(LOCATIONS, leadingDotPolicyOf(command)));
+  const flat = flattenSubstitutions(splitHeredocs(command).stripped, guardScope(literalFields(LOCATIONS), leadingDotPolicyOf(command)));
   return flat === null ? null : stateGuardLineMoves(command, flat.flattened).flat().map(({ move }) => move);
 }
 

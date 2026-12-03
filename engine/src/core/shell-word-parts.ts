@@ -39,6 +39,12 @@
  * this codec wrote. A refusal shows each tag as its glyph ({@link displayText}):
  * `∗` for an opaque output, `≡` for a known word.
  *
+ * The types carry both readings. {@link LiteralText} is outside text read, and
+ * {@link GuardText} is any text the guard judges. {@link DisplayText} is text
+ * shown, which no grammar entry takes. A whole structure is read
+ * ({@link literalFields}) or shown ({@link displayFields}) by one walk over
+ * every text it holds, so no caller lists its fields.
+ *
  * A literal part never holds a tag: {@link wordParts} is its only minter, and
  * it mints one only from the text between tags, so every part list renders and
  * reads back to itself.
@@ -147,11 +153,27 @@ const TAG_OF_CHARACTER: ReadonlyMap<string, WordTag> = new Map(
   (Object.keys(TAG_TABLE) as WordTag[]).map((tag) => [TAG_TABLE[tag].character, tag]),
 );
 
+declare const guardTextBrand: unique symbol;
 declare const literalTextBrand: unique symbol;
+declare const displayTextBrand: unique symbol;
 
-/** Text from outside the codec, read: it holds no reserved code unit, so no
- *  tag. Minted only by {@link literalText}. */
-export type LiteralText = string & { readonly [literalTextBrand]: true };
+/**
+ * Text the guard judges: every tag it holds is one this codec wrote. Minted by
+ * {@link literalText} (outside text, read) and {@link renderWordParts} (parts,
+ * rendered). Each grammar entry takes the line it judges branded. A span the
+ * grammar cuts from guard text, or a word it joins, is guard text too but
+ * stays a plain `string`: the brand marks where text enters the grammar, not
+ * every derivation inside it (ADR-0125).
+ */
+export type GuardText = string & { readonly [guardTextBrand]: true };
+
+/** Text from outside the codec, read: guard text that holds no reserved code
+ *  unit, so no tag. Minted only by {@link literalText}. */
+export type LiteralText = GuardText & { readonly [literalTextBrand]: true };
+
+/** Guard text as a refusal shows it: each tag as its glyph. It is not guard
+ *  text, so no grammar entry takes it. Minted only by {@link displayText}. */
+export type DisplayText = string & { readonly [displayTextBrand]: true };
 
 /**
  * Text from outside the codec — a command line, a script's text, operator
@@ -164,14 +186,81 @@ export const literalText = (raw: string): LiteralText => raw.replace(RESERVED_UN
 
 /**
  * Guard text as a refusal shows it: each tag as its glyph (`∗`, `≡`), every
- * other code unit as it is. For messages and refusal fields only, never to be
- * judged again: a glyph is literal text.
+ * other code unit as it is. For messages and refusal fields only: the result is
+ * {@link DisplayText}, which no grammar entry takes, since a glyph is literal
+ * text.
  */
-export const displayText = (guardText: string): string =>
+export const displayText = (guardText: string): DisplayText =>
   guardText.replace(RESERVED_UNIT, (unit) => {
     const tag = TAG_OF_CHARACTER.get(unit);
     return tag === undefined ? REPLACEMENT : TAG_TABLE[tag].glyph;
-  });
+  }) as DisplayText;
+
+/**
+ * A structure with every free text in it as `Text`: a `string` field, or one
+ * of guard or display text, becomes `Text`, through arrays, records and what a
+ * function returns. A string literal type (a rule's name, a union's kind) is
+ * not free text and stays as it is. A set or a map keeps its declared type,
+ * because a membership query takes any word; the walk still reads every entry.
+ */
+type Texts<T, Text extends string> =
+  T extends string ? (string extends T ? Text : T extends GuardText | DisplayText ? Text : T)
+  : T extends (...args: infer A) => infer R ? (...args: A) => Texts<R, Text>
+  : T extends ReadonlyMap<unknown, unknown> | ReadonlySet<unknown> ? T
+  : T extends readonly (infer U)[] ? readonly Texts<U, Text>[]
+  : T extends object ? { readonly [K in keyof T]: Texts<T[K], Text> }
+  : T;
+
+/** A structure of outside text, read: every text in it is {@link LiteralText}. */
+export type LiteralFields<T> = Texts<T, LiteralText>;
+
+/** A structure of guard text, shown: every text in it is {@link DisplayText}. */
+export type DisplayFields<T> = Texts<T, DisplayText>;
+
+const isRecord = (value: object): value is Readonly<Record<string, unknown>> => {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
+/**
+ * Every text of `value` through `read`: a string, the items of an array, the
+ * entries of a set, the keys and values of a map, the fields of a plain record
+ * and what a function returns, which is read each time it is called (with its
+ * record as `this`, its arguments as they are). A number, a boolean, null and
+ * undefined hold no text. Any other object might hold text the walk cannot
+ * see, so it throws: such a structure is a defect in the caller's type, never
+ * input.
+ */
+function mapTexts(value: unknown, read: (text: string) => string, owner?: object): unknown {
+  if (typeof value === "string") return read(value);
+  if (typeof value === "function") return (...args: readonly unknown[]): unknown => mapTexts(Reflect.apply(value, owner, args), read);
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) {
+    const items: readonly unknown[] = value;
+    return items.map((item) => mapTexts(item, read));
+  }
+  if (value instanceof Set) return new Set([...value].map((item: unknown) => mapTexts(item, read)));
+  if (value instanceof Map) {
+    return new Map([...value].map(([key, item]: readonly [unknown, unknown]) => [mapTexts(key, read), mapTexts(item, read)]));
+  }
+  if (!isRecord(value)) throw new Error(`a structure of text holds only text, arrays, records, sets, maps and functions: ${Object.prototype.toString.call(value)}`);
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapTexts(item, read, value)]));
+}
+
+/**
+ * A structure of outside text — the subagent context, the guarded locations —
+ * as guard text: every text in it read through {@link literalText}, in one
+ * walk. A field added to the structure is read with the rest, since no caller
+ * lists the fields; its type says so ({@link LiteralFields}).
+ */
+export const literalFields = <T>(value: T): LiteralFields<T> => mapTexts(value, literalText) as LiteralFields<T>;
+
+/**
+ * A structure of guard text — a refusal, a verify invocation — as it is shown:
+ * every text in it through {@link displayText}, in one walk, so a field added
+ * to it is shown with the rest and never shows a reserved code unit.
+ */
+export const displayFields = <T>(value: T): DisplayFields<T> => mapTexts(value, displayText) as DisplayFields<T>;
 
 /** A substitution's output the guard cannot know. */
 export const OPAQUE_PART: TagPart = TAG_TABLE.opaque.part;
@@ -194,8 +283,8 @@ export function tagMeaningAt(character: string | undefined): TagMeaning | null {
 
 /** The guard text for a sequence of parts. A literal part this module did not
  *  mint throws (`LiteralPart.textOf`). */
-export const renderWordParts = (parts: readonly WordPart[]): string =>
-  parts.map((part) => (part.kind === "literal" ? LiteralPart.textOf(part) : TAG_TABLE[part.kind].character)).join("");
+export const renderWordParts = (parts: readonly WordPart[]): GuardText =>
+  parts.map((part) => (part.kind === "literal" ? LiteralPart.textOf(part) : TAG_TABLE[part.kind].character)).join("") as GuardText;
 
 /**
  * Guard text read into its parts: each tag is its tag, and the text between

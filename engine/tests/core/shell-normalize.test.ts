@@ -225,9 +225,9 @@ describe("the matching view (normalizeShellVariants) — bash word-normalization
 
 /**
  * loom#314 (ADR-0125): what an ANSI-C escape decodes to is text from outside
- * the word-parts codec, so it can never be a word tag, and a code point no
- * string can hold decodes to U+FFFD instead of throwing (which crashed both
- * Bash guards, failing every line that held one closed).
+ * the word-parts codec, so it can never be a word tag. A code point past
+ * U+10FFFF, which no string can hold, decodes to U+FFFD: bash still writes
+ * bytes for it, and the decode never throws.
  */
 describe("ANSI-C decoding reads its characters as outside text", () => {
   it("decodes a code point past U+10FFFF to U+FFFD instead of throwing", () => {

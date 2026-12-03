@@ -6,10 +6,10 @@ import { analyzeCommandHead } from "../../src/core/shell-command-head";
 import { splitHeredocs } from "../../src/core/shell-heredoc";
 import { blankSubstitutions } from "../../src/core/shell-match-views";
 import { scanSubstitutions } from "../../src/core/shell-substitution";
-import { wordParts } from "../../src/core/shell-word-parts";
+import { literalFields, wordParts } from "../../src/core/shell-word-parts";
 
 /** The production guard scope every substitution walk below is read under. */
-const SCOPE = guardScope(guardedLocations());
+const SCOPE = guardScope(literalFields(guardedLocations()));
 
 /**
  * Walker-divergence property net for guard-state-file's shell scanners.

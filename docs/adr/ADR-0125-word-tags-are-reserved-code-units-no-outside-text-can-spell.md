@@ -70,23 +70,41 @@ The same collision had siblings:
 - **The boundary parse.** `literalText(raw): LiteralText` in `core/shell-word-parts.ts` is the only way outside
   text becomes guard text. It reads every code unit of the reserved block as U+FFFD, a literal character outside
   the literal class, and keeps every other code unit in place. It is total, idempotent and length-preserving.
-  `LiteralText` is a brand that only `literalText` mints. The callers are:
-  - `guardStateFileDecision`, on the command line;
-  - `guardScope`, on every configured directory, `LOOM_SUBAGENT_DIR` included;
-  - `readAuthorityLine`, the one entry of both subagent decisions, on the command line;
-  - `literalContext` in `core/subagent-authority.ts`, on every text of the context: the working directory, home,
-    run and protected directories, read-only scripts, the search path, a canonicalized path and a script's text.
-    The inherited environment holds only ASCII path text (`parseInheritedEnvironment`). A canonical path is
-    compared only literally, with roots read the same way, so a run whose real name holds a reserved code unit
-    still matches its alias.
-  - `decodeAnsiC`, on what it decodes.
-- **Display.** Each tag row carries its glyph: `∗` for opaque, `≡` for known-word. `displayText(guardText)` renders
-  each tag as its glyph. It is used for the state guard's block message (`blockFor`), for every text field of a
-  subagent refusal (`shownRefusal`, exhaustive over the rules) and for the segment and reason of a verify
-  invocation (`shownInvocation`). A static invocation's arguments come from the opaque view, where a word holding
-  a tag is unresolved, so they never hold one. A glyph is display text and is never judged again.
-- **ANSI-C.** A code point past U+10FFFF decodes to U+FFFD instead of throwing. Every decoded body goes through
-  `literalText`.
+- **The parse in the types.** Three brands in `core/shell-word-parts.ts` carry the parse:
+  - `GuardText`: text the guard judges, every tag in it one the codec wrote. `literalText` and `renderWordParts`
+    mint it.
+  - `LiteralText`: guard text with no reserved code unit at all. Only `literalText` mints it.
+  - `DisplayText`: text a refusal shows. Only `displayText` mints it, and no grammar entry takes it.
+
+  A structure of outside text is read by one walk, `literalFields`. It reads every string the structure holds:
+  fields, array items, set entries, map keys and values, and what its functions return. Its type,
+  `LiteralFields<T>`, is `T` with every free string as `LiteralText`. A field added to the structure is read with
+  the rest, because no caller lists the fields. The entries take only parsed types:
+  - `guardStateFileDecision` reads the command line (`literalText`) and the configured locations (`literalFields`).
+    `guardScope` takes only `LiteralLocations`, and the decision's root (`decide`) takes only `LiteralText`.
+  - `readAuthorityLine`, the one entry of both subagent decisions, reads the command line and the whole context
+    once. The parser's root (`lineParser`) takes only `LiteralText`. Every judgment takes only the read context
+    (`LiteralContext`), never the observed one. The walk reads the working directory, home, run and protected
+    directories, read-only scripts and the search path, and whatever the filesystem port answers: a canonical
+    path, a script's text and a reason. A canonical path is compared only literally, with roots read the same
+    way, so a run whose real name holds a reserved code unit still matches its alias.
+  - `decodeAnsiC` reads what it decodes, once, on the way out.
+
+  The brand stops at the grammar's entries. A body, program or word the grammar cuts from guard text is guard
+  text too, but it stays a plain `string`. Branding it would make every slice and join in the scanners re-mint
+  the brand with a cast that checks nothing. So `wordParts` takes a `string` as well: its callers in the grammar
+  pass derived text, and the one caller that spells configuration (the protected placeholder) gets its
+  directory from `LiteralLocations`.
+- **Display.** Each tag row carries its glyph: `∗` for opaque, `≡` for known-word. `displayText(guardText)`
+  renders each tag as its glyph and returns `DisplayText`. The state guard's block message (`blockFor`) shows
+  the offending segment and every link of its chain this way. A subagent refusal and a verify invocation are
+  shown by one walk, `displayFields`, over every string field they hold. `SubagentAuthorityRefusal` is the
+  display form of the judged refusal, and `SecurityAuditVerifyInvocation` is the display form of the found
+  invocation. A field added to a rule is shown with the rest. A static invocation's arguments come from the
+  opaque view, where a word holding a tag is unresolved, so they never hold one, and showing them leaves them
+  as they are. Display text is never judged again: no grammar entry takes it.
+- **ANSI-C.** A code point past U+10FFFF decodes to U+FFFD instead of throwing, which crashed both guards on any
+  line holding one. Every decoded body goes through `literalText`.
 - **Typed glyphs.** A `∗` or `≡` typed on the line, written in a script, set in configuration or decoded from an
   escape is the literal character it is. It is judged exactly as `é` is, as a move's target too, because ADR-0120's
   carve-out now applies only to a tag the scan wrote. A typed reserved code unit is judged as U+FFFD.
@@ -116,6 +134,11 @@ The golden (`engine/tests/fixtures/guard-differential/golden.json`, 14,657 lines
   None of these moves is a fail-open: each new verdict is the one the guards already gave the same line spelled
   with an ordinary non-ASCII letter.
 
+The review follow-up (rf-316-1) moved the parse into the types and replaced the hand-listed context read and
+display mappings with the two walks. It moved no golden line. It changed one message: a reason the filesystem port
+gives for an unreadable script is now read as outside text too. A reserved code unit in that reason shows as
+U+FFFD, where the hand-listed read had left it unread and the display mapping then showed it as `∗`.
+
 ## Tests
 - `tests/core/guard-differential.test.ts`, "tag glyphs and reserved code units typed on the line":
   - both loom#314 lines, judged with `≡`, `∗`, `é`, `ä`, U+FDD0, U+FDD1, U+FDEF and U+FFFD. Each spelling must get
@@ -125,7 +148,8 @@ The golden (`engine/tests/fixtures/guard-differential/golden.json`, 14,657 lines
   - the property itself, over corpus lines holding either glyph. Each line must get exactly its neutral
     respelling's decisions. The same line with reserved code units must get exactly the decisions of U+FFFD. No
     decision may show a reserved code unit. A floor of refusing lines keeps it from passing vacuously;
-  - a substitution's output still completes a guarded path, and a refusal shows it as `∗`;
+  - a substitution's output still completes a guarded path, and a refusal shows it as `∗`, in the state guard's
+    offending segment and in every link of its `In chain:` line;
   - a move to a real known word is unknown, while a move to a typed `≡` is the move it is;
   - ANSI-C escapes of a glyph, of a reserved code unit and of a code point past U+10FFFF read as their neutral
     spelling and never crash.
@@ -133,6 +157,11 @@ The golden (`engine/tests/fixtures/guard-differential/golden.json`, 14,657 lines
   - each tag is a reserved code unit and is not its glyph;
   - `literalText` leaves no tag, replaces exactly the reserved code units position for position, and is idempotent;
   - `displayText` shows each tag as its glyph and everything else as it is;
+  - `literalFields` leaves no reserved code unit anywhere in a structure, sets and maps included. It is
+    idempotent, and it reads what a function returns while passing the function's arguments through unchanged.
+    `displayFields` leaves no reserved code unit, and it shows a structure that was read as it is;
+  - `@ts-expect-error` pins the brands: a plain string is not `LiteralText`, display text is not guard text,
+    guard text is not display text, and a scope refuses locations that were not read;
   - a subagent dir holding a reserved code unit or a glyph gets exactly the decisions of its neutral spelling.
 - `tests/core/shell-normalize.test.ts`: `decodeAnsiC` reads reserved code units and out-of-range code points as
   U+FFFD and glyphs as themselves.
@@ -140,15 +169,26 @@ The golden (`engine/tests/fixtures/guard-differential/golden.json`, 14,657 lines
   - the splice tests use real substitutions, and a typed glyph in a bound value or beside a known word is judged
     as `é`;
   - a run directory whose name holds a reserved code unit is refused named directly, named with U+FFFD and
-    reached through a symlinked alias. A mutant that leaves the canonical path unread fails the alias case.
-- Every new test above fails on the code before this change, except the display pin, which pins behavior that did
+    reached through a symlinked alias. A mutant that leaves the canonical path unread fails the alias case;
+  - one case for each refusal rule and each verify invocation, with `$(…)` in every word. Each field that carries
+    the line's text shows `∗`, and no field holds a reserved code unit;
+  - one case for each context field: cwd, home, protected directories, read-only scripts, the search path and a
+    script's text. A reserved code unit there gets exactly the decision of U+FFFD, and an ordinary spelling gets
+    a different one. A reason the filesystem gives with a reserved code unit shows U+FFFD, not a glyph.
+- Mutants of the walks fail these tests:
+  - a context walk that reads nothing fails every per-field case;
+  - one that leaves functions unread fails the script-text, reason and alias cases;
+  - a display walk that shows nothing fails every rule and invocation case whose fields hold a tag.
+- Every new test above fails on the code before this change, except the display pins, which pin behavior that did
   not change.
 - The property ran at 20,000 runs for each of three seeds (314 and both loom#314 seeds) with no counterexample.
 
 ## Consequences
 - No text from outside the codec can spell a tag. A tag in guard text is always one the substitution scan wrote.
-- A grammar stage that reads outside text, such as a new decoder or a new configured path, must read it through
-  `literalText`. Its return type, `LiteralText`, marks the values that went through it.
+- Outside text that skips the parse does not compile at an entry. Each entry takes `LiteralText`,
+  `LiteralLocations` or `LiteralContext`. A new field of the context or the locations is read by the walk, and a
+  new field of a refusal is shown by the walk. One obligation stays outside the types: a new decoder inside the
+  grammar, whose input is derived and so unbranded, must return `LiteralText`, as `decodeAnsiC` does.
 - In a binding's value, a known-word tag is now reached only by its meaning. Values are read from the opaque view,
   which holds no known-word tag. The table's `splices: false` is pinned by the codec's meaning tests.
 - Refusals still show `∗` and `≡`, so a message cannot tell a typed glyph from a tag. It is display only, and no

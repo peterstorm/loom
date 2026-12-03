@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 676 src files / ~185.2k lines TS; `engine/tests/` holds 1054 TS files / ~290.0k lines (fixtures and helpers included), of which 915 test files are executed (891 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 676 src files / ~185.2k lines TS; `engine/tests/` holds 1054 TS files / ~290.2k lines (fixtures and helpers included), of which 915 test files are executed (891 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -319,7 +319,9 @@ the State File through the old contract). Design, verified in source:
   that no outside text can spell. The command line, configured directories, scripts the
   guard reads and decoded `$'…'` escapes are read through `literalText` first, so a typed
   `∗` or `≡` is judged exactly as `é` is, and a refusal shows a tag as its glyph
-  (ADR-0125, loom#314).
+  (ADR-0125, loom#314). The types enforce it: the guards' entries take only `LiteralText`,
+  the configured locations and the subagent context are read by one walk (`literalFields`),
+  and every refusal field is shown by one walk (`displayFields`) as `DisplayText`.
 - **Heredocs** are data unless the owning group executes stdin (interpreter reading
   program from stdin, recursing into inline `-c` programs) or the body is unquoted
   with live substitutions. Prose in a quoted heredoc is never judged as a command.
@@ -1090,7 +1092,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **915 executed test files / ~290.0k lines** — 891 under `engine/tests/` (1054 TS files there
+- **915 executed test files / ~290.2k lines** — 891 under `engine/tests/` (1054 TS files there
   including fixtures and helpers; core 357 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds

@@ -62,13 +62,17 @@ function numericEscape(n: string): NumericEscape | null {
  * (reveal-monotonic).
  *
  * The decoded characters are text from outside the word-parts codec, so they
- * are read through its `literalText` (loom#314, ADR-0125): an escape naming a
- * code unit the codec reserves for its tags (`$'\uFDD0'`) is the literal
- * character bash prints, never a tag. A code point past U+10FFFF decodes to
- * U+FFFD, one literal character outside the literal class; it used to throw,
- * which crashed both guards on any line holding one.
+ * are read through its `literalText` once, on the way out (ADR-0125): an
+ * escape naming a code unit the codec reserves for its tags (`$'\uFDD0'`) is
+ * the literal character bash prints, never a tag. A code point past U+10FFFF
+ * decodes to U+FFFD, one literal character outside the literal class: bash
+ * still writes bytes for it, but no string holds it, and
+ * `String.fromCodePoint` would throw.
  */
-export function decodeAnsiC(body: string): LiteralText {
+export const decodeAnsiC = (body: string): LiteralText => literalText(decodeRaw(body));
+
+/** The characters bash produces for an ANSI-C body (`decodeAnsiC`), not yet read as outside text. */
+function decodeRaw(body: string): string {
   const NAMED: Readonly<Record<string, string>> = {
     a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n",
     r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
@@ -89,7 +93,7 @@ export function decodeAnsiC(body: string): LiteralText {
       const digits = body.slice(i + numeric.offset).match(numeric.digits);
       if (digits) {
         const code = numeric.reduce(parseInt(digits[0], numeric.radix));
-        if (code === 0) return literalText(out); // bash truncates the body at a NUL
+        if (code === 0) return out; // bash truncates the body at a NUL
         out += numeric.decode(code);
         i += numeric.offset - 1 + digits[0].length;
         continue;
@@ -103,5 +107,5 @@ export function decodeAnsiC(body: string): LiteralText {
     out += n;
     i++;
   }
-  return literalText(out);
+  return out;
 }

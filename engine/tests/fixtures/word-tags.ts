@@ -19,3 +19,10 @@ export const OPAQUE = renderWordParts([OPAQUE_PART]);
 
 /** A known heredoc word's output: a static operand. */
 export const KNOWN = renderWordParts([KNOWN_WORD_PART]);
+
+/** Any code unit of the block the codec reserves for word tags (ADR-0125): no
+ *  decision may show one. Spelled here, not read from the codec. */
+export const RESERVED_UNIT = /[\uFDD0-\uFDEF]/;
+
+/** What outside text reads a reserved code unit as (ADR-0125). */
+export const REPLACEMENT = "\uFFFD";

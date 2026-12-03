@@ -21,6 +21,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { commandLine, directoryChangeCorpus, PAST_THE_SPELLING_CAP } from "../fixtures/guard-differential/corpus";
 import { golden, goldenChunks, guardDecisions, guardVerdicts, parseGolden } from "../fixtures/guard-differential/verdicts";
+import { REPLACEMENT, RESERVED_UNIT } from "../fixtures/word-tags";
 
 const GOLDEN = golden();
 const CHUNK = 1000;
@@ -128,16 +129,18 @@ describe("words that once spelled a placeholder are literal text", () => {
 });
 
 /**
- * The glyphs a refusal shows a tag as, each with the neutral character outside
- * the literal class it must read exactly like. The generated corpus holds the
- * glyphs (`TAG_WORDS`) and never a neutral character, so a decision's neutral
- * text maps back to the glyph unambiguously.
+ * The glyphs a refusal shows a tag as, one row each: the glyph, the neutral
+ * character outside the literal class it must read exactly like, and the code
+ * unit its tag is. The generated corpus holds the glyphs (`TAG_WORDS`) and
+ * never a neutral character, so a decision's neutral text maps back to the
+ * glyph unambiguously.
  */
-const GLYPH_NEUTRALS: readonly (readonly [glyph: string, neutral: string])[] = [["∗", "ö"], ["≡", "é"]];
-/** The code unit each glyph's tag is, and what any reserved code unit typed on the line reads as. */
-const RESERVED_OF_GLYPH: readonly (readonly [glyph: string, reserved: string])[] = [["∗", "\uFDD0"], ["≡", "\uFDD1"]];
-const REPLACEMENT = "\uFFFD";
-const RESERVED_UNIT = /[\uFDD0-\uFDEF]/;
+const GLYPHS: readonly (readonly [glyph: string, neutral: string, reserved: string])[] = [
+  ["∗", "ö", "\uFDD0"],
+  ["≡", "é", "\uFDD1"],
+];
+const GLYPH_NEUTRALS = GLYPHS.map(([glyph, neutral]) => [glyph, neutral] as const);
+const RESERVED_OF_GLYPH = GLYPHS.map(([glyph, , reserved]) => [glyph, reserved] as const);
 
 const respelledAll = (text: string, pairs: readonly (readonly [string, string])[]): string =>
   pairs.reduce<string>((spelled, [from, to]) => spelled.split(from).join(to), text);
@@ -174,13 +177,11 @@ const SH_RUNNING_A_HEREDOC = "sh <<EOF\ncd ≡\nEOF && rm -rf >> *.json";
  */
 describe("tag glyphs and reserved code units typed on the line", () => {
   /**
-   * The two lines loom#314 found. Each was judged MORE strictly with `≡` than
-   * with `é` (the issue read the vitest diff the other way round): `'≡'`
-   * had no literal value for the awk classifier, and `cd ≡` was a move to the
-   * known-word tag, unknown. Both now read `≡` as `é` reads, and the `é`
-   * verdicts are the literal readings: awk only reads, and the heredoc's
-   * writer lands under the moved-to directory, which only the context with no
-   * known working directory refuses.
+   * The two lines loom#314 found; each must read `≡` exactly as `é` is read
+   * (see ADR-0125 for how they used to differ). The `é` verdicts are the
+   * literal readings: awk only reads, and the heredoc's writer lands under the
+   * moved-to directory, which only the context with no known working directory
+   * refuses.
    */
   it.each<[string, string, string, readonly string[]]>([
     ["awk reading state through `${x:+…}` (seed -1738217191)", AWK_READING_STATE, "allow", ["allow", "allow", "allow"]],
@@ -237,6 +238,15 @@ describe("tag glyphs and reserved code units typed on the line", () => {
       kind: "refuse",
       refusal: { rule: "authority-path-write", segment: "rm -rf /tmp/claude-subagents/∗ .claude/state/∗", path: "/tmp/claude-subagents/∗" },
     });
+  });
+
+  it("shows a substitution's output as its glyph in every link of the state guard's chain", () => {
+    const { state } = guardDecisions("echo $(x) | tee .claude/state/$(y)");
+    expect(state.kind).toBe("block");
+    const message = state.kind === "block" ? state.message : "";
+    expect(message).toContain("Offending segment: \"tee .claude/state/∗\"");
+    expect(message).toContain("In chain: \"echo ∗\" | \"tee .claude/state/∗\"");
+    expect(message).not.toMatch(RESERVED_UNIT);
   });
 
   /** An ANSI-C escape bash decodes is outside text too: a glyph, a reserved code unit, or a code point no string holds. */

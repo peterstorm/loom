@@ -26,10 +26,12 @@ import {
 } from "../../src/core/shell-match-views";
 import { scanSubstitutions, substitutionOutput } from "../../src/core/shell-substitution";
 import {
+  displayFields,
   displayText,
   holdsAnyTag,
   holdsRuntimeTag,
   KNOWN_WORD_PART,
+  literalFields,
   literalText as readOutsideText,
   OPAQUE_PART,
   renderWordParts,
@@ -37,6 +39,9 @@ import {
   tagMeaning,
   tagMeaningAt,
   wordParts,
+  type DisplayText,
+  type GuardText,
+  type LiteralText,
   type TagMeaning,
   type TagPart,
   type WordPart,
@@ -228,6 +233,81 @@ describe("outside text can never spell a tag", () => {
   });
 });
 
+/** Every string a structure holds: its fields, items, set entries and map keys and values. */
+const textsIn = (value: unknown): readonly string[] => {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(textsIn);
+  if (value instanceof Set) return [...value].flatMap(textsIn);
+  if (value instanceof Map) return [...value].flatMap(([key, item]) => [...textsIn(key), ...textsIn(item)]);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(textsIn);
+  return [];
+};
+
+/** A structure of the shapes a context or a refusal is made of, any text in any leaf. */
+const structure = fc.object({
+  key: fc.stringMatching(/^[a-z]{1,6}$/),
+  values: [anyText, fc.integer(), fc.boolean(), fc.constant(null)],
+  maxDepth: 3,
+  withSet: true,
+  withMap: true,
+});
+
+/**
+ * ADR-0125: a structure of outside text (the subagent context, the guarded
+ * locations) is read by one walk over every text it holds, and a decision is
+ * shown by one walk over every text it holds. A field added to the structure
+ * is walked with the rest: no caller lists the fields.
+ */
+describe("one walk reads or shows every text of a structure", () => {
+  it("reads a structure with no reserved code unit left anywhere in it", () => {
+    fc.assert(fc.property(structure, (value) => {
+      for (const text of textsIn(literalFields(value))) expect(text).not.toMatch(/[\uFDD0-\uFDEF]/);
+    }));
+  });
+
+  it("is idempotent, and leaves a structure already read as it is", () => {
+    fc.assert(fc.property(structure, (value) => {
+      const read = literalFields(value);
+      expect(literalFields(read)).toEqual(read);
+    }));
+  });
+
+  it("reads what a function of the structure returns, and passes its arguments as they are", () => {
+    const read = literalFields({ echo: (path: string) => `${path}\uFDD0`, nested: { name: () => "a\uFDD1" } });
+    expect(read.echo("/p/")).toBe("/p/\uFFFD");
+    expect(read.nested.name()).toBe("a\uFFFD");
+  });
+
+  it("shows a structure with every tag as its glyph and no reserved code unit left", () => {
+    fc.assert(fc.property(structure, (value) => {
+      for (const text of textsIn(displayFields(value))) expect(text).not.toMatch(/[\uFDD0-\uFDEF]/);
+    }));
+    expect(displayFields({ segment: `rm ${OPAQUE}`, path: [KNOWN], none: null })).toEqual({ segment: "rm ∗", path: ["≡"], none: null });
+  });
+
+  it("shows a structure read from outside text exactly as it is", () => {
+    fc.assert(fc.property(structure, (value) => {
+      const read = literalFields(value);
+      expect(displayFields(read)).toEqual(read);
+    }));
+  });
+
+  it("mints each brand only through its own parse", () => {
+    const judged = (text: LiteralText): string => text;
+    const guard = (text: GuardText): string => text;
+    const shown = (text: DisplayText): string => text;
+    // @ts-expect-error — a plain string is outside text until it is read
+    expect(judged("rm -rf x")).toBe("rm -rf x");
+    // @ts-expect-error — display text is never judged again
+    expect(guard(displayText(renderWordParts([OPAQUE_PART])))).toBe("∗");
+    // @ts-expect-error — guard text is shown only once displayed
+    expect(shown(renderWordParts([KNOWN_WORD_PART]))).toBe(KNOWN);
+    expect(guard(readOutsideText("x"))).toBe("x");
+    expect(guard(renderWordParts([OPAQUE_PART]))).toBe(OPAQUE);
+    expect(shown(displayText(OPAQUE))).toBe("∗");
+  });
+});
+
 describe("a literal part never holds a tag character", () => {
   it("every literal part the reader mints holds no tag character and is never empty", () => {
     fc.assert(fc.property(anyText, (text) => {
@@ -282,8 +362,13 @@ describe("the operator's subagent dir can never spell a tag", () => {
   const glyphsOf = (text: string): string =>
     NEUTRAL_OF_GLYPH.reduce<string>((spelled, [glyph, plain]) => spelled.split(plain).join(glyph), text);
 
+  it("builds a scope only from locations read as outside text", () => {
+    // @ts-expect-error — configured locations are outside text: a scope takes them read (`literalFields`)
+    expect(guardScope(locationsWith("/tmp/x")).protectedDir("/tmp/x/a")).toBe(true);
+  });
+
   it.each(DIRS)("the protected placeholder for %j spells the dir as outside text reads it, and keeps its protected class", (dir) => {
-    const scope = guardScope(locationsWith(dir));
+    const scope = guardScope(literalFields(locationsWith(dir)));
     for (const output of [OPAQUE_PART, KNOWN_WORD_PART]) {
       const placeholder = renderWordParts(scope.protectedPlaceholder(output));
       expect(placeholder).toBe(`${readOutsideText(dir)}/${renderWordParts([output])}`);

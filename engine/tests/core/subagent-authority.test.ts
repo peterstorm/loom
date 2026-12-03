@@ -22,6 +22,7 @@ import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../src/hand
 import { SECURITY_AUDIT_OPERATIONS } from "../../src/handlers/helpers/security-audit-operations";
 import { ORCHESTRATION_OPERATIONS } from "../../src/handlers/helpers/orchestration-operations";
 import { heredocWord } from "../fixtures/guard-decision";
+import { RESERVED_UNIT } from "../fixtures/word-tags";
 
 const R = "/audits/run-1";
 
@@ -1370,6 +1371,132 @@ describe("the context's texts can never spell a word tag", () => {
 
   it("allows a write to a sibling of the run", () => {
     expect(verdict("rm -rf /audits/run-∗/verdicts.json", reserved)).toBe("allow");
+  });
+});
+
+/** Every string a decision value holds, by its path in the value. */
+const textsOf = (value: unknown, path = "$"): readonly (readonly [string, string])[] => {
+  if (typeof value === "string") return [[path, value]];
+  if (Array.isArray(value)) return value.flatMap((item, index) => textsOf(item, `${path}[${index}]`));
+  if (typeof value === "object" && value !== null) return Object.entries(value).flatMap(([key, item]) => textsOf(item, `${path}.${key}`));
+  return [];
+};
+
+/**
+ * ADR-0125: a decision leaves the guard as display text. Every string field of
+ * a refusal and of a verify invocation goes through one display mapping, so a
+ * substitution's output shows as its glyph `∗` wherever the field carries the
+ * line's text, and no field, whichever rule produced it, holds a reserved code
+ * unit. Each case puts `$(…)` in every word it can; the fields that cannot
+ * carry one are named in the case.
+ */
+describe("every refusal and verify invocation shows a substitution's output as its glyph (ADR-0125)", () => {
+  /** A shown decision's fields, spelled as plain text: a test cannot mint display text. */
+  type Shown = Readonly<Record<string, string | null | readonly string[]>>;
+
+  it.each<[string, string, Shown]>([
+    [
+      "an authority helper operation (segment, operation)",
+      "loom helper security-audit submit$(x) --out /x $(y)",
+      { rule: "authority-helper-operation", segment: "loom helper security-audit submit∗ --out /x ∗", helper: "security-audit", operation: "submit∗" },
+    ],
+    [
+      "an authority path write (segment, path)",
+      "echo $(x) > /tmp/claude-subagents/$(y)",
+      { rule: "authority-path-write", segment: "echo ∗ > /tmp/claude-subagents/∗", path: "/tmp/claude-subagents/∗" },
+    ],
+    [
+      // The route is the hook-route table's name the rule matched: a word with a substitution names no route.
+      "a hook entrypoint (segment; the route is a table name)",
+      "bun /opt/loom/engine/src/cli.ts pre-tool-use $(x)",
+      { rule: "harness-hook-entrypoint", segment: "bun /opt/loom/engine/src/cli.ts pre-tool-use ∗", route: "pre-tool-use" },
+    ],
+    [
+      "a nested harness (segment, harness)",
+      "npx @anthropic-ai/claude-code@$(x) -p $(y)",
+      { rule: "nested-harness", segment: "npx @anthropic-ai/claude-code@∗ -p ∗", harness: "@anthropic-ai/claude-code@∗" },
+    ],
+    [
+      // The reason names the producer the code came from, as the line spells it.
+      "interpreter authority code (reason; the segment is the interpreter the pipe feeds)",
+      "echo \"require('/l/engine/src/orchestration/capture-attestation-store.ts')\" $(x) | node",
+      {
+        rule: "interpreter-authority-code",
+        segment: "node",
+        reason: "the output of \"echo \\\"require('/l/engine/src/orchestration/capture-attestation-store.ts')\\\" ∗\": the code loads the engine authority module orchestration/capture-attestation-store",
+      },
+    ],
+    [
+      // The reason is the guard's own: the path is runtime-built, so no filesystem was asked.
+      "an unreadable script (segment, path; the reason is the guard's)",
+      "bash /repo/s$(x).sh helper $(y)",
+      { rule: "unreadable-script", segment: "bash /repo/s∗.sh helper ∗", path: "/repo/s∗.sh", reason: "the path is completed by the shell at runtime" },
+    ],
+    [
+      // Judged on the unflattened line: an unclosed substitution keeps every substitution as written.
+      "an unparseable authority command (the segment as written)",
+      "echo $(x) $(cat /audits/run-1/ledger.json",
+      { rule: "unparseable-authority-command", segment: "echo $(x) $(cat /audits/run-1/ledger.json" },
+    ],
+  ])("%s", (_label, command, shown) => {
+    const refusal = refusalOf(command);
+    expect(refusal).toEqual(shown);
+    for (const [path, text] of textsOf(refusal)) expect(text, path).not.toMatch(RESERVED_UNIT);
+  });
+
+  it.each<[string, string, Shown]>([
+    [
+      // The arguments are values the import gate reads, never a word holding a substitution.
+      "a static invocation (segment; the arguments are static)",
+      `X=$(x) loom helper security-audit verify --out ${R} --from run.a`,
+      { kind: "static", segment: `X=∗ loom helper security-audit verify --out ${R} --from run.a`, args: ["--out", R, "--from", "run.a"] },
+    ],
+    [
+      "an unresolved invocation (segment, reason)",
+      `loom helper security-audit verify --out ${R} --from run.a $(x)`,
+      { kind: "unresolved", segment: `loom helper security-audit verify --out ${R} --from run.a ∗`, reason: "argument \"∗\" is completed by the shell at runtime" },
+    ],
+  ])("%s", (_label, command, shown) => {
+    const found = securityAuditVerifyInvocations(command, context());
+    expect(found).toEqual([shown]);
+    for (const [path, text] of textsOf(found)) expect(text, path).not.toMatch(RESERVED_UNIT);
+  });
+});
+
+/**
+ * ADR-0125: every text of the context is outside text, read through one walk
+ * (`literalFields`) before the guard judges a line in it. One case per field:
+ * the field spelled with a reserved code unit gets exactly the decision of the
+ * field spelled with U+FFFD, and the field decides the verdict (an ordinary
+ * spelling gets another one), so a field the walk skipped would fail here.
+ */
+describe("every text of the context is read as outside text (ADR-0125)", () => {
+  const SCRIPT_AT = "/repo/s.sh";
+  const scriptReading = (text: string): SubagentFilesystemView => ({
+    ...FAKE_FILESYSTEM,
+    readScript: (path) => (path === SCRIPT_AT ? { kind: "text", text } : FAKE_FILESYSTEM.readScript(path)),
+  });
+
+  it.each<[string, (spelled: string) => SubagentAuthorityContext, string]>([
+    ["cwd", (spelled) => context({ cwd: `/srv/${spelled}`, protectedDirectories: ["/srv/\uFFFD"] }), "echo x > f"],
+    ["home", (spelled) => context({ home: `/h/${spelled}`, protectedDirectories: ["/h/\uFFFD"] }), "echo x > ~/f"],
+    ["protectedDirectories", (spelled) => context({ protectedDirectories: [`/srv/${spelled}`] }), "echo x > /srv/\uFFFD/f"],
+    ["readOnlyScripts", (spelled) => context({ readOnlyScripts: [`${LOOM}/scripts/read-${spelled}.ts`] }), `bun ${LOOM}/scripts/read-\uFFFD.ts ${R}/verdicts.json`],
+    ["cdSearchPath", (spelled) => context({ cdSearchPath: [`/srv/${spelled}`], protectedDirectories: ["/srv/\uFFFD/sub"] }), "cd sub && echo x > f"],
+    ["readScript's text", (spelled) => context({ filesystem: scriptReading(`echo x > /srv/${spelled}/f\n`), protectedDirectories: ["/srv/\uFFFD"] }), "bash s.sh"],
+  ])("%s holding a reserved code unit is judged as holding U+FFFD", (_field, spelledWith, command) => {
+    const replaced = decide(command, spelledWith("\uFFFD"));
+    for (const unit of ["\uFDD0", "\uFDD1", "\uFDEF"]) {
+      expect(decide(command, spelledWith(unit)), JSON.stringify(unit)).toEqual(replaced);
+    }
+    expect(decide(command, spelledWith("a")), "the field decides the verdict").not.toEqual(replaced);
+  });
+
+  it("shows a reason the filesystem gives with a reserved code unit as U+FFFD, never as a glyph", () => {
+    const failing: SubagentFilesystemView = { ...FAKE_FILESYSTEM, readScript: () => ({ kind: "unreadable", reason: "EACCES \uFDD0\uFDD1" }) };
+    expect(refusalOf("bash /repo/s.sh helper", context({ filesystem: failing }))).toEqual({
+      rule: "unreadable-script", segment: "bash /repo/s.sh helper", path: "/repo/s.sh", reason: "EACCES \uFFFD\uFFFD",
+    });
   });
 });
 
