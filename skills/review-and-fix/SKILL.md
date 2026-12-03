@@ -70,9 +70,12 @@ scope for size, split it into `files` slices and review each in its own run, as
 [`/review-pr` step 3](../../commands/review-pr.md#3-start-one-fresh-run)
 describes. Never treat a slice you did not review as covered.
 
-Spawn the exact returned batch, preserving each request's Agent, model,
-required Skill, task text and `LOOM_REQUEST_ID`; on Pi send at most eight
-requests per subagent call. Claude Code and Pi capture each reviewer's final
+Spawn the exact returned batch as
+[`/review-pr` step 4](../../commands/review-pr.md#4-execute-returned-actions)
+says: each request's printed `task` is its whole prompt, passed exactly as
+printed and never retyped. On Pi send at most eight requests per subagent call.
+
+Claude Code and Pi capture each reviewer's final
 bytes themselves. On another harness, hand them to the engine with
 `helper orchestration submit`
 ([standalone review: read coverage](../../docs/standalone-review.md#read-coverage-reviewer-protocol-v4)).

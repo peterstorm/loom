@@ -279,7 +279,7 @@ add-task      withdraw-task relocate-phase-artifacts
 
 Every program driver emits exactly one of:
 
-- **`spawn-batch`** — a list of exact engine-issued Agent requests. The parent executes them verbatim (expanding nothing, choosing nothing) and calls `resume`.
+- **`spawn-batch`** — a list of exact engine-issued Agent requests. The parent spawns each as printed, passing its `task` unchanged as the whole prompt (expanding nothing, choosing nothing, authoring nothing), and calls `resume`. Under a Claude Code or Pi parent a licensed request's `task` is its one-line `LOOM_REVIEW_REQUEST: <request-id>` marker, which the spawn boundary recomposes into the issued text (§4.4, ADR-0119); under any other parent, and for an unlicensed retry, it is the full issued text. The rule's one statement is [`/review-pr` step 4](../commands/review-pr.md#4-execute-returned-actions); `engine/tests/docs/protocol-spawn-text.test.ts` names the protocol documents that defer to it (`SPAWN_PROTOCOL_DOCS`) and fails a governed doc that tells the parent to copy request text.
 - **`await-user`** — one explicit decision request. For a Wave Gate the only decision object is `{"kind":"approve"}`; anything else is refused without writing.
 - **`blocked`** — stop with typed diagnostics; the run stays resumable when the cause is fixed and authority is unchanged.
 - **`done`** — an authoritative completion receipt.
