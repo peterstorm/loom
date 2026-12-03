@@ -250,7 +250,9 @@ export function parseDeclaredArtifactBaseline(
   return UNKNOWN_SCHEME_BASELINE.parse(raw, path);
 }
 
-const snapshotEquals = (left: ArtifactSnapshot, right: ArtifactSnapshot): boolean =>
+/** Whether two snapshots record the same bytes. Meaningful only for two
+ *  snapshots hashed under one digest scheme. */
+export const snapshotEquals = (left: ArtifactSnapshot, right: ArtifactSnapshot): boolean =>
   left.kind === right.kind && (left.kind === "missing" || (right.kind === "sha256" && left.digest === right.digest));
 
 /**

@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 676 src files / ~185.2k lines TS; `engine/tests/` holds 1055 TS files / ~290.4k lines (fixtures and helpers included), of which 916 test files are executed (892 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 677 src files / ~185.5k lines TS; `engine/tests/` holds 1056 TS files / ~291.0k lines (fixtures and helpers included), of which 917 test files are executed (893 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1096,8 +1096,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **916 executed test files / ~290.4k lines** — 892 under `engine/tests/` (1055 TS files there
-  including fixtures and helpers; core 357 test files, handlers 204, pi 57,
+- **917 executed test files / ~291.0k lines** — 893 under `engine/tests/` (1056 TS files there
+  including fixtures and helpers; core 358 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1506,7 +1506,7 @@ validate-* (phase-order/task-execution/template-substitution) — the spawn-gate
 verification-* (manifest, manifest-install, policy, verified-claim-hashes) — manifest freeze and waivers; hash re-anchoring ·
 test-evidence-{mode,policy,authority}.ts / engine-test-run.ts — the frozen test-evidence mode (#198), the engine-run receipt and its admission (#201) ·
 verify-slice.ts — which part of `npm run verify` one invocation runs ·
-wave-* (20 modules) — the Wave Gate: model, machine (LC-1), checks, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
+wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* (9 modules) — the shared bash grammar (see §4.4) ·

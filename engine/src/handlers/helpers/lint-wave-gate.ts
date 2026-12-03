@@ -1,8 +1,11 @@
 /**
  * Lint wave-gate helper — full-tier multi-file validation at phase boundaries.
  *
- * Reads the task graph to find `files_modified` for current wave tasks,
- * runs `lintFiles(paths, "full")` over them, and aggregates results.
+ * Reads the task graph to find `files_modified` for current wave tasks, drops
+ * the paths every writing Task proves unchanged (`waveLintPaths`,
+ * core/wave-lint-scope; an unbaselined path is linted), reports the dropped
+ * paths on stderr, runs `lintFiles(paths, "full")` over the rest, and
+ * aggregates results.
  *
  * Satisfies:
  * - FR-020: Execute all rules (declarative + programmatic) at wave-gate boundaries
@@ -24,26 +27,69 @@ import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { sha256Bytes } from "../../core/digest";
 import { lintRuntimeSkew, renderLintRuntimeSkew, type LintRuleDigests } from "../../core/lint-runtime-skew";
 import { lintRuleSourceFiles } from "../../linter/rule-sources";
+import { waveLintScope, type TaskWaveWrites, type WaveLintScope } from "../../core/wave-lint-scope";
+import { parseTaskBaselineField, type ArtifactBaseline } from "../../core/artifact-baseline";
+import {
+  captureDeclaredArtifactBaseline,
+  captureDeclaredArtifactBaselineAtRevision,
+} from "../../utils/declared-artifact-snapshot";
 
 // --- Testable helper logic (pure transformations and filesystem adapters) ---
 
 export { parseWaveArg } from "./wave-args";
 import { parseWaveArg } from "./wave-args";
 
-/**
- * Collects and deduplicates file paths from tasks' files_modified arrays.
- * Returns a sorted, deduplicated list of file paths.
- */
-export function collectModifiedFiles(tasks: readonly Task[]): readonly string[] {
-  const files = new Set<string>();
-  for (const task of tasks) {
-    if (task.files_modified) {
-      for (const f of task.files_modified) {
-        files.add(f);
-      }
-    }
+type DeclaredBaseline = ArtifactBaseline<"declared-artifact">;
+
+/** The bytes one Task's written paths held at its `start_sha`, or
+ *  `undefined` when it recorded none (an empty `start_sha` is none, as
+ *  `task-rescope`, `task-mutation-check` and `task-owner-check` read it). A
+ *  recorded revision that cannot be read fails closed with the Task named: it
+ *  is the Task's own population baseline, so an unreadable one is a damaged
+ *  run, not a reason to guess either way. */
+function startShaBaseline(root: ResolvedBaseDirectory, task: Task, paths: readonly string[]): DeclaredBaseline | undefined {
+  if (task.start_sha === undefined || task.start_sha === "") return undefined;
+  try {
+    return captureDeclaredArtifactBaselineAtRevision(root, task.start_sha, paths);
+  } catch (error) {
+    throw new Error(
+      `cannot read Task ${task.id}'s start_sha ${task.start_sha} to scope full-tier lint: ` +
+      (error instanceof Error ? error.message : String(error)),
+    );
   }
-  return [...files].sort();
+}
+
+/** The Task's population `artifact_baseline`, re-parsed under the digest
+ *  scheme that field owns (a comparison never trusts the wire record). One
+ *  that does not parse fails closed with the Task named. */
+function populationBaseline(task: Task): DeclaredBaseline | undefined {
+  const parsed = parseTaskBaselineField(task, "artifact_baseline", `Task ${task.id} artifact_baseline`);
+  if (parsed === undefined) return undefined;
+  if (!parsed.ok) throw new Error(`cannot scope full-tier lint: ${parsed.errors.join("; ")}`);
+  return parsed.value;
+}
+
+/** Observe one Task's writes: canonicalize its `files_modified` (a path
+ *  outside the repository is refused before any byte is read), capture their
+ *  current bytes and their bytes at its `start_sha`, and parse its population
+ *  baseline. Which baselines count is the core's rule (`core/wave-lint-scope`). */
+function observeTaskWaveWrites(root: ResolvedBaseDirectory, task: Task): readonly TaskWaveWrites[] {
+  const paths = canonicalRepositoryPaths(root, task.files_modified ?? [], "task.files_modified");
+  if (paths.length === 0) return [];
+  return [Object.freeze({
+    current: captureDeclaredArtifactBaseline(root, paths),
+    population: populationBaseline(task),
+    atStart: startShaBaseline(root, task, paths),
+  })];
+}
+
+/** The Wave's full-tier lint scope: its written paths, less each one every
+ *  writing Task proves byte-for-byte unchanged against its own baselines
+ *  (reported as `dropped`). `runFullTierWaveLint` and `lintSelectedWave` are
+ *  the only callers that lint, so the helper, the Wave Gate start preflight
+ *  and the completion suite cannot disagree. */
+export function waveLintPaths(root: ResolvedBaseDirectory, tasks: readonly Task[]): WaveLintScope {
+  return waveLintScope(tasks.flatMap((task) => observeTaskWaveWrites(root, task)));
 }
 
 /** Repository-relative files at or below one directory, Git-visible only. */
@@ -198,17 +244,96 @@ function engineError(error: unknown): HookResult {
   };
 }
 
-/** Execute full-tier lint for one already-authorized Wave task set. Never
- *  throws: every failure becomes the engine-error block. */
-export function runFullTierWaveLint(tasks: readonly Task[], runtimeRoot: string = LINT_RUNTIME_ROOT): HookResult {
+/** Where the lint shell writes its operator notes (stderr in production). */
+export type WaveLintReport = (line: string) => void;
+
+const toStderr: WaveLintReport = (line) => {
+  process.stderr.write(line);
+};
+
+/** The one note naming the written paths full-tier lint skipped because
+ *  every writing Task proves them restored, or `null` when it skipped none. */
+export function restoredPathsNote(label: string, dropped: readonly string[]): string | null {
+  if (dropped.length === 0) return null;
+  return `lint-wave-gate: ${label} — skipped ${dropped.length} path(s) restored to their baseline: ${dropped.join(", ")}\n`;
+}
+
+/** A Wave's lint scope resolved once: the repository root, the scope, and
+ *  the filesystem targets its linted paths resolve to (a deleted path
+ *  resolves to none). */
+type ResolvedWaveLint = Readonly<{ root: ResolvedBaseDirectory; scope: WaveLintScope; targets: readonly string[] }>;
+
+/** Resolve the scope and report the paths it dropped. Never throws: a
+ *  failure is the engine-error block. */
+function resolveWaveLint(
+  tasks: readonly Task[],
+  label: string,
+  report: WaveLintReport,
+): Readonly<{ ok: true; value: ResolvedWaveLint }> | Readonly<{ ok: false; result: HookResult }> {
   try {
     const root = repositoryRootOrWorkingDirectory();
-    const existingFiles = resolveLintTargets(root, collectModifiedFiles(tasks));
-    if (existingFiles.length === 0) return { kind: "allow" };
-    return withRuntimeSkewNote(aggregateResults(lintFiles(existingFiles, DEFAULT_RULES_DIR, projectRulesDir(root))), root, runtimeRoot);
+    const scope = waveLintPaths(root, tasks);
+    const note = restoredPathsNote(label, scope.dropped);
+    if (note !== null) report(note);
+    return { ok: true, value: Object.freeze({ root, scope, targets: resolveLintTargets(root, scope.linted) }) };
+  } catch (error) {
+    return { ok: false, result: engineError(error) };
+  }
+}
+
+/** Lint the resolved targets. Never throws. */
+function lintResolved({ root, targets }: ResolvedWaveLint, runtimeRoot: string): HookResult {
+  if (targets.length === 0) return { kind: "allow" };
+  try {
+    return withRuntimeSkewNote(aggregateResults(lintFiles(targets, DEFAULT_RULES_DIR, projectRulesDir(root))), root, runtimeRoot);
   } catch (error) {
     return engineError(error);
   }
+}
+
+/** How a note names a task set: its Wave when the set has exactly one. */
+function waveLabel(tasks: readonly Task[]): string {
+  const waves = new Set(tasks.map(({ wave }) => wave));
+  return waves.size === 1 ? `wave ${[...waves][0]}` : "the Wave";
+}
+
+/** Execute full-tier lint for one already-authorized Wave task set: the Wave
+ *  Gate start preflight, the gate's completion and the completion suite. The
+ *  paths it skips go to `report` (stderr). Never throws: every failure
+ *  becomes the engine-error block. */
+export function runFullTierWaveLint(
+  tasks: readonly Task[],
+  runtimeRoot: string = LINT_RUNTIME_ROOT,
+  report: WaveLintReport = toStderr,
+): HookResult {
+  const resolved = resolveWaveLint(tasks, waveLabel(tasks), report);
+  return resolved.ok ? lintResolved(resolved.value, runtimeRoot) : resolved.result;
+}
+
+/** `helper lint-wave-gate` over one selected Wave: the scope of
+ *  `runFullTierWaveLint`, with progress notes. "No files to lint" is decided
+ *  on the resolved scope, so a Wave whose every write is restored (or
+ *  deleted) never claims to have run the lint. Never throws. */
+export function lintSelectedWave(
+  wave: number,
+  tasks: readonly Task[],
+  report: WaveLintReport = toStderr,
+  runtimeRoot: string = LINT_RUNTIME_ROOT,
+): HookResult {
+  const label = `wave ${wave}`;
+  const resolved = resolveWaveLint(tasks, label, report);
+  if (!resolved.ok) return resolved.result;
+  const { scope, targets } = resolved.value;
+  if (targets.length === 0) {
+    report(scope.linted.length + scope.dropped.length === 0
+      ? `lint-wave-gate: ${label} — no modified files to lint.\n`
+      : `lint-wave-gate: ${label} — no files to lint: every written path is restored to its baseline or no longer exists.\n`);
+    return { kind: "allow" };
+  }
+  report(`lint-wave-gate: ${label} — running full-tier lint over ${targets.length} file(s)...\n`);
+  const result = lintResolved(resolved.value, runtimeRoot);
+  if (result.kind === "allow") report(`lint-wave-gate: ${label} passed full-tier lint.\n`);
+  return result;
 }
 
 /** Load the protected graph and select the Wave to lint: `--wave`, else the
@@ -235,18 +360,7 @@ function selectLintWave(args: string[]):
 
 const handler: HookHandler = async (_stdin, args) => {
   const selected = selectLintWave(args);
-  if (!selected.ok) return selected.result;
-  const { wave, tasks } = selected;
-
-  if (collectModifiedFiles(tasks).length === 0) {
-    process.stderr.write(`lint-wave-gate: wave ${wave} — no modified files to lint.\n`);
-    return { kind: "allow" };
-  }
-
-  process.stderr.write(`lint-wave-gate: wave ${wave} — running full-tier lint...\n`);
-  const result = runFullTierWaveLint(tasks);
-  if (result.kind === "allow") process.stderr.write(`lint-wave-gate: wave ${wave} passed full-tier lint.\n`);
-  return result;
+  return selected.ok ? lintSelectedWave(selected.wave, selected.tasks) : selected.result;
 };
 
 export default handler;
