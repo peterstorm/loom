@@ -142,6 +142,69 @@ export function piSubagentFailureSignals(result: {
   ].join(", ");
 }
 
+/**
+ * What the launcher left at one reserved slot, read for the missing/mismatched
+ * branch's diagnostic (loom#226, the #27 class). The slot may hold no value,
+ * a value the batch parse refused, or one that answers for another agent or
+ * Task, so every field is read from the raw value, defensively: a slot with
+ * no value is `no-result`, a value without a usable launcher field is
+ * `no-signal`, and `signalled` always carries at least one field.
+ */
+export type PiLauncherSignal =
+  | Readonly<{ kind: "no-result" }>
+  | Readonly<{ kind: "no-signal" }>
+  | Readonly<{
+      kind: "signalled";
+      /** The launcher's own cause line, one line, bounded. */
+      errorMessage: string | null;
+      stopReason: string | null;
+      exitCode: number | null;
+    }>;
+
+/** The longest launcher error message a diagnostic quotes. */
+const MAX_LAUNCHER_ERROR_LENGTH = 400;
+
+const launcherErrorLine = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const line = raw.replace(/\s+/gu, " ").trim();
+  if (line === "") return null;
+  return line.length <= MAX_LAUNCHER_ERROR_LENGTH ? line : `${line.slice(0, MAX_LAUNCHER_ERROR_LENGTH - 1)}…`;
+};
+
+export function piLauncherSignal(rawResults: readonly unknown[], index: number): PiLauncherSignal {
+  const raw = rawResults[index];
+  if (raw === undefined || raw === null) return Object.freeze({ kind: "no-result" as const });
+  if (!isRecord(raw)) return Object.freeze({ kind: "no-signal" as const });
+  const errorMessage = launcherErrorLine(raw.errorMessage);
+  const stopReason = typeof raw.stopReason === "string" && raw.stopReason !== "" ? raw.stopReason : null;
+  const exitCode = typeof raw.exitCode === "number" && Number.isSafeInteger(raw.exitCode) ? raw.exitCode : null;
+  return errorMessage === null && stopReason === null && exitCode === null
+    ? Object.freeze({ kind: "no-signal" as const })
+    : Object.freeze({ kind: "signalled" as const, errorMessage, stopReason, exitCode });
+}
+
+/** The signal as a diagnostic's parenthetical: the launcher's cause line
+ *  first, then the exit/stop pair it carried. */
+export function renderPiLauncherSignal(signal: PiLauncherSignal): string {
+  switch (signal.kind) {
+    case "no-result":
+      return "launcher returned no result for this slot";
+    case "no-signal":
+      return "launcher reported no exit code, stop reason or error message";
+    case "signalled": {
+      const pair = [
+        ...(signal.exitCode === null ? [] : [`exitCode=${signal.exitCode}`]),
+        ...(signal.stopReason === null ? [] : [`stopReason=${signal.stopReason}`]),
+      ].join(", ");
+      return `launcher: ${[signal.errorMessage, pair === "" ? null : pair].filter((part) => part !== null).join("; ")}`;
+    }
+    default: {
+      const unreachable: never = signal;
+      return unreachable;
+    }
+  }
+}
+
 /** The non-empty text blocks of one unknown message's content, in order. */
 const textBlocksOf = (message: unknown): readonly string[] => {
   if (!isRecord(message) || !Array.isArray(message.content)) return [];

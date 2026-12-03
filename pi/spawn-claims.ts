@@ -1,9 +1,10 @@
 /**
  * The claims ledger of one Pi spawn batch: every capability the batch holds —
- * staged emission launches, issued write grants and the child prompts they
- * rewrote, the review run its standalone spawn bound as current, the request
- * attempts its correlators claimed, the roster entries reserved, the task-graph
- * pointer lease — as immutable data.
+ * the staged launch batch (its Admission Revision and emission launches),
+ * issued write grants and the child prompts they rewrote, the review run its
+ * standalone spawn bound as current, the request attempts its correlators
+ * claimed, the roster entries reserved, the task-graph pointer lease — as
+ * immutable data.
  *
  * The ledger has two layers. Its durable claims (`DurableSpawnClaims`: grants,
  * roster entries, the pointer lease) outlive the `tool_call` that took them and
@@ -103,7 +104,7 @@ export type DurableSpawnClaims<R extends RosterClaim = PiSpawnReservationItem> =
 }>;
 
 export type SpawnClaims = DurableSpawnClaims & Readonly<{
-  emissionLaunchesStaged: boolean;
+  launchesStaged: boolean;
   /** Each names, at most once, the slot of a grant claimed when the prompt
    *  was rewritten (that grant may since have been revoked). */
   promptRewrites: readonly SpawnPromptRewrite[];
@@ -123,7 +124,7 @@ export const NO_DURABLE_SPAWN_CLAIMS: DurableSpawnClaims = Object.freeze({
 
 export const NO_SPAWN_CLAIMS: SpawnClaims = Object.freeze({
   ...NO_DURABLE_SPAWN_CLAIMS,
-  emissionLaunchesStaged: false,
+  launchesStaged: false,
   promptRewrites: Object.freeze([]),
   witnessRun: null,
   attemptClaims: Object.freeze([]),
@@ -196,11 +197,11 @@ export function claimGrantInjection(claims: SpawnClaims, rewrite: SpawnPromptRew
   }));
 }
 
-/** Staging is one fact per batch: its one release removes every launch the
- *  tool call staged, however often it staged, so the ledger can never owe less
+/** Staging is one fact per batch: its one release removes the staged batch and
+ *  every launch the tool call staged, however often it staged, so the ledger can never owe less
  *  than was taken and recording it again is never refused and changes nothing. */
-export const claimEmissionLaunches = (claims: SpawnClaims): SpawnClaims =>
-  Object.freeze({ ...claims, emissionLaunchesStaged: true });
+export const claimStagedLaunches = (claims: SpawnClaims): SpawnClaims =>
+  Object.freeze({ ...claims, launchesStaged: true });
 
 /**
  * One capability a batch claims. Admission records a roster entry before it
@@ -213,7 +214,7 @@ export type SpawnClaim =
   | Readonly<{ kind: "witness-run"; binding: SessionRunBinding }>
   | Readonly<{ kind: "write-grant"; grant: PiIssuedWriteGrant }>
   | Readonly<{ kind: "grant-injection"; rewrite: SpawnPromptRewrite }>
-  | Readonly<{ kind: "emission-launches" }>
+  | Readonly<{ kind: "staged-launches" }>
   | Readonly<{ kind: "request-attempt"; claim: PiAttemptClaim }>;
 
 /** Record any claim under the ledger's one refusal rule: a claim is refused
@@ -230,8 +231,8 @@ export function recordSpawnClaim(claims: SpawnClaims, claim: SpawnClaim): Domain
       return claimWriteGrant(claims, claim.grant);
     case "grant-injection":
       return claimGrantInjection(claims, claim.rewrite);
-    case "emission-launches":
-      return success(claimEmissionLaunches(claims));
+    case "staged-launches":
+      return success(claimStagedLaunches(claims));
     case "request-attempt":
       return claimRequestAttempt(claims, claim.claim);
   }
@@ -254,8 +255,8 @@ export function unownedOnRefusal(claim: SpawnClaim): SpawnClaims {
       return Object.freeze({ ...NO_SPAWN_CLAIMS, witnessRun: claim.binding });
     case "write-grant":
       return Object.freeze({ ...NO_SPAWN_CLAIMS, grants: Object.freeze([Object.freeze({ ...claim.grant })]) });
-    case "emission-launches":
-      return Object.freeze({ ...NO_SPAWN_CLAIMS, emissionLaunchesStaged: true });
+    case "staged-launches":
+      return Object.freeze({ ...NO_SPAWN_CLAIMS, launchesStaged: true });
     case "request-attempt":
       return Object.freeze({ ...NO_SPAWN_CLAIMS, attemptClaims: Object.freeze([claim.claim]) });
   }
@@ -305,7 +306,7 @@ export type DurableReleaseStep<R extends RosterClaim = PiSpawnReservationItem> =
   | Readonly<{ kind: "release-pointer"; pointer: SessionTaskGraphPointerBinding }>;
 
 export type SpawnRollbackStep =
-  | Readonly<{ kind: "remove-emission-launches" }>
+  | Readonly<{ kind: "remove-staged-launches" }>
   | Readonly<{ kind: "restore-prompt"; slot: number; originalTask: string }>
   | Readonly<{ kind: "retract-witness-run"; binding: SessionRunBinding }>
   | Readonly<{ kind: "withdraw-attempt-claim"; claim: PiAttemptClaim }>
@@ -338,7 +339,7 @@ const rosterAndPointerSteps = <R extends RosterClaim>(claims: DurableSpawnClaims
 /** Every release the claims owe, in the order they must be attempted. */
 export function planSpawnRollback(claims: SpawnClaims): readonly SpawnRollbackStep[] {
   return Object.freeze([
-    ...(claims.emissionLaunchesStaged ? [Object.freeze({ kind: "remove-emission-launches" as const })] : []),
+    ...(claims.launchesStaged ? [Object.freeze({ kind: "remove-staged-launches" as const })] : []),
     ...grantReleaseSteps(claims),
     ...orphanRestoreSteps(claims),
     ...claims.attemptClaims.map((claim) => Object.freeze({ kind: "withdraw-attempt-claim" as const, claim })),
@@ -386,8 +387,8 @@ const ADMISSION_RELEASE_PHRASING: DurableReleasePhrasing = Object.freeze({
 /** The label an admission rollback reports a failed step under. */
 export function spawnRollbackStepLabel(step: SpawnRollbackStep, toolCallId: string): string {
   switch (step.kind) {
-    case "remove-emission-launches":
-      return `remove emission launch capabilities for ${toolCallId}`;
+    case "remove-staged-launches":
+      return `remove staged launch batch for ${toolCallId}`;
     case "restore-prompt":
       return `restore child prompt for spawn item ${step.slot + 1}`;
     case "retract-witness-run":
@@ -460,7 +461,7 @@ export function remainingDurableClaims<R extends RosterClaim>(
 export function remainingSpawnClaims(claims: SpawnClaims, releases: SpawnClaimReleases): SpawnClaims {
   return Object.freeze({
     ...remainingDurableClaims(claims, releases),
-    emissionLaunchesStaged: claims.emissionLaunchesStaged && !releases.launchesRemoved,
+    launchesStaged: claims.launchesStaged && !releases.launchesRemoved,
     promptRewrites: Object.freeze(claims.promptRewrites.filter(({ slot }) => !releases.restoredSlots.has(slot))),
     witnessRun: releases.witnessRetracted ? null : claims.witnessRun,
     attemptClaims: Object.freeze(claims.attemptClaims.filter(({ request }) => !releases.withdrawnAttempts.has(request.requestId))),
@@ -517,7 +518,7 @@ export type DurableClaimReleasePorts = Readonly<{
 /** The I/O every admission release step performs: the durable ports plus the
  *  process-local ones only an admission rollback can need. */
 export type SpawnClaimReleasePorts = DurableClaimReleasePorts & Readonly<{
-  removeEmissionLaunches: () => void;
+  removeStagedLaunches: () => void;
   restorePrompt: (slot: number, originalTask: string) => void;
   retractWitnessRun: (binding: SessionRunBinding) => void;
   /** Withdraw one undispatched child's attempt claim; throws when the run
@@ -608,8 +609,8 @@ export async function releaseSpawnClaims(
   };
   const errors = await attemptEvery(planSpawnRollback(claims), labelOf, async (step) => {
     switch (step.kind) {
-      case "remove-emission-launches":
-        ports.removeEmissionLaunches();
+      case "remove-staged-launches":
+        ports.removeStagedLaunches();
         local.launchesRemoved = true;
         return;
       case "restore-prompt":
@@ -662,7 +663,7 @@ export function orphanedOnRelease(claim: SpawnClaim, releases: DurableClaimRelea
     case "roster-entry":
     case "grant-injection":
     case "witness-run":
-    case "emission-launches":
+    case "staged-launches":
     case "request-attempt":
       return null;
   }

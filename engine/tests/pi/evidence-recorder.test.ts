@@ -52,6 +52,7 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { IMPLEMENTER_TYPE, agentIdOf, agentTypeOf, sessionIdOf } from "../fixtures/machine-identities";
 import { inMemorySessionRegistry } from "../machine/fake-session-registry";
 import { inertEmissionLaunchBridge } from "../fixtures/held-spawn-batch";
+import { FIXTURE_ADMISSION_REVISION } from "../fixtures/emission-launch-port";
 import { recordingDurableReleases } from "../fixtures/recording-durable-releases";
 import { reservePiSpawnLifecycle, type PiSpawnLifecyclePorts } from "../../../pi/spawn-lifecycle";
 import { createPiParentSessions } from "../../../pi/spawn-reservation";
@@ -426,7 +427,7 @@ describe("spawn reservation mints the grant's evidence ledger address", () => {
     emissionLaunchBridge: inertEmissionLaunchBridge,
     reviewWitnesses: createTrustedReviewWitnesses(),
     durableClaimReleases: recordingDurableReleases().durableClaimReleases,
-    runtimeRevision: "r".repeat(64),
+    admissionRevision: FIXTURE_ADMISSION_REVISION,
     graphExists: () => false,
     enterGuard: () => undefined,
   });

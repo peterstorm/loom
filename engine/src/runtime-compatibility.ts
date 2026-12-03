@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { compareStrings } from "./core/ordering";
+import type { CheckoutObservation } from "./core/checkout-move";
+import { engineRevisionOf } from "./core/engine-revision-pin";
 
 /**
  * Runtime identity published by the in-memory Pi extension and required by
@@ -125,6 +127,23 @@ export function captureLoomRuntimeIdentityAt(
 /** Capture the mutable checkout bytes that one process is about to load/use. */
 export function captureLoomRuntimeIdentity(rawPackageRoot: string): LoomRuntimeIdentity {
   return captureLoomRuntimeIdentityAt(rawPackageRoot, STRICT_RUNTIME_WRITE_BOUNDARY);
+}
+
+/**
+ * The revision a process loading the checkout now would run, as the child
+ * dispatch guard reads it (`judgeChildDispatch`): a checkout that cannot be
+ * hashed (a file missing or unreadable mid-move) is observed as unreadable,
+ * never thrown, so the guard refuses rather than crashes.
+ */
+export function observeLoomCheckout(rawPackageRoot: string): CheckoutObservation {
+  try {
+    return Object.freeze({
+      kind: "observed" as const,
+      revision: engineRevisionOf(captureLoomRuntimeIdentity(rawPackageRoot).revision),
+    });
+  } catch (error) {
+    return Object.freeze({ kind: "unreadable" as const, cause: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 export type RuntimeCompatibility =

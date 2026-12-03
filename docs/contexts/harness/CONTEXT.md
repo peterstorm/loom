@@ -30,6 +30,14 @@ _Avoid_: Prompt metadata, spawn args, transcript filename
 A content-addressed identity over Loom's extension, engine, and runtime package bytes. Pi captures it when the extension loads; every fresh Pi-launched CLI mutator must present the same identity before changing a TaskGraph or Run Directory.
 _Avoid_: Package version, schema version, commit hash, current checkout
 
+**Admission Revision**:
+The **Runtime Revision** a Pi spawn batch was admitted at: the extension's loaded revision when the batch's Spawn Admission allowed it, recorded as a typed field on the staged batch. Every child of the batch is dispatched only while the checkout still hashes to it, and the batch's readiness checks bind it (ADR-0121).
+_Avoid_: Current revision, child revision, the loaded revision (once the checkout can have moved)
+
+**Checkout Move**:
+The one named cause a Pi batch's dispatch guard refuses its remaining children with: the checkout hashes to a revision other than the batch's **Admission Revision** (`checkout-moved`, naming both), or cannot be hashed (`checkout-unreadable`). It is sticky for the batch, which records each refused slot once. At settlement every refused slot is disposed as refused before launch, never settled or reconciled as missing, so its attempt and issued request stay retriable; the recovery is /reload, then `adopt-engine-revision` for a pinned graph (ADR-0121).
+_Avoid_: Revision drift (for the batch-level cause), absent or unusable result, readiness failure
+
 **Engine Store**:
 The directory holding one Materialized Engine per Runtime Revision: `LOOM_ENGINE_STORE`, else `$XDG_CACHE_HOME/loom/engines`, else `~/.cache/loom/engines`; `off` switches it off. Population and adoption write it, the launcher reads it, and copies no launch used for 14 days are retired (ADR-0115).
 _Avoid_: Engine cache, plugin cache, install directory
@@ -99,7 +107,7 @@ _Avoid_: cd target, directory change (as the type's name), chdir
 ### Pi session bookkeeping
 
 **Spawn Claims Ledger**:
-The record of every capability one Pi spawn batch holds (write grants, roster entries, the pointer lease, emission launches, a newly bound review run, the **Request Attempt Claims** its correlators took), released together by one rule on refusal, settlement or shutdown. It is total: a duplicate or unclaimed capability is refused, never dropped or overwritten. What fails to release stays on the parent session as cleanup debt.
+The record of every capability one Pi spawn batch holds (write grants, roster entries, the pointer lease, the staged launch batch, a newly bound review run, the **Request Attempt Claims** its correlators took), released together by one rule on refusal, settlement or shutdown. It is total: a duplicate or unclaimed capability is refused, never dropped or overwritten. What fails to release stays on the parent session as cleanup debt.
 _Avoid_: Rollback list, cleanup closure, admission state
 
 **Orphaned Spawn Claim**:
@@ -153,6 +161,7 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - An issued request attempt has at most one **Request Attempt Claim**, and only its child's result is captured; every other spawn of a live or settled attempt is a **Duplicate Spawn**
 - A **Review Request Marker** names one issued request; its expansion is that request's issued text or one named refusal
 - A Pi-launched mutating CLI process must match the extension's **Runtime Revision**
+- A Pi spawn batch has exactly one **Admission Revision**; each of its children is dispatched at that revision or refused with the batch's one **Checkout Move**
 - An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists, unless it is an adoption
 - An Agent run is bound to at most one **Guarded Skill Machine**
 - A spawn batch gets exactly one **Spawn Admission** decision

@@ -278,6 +278,12 @@ Do not repair state. The mutating CLI route compared the Runtime Revision publis
 
 A missing handshake means the Pi session predates this protocol or did not load Loom; it is also resolved by reload/restart, not by deleting fields from the TaskGraph.
 
+### Pi refuses a batch's children: checkout moved
+
+`Loom refused N of M children of this batch before launch: checkout moved: admitted at X, now Y — /reload and resume` means the plugin checkout moved while the batch was in flight. A merge or pull landed after the batch was admitted. The refused children never started, and each is named with `<agent>[i] was refused before launch by the batch's dispatch guard`. Their results were not captured or rejected, and a refused implementation attempt is released without spending retry budget. On an unpinned TaskGraph that release happens at once. On a TaskGraph pinned to the old revision, the write boundary refuses that release after the move, and it surfaces as a processing error: the attempt is not released then. Its Task's reservation is reclaimed `RESERVATION_GRACE_MS` (10 minutes) after it was taken, once no agent is active, as for any pinned-graph refusal ([ADR-0115](adr/ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md)). Run `/reload`. If the TaskGraph is pinned to the old revision, run the `adopt-engine-revision` command the message names. Then dispatch the refused children again (a refused implementation Task once its reservation has been reclaimed); their issued requests are still valid ([ADR-0121](adr/ADR-0121-a-pi-batch-dispatches-only-at-its-admission-revision.md)). `checkout unreadable` is the same refusal for a checkout that could not be hashed mid-move.
+
+A batch whose every slot came back absent or unusable for another reason is named once as a shared-infrastructure signature, with each launcher cause. Read those causes before dispatching again.
+
 ### Wave Gate full-tier lint refuses imports the branch allows
 
 Full-tier lint runs twice: `wave-gate-start` lints the Wave's files before the gate opens and refuses to start on a violation, and the reserved `loom:full-tier-lint` suite check lints them again at completion. Both fail closed.

@@ -9,7 +9,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  claimEmissionLaunches,
+  claimStagedLaunches,
   claimGrantInjection,
   claimOrCompensate,
   claimPointerLease,
@@ -91,12 +91,12 @@ const fullClaims = (): SpawnClaims => {
   claims = value(claimWriteGrant(claims, { slot: 0, token: "token-0" }));
   claims = value(claimWriteGrant(claims, { slot: 1, token: "token-1" }));
   claims = value(claimGrantInjection(claims, { slot: 0, originalTask: "Task ID: T1" }));
-  return claimEmissionLaunches(claims);
+  return claimStagedLaunches(claims);
 };
 
 type Port = keyof SpawnClaimReleasePorts;
 const PORTS = [
-  "removeEmissionLaunches", "revokeGrant", "restorePrompt", "withdrawAttemptClaim", "retractWitnessRun", "removeRosterEntry",
+  "removeStagedLaunches", "revokeGrant", "restorePrompt", "withdrawAttemptClaim", "retractWitnessRun", "removeRosterEntry",
   "releasePointer",
 ] as const satisfies readonly Port[];
 
@@ -107,7 +107,7 @@ const fakePorts = (failing: ReadonlySet<Port> = new Set(), pointerResult = "roll
     if (failing.has(port)) throw new Error(`${port} unavailable`);
   };
   const ports: SpawnClaimReleasePorts = {
-    removeEmissionLaunches: () => { calls.push("removeEmissionLaunches"); fail("removeEmissionLaunches"); },
+    removeStagedLaunches: () => { calls.push("removeStagedLaunches"); fail("removeStagedLaunches"); },
     revokeGrant: (token) => { calls.push(`revokeGrant:${token}`); fail("revokeGrant"); },
     restorePrompt: (slot, task) => { calls.push(`restorePrompt:${slot}:${task}`); fail("restorePrompt"); },
     retractWitnessRun: (binding) => { calls.push(`retractWitnessRun:${binding.runId}`); fail("retractWitnessRun"); },
@@ -133,7 +133,7 @@ const admissionLabel = (step: Parameters<typeof spawnRollbackStepLabel>[0]) => s
 describe("planSpawnRollback", () => {
   it("releases capabilities first, then attempt claims, the witness run, roster entries newest-first, and the pointer lease last", () => {
     expect(planSpawnRollback(fullClaims()).map(admissionLabel)).toEqual([
-      "remove emission launch capabilities for call-1",
+      "remove staged launch batch for call-1",
       "revoke write grant for spawn item 1",
       "restore child prompt for spawn item 1",
       "revoke write grant for spawn item 2",
@@ -209,10 +209,10 @@ describe("the ledger is total", () => {
   });
 
   it("never refuses staged launches: their one release owes every staging", () => {
-    const staged = value(recordSpawnClaim(NO_SPAWN_CLAIMS, { kind: "emission-launches" }));
-    const restaged = value(recordSpawnClaim(staged, { kind: "emission-launches" }));
+    const staged = value(recordSpawnClaim(NO_SPAWN_CLAIMS, { kind: "staged-launches" }));
+    const restaged = value(recordSpawnClaim(staged, { kind: "staged-launches" }));
     expect(restaged).toEqual(staged);
-    expect(planSpawnRollback(restaged)).toEqual([{ kind: "remove-emission-launches" }]);
+    expect(planSpawnRollback(restaged)).toEqual([{ kind: "remove-staged-launches" }]);
   });
 
   it("refuses an injection for a slot with no claimed grant, or one already injected", () => {
@@ -349,7 +349,7 @@ describe("claimOrCompensate", () => {
     expect(takenClaims.map(({ claim }) => planned(claim))).toEqual([["release-pointer"], ["retract-witness-run"], ["revoke-grant"]]);
     expect(planned({ kind: "roster-entry", item: rosterItem(0) })).toEqual([]);
     expect(planned({ kind: "grant-injection", rewrite: { slot: 0, originalTask: "t" } })).toEqual([]);
-    expect(planned({ kind: "emission-launches" })).toEqual(["remove-emission-launches"]);
+    expect(planned({ kind: "staged-launches" })).toEqual(["remove-staged-launches"]);
   });
 });
 
@@ -360,7 +360,7 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
     const { errors, releases } = await releaseSpawnClaims(claims, admissionLabel, ports);
     expect(errors).toEqual([]);
     expect(calls).toEqual([
-      "removeEmissionLaunches",
+      "removeStagedLaunches",
       "revokeGrant:token-0",
       "restorePrompt:0:Task ID: T1",
       "revokeGrant:token-1",
@@ -378,11 +378,11 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
 
   it("attempts every step after a failure and retains exactly what was not released", async () => {
     const claims = fullClaims();
-    const { ports, calls } = fakePorts(new Set<Port>(["removeEmissionLaunches", "revokeGrant", "removeRosterEntry"]));
+    const { ports, calls } = fakePorts(new Set<Port>(["removeStagedLaunches", "revokeGrant", "removeRosterEntry"]));
     const { errors, releases } = await releaseSpawnClaims(claims, admissionLabel, ports);
     expect(calls).toHaveLength(9);
     expect(errors).toEqual([
-      "remove emission launch capabilities for call-1: removeEmissionLaunches unavailable",
+      "remove staged launch batch for call-1: removeStagedLaunches unavailable",
       "revoke write grant for spawn item 1: revokeGrant unavailable",
       "revoke write grant for spawn item 2: revokeGrant unavailable",
       `remove active roster entry ${rosterId(1)}: removeRosterEntry unavailable`,
@@ -410,7 +410,7 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
         const claims = fullClaims();
         const { releases } = await releaseSpawnClaims(claims, admissionLabel, fakePorts(failing).ports);
         const owed = remainingSpawnClaims(claims, releases);
-        expect(owed.emissionLaunchesStaged).toBe(failing.has("removeEmissionLaunches"));
+        expect(owed.launchesStaged).toBe(failing.has("removeStagedLaunches"));
         expect(owed.grants.map(({ token }) => token)).toEqual(failing.has("revokeGrant") ? ["token-0", "token-1"] : []);
         expect(owed.promptRewrites.map(({ slot }) => slot)).toEqual(failing.has("restorePrompt") ? [0] : []);
         expect(owed.witnessRun).toBe(failing.has("retractWitnessRun") ? witnessRun : null);
@@ -519,7 +519,7 @@ describe("orphaned claims: a failed compensation's capability as session debt", 
     expect([grantOrphan, leaseOrphan].map((claim) => orphanedOnRelease(claim, released))).toEqual([null, null]);
     expect([grantOrphan, leaseOrphan].map((claim) => orphanedOnRelease(claim, unreleased))).toEqual([grantOrphan, leaseOrphan]);
     expect(orphanedOnRelease({ kind: "witness-run", binding: witnessRun }, unreleased)).toBeNull();
-    expect(orphanedOnRelease({ kind: "emission-launches" }, unreleased)).toBeNull();
+    expect(orphanedOnRelease({ kind: "staged-launches" }, unreleased)).toBeNull();
     // An attempt claim is process-local: a failed withdrawal is reported, and
     // the claim, naming a child that was never dispatched, is not session debt.
     expect(orphanedOnRelease({ kind: "request-attempt", claim: ATTEMPT }, unreleased)).toBeNull();

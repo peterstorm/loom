@@ -68,8 +68,9 @@ correlator write was idempotent for one child and silent about a second.
 - **Pi.** `recordPiSpawnCorrelators` judges each child with `judgeSpawn` before any correlator is written,
   and hands each claim to the spawn ledger as a process-local `request-attempt` claim. An admission that rolls
   back before dispatch withdraws it. A launcher's proven pre-prompt refusal withdraws it too
-  (`withdrawPiUndispatchedAttempt`), so that request stays retriable by a new tool call; a withdrawal that
-  fails is reported among the result's processing errors.
+  (`withdrawPiUndispatchedAttempt`), and so does a slot the batch's dispatch guard refused before launch
+  (ADR-0121), so that request stays retriable by a new tool call; a withdrawal that fails is reported among
+  the result's processing errors.
 - **Claude Code.** `validate-task-execution` asks `claudeDuplicateSpawnRefusal` before any veto or
   reservation, refusing the second spawn before a second child exists. Only a spawn no run issued proceeds
   unjudged: a prompt with no bound markers, markers no session binding issued (`classifyIssuingRun` answers

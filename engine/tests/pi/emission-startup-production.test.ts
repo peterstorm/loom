@@ -26,6 +26,8 @@ import { describe, expect, it, vi } from "vitest";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureLoomRuntimeIdentity } from "../../src/runtime-compatibility";
+import { engineRevisionOf } from "../../src/core/engine-revision-pin";
+import type { EngineRevision } from "../../src/types";
 import { issueEmissionBinding } from "../../src/core/emission-tool";
 import { canonicalRecord } from "../../src/core/orchestration-contract/identity";
 import {
@@ -40,7 +42,6 @@ import {
   type EmissionStartupExpectation,
   type ReadinessReport,
 } from "../../../pi/emission-readiness-gate";
-import type { PiEmissionLaunchExpectation } from "../../../pi/emission-launch-bridge";
 import type { PiEmissionReadinessRegistration } from "../../../pi/emission-readiness";
 import {
   actOnGateVerdict,
@@ -89,6 +90,7 @@ import { cellSchemaDigest, JUDGE_V1_CELL, REVIEWER_V2_CELL, type RegistryCell } 
 import {
   bridgeLaunchExpectation,
   issuedLaunchDirective,
+  type FixtureLaunch,
 } from "../fixtures/emission-launch-port";
 
 const PRODUCTION_EXTENSION_PATH = join(repoRoot, "pi", "extension.ts");
@@ -343,20 +345,20 @@ type ShippedVerifierRun = Readonly<{
  * child's binding), then the bridge's shipped `verifyReadiness` drives the
  * real child through the real-RPC readiness adapter, and the prompt is
  * delivered only on `ok: true`. The launch pins the per-run counting route;
- * the expectation's revision is the parent runtime's unless a control drifts it.
+ * the batch's Admission Revision is the parent runtime's unless a control
+ * drifts it.
  */
-const runShippedVerifier = (label: string, revision: string): Promise<ShippedVerifierRun> =>
+const runShippedVerifier = (label: string, admittedAt: EngineRevision): Promise<ShippedVerifierRun> =>
   withBarrierResources(`loom-emission-startup-t5-shipped-${label}-`, async ({ server, tmp, adopt }) => {
     const staged = bridgeLaunchExpectation(JUDGE_V1_CELL, `tool-call-shipped-${label}`, { kind: "single", index: 0 });
-    const launch: PiEmissionLaunchExpectation = Object.freeze({
+    const launch: FixtureLaunch = Object.freeze({
       ...staged,
-      revision,
       expectation: Object.freeze({
         ...staged.expectation,
         route: Object.freeze({ provider: "loom-counting", model: "loom-counting-model" }),
       }),
     });
-    const directive = issuedLaunchDirective(launch);
+    const directive = issuedLaunchDirective(launch, admittedAt);
     const rpc = adopt(await openProductionChild(`shipped-${label}`, tmp, server, directive.bindingEnv, [launch.expectation.binding.toolName]));
     // The launcher's channel check precedes the verifier: a cold child's
     // first get_state carries the startup budget.
@@ -711,7 +713,7 @@ describe(`the PRODUCTION loom child extension through the real barrier protocol 
   });
 
   it("the SHIPPED readiness verifier, driven against a real production child through the real-RPC adapter, opens the gate on the bridge's own provisioning and the first model request follows", async () => {
-    const run = await runShippedVerifier("matching", PARENT_RUNTIME_REVISION);
+    const run = await runShippedVerifier("matching", engineRevisionOf(PARENT_RUNTIME_REVISION));
     expect(run.verdict, `${run.label}; stderr: ${run.stderr}`).toEqual({ ok: true });
     expect(run.prompted).toBe(true);
     expect(run.requestCount).toBe(1);
@@ -720,9 +722,12 @@ describe(`the PRODUCTION loom child extension through the real barrier protocol 
   });
 
   it("the SHIPPED readiness verifier refuses a real production child's honest load identity against a stale expected revision, in the gate's vocabulary, with ZERO model requests", async () => {
-    const run = await runShippedVerifier("stale-revision", STALE_REVISION);
+    // A batch admitted at a revision the child's checkout no longer has: the
+    // child reports its honest load identity, and the barrier refuses it.
+    const staleAdmission = engineRevisionOf(`sha256:${"5".repeat(64)}`);
+    const run = await runShippedVerifier("stale-revision", staleAdmission);
     if (run.verdict.ok) throw new Error(`[${run.label}] the shipped verifier opened a stale-revision launch; stderr: ${run.stderr}`);
-    expect(run.verdict.reason).toContain(STALE_REVISION);
+    expect(run.verdict.reason).toContain(staleAdmission);
     expect(run.verdict.reason).toContain(EMISSION_STARTUP_REMEDIATIONS["revision-mismatch"]);
     expect(run.prompted).toBe(false);
     expect(run.requestCount).toBe(0);

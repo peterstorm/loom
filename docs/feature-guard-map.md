@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 660 src files / ~182.7k lines TS; `engine/tests/` holds 1024 TS files / ~283.9k lines (fixtures and helpers included), of which 892 test files are executed (868 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 40 modules / 13.8k lines | — |
+| `engine/` | The engine: 663 src files / ~182.9k lines TS; `engine/tests/` holds 1028 TS files / ~285.0k lines (fixtures and helpers included), of which 895 test files are executed (871 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 40 modules / 14.2k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 149 docs incl. **120 ADRs** (index test-enforced) | — |
+| `docs/` | 150 docs incl. **121 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1031,8 +1031,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **892 executed test files / ~283.9k lines** — 868 under `engine/tests/` (1024 TS files there
-  including fixtures and helpers; core 350 test files, handlers 197, pi 51,
+- **895 executed test files / ~285.0k lines** — 871 under `engine/tests/` (1028 TS files there
+  including fixtures and helpers; core 352 test files, handlers 197, pi 52,
   linter 47, orchestration 41, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1041,7 +1041,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (120 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (121 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1531,7 +1531,7 @@ task-addition-operations, and the rest of the whitelisted-helper surface
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 720 ln); spawn machinery (spawn-{claims,
+extension.ts (registration shell, 730 ln); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, preparation, reservation}, reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission
 machinery (emission-{tool,readiness,readiness-gate,readiness-protocol,
