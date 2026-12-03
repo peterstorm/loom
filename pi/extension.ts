@@ -69,7 +69,8 @@ import { realPhaseOrderDeps } from "../engine/src/handlers/pre-tool-use/validate
 import { ENGINE_RENDERED_BRIEF, parentAssembled, validateTemplateSubstitution } from "../engine/src/core/validate-template-substitution";
 import { admitPiSpawnBatch } from "../engine/src/core/spawn-admission";
 
-import { taskGraphPath, subagentDir, guardedLocations, STALE_SUBAGENT_TTL_MS, probePathFailClosed } from "../engine/src/config";
+import { taskGraphPath, subagentDir, guardedLocations, probePathFailClosed } from "../engine/src/config";
+import { SILENCE_HORIZON_MS } from "../engine/src/core/roster-liveness";
 import { sweepCutoffs, sweepStaleSessions } from "../engine/src/handlers/session-start/cleanup-stale-subagents";
 import { StateManager } from "../engine/src/state-manager";
 import { currentOrchestrationStatus } from "../engine/src/handlers/helpers/orchestration";
@@ -252,7 +253,7 @@ export const registerLoomEmissionReadiness = (pi: PiEmissionReadinessHost): PiEm
 const productionPiStartupSweeps: PiStartupSweepSource = () => Object.freeze([
   Object.freeze({
     name: "sweepStaleSessions",
-    run: (): void => { sweepStaleSessions(subagentDir(), sweepCutoffs(Date.now() - STALE_SUBAGENT_TTL_MS)); },
+    run: (): void => { sweepStaleSessions(subagentDir(), sweepCutoffs(Date.now() - SILENCE_HORIZON_MS)); },
   }),
   Object.freeze({ name: "sweepExpiredPiWriteGrants", run: (): void => sweepExpiredPiWriteGrants() }),
 ]);
@@ -574,7 +575,7 @@ export default function (
     projectSessionModelIntoEnv(ctx.model);
     // Cleanup stale subagent tracking files — the ENGINE's sweep, not a
     // per-file twin: staleness is judged per session GROUP (max mtime across
-    // the session's files), and the TTL is the shared STALE_SUBAGENT_TTL_MS,
+    // the session's files), and the TTL is the shared SILENCE_HORIZON_MS,
     // so a live session's roster/ledger can't be reaped out from under a
     // fresh `.machine` anchor.
     //

@@ -5,7 +5,7 @@
  * activity anchor, refreshed on every SESSION tool call (tool calls carry
  * no agent identity, so this is session-activity liveness, not per-agent
  * liveness — a dead subagent's binding stays fresh while the parent
- * session is active). Bindings idle past STALE_SUBAGENT_TTL_MS — i.e. the
+ * session is active). Bindings idle past SILENCE_HORIZON_MS — i.e. the
  * whole session idle that long — are treated as absent and reaped under
  * the binding lock.
  *
@@ -32,7 +32,8 @@ import {
   type MachineBinding,
   type SessionId,
 } from "../../src/machine/evidence";
-import { STALE_SUBAGENT_TTL_MS, SUBAGENT_DIR } from "../../src/config";
+import { SUBAGENT_DIR } from "../../src/config";
+import { SILENCE_HORIZON_MS } from "../../src/core/roster-liveness";
 import enforce from "../../src/handlers/pre-tool-use/enforce-phase-tools";
 import { agentIdOf, agentTypeOf, sessionIdOf } from "../fixtures/machine-identities";
 
@@ -80,7 +81,7 @@ describe("pure liveness primitives", () => {
   });
 
   it("isBindingFresh uses the LATER of bind stamp and activity anchor", () => {
-    const ttl = STALE_SUBAGENT_TTL_MS;
+    const ttl = SILENCE_HORIZON_MS;
     const now = 1_000_000_000_000;
     // exactly at TTL
     expect(isBindingFresh({ boundAtMs: now - ttl, anchorMs: now - ttl, nowMs: now, ttlMs: ttl })).toBe(true);
@@ -95,7 +96,7 @@ describe("pure liveness primitives", () => {
 describe("stale bindings are absent and reaped", () => {
   it("readBindings / soleActiveBinding ignore a binding idle past the TTL", () => {
     const s = sid("stale");
-    const staleAt = Date.now() - STALE_SUBAGENT_TTL_MS - 60_000;
+    const staleAt = Date.now() - SILENCE_HORIZON_MS - 60_000;
     writeBindingAt(s, binding("a-dead", impl), staleAt);
 
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -111,7 +112,7 @@ describe("stale bindings are absent and reaped", () => {
 
   it("refreshBindingActivity reaps a fully-stale binding file", async () => {
     const s = sid("stale");
-    const staleAt = Date.now() - STALE_SUBAGENT_TTL_MS - 60_000;
+    const staleAt = Date.now() - SILENCE_HORIZON_MS - 60_000;
     writeBindingAt(s, binding("a-dead", impl), staleAt);
 
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -129,7 +130,7 @@ describe("stale bindings are absent and reaped", () => {
     const s = sid("mixed");
     const path = machineBindingPath(s);
     mkdirSync(SUBAGENT_DIR, { recursive: true, mode: 0o700 });
-    const staleAt = Date.now() - STALE_SUBAGENT_TTL_MS - 60_000;
+    const staleAt = Date.now() - SILENCE_HORIZON_MS - 60_000;
     writeFileSync(path, `garbage-no-tab\n${formatBindingLine(binding("a-dead", impl), staleAt)}\n`);
     utimesSync(path, new Date(staleAt), new Date(staleAt));
 
@@ -179,7 +180,7 @@ describe("stale bindings are absent and reaped", () => {
     const path = machineBindingPath(s);
     mkdirSync(SUBAGENT_DIR, { recursive: true, mode: 0o700 });
     const now = Date.now();
-    const staleAt = now - STALE_SUBAGENT_TTL_MS - 60_000;
+    const staleAt = now - SILENCE_HORIZON_MS - 60_000;
     const freshAt = now - 1_000;
     const freshLine = formatBindingLine(binding("a-live", impl), freshAt);
     writeFileSync(path, `${formatBindingLine(binding("a-dead", impl), staleAt)}\n${freshLine}\n`);
@@ -203,14 +204,14 @@ describe("stale bindings are absent and reaped", () => {
     // the survivor's ORIGINAL expiry (bind stamp + TTL) but within the
     // refreshed one, the binding is still alive.
     expect(Math.abs(statSync(path).mtimeMs - now)).toBeLessThan(1_000);
-    expect(readBindings(s, freshAt + STALE_SUBAGENT_TTL_MS + 500)).toEqual([
+    expect(readBindings(s, freshAt + SILENCE_HORIZON_MS + 500)).toEqual([
       binding("a-live", impl),
     ]);
   });
 
   it("a fresh bind reaps stale leftovers and is honored as the sole binding", async () => {
     const s = sid("bind-reaps");
-    const staleAt = Date.now() - STALE_SUBAGENT_TTL_MS - 60_000;
+    const staleAt = Date.now() - SILENCE_HORIZON_MS - 60_000;
     writeBindingAt(s, binding("a-dead", impl), staleAt);
 
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -244,17 +245,17 @@ describe("fresh bindings and activity refresh", () => {
     writeBindingAt(s, binding("a-1", impl), t0);
 
     // Halfway to expiry the gate/recorder acts → anchor moves to t1.
-    const t1 = t0 + STALE_SUBAGENT_TTL_MS / 2;
+    const t1 = t0 + SILENCE_HORIZON_MS / 2;
     await refreshBindingActivity(s, t1);
 
     // Past the ORIGINAL expiry: without the refresh this binding is stale…
-    const t2 = t0 + STALE_SUBAGENT_TTL_MS + 60_000;
+    const t2 = t0 + SILENCE_HORIZON_MS + 60_000;
     expect(readBindings(s, t2)).toEqual([binding("a-1", impl)]); // …but the t1 activity keeps it alive
 
     // And past the REFRESHED expiry it is gone.
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      const t3 = t1 + STALE_SUBAGENT_TTL_MS + 60_000;
+      const t3 = t1 + SILENCE_HORIZON_MS + 60_000;
       expect(readBindings(s, t3)).toEqual([]);
     } finally {
       stderrSpy.mockRestore();
@@ -265,7 +266,7 @@ describe("fresh bindings and activity refresh", () => {
 describe("gate behavior for expired bindings", () => {
   it("a stale binding no longer gates the session: passthrough + reap, not fail-closed", async () => {
     const s = sid("gate-stale");
-    const staleAt = Date.now() - STALE_SUBAGENT_TTL_MS - 60_000;
+    const staleAt = Date.now() - SILENCE_HORIZON_MS - 60_000;
     writeBindingAt(s, binding("a-dead", impl), staleAt);
 
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

@@ -30,8 +30,8 @@ export const fsSessionRegistry: SessionRegistry = {
     await bindMachineAgent(sessionId, agentType, agentId);
   },
   unbind: unbindMachineAgent,
-  markActive: async (sessionId, agentId) => {
-    await markAgentActive(sessionId, agentId);
+  markActive: async (sessionId, agentId, host) => {
+    await markAgentActive(sessionId, agentId, null, host ?? null);
   },
   removeActive: removeActiveAgent,
   countActiveAgents,

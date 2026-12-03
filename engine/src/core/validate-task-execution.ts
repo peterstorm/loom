@@ -27,6 +27,8 @@ import {
   type ImplementationAttemptContext,
 } from "./implementation-retry";
 import { installSkeletonRecords } from "./skeleton/records";
+import { describeReservationLiveness, reclaimableFrom, type ReservationLiveness } from "./reservation-liveness";
+import type { ReclaimReason } from "./reclaim-reason";
 import type { PathSkeletonOutcome, SkeletonRecord } from "./skeleton/types";
 
 export interface ValidateTaskExecutionInput {
@@ -179,116 +181,6 @@ export type ImplementationTaskBindings =
 
 export type ExecutionBatchMode = "parallel" | "sequential";
 
-/**
- * When the shell observed roster liveness for reservation recovery.
- *
- * The ordinary handler probes at registration time. Pi must instead observe
- * immediately before it adds the prospective batch's own roster rows; those
- * rows are lifecycle bookkeeping, not evidence that an older reservation is
- * still served. The pre-roster arm is deliberately limited to timestamped
- * reservations minted by the current protocol, so this is not a migration path
- * for timestamp-less legacy graphs.
- */
-export type TaskExecutionRosterObservation =
-  | Readonly<{ kind: "at-registration"; anyActiveForGraph: boolean }>
-  | Readonly<{ kind: "pre-roster-current-protocol"; anyActiveForGraph: boolean }>;
-
-/**
- * How long a committed reservation is shielded from reclamation.
- *
- * A reservation is committed at PreToolUse; the agent's roster mark is written
- * later, at SubagentStart. Between those two points a LIVE reservation is
- * indistinguishable from one STRANDED by a vetoed spawn — both are `pending`
- * with no active agent for the graph — so reclamation must wait out that
- * window. The grace is a deliberately conservative fixed bound relative to
- * normal dispatch/queue latency; the transport exposes no enforceable upper
- * latency guarantee, so an exceptionally delayed unrostered spawn can outlive
- * it. Claude Code's reservation hook runs every sibling spawn veto before it
- * reserves, so a vetoed spawn no longer strands one there; a reservation can
- * still be stranded by a spawn that passed every hook but never started, or by
- * a veto outside that composition, and it ages past the window and is
- * reclaimed on the first spawn attempt after it.
- * A long-RUNNING task is protected independently: its agent is roster-active,
- * so `anyActive` shields it regardless of age.
- */
-export const RESERVATION_GRACE_MS = 10 * 60_000;
-
-/**
- * Pure reclamation policy: which committed reservations are eligible under
- * the bounded grace assumption, given the roster fact the shell already
- * resolved (`anyActive`) and the current clock. Eligibility requires ALL:
- * its task is not `completed`; no agent is active for this graph; and it has
- * aged past `graceMs`. A reservation whose `reserved_at` is missing or
- * unparseable predates the timestamp (or is corrupt) and stays eligible so
- * legacy stranded entries still recover immediately. This is an
- * availability-biased compatibility exception that releases uncertain
- * ownership; only timestamped reservations observe the grace period.
- *
- * Status is deliberately NOT narrowed to `pending`. A spawn vetoed by a
- * sibling PreToolUse gate strands its reservation whatever the task's status
- * was, and re-spawning against an `implemented` or `failed` task is exactly
- * what wave remediation does — so restricting recovery to `pending` left those
- * strandings with no in-band recovery path at all. Liveness is protected by
- * the two guards that do not depend on status: `anyActive` (fails closed, so
- * any live agent or unreadable roster reclaims nothing) and `graceMs` (shields
- * a reservation whose agent has not yet written its SubagentStart roster
- * mark). `completed` is excluded because such a task can never be re-executed.
- *
- * Keeping this pure (the fs `anyActive` read is hoisted to the shell) lets the
- * locked registration re-derive staleness against the graph held under the
- * lock: once one spawn commits a reservation with a fresh `reserved_at`, a
- * racing sibling's locked re-check sees it as young and refuses to reclaim it,
- * closing the double-registration window.
- */
-export function staleReservationsFromState(
-  state: TaskGraph,
-  anyActive: boolean,
-  nowMs: number,
-  graceMs: number = RESERVATION_GRACE_MS,
-): ReadonlySet<string> {
-  const reserved = state.executing_tasks ?? [];
-  if (reserved.length === 0 || anyActive) return new Set();
-  return new Set(
-    reserved.filter((taskId) => {
-      const task = state.tasks.find((candidate) => candidate.id === taskId);
-      // Parsed TaskGraph authority guarantees this lookup. A fabricated or
-      // pre-parse orphan is not migration authority and therefore stays closed.
-      if (task === undefined) return false;
-      if (task.status === "completed") return false;
-      const reservedAt = task.reserved_at === undefined ? Number.NaN : Date.parse(task.reserved_at);
-      if (Number.isNaN(reservedAt)) return true; // legacy / corrupt timestamp → eligible
-      return nowMs - reservedAt > graceMs;
-    }),
-  );
-}
-
-/**
- * Project stale reservations from the shell's typed roster observation.
- *
- * Registration-time probes retain the established recovery policy. Pi's
- * pre-roster observation admits only timestamped current-protocol reservations;
- * missing/unparseable timestamps remain untouched rather than
- * becoming eligible merely because Pi changed when it sampled its own roster.
- */
-export function staleReservationsForRosterObservation(
-  state: TaskGraph,
-  observation: TaskExecutionRosterObservation,
-  nowMs: number,
-  graceMs: number = RESERVATION_GRACE_MS,
-): ReadonlySet<string> {
-  const stale = staleReservationsFromState(
-    state,
-    observation.anyActiveForGraph,
-    nowMs,
-    graceMs,
-  );
-  if (observation.kind === "at-registration") return stale;
-  return new Set([...stale].filter((taskId) => {
-    const task = state.tasks.find((candidate) => candidate.id === taskId);
-    return task?.reserved_at !== undefined && !Number.isNaN(Date.parse(task.reserved_at));
-  }));
-}
-
 /** A directory artifact overlaps every artifact it covers, in either direction. */
 function declaredPathOverlap(left: Task, right: Task): string | undefined {
   return (left.file_list ?? []).find((path) => (right.file_list ?? []).some((other) =>
@@ -296,34 +188,37 @@ function declaredPathOverlap(left: Task, right: Task): string | undefined {
 }
 
 /**
- * Pure ownership invariant for one execution reservation. Non-reclaimable
- * reservations own their declared paths until exact cleanup or policy-authorized
- * reclamation. One reservation captures all task baselines before dispatch, so even sequential siblings must be disjoint;
- * path handoff requires separate calls so each task gets a fresh baseline.
+ * Pure ownership invariant for one execution reservation. A reservation owns
+ * its declared paths until exact cleanup or reclamation. One reservation
+ * captures all task baselines before dispatch, so even sequential siblings must
+ * be disjoint; path handoff requires separate calls so each task gets a fresh
+ * baseline.
  *
- * `staleReservations` names reservations the bounded policy permits reclaiming;
- * it does not prove process death, because transport start latency has no hard
- * upper bound. The reservation is committed during PreToolUse, before the
- * sibling PreToolUse gates have voted, so a spawn any one of them then denies
- * leaves an entry in `executing_tasks` that no SubagentStop will ever clear —
- * permanently deadlocking the task and every task sharing a declared path with it.
- * Releasing those entries keeps recovery bounded under that operational
- * assumption without weakening the fail-closed preconditions: unreadable or
- * positive roster liveness makes no reservation eligible, and an ineligible
- * reservation still owns its paths.
+ * `reservations` is the Reservation Liveness of each held reservation
+ * (`reservation-liveness.ts`, ADR-0123); only one proven gone, of a Task not
+ * completed, is reclaimable and owns nothing. A reservation is committed
+ * during PreToolUse, so a spawn the harness refuses after it, or an agent that
+ * dies without a settled SubagentStop, leaves an entry in `executing_tasks`
+ * that nothing else will ever clear. A held reservation's refusal names why it
+ * is held, so the operator knows whether to wait or what will release it.
  */
 export function taskExecutionOwnershipError(
   state: TaskGraph,
   taskIds: readonly string[],
   mode: ExecutionBatchMode,
-  staleReservations: ReadonlySet<string> = new Set(),
+  reservations: ReadonlyMap<string, ReservationLiveness> = new Map(),
 ): string | null {
   const requested = new Set(taskIds);
+  const reclaimable = reclaimableFrom(state, reservations);
   const active = new Set(
-    (state.executing_tasks ?? []).filter((taskId) => !staleReservations.has(taskId)),
+    (state.executing_tasks ?? []).filter((taskId) => !reclaimable.has(taskId)),
   );
   for (const taskId of taskIds) {
-    if (active.has(taskId)) return `Task ${taskId} is already executing.`;
+    if (!active.has(taskId)) continue;
+    const held = reservations.get(taskId);
+    return held === undefined
+      ? `Task ${taskId} is already executing.`
+      : `Task ${taskId} is already executing: its reservation is held because ${describeReservationLiveness(held)}.`;
   }
 
   const requestedTasks = taskIds.flatMap((taskId) => {
@@ -470,19 +365,20 @@ export function createTaskExecutionAuthorityBatch(
   return { ok: true, plans: Object.freeze(plans), skeletonRecords: skeletons.records };
 }
 
-/** A stale reservation proven by the exact attempt authority it holds now:
- *  every executing Task carries one (the State File refuses any other). The
- *  authority names its Task, so a proof cannot name two. */
-export type ProvenStaleReservation = Readonly<{ authority: ImplementationAttemptAuthority }>;
+/** A reclaimable reservation proven by the exact attempt authority it holds
+ *  now, with why it is released: every executing Task carries one authority
+ *  (the State File refuses any other). The authority names its Task, so a
+ *  proof cannot name two. */
+export type ProvenStaleReservation = Readonly<{ authority: ImplementationAttemptAuthority; reason: ReclaimReason }>;
 
-/** Lift Task-id staleness into the exact reservation identities held now. */
+/** Lift Task-id reclaimability into the exact reservation identities held now. */
 export function proveStaleReservations(
   state: TaskGraph,
-  staleTaskIds: ReadonlySet<string>,
+  reclaimable: ReadonlyMap<string, ReclaimReason>,
 ): readonly ProvenStaleReservation[] {
-  return Object.freeze([...staleTaskIds].flatMap((taskId): readonly ProvenStaleReservation[] => {
+  return Object.freeze([...reclaimable].flatMap(([taskId, reason]): readonly ProvenStaleReservation[] => {
     const authority = state.tasks.find((candidate) => candidate.id === taskId)?.active_implementation_attempt;
-    return authority === undefined ? [] : [Object.freeze({ authority })];
+    return authority === undefined ? [] : [Object.freeze({ authority, reason })];
   }));
 }
 
@@ -520,13 +416,13 @@ function canPreserveReclaimedEvidence(
     baselineMatchesAuthority(replacement.baselines.repositoryObservation, proof.authority.dirtySetBaselineDigest);
 }
 
-function invalidateReclaimedEvidence(task: Task): Task {
+function invalidateReclaimedEvidence(task: Task, reason: ReclaimReason): Task {
   const invalidated = {
     ...invalidateTaskReview(task),
     test_result: undefined,
     test_evidence: undefined,
     new_test_observation: undefined,
-    failure_reason: "infrastructure-blocked: reservation-reclaimed",
+    failure_reason: `infrastructure-blocked: reservation-reclaimed (${reason})`,
   };
   return { ...invalidated, status: "pending", proof: task.proof, revalidation_required: true };
 }
@@ -540,7 +436,7 @@ function reclaimTaskAttempt(
   const proof = stale.find((candidate) => candidate.authority.taskId === task.id);
   if (proof === undefined) return task;
   if (task.active_implementation_attempt?.authorityDigest !== proof.authority.authorityDigest) return task;
-  const receipt = createReclaimedImplementationAttemptReceipt(proof.authority, reclaimedAt);
+  const receipt = createReclaimedImplementationAttemptReceipt(proof.authority, reclaimedAt, proof.reason);
   // The authority came from loaded State, so it re-parses unless that State is
   // corrupt. Returning the Task unchanged would then write it still reserved
   // yet dropped from executing_tasks, so the whole update is refused instead.
@@ -563,7 +459,7 @@ function reclaimTaskAttempt(
     reserved_at: undefined,
     implementation_attempt_history: archived,
   };
-  return invalidateEvidence ? invalidateReclaimedEvidence(reclaimed) : reclaimed;
+  return invalidateEvidence ? invalidateReclaimedEvidence(reclaimed, proof.reason) : reclaimed;
 }
 
 /** Install a prevalidated batch and retire only exact stale identities. The
@@ -648,7 +544,7 @@ export function rollbackTaskExecutionAuthorityBatch(
   authorities: readonly ImplementationAttemptAuthority[],
   rolledBackAt: IsoInstant,
 ): TaskGraph {
-  const stale = authorities.map((authority): ProvenStaleReservation => Object.freeze({ authority }));
+  const stale = authorities.map((authority): ProvenStaleReservation => Object.freeze({ authority, reason: "spawn-withdrawn" }));
   const exact = exactStaleTaskIds(state, stale);
   if (exact.size === 0) return state;
   return {
@@ -670,7 +566,7 @@ export function taskExecutionRegistrationError(
   expectedTaskIds: readonly string[],
   mode: ExecutionBatchMode,
   baselines: TaskExecutionBaselines,
-  staleReservations: ReadonlySet<string> = new Set(),
+  reservations: ReadonlyMap<string, ReservationLiveness> = new Map(),
   authorityPlans?: readonly TaskExecutionAuthorityPlan[],
 ): string | null {
   const rebound = parseImplementationTaskBindings(current, inputs);
@@ -678,10 +574,10 @@ export function taskExecutionRegistrationError(
   if (!samePaths(rebound.taskIds, expectedTaskIds)) {
     return "Implementation task bindings changed before execution registration.";
   }
-  // Same stale set as preflight: if the locked re-check re-applied a released
-  // reservation the two would disagree and the spawn would block under lock
-  // after passing preflight.
-  const ownership = taskExecutionOwnershipError(current, expectedTaskIds, mode, staleReservations);
+  // Judged by the same observation as preflight: if the locked re-check held
+  // a reservation preflight released, the spawn would block under lock after
+  // passing preflight.
+  const ownership = taskExecutionOwnershipError(current, expectedTaskIds, mode, reservations);
   if (ownership !== null) return ownership;
   for (const [taskIndex, taskId] of expectedTaskIds.entries()) {
     const decision = taskExecutionDecision(current, taskId, expectedTaskIds);

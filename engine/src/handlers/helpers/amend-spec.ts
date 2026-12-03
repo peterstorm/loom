@@ -13,11 +13,10 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { HookHandler } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { isFlagToken } from "../../core/cli-flag-token";
 import { amendSpec, type SpecAmendmentOutcome } from "../../core/spec-amendment";
 import { observeSpecIndex, projectSpecBytes } from "../../orchestration/spec-index-observation";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 export const AMEND_SPEC_USAGE = "Usage: helper amend-spec --from <path to the proposed spec> --reason <why the spec changes>";
 
@@ -66,7 +65,7 @@ function writeAtomically(path: string, bytes: Buffer): void {
   }
 }
 
-export function createAmendSpecHandler(subagentActive: SubagentActivity = anyActiveSubagent): HookHandler {
+export function createAmendSpecHandler(subagentActive: SubagentActivity = graphSubagentActivity): HookHandler {
   return async (_stdin, args) => {
     const parsed = parseAmendSpecArgs(args);
     if (!parsed.ok) return { kind: "error", message: `amend-spec: ${parsed.error}` };

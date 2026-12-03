@@ -374,7 +374,7 @@ describe("modern implementation attempt registration", () => {
       ["T1"],
       "parallel",
       baselines,
-      new Set(),
+      new Map(),
       batch.plans,
     )).toBe("Task T1 implementation authority changed before execution registration.");
   });
@@ -438,7 +438,7 @@ describe("modern implementation attempt registration", () => {
         reservationId: old.value.reservationId,
         transition: "infrastructure-blocked",
         consumesSemanticAttempt: false,
-        failureKinds: ["reservation-reclaimed"],
+        failureKinds: ["reclaim-reason:unclaimed", "reservation-reclaimed"],
       }),
     ]);
   });
@@ -518,7 +518,7 @@ describe("modern implementation attempt registration", () => {
       revalidation_required: true,
       review_status: "pending",
       review_generation: 5,
-      failure_reason: "infrastructure-blocked: reservation-reclaimed",
+      failure_reason: "infrastructure-blocked: reservation-reclaimed (unclaimed)",
     });
     expect(stored.tasks[0]).not.toHaveProperty("test_result");
     expect(stored.tasks[0]).not.toHaveProperty("test_evidence");
@@ -537,7 +537,7 @@ describe("modern implementation attempt registration", () => {
     });
     expect(stored.tasks[0]?.implementation_attempt_history).toContainEqual(expect.objectContaining({
       authorityDigest: old.value.authorityDigest,
-      failureKinds: ["reservation-reclaimed"],
+      failureKinds: ["reclaim-reason:unclaimed", "reservation-reclaimed"],
     }));
   });
 
@@ -622,7 +622,7 @@ describe("modern implementation attempt registration", () => {
 
     expect(() => rollbackTaskExecutionAuthorityBatch(held, [corrupt], instant.value))
       .toThrow(/Cannot reclaim the implementation attempt of T1: .*authorityDigest does not match/);
-    expect(() => applyTaskExecutionAuthorityBatch(held, [], proveStaleReservations(held, new Set(["T1"])), instant.value))
+    expect(() => applyTaskExecutionAuthorityBatch(held, [], proveStaleReservations(held, new Map([["T1", "unclaimed"]])), instant.value))
       .toThrow(/Cannot reclaim the implementation attempt of T1/);
   });
 

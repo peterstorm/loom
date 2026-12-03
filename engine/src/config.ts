@@ -313,16 +313,8 @@ export const PERSISTENT_SUBAGENT_DIR_ENTRIES: ReadonlySet<string> =
   frozenSet(Object.values(PERSISTENT_SUBAGENT_STORES).map((store) => store.entry));
 
 /**
- * One TTL for every liveness judgment about subagent tracking files: the
- * SessionStart sweep deletes files whose mtime is older than this, and the
- * machine-binding reader treats bindings whose last activity (bind stamp or
- * binding-file mtime, whichever is later) exceeds it as absent. A single
- * constant keeps the two mechanisms from drifting apart.
- */
-export const STALE_SUBAGENT_TTL_MS = 60 * 60_000;
-
-/**
- * How much longer than `STALE_SUBAGENT_TTL_MS` an idle session survives the
+ * How much longer than `SILENCE_HORIZON_MS` (core/roster-liveness.ts, the
+ * one session-idle TTL) an idle session survives the
  * SessionStart sweep while a run its Session Run Binding names is still open
  * (`core/run-liveness.ts`). The bound exists because some runs never prove
  * their end in a file the sweep reads (a panel finishes in its journal; a

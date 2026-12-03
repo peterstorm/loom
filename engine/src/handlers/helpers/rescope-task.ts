@@ -14,7 +14,6 @@
  */
 
 import { observeTaskGraphProjectBoundary, taskGraphPath } from "../../config";
-import { anyActiveSubagent } from "../../machine/ledger";
 import {
   parseTaskRescopeArgs,
   rescopeBaselineDuty,
@@ -28,7 +27,7 @@ import type { HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
 import { resolveBaseDirectory } from "../../utils/no-follow-fs";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "task re-scope";
 
@@ -59,7 +58,7 @@ function outcomeMessage(outcome: TaskRescope): string {
 
 /** The operation over an injected subagent probe and baseline reader; production uses the ledger and Git. */
 export function createRescopeTaskOperation(
-  subagentActive: SubagentActivity = anyActiveSubagent,
+  subagentActive: SubagentActivity = graphSubagentActivity,
   readBaselines: BaselineReader = readAtRevision,
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {

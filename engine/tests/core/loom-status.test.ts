@@ -20,7 +20,7 @@ import { renameSync, symlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AcceptanceContract } from "../../src/core/acceptance-contract";
-import { classifyImplementationWindow, type ImplementationReservationStatusObservation } from "../../src/core/implementation-window";
+import { classifyImplementationWindow } from "../../src/core/implementation-window";
 import { deriveLoomStatusFromParsedGraph, renderLoomStatusHuman, renderLoomStatusJson } from "../../src/core/loom-status";
 import { knownSkeletonOutcomes } from "../fixtures/known-skeleton-outcomes";
 import { productionFiles } from "../../src/core/skeleton/graph-view";
@@ -50,6 +50,8 @@ import {
   TS_TYPES_TEXT,
 } from "../fixtures/skeleton-repo";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
+import { graphObservedAt } from "../fixtures/graph-agents";
+import { type GraphAgentsObservation } from "../../src/core/reservation-liveness";
 
 afterEach(cleanupSkeletonRepos);
 
@@ -297,7 +299,7 @@ describe("renderSkeletonStatus", () => {
 // ---------------------------------------------------------------------------
 
 const NOW = Date.parse("2026-11-06T12:00:00.000Z");
-const observed: ImplementationReservationStatusObservation = { kind: "observed", observedAtMs: NOW, anyActiveForGraph: false };
+const observed: GraphAgentsObservation = graphObservedAt(NOW);
 const WINDOW_GRAPH: TaskGraph = graphFixture([task("T1", 1, ["src/a.ts"]), task("T2", 1, ["src/b.ts"])]);
 
 describe("classifyImplementationWindow: skeleton-bindings-unresolved", () => {

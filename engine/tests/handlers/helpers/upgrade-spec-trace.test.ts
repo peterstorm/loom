@@ -14,7 +14,7 @@ import { installWaveGateRegistration } from "../../../src/core/wave-gate-registr
 import { waveGateAuthorityDigest } from "../../../src/core/wave-review-authority";
 import { capturedSpecCheck } from "../../../src/core/spec-check";
 import { findingId } from "../../fixtures/finding-id";
-import { appearsUnderTheLock } from "../../fixtures/subagent-activity";
+import { FAKE_HOLDERS, appearsUnderTheLock, heldActivity } from "../../fixtures/subagent-activity";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 
 const cleanup: string[] = [];
@@ -274,9 +274,9 @@ describe("upgrade-spec-trace helper", () => {
   it("refuses while a subagent is active, and re-checks under the lock without writing when one appeared", async () => {
     const { statePath } = fixture();
     const before = readFileSync(statePath, "utf8");
-    expect(await createUpgradeSpecTraceHandler(() => true)(JSON.stringify(input), [])).toEqual({
+    expect(await createUpgradeSpecTraceHandler(heldActivity)(JSON.stringify(input), [])).toEqual({
       kind: "error",
-      message: "Spec trace upgrade refused while a subagent is active for this TaskGraph; wait for the exact roster to settle and retry",
+      message: `Spec trace upgrade refused while a subagent is active for this TaskGraph (${FAKE_HOLDERS}); wait for the exact roster to settle and retry`,
     });
     const subagent = appearsUnderTheLock();
     const raced = await createUpgradeSpecTraceHandler(subagent.probe)(JSON.stringify(input), []);
@@ -497,8 +497,8 @@ describe("upgrade-spec-trace helper", () => {
   });
 
   /** Ambient roster in its own owned temp dir: non-empty .active plus an
-   *  empty (malformed) .task_graph pointer, so observeAnyActiveSubagent
-   *  returns `unavailable` and the adapter fails closed. */
+   *  empty (malformed) .task_graph pointer, so the rosters cannot be
+   *  observed and observeGraphActivity holds the graph (fail closed). */
   function malformedAmbientRoster(): string {
     const ambient = canonicalTempDir("loom-upgrade-spec-trace-ambient-");
     cleanup.push(ambient);

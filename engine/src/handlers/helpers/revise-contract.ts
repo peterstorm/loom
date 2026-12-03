@@ -20,17 +20,16 @@ import { dirname, resolve } from "node:path";
 import type { HookHandler } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { parseContractRevisionArgs, reviseAcceptanceContract, revisionOutcomeMessage } from "../../core/contract-revision";
 import { observeAcceptanceContracts } from "../../orchestration/frozen-path-observation";
 import { refreshRevisedSkeletons } from "../../orchestration/skeleton-revision";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 import { describeCause } from "../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot } from "../../utils/workspace-digest";
 
 const OPERATION = "Contract Revision";
 
-export function createReviseContractHandler(subagentActive: SubagentActivity = anyActiveSubagent): HookHandler {
+export function createReviseContractHandler(subagentActive: SubagentActivity = graphSubagentActivity): HookHandler {
   return async (_stdin, args) => {
     const request = parseContractRevisionArgs(args);
     if (!request.ok) return { kind: "error", message: request.error };

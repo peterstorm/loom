@@ -108,7 +108,7 @@ missing-slot rejection names what the launcher left at its slot.**
 - Each child of a staged batch costs one runtime-domain hash in the parent. A refused batch hashes nothing more.
 - A refused implementation slot settles through the TaskGraph write boundary. On a graph pinned to the admitted
   revision, ADR-0115 refuses that write after the move. The refusal is a processing error, and ADR-0115's recovery
-  applies: adopt, the reservation is reclaimed after `RESERVATION_GRACE_MS`, and the Task is dispatched again. In no
+  applies: adopt, the reservation is reclaimed once its agent is proven gone ([ADR-0123](ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md)), and the Task is dispatched again. In no
   case is the attempt terminally rejected.
 - **Residual race, accepted.** Some windows stay open:
   - The child reads the checkout a few milliseconds after the dispatch check. If the checkout moves inside that

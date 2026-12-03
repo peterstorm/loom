@@ -100,6 +100,8 @@ import {
 } from "../../src/state-manager";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
+import { graphObservedAt, heldAuthority, LIVE_UNBOUND_IMPLEMENTER } from "../fixtures/graph-agents";
+import { RESERVATION_START_WINDOW_MS } from "../../src/core/reservation-liveness";
 
 const gateCheckMessage = (check: GateCheck): string => (check.passed ? check.summary : check.reason);
 
@@ -1239,27 +1241,19 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
       });
       const legacyStatus = deriveLoomStatusFromParsedGraph({ ok: true, value: legacy }, {
         ...statusDeps,
-        implementationReservations: {
-          kind: "observed",
-          observedAtMs: Date.now(),
-          anyActiveForGraph: false,
-        },
+        implementationReservations: graphObservedAt(Date.now()),
       });
       expect(Object.values(legacyStatus.facts).every(({ kind }) => kind === "unavailable")).toBe(true);
       expect(legacyStatus.next.reasons[0]?.message).toContain("timestamp-less legacy implementation authority");
     });
 
-    it("re-dispatches only policy-expired reservations when roster observation proves no active Agent", () => {
-      const activeAuthority = value(createImplementationAttemptAuthority({
-        taskId: "T1",
-        wave: 1,
-        semanticAttempt: 1,
+    it("re-dispatches a reservation only once no agent that may serve it is live", () => {
+      const activeAuthority = heldAuthority("T1", "2026-09-01T00:00:00.000Z", {
         reservationId: "status-expired-attempt",
         headSha: "a".repeat(40),
-        reservedAt: "2026-09-01T00:00:00.000Z",
-        taskScopeBaseline: [],
-        dirtySetBaseline: [],
-      }));
+      });
+      /** A minute past the reservation's start window: unclaimed, it is reclaimable unless an agent may serve it. */
+      const pastStartWindow = Date.parse(activeAuthority.reservedAt) + RESERVATION_START_WINDOW_MS + 60_000;
       const graph = unstarted({
         executing_tasks: ["T1"],
         tasks: [{
@@ -1270,11 +1264,7 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
       });
       const expired = {
         ...statusDeps,
-        implementationReservations: {
-          kind: "observed" as const,
-          observedAtMs: Date.parse(activeAuthority.reservedAt) + 11 * 60_000,
-          anyActiveForGraph: false,
-        },
+        implementationReservations: graphObservedAt(pastStartWindow),
       };
       expect(deriveLoomStatusFromParsedGraph({ ok: true, value: graph }, expired).next.action).toMatchObject({
         diagnostic: {
@@ -1287,7 +1277,7 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
 
       const live = {
         ...expired,
-        implementationReservations: { ...expired.implementationReservations, anyActiveForGraph: true },
+        implementationReservations: graphObservedAt(pastStartWindow, LIVE_UNBOUND_IMPLEMENTER),
       };
       expect(deriveLoomStatusFromParsedGraph({ ok: true, value: graph }, live).next.action).toMatchObject({
         diagnostic: { recovery: { kind: "await-wave-implementation", activeTaskIds: ["T1"] } },

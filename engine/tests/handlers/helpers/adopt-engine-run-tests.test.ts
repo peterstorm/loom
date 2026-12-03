@@ -13,6 +13,7 @@ import { StateManager } from "../../../src/state-manager";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { mutationManifest } from "../../fixtures/task-mutation";
+import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 
 const savedStatePath = process.env.LOOM_STATE_PATH;
 const temporary: string[] = [];
@@ -48,7 +49,7 @@ describe("adopt-engine-run-tests: what it refuses without touching state", () =>
     const statePath = graph();
     const before = readFileSync(statePath, "utf8");
     quiet();
-    const result = await createAdoptEngineRunTestsOperation(() => false)(args);
+    const result = await createAdoptEngineRunTestsOperation(quiescentActivity)(args);
     expect(result).toMatchObject({ kind: "error", message: expect.stringMatching(message) });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
@@ -56,16 +57,15 @@ describe("adopt-engine-run-tests: what it refuses without touching state", () =>
   it("refuses while a subagent is active for the TaskGraph", async () => {
     const statePath = graph();
     const before = readFileSync(statePath, "utf8");
-    const result = await createAdoptEngineRunTestsOperation(() => true)(["--reason", "mocha runner"]);
+    const result = await createAdoptEngineRunTestsOperation(heldActivity)(["--reason", "mocha runner"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("refused while a subagent is active") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
   it("refuses when a subagent becomes active before the commit", async () => {
     const statePath = graph();
-    let calls = 0;
     quiet();
-    const result = await createAdoptEngineRunTestsOperation(() => ++calls > 1)(["--reason", "mocha runner"]);
+    const result = await createAdoptEngineRunTestsOperation(appearsUnderTheLock().probe)(["--reason", "mocha runner"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("refused without changing state") });
     expect(new StateManager(statePath).load().test_evidence).toBeUndefined();
   });
@@ -75,7 +75,7 @@ describe("adopt-engine-run-tests: the adoption", () => {
   it("persists the mode with the operator's reason, and a repeat changes nothing", async () => {
     const statePath = graph();
     quiet();
-    const adopt = createAdoptEngineRunTestsOperation(() => false);
+    const adopt = createAdoptEngineRunTestsOperation(quiescentActivity);
     expect(await adopt(["--reason", "the runner writes no report the recorder reads"])).toEqual({ kind: "allow" });
     const adopted = new StateManager(statePath).load().test_evidence;
     expect(adopted).toEqual({

@@ -18,6 +18,7 @@ import { canonicalTempDir } from "./canonical-temp-dir";
 import { applyEnvOverlayUntilRestored } from "./env-overlay";
 import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "./machine-identities";
 import { graphFixture, taskFixture } from "./task-lifecycle";
+import { noAgentsNow } from "./graph-agents";
 
 /** The one source file every armed repository commits, and the Task declares. */
 export const ARMED_ARTIFACT = "src/artifact.ts";
@@ -134,7 +135,7 @@ async function registerArmedT1(
   writeFileSync(statePath, JSON.stringify(options.seed?.(graph) ?? graph));
   const registered = await registerTaskExecutionBatch([{
     kind: "implementation", prompt: "Task ID: T1", description: "change the artifact",
-  }], "parallel", { kind: "at-registration", anyActiveForGraph: false }, root);
+  }], "parallel", noAgentsNow(), root);
   if (registered.kind !== "registered") throw new Error(registered.message);
   const [authority] = registered.authorities;
   if (authority === undefined) throw new Error("registration minted no implementation attempt authority");

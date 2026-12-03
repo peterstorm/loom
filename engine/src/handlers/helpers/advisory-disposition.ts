@@ -8,7 +8,6 @@
  */
 
 import { taskGraphPath } from "../../config";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { advisoryDecisionTasks } from "../../core/advisory-disposition";
 import {
   parseDispositionInput,
@@ -20,7 +19,7 @@ import { StateManager } from "../../state-manager";
 import type { HookResult, Task } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { observeReviewedWorkspace } from "./reviewed-workspace";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "advisory disposition";
 
@@ -29,7 +28,7 @@ export type ReviewedWorkspaceObserver = (tasks: readonly Task[]) => readonly Rev
 
 /** The operation over an injected subagent probe and workspace observer; production uses the ledger and the repository. */
 export function createAdvisoryDispositionOperation(
-  subagentActive: SubagentActivity = anyActiveSubagent,
+  subagentActive: SubagentActivity = graphSubagentActivity,
   observe: ReviewedWorkspaceObserver = (tasks) => observeReviewedWorkspace(tasks),
 ): (stdin: string) => Promise<HookResult> {
   return async (stdin) => {

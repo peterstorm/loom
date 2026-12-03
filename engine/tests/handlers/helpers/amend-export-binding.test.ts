@@ -16,7 +16,7 @@ import { createAmendExportBindingOperation } from "../../../src/handlers/helpers
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
 import type { SubagentActivity } from "../../../src/handlers/helpers/subagent-quiescence";
-import { appearsUnderTheLock } from "../../fixtures/subagent-activity";
+import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import {
   authorityOf,
   briefOf,
@@ -41,10 +41,9 @@ import {
 
 afterEach(cleanupSkeletonRepos);
 
-const quiet: SubagentActivity = () => false;
 const REASON = "quote is per-request: a module constant cannot implement it";
 const DROP_QUOTE = ["--task", "T4", "--file", PATHS.tsQuotes, "--export", "quote", "--drop", "--reason", REASON] as const;
-const amend = (args: readonly string[], active: SubagentActivity = quiet) => createAmendExportBindingOperation(active)(args);
+const amend = (args: readonly string[], active: SubagentActivity = quiescentActivity) => createAmendExportBindingOperation(active)(args);
 
 /** The prompt of the implementation spawn T4 is owed now, its retry appendix included. */
 function retryPrompt(repo: SkeletonRepo): string {
@@ -216,7 +215,7 @@ describe("amend-export-binding on a live run (the binding the design cannot impl
       .toMatchObject({ kind: "error", message: expect.stringContaining("give --drop or --rebind <newName>") });
     expect(await amend(["--task", "T5", ...DROP_QUOTE.slice(2)]))
       .toMatchObject({ kind: "error", message: expect.stringContaining(`refused without changing state: ${PATHS.tsQuotes} is not in T5's file_list`) });
-    expect(await amend(DROP_QUOTE, () => true)).toMatchObject({ kind: "error", message: expect.stringContaining("refused while a subagent is active") });
+    expect(await amend(DROP_QUOTE, heldActivity)).toMatchObject({ kind: "error", message: expect.stringContaining("refused while a subagent is active") });
     expect(await amend(DROP_QUOTE, appearsUnderTheLock().probe)).toMatchObject({ kind: "error" });
     expect(readFileSync(repo.statePath, "utf8")).toBe(before);
   });

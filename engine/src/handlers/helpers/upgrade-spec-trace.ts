@@ -7,7 +7,6 @@ import { join } from "node:path";
 import type { ActiveWaveGateRegistration, HookHandler, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
-import { anyActiveSubagent } from "../../machine/ledger";
 import {
   prepareAbandonedWaveGateSpecTraceUpgrade,
   prepareSpecTraceUpgrade,
@@ -15,7 +14,7 @@ import {
 } from "../../core/spec-trace-migration";
 import { inspectRunDirectoryEntry, openRunDirectory, type RunDirHandle } from "../../orchestration/run-directory-handle";
 import { parseRegisteredFacadeProgram } from "./programs";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const RETIRE_FLAG = "--retire-abandoned-run";
 
@@ -173,7 +172,7 @@ function upgradeLockedGraph(
   return { state: prepared.value.graph, value: prepared.value.kind };
 }
 
-export function createUpgradeSpecTraceHandler(subagentActive: SubagentActivity = anyActiveSubagent): HookHandler {
+export function createUpgradeSpecTraceHandler(subagentActive: SubagentActivity = graphSubagentActivity): HookHandler {
   return async (stdin, args) => {
     if (args.length > 1 || (args[0] !== undefined && args[0] !== RETIRE_FLAG)) {
       return { kind: "error", message: `Usage: helper upgrade-spec-trace [${RETIRE_FLAG}]` };

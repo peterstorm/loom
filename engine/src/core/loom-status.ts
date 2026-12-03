@@ -68,11 +68,8 @@ import {
   statusReason,
   taskCounts,
 } from "./wave-status-facts";
-import {
-  classifyImplementationWindow,
-  remediateEscalationCommand,
-  type ImplementationReservationStatusObservation,
-} from "./implementation-window";
+import { classifyImplementationWindow, remediateEscalationCommand } from "./implementation-window";
+import type { GraphAgentsObservation } from "./reservation-liveness";
 import {
   ownerVerificationNotObserved,
   renderOwnerVerificationStatus,
@@ -91,7 +88,7 @@ import {
  *  spawn. Gate checks never see either. A status derived without a skeleton
  *  report reports its skeletons `unobserved`. */
 export type StatusDeps = GateDeps & Readonly<{
-  implementationReservations?: ImplementationReservationStatusObservation;
+  implementationReservations?: GraphAgentsObservation;
   skeletons?: SkeletonStatusReport;
 }>;
 
