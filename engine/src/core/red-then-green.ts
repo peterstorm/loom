@@ -7,8 +7,14 @@
  * classifies `file_list` itself: the settlement shell hands it a ready
  * `TestFileClassification` (INV-2), and every reported file identity maps to
  * a declared test file only through `attributeReportedFile` (INV-5).
+ *
+ * The verdict is the last step of one fold (ADR-0124): `readRedThenGreen`
+ * says where the epoch stands at its latest fact, and `redThenGreenVerdict`
+ * reads the stop verdict from that. The in-flight feedback reads the same
+ * progress, so it cannot disagree with the verdict.
  */
 
+import { match, P } from "ts-pattern";
 import { normalizePlanPath } from "./plan-path-match";
 import { attributeReportedFile, repositoryRelative } from "./report-file-attribution";
 import type {
@@ -16,6 +22,8 @@ import type {
   RedThenGreenFailureKind,
   RedThenGreenGap,
   RedThenGreenObservation,
+  RedThenGreenProgress,
+  RedThenGreenReading,
   RunRef,
   TestFileClassification,
   TestFileResult,
@@ -131,24 +139,75 @@ const isGreen = (run: QualifyingRun, testFiles: readonly string[]): boolean =>
 const unproven = (gap: RedThenGreenGap): RedThenGreenObservation =>
   Object.freeze({ kind: "unproven", gap: Object.freeze(gap) });
 
+const NO_TEST_FILES_READING: RedThenGreenReading = Object.freeze({
+  progress: Object.freeze({ kind: "no-test-files" }),
+  holdsUntrustedRun: false,
+});
+
+/** The first qualifying red the epoch holds, wherever it falls. */
+const firstRed = (epoch: EpochReading, classification: TestFileClassification): QualifyingRun | undefined => {
+  const createsImplementationFile = classification.createdImplementationFiles.length > 0;
+  return epoch.qualifyingRuns.find((run) => isRed(run, createsImplementationFile));
+};
+
+/** The epoch's progress, read from its first red, its first implementation write and the greens after them. */
+function progressOf(epoch: EpochReading, classification: TestFileClassification): RedThenGreenProgress {
+  const red = firstRed(epoch, classification);
+  const write = epoch.firstImplementationWrite;
+  const greenAfter = (index: number): QualifyingRun[] =>
+    epoch.qualifyingRuns.filter((run) => run.ref.index > index && isGreen(run, classification.testFiles));
+  if (write === null) {
+    if (red === undefined) return Object.freeze({ kind: "red-owed" });
+    return Object.freeze({ kind: "implementation-open", red: red.ref, green: greenAfter(red.ref.index).at(-1)?.ref ?? null });
+  }
+  if (red === undefined || red.ref.index > write.index) {
+    return Object.freeze({ kind: "order-broken", implementationWrite: write.path, laterRed: red?.ref ?? null });
+  }
+  const [green] = greenAfter(write.index);
+  return green === undefined
+    ? Object.freeze({ kind: "green-owed", red: red.ref, implementationWrite: write.path })
+    : Object.freeze({ kind: "shown", red: red.ref, implementationWrite: write.path, green: green.ref });
+}
+
 /**
- * Judge I6 over one epoch's ordered events. Gaps follow the frozen precedence:
+ * Where one epoch stands on the I6 order at its latest fact (ADR-0124): the
+ * one fold both the stop verdict (`judgeRedThenGreen`) and the in-flight
+ * feedback (`red-then-green-feedback.ts`) read. Pure, total and deterministic,
+ * over the same arguments the judge takes but the Pi-structured flag, which
+ * only marks a gap untrusted-only.
+ */
+export function readRedThenGreen(
+  events: readonly Evidence[],
+  classification: TestFileClassification,
+  repositoryRoot: string,
+  policy: TestEvidencePolicy,
+): RedThenGreenReading {
+  if (classification.testFiles.length === 0) return NO_TEST_FILES_READING;
+  const epoch = readEpoch(events, classification, repositoryRoot, policy);
+  return Object.freeze({ progress: progressOf(epoch, classification), holdsUntrustedRun: epoch.holdsUntrustedRun });
+}
+
+/**
+ * The stop verdict a reading gives. Gaps follow the frozen precedence:
  * no-test-files > implementation-write-missing > red-missing |
  * red-after-first-implementation-write > green-missing. A red or green step
  * unmet by qualifying runs is `untrustedOnly` when the epoch holds a
- * non-qualifying TestRun or the Task's test result is Pi-structured.
+ * non-qualifying TestRun or the Task's test result is Pi-structured
+ * (`untrustedEvidence`).
  */
-export const judgeRedThenGreen: JudgeRedThenGreenFn = (events, classification, repositoryRoot, untrustedEvidence, policy) => {
-  if (classification.testFiles.length === 0) return unproven({ kind: "no-test-files" });
-  const epoch = readEpoch(events, classification, repositoryRoot, policy);
-  const write = epoch.firstImplementationWrite;
-  if (write === null) return unproven({ kind: "implementation-write-missing" });
-  const untrustedOnly = untrustedEvidence || epoch.holdsUntrustedRun;
-  const createsImplementationFile = classification.createdImplementationFiles.length > 0;
-  const red = epoch.qualifyingRuns.find((run) => isRed(run, createsImplementationFile));
-  if (red === undefined) return unproven({ kind: "red-missing", untrustedOnly });
-  if (red.ref.index > write.index) return unproven({ kind: "red-after-first-implementation-write" });
-  const green = epoch.qualifyingRuns.find((run) => run.ref.index > write.index && isGreen(run, classification.testFiles));
-  if (green === undefined) return unproven({ kind: "green-missing", untrustedOnly });
-  return Object.freeze({ kind: "shown", red: red.ref, implementationWrite: write.path, green: green.ref });
-};
+export function redThenGreenVerdict(reading: RedThenGreenReading, untrustedEvidence: boolean): RedThenGreenObservation {
+  const untrustedOnly = untrustedEvidence || reading.holdsUntrustedRun;
+  return match(reading.progress)
+    .returnType<RedThenGreenObservation>()
+    .with({ kind: "no-test-files" }, () => unproven({ kind: "no-test-files" }))
+    .with({ kind: P.union("red-owed", "implementation-open") }, () => unproven({ kind: "implementation-write-missing" }))
+    .with({ kind: "order-broken", laterRed: null }, () => unproven({ kind: "red-missing", untrustedOnly }))
+    .with({ kind: "order-broken" }, () => unproven({ kind: "red-after-first-implementation-write" }))
+    .with({ kind: "green-owed" }, () => unproven({ kind: "green-missing", untrustedOnly }))
+    .with({ kind: "shown" }, ({ red, implementationWrite, green }) => Object.freeze({ kind: "shown", red, implementationWrite, green }))
+    .exhaustive();
+}
+
+/** Judge I6 over one epoch's ordered events: the verdict of its reading. */
+export const judgeRedThenGreen: JudgeRedThenGreenFn = (events, classification, repositoryRoot, untrustedEvidence, policy) =>
+  redThenGreenVerdict(readRedThenGreen(events, classification, repositoryRoot, policy), untrustedEvidence);

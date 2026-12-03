@@ -16,8 +16,8 @@ import { parseReportSummary } from "../../src/core/structured-test-report";
 import { defaultVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
 import type { NewTestWaiverReason } from "../../src/core/verification-policy";
 import type { Evidence } from "../../src/machine/types";
-import type { Task } from "../../src/types";
-import { taskFixture, trustedPassEvidence } from "./task-lifecycle";
+import type { Task, TaskGraph } from "../../src/types";
+import { graphFixture, taskFixture, trustedPassEvidence } from "./task-lifecycle";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 
 // --- File vocabulary ---
@@ -45,6 +45,9 @@ export const base = (id: string, wave: number, files: readonly string[]) => ({
   spec_anchors: [],
   spec_contributions: [],
 });
+
+/** An execute-phase TaskGraph holding `tasks` under the I6-era manifest, so a Task requiring new tests owes red-then-green. */
+export const i6Graph = (tasks: readonly Task[]): TaskGraph => ({ ...graphFixture(tasks), verification_manifest: I6_MANIFEST });
 
 /** A Task requiring new tests whose frozen Proof was derived under `era`. */
 export const requiredTask = (id: string, era: RedThenGreenEra, files: readonly string[] = FILES, wave = 1): Task =>

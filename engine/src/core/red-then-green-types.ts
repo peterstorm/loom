@@ -3,7 +3,8 @@
  * a TestRun fact carries from its structured report, the split of a Task's
  * `file_list` into test and implementation files, the epoch ledger the
  * settlement shell hands the judge, the judge's verdict, and the judge's pure
- * signature. No logic lives here. It is Acceptance Contract CT-1's types
+ * signature, and the in-flight progress reading the verdict is derived from
+ * (ADR-0124). No logic lives here. It is Acceptance Contract CT-1's types
  * file: it re-exports `TestFileResult` and `TestReportFiles` from their owner,
  * `structured-test-report.ts`, and the proof core imports the rest.
  *
@@ -109,6 +110,35 @@ export type RedThenGreenGap =
 export type RedThenGreenObservation =
   | Readonly<{ kind: "shown"; red: RunRef; implementationWrite: string; green: RunRef }>
   | Readonly<{ kind: "unproven"; gap: RedThenGreenGap }>;
+
+/**
+ * Where one attempt epoch stands on the I6 order at its latest fact: the one
+ * reading the stop verdict and the in-flight feedback both take
+ * (`readRedThenGreen`, ADR-0124), so the two cannot disagree.
+ *
+ * - `red-owed`: no write to a Task implementation file and no qualifying red
+ *   yet. The next implementation write breaks the order.
+ * - `implementation-open`: a qualifying red, and no implementation write yet.
+ *   `green` is the latest qualifying green after the red: with no write
+ *   between them it proves nothing.
+ * - `order-broken`: the first implementation write preceded every qualifying
+ *   red. No later fact repairs the epoch; `laterRed` is the first red after
+ *   the write, if one came.
+ * - `green-owed`: the red, then the first implementation write, and no
+ *   qualifying green after it yet.
+ * - `shown`: the three facts in order, as the stop verdict shows them.
+ */
+export type RedThenGreenProgress =
+  | Readonly<{ kind: "no-test-files" }>
+  | Readonly<{ kind: "red-owed" }>
+  | Readonly<{ kind: "implementation-open"; red: RunRef; green: RunRef | null }>
+  | Readonly<{ kind: "order-broken"; implementationWrite: string; laterRed: RunRef | null }>
+  | Readonly<{ kind: "green-owed"; red: RunRef; implementationWrite: string }>
+  | Readonly<{ kind: "shown"; red: RunRef; implementationWrite: string; green: RunRef }>;
+
+/** One epoch's progress, and whether it holds a TestRun that did not qualify
+ *  (the source of a gap's `untrustedOnly`). */
+export type RedThenGreenReading = Readonly<{ progress: RedThenGreenProgress; holdsUntrustedRun: boolean }>;
 
 /** The settlement receipt failure kind an I6 gap mints. */
 export type RedThenGreenFailureKind = `proof:red-then-green-unproven:${RedThenGreenGap["kind"]}`;

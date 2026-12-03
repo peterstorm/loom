@@ -20,7 +20,7 @@
 import { match } from "ts-pattern";
 import { editedFilePath, TEST_COMMAND_PATTERNS } from "../core/tool-vocabulary";
 import { parseSandboxReceipt } from "../core/security-sandbox";
-import type { BashToolOutcome, HarnessToolCall } from "./harness-tool-call-types";
+import type { BashToolOutcome, HarnessTool, HarnessToolCall } from "./harness-tool-call-types";
 import {
   hasUnbalancedQuotes,
   splitCommandSegmentsWithOps,
@@ -34,7 +34,7 @@ import { SH_FAMILY_HEADS } from "../core/shell-heredoc";
 import { extractShellWriteTargets } from "../core/shell-write-targets";
 import { parseEngineTestRunReceipt } from "../core/engine-test-run";
 import { recordedComparisons } from "../core/testcase-comparison";
-import { AGENT_COMMAND_ORIGIN, type Evidence, type TestReportSummary } from "./types";
+import { AGENT_COMMAND_ORIGIN, type Evidence, type FileWriteFact, type TestReportSummary } from "./types";
 
 /** `npx --prefix <dir> vitest …` resolves the runner from `<dir>`'s own
  *  node_modules — the one npx form that runs a sub-project's pinned runner from
@@ -291,10 +291,50 @@ export function extractEvidence(
   if (call.tool === "Other") return [];
   if (call.tool === "Bash") return bashEvidence(call.input, call.outcome, findReportForSegment, isEngineCli);
   if (call.outcome.kind === "failed") return [];
+  if (call.tool !== "Read") return writeFactsOf(call);
   const path = editedFilePath(call.input);
-  if (path === null) return [];
-  return call.tool === "Read" ? [{ kind: "FileRead", path }] : [{ kind: "FileWrite", path, via: "tool" }];
+  return path === null ? [] : [{ kind: "FileRead", path }];
 }
+
+/**
+ * The FileWrite facts a call mints from its input alone: a file tool's target
+ * (`via: "tool"`, minted only when the call succeeds), or a Bash command's
+ * static shell write targets (`via: "shell"`, minted in every outcome, ahead
+ * of the call's other facts). Read and `Other` mint none. The one reading of a
+ * call's writes, so a guard that judges a call before it runs
+ * (`pendingWriteFacts`, ADR-0124) sees the facts minting would append.
+ */
+export function writeFactsOf(call: Pick<HarnessToolCall, "tool" | "input">): FileWriteFact[] {
+  return match(call.tool)
+    .returnType<FileWriteFact[]>()
+    .with("Write", "Edit", "MultiEdit", () => {
+      const path = editedFilePath(call.input);
+      return path === null ? [] : [{ kind: "FileWrite", path, via: "tool" }];
+    })
+    .with("Bash", () => shellWriteFacts(extractShellWriteTargets(bashCommand(call.input))))
+    .with("Read", "Other", () => [])
+    .exhaustive();
+}
+
+/**
+ * Whether minting can append a FileWrite or a TestRun for a call of `tool`:
+ * the calls whose facts can move an implementation attempt's red-then-green
+ * order (ADR-0124). A file tool mints its write (`writeFactsOf`), Bash its
+ * shell writes and its test runs (`bashEvidence`); Read mints only a FileRead
+ * and `Other` nothing.
+ */
+export function mintsOrderFacts(tool: HarnessTool): boolean {
+  return match(tool)
+    .with("Write", "Edit", "MultiEdit", "Bash", () => true)
+    .with("Read", "Other", () => false)
+    .exhaustive();
+}
+
+const bashCommand = (input: Readonly<Record<string, unknown>>): string =>
+  typeof input.command === "string" ? input.command : "";
+
+const shellWriteFacts = (targets: readonly string[]): FileWriteFact[] =>
+  targets.map((path) => ({ kind: "FileWrite", path, via: "shell" }));
 
 /** The reading of a Bash outcome that minting needs: an exit (null when
  *  unknown or killed), the stdout, and whether the harness killed the call. */
@@ -372,7 +412,7 @@ function bashEvidence(
   findReportForSegment: FindReportForSegment,
   isEngineCli: IsEngineCli,
 ): Evidence[] {
-  const command = typeof input.command === "string" ? input.command : "";
+  const command = bashCommand(input);
   const events: Evidence[] = [];
   // Bash-authored writes (redirects, tee) mint FileWrite regardless of the
   // tool_response shape: the shell opens/truncates a redirect target BEFORE
@@ -386,9 +426,7 @@ function bashEvidence(
   // read as "files modified AFTER the pass" and self-demote a trusted
   // verdict.
   const shellWrites = extractShellWriteTargets(command);
-  for (const path of shellWrites) {
-    events.push({ kind: "FileWrite", path, via: "shell" });
-  }
+  events.push(...shellWriteFacts(shellWrites));
   const run = bashRun(bashOutcome);
   // A sandboxed execution mints its receipt as a fact of its own. The command
   // must RUN the script (sandboxNonces) and the receipt must parse: a

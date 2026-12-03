@@ -1,0 +1,64 @@
+/**
+ * PreToolUse handler: guard-red-then-green (ADR-0124)
+ *
+ * Refuses the write that would break an implementation attempt's
+ * red-then-green order: the epoch's first write to a Task implementation
+ * file while no qualifying red run is recorded. After such a write no
+ * continuation of the epoch shows I6, so settlement would refuse the attempt;
+ * refusing the write first costs the Agent one test run instead.
+ *
+ * The sequence is the shared shell's (`guardRedThenGreenCall`): the call's
+ * pending FileWrite facts as the recorder would mint them, the caller's
+ * attempt by the recorder's own attribution and implementation sidecar
+ * (`claudeCallerRedThenGreenAttempt`), and the shared decision. This handler
+ * only translates the verdict: a refusal is a block, a stand-down is a
+ * passthrough whose `systemMessage` (and stderr line) names why the call went
+ * unjudged. It fails OPEN: stop is the authority for I6, and a guard that
+ * blocked on its own fault would deadlock a path stop accepts. It is not a
+ * fail-closed route.
+ */
+
+import { match } from "ts-pattern";
+import { claudePendingToolCall } from "../../core/harness-tool-call";
+import { fsSessionRegistry } from "../../machine";
+import { blockResult, passthroughResult, type HookHandler, type HookResult } from "../../types";
+import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
+import { enteredLoomCommands } from "../../utils/loom-package-root";
+import {
+  claudeCallerRedThenGreenAttempt,
+  guardRedThenGreenCall,
+  productionRedThenGreenFeedbackPorts,
+  type RedThenGreenAttemptResolution,
+  type RedThenGreenFeedbackPorts,
+} from "../red-then-green-feedback";
+import { parsePreToolUseInput } from "./pre-tool-use-input";
+
+export type GuardRedThenGreenDeps = Readonly<{
+  /** The caller's attempt from the payload's raw session and agent ids. */
+  attemptOf: (rawSessionId: unknown, rawAgentId: unknown) => RedThenGreenAttemptResolution;
+  ports: () => RedThenGreenFeedbackPorts;
+}>;
+
+const PRODUCTION: GuardRedThenGreenDeps = Object.freeze({
+  attemptOf: (rawSessionId, rawAgentId) => claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, fsSessionRegistry),
+  ports: () => productionRedThenGreenFeedbackPorts(enteredLoomCommands(), fsSessionRegistry),
+});
+
+const standDown = (reason: string): HookResult =>
+  passthroughDiagnostic(`guard-red-then-green: not judged, admitting the call (stop still judges I6): ${reason}`);
+
+export function runGuardRedThenGreen(stdin: string, deps: GuardRedThenGreenDeps = PRODUCTION): HookResult {
+  const input = parsePreToolUseInput(stdin);
+  if (input instanceof Error) return standDown(`malformed hook input: ${input.message}`);
+  const call = claudePendingToolCall(input.tool_name, input.tool_input, input.cwd ?? process.cwd());
+  return match(guardRedThenGreenCall(call, { attempt: () => deps.attemptOf(input.session_id, input.agent_id), ports: deps.ports }))
+    .returnType<HookResult>()
+    .with({ kind: "admit" }, () => passthroughResult())
+    .with({ kind: "refuse" }, ({ message }) => blockResult(message))
+    .with({ kind: "stand-down" }, ({ reason }) => standDown(reason))
+    .exhaustive();
+}
+
+const handler: HookHandler = async (stdin) => runGuardRedThenGreen(stdin);
+
+export default handler;

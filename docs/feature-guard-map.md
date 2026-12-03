@@ -58,14 +58,14 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 672 src files / ~184.1k lines TS; `engine/tests/` holds 1046 TS files / ~288.2k lines (fixtures and helpers included), of which 908 test files are executed (884 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 42 modules / 14.4k lines | — |
+| `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
+| `engine/` | The engine: 676 src files / ~185.0k lines TS; `engine/tests/` holds 1054 TS files / ~289.7k lines (fixtures and helpers included), of which 915 test files are executed (891 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 151 docs incl. **122 ADRs** (index test-enforced) | — |
+| `docs/` | 152 docs incl. **123 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -244,6 +244,18 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   the machine's declared `enforcedTools`, judged against the **caller's own** machine
   (see 4.5 attribution).
 - **`rules-gate`** — see 3.3.
+- **`guard-red-then-green`** (ADR-0124, on `Edit|Write|MultiEdit|Bash`) — refuses the write that would
+  be an implementation attempt's first write to a Task implementation file while its epoch records no
+  qualifying red. After such a write no continuation of the epoch shows I6, so the refusal removes no
+  path stop would accept; it names the failure kind stop would mint and the exact trusted run to make
+  (`helper run-tests` over the Task's test files in an engine-run graph). The pending facts are the
+  minting rule's own (`pendingWriteFacts`, the only producer of `PendingWrites`), so a Bash redirect or
+  `tee` is guarded like a file tool; the epoch is the caller's binding by the recorder's attribution
+  and the Task its sidecar names. The sequence is one shell entry, `guardRedThenGreenCall`, which both
+  harnesses run: the Pi child's `tool_call` guard runs it for the Task its write grant names. It fails
+  **open** through one rule: every unreadable input and fault is a `stand-down` naming why (a
+  `systemMessage` on Claude Code, stderr on Pi), an unattributable caller and an unparseable session
+  id included; stop stays the I6 authority.
 
 ### 4.4 The Bash guards and the shared shell grammar
 
@@ -425,6 +437,13 @@ security-hunter). Key mechanics:
   implementation write, then green? The judge (`red-then-green.ts`) reads only the
   ledger epoch view. *Honest residual:* it proves the **logged history** shows
   test-first work; an unlogged write (interpreter, generator) is invisible — see §8.2.
+  Since ADR-0124 the verdict is the last step of one fold, `readRedThenGreen`, which says
+  where an epoch stands (`RedThenGreenProgress`: red-owed, implementation-open,
+  order-broken, green-owed, shown, no-test-files). The in-flight feedback reads the same
+  fold: `guard-red-then-green` refuses the write that would break the order, and
+  `record-evidence` (Pi: the recorder's `tool_result`) tells the model at once when a
+  green follows the red with no implementation write recorded. A property test pins that
+  every refusal and notice names the failure kind the stop verdict gives at that event.
 - **The Task Mutation Check (ADR-0071)**: while an implementer is still working,
   survivors of a mutation run over the Task's changed owner lines are named at the
   stop — via a record `helper mutation-check` wrote (the stop runs nothing), so the
@@ -984,7 +1003,7 @@ per-mechanism *why it works* and *what remains*.
 | 1 | Agent says "done" | Engine-derived proof obligations (§4.6) | Completion is a pure derivation from evidence the engine minted, not a claim | Semantic correctness of the work is still the model's |
 | 2 | Transcript *looks* green | Ledger TestRun facts + structured reports + trust rules (§4.5) | Ground truth (report bytes + call-scoped freshness + exit ownership) outranks prose | Ledger covers logged facts only (§8.2) |
 | 3 | `npm test \|\| true` grades itself | Exit-ownership rule at real head position | Runner inside `$(…)`, after `\|\| true`, or backgrounded never owns the exit | Unclassified spellings (e.g. `npm --prefix <dir> run verify`) fall to untrusted, the safe side — §8.1 |
-| 4 | Test-first skipped | I6 red-then-green over the attempt epoch | The red run must precede the first logged implementation write | Unlogged writes invisible (§8.2) |
+| 4 | Test-first skipped | I6 red-then-green over the attempt epoch, held in flight by `guard-red-then-green` (ADR-0124) | The red run must precede the first logged implementation write; the write that would break the order is refused before it lands | Unlogged writes invisible (§8.2) |
 | 5 | Agent authors its own test report | Self-author veto + artifact freshness window | A report the agent wrote this epoch cannot vouch for itself | Same-call forgery residuals documented; sandbox receipts bind artifact, don't authenticate author (§8.6) |
 | 6 | Review rerun omits the old blocker | Review Generation + packet + mandatory prior-id assessments | Omission is structurally impossible: every reviewer must assess every prior id | — |
 | 7 | Caller swaps/skips panel verdicts | Exact slots + complete-roster parser | A partial or foreign roster has no representation | — |
@@ -1039,9 +1058,10 @@ per-mechanism *why it works* and *what remains*.
 | `block-direct-edits` | edit | crash ⇒ block | orchestrator/agent write scope, attempt binding |
 | `enforce-phase-tools` | edit | crash ⇒ block | machine tool availability per phase |
 | `rules-gate` | edit+bash | crash ⇒ block | rules/skills in context before code |
+| `guard-red-then-green` | edit+bash | fails open (stop judges I6) | red-then-green order: the first implementation write waits for a red (ADR-0124) |
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
 | `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority |
-| `record-evidence` | post | never blocks | ledger facts |
+| `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
 | `lint-file` | post | blocks on a violation or an engine error (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
 | `mark-subagent-active` | start | records | machine binding, attempt binding |
@@ -1065,9 +1085,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **908 executed test files / ~288.2k lines** — 884 under `engine/tests/` (1046 TS files there
-  including fixtures and helpers; core 356 test files, handlers 200, pi 56,
-  linter 47, orchestration 41, utils 34, machine 32, acceptance 20, security 20, …)
+- **915 executed test files / ~289.7k lines** — 891 under `engine/tests/` (1054 TS files there
+  including fixtures and helpers; core 357 test files, handlers 204, pi 57,
+  linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1075,7 +1095,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (122 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (123 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1428,7 +1448,8 @@ proof-obligations.ts — what a Task must discharge to become implemented ·
 project-command-environment.ts — the environment one project command runs under, as the harness set it ·
 provider-key.ts — which key Pi would send to a custom provider ·
 read-only-git.ts — which git invocations write nothing outside .git ·
-red-then-green*.ts — the I6 judge and its surface ·
+red-then-green*.ts — the I6 judge, its surface, its progress fold, the in-flight decisions (refusal, notice) and
+red-then-green-wording.ts, the one spelling of red the brief and the feedback share ·
 refutation-verifiers.ts — refutation panel verifier authority ·
 remediation-machine.ts — scope authority, exclusions, audit/stage/install lifecycle ·
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·
@@ -1502,8 +1523,9 @@ wave-review-carry.ts / wave-review-carry-plan.ts / wave-review-carry-audit.ts �
 ## Appendix B — other engine directories (file-by-file)
 
 **handlers/** — implementation-binding, lint-coverage-shell, pi-adapter (pure post-edit
-lint + advisory type functions), task-execution, type-diagnostics-{edit,runner,run-slot};
-**pre-tool-use/** — the ten gates of §4.2–4.4 plus payload parse (`pre-tool-use-input`),
+lint + advisory type functions), red-then-green-feedback (the in-flight I6 shell both harnesses
+share, ADR-0124), task-execution, type-diagnostics-{edit,runner,run-slot};
+**pre-tool-use/** — the eleven gates of §4.2–4.4 plus payload parse (`pre-tool-use-input`),
 brief-marker expansion, spawn vetoes, transcript events, subagent-authority operations;
 **post-tool-use/** — lint-file, record-evidence, record-orchestration-spawn,
 surface-stop-check-notes, type-diagnostics;
@@ -1516,7 +1538,8 @@ update-task-status, store-reviewer-findings, store-spec-check-findings, stop-che
 **machine/** — advance (pure reducer), evidence (identity brands, attribution,
 SessionRegistry port), extract-evidence (pure; PACKAGE_RUN_HEADS and
 NPX_PREFIX_OPTION live here), harness-tool-call-types, ledger
-(shell), tool-evidence-recorder (the one minting shell), report-discovery,
+(shell), tool-evidence-recorder (the one minting shell; also the pending write facts a guard
+reads before a call), report-discovery,
 session-registry (adapter), test-report (trust judgment), parse-machine, mermaid,
 task-graph-pointer, types.
 
@@ -1566,14 +1589,15 @@ task-addition-operations, and the rest of the whitelisted-helper surface
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 735 ln); spawn machinery (spawn-{claims,
+extension.ts (registration shell, 756 ln); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission
 machinery (emission-{tool,readiness,readiness-gate,readiness-protocol,
 readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); capability machinery
 (write-grant, child-write-grant, cleanup-actions, session-shutdown); evidence
-(evidence-recorder — child → parent ledger under its grant's epoch); review machinery
+(evidence-recorder — child → parent ledger under its grant's epoch; red-then-green-feedback —
+the in-flight I6 refusal and notice for the attempt the grant names, ADR-0124); review machinery
 (review-capture, review-run-authority, trusted-review-witness); adapters
 (review-request-expansion and implementation-brief-expansion — spawn preparation expands
 both markers, in that order, in one all-or-nothing stage (spawn-marker-expansion) before
