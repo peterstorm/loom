@@ -73,8 +73,16 @@ A spawn of an issued request attempt whose **Request Attempt Claim** is live, or
 _Avoid_: Respawn, retry (a new attempt), double capture (only the claim's child is captured)
 
 **Review Request Marker**:
-`LOOM_REVIEW_REQUEST: <request-id>` as the whole task of a spawn: the façade prints it in place of a run-issued request's text under a parent harness that expands it, and the spawn boundary recomposes the text from the run with the function that issued it. Written only by `renderReviewRequestMarker` and read only by `parseReviewRequestMarker`; resolved through the id-only arm of the **Issuing Run** rule. A spec-check or security-verifier retry never travels as one.
+`LOOM_REVIEW_REQUEST: <request-id>` as the whole task of a spawn: the façade prints it in place of a run-issued request's text under a parent harness that expands it, and the spawn boundary recomposes the text from the run with the function that issued it. Written only by `renderReviewRequestMarker` and read only by `parseReviewRequestMarker`; resolved through the id-only arm of the **Issuing Run** rule. A spec-check or security-verifier retry never travels as one. On Pi the spawn preparation expands every marker of a call before **Spawn Admission**, so no gate and no child ever reads one.
 _Avoid_: Request marker (that is the **Issued Task Identity**'s line), task pointer, prompt reference
+
+**Spawn Mode**:
+The one form a Pi `subagent` call populates, and so the only items Pi dispatches: single (a non-blank top-level `agent` and `task`), parallel (`tasks`) or chain (`chain`). A form the model echoed empty is not a mode, and a call populating none or several is refused. Every reader of a call's items (the admission's parse, the graph observation, the marker expansion stage, the task writers, the launch slot, the Task Execution mode) reads them through `selectPiSpawnMode`, so none can address an item Pi does not run. The selection is a frozen read view: the call's record, and each item with its **Spawn Entry Address**.
+_Avoid_: Batch shape, spawn shape, input form
+
+**Spawn Entry Address**:
+Where one dispatched item of a Pi call sits: its **Spawn Mode** and its position in that mode. Only the selection mints one, and a marker rewrite names its item by it, never by a bare slot. The one writable handle on Pi's live argument object resolves an address (`livePiSpawnEntry`), and only while the call still selects that item.
+_Avoid_: Slot (the admission's position of an item, which carries no mode), index
 
 **Write Grant**:
 A one-time Pi capability minted per spawn that lets one child write while a TaskGraph is active. An implementation Agent's grant covers the session and is bound to its Task; a phase or panel writer's grant is scoped to the artifact directories its prompt names. Issuance follows the Agent's role: a read-only Agent (judge, verifier, reviewer, decompose, spec-check) receives none even when its prompt names artifact paths.
@@ -160,6 +168,8 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - An engine-issued spawn task carries exactly one bound **Issued Task Identity**, which names at most one **Issuing Run**
 - An issued request attempt has at most one **Request Attempt Claim**, and only its child's result is captured; every other spawn of a live or settled attempt is a **Duplicate Spawn**
 - A **Review Request Marker** names one issued request; its expansion is that request's issued text or one named refusal
+- A Pi spawn call has at most one **Spawn Mode**; only its items are expanded, admitted and dispatched
+- Each item of a **Spawn Mode** has one **Spawn Entry Address**; a marker rewrite is written only at the address the selection minted
 - A Pi-launched mutating CLI process must match the extension's **Runtime Revision**
 - A Pi spawn batch has exactly one **Admission Revision**; each of its children is dispatched at that revision or refused with the batch's one **Checkout Move**
 - An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists, unless it is an adoption

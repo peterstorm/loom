@@ -44,6 +44,7 @@ import {
   type CheckoutObservation,
 } from "../engine/src/core/checkout-move";
 import type { PiSubagentLaunchSlot } from "../engine/src/core/pi-launch-slot";
+import { selectPiSpawnMode } from "../engine/src/core/pi-spawn-input";
 import type { EngineRevision } from "../engine/src/types";
 import { LOOM_COMMANDS } from "../engine/src/utils/loom-package-root";
 import { EMISSION_READINESS_COMMAND, EMISSION_READINESS_ENTRY_TYPE } from "./emission-readiness-protocol";
@@ -675,9 +676,13 @@ export function registerPiEmissionLaunchBridge(
   });
 }
 
+/** The launch slot of the child at `index`, in the batch's dispatched mode as
+ *  the one mode selection reads it (`selectPiSpawnMode`), so a schema echo
+ *  (`chain: []` beside `tasks`) never names a mode Pi does not run. */
 export function piSubagentLaunchSlot(raw: unknown, index: number): PiSubagentLaunchSlot {
-  if (isRecord(raw) && Array.isArray(raw.chain)) return Object.freeze({ kind: "chain" as const, index });
-  if (isRecord(raw) && Array.isArray(raw.tasks)) return Object.freeze({ kind: "parallel" as const, index });
+  const mode = selectPiSpawnMode(raw);
+  if (mode === null) throw new Error("Pi subagent input populates no single spawn mode");
+  if (mode.kind !== "single") return Object.freeze({ kind: mode.kind, index });
   if (index !== 0) throw new Error(`single Pi subagent launch cannot address slot ${index}`);
   return Object.freeze({ kind: "single" as const, index: 0 });
 }
