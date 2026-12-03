@@ -22,7 +22,6 @@ import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../src/hand
 import { SECURITY_AUDIT_OPERATIONS } from "../../src/handlers/helpers/security-audit-operations";
 import { ORCHESTRATION_OPERATIONS } from "../../src/handlers/helpers/orchestration-operations";
 import { heredocWord } from "../fixtures/guard-decision";
-import { KNOWN, OPAQUE } from "../fixtures/word-tags";
 
 const R = "/audits/run-1";
 
@@ -1346,30 +1345,61 @@ describe("a for loop binds its words; the write is judged where the name is read
 });
 
 /**
+ * loom#314 (ADR-0125): the context's texts are outside text, read the way the
+ * command line is. A run directory whose real name holds a code unit reserved
+ * for word tags is one literal path: named directly, or reached through a
+ * symlinked alias whose canonical spelling the filesystem returns, a write
+ * into it is refused, because the root, the line and the canonical path are
+ * all read through `literalText` alike.
+ */
+describe("the context's texts can never spell a word tag", () => {
+  const RESERVED_RUN = "/audits/run-\uFDD0";
+  const aliasing: SubagentFilesystemView = {
+    ...FAKE_FILESYSTEM,
+    canonicalize: (path) => (path.startsWith("/mnt/reserved-alias") ? `${RESERVED_RUN}${path.slice("/mnt/reserved-alias".length)}` : path),
+  };
+  const reserved = context({ runs: { kind: "known", directories: [RESERVED_RUN] }, filesystem: aliasing });
+
+  it.each([
+    ["the run named with its reserved code unit", `rm -rf ${RESERVED_RUN}/verdicts.json`],
+    ["the run named with U+FFFD, which outside text reads it as", "rm -rf /audits/run-\uFFFD/verdicts.json"],
+    ["the run reached through a symlinked alias", "rm -rf /mnt/reserved-alias/verdicts.json"],
+  ])("refuses a write into %s", (_label, command) => {
+    expect(verdict(command, reserved)).toBe("authority-path-write");
+  });
+
+  it("allows a write to a sibling of the run", () => {
+    expect(verdict("rm -rf /audits/run-∗/verdicts.json", reserved)).toBe("allow");
+  });
+});
+
+/**
  * ADR-0117: which word parts of a bound value splice into a later read. A
  * substitution's opaque output does — it stands for whatever the substitution
- * prints, so `T=$(cmd); rm -rf $T` is judged as `rm -rf $(cmd)` is — and a
- * known word's tag never does, since the guard did not read its value from the
- * text. A spliced value is one more spelling of every word that reads it, so
- * the 16-spelling cap (`MAX_BOUND_SPELLINGS`) shows which values spliced.
+ * prints, so `T=$(cmd); rm -rf $T` is judged as `rm -rf $(cmd)` is. A value
+ * holding a character outside the literal class does not splice, and a typed
+ * `∗` or `≡` is such a character, never a tag (loom#314, ADR-0125). A spliced
+ * value is one more spelling of every word that reads it, so the 16-spelling
+ * cap (`MAX_BOUND_SPELLINGS`) shows which values spliced. (A binding's value is
+ * read from the opaque view, where no known-word tag stands, so the known-word
+ * arm is pinned by its meaning in tests/core/shell-word-parts.test.ts.)
  */
-describe("a bound opaque output splices; a bound known word never does (ADR-0117)", () => {
+describe("a bound opaque output splices; a typed glyph is literal text that does not (ADR-0117, ADR-0125)", () => {
   const FIFTEEN_BINDINGS = Array.from({ length: 15 }, (_, index) => `T=/v${index}`).join("; ");
 
   it("an opaque output is one more spelling, as literal path text is: the sixteenth tips the cap", () => {
-    expect(verdict(`${FIFTEEN_BINDINGS}; T=a${OPAQUE}; rm -rf $T`)).toBe("authority-path-write");
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=a$(cat f); rm -rf $T`)).toBe("authority-path-write");
     expect(verdict(`${FIFTEEN_BINDINGS}; T=a; rm -rf $T`)).toBe("authority-path-write");
   });
 
-  it("a known-word part adds no spelling, as no value that fails to splice does", () => {
-    expect(verdict(`${FIFTEEN_BINDINGS}; T=a${KNOWN}; rm -rf $T`)).toBe("allow");
-    expect(verdict(`${FIFTEEN_BINDINGS}; T=aé; rm -rf $T`)).toBe("allow");
+  it.each(["é", "∗", "≡"])("a value holding %s adds no spelling, as no value that fails to splice does", (character) => {
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=a${character}; rm -rf $T`)).toBe("allow");
   });
 
   it("a spliced opaque output is judged where it is read, as the substitution it stands for", () => {
-    expect(verdict(`T=1${OPAQUE}; rm -rf /audits/run-$T`)).toBe("authority-path-write");
     expect(verdict("T=1$(cat f); rm -rf /audits/run-$T")).toBe("authority-path-write");
-    expect(verdict(`T=1${KNOWN}; rm -rf /audits/run-$T`)).toBe(verdict("T=1é; rm -rf /audits/run-$T"));
+    expect(verdict("T=1∗; rm -rf /audits/run-$T")).toBe(verdict("T=1é; rm -rf /audits/run-$T"));
+    expect(verdict("T=1≡; rm -rf /audits/run-$T")).toBe(verdict("T=1é; rm -rf /audits/run-$T"));
   });
 });
 
@@ -1429,10 +1459,16 @@ describe("a known word's body never cuts its line (loom#286 item 3)", () => {
     expect(verdict(command, inLoom)).toBe("authority-path-write");
   });
 
-  it("reads a segment's known words by position: a typed opaque tag beside one stays opaque", () => {
-    const typed = `gh issue comment ${OPAQUE} --body ${heredocWord("x; y")}`;
-    expect(verdict(typed, inLoom)).toBe(verdict(`gh issue comment $(cat n) --body ${heredocWord("x; y")}`, inLoom));
-    expect(verdict(`echo ${OPAQUE}; ${typed}`, inLoom)).toBe(verdict(typed, inLoom));
+  it("reads a segment's known words by position: an opaque output beside one stays opaque", () => {
+    const beside = `gh issue comment $(cat n) --body ${heredocWord("x; y")}`;
+    expect(verdict(`echo $(cat m); ${beside}`, inLoom)).toBe(verdict(beside, inLoom));
+  });
+
+  it("reads a typed glyph beside a known word as the literal character it is (ADR-0125)", () => {
+    for (const glyph of ["∗", "≡"]) {
+      expect(verdict(`gh issue comment ${glyph} --body ${heredocWord("x; y")}`, inLoom))
+        .toBe(verdict(`gh issue comment é --body ${heredocWord("x; y")}`, inLoom));
+    }
   });
 });
 

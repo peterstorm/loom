@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { decodeAnsiC } from "../../src/core/shell-ansi-c";
 import { normalizeShellSpan, normalizeShellVariants } from "../../src/core/shell-normalize";
+import { holdsAnyTag } from "../../src/core/shell-word-parts";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
 import { guardedLocations } from "../../src/config";
@@ -218,6 +220,33 @@ describe("the matching view (normalizeShellVariants) — bash word-normalization
   it("a backtick quotes in a redirect word and stays literal in the matching view", () => {
     expect(views("a`b`c")).toEqual(["a`b`c"]);
     expect(normalizeShellSpan("a`b`c", 0).value).toBe("abc");
+  });
+});
+
+/**
+ * loom#314 (ADR-0125): what an ANSI-C escape decodes to is text from outside
+ * the word-parts codec, so it can never be a word tag, and a code point no
+ * string can hold decodes to U+FFFD instead of throwing (which crashed both
+ * Bash guards, failing every line that held one closed).
+ */
+describe("ANSI-C decoding reads its characters as outside text", () => {
+  it("decodes a code point past U+10FFFF to U+FFFD instead of throwing", () => {
+    expect(decodeAnsiC("\\U110000")).toBe("\uFFFD");
+    expect(decodeAnsiC("a\\U7fffffffb")).toBe("a\uFFFDb");
+    expect(decodeAnsiC("\\U0010FFFF")).toBe("\u{10FFFF}");
+    expect(views("x$'\\U110000'y")).toEqual(["x\uFFFDy"]);
+  });
+
+  it("decodes an escape naming a code unit reserved for word tags to U+FFFD, never a tag", () => {
+    for (const escape of ["\\ufdd0", "\\ufdd1", "\\uFDEF", "\\U0000FDD0"]) {
+      expect(decodeAnsiC(escape)).toBe("\uFFFD");
+      expect(holdsAnyTag(decodeAnsiC(escape))).toBe(false);
+    }
+  });
+
+  it("decodes the glyphs a refusal shows as the literal characters they are", () => {
+    expect(decodeAnsiC("\\u2217\\u2261")).toBe("∗≡");
+    expect(holdsAnyTag(decodeAnsiC("\\u2217\\u2261"))).toBe(false);
   });
 });
 

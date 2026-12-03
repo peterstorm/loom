@@ -8,6 +8,8 @@
  * this module; until it lands, this is the shared decode.)
  */
 
+import { literalText, type LiteralText } from "./shell-word-parts";
+
 /** Index of the `'` closing a `$'…'` (ANSI-C) body opened before `start`,
  *  backslash-escape aware (`\'` and `\\` do not close). -1 when unclosed. */
 export function findAnsiCClose(text: string, start: number): number {
@@ -19,6 +21,31 @@ export function findAnsiCClose(text: string, start: number): number {
     if (text[i] === "'") return i;
   }
   return -1;
+}
+
+/** A numeric escape's grammar: where its digits start (after the backslash),
+ *  which digits, their radix, how the value is reduced, and how it decodes. */
+type NumericEscape = Readonly<{
+  offset: number;
+  digits: RegExp;
+  radix: number;
+  reduce: (value: number) => number;
+  decode: (code: number) => string;
+}>;
+
+const asIs = (value: number): number => value;
+
+/** One code point's text, or U+FFFD for a value past U+10FFFF: bash still
+ *  writes bytes for it (`$'\U110000'`), but no string holds it. */
+const codePointText = (code: number): string => (code <= 0x10ffff ? String.fromCodePoint(code) : "\uFFFD");
+
+/** The numeric escape introduced by `n` (`\xHH`, `\uHHHH`, `\UHHHHHHHH`, `\NNN`), or null. */
+function numericEscape(n: string): NumericEscape | null {
+  if (n === "x") return { offset: 2, digits: /^[0-9a-fA-F]{1,2}/, radix: 16, reduce: asIs, decode: String.fromCharCode };
+  if (n === "u") return { offset: 2, digits: /^[0-9a-fA-F]{1,4}/, radix: 16, reduce: asIs, decode: codePointText };
+  if (n === "U") return { offset: 2, digits: /^[0-9a-fA-F]{1,8}/, radix: 16, reduce: asIs, decode: codePointText };
+  if (n >= "0" && n <= "7") return { offset: 1, digits: /^[0-7]{1,3}/, radix: 8, reduce: (value) => value & 0xff, decode: String.fromCharCode };
+  return null;
 }
 
 /**
@@ -33,29 +60,15 @@ export function findAnsiCClose(text: string, start: number): number {
  * to empty, so any literal after the close-quote still rejoins (`x$'\x00'y` →
  * `xy`). An unknown escape drops the backslash and keeps the char
  * (reveal-monotonic).
+ *
+ * The decoded characters are text from outside the word-parts codec, so they
+ * are read through its `literalText` (loom#314, ADR-0125): an escape naming a
+ * code unit the codec reserves for its tags (`$'\uFDD0'`) is the literal
+ * character bash prints, never a tag. A code point past U+10FFFF decodes to
+ * U+FFFD, one literal character outside the literal class; it used to throw,
+ * which crashed both guards on any line holding one.
  */
-/** A numeric escape's grammar: where its digits start (after the backslash),
- *  which digits, their radix, how the value is reduced, and how it decodes. */
-type NumericEscape = Readonly<{
-  offset: number;
-  digits: RegExp;
-  radix: number;
-  reduce: (value: number) => number;
-  decode: (code: number) => string;
-}>;
-
-const asIs = (value: number): number => value;
-
-/** The numeric escape introduced by `n` (`\xHH`, `\uHHHH`, `\UHHHHHHHH`, `\NNN`), or null. */
-function numericEscape(n: string): NumericEscape | null {
-  if (n === "x") return { offset: 2, digits: /^[0-9a-fA-F]{1,2}/, radix: 16, reduce: asIs, decode: String.fromCharCode };
-  if (n === "u") return { offset: 2, digits: /^[0-9a-fA-F]{1,4}/, radix: 16, reduce: asIs, decode: String.fromCodePoint };
-  if (n === "U") return { offset: 2, digits: /^[0-9a-fA-F]{1,8}/, radix: 16, reduce: asIs, decode: String.fromCodePoint };
-  if (n >= "0" && n <= "7") return { offset: 1, digits: /^[0-7]{1,3}/, radix: 8, reduce: (value) => value & 0xff, decode: String.fromCharCode };
-  return null;
-}
-
-export function decodeAnsiC(body: string): string {
+export function decodeAnsiC(body: string): LiteralText {
   const NAMED: Readonly<Record<string, string>> = {
     a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n",
     r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
@@ -76,7 +89,7 @@ export function decodeAnsiC(body: string): string {
       const digits = body.slice(i + numeric.offset).match(numeric.digits);
       if (digits) {
         const code = numeric.reduce(parseInt(digits[0], numeric.radix));
-        if (code === 0) return out; // bash truncates the body at a NUL
+        if (code === 0) return literalText(out); // bash truncates the body at a NUL
         out += numeric.decode(code);
         i += numeric.offset - 1 + digits[0].length;
         continue;
@@ -90,5 +103,5 @@ export function decodeAnsiC(body: string): string {
     out += n;
     i++;
   }
-  return out;
+  return literalText(out);
 }

@@ -3,7 +3,8 @@
 ## Status
 Accepted (2026-12-02). Amends ADR-0113 (known heredoc words and the state guard's placeholders) and ADR-0067 (the
 subagent authority guard's spliceable values). loom#286 item 1. Amended (2026-12-02) by "Item 3: one walk, both
-views" below (loom#286 item 3).
+views" below (loom#286 item 3). Amended (2026-12-03) by ADR-0125 (loom#314): each tag is now a reserved
+noncharacter code unit that no outside text can spell, and `∗` and `≡` are only the glyphs a refusal shows.
 
 ## Context
 Both Bash guards judge a command line through one shell grammar of text scanners. Before either guard splits a
@@ -51,7 +52,9 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
   guard reads from the body, never from the tag). `WordTag` is the union of the two tag kinds.
 - **The codec.** Only this module knows the tag characters: `∗` (U+2217) for `opaque`, kept so that refusals still
   show `∗` where a substitution's output goes, and `≡` (U+2261) for `known-word`. Each is one character outside
-  every shell syntax class, so a word holding a tag stays one word and the line keeps its segments. One table,
+  every shell syntax class, so a word holding a tag stays one word and the line keeps its segments. *Amended by
+  ADR-0125: each tag is now a code unit of the noncharacter block U+FDD0–U+FDEF (opaque U+FDD0, known-word
+  U+FDD1), and `∗` and `≡` are the glyphs a refusal shows it as.* One table,
   total over `WordTag`, pairs each tag with its character, its part and its meaning (`TagMeaning`: whether it
   stands in like `*`, may produce a leading `.`, is completed at runtime, and splices as what a substitution
   prints). `renderWordParts` writes parts through it, and `tagAt`, `wordParts`, `holdsAnyTag`, `holdsRuntimeTag`,
@@ -67,8 +70,9 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
   constructor had no caller, and its refusal would only have restated what `wordParts` already guarantees. The
   choice is still to never escape a tag character. The grammar is text and has no escape for one, so an escaped tag
   would still be read as the tag by every later stage.
-- **Text from outside the codec is read, never wrapped.** The command line and operator configuration go through
-  `wordParts`, which is total and reads a tag character as its tag. `renderWordParts(wordParts(text))` is always
+- **Text from outside the codec is read, never wrapped.** *Superseded by ADR-0125: outside text is first read
+  through `literalText`, which reads every reserved code unit as U+FFFD, so it never holds a tag.* The command line
+  and operator configuration go through `wordParts`, which is total and reads a tag character as its tag. `renderWordParts(wordParts(text))` is always
   `text`. The protected placeholder spells `LOOM_SUBAGENT_DIR`, which is operator input, so it reads the dir with
   `wordParts`. A tag character in that dir is then judged exactly as one typed on the command line, which never
   widens a verdict (see "Tag characters typed on the line" below). A test pins it: for each tag, directories that
@@ -96,8 +100,10 @@ The type-design review of loom#282 (finding type-design-analyzer-3, deferred to 
   `active_task_graph_` followed by the output part. The protected placeholder is the subagent dir and `/`
   followed by the output part. A guarded opaque word still has a runtime part and no static spelling. A guarded
   known word is still one static operand.
-- **Tag characters typed on the line.** The codec cannot tell a tag character the command holds from one the
-  scanner wrote, so it reads it as its tag. This errs in one direction only:
+- **Tag characters typed on the line.** *Superseded by ADR-0125. The claim below failed: a typed `≡` had no
+  value inside quotes and made a body's move unknown, where `é` did neither (loom#314). A typed glyph is now the
+  literal character it is.* The codec cannot tell a tag character the command holds from one the scanner wrote,
+  so it reads it as its tag. This errs in one direction only:
   - `∗` reads as unknown text, which is never judged less strictly than literal text. Old and new code agree here.
   - `≡` reads as a static character outside the literal class, exactly as any such character is read. A property
     test pins this by comparing each corpus command holding `≡` with the same command holding `é`. *Amended by

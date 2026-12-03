@@ -14,22 +14,13 @@
  * golden's diff; a change from block to allow is a fail-open until proved
  * otherwise. The verdicts a change moved are pinned below, one named test per
  * kind of move, each toward-allow one beside the neutral respelling it now
- * equals (ADR-0117 for loom#286 item 1, ADR-0120 for item 2).
+ * equals (ADR-0117 for loom#286 item 1, ADR-0120 for item 2, ADR-0125 for
+ * loom#314: a typed glyph is the literal character it is).
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { commandLine, directoryChangeCorpus, PAST_THE_SPELLING_CAP } from "../fixtures/guard-differential/corpus";
-import {
-  authorityMoves,
-  golden,
-  goldenChunks,
-  guardDecisions,
-  guardVerdicts,
-  parseGolden,
-  stateGuardMoves,
-  SUBAGENT_CONTEXTS,
-} from "../fixtures/guard-differential/verdicts";
-import { KNOWN, OPAQUE } from "../fixtures/word-tags";
+import { golden, goldenChunks, guardDecisions, guardVerdicts, parseGolden } from "../fixtures/guard-differential/verdicts";
 
 const GOLDEN = golden();
 const CHUNK = 1000;
@@ -136,49 +127,144 @@ describe("words that once spelled a placeholder are literal text", () => {
   }, 60_000);
 });
 
-/** A tag character the command line itself holds reads as its tag (core/shell-word-parts). */
-describe("tag characters in the command line", () => {
-  it("reads the opaque tag as unknown text, which may complete a guarded path", () => {
-    expect(guardDecisions(`rm -rf .claude/stat${OPAQUE}`).state.kind).toBe("block");
-    expect(guardDecisions(`rm -rf /tmp/claude-sub${OPAQUE}`).subagent.map((decision) => decision.kind))
-      .toEqual(["refuse", "refuse", "refuse"]);
+/**
+ * The glyphs a refusal shows a tag as, each with the neutral character outside
+ * the literal class it must read exactly like. The generated corpus holds the
+ * glyphs (`TAG_WORDS`) and never a neutral character, so a decision's neutral
+ * text maps back to the glyph unambiguously.
+ */
+const GLYPH_NEUTRALS: readonly (readonly [glyph: string, neutral: string])[] = [["∗", "ö"], ["≡", "é"]];
+/** The code unit each glyph's tag is, and what any reserved code unit typed on the line reads as. */
+const RESERVED_OF_GLYPH: readonly (readonly [glyph: string, reserved: string])[] = [["∗", "\uFDD0"], ["≡", "\uFDD1"]];
+const REPLACEMENT = "\uFFFD";
+const RESERVED_UNIT = /[\uFDD0-\uFDEF]/;
+
+const respelledAll = (text: string, pairs: readonly (readonly [string, string])[]): string =>
+  pairs.reduce<string>((spelled, [from, to]) => spelled.split(from).join(to), text);
+
+/**
+ * The one reading loom#314 demands of a line holding a glyph: every decision
+ * is exactly the decision of the line with each glyph a neutral character,
+ * shown with the glyph back; the line with each glyph typed as a reserved code
+ * unit gets exactly the decisions of the line with U+FFFD there; and no
+ * decision shows a reserved code unit.
+ */
+function readsGlyphsAsLiteral(line: string): void {
+  expect(line, "the corpus holds no neutral character").not.toMatch(/[öé\uFFFD]/);
+  const neutral = respelledAll(line, GLYPH_NEUTRALS);
+  const decisions = JSON.stringify(guardDecisions(line));
+  expect(decisions).toBe(respelledAll(JSON.stringify(guardDecisions(neutral)), GLYPH_NEUTRALS.map(([glyph, plain]) => [plain, glyph])));
+  expect(decisions).not.toMatch(RESERVED_UNIT);
+  const reserved = respelledAll(line, RESERVED_OF_GLYPH);
+  const replaced = respelledAll(line, RESERVED_OF_GLYPH.map(([glyph]) => [glyph, REPLACEMENT]));
+  expect(JSON.stringify(guardDecisions(reserved))).toBe(JSON.stringify(guardDecisions(replaced)));
+}
+
+/** loom#314's two counterexamples, as the property drew them. */
+const AWK_READING_STATE = "rm -rf && awk -F'\"' '{t+=$2} END {print t}' '≡' < ${x:+.claude/state}";
+const SH_RUNNING_A_HEREDOC = "sh <<EOF\ncd ≡\nEOF && rm -rf >> *.json";
+
+/**
+ * loom#314 (ADR-0125): a tag is a reserved code unit no text from outside the
+ * codec can spell. The command line is read through `literalText`, so a typed
+ * `∗` or `≡` is the literal character it is and a typed reserved code unit is
+ * U+FFFD; both are judged exactly as `é` is, as a move's target too. Only a
+ * substitution the scan replaced stands as a tag, and a refusal shows it as
+ * its glyph.
+ */
+describe("tag glyphs and reserved code units typed on the line", () => {
+  /**
+   * The two lines loom#314 found. Each was judged MORE strictly with `≡` than
+   * with `é` (the issue read the vitest diff the other way round): `'≡'`
+   * had no literal value for the awk classifier, and `cd ≡` was a move to the
+   * known-word tag, unknown. Both now read `≡` as `é` reads, and the `é`
+   * verdicts are the literal readings: awk only reads, and the heredoc's
+   * writer lands under the moved-to directory, which only the context with no
+   * known working directory refuses.
+   */
+  it.each<[string, string, string, readonly string[]]>([
+    ["awk reading state through `${x:+…}` (seed -1738217191)", AWK_READING_STATE, "allow", ["allow", "allow", "allow"]],
+    ["sh running an unterminated heredoc (seed 1402625251)", SH_RUNNING_A_HEREDOC, "allow", ["allow", "allow", "authority-path-write"]],
+  ])("judges %s exactly as the line with any character outside the literal class", (_label, line, state, subagent) => {
+    const plain = JSON.stringify(guardDecisions(line.split("≡").join("é")));
+    for (const character of ["≡", "∗", "é", "ä", "\uFDD0", "\uFDD1", "\uFDEF", REPLACEMENT]) {
+      const spelled = line.split("≡").join(character);
+      const shown = RESERVED_UNIT.test(character) ? REPLACEMENT : character;
+      expect(decisionKinds(spelled), JSON.stringify(spelled)).toEqual({ state, subagent });
+      expect(JSON.stringify(guardDecisions(spelled)), JSON.stringify(spelled)).toBe(plain.split("é").join(shown));
+    }
+    readsGlyphsAsLiteral(line);
   });
 
-  /** Every move each guard reads on `line`, with `from` respelled `to`. */
-  const movesRespelled = (line: string, from: string, to: string): string =>
-    JSON.stringify([stateGuardMoves(line), ...SUBAGENT_CONTEXTS.map((context) => authorityMoves(line, context))])
-      .split(from).join(to);
+  /** The property's arbitrary exactly as loom#314's seeds were drawn from it. */
+  const holdingKnownGlyph = commandLine.filter((line) => line.includes("≡"));
 
-  /**
-   * The known-word tag reads like every other character outside the literal
-   * class, except as a move's target (ADR-0120): there the guard cannot tell a typed
-   * tag from a heredoc's text it did not read, so the move is unknown — and an
-   * unknown move is never judged more leniently than the placed one.
-   */
-  it("reads the known-word tag exactly as it reads any character outside the literal class", () => {
-    let compared = 0;
-    fc.assert(fc.property(commandLine.filter((line) => line.includes(KNOWN)), (line) => {
-      const respelled = line.split(KNOWN).join("é");
-      if (movesRespelled(respelled, "é", KNOWN) === movesRespelled(line, "é", KNOWN)) {
-        compared++;
-        expect(decisionsRespelled(respelled, "é", KNOWN)).toBe(JSON.stringify(guardDecisions(line)));
-        return;
-      }
-      const tagged = decisionKinds(line);
-      const plain = decisionKinds(respelled);
-      if (plain.state === "block") expect(tagged.state).toBe("block");
-      plain.subagent.forEach((rule, index) => {
-        if (rule !== "allow") expect(tagged.subagent[index]).not.toBe("allow");
-      });
+  it.each<[number, string, string]>([
+    [-1738217191, "136:0:0:0:0:0:2:2", AWK_READING_STATE],
+    [1402625251, "70:1:1:1:3:2:4:3:3:3:5:2", SH_RUNNING_A_HEREDOC],
+  ])("replays seed %i at path %s through the property", (seed, path, counterexample) => {
+    const replayed: string[] = [];
+    fc.assert(fc.property(holdingKnownGlyph, (line) => {
+      replayed.push(line);
+      readsGlyphsAsLiteral(line);
+    }), { seed, path, numRuns: 150 });
+    expect(replayed).toContain(counterexample);
+  });
+
+  it("reads every typed glyph and reserved code unit exactly as it reads a character outside the literal class", () => {
+    let refused = 0;
+    fc.assert(fc.property(commandLine.filter((line) => line.includes("∗") || line.includes("≡")), (line) => {
+      readsGlyphsAsLiteral(line);
+      const kinds = decisionKinds(line);
+      if (kinds.state !== "allow" || kinds.subagent.some((rule) => rule !== "allow")) refused++;
     }), { numRuns: 150 });
-    expect(compared).toBeGreaterThan(75);
+    // Not vacuous: many of the lines are refused or blocked somewhere.
+    expect(refused).toBeGreaterThan(50);
   }, 60_000);
 
-  it("reads a move to the known-word tag as unknown, never more leniently than a placed move", () => {
-    expect(decisionKinds(`cd ${KNOWN} && rm -rf state; cat .claude/state/f`).state).toBe("block");
-    expect(decisionKinds("cd é && rm -rf state; cat .claude/state/f").state).toBe("allow");
-    expect(decisionKinds(`cd ${KNOWN} && rm -rf ../claude-subagents`).subagent)
-      .toEqual(decisionKinds("cd é && rm -rf ../claude-subagents").subagent);
+  it("still reads a substitution's output as unknown text, which may complete a guarded path", () => {
+    expect(guardDecisions("rm -rf .claude/stat$(printf e)").state.kind).toBe("block");
+    expect(guardDecisions("rm -rf /tmp/claude-sub$(printf agents)").subagent.map((decision) => decision.kind))
+      .toEqual(["refuse", "refuse", "refuse"]);
+    expect(decisionKinds("rm -rf .claude/stat∗")).toEqual(decisionKinds("rm -rf .claude/statö"));
+    expect(decisionKinds("rm -rf /tmp/claude-sub∗")).toEqual(decisionKinds("rm -rf /tmp/claude-subö"));
+  });
+
+  it("shows a substitution's output as its glyph in a refusal", () => {
+    const decisions = guardDecisions("rm -rf /tmp/claude-subagents/$(x) .claude/state/$(y)");
+    expect(decisions.state.kind === "block" && decisions.state.message).toContain("Offending segment: \"rm -rf /tmp/claude-subagents/∗ .claude/state/∗\"");
+    expect(decisions.subagent[0]).toEqual({
+      kind: "refuse",
+      refusal: { rule: "authority-path-write", segment: "rm -rf /tmp/claude-subagents/∗ .claude/state/∗", path: "/tmp/claude-subagents/∗" },
+    });
+  });
+
+  /** An ANSI-C escape bash decodes is outside text too: a glyph, a reserved code unit, or a code point no string holds. */
+  it.each<[string, string]>([
+    ["\\u2217", "\\u00f6"],
+    ["\\u2261", "\\u00e9"],
+    ["\\ufdd0", "\\ufffd"],
+    ["\\ufdd1", "\\ufffd"],
+    ["\\U110000", "\\ufffd"],
+  ])("reads the escape `$'%s'` exactly as `$'%s'`, and never crashes", (escape, plain) => {
+    const shapes: readonly ((spelled: string) => string)[] = [
+      (spelled) => `rm -rf .claude/stat$'${spelled}'`,
+      (spelled) => `cd $'${spelled}' && rm -rf state; cat .claude/state/f`,
+      (spelled) => `cd $'${spelled}' && rm -rf ../claude-subagents`,
+      (spelled) => `rm -rf /tmp/claude-sub$'${spelled}'`,
+    ];
+    for (const shape of shapes) {
+      expect(() => guardDecisions(shape(escape))).not.toThrow();
+      expect(decisionKinds(shape(escape)), shape(escape)).toEqual(decisionKinds(shape(plain)));
+    }
+  });
+
+  it("reads a move to a known word as unknown, and a move to a typed `≡` as the move it is", () => {
+    const toKnownWord = "cd \"$(cat <<'EOF'\nx\nEOF\n)\"";
+    expect(decisionKinds(`${toKnownWord} && rm -rf state; cat .claude/state/f`).state).toBe("block");
+    expect(decisionKinds("cd ≡ && rm -rf state; cat .claude/state/f").state).toBe("allow");
+    expect(decisionKinds("cd ≡ && rm -rf state; cat .claude/state/f")).toEqual(decisionKinds("cd é && rm -rf state; cat .claude/state/f"));
+    expect(decisionKinds("cd ≡ && rm -rf ../claude-subagents")).toEqual(decisionKinds("cd é && rm -rf ../claude-subagents"));
   });
 });
 

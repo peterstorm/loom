@@ -3,7 +3,8 @@
 ## Status
 Accepted (2026-12-02). Amends ADR-0113 (how the state guard detects and admits `cd`, `pushd` and `popd`) and
 ADR-0067 (how the subagent authority guard walks where each segment runs). loom#286 item 2. The verdicts it moved
-are justified by the neutral-respelling standard of ADR-0117.
+are justified by the neutral-respelling standard of ADR-0117. Amended (2026-12-03) by ADR-0125 (loom#314): a
+typed `≡` can no longer be read as the known-word tag, so a move to it is placed like a move to `é`.
 
 ## Context
 Both Bash guards must know where a line's relative paths resolve. The state-file guard asks it to decide which
@@ -107,7 +108,9 @@ The issue's own example, `(cd x`, was admitted by the authority guard and refuse
   - A tagged operand is unknown even when its tag is the known-word tag. That tag stands for a heredoc's text the
     line no longer holds, and a typed `≡` cannot be told from it (ADR-0117). `landingOf` still reads the tag as
     the character it is when it names a landing, so a typed `≡` is never judged more leniently than the same word
-    with `é`.
+    with `é`. *Amended by ADR-0125: a typed `≡` is now the literal character it is, so only a tag the scan wrote
+    makes a move unknown. The carve-out had leaked into a heredoc body that a shell runs, where the property did not
+    compare moves (loom#314).*
   - Stays: `command -v`/`-V`, a loop header binding the name `cd`, and the builtin behind any launcher that runs
     it in another process (`sudo cd`, `env cd`, `nohup cd`, `exec cd`).
 - **The admission rule.** `changesDirectoryOnly(move)` is true for a move made by the builtin or the stack. Such a
@@ -203,7 +206,8 @@ Another 22 column moves swap one refusal rule for another. The verify-invocation
   - `command -p cd` and `\time cd`. `\time` is the external program, which cannot move the shell, but it is read
     as `time`: this errs toward refusing;
   - an `eval` of several moves, or of runtime text;
-  - a typed `≡` in a target. It cannot be told from the known-word tag (ADR-0117).
+  - a typed `≡` in a target. It cannot be told from the known-word tag (ADR-0117). *Reverted by ADR-0125, which
+    reads a typed `≡` as `é`.*
 - **Digest only.** A refusal now names the real writer rather than a move segment that is newly admitted.
 
 `tests/core/guard-differential.test.ts` pins one line per kind of move in both directions. Each toward-allow pin

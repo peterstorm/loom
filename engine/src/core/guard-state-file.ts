@@ -144,7 +144,7 @@
 import { match, P } from "ts-pattern";
 import type { HookResult } from "../types";
 import { scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
-import { wordParts, type WordPart } from "./shell-word-parts";
+import { displayText, literalText, wordParts, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
 import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
@@ -206,14 +206,16 @@ const BLOCK: HookResult = {
 /** Block message that NAMES the offending segment (and its pipe-chain when
  *  the chain has more than one link) so operators stop bisecting command
  *  text to find the tripwire. First line is byte-identical to BLOCK for
- *  anything that pattern-matches the message. */
+ *  anything that pattern-matches the message. The segments are guard text, so
+ *  each tag shows as its glyph (`displayText`). */
 function blockFor(chain: readonly string[], segment: string): HookResult {
+  const shown = (text: string): string => JSON.stringify(displayText(text));
   const lines = [
     "BLOCKED: Command referencing loom-guarded state must be read-only.",
-    `Offending segment: ${JSON.stringify(segment)}`,
+    `Offending segment: ${shown(segment)}`,
   ];
   if (chain.length > 1) {
-    lines.push(`In chain: ${chain.map((s) => JSON.stringify(s)).join(" | ")}`);
+    lines.push(`In chain: ${chain.map(shown).join(" | ")}`);
   }
   lines.push("State is managed by hooks and helper scripts only.", ALLOWED_LINE);
   return { kind: "block", message: lines.join("\n") };
@@ -256,9 +258,9 @@ export interface GuardScope {
   /** The placeholder for a substitution whose body names a protected
    *  directory: a path inside the subagent dir, itself a protected-dir
    *  reference, ending in the substitution's `output` part. The dir is
-   *  operator input (LOOM_SUBAGENT_DIR), so it is read with `wordParts`: a
-   *  tag character it holds reads as its tag, as one on the command line
-   *  does, which never widens a verdict (ADR-0117). */
+   *  operator input (LOOM_SUBAGENT_DIR), read like the command line
+   *  (`literalText`, ADR-0125), so it is one literal part: no character of it
+   *  can be a tag. */
   readonly protectedPlaceholder: (output: WordPart) => readonly WordPart[];
 }
 
@@ -277,12 +279,19 @@ const toSegments = (dir: string): readonly string[] => dir.split("/").filter((s)
  * a state directory but never the file literal — so only a dir match catches
  * it. The protected dirs (subagent, machine definitions) are additionally
  * never helper-writable. `policy` defaults to the fail-closed leading-dot
- * policy for callers judging a fragment without its line.
+ * policy for callers judging a fragment without its line. The directories
+ * are operator configuration, text from outside the word-parts codec, so each
+ * is read through `literalText` (ADR-0125) before it is matched or spliced.
  */
 export function guardScope(
-  locations: GuardedLocations,
+  configured: GuardedLocations,
   policy: LeadingDotPolicy = "wildcards-match",
 ): GuardScope {
+  const locations: GuardedLocations = {
+    stateDirs: configured.stateDirs.map(literalText),
+    subagentDir: literalText(configured.subagentDir),
+    machinesDir: literalText(configured.machinesDir),
+  };
   const guardedDirs = guardedDirsOf(locations);
   const protectedDirs = protectedDirsOf(locations);
   const statePattern = new RegExp(
@@ -384,10 +393,13 @@ export function flattenSubstitutions(
 /**
  * The pure guard decision over the guarded locations the shell resolved for
  * this call. The shells (the `pre-tool-use/guard-state-file` hook, the Pi
- * extension) gate it on the task graph existing.
+ * extension) gate it on the task graph existing. The command line is read
+ * through `literalText` first (loom#314, ADR-0125), so no character it holds
+ * is a word tag: a typed `∗` or `≡` is judged exactly as `é` is.
  */
 export function guardStateFileDecision(command: string, locations: GuardedLocations): HookResult {
-  return decide(command, 0, guardScope(locations, leadingDotPolicyOf(command)));
+  const line = literalText(command);
+  return decide(line, 0, guardScope(locations, leadingDotPolicyOf(line)));
 }
 
 function decide(command: string, depth: number, scope: GuardScope): HookResult {

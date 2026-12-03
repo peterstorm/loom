@@ -158,7 +158,7 @@ import {
   wordViews,
   type LeadingDotPolicy,
 } from "./shell-match-views";
-import { tagMeaning, wordParts } from "./shell-word-parts";
+import { displayText, literalText, tagMeaning, wordParts } from "./shell-word-parts";
 
 // ── Inputs and decision ──────────────────────────────────────────────────────
 
@@ -1889,24 +1889,95 @@ export type AuthorityLine = Readonly<{
   verifyInvocations: () => readonly SecurityAuditVerifyInvocation[];
 }>;
 
-/** A judgment as the decision it answers: no refusal is the guard's no-opinion `allow`. */
-const decided = (refusal: Judged): SubagentAuthorityDecision => (refusal === null ? ALLOW : { kind: "refuse", refusal });
+/** A refusal as the subagent is shown it: every field read from guard text
+ *  with each tag as its glyph (`displayText`). */
+const shownRefusal = (refusal: SubagentAuthorityRefusal): SubagentAuthorityRefusal =>
+  match(refusal)
+    .returnType<SubagentAuthorityRefusal>()
+    .with({ rule: "authority-helper-operation" }, (r) =>
+      ({ ...r, segment: displayText(r.segment), operation: r.operation === null ? null : displayText(r.operation) }))
+    .with({ rule: "authority-path-write" }, (r) => ({ ...r, segment: displayText(r.segment), path: displayText(r.path) }))
+    .with({ rule: "unparseable-authority-command" }, (r) => ({ ...r, segment: displayText(r.segment) }))
+    .with({ rule: "harness-hook-entrypoint" }, (r) => ({ ...r, segment: displayText(r.segment), route: displayText(r.route) }))
+    .with({ rule: "nested-harness" }, (r) => ({ ...r, segment: displayText(r.segment), harness: displayText(r.harness) }))
+    .with({ rule: "interpreter-authority-code" }, (r) => ({ ...r, segment: displayText(r.segment), reason: displayText(r.reason) }))
+    .with({ rule: "unreadable-script" }, (r) =>
+      ({ ...r, segment: displayText(r.segment), path: displayText(r.path), reason: displayText(r.reason) }))
+    .exhaustive();
 
-export function readAuthorityLine(command: string, context: SubagentAuthorityContext): AuthorityLine {
+/** A verify invocation as the import gate is shown it: its segment and reason
+ *  with each tag as its glyph. A static invocation's arguments are values the
+ *  gate reads, and hold no tag (a word holding one is unresolved). */
+const shownInvocation = (invocation: SecurityAuditVerifyInvocation): SecurityAuditVerifyInvocation =>
+  match(invocation)
+    .returnType<SecurityAuditVerifyInvocation>()
+    .with({ kind: "static" }, (found) => ({ ...found, segment: displayText(found.segment) }))
+    .with({ kind: "unresolved" }, (found) => ({ ...found, segment: displayText(found.segment), reason: displayText(found.reason) }))
+    .exhaustive();
+
+/** A judgment as the decision it answers: no refusal is the guard's no-opinion `allow`. */
+const decided = (refusal: Judged): SubagentAuthorityDecision =>
+  (refusal === null ? ALLOW : { kind: "refuse", refusal: shownRefusal(refusal) });
+
+/**
+ * The context with every text it holds from outside the word-parts codec read
+ * through `literalText` (loom#314, ADR-0125): the working directory, home, run
+ * and protected directories, read-only scripts, the search path, and what the
+ * filesystem answers (a canonical path, a script's text). None can then spell
+ * a word tag. The inherited environment holds only literal path text
+ * (`parseInheritedEnvironment`), which no tag is.
+ *
+ * A canonical path is only ever compared literally with the roots and the
+ * read-only scripts (`literalTouches`, `runsReadOnlyScript`), which are read
+ * the same way, so a directory whose real name holds a reserved code unit
+ * still equals its configured root. A glob, the only path a stand-in tag
+ * matters in, is never canonicalized; a known-word tag in the unresolved rest
+ * of a path reads as U+FFFD there, which names no root that does not hold it.
+ */
+function literalContext(context: SubagentAuthorityContext): SubagentAuthorityContext {
+  const { filesystem } = context;
+  return {
+    ...context,
+    cwd: context.cwd === null ? null : literalText(context.cwd),
+    home: context.home === null ? null : literalText(context.home),
+    runs: context.runs.kind === "known" ? { kind: "known", directories: context.runs.directories.map(literalText) } : context.runs,
+    protectedDirectories: context.protectedDirectories.map(literalText),
+    readOnlyScripts: context.readOnlyScripts.map(literalText),
+    cdSearchPath: context.cdSearchPath.map(literalText),
+    filesystem: {
+      canonicalize: (absolutePath) => literalText(filesystem.canonicalize(absolutePath)),
+      readScript: (absolutePath) => {
+        const read = filesystem.readScript(absolutePath);
+        return read.kind === "text" ? { kind: "text", text: literalText(read.text) } : read;
+      },
+    },
+  };
+}
+
+/**
+ * The line both decisions start from. The command and every text of the
+ * context are read through `literalText` first (loom#314, ADR-0125), so every
+ * tag in the guard text is one the substitution scan wrote, and a `∗` or `≡`
+ * typed on the line is the literal character it is. The decisions show each
+ * tag as its glyph (`shownRefusal`, `shownInvocation`); `moves` stay guard text.
+ */
+export function readAuthorityLine(raw: string, observed: SubagentAuthorityContext): AuthorityLine {
+  const command = literalText(raw);
+  const context = literalContext(observed);
   const line = lineParser()(command, 0);
   const scope = pathScope(command, context);
   if (line.kind !== "parsed") {
     return {
       moves: [],
       decision: () => decided(judgeLine(line, context, scope)),
-      verifyInvocations: () => collectVerifyInvocations(line, context, scope),
+      verifyInvocations: () => collectVerifyInvocations(line, context, scope).map(shownInvocation),
     };
   }
   const scoped = scopedLine(line, scope);
   return {
     moves: scoped.chains.map((chain) => chain.map(({ site, move }) => ({ segment: site.segment, move }))),
     decision: () => decided(judgeScopedLine(scoped, context)),
-    verifyInvocations: () => collectScopedVerifyInvocations(scoped, context),
+    verifyInvocations: () => collectScopedVerifyInvocations(scoped, context).map(shownInvocation),
   };
 }
 
