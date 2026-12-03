@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 663 src files / ~182.9k lines TS; `engine/tests/` holds 1028 TS files / ~285.0k lines (fixtures and helpers included), of which 895 test files are executed (871 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 667 src files / ~183.6k lines TS; `engine/tests/` holds 1032 TS files / ~285.7k lines (fixtures and helpers included), of which 898 test files are executed (874 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 14.2k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 150 docs incl. **121 ADRs** (index test-enforced) | — |
+| `docs/` | 151 docs incl. **122 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -180,7 +180,7 @@ All five are fail-closed. Active only while a State File exists.
 | Gate | Mechanism | Why it exists |
 |---|---|---|
 | `validate-phase-order` | Phase sequencing: refuses a phase agent whose prerequisite phase is incomplete; refuses decompose until the plan design review is accepted for the **plan's current bytes** (digest via the `ArtifactProbe.sha256` port) or skipped | Order is authority: a phase completed out of order forges every later artifact's premise |
-| `validate-task-execution` | Expands the implementation brief marker, checks Wave order + dependency order + path ownership, reclaims only policy-eligible reservations, writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
+| `validate-task-execution` | Expands the implementation brief marker, checks Wave order + dependency order + path ownership, reclaims a reservation only when its agent is proven gone and records why (ADR-0123), writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
 | `validate-template-substitution` | Refuses a parent-assembled prompt still holding an unfilled **Loom template variable**: a `{name}` whose name one of `commands/templates/*.md` declares (`LOOM_TEMPLATE_VARIABLES` in `engine/src/core/validate-template-substitution.ts`, pinned to that corpus by a test). Any other `{word}` (a key pattern `ab:outcome:{incidentId}`, a URL or path template, JSX) is the prompt's own text. A brief marker is judged as the request: the marker must render, and the engine-rendered brief is not re-judged, because the renderer proved its template filled before splicing in protected Task, plan, Spec and rule text. In `validate-task-execution`'s veto composition this gate therefore receives the request, not the expanded brief; on Pi the admission is told which tasks are briefs it just rendered. Operator notes, the parent's only text in a brief, are checked at parse | An unsubstituted variable means the parent skipped protocol assembly — the child would act on a half-specified prompt. Protected text the engine rendered is not a variable anyone forgot to fill, and refusing it made the Task undispatchable, since protected plan context has no operator edit path |
 | `validate-agent-model` | Model must match the Agent's LLM Profile | Model choice is policy, not improvisation; also blocks silently inheriting the (expensive) orchestrator model |
 | `validate-agent-skill` | Prompt must name the agent's required Skill | Skill preload is part of the agent's contract |
@@ -466,6 +466,19 @@ security-hunter). Key mechanics:
   clean, instead of parsing as a placeholder no rule judges. #207 also fixed the
   CLI exiting before pipe output drained (`utils/exit-after-flush.ts`: an immediate exit
   delivered 128 KiB of 1 MiB under a paused reader) — set the code, let the process end.
+- **Agent and Reservation Liveness (#301/#227, ADR-0123).** Every roster entry is judged
+  by its own harness's evidence as live, gone with a reason, or unknown with what it lacks
+  (`judgeAgentLiveness`): a Pi entry by the host process its `host:<pid>:<start>` column
+  names (`machine/host-process.ts`), a Claude Code entry by its transcript (now also
+  ending in the interrupt marker), anything else unknown until its session has been silent
+  for an hour. A held implementation reservation follows the agent serving it
+  (`core/reservation-liveness.ts`): a claimed one its claimant's liveness, an unclaimed one
+  a 10-minute start window and then any live or unknown implementer on the graph. It is
+  never reclaimed by age alone, and each reclaim records a typed Reclaim Reason
+  (`core/reclaim-reason.ts`) that `helper retro-facts` tallies. *Why:* the 10-minute
+  graph-wide TTL could reclaim a live claimant the graph scan did not see, held a dead
+  agent's reservation while any sibling ran, never judged a Pi entry, and recorded no
+  reason. Quiescence refusals now name the holding entries and their roster files.
 - **Settlement**: the engine's single decision on one piece of submitted work, in one
   atomic transition. Late or duplicate evidence settles nothing.
 - **Engine-run test evidence (loom#198 Cause 1, #201)** — the newest tier, which moves the
@@ -979,7 +992,7 @@ per-mechanism *why it works* and *what remains*.
 | 30 | Sibling's in-flight test file fails my Task | Regression attribution (ADR-0080, #210) | Per-file results + in-flight owner check; the label names each excusal | Pi verdicts stay untrusted by design |
 | 31 | Reviewer payload asserts its own packet identity | Protocol v4: engine binds packet id + generation (#214, ADR-0084) | A mistyped hash can no longer exhaust a final attempt | — |
 | 32 | Restart re-runs reviewers who already passed | Carry plan decided once under the restart lock (ADR-0089, #222) | Accepted slots carry by reference; admissibility pre-checked | — |
-| 33 | Dead roster entry blocks operators forever | Roster liveness judged from transcript evidence (#211, #207) | never-started / aborted / stopped are typed observations, not guesses | — |
+| 33 | Dead roster entry blocks operators forever | Roster liveness judged from each harness's own evidence (#211, #207, #227, ADR-0123) | Transcript endings and Pi host processes are typed observations, not guesses; an unrecognised entry is released after an hour of session silence; refusals name the roster | Pi entries written before the host column wait out the silence horizon |
 | 34 | Two observers keep two engine-path lists (#192/#196) | `engine-owned-paths.ts` is the one owner (#204) | Every consumer reads one classifier; a second site is the bug | — |
 | 35 | Engine switches under a live run | TaskGraph engine-revision pin + audited adoption (#205) | Write boundary refuses a foreign pin; adoption chain is append-only and parser-checked | Self-hosted graphs exempt by design |
 | 36 | A live TaskGraph cannot be repaired, only suffered | Audited mutation operations: add-dependency, rescope-task, add-task/withdraw-task, amend-spec, amend-export-binding, relocate-phase-artifacts (#212/#203/#217/#220, ADR-0105, ADR-0107) | Each is a pure decision core + an audit record; cycles and illegal edits refused at write time | — |
@@ -1031,8 +1044,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **895 executed test files / ~285.0k lines** — 871 under `engine/tests/` (1028 TS files there
-  including fixtures and helpers; core 352 test files, handlers 197, pi 52,
+- **898 executed test files / ~285.7k lines** — 874 under `engine/tests/` (1032 TS files there
+  including fixtures and helpers; core 354 test files, handlers 198, pi 52,
   linter 47, orchestration 41, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1041,7 +1054,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (121 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (122 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1456,7 +1469,8 @@ read-only-filters.ts / read-only-gh.ts — audited read-only classifiers for sor
 read-only-awk.ts — audited read-only classifier for awk programs and options (ADR-0113) ·
 regression-attribution.ts — sibling in-flight test failures attributed to their owner (ADR-0080) ·
 retro-facts/-record/-status/-triggers.ts — friction facts, audit, report, triggers (ADR-0083) ·
-roster-liveness.ts — never-started/aborted/stopped roster entries judged from transcripts (#211) ·
+roster-liveness.ts — Agent Liveness: live, gone or unknown from each harness's evidence (#211, ADR-0123) ·
+reservation-liveness.ts / reclaim-reason.ts — a reservation follows its agent; typed Reclaim Reasons (ADR-0123) ·
 runner-presets.ts — known runners as affectedRunner presets (#202) ·
 spec-amendment.ts / spec-rejudgement.ts — audited spec amendment and claim re-judgement (ADR-0087) ·
 task-addition.ts — add/withdraw a Task through an audited plan edit (ADR-0086) ·

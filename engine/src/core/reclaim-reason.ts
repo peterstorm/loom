@@ -1,0 +1,49 @@
+/**
+ * Reclaim Reason (loom#301, ADR-0123): why a reservation was released without
+ * its agent's settled SubagentStop, and how a reclaim receipt records it.
+ *
+ * A leaf of the core: the settlement receipts (`implementation-completion.ts`)
+ * mint it and the retro facts read it, so it imports nothing that imports them.
+ *
+ * Pure.
+ */
+
+import { GONE_REASONS, type GoneReason } from "./roster-liveness";
+
+/**
+ * Why a reservation was released: nobody claimed it within its start window,
+ * its claimant is gone for the named reason, or its own spawn was withdrawn
+ * before launch (a rollback by the harness that admitted it).
+ */
+export type ReclaimReason = "unclaimed" | "spawn-withdrawn" | `agent-${GoneReason}`;
+
+/** The reclaim reason of a claimant gone for `reason`. */
+export const claimantGone = (reason: GoneReason): ReclaimReason => `agent-${reason}`;
+
+/** Every Reclaim Reason, closed. */
+export const RECLAIM_REASONS: readonly ReclaimReason[] = Object.freeze([
+  "unclaimed",
+  "spawn-withdrawn",
+  ...GONE_REASONS.map(claimantGone),
+]);
+
+/** The failure kind every reclaim receipt carries, beside its reason. */
+export const RESERVATION_RECLAIMED = "reservation-reclaimed";
+
+const REASON_PREFIX = "reclaim-reason:";
+
+/** The sorted, distinct failure kinds of a reclaim receipt: its reason and the reclaim itself. */
+export const reclaimFailureKinds = (reason: ReclaimReason): readonly [string, string] =>
+  Object.freeze([`${REASON_PREFIX}${reason}`, RESERVATION_RECLAIMED] as const);
+
+/** A reclaim as a receipt recorded it; receipts from before ADR-0123 recorded no reason. */
+export type RecordedReclaim = ReclaimReason | "unrecorded";
+
+const isReclaimReason = (text: string): text is ReclaimReason => (RECLAIM_REASONS as readonly string[]).includes(text);
+
+/** The reclaim a receipt's failure kinds record, or null when they record none. */
+export function recordedReclaimOf(failureKinds: readonly string[]): RecordedReclaim | null {
+  if (!failureKinds.includes(RESERVATION_RECLAIMED)) return null;
+  const reason = failureKinds.flatMap((kind) => kind.startsWith(REASON_PREFIX) ? [kind.slice(REASON_PREFIX.length)] : []).at(0);
+  return reason !== undefined && isReclaimReason(reason) ? reason : "unrecorded";
+}

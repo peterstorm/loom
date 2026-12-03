@@ -8,8 +8,12 @@
  * an agent an API error aborted (a usage limit: its transcript ends in Claude
  * Code's API error record and has been quiet for the grace period), and an
  * agent that stopped but whose line outlived the stop (its transcript ends in
- * the SubagentStop hook record and has been quiet for the grace period). Only
- * Claude Code ids are judged; everything unknown stays active. A roster line
+ * the SubagentStop hook record and has been quiet for the grace period).
+ *
+ * loom#227 (ADR-0123): every entry is judged by its own harness's evidence,
+ * not only Claude Code's. A Pi entry names its host process, and is gone once
+ * that process exits; an entry no harness evidence covers is unknown, and
+ * gone once its whole session has been silent for the horizon. A roster line
  * damaged by a run of NUL bytes still reads, matches and is removed as the
  * line its agent wrote.
  */
@@ -19,7 +23,7 @@ import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DEAD_ENTRY_GRACE_MS,
-  deadEntryReason,
+  SILENCE_HORIZON_MS,
   isClaudeCodeAgentId,
   lastTranscriptRecord,
   type TranscriptEnding,
@@ -27,12 +31,14 @@ import {
 } from "../../src/core/roster-liveness";
 import {
   deadRosterEntries,
+  explainGraphActivity,
   markAgentActive,
   observeAnyActiveSubagent,
   readActiveAgentRoles,
   removeActiveAgent,
   rosterAgentId,
 } from "../../src/machine/ledger";
+import { graphSubagentActivity, subagentActiveRefusal } from "../../src/handlers/helpers/subagent-quiescence";
 import { parseSessionId } from "../../src/machine/evidence";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
@@ -52,28 +58,9 @@ const SUBAGENT_STOP_RECORD = JSON.stringify({
 const HANDBACK_RECORD = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "Report delivered to your caller." }] } });
 
 const ABSENT: TranscriptObservation = { kind: "absent" };
-const UNKNOWN: TranscriptObservation = { kind: "unknown" };
 const present = (lastRecord: TranscriptEnding, idleMs: number): TranscriptObservation => ({ kind: "present", lastRecord, idleMs });
 
-describe("deadEntryReason", () => {
-  it.each<[string, string, number, TranscriptObservation, ReturnType<typeof deadEntryReason>]>([
-    ["no transcript on an old roster", PHANTOM, GRACE, ABSENT, "never-started"],
-    ["no transcript on a young roster", PHANTOM, GRACE - 1, ABSENT, null],
-    ["a quiet transcript ending in an API error", PHANTOM, 0, present("api-error", GRACE), "aborted"],
-    ["a transcript that ended in an API error moments ago", PHANTOM, GRACE * 10, present("api-error", GRACE - 1), null],
-    ["a quiet transcript ending in an ordinary record", PHANTOM, GRACE * 10, present("other", GRACE * 10), null],
-    ["a quiet transcript with no record", PHANTOM, 0, present("none", GRACE), "never-started"],
-    ["a transcript with no record, created moments ago", PHANTOM, GRACE * 10, present("none", GRACE - 1), null],
-    ["a quiet transcript ending in its SubagentStop record", PHANTOM, 0, present("subagent-stop", GRACE), "stopped"],
-    ["a transcript whose SubagentStop record is moments old", PHANTOM, GRACE * 10, present("subagent-stop", GRACE - 1), null],
-    ["an unknown transcript", PHANTOM, GRACE * 10, UNKNOWN, null],
-    ["a non-Claude Code id with no transcript", "pi-grant-7", GRACE * 10, ABSENT, null],
-    ["a non-Claude Code id ending in an API error", "pi-grant-7", GRACE * 10, present("api-error", GRACE * 10), null],
-    ["a non-Claude Code id that stopped", "pi-grant-7", GRACE * 10, present("subagent-stop", GRACE * 10), null],
-  ])("%s", (_case, agentId, rosterAgeMs, transcript, expected) => {
-    expect(deadEntryReason(agentId, rosterAgeMs, transcript)).toBe(expected);
-  });
-
+describe("isClaudeCodeAgentId", () => {
   it("knows Claude Code's opaque agent ids", () => {
     expect(isClaudeCodeAgentId(PHANTOM)).toBe(true);
     expect(isClaudeCodeAgentId("a0123")).toBe(false);
@@ -251,13 +238,15 @@ describe("the ledger ignores and removes dead roster entries", () => {
   it("judges nothing for a roster whose session id does not parse, or that is empty", () => {
     expect(deadRosterEntries("bad session", Date.now())).toBeNull();
     roster([], OLD);
-    expect(deadRosterEntries(SESSION, Date.now(), () => ABSENT)).toBeNull();
+    expect(deadRosterEntries(SESSION, Date.now(), { transcript: () => ABSENT })).toBeNull();
   });
 
   it("asks the injected transcript observer, and names each dead entry's reason", () => {
     roster([PHANTOM, REAL, "afffffffffffffff0"], OLD);
-    const observed = deadRosterEntries(SESSION, Date.now(), (_session, agentId) =>
-      agentId === PHANTOM ? ABSENT : agentId === REAL ? present("api-error", OLD) : present("other", OLD));
+    const observed = deadRosterEntries(SESSION, Date.now(), {
+      transcript: (_session, agentId) =>
+        agentId === PHANTOM ? ABSENT : agentId === REAL ? present("api-error", OLD) : present("other", OLD),
+    });
     expect(observed).toEqual({
       entries: [{ agentId: PHANTOM, reason: "never-started" }, { agentId: REAL, reason: "aborted" }],
       all: false,
@@ -271,6 +260,69 @@ describe("the ledger ignores and removes dead roster entries", () => {
     await markAgentActive(parsedSession(), rosterAgentId("afffffffffffffff0"));
     expect(readFileSync(path, "utf8").split("\n").filter((line) => line !== "").map((line) => line.split("\t")[0]))
       .toEqual([REAL, "afffffffffffffff0"]);
+  });
+
+  describe("entries of any harness are judged (loom#227)", () => {
+    const PI_ROW = "call_chatcmpl-7f3a";
+    const host = (pid: number) => `host:${pid}:-`;
+    /** Every tracking file of the session, the heartbeat of last resort, last written `ageMs` ago. */
+    const sessionSilentFor = (ageMs: number) => {
+      backdate(join(subagents, `${SESSION}.active`), ageMs);
+      backdate(join(subagents, `${SESSION}.task_graph`), ageMs);
+    };
+
+    it("counts a Pi row while the process that wrote it runs, however long its session is silent", () => {
+      rawRoster(`${PI_ROW}\t\t${host(process.pid)}\n`, SILENCE_HORIZON_MS * 2);
+      sessionSilentFor(SILENCE_HORIZON_MS * 2);
+      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: true });
+      expect(explainGraphActivity(statePath)).toContain(`${PI_ROW} of ${SESSION}: live (host process ${process.pid} is running)`);
+    });
+
+    it("judges a Pi row gone once its host exits, and removes it when the next agent starts", async () => {
+      const exited = 2 ** 22 + 7; // above Linux's pid_max default: no process holds it
+      const path = rawRoster(`${PI_ROW}\t\t${host(exited)}\npi-grant-3\t\t${host(exited)}\n`, 1_000);
+      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+      expect(deadRosterEntries(SESSION, Date.now())).toEqual({
+        entries: [{ agentId: PI_ROW, reason: "host-exited" }, { agentId: "pi-grant-3", reason: "host-exited" }],
+        all: true,
+      });
+      await markAgentActive(parsedSession(), rosterAgentId("afffffffffffffff0"));
+      expect(readFileSync(path, "utf8")).toBe("afffffffffffffff0\n");
+    });
+
+    it("writes a hosted entry's host column, which an older reader skips past", async () => {
+      await markAgentActive(parsedSession(), rosterAgentId("pi-grant-9"), null, { pid: process.pid, start: null });
+      const line = readFileSync(join(subagents, `${SESSION}.active`), "utf8");
+      expect(line).toBe(`pi-grant-9\t\t${host(process.pid)}\n`);
+      expect(readActiveAgentRoles(parsedSession())).toEqual([{ agentId: "pi-grant-9", agentType: null }]);
+    });
+
+    it("holds a row of no recognised harness while its session writes, and releases it once the session is silent for the horizon", () => {
+      // The #227 roster: typeless Pi rows from before host columns, in a dead Pi session bound to the live graph.
+      rawRoster(`${PI_ROW}\tcode-reviewer\ncall_chatcmpl-8b\tpr-test-analyzer\n`, 1_000);
+      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: true });
+      expect(explainGraphActivity(statePath)).toMatch(/unknown \(no harness evidence; session silent \d+s\).*roster .*\.active/u);
+      expect(subagentActiveRefusal(graphSubagentActivity, statePath, "engine revision adoption")).toMatch(
+        new RegExp(`^Engine revision adoption refused while a subagent is active for this TaskGraph \\(held by ${PI_ROW} of ${SESSION}: unknown .*roster ${subagents}/${SESSION}\\.active.*\\); wait for it to settle and retry$`, "u"),
+      );
+      sessionSilentFor(SILENCE_HORIZON_MS);
+      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+      expect(explainGraphActivity(statePath)).toBeNull();
+      expect(subagentActiveRefusal(graphSubagentActivity, statePath, "engine revision adoption")).toBeNull();
+    });
+
+    it("judges a Claude Code agent whose transcript ends in the interrupt marker gone once quiet", () => {
+      roster([PHANTOM], OLD);
+      transcriptFor(PHANTOM, `${ASSISTANT_RECORD}\n${JSON.stringify({ type: "user", message: { content: [{ type: "text", text: "[Request interrupted by user]" }] } })}\n`, OLD);
+      expect(deadRosterEntries(SESSION, Date.now())).toEqual({ entries: [{ agentId: PHANTOM, reason: "interrupted" }], all: true });
+    });
+
+    it("judges a long-running Claude Code agent live from its own transcript, at any roster age", () => {
+      roster([PHANTOM], SILENCE_HORIZON_MS * 3);
+      sessionSilentFor(SILENCE_HORIZON_MS * 3);
+      transcriptFor(PHANTOM, `${ASSISTANT_RECORD}\n`, 30_000);
+      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: true });
+    });
   });
 
   const STOPPED = "a332014c4dcd20b0c";

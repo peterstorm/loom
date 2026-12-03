@@ -3,12 +3,27 @@
  * TaskGraph in one StateManager update: refuse while a subagent is active for
  * the TaskGraph, then check again under the lock, so a subagent that starts
  * between the first check and the commit still refuses the write.
+ *
+ * A refusal names what holds the graph when the probe can say (loom#227,
+ * ADR-0123): the roster entries no judgment releases, their liveness and the
+ * roster files they sit in, instead of a bare "a subagent is active".
  */
 
+import { anyActiveSubagent, explainGraphActivity } from "../../machine/ledger";
+
 /** Whether a subagent is active for this TaskGraph: the injected probe the
- *  evidence ledger (`anyActiveSubagent`) answers in production and a test fake
- *  answers in the helpers' tests. */
-export type SubagentActivity = (statePath: string) => boolean;
+ *  evidence ledger answers in production and a test fake answers in the
+ *  helpers' tests. `explain`, when present, names what holds the graph. */
+export interface SubagentActivity {
+  (statePath: string): boolean;
+  readonly explain?: (statePath: string) => string | null;
+}
+
+/** The production probe: the graph's roster entries, judged (ADR-0123), and the entries that hold it. */
+export const graphSubagentActivity: SubagentActivity = Object.assign(
+  (statePath: string) => anyActiveSubagent(statePath),
+  { explain: explainGraphActivity },
+);
 
 /** The helpers that follow the protocol. */
 export type QuiescentOperation =
@@ -53,7 +68,8 @@ export function subagentActiveRefusal(
 ): string | null {
   if (!subagentActive(statePath)) return null;
   const subject = operation.charAt(0).toUpperCase() + operation.slice(1);
-  return `${subject} refused while a subagent is active for this TaskGraph; ${SETTLE[operation]}`;
+  const holders = subagentActive.explain?.(statePath) ?? null;
+  return `${subject} refused while a subagent is active for this TaskGraph${holders === null ? "" : ` (${holders})`}; ${SETTLE[operation]}`;
 }
 
 /** The in-lock re-check: throws, aborting the locked update, when a subagent

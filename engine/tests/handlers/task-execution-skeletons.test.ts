@@ -36,6 +36,7 @@ import {
 } from "../fixtures/skeleton-repo";
 import { binding } from "../fixtures/skeleton-builders";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
+import { noAgentsNow } from "../fixtures/graph-agents";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -92,7 +93,7 @@ describe("the Pi spawn lifecycle's registration call", () => {
     const outcome = await registerTaskExecutionBatch(
       spawns,
       "sequential",
-      { kind: "pre-roster-current-protocol", anyActiveForGraph: false },
+      noAgentsNow(),
       repo.root,
     );
 

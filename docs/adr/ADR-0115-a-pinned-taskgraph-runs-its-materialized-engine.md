@@ -64,8 +64,8 @@ dispatched under, which is the drift the pin exists to stop. So the recovery sta
 it:
 
 1. Adopt the running engine, or restore the pinned one.
-2. The Task's reservation is reclaimed `RESERVATION_GRACE_MS` (10 minutes) after it was taken, once no agent is
-   active.
+2. The Task's reservation is reclaimed once its stopped agent is proven gone, with a recorded reason. (As written,
+   this step waited a fixed 10 minutes and for no agent to be active; [ADR-0123](ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md) replaced that rule.)
 3. Dispatch the Task again from its brief.
 
 ### Part 2: a pinned graph's hooks run its pinned engine (Claude Code)

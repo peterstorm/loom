@@ -30,11 +30,13 @@ import {
   type DistillTaskFixtureInput,
   type TaskFixtureInput,
 } from "../fixtures/task-lifecycle";
+import { graphObservedAt, heldReservation, LIVE_UNBOUND_IMPLEMENTER } from "../fixtures/graph-agents";
 
 const NOW = Date.parse("2026-10-07T12:00:00.000Z");
 const LIVE = new Date(NOW).toISOString();
 const STALE = "2000-01-01T00:00:00.000Z";
-const observed = (anyActiveForGraph = false) => ({ kind: "observed" as const, observedAtMs: NOW, anyActiveForGraph });
+/** The graph's agents at NOW: none, or one live implementer whose binding is pending (which holds every unclaimed reservation). */
+const observed = (unboundImplementer = false) => graphObservedAt(NOW, unboundImplementer ? LIVE_UNBOUND_IMPLEMENTER : undefined);
 
 /** A Wave sibling owning `src/<id>.ts`, the spelling this suite's scopes and messages use. */
 const sibling = (id: string, overrides: Partial<TaskFixtureInput> = {}): Task =>
@@ -86,7 +88,7 @@ describe("the implementation window withholds a Distill Task (ADR-0068 §3)", ()
   });
 
   it("re-dispatches a sibling whose reservation is reclaimable before it offers the pass", () => {
-    const graph = wave(sibling("T1", { reserved_at: STALE }), sibling("T2", { status: "implemented" }), distill(SCOPE), ["T1"]);
+    const graph = wave(sibling("T1", heldReservation("T1", STALE)), sibling("T2", { status: "implemented" }), distill(SCOPE), ["T1"]);
     expect(offered(classifyImplementationWindow(graph, observed(), []))).toEqual(["T1"]);
   });
 
@@ -178,7 +180,7 @@ describe("registration refuses a withheld Distill Task (ADR-0068 §3)", () => {
 
   it("refuses it while an implemented sibling is still reserved, stale or not", () => {
     const graph = wave(
-      sibling("T1", { status: "implemented", reserved_at: STALE }), sibling("T2", { status: "implemented" }), distill(SCOPE), ["T1"],
+      sibling("T1", { status: "implemented", ...heldReservation("T1", STALE) }), sibling("T2", { status: "implemented" }), distill(SCOPE), ["T1"],
     );
     expect(taskExecutionDecision(graph, "T9")).toEqual({ kind: "ineligible", reason: distillWithheldMessage("T9", ["T1"]) });
   });
@@ -255,7 +257,7 @@ describe("the dispatch rule holds for every Wave (ADR-0068 §3)", () => {
     fc.assert(fc.property(fc.array(siblingState, { minLength: 1, maxLength: 5 }), (states) => {
       const siblings = states.map(({ status, reservation }, index) => sibling(`T${index + 1}`, {
         status,
-        ...(reservation === "none" ? {} : { reserved_at: reservation === "live" ? LIVE : STALE }),
+        ...(reservation === "none" ? {} : heldReservation(`T${index + 1}`, reservation === "live" ? LIVE : STALE)),
       }));
       const graph: TaskGraph = {
         ...graphFixture([...siblings, distill(siblings.flatMap(({ file_list }) => file_list ?? []))]),

@@ -14,12 +14,11 @@ import {
   type PhaseArtifactRelocationOutcome,
 } from "../../core/phase-artifact-relocation";
 import type { ProjectRelativePath } from "../../core/phase-artifact-paths";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "phase artifact relocation";
 
@@ -51,7 +50,7 @@ function isFileUnder(root: string): (path: ProjectRelativePath) => boolean {
 
 /** The operation over an injected subagent probe; production uses the ledger. */
 export function createRelocatePhaseArtifactsOperation(
-  subagentActive: SubagentActivity = anyActiveSubagent,
+  subagentActive: SubagentActivity = graphSubagentActivity,
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     const request = parsePhaseArtifactRelocationArgs(args);

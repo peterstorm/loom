@@ -24,7 +24,7 @@ const ATTESTED_POLICY: VerificationPolicy = Object.freeze({
 const statusDeps: StatusDeps = {
   loadPlanModels: () => ({ kind: "none" }),
   filePresence: () => ({ ok: true, exists: true }),
-  implementationReservations: { kind: "observed", observedAtMs: Date.now(), anyActiveForGraph: false },
+  implementationReservations: graphObservedAt(Date.now()),
 };
 
 const graphWith = (tasks: readonly Record<string, unknown>[]): unknown => ({
@@ -141,6 +141,7 @@ import { createImplementationAttemptAuthority, observedByteScope, settleImplemen
 import type { ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { observedEvidence } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import { graphObservedAt } from "../fixtures/graph-agents";
 
 const retryReceipt = (): ImplementationAttemptSettlementReceipt => {
   const instant = parseIsoInstant("2026-09-19T00:00:00.000Z");

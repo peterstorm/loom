@@ -426,6 +426,7 @@
         "engine/src/state-manager",
         "engine/src/handler-routes",
         "engine/src/implementation-attempt-sidecar",
+        "engine/src/graph-agent-observation",
         "engine/src/stop-check-note-sidecar",
         "engine/src/engine-materialization",
         "node:",
@@ -438,7 +439,7 @@
     },
     {
       "module": "engine/src/machine/",
-      "description": "The Guarded Skill Machine: a pure reducer core (types, advance, evidence, extraction) and its ledger/report-discovery/task-graph-pointer shell. Imports itself, the core, the type barrel, config, the configuration-directory read, ts-pattern and the lock and no-follow filesystem primitives; node builtins only in the shell files granted below.",
+      "description": "The Guarded Skill Machine: a pure reducer core (types, advance, evidence, extraction) and its ledger/report-discovery/task-graph-pointer/host-process shell. Imports itself, the core, the type barrel, config, the configuration-directory read, ts-pattern and the lock and no-follow filesystem primitives; node builtins only in the shell files granted below.",
       "allow": [
         "./",
         "engine/src/machine/",
@@ -464,6 +465,12 @@
             "node:path"
           ],
           "reason": "the append-only evidence ledger: reads and writes the ledger files under a lock"
+        },
+        "engine/src/machine/host-process.ts": {
+          "allow": [
+            "node:fs"
+          ],
+          "reason": "observes the host process of a roster entry (ADR-0123): reads /proc/<pid>/stat and signals it with 0"
         },
         "engine/src/machine/report-discovery.ts": {
           "allow": [
@@ -620,6 +627,18 @@
       "deny": []
     },
     {
+      "module": "engine/src/graph-agent-observation.ts",
+      "description": "The Reservation Liveness shell: every agent serving one TaskGraph and every Implementation Binding naming it, judged. Imports the core, the machine, the implementation-attempt sidecar reader, the shared cause describer and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "engine/src/machine",
+        "engine/src/implementation-attempt-sidecar",
+        "engine/src/utils/describe-cause",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
       "module": "engine/src/implementation-attempt-sidecar.ts",
       "description": "The implementation-attempt sidecar file shell. Imports config, the core, the machine, the no-follow filesystem primitives, node builtins and ts-pattern.",
       "allow": [
@@ -740,6 +759,10 @@
     {
       "path": "engine/src/machine/ledger.ts",
       "reason": "the append-only evidence ledger: reads and writes ledger files under a lock, stamps entries with the clock"
+    },
+    {
+      "path": "engine/src/machine/host-process.ts",
+      "reason": "the host process shell of roster liveness (ADR-0123): reads /proc/<pid>/stat and probes a pid with signal 0"
     },
     {
       "path": "engine/src/machine/report-discovery.ts",

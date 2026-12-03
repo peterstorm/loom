@@ -12,7 +12,7 @@ import { captureKey } from '../../../core/harness-capture';
 import { inspectRunDirectoryEntry, type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { TASK_GRAPH_PATH } from '../../../config';
 import { StateManager } from '../../../state-manager';
-import { anyActiveSubagent } from '../../../machine';
+import { anyActiveSubagent, explainGraphActivity } from '../../../machine';
 import type { TaskGraph } from '../../../types';
 import { persistedWaveAttemptTwoCompatibilityProblem } from '../../../core/wave-gate-membership';
 import { reviewerRejectionReason } from '../../../core/wave-reviewer-transcript';
@@ -290,7 +290,8 @@ export async function recoverOrphanedWaveGateFacade(
       return failed(`orphan recovery refused: authoritative Run Directory ${absent.value.reference.runDirectory} still exists`);
     }
     if (anyActiveSubagent(TASK_GRAPH_PATH)) {
-      return failed("orphan recovery refused while a review or implementation subagent is active for this task graph");
+      const holders = explainGraphActivity(TASK_GRAPH_PATH);
+      return failed(`orphan recovery refused while a review or implementation subagent is active for this task graph${holders === null ? "" : ` (${holders})`}`);
     }
 
     const storedRaw = nextHandle.readProgramRegistration();

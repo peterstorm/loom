@@ -28,6 +28,7 @@ import {
   satisfiedProof,
   executingGraphFixture,
 } from "../fixtures/task-lifecycle";
+import { graphObservedAt } from "../fixtures/graph-agents";
 
 const task = i6PlanTask;
 
@@ -222,7 +223,7 @@ describe("the dependency Dispatch Hold", () => {
     expect(dispatchHoldMessage("T12", hold!)).toBe(
       "T12 is blocked by escalated dependency T1; remediate it (helper orchestration remediate) before T12 can run",
     );
-    const window = classifyImplementationWindow(next, { kind: "observed", observedAtMs: Date.parse("2026-11-17T09:00:00.000Z"), anyActiveForGraph: false }, []);
+    const window = classifyImplementationWindow(next, graphObservedAt(Date.parse("2026-11-17T09:00:00.000Z")), []);
     expect(window).toMatchObject({ kind: "window", recovery: { kind: "escalate-wave-implementation" } });
     if (window.kind === "window") expect(window.message).toContain("Blocked behind an escalated dependency: T12 (by T1)");
   });

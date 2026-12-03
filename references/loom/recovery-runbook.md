@@ -50,7 +50,7 @@ A note on an Agent result headed "Loom refused to write the TaskGraph", or a wri
 bun {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-engine-revision --reason "<why this engine>"
 ```
 
-Adoption materializes the running engine, so the graph's hooks keep running it after later pulls. Then re-read status. A Task whose settlement was refused keeps its reservation until it is reclaimed, 10 minutes after it was taken, once no agent is active. Then dispatch it again from its brief. The full contract is in `docs/reference/recovery.md` (The engine changed under a live orchestration).
+Adoption materializes the running engine, so the graph's hooks keep running it after later pulls. Then re-read status. A Task whose settlement was refused keeps its reservation until its stopped agent is proven gone; the next dispatch then reclaims it with a recorded reason (`helper retro-facts` lists it). Then dispatch it again from its brief. The full contract is in `docs/reference/recovery.md` (The engine changed under a live orchestration).
 
 ## A run moved to another checkout
 

@@ -19,6 +19,7 @@
 import type { BeforeAgentStartEventResult } from "@earendil-works/pi-coding-agent";
 import {
   bindSessionTaskGraphPointer,
+  currentHostIdentity,
   fsSessionRegistry,
   parseAgentId,
   parseSessionId,
@@ -100,7 +101,8 @@ export type PiChildWriteGrantPorts = Readonly<{
 }>;
 
 const productionPiChildWriteGrantPorts: PiChildWriteGrantPorts = Object.freeze({
-  markActive: (sessionId: SessionId, agentId: AgentId) => fsSessionRegistry.markActive(sessionId, agentId),
+  // The child's own process hosts its roster entry: once it exits, the entry is judged gone (ADR-0123).
+  markActive: (sessionId: SessionId, agentId: AgentId) => fsSessionRegistry.markActive(sessionId, agentId, currentHostIdentity()),
   removeActive: (sessionId: SessionId, agentId: AgentId) => fsSessionRegistry.removeActive(sessionId, agentId),
   bindPointer: (sessionId: SessionId, taskGraphPath: string) => bindSessionTaskGraphPointer(sessionId, taskGraphPath),
   writeStderr: (line: string): void => { process.stderr.write(line); },

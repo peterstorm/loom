@@ -23,10 +23,9 @@ import {
   type WithdrawTaskRequest,
 } from "../../core/task-addition";
 import type { DomainResult } from "../../core/orchestration-contract";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { StateManager } from "../../state-manager";
 import type { HookResult, TaskGraph } from "../../types";
-import { subagentActiveRefusal, type QuiescentOperation, type SubagentActivity } from "./subagent-quiescence";
+import { subagentActiveRefusal, type QuiescentOperation, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 /** A refusal decided under the lock: the update aborts and nothing is written. */
 class PlanChangeRefused extends Error {
@@ -119,11 +118,11 @@ const WITHDRAW_TASK: RosterCommand<WithdrawTaskRequest, WithdrawTask> = {
 };
 
 /** `add-task` over an injected subagent probe; production uses the evidence ledger. */
-export const createAddTaskOperation = (subagentActive: SubagentActivity = anyActiveSubagent) =>
+export const createAddTaskOperation = (subagentActive: SubagentActivity = graphSubagentActivity) =>
   rosterOperation(ADD_TASK, subagentActive);
 
 /** `withdraw-task` over an injected subagent probe: withdraw an added Task that was never dispatched. */
-export const createWithdrawTaskOperation = (subagentActive: SubagentActivity = anyActiveSubagent) =>
+export const createWithdrawTaskOperation = (subagentActive: SubagentActivity = graphSubagentActivity) =>
   rosterOperation(WITHDRAW_TASK, subagentActive);
 
 export const addTaskOperation = createAddTaskOperation();

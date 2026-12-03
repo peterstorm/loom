@@ -10,12 +10,11 @@
  */
 
 import { taskGraphPath } from "../../config";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { adoptEngineRunTestEvidence, type EngineRunAdoption } from "../../core/test-evidence-authority";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
 import { argumentValue, unconsumedValueArguments } from "./cli-args";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "engine-run test evidence adoption";
 const FLAGS: ReadonlySet<string> = new Set(["--reason"]);
@@ -30,7 +29,7 @@ function outcomeMessage(outcome: EngineRunAdoption): string {
 
 /** The operation over an injected subagent probe; production uses the evidence ledger. */
 export function createAdoptEngineRunTestsOperation(
-  subagentActive: SubagentActivity = anyActiveSubagent,
+  subagentActive: SubagentActivity = graphSubagentActivity,
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     const unconsumed = unconsumedValueArguments(args, FLAGS);

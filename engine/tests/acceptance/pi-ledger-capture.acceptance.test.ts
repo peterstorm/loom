@@ -491,8 +491,10 @@ async function spawnGrantedChild(root: string): Promise<PiChild> {
   }, piContext(root, childSession));
   const rosterPath = join(subagentDir, `${childSession}.active`);
   expect(existsSync(rosterPath), `fixture: the child must activate its grant\n${stderrText()}`).toBe(true);
-  const grantAgentId = readFileSync(rosterPath, "utf-8").trim();
-  expect(grantAgentId).toMatch(/^pi-grant-[0-9a-f]{16}$/);
+  // The grant's roster line names the child process serving it (ADR-0123): `<id>\t\thost:<pid>:<start>`.
+  const rosterLine = readFileSync(rosterPath, "utf-8").trim();
+  expect(rosterLine).toMatch(new RegExp(`^pi-grant-[0-9a-f]{16}\t\thost:${process.pid}:([0-9]+|-)$`, "u"));
+  const grantAgentId = rosterLine.split("\t")[0]!;
   return { root, parent, parentSession, spawnCallId, child, childSession, prompt, grantAgentId };
 }
 

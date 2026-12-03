@@ -84,7 +84,8 @@ describe("renderEngineRevisionRefusals", () => {
       `the hook ran ${REV_B}`,
       "No materialized copy of the pinned engine exists",
       `  ${ADOPT}`,
-      "reclaimed 10 minutes after it was taken",
+      "keeps its reservation until its stopped agent is proven gone",
+      "reclaims it with a recorded reason",
       "dispatched again from its brief",
     ]) expect(rendered).toContain(fragment);
   });

@@ -67,6 +67,11 @@ export {
   countActiveAgents,
   anyActiveSubagent,
   observeAnyActiveSubagent,
+  observeGraphRosterAgents,
+  explainGraphActivity,
+  type AgentEvidenceObservers,
+  judgeClaimant,
+  type GraphRosterObservation,
   readActiveAgentRoles,
   type ActiveAgent,
   rosterAgentId,
@@ -81,6 +86,7 @@ export {
   type LoadedMachine,
 } from "./ledger";
 export { fsSessionRegistry } from "./session-registry";
+export { currentHostIdentity, observeHostProcess } from "./host-process";
 export { recordToolEvidence } from "./tool-evidence-recorder";
 export {
   bindSessionTaskGraphPointer,

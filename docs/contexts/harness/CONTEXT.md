@@ -110,6 +110,10 @@ _Avoid_: cd target, directory change (as the type's name), chdir
 The record of every capability one Pi spawn batch holds (write grants, roster entries, the pointer lease, the staged launch batch, a newly bound review run, the **Request Attempt Claims** its correlators took), released together by one rule on refusal, settlement or shutdown. It is total: a duplicate or unclaimed capability is refused, never dropped or overwritten. What fails to release stays on the parent session as cleanup debt.
 _Avoid_: Rollback list, cleanup closure, admission state
 
+**Host Identity**:
+The pid and kernel start time of the Pi process serving a roster entry, written as the entry's third column (`host:<pid>:<start>`). The entry is live while that exact process runs and gone once it exits, so a dead Pi session's entries are reaped like any other (loom#227, ADR-0123). An older reader skips the column.
+_Avoid_: Pi session index, session liveness file
+
 **Orphaned Spawn Claim**:
 A durable capability (a write grant or a pointer lease) that a refused **Spawn Claims Ledger** claim took and whose compensating release failed. No ledger owns it, so the parent session keeps it as cleanup debt and retries its release at every settlement and at shutdown.
 _Avoid_: Leaked grant, compensation debt

@@ -10,12 +10,10 @@
  * machine, so a project-blind probe lets another repo's live agent, or any
  * stray roster file, veto recovery here indefinitely.
  *
- * Pi samples graph activity before adding the prospective batch's own roster
- * rows, then passes that observation into registration. This lets an aged,
- * timestamped current-protocol reservation recover after process death without
- * mistaking the retry itself for the old owner. Timestamp-less legacy entries
- * remain ineligible on that Pi path; once rows are present, the ordinary probe
- * still reports active and releases nothing.
+ * Pi samples the graph's agents before adding the prospective batch's own
+ * roster rows, then passes that observation into registration (ADR-0123), so
+ * the retry itself is never mistaken for the old owner. Once rows are present,
+ * the ordinary probe reports them holding the graph and releases nothing.
  */
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
@@ -245,15 +243,14 @@ describe("Pi ordering parity", () => {
       })],
     };
 
-    // Once Pi has marked its roster and graph pointer, the ordinary liveness
-    // probe is fail-closed. The pre-roster exception is both earlier and limited
-    // to timestamped current-protocol reservations, which this fixture is not.
+    // Once Pi has marked its roster and graph pointer, its row holds the graph:
+    // a row of no recognised harness is unknown while its session is fresh
+    // (ADR-0123), and Pi samples the graph before writing its own rows.
     activeSession(dir, "pi-session", GRAPH);
     expect(anyActiveSubagent(GRAPH)).toBe(true);
 
-    // A live Pi reservation therefore yields an EMPTY stale set, leaving the
-    // ownership invariant exactly as strict as before the recovery existed.
-    const staleWhilePiRuns = new Set<string>();
+    // A reservation no judgment releases keeps the ownership invariant strict.
+    const staleWhilePiRuns = new Map();
     expect(taskExecutionOwnershipError(state, ["T1"], "parallel", staleWhilePiRuns))
       .toContain("already executing");
   });
