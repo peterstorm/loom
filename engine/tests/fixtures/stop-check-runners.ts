@@ -32,9 +32,14 @@ import { UNKEPT_BLOCK_COUNTERS, type StopCheckShellPorts } from "../../src/handl
 import { runStopChecks, type StopChecksInput } from "../../src/handlers/subagent-stop/stop-checks";
 import type { CompletionCheckRunnerResult } from "../../src/orchestration/completion-check-runner";
 import type { CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
+import { success } from "../../src/core/orchestration-contract/identity";
 
 export const ACCEPTANCE_REPORT = ".loom/completion-reports/acceptance.junit.xml";
 export const AFFECTED_REPORT = ".loom/completion-reports/affected.junit.xml";
+
+/** A write-spelling port for fixtures whose root has no other spelling: every
+ *  FileWrite path is already in the root's spelling, so it is returned as given. */
+export const SPELL_WRITES_AS_GIVEN: StopCheckShellPorts["spellWrite"] = (_root, path) => success(path);
 
 /** `vitest run` over the owed acceptance files, from the repository root. */
 export const ACCEPTANCE_RUNNER = Object.freeze({
@@ -160,6 +165,7 @@ export function recordingStopCheckPorts(options: RecordingStopCheckPortsOptions)
     readReport: (path) => reports.get(path) ?? new Uint8Array(),
     blocks: options.blocks ?? UNKEPT_BLOCK_COUNTERS,
     pathExists: options.pathExists ?? (() => true),
+    spellWrite: SPELL_WRITES_AS_GIVEN,
     ...(options.testSupportReach === undefined ? {} : { testSupportReach: options.testSupportReach }),
     now: () => clock.ms,
   };

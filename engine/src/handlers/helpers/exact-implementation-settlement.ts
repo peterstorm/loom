@@ -37,6 +37,7 @@ import { observeContractTask } from "../../orchestration/contract-task-observati
 import type { ParsedTaskGraph } from "../../state-manager";
 import { describeCause } from "../../utils/describe-cause";
 import { canonicalRepositoryPaths } from "../../utils/repository-path";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import {
   collectNewTestEvidence,
   describeNewTestObservationError,
@@ -75,7 +76,9 @@ export type ExactImplementationTransportFacts = Readonly<{
 }>;
 
 export type ExactSettlementRepositoryPort = Readonly<{
-  root: string;
+  /** The repository root, resolved once (ADR-0116): every path settlement
+   *  compares with it goes through the one supplied-path entry point. */
+  root: ResolvedBaseDirectory;
   authoritativeStatePath: string;
   observeTaskLocal: (args: TaskLocalCompletionArgs) => TaskLocalByteObservation;
 }>;
@@ -104,7 +107,7 @@ export type ExactImplementationSettlement = Readonly<{
 }>;
 
 export function productionExactSettlementPorts(
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
   authoritativeStatePath: string,
 ): ExactImplementationSettlementPorts {
   return Object.freeze({
@@ -129,7 +132,7 @@ export function productionExactSettlementPorts(
 function currentWaveSiblingOwnedPaths(
   state: TaskGraph,
   task: Task,
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
 ): readonly string[] {
   const paths = state.tasks
     .filter((candidate) => candidate.id !== task.id && candidate.wave === task.wave)
@@ -411,7 +414,7 @@ function restoreUnavailable(
  */
 function settleRestoredDistillAttempt(
   context: SettlementContext,
-  snapshots: DistillSnapshotPort,
+  snapshots: DistillSnapshotPort<ResolvedBaseDirectory>,
   after: NonEmpty<string>,
 ): ExactImplementationSettlement {
   const { task, facts, ports } = context;
@@ -436,7 +439,7 @@ function settleRestoredDistillAttempt(
  * semantic failure) discards the trial and settles again on the restored
  * bytes.
  */
-function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnapshotPort): ExactImplementationSettlement {
+function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnapshotPort<ResolvedBaseDirectory>): ExactImplementationSettlement {
   const trial = observeAndSettle(context);
   const decision = distillSettlementOutcome(trial.scopeChanged, trial.settlement.application).restore;
   switch (decision.kind) {
@@ -464,7 +467,7 @@ export function settleExactImplementation(
   state: TaskGraph,
   facts: ExactImplementationTransportFacts,
   ports: ExactImplementationSettlementPorts,
-  distillSnapshots: DistillSnapshotPort = gitDistillSnapshots,
+  distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = gitDistillSnapshots,
 ): ExactImplementationSettlement {
   const task = state.tasks.find((candidate) => candidate.id === facts.authority.taskId);
   if (task?.implementation_attempt_history?.some(
@@ -489,10 +492,10 @@ export function settleExactImplementation(
  * settlement.
  */
 function releaseSettledDistillSnapshot(
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
   authority: ImplementationAttemptAuthority,
   application: ImplementationSettlementApplicationResult,
-  distillSnapshots: DistillSnapshotPort,
+  distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory>,
 ): void {
   const task = application.state.tasks.find((candidate) => candidate.id === authority.taskId);
   // The scope delta decides only `restore`; retention reads the settlement alone.
@@ -530,7 +533,7 @@ export async function settleAndPersistExactImplementation(
   stateFile: ExactSettlementStatePort,
   facts: ExactImplementationTransportFacts,
   ports: ExactImplementationSettlementPorts,
-  distillSnapshots: DistillSnapshotPort = gitDistillSnapshots,
+  distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = gitDistillSnapshots,
 ): Promise<ExactImplementationSettlement> {
   const settled = await stateFile.updateAndReturn((locked) => {
     const settlement = settleExactImplementation(locked, facts, ports, distillSnapshots);

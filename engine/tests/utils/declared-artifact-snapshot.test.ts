@@ -71,7 +71,7 @@ const hasMkfifo = (() => {
 })();
 
 /** A committed directory artifact with a nested file, used by every directory case. */
-function directoryRepository(): { root: string; revision: string } {
+function directoryRepository(): ArtifactBaselineRepository {
   const { root } = repository();
   mkdirSync(join(root, "calibration", "run", "nested"), { recursive: true });
   writeFileSync(join(root, "calibration", "run", "a.json"), "{\"a\":1}\n");

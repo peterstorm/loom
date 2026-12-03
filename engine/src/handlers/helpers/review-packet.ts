@@ -34,6 +34,7 @@ import {
 } from "../../utils/git";
 import { reviewedDirectoryLeafPaths } from "../../utils/git-leaves";
 import { runGit } from "../../utils/git-execution-policy";
+import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 
 const OPERATIONS = ["create", "verify", "show"] as const;
 
@@ -112,8 +113,11 @@ function optionalGit(
   }
 }
 
-function repoRoot(): string {
-  return git(["rev-parse", "--show-toplevel"], process.cwd()).trim();
+/** Git's repository root, resolved once (ADR-0116), so a Task's declared and
+ *  modified files are compared with it through the one supplied-path entry
+ *  point (`canonicalRepositoryPaths`). */
+function repoRoot(): ResolvedBaseDirectory {
+  return resolveBaseDirectory(git(["rev-parse", "--show-toplevel"], process.cwd()).trim());
 }
 
 export function readReviewPacketPostimage(
@@ -139,7 +143,7 @@ function nulSeparated(output: string): readonly string[] {
  * for the one leaf-set contract the packet shares with the reviewed-workspace
  * observation — or null when the path names no directory now or at the
  * packet base. */
-function directoryLeaves(root: string, baseSha: BaseSha, path: string): readonly string[] | null {
+function directoryLeaves(root: ResolvedBaseDirectory, baseSha: BaseSha, path: string): readonly string[] | null {
   const inspected = inspectRepositoryPath(root, path, "review packet path");
   const directoryNow = inspected.exists && lstatSync(inspected.absolute).isDirectory();
   const directoryAtBase = nulSeparated(git(["ls-tree", "-z", "--full-tree", baseSha, "--", path], root))
@@ -150,7 +154,7 @@ function directoryLeaves(root: string, baseSha: BaseSha, path: string): readonly
 
 /** Expand the scope into the files the packet reviews. A file scoped both
  * directly and below a scoped directory keeps its stricter direct origin. */
-function packetLeaves(root: string, baseSha: BaseSha, scope: readonly string[]): readonly PacketLeaf[] {
+function packetLeaves(root: ResolvedBaseDirectory, baseSha: BaseSha, scope: readonly string[]): readonly PacketLeaf[] {
   const leaves = new Map<string, PacketLeaf>();
   for (const path of scope) {
     const below = directoryLeaves(root, baseSha, path);
@@ -162,7 +166,7 @@ function packetLeaves(root: string, baseSha: BaseSha, scope: readonly string[]):
   return [...leaves.values()].sort((left, right) => compareStrings(left.path, right.path));
 }
 
-function artifact(root: string, baseSha: BaseSha, leaf: PacketLeaf): ReviewPacketArtifactInput {
+function artifact(root: ResolvedBaseDirectory, baseSha: BaseSha, leaf: PacketLeaf): ReviewPacketArtifactInput {
   const { path } = leaf;
   const inspected = leaf.origin === "scoped-file"
     ? inspectRepositoryPath(root, path, "review packet path", { mustBeFile: true })
@@ -194,7 +198,7 @@ function artifact(root: string, baseSha: BaseSha, leaf: PacketLeaf): ReviewPacke
 /** Build the complete task-derived packet authority. Rebuilding this under the
  * state lock makes one packet id the comparison for metadata, findings, scope,
  * proof context, git head, diffs, and artifact bytes. */
-function prepareTaskReviewPacket(root: string, task: Task, baseSha: BaseSha, headSha: HeadSha) {
+function prepareTaskReviewPacket(root: ResolvedBaseDirectory, task: Task, baseSha: BaseSha, headSha: HeadSha) {
   const priorFindings = reviewRunPriorFindings(task);
   const declaredPaths = [...canonicalRepositoryPaths(root, task.file_list ?? [], "task.file_list")];
   const modifiedPaths = [...canonicalRepositoryPaths(root, task.files_modified ?? [], "task.files_modified")];

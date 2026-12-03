@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import {
   activatePiChildWriteGrant,
   grantCallerWriteMode,
@@ -21,7 +21,7 @@ import { agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
 
 const agentId = agentIdOf("pi-grant-child-1");
 const pointer = { directory: "/state", pointerName: "p", registryName: "r", target: "/graph.json" } as unknown as SessionTaskGraphPointerBinding;
-const scope = { scopeDirs: [".claude/specs/x/"], grantCwd: "/repo" } as const;
+const scope = { scopeDirs: [".claude/specs/x/"], grantCwd: fakeResolvedBase("/repo") } as const;
 const active: ActiveChildWriteGrant = { ...scope, kind: "active", agentId, pointerBinding: pointer };
 
 /** What `binding` still owes once exactly the named releases succeeded, by the

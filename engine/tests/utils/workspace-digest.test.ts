@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { expectBrandMintedOnlyBy } from "../fixtures/brand-minting";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseReviewPath, type ReviewPath } from "../../src/core/review-packet";
 import {
@@ -296,5 +297,14 @@ describe("pure observed-entry digest", () => {
     ] as const) {
       expect(digestObservedWorkspaceEntries(changed)).not.toBe(baseline);
     }
+  });
+});
+
+/** A `CanonicalRepositoryRoot` is a `ResolvedBaseDirectory` whose spelling is
+ *  already canonical (ADR-0116), so `parseCanonicalRepositoryRoot` is the one
+ *  place it may be cast to. */
+describe("CanonicalRepositoryRoot minting", () => {
+  it("is cast to in no production module but its parser's", () => {
+    expectBrandMintedOnlyBy("CanonicalRepositoryRoot", "src/utils/workspace-digest.ts");
   });
 });

@@ -61,7 +61,7 @@ import {
   stageAuditedPaths,
   type GitRepository,
 } from "../../../orchestration/git-remediation";
-import { readRunBytesNoFollow } from "../../../utils/no-follow-fs";
+import { readRunBytesNoFollow, resolveNamedBaseDirectory } from "../../../utils/no-follow-fs";
 import {
   parseRunDirectoryReference,
   type RunDirHandle,
@@ -161,9 +161,12 @@ function pathState(
 
 function readFrozenManifest(repository: GitRepository): Readonly<{ ok: true; value: FrozenVerificationManifest }> |
   Readonly<{ ok: false; message: string }> {
+  // Git's root answer is parsed through the one resolved-base seam (ADR-0116).
+  const root = resolveNamedBaseDirectory(repository.root, "remediation repository root");
+  if (!root.ok) return { ok: false, message: `cannot read ${VERIFICATION_MANIFEST_SOURCE_PATH}: ${root.error.reason}` };
   try {
     const inspected = inspectRepositoryPath(
-      repository.root,
+      root.value,
       VERIFICATION_MANIFEST_SOURCE_PATH,
       "remediation Verification Manifest",
       { mustExist: true },

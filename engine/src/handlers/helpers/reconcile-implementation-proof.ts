@@ -7,7 +7,7 @@ import {
   type TaskGraph,
 } from "../../types";
 import { newWaveGate } from "../../types";
-import { observeTaskGraphProjectBoundary, taskGraphPath } from "../../config";
+import { observeResolvedTaskGraphProjectBoundary, taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import {
   evaluateTaskProof,
@@ -33,6 +33,7 @@ import {
 } from "../../utils/declared-artifact-snapshot";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
 import { runGit } from "../../utils/git-execution-policy";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import {
   isWaveComplete,
   redThenGreenDuty,
@@ -130,7 +131,7 @@ function verifyPacketCommitRange(root: string, packet: VerifiedReviewPacketRecov
 }
 
 function recoverPacketEvidence(
-  root: string,
+  root: ResolvedBaseDirectory,
   state: TaskGraph,
   wave: number,
   baselineSha: string,
@@ -383,16 +384,14 @@ const handler: HookHandler = async (_stdin, args) => {
   const statePath = taskGraphPath();
   const manager = StateManager.fromPath(statePath);
   if (!manager) return { kind: "error", message: `No task graph at ${statePath}` };
-  let root: string;
-  try {
-    const boundary = observeTaskGraphProjectBoundary(manager.getPath());
-    if (boundary.kind !== "git-repository") {
-      return { kind: "error", message: "reconcile-implementation-proof requires a git repository" };
-    }
-    root = boundary.root;
-  } catch (error) {
-    return { kind: "error", message: reconciliationFailureMessage(error) };
+  // Resolved once (ADR-0116): a Task's declared files are compared with the
+  // root through the one supplied-path entry point.
+  const boundary = observeResolvedTaskGraphProjectBoundary(manager.getPath());
+  if (!boundary.ok) return { kind: "error", message: reconciliationFailureMessage(boundary.error) };
+  if (boundary.value.kind !== "git-repository") {
+    return { kind: "error", message: "reconcile-implementation-proof requires a git repository" };
   }
+  const root = boundary.value.root;
   const diffDeps = realDiffDepsAt(root);
   if (recoveredBaselineSha !== null) {
     try {

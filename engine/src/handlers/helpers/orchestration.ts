@@ -87,7 +87,7 @@ import { match, P } from "ts-pattern";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { recordReadCoverageObservation, runReadCoverage } from "../../orchestration/standalone-read-coverage-evidence";
-import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
+import { readRunBytesNoFollow, resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { dirname, join, resolve } from "node:path";
 import { observeTaskGraphProjectBoundary, SUBAGENT_DIR, TASK_GRAPH_PATH } from "../../config";
 import { isReviewAgent } from "../../core/agent-catalog-projections";
@@ -326,15 +326,16 @@ function usage(): HookResult {
  * The real filesystem seams status reads through. The reviewed-workspace
  * observer reads the TaskGraph's own project, the bytes a Wave Gate re-proves,
  * so a paused gate's status never reports accepted review evidence as
- * unobservable. A Git failure throws inside the observer, and the check reports
- * that fail-closed.
+ * unobservable. A Git failure, or a project root that cannot be resolved
+ * (ADR-0116), throws inside the observer, and the check reports that
+ * fail-closed.
  */
 function statusGateDeps(statePath: string): GateDeps {
   return Object.freeze({
     loadPlanModels: loadPlanModelsSource,
     filePresence: inspectFilePresence,
     reviewedWorkspace: (tasks: readonly Task[]) =>
-      observeReviewedWorkspace(tasks, observeTaskGraphProjectBoundary(statePath).root),
+      observeReviewedWorkspace(tasks, resolveBaseDirectory(observeTaskGraphProjectBoundary(statePath).root)),
   });
 }
 

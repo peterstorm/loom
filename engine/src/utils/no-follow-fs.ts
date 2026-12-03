@@ -27,8 +27,9 @@
  * `/var` are system symlinks, so a strict rule applied from the filesystem
  * root would refuse every real run directory.
  *
- * These live in `utils/` — the lowest shell layer, importing node builtins
- * only — because every shell layer needs them: the orchestration adapters (the
+ * These live in `utils/`, the lowest shell layer, importing node builtins,
+ * the pure core's result type and the leaf `describe-cause` helper only,
+ * because every shell layer needs them: the orchestration adapters (the
  * anchored `RunDirHandle`, panel and report stores, as ADR-0004 assigns), the
  * machine's task-graph pointer, the protected state writer, the CLI and the
  * hook handlers. Placing them here keeps every one of those import edges
@@ -59,6 +60,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
+import { describeCause } from "./describe-cause";
 
 const ANCHORED_DIRECTORY_CAPABILITY: unique symbol = Symbol("loom.anchored-directory");
 const LIVE_ANCHORED_DIRECTORIES = new WeakSet<object>();
@@ -274,6 +277,22 @@ const anchorFor = (fd: number, path: string): AnchoredDirectory => {
   return Object.freeze(directory);
 };
 
+declare const resolvedBaseDirectoryBrand: unique symbol;
+
+/**
+ * A base directory resolved to its real path: no component of it is a
+ * symlink. Its brand key is a module-private unique symbol, so no other module
+ * can spell the type structurally: `parseBaseDirectory` is its one minting
+ * point, with one error channel, and every exported resolver is a projection
+ * of it (`resolveBaseDirectory` unwraps it, `resolveNamedBaseDirectory` names
+ * its failure, `resolveDeclaredWorkingDirectory` types that failure for a
+ * declared cwd, `ensureResolvedBaseDirectory` creates the directory first). A
+ * function that takes one knows its base was resolved exactly once and holds
+ * everything below it to the strict no-follow rule. `no-follow-fs.test.ts`
+ * refuses a cast to it in any other production module (`engine/src`, `pi/`).
+ */
+export type ResolvedBaseDirectory = string & { readonly [resolvedBaseDirectoryBrand]: "resolved-base-directory" };
+
 /**
  * Resolve a configured BASE directory to its real path, creating it if absent.
  *
@@ -288,26 +307,109 @@ const anchorFor = (fd: number, path: string): AnchoredDirectory => {
  * may itself contain symlinks and is returned as their real target. Strict
  * no-follow traversal begins below that resolved base.
  */
-export function ensureResolvedBaseDirectory(path: string): string {
+export function ensureResolvedBaseDirectory(path: string): ResolvedBaseDirectory {
   const absolute = resolve(path);
   mkdirSync(absolute, { recursive: true, mode: 0o700 });
   return resolveBaseDirectory(absolute);
 }
 
+/** Why a path has no resolved base: the error resolving it threw (an fs
+ *  error, which carries its errno), or the one this module raises for a path
+ *  that resolves to something other than a directory. */
+type UnresolvableBaseDirectory = Readonly<{ cause: unknown }>;
+
 /**
- * Resolve a configured BASE directory to its real path WITHOUT creating it.
+ * The one minting point of `ResolvedBaseDirectory` (ADR-0116): `path`
+ * resolved to its real path without creating it, or the failure that
+ * prevented it, on one channel. Every exported resolver projects this, so
+ * the base a grant is issued against, consumed against and checked against
+ * cannot be minted two ways.
+ */
+function parseBaseDirectory(path: string): DomainResult<ResolvedBaseDirectory, UnresolvableBaseDirectory> {
+  try {
+    const real = realpathSync.native(resolve(path));
+    if (!lstatSync(real).isDirectory()) {
+      return failure({ cause: new Error(`base directory is not a directory: ${real}`) });
+    }
+    return success(real as ResolvedBaseDirectory);
+  } catch (cause) {
+    return failure({ cause });
+  }
+}
+
+/**
+ * Resolve a base directory to its real path WITHOUT creating it, minting a
+ * `ResolvedBaseDirectory`: an engine-configured base (a run directory, the
+ * subagent directory) or the process's own working directory. It is
+ * `parseBaseDirectory` unwrapped, rethrowing the failure's own cause.
  *
  * Snapshot and removal callers treat an absent base as the ONE documented
  * absent answer, so unlike `ensureResolvedBaseDirectory` this propagates
- * ENOENT instead of mkdir-ing the base into existence. Everything below the
- * resolved result is still held to the strict no-symlink rule.
+ * ENOENT instead of mkdir-ing the base into existence; a path that is not a
+ * directory throws too. Everything below the resolved result is still held to
+ * the strict no-symlink rule.
  */
-export function resolveBaseDirectory(path: string): string {
-  const real = realpathSync.native(resolve(path));
-  if (!lstatSync(real).isDirectory()) {
-    throw new Error(`run base directory is not a directory: ${real}`);
-  }
-  return real;
+export function resolveBaseDirectory(path: string): ResolvedBaseDirectory {
+  const parsed = parseBaseDirectory(path);
+  if (parsed.ok) return parsed.value;
+  throw parsed.error.cause;
+}
+
+/**
+ * Why a named base cannot be resolved. `absent`: nothing is at the path
+ * (ENOENT, which a dangling symlink also answers). `unresolvable`: something is
+ * there, or may be, but it does not resolve to a directory (permission denied,
+ * a symlink loop, an I/O error, a file). `reason` names the base's role, the
+ * path and the thrown cause, whose errno appears once because a Node fs error
+ * message already opens with it.
+ */
+export type NamedBaseFailure = Readonly<{ kind: "absent" | "unresolvable"; reason: string }>;
+
+const errnoCode = (cause: unknown): unknown =>
+  cause !== null && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+
+/**
+ * `parseBaseDirectory` with its failure named: the one shape for a shell that
+ * resolves a base and reports why it could not, instead of a hand-rolled
+ * try/`resolveBaseDirectory`/catch/describe at each site. `role` says what the
+ * path is to the caller ("the repository root", "declared working directory").
+ */
+export function resolveNamedBaseDirectory(
+  path: string,
+  role: string,
+): DomainResult<ResolvedBaseDirectory, NamedBaseFailure> {
+  const parsed = parseBaseDirectory(path);
+  if (parsed.ok) return parsed;
+  const { cause } = parsed.error;
+  return failure({
+    kind: errnoCode(cause) === "ENOENT" ? "absent" : "unresolvable",
+    reason: `${role} ${path} cannot be resolved: ${describeCause(cause)}`,
+  });
+}
+
+/** Why a declared working directory has no resolved base: `reason` names it and its cause. */
+export type UnresolvableWorkingDirectory = Readonly<{ kind: "unresolvable-cwd"; reason: string }>;
+
+/**
+ * Parse a working directory a caller or harness declared (a spawn's `cwd`,
+ * `CLAUDE_PROJECT_DIR`, the process's own cwd) into its resolved base
+ * (ADR-0116). Git's answer for a repository root is parsed through it too.
+ *
+ * The declared directory is the caller's choice, not an engine-issued path, so
+ * a symlink in it is legitimate (macOS `/tmp`, a symlinked `~/dev`). It is
+ * resolved here, once, before anything is located from it; the paths the
+ * engine then builds below it stay under the strict no-follow rule. A
+ * directory that cannot be resolved is a failure naming it and its cause,
+ * never a fall-back to its unresolved spelling: `resolveNamedBaseDirectory`'s
+ * failure, typed for a declared cwd whether it is absent or unresolvable.
+ * `locateDeclaredTaskGraph` (config) composes this with the TaskGraph locator;
+ * Pi's write grant mints, re-mints and checks its cwd through the same seam.
+ */
+export function resolveDeclaredWorkingDirectory(
+  path: string,
+): DomainResult<ResolvedBaseDirectory, UnresolvableWorkingDirectory> {
+  const named = resolveNamedBaseDirectory(path, "declared working directory");
+  return named.ok ? named : failure({ kind: "unresolvable-cwd", reason: named.error.reason });
 }
 
 function assertLeafName(name: string): void {

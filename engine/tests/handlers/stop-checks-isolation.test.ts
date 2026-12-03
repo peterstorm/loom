@@ -41,7 +41,7 @@ import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../.
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "../fixtures/contract-status-fixtures";
 import { inMemoryBlockCounters } from "../fixtures/stop-check-block-counters";
-import { AFFECTED_REPORT, AFFECTED_RUNNER, observedRun, parsedRun } from "../fixtures/stop-check-runners";
+import { AFFECTED_REPORT, AFFECTED_RUNNER, observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../fixtures/stop-check-runners";
 import { talliedResult } from "../fixtures/task-mutation";
 
 const SESSION = "stop-checks-isolation-session";
@@ -183,6 +183,7 @@ function ports(at: Project, outcome: Outcome): StopCheckShellPorts {
       },
     }).counters,
     pathExists: () => true,
+    spellWrite: SPELL_WRITES_AS_GIVEN,
     // The hook started `hookAgeMs` ago; the clock does not move during the stop.
     now: (() => { let first = true; return () => { const reading = first ? now - (outcome.hookAgeMs ?? 0) : now; first = false; return reading; }; })(),
   };

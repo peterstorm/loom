@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
@@ -109,6 +109,29 @@ describe("Task-local completion observation shell", () => {
       task: fixture.task,
       authority: fixture.authority,
       parserModifiedPaths: [join(fixture.root, "src/a.ts"), join(scratch, "tsconfig.json")],
+      parserPathLabel: "test transcript paths",
+      siblingOwnedPaths: [],
+      engineSkeletons: [],
+    });
+    expect(observed.byteScope).toEqual({ kind: "accepted" });
+    expect(observed.attributedAttemptChangedPaths).toEqual(["src/a.ts"]);
+  });
+
+  // ADR-0116: a write the transcript spells through
+  // a symlinked alias of the repository is the Task's write to that file,
+  // not out-of-scope evidence and not an unsafe path.
+  it("credits a write evidenced through a symlinked alias of the repository to the Task", () => {
+    const fixture = repository();
+    const aliasParent = canonicalTempDir("loom-task-local-alias-");
+    roots.push(aliasParent);
+    const alias = join(aliasParent, "repository");
+    symlinkSync(fixture.root, alias, "dir");
+    writeFileSync(join(fixture.root, "src/a.ts"), "export const a = 2;\n");
+    const observed = observeTaskLocalCompletion({
+      repositoryRoot: fixture.root,
+      task: fixture.task,
+      authority: fixture.authority,
+      parserModifiedPaths: [join(alias, "src/a.ts")],
       parserPathLabel: "test transcript paths",
       siblingOwnedPaths: [],
       engineSkeletons: [],
@@ -652,6 +675,28 @@ describe("New-test evidence for a Java Task over a real repository (loom#281, AD
     });
   });
 
+  it.skipIf(process.getuid?.() === 0)("names an unreadable @FastTest declaration in the verdict instead of missing it silently (loom#287)", () => {
+    const { root, head } = javaRepository();
+    writeFileSync(join(root, ROUTER_TEST), ROUTER_BEFORE.replace(
+      "}\n",
+      "}\n\n    @FastTest\n    void routesUnknownTenantsToTheDefault() {\n        assertThat(router.route(XX)).isEqualTo(DEFAULT);\n    }\n",
+    ));
+    chmodSync(join(root, SUPPORT), 0o000);
+    try {
+      expect(collectNewTestEvidence([ROUTER_TEST], { kind: "required" }, head, realDiffDepsAt(root), null)).toEqual({
+        ok: true,
+        value: {
+          kind: "not-written",
+          written: false,
+          evidence: "no test declarations found in modified files; annotation declarations left unread, so a test " +
+            `annotation they declare is not counted: ${SUPPORT} (unreadable)`,
+        },
+      });
+    } finally {
+      chmodSync(join(root, SUPPORT), 0o644);
+    }
+  });
+
   it("decides a created jqwik class from its trusted Surefire run", () => {
     const { root, head } = javaRepository();
     writeFileSync(join(root, WINDOW_TEST), WINDOW_EXAMPLES);
@@ -672,7 +717,8 @@ describe("New-test evidence for a Java Task over a real repository (loom#281, AD
       value: {
         kind: "written",
         written: true,
-        evidence: `1 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 1); 1 new test methods (java: 1 test-defining annotations), 1 assertions`,
+        // The run decided the file, so its `@Example` line is not counted again from source text (ADR-0118).
+        evidence: `1 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 1), 1 assertions`,
       },
     });
   });
