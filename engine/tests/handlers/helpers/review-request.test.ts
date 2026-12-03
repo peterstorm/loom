@@ -68,7 +68,7 @@ async function stagedRun(...requests: readonly AgentRequestAuthority[]): Promise
 const pinned = (run: RunLocation, task: string, agent = "loom:review-verifier-agent"): ReviewRequestExpansionInput => ({
   task,
   agent,
-  harness: "claude-code",
+  harness: "pi",
   explicit: ok(run),
   bindings: () => { throw new Error("an explicit run never reads the session's bindings"); },
 });

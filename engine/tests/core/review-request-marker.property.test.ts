@@ -144,8 +144,10 @@ describe("projectReviewRequestMarkers", () => {
     }));
   });
 
-  it("names no harness whose spawn boundary does not call the expansion, so no parent is printed a marker it cannot expand", () => {
-    expect([...REVIEW_REQUEST_EXPANDING_HARNESSES]).toEqual([]);
+  // Pi's spawn preparation expands the marker (tests/pi/review-request-marker-spawn.test.ts
+  // drives emission → Pi spawn → the child's task); Claude Code joins with its own expansion.
+  it("names only the harnesses whose spawn boundary calls the expansion, so no parent is printed a marker it cannot expand", () => {
+    expect([...REVIEW_REQUEST_EXPANDING_HARNESSES]).toEqual(["pi"]);
   });
 });
 

@@ -30,19 +30,17 @@
 import { resolve } from "node:path";
 import { locateDeclaredTaskGraph, pathExistsFailClosed, type TaskGraphLocationRefusal } from "../engine/src/config";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
+import { selectPiSpawnMode } from "../engine/src/core/pi-spawn-input";
 
-/** The raw batch entries, whichever spawn shape the caller used (`tasks`,
- *  `chain`, or a bare single entry). `null` = the input is too malformed to
- *  address entries at all; the admission's parse refuses those batches, so
- *  the observation answers with the runtime polarity instead of guessing.
- *  Shared with `pi/tool-input.ts`'s `piSpawnItem` so the batch-shape read
- *  lives in exactly one place. */
+/** The raw entries of the one mode the batch populates (`tasks`, `chain`, or
+ *  the bare single entry), selected exactly as the admission's parse selects
+ *  them (`selectPiSpawnMode`), so every reader addresses the items Pi
+ *  dispatches. `null` = no mode or several are populated; the admission's
+ *  parse refuses those batches, so the observation answers with the runtime
+ *  polarity instead of guessing. Shared with `pi/tool-input.ts`'s
+ *  `piSpawnItem` and both marker expansions. */
 export function spawnBatchEntries(raw: unknown): readonly unknown[] | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const input = raw as Record<string, unknown>;
-  if (Array.isArray(input.tasks)) return input.tasks;
-  if (Array.isArray(input.chain)) return input.chain;
-  return [input];
+  return selectPiSpawnMode(raw)?.entries ?? null;
 }
 
 /** The raw batch entry at `index`, or `null` when the input cannot address

@@ -64,7 +64,7 @@ A root containing characters that cannot be interpolated safely into the shared 
 
 | Concern | Modules |
 |---|---|
-| Prepare a spawn batch: observe its TaskGraph, expand implementation brief markers, run spawn admission | `spawn-preparation.ts`, `implementation-brief-expansion.ts`, `spawn-graph.ts` |
+| Prepare a spawn batch: observe its TaskGraph, expand review request markers and then implementation brief markers, run spawn admission over the expanded text. Every reader addresses the one mode Pi dispatches (`selectPiSpawnMode` in `engine/src/core/pi-spawn-input.ts`) | `spawn-preparation.ts`, `review-request-expansion.ts`, `implementation-brief-expansion.ts`, `spawn-graph.ts` |
 | Read and rewrite Pi tool-call payloads; derive per-slot roster identities | `tool-input.ts` |
 | Reserve what an admitted batch needs before Pi dispatches it (roster rows, pointer lease, request correlators, review and spec-check authorities, write grants, task execution) | `spawn-lifecycle.ts` |
 | Roll a reservation back | `spawn-claims.ts` (pure), `spawn-claim-shell.ts` |

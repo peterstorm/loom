@@ -59,8 +59,8 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 663 src files / ~182.9k lines TS; `engine/tests/` holds 1028 TS files / ~285.0k lines (fixtures and helpers included), of which 895 test files are executed (871 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 40 modules / 14.2k lines | — |
+| `engine/` | The engine: 663 src files / ~183.0k lines TS; `engine/tests/` holds 1032 TS files / ~285.7k lines (fixtures and helpers included), of which 898 test files are executed (874 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 41 modules / 14.3k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
@@ -1031,8 +1031,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **895 executed test files / ~285.0k lines** — 871 under `engine/tests/` (1028 TS files there
-  including fixtures and helpers; core 352 test files, handlers 197, pi 52,
+- **898 executed test files / ~285.7k lines** — 874 under `engine/tests/` (1032 TS files there
+  including fixtures and helpers; core 353 test files, handlers 197, pi 54,
   linter 47, orchestration 41, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1531,7 +1531,7 @@ task-addition-operations, and the rest of the whitelisted-helper surface
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 730 ln); spawn machinery (spawn-{claims,
+extension.ts (registration shell, 734 ln); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, preparation, reservation}, reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission
 machinery (emission-{tool,readiness,readiness-gate,readiness-protocol,
@@ -1539,7 +1539,9 @@ readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); capability machi
 (write-grant, child-write-grant, cleanup-actions, session-shutdown); evidence
 (evidence-recorder — child → parent ledger under its grant's epoch); review machinery
 (review-capture, review-run-authority, trusted-review-witness); adapters
-(implementation-brief-expansion, rules-gate — twin of the Claude hook over one core,
+(review-request-expansion and implementation-brief-expansion — spawn preparation expands
+both markers, in that order, before admission, over the one Spawn Mode the admission parses;
+rules-gate — twin of the Claude hook over one core,
 lint-coverage — twin over one shell, ask-user-question, resources, session-model-env,
 tool-input, transcript-adapter — the one Pi transcript projection: messages →
 `HarnessToolCall`s paired with results through core/harness-tool-call's Pi vocabulary,

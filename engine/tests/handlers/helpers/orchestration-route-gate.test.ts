@@ -27,6 +27,7 @@ import { ROUTE_GATE_VARIABLE, type RouteProbe } from "../../../src/core/route-re
 import {
   renderReviewRequestMarker,
   REVIEW_REQUEST_EXPANDING_HARNESSES,
+  reviewRequestMarkerLicense,
 } from "../../../src/core/review-request-marker";
 import type { Harness } from "../../../src/core/model-profiles";
 import { emitRunAction, orchestrationHandler, type Emission } from "../../../src/handlers/helpers/orchestration";
@@ -314,7 +315,7 @@ describe("emitRunAction: the review request marker", () => {
     expect(printedTasks()).toEqual([renderReviewRequestMarker(authority.requestId)]);
   });
 
-  it("prints the full text to a parent that does not expand it, and to every parent while none ships its expansion", async () => {
+  it("prints the full text to a parent that does not expand it", async () => {
     claudeCodeParent();
     const authority = storedAuthority();
 
@@ -322,9 +323,39 @@ describe("emitRunAction: the review request marker", () => {
       .toEqual({ kind: "allow" });
     expect(printedTasks()).toEqual([`task for ${authority.requestId}`]);
 
+    // Production: Claude Code's spawn boundary does not expand the marker yet.
     stdout.length = 0;
     expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe))).toEqual({ kind: "allow" });
     expect(printedTasks()).toEqual([`task for ${authority.requestId}`]);
+  });
+
+  it("prints the marker to a production Pi parent, whose spawn preparation expands it", async () => {
+    piParent();
+    const authority = storedAuthority();
+    const { probe } = probeFake({ [LOCAL.provider]: listing(LOCAL.model) });
+
+    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probe))).toEqual({ kind: "allow" });
+
+    expect(printedTasks()).toEqual([renderReviewRequestMarker(authority.requestId)]);
+  });
+
+  it("prints an unlicensed retry's full text to a production Pi parent, beside a licensed request's marker", async () => {
+    piParent();
+    // A spec-check retry's diagnostic is not the spawn boundary's to re-read,
+    // so its text travels in full; a first attempt travels as its marker.
+    const unlicensed = storedAuthority({
+      requestId: "request:spec-check:2",
+      role: "spec-check-invoker",
+      program: "wave-gate",
+      attempt: 2,
+    });
+    const licensed = storedAuthority();
+    expect(reviewRequestMarkerLicense(unlicensed).kind).toBe("unlicensed");
+    const { probe } = probeFake({ [LOCAL.provider]: listing(LOCAL.model) });
+
+    expect(await emitRunAction(handle, spawnBatch([licensed, unlicensed]), emission(probe))).toEqual({ kind: "allow" });
+
+    expect(printedTasks()).toEqual([renderReviewRequestMarker(licensed.requestId), `task for ${unlicensed.requestId}`]);
   });
 });
 

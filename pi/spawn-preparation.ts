@@ -9,10 +9,14 @@
  *    may run before it. A refused observation (diverging authorities, a
  *    declared cwd that cannot be resolved, a repository Git cannot observe)
  *    refuses the whole batch.
- * 2. **Expand** implementation brief markers against the observed graph and
- *    write the rendered briefs into the live payload, so every later gate
- *    judges exactly the bytes the child receives. A batch whose marker cannot
- *    be rendered is refused whole, with no rewrite applied.
+ * 2. **Expand** the batch's markers, review request markers first, then
+ *    implementation brief markers against the observed graph (loom#258: the
+ *    two triages are disjoint, so a batch may carry both). Both expansions are
+ *    decided before either is written, so a batch with one refused marker is
+ *    refused whole with no rewrite applied; then the issued texts and the
+ *    rendered briefs are written into the live payload, so every later gate
+ *    (skill, phase, template, issued-request authentication, correlator and
+ *    dispatch proof) judges exactly the bytes the child receives.
  * 3. **Admit** the expanded payload under the observed graph authority,
  *    telling the admission which items carry an engine-rendered brief.
  *
@@ -26,6 +30,7 @@ import type { ImplementationBrief, ImplementationBriefRequest } from "../engine/
 import type { DomainResult } from "../engine/src/core/orchestration-contract";
 import { match } from "ts-pattern";
 import { expandImplementationBriefMarkers } from "./implementation-brief-expansion";
+import { expandReviewRequestMarkers, type ExpandReviewRequest } from "./review-request-expansion";
 import type { SpawnBatchGraphObservation } from "./spawn-graph";
 
 /** The task-graph authority one batch is admitted and dispatched against.
@@ -38,7 +43,7 @@ export type SpawnBatchGraphAuthority = Readonly<{
   spawnGraphPath: string | null;
 }>;
 
-export type SpawnPreparationGuard = SpawnGuardName | "implementation-brief-expansion";
+export type SpawnPreparationGuard = SpawnGuardName | "review-request-expansion" | "implementation-brief-expansion";
 
 export type SpawnPreparationPorts = Readonly<{
   /** Which graph authority the batch's declared cwds resolve to. */
@@ -46,9 +51,11 @@ export type SpawnPreparationPorts = Readonly<{
   /** The orchestrator runtime's own graph, used when no spawn graph governs.
    *  The path is read lazily: a spawn-governed batch never resolves it. */
   runtimeGraph: Readonly<{ active: boolean; path: () => string }>;
+  /** Expand one item's review request marker from the run that issued it. */
+  expandReviewRequest: ExpandReviewRequest;
   /** Render the implementation brief a marker requests against the governing graph. */
   renderBrief: (graphPath: string, request: ImplementationBriefRequest) => DomainResult<ImplementationBrief, string>;
-  /** Write one rendered brief into the live spawn payload at `slot`. */
+  /** Write one expanded task into the live spawn payload at `slot`. */
   rewriteTask: (slot: number, task: string) => void;
   /** Run the Spawn Admission core over the expanded payload. Admission ports
    *  that perform I/O call `enterGuard` first, so a crash names its gate.
@@ -73,7 +80,7 @@ export type SpawnPreparation =
     }>
   | Readonly<{ kind: "crashed"; guard: SpawnPreparationGuard; cause: unknown }>;
 
-export function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts): SpawnPreparation {
+export async function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts): Promise<SpawnPreparation> {
   let guard: SpawnPreparationGuard = "parse-pi-subagent-batch";
   try {
     const observed = ports.observeGraph(input);
@@ -88,9 +95,17 @@ export function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts):
       spawnGraphPath,
     });
 
+    guard = "review-request-expansion";
+    const reviews = await expandReviewRequestMarkers(input, ports.expandReviewRequest);
+    if (!reviews.ok) return Object.freeze({ kind: "block", guard, reason: reviews.reason });
+
     guard = "implementation-brief-expansion";
     const briefs = expandImplementationBriefMarkers(input, (request) => ports.renderBrief(graph.path, request));
     if (!briefs.ok) return Object.freeze({ kind: "block", guard, reason: briefs.reason });
+
+    guard = "review-request-expansion";
+    for (const { slot, task } of reviews.rewrites) ports.rewriteTask(slot, task);
+    guard = "implementation-brief-expansion";
     for (const { slot, prompt } of briefs.rewrites) ports.rewriteTask(slot, prompt);
 
     const engineBriefs: ReadonlySet<string> = new Set(briefs.rewrites.map(({ prompt }) => prompt));

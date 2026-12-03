@@ -19,6 +19,7 @@ import { type PreparedStandaloneSuccessor } from "../../../../src/core/standalon
 import { REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../../../src/core/reviewer-contract";
 import type { StandaloneReviewerPayloadV3 } from "../../../../src/core/standalone-lineage-contract";
 import { value } from "../../../fixtures/parse-result";
+import { currentPiSession, piDispatchedCliOutput } from "../../../fixtures/pi-dispatched-request";
 
 const cli = fileURLToPath(new URL("../../../../src/cli.ts", import.meta.url));
 const roots: string[] = [];
@@ -58,9 +59,13 @@ async function invoke(root: string, args: readonly string[], input = "", parent:
     child.stdin.end(input);
   });
 }
+/** A façade command's printed output; a Pi parent's action carries its
+ *  requests as its children receive them, every review request marker
+ *  expanded from the run in the test's own fixture Pi session (loom#258). */
 async function command(root: string, args: readonly string[], input = "", parent: FacadeParent = "pi"): Promise<Action> {
   const result = await invoke(root, args, input, parent); expect(result.code, result.stderr).toBe(0);
-  return JSON.parse(result.stdout);
+  const action = parent === "pi" && ["start", "resume", "submit"].includes(args[0] ?? "");
+  return action ? piDispatchedCliOutput(currentPiSession, args, result.stdout) as Promise<Action> : JSON.parse(result.stdout);
 }
 async function submit(root: string, run: string, request: AgentRequestAuthority, raw: unknown) {
   return command(root, ["submit", ...flags(root, run), "--request", request.requestId, "--slot", request.slotId, "--attempt", String(request.attempt)], json(raw));

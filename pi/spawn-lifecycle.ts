@@ -35,6 +35,7 @@ import {
   rollbackTaskExecutionRegistration,
 } from "../engine/src/handlers/task-execution";
 import { isRecord } from "../engine/src/core/plain-record";
+import { selectPiSpawnMode } from "../engine/src/core/pi-spawn-input";
 import { hasStandaloneReviewContext } from "../engine/src/core/review-output";
 import { subagentDir } from "../engine/src/config";
 import { isReviewAgent } from "../engine/src/core/agent-catalog-projections";
@@ -494,7 +495,7 @@ async function reserveFromLedger(
   let taskRegistration;
   try {
     const executionMode = event.toolName === LOOM_INTERACTIVE_SUBAGENT_TOOL ||
-        Array.isArray((event.input as { chain?: unknown }).chain)
+        selectPiSpawnMode(event.input)?.kind === "chain"
       ? "sequential" as const
       : "parallel" as const;
     taskRegistration = orchestrationGraphActive

@@ -32,10 +32,12 @@ import {
 } from "../engine/src/orchestration/harness-capture-runtime";
 import { judgeSpawn, openRegisteredRunDirectory, type RunDirHandle } from "../engine/src/orchestration/run-directory-handle";
 import {
+  expandReviewRequest,
   observeIssuedRetryAppendix,
   parseRegisteredFacadeProgram,
   publishedReviewerRequest,
   renderIssuedRequestHead,
+  type ReviewRequestExpansion,
 } from "../engine/src/handlers/helpers/programs";
 import { appendixText } from "../engine/src/core/issued-request-task";
 import { securityVerifierRetryAppendixFrame, specCheckRetryAppendixFrame } from "../engine/src/core/reviewer-retry";
@@ -79,11 +81,36 @@ export function piTaskIdentity(task: string, item: string): TaskIdentity | null 
   return Object.freeze({ requestId: identity.requestId, contextDigest: identity.contextDigest });
 }
 
+/** The explicit run the Pi process environment names, `null` for none, or the refusal of half of one. */
+const piExplicitRunRead = (): BindingResult<RunLocation | null> =>
+  explicitRun({ runsRoot: process.env[RUNS_ROOT_ENV], runDirectory: process.env[RUN_DIR_ENV] }, "pi");
+
 /** The explicit run the Pi process environment names, or `null`; half of one throws. */
 function piExplicitRun(): RunLocation | null {
-  const explicit = explicitRun({ runsRoot: process.env[RUNS_ROOT_ENV], runDirectory: process.env[RUN_DIR_ENV] }, "pi");
+  const explicit = piExplicitRunRead();
   if (!explicit.ok) throw new Error(explicit.message);
   return explicit.value;
+}
+
+/** This Pi session's run bindings, as every Pi spawn and result reads them. */
+const piSessionBindings = (rawSessionId: string): BindingResult<readonly SessionRunBinding[]> =>
+  readSessionRunBindings(subagentDir(), rawSessionId, "pi");
+
+/**
+ * Expand one Pi spawn item's `LOOM_REVIEW_REQUEST` marker (loom#258) from the
+ * run that issued it, through the engine's one expansion: the explicit run
+ * the Pi process environment names, else the one binding of this session that
+ * lists the id — the same two reads `piIssuingRun` resolves a bound task by.
+ * Never throws: a refusal is a value the spawn preparation blocks the batch on.
+ */
+export function expandPiReviewRequest(rawSessionId: string, task: string, agent: string): Promise<ReviewRequestExpansion> {
+  return expandReviewRequest({
+    task,
+    agent,
+    harness: "pi",
+    explicit: piExplicitRunRead(),
+    bindings: () => piSessionBindings(rawSessionId),
+  });
 }
 
 /** An open Run Directory and the requests it issued, as read when it was opened. */
@@ -141,7 +168,7 @@ export function piIssuingRun(
   // Every run the decision opens, by location: the winner is one of them.
   const opened = new Map<string, PiOpenedRun>();
   const binding = unwrap(resolveIssuingSessionBinding({
-    bindings: () => readSessionRunBindings(subagentDir(), rawSessionId, "pi"),
+    bindings: () => piSessionBindings(rawSessionId),
     issuedIdentities: (run) => {
       const read = openPiRun(run);
       if (!read.ok) return read;

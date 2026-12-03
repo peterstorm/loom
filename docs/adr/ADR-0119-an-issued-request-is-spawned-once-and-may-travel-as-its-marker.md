@@ -3,6 +3,7 @@
 ## Status
 Accepted (2026-12-02). Extends ADR-0099: its one identity reader and issuing-run rule gain the
 `LOOM_REVIEW_REQUEST` marker's id-only arm and the Request Attempt Claim. Issue #258, slice 2.
+Amended (2026-12-03) by slice 3: Pi's spawn preparation expands the marker, so Pi parents are printed it.
 
 ## Context
 A run-issued review request's task is the engine's own text, but the parent agent retypes it into the Agent
@@ -71,6 +72,21 @@ correlator write was idempotent for one child and silent about a second.
   (`withdrawPiUndispatchedAttempt`), and so does a slot the batch's dispatch guard refused before launch
   (ADR-0121), so that request stays retriable by a new tool call; a withdrawal that fails is reported among
   the result's processing errors.
+- **Pi expands the marker (slice 3).** `prepareSpawnBatch` (`pi/spawn-preparation.ts`) runs observe →
+  expand → admit, and its expansion stage now has two parts: review request markers first
+  (`pi/review-request-expansion.ts`, each item through `expandPiReviewRequest`, which resolves the run with the
+  same explicit-run and session-binding reads as `piIssuingRun`), then implementation brief markers. Both are
+  decided before either is written, so a refused marker refuses the whole call with no rewrite, in the
+  refusal's own words (`describeReviewRequestRefusal`), as does a call naming one request in two items or a
+  marker in a top-level task the call does not dispatch. The issued texts are then written into Pi's live
+  argument object, so the skill, phase and template gates, the issued-request authentication
+  (`readPiIssuedSpawnRequest`), the correlator and its attempt claim, the extraction-only dispatch proof
+  (`extractionOnlyDispatch`, whose fresh render and licensed tail the expansion's own composition equals) and
+  the launch-bridge task check all read the expanded text: none of them ever sees a marker. The template gate
+  judges it as parent-assembled text, as it judged the same bytes when the parent typed them. Every reader of
+  a call's items now addresses the one mode Pi dispatches (`selectPiSpawnMode`, `core/pi-spawn-input.ts`),
+  the mode the admission parses: a schema echo such as `tasks: []` beside a single spawn no longer hid that
+  spawn's task from the expansions.
 - **Claude Code.** `validate-task-execution` asks `claudeDuplicateSpawnRefusal` before any veto or
   reservation, refusing the second spawn before a second child exists. Only a spawn no run issued proceeds
   unjudged: a prompt with no bound markers, markers no session binding issued (`classifyIssuingRun` answers
@@ -94,9 +110,11 @@ correlator write was idempotent for one child and silent about a second.
   unless the result's own markers bind the request and its digest (`incoherentRecomposition`).
 - **Emission.** `emitRunAction` prints each licensed request's marker in place of its text under a parent in
   `Emission.reviewRequestExpanders`. Production uses `REVIEW_REQUEST_EXPANDING_HARNESSES`, the parent harnesses
-  whose spawn boundary calls the expansion. It is empty in slice 2 and gains each harness as slices 3 and 4
-  ship its expansion: a marker printed to a parent that cannot expand it would reach the child as its whole
-  task.
+  whose spawn boundary calls the expansion: `pi` since slice 3; Claude Code joins with slice 4. A marker printed
+  to a parent that cannot expand it would reach the child as its whole task, so the set is typed against the
+  expansion: `expandReviewRequest` takes only a `ReviewRequestExpandingHarness`, the type of the set's one
+  list, so no spawn boundary can call it for a harness that is not printed the marker, and listing a harness
+  is the change that lets its boundary call it.
 
 ## Consequences
 
@@ -106,6 +124,8 @@ correlator write was idempotent for one child and silent about a second.
   at capture on both harnesses, and leaves the new child's attempt untouched.
 - The marker's grammar, licence, resolution and expansion are decided once, before either harness wires it.
 - Pi's dispatch proof and the expansion observe a retry's appendix through one function.
+- Under a Pi parent a licensed request's spawn is one line, and its child receives the engine's text, never a
+  copy the parent typed.
 
 **Negative:**
 - An attempt spawned before this change has a correlator but no claim, so it reads `unspawned`: one further
@@ -117,4 +137,12 @@ correlator write was idempotent for one child and silent about a second.
   unreadable) cannot withdraw at all.
 - A Claude spawn whose issuing run cannot be read is blocked, where before it proceeded to the correlator
   boundary: an unreadable binding registry now stops the spawn instead of deferring the question.
-- Nothing prints the marker yet; the transcription cost remains until slices 3 and 4 add expanders.
+- Under a Claude Code parent the marker is not printed yet; the transcription cost remains there until slice 4
+  adds its expander. A Pi parent no longer retypes a licensed request.
+- The type ties a listed harness to a boundary that may call the expansion, not to one that does: a harness
+  listed without wiring its boundary would still print a marker nobody expands. Each listed harness therefore
+  carries an end-to-end test from emission to the child's task (`engine/tests/pi/review-request-marker-spawn.test.ts`
+  for Pi).
+- Pi's spawn guard now opens the issuing run once more per marker, before admission opens it again; the same
+  reads the correlator already makes, bounded by the eight items of one call.
+- An unlicensed retry (spec-check, security verifier) still travels as its full text, which the parent copies.

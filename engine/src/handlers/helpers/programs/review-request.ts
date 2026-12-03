@@ -36,7 +36,11 @@
 import { match } from "ts-pattern";
 import type { AgentRequestAuthority, DomainResult, RequestId } from "../../../core/orchestration-contract";
 import { PROSPECTIVE_SPAWN, type DuplicateSpawn } from "../../../core/request-attempt";
-import { parseReviewRequestMarker, reviewRequestMarkerLicense } from "../../../core/review-request-marker";
+import {
+  parseReviewRequestMarker,
+  reviewRequestMarkerLicense,
+  type ReviewRequestExpandingHarness,
+} from "../../../core/review-request-marker";
 import { parseIssuedTaskIdentity } from "../../../core/spawn-task-text";
 import type { RetryAppendix } from "../../../core/issued-request-task";
 import { judgeSpawn, openRegisteredRunDirectory, type RunDirHandle } from "../../../orchestration/run-directory-handle";
@@ -44,7 +48,6 @@ import {
   resolveRequestIssuingRun,
   type BindingResult,
   type RunLocation,
-  type SessionBindingHarness,
   type SessionRunBinding,
 } from "../../../orchestration/session-run-bindings";
 import { stripNamespace } from "../../../utils/strip-namespace";
@@ -79,7 +82,9 @@ export type ReviewRequestExpansionInput = Readonly<{
   task: string;
   /** The spawned agent, namespaced or not (`loom:code-reviewer`). */
   agent: string;
-  harness: SessionBindingHarness;
+  /** The parent harness whose spawn boundary expands: only a harness the
+   *  marker is printed to (`REVIEW_REQUEST_EXPANDING_HARNESSES`) can call this. */
+  harness: ReviewRequestExpandingHarness;
   /** The explicit `LOOM_ORCHESTRATION_*` run, as `explicitRun` read it. */
   explicit: BindingResult<RunLocation | null>;
   /** This session's bindings, read only when no explicit run is set. */
