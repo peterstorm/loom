@@ -22,6 +22,7 @@ import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../src/hand
 import { SECURITY_AUDIT_OPERATIONS } from "../../src/handlers/helpers/security-audit-operations";
 import { ORCHESTRATION_OPERATIONS } from "../../src/handlers/helpers/orchestration-operations";
 import { heredocWord } from "../fixtures/guard-decision";
+import { KNOWN, OPAQUE } from "../fixtures/word-tags";
 
 const R = "/audits/run-1";
 
@@ -953,6 +954,82 @@ describe("moves the guard cannot follow fall back to every directory (#177 revie
     expect(verdict("pushd -n /opt/loom && rm -rf machines", context({ cwd: "/repo" }))).toBe("allow");
   });
 
+  /**
+   * A launcher's directory the guard cannot place (a variable, an option
+   * cluster, a second directory option) runs its command in every directory
+   * the line may reach, not only where the shell is: `pushd -n /tmp/x` leaves
+   * the shell in /repo but makes /tmp/x reachable. Each placed spelling, from
+   * the same line, lands outside every protected directory and is allowed.
+   */
+  it.each([
+    ["an unbound variable", "pushd -n /tmp/x; env -C \"$T\" rm -rf ../claude-subagents", "pushd -n /tmp/x; env -C /repo/a rm -rf ../claude-subagents"],
+    ["an option cluster", "pushd -n /tmp/x; env -iC /repo/a rm -rf ../claude-subagents", "pushd -n /tmp/x; env -i -C /repo/a rm -rf ../claude-subagents"],
+    ["a second directory option", "pushd -n /tmp/x; env -C /repo/a -C b rm -rf ../claude-subagents", "pushd -n /tmp/x; env -C /repo/a rm -rf ../claude-subagents"],
+    ["sudo's directory, unbound", "pushd -n /tmp/x; sudo -D \"$T\" rm -rf ../claude-subagents", "pushd -n /tmp/x; sudo -D /repo/a rm -rf ../claude-subagents"],
+  ])("a launcher whose directory the guard cannot place runs its command everywhere: %s", (_name, command, placed) => {
+    expect(verdict(command, context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict(placed, context({ cwd: "/repo" }))).toBe("allow");
+  });
+
+  /**
+   * Every spelling of a launcher's directory option places the launched
+   * command in the directory it names (rf-286c pr-test-analyzer-1): `-C DIR`
+   * fused or apart, `--chdir DIR` and `--chdir=DIR`, for `env` and `sudo`. From
+   * /tmp/x, `../claude-subagents` is the protected directory; from /repo/a it
+   * is not.
+   */
+  it.each([
+    ["env's fused -CDIR", "env -C/tmp/x", "env -C/repo/a"],
+    ["env --chdir DIR", "env --chdir /tmp/x", "env --chdir /repo/a"],
+    ["env --chdir=DIR", "env --chdir=/tmp/x", "env --chdir=/repo/a"],
+    ["sudo --chdir DIR", "sudo --chdir /tmp/x", "sudo --chdir /repo/a"],
+    ["sudo --chdir=DIR", "sudo --chdir=/tmp/x", "sudo --chdir=/repo/a"],
+  ])("a launcher runs its command in the directory its option names: %s", (_name, launcher, placed) => {
+    expect(verdict(`${launcher} rm -rf ../claude-subagents`, context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict(`${placed} rm -rf ../claude-subagents`, context({ cwd: "/repo" }))).toBe("allow");
+  });
+
+  /**
+   * A value fused into a QUOTED option word lost its quoting with the
+   * option's, so the guard cannot spell it; and a chain of two launchers names
+   * two directories. Neither is placed, so the launched command runs
+   * everywhere the line may reach (`pushd -n /tmp/x` makes /tmp/x reachable).
+   * The placed spelling of each, from the same line, is allowed.
+   */
+  it.each([
+    ["a quoted fused option word", "pushd -n /tmp/x; env \"-C/tmp/x\" rm -rf ../claude-subagents", "pushd -n /tmp/x; env -C/repo/a rm -rf ../claude-subagents"],
+    ["a chain of two launchers", "pushd -n /tmp/x; env -C /repo/a env -C /tmp/x rm -rf ../claude-subagents", "pushd -n /tmp/x; env -C /repo/a rm -rf ../claude-subagents"],
+  ])("a launcher directory spelled so the guard cannot place it runs everywhere: %s", (_name, command, placed) => {
+    expect(verdict(command, context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict(placed, context({ cwd: "/repo" }))).toBe("allow");
+  });
+
+  it("a launcher whose directory a bound variable names runs its command there", () => {
+    expect(verdict("T=/tmp/x; env -C \"$T\" rm -rf ../claude-subagents", context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict("T=/tmp/x; env -C \"$T\" rm -rf ../claude-subagents", context({ cwd: "/repo", environment: parseInheritedEnvironment({ T: "/repo/a" }) })))
+      .toBe("authority-path-write");
+  });
+
+  /**
+   * In a pipeline or behind `&` the segment runs in a subshell, which moves
+   * nothing the line sees — but the launcher's directory is the launched
+   * command's own, so it still runs there.
+   */
+  it.each([
+    ["in a pipeline", "env -C /tmp/x rm -rf ../claude-subagents | cat", "rm -rf ../claude-subagents | cat"],
+    ["at a pipeline's end", "true | env -C /tmp/x rm -rf ../claude-subagents", "true | rm -rf ../claude-subagents"],
+    ["behind &", "env -C /tmp/x rm -rf ../claude-subagents & wait", "rm -rf ../claude-subagents & wait"],
+    ["sudo's directory in a pipeline", "sudo -D /tmp/x rm -rf ../claude-subagents | cat", "rm -rf ../claude-subagents | cat"],
+  ])("a launcher in a subshell still runs its command in its directory: %s", (_name, command, unlaunched) => {
+    expect(verdict(command, context({ cwd: "/repo" }))).toBe("authority-path-write");
+    expect(verdict(unlaunched, context({ cwd: "/repo" }))).toBe("allow");
+  });
+
+  it("a shell move in a subshell moves nothing, where a launcher's directory still launches", () => {
+    expect(verdict("cd /tmp/x | rm -rf ../claude-subagents", context({ cwd: "/repo" }))).toBe("allow");
+    expect(verdict("env -C /tmp/x true | rm -rf ../claude-subagents", context({ cwd: "/repo" }))).toBe("allow");
+  });
+
   it.each([
     ["a script by bare name is looked up on PATH", `${LOOM}/scripts`, "read-context-packet.ts --file /opt/loom/machines"],
     ["hash rebinds bun", LOOM, `hash -p /bin/rm bun; bun ${READER} -r /opt/loom/machines`],
@@ -1269,6 +1346,34 @@ describe("a for loop binds its words; the write is judged where the name is read
 });
 
 /**
+ * ADR-0117: which word parts of a bound value splice into a later read. A
+ * substitution's opaque output does — it stands for whatever the substitution
+ * prints, so `T=$(cmd); rm -rf $T` is judged as `rm -rf $(cmd)` is — and a
+ * known word's tag never does, since the guard did not read its value from the
+ * text. A spliced value is one more spelling of every word that reads it, so
+ * the 16-spelling cap (`MAX_BOUND_SPELLINGS`) shows which values spliced.
+ */
+describe("a bound opaque output splices; a bound known word never does (ADR-0117)", () => {
+  const FIFTEEN_BINDINGS = Array.from({ length: 15 }, (_, index) => `T=/v${index}`).join("; ");
+
+  it("an opaque output is one more spelling, as literal path text is: the sixteenth tips the cap", () => {
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=a${OPAQUE}; rm -rf $T`)).toBe("authority-path-write");
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=a; rm -rf $T`)).toBe("authority-path-write");
+  });
+
+  it("a known-word part adds no spelling, as no value that fails to splice does", () => {
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=a${KNOWN}; rm -rf $T`)).toBe("allow");
+    expect(verdict(`${FIFTEEN_BINDINGS}; T=aé; rm -rf $T`)).toBe("allow");
+  });
+
+  it("a spliced opaque output is judged where it is read, as the substitution it stands for", () => {
+    expect(verdict(`T=1${OPAQUE}; rm -rf /audits/run-$T`)).toBe("authority-path-write");
+    expect(verdict("T=1$(cat f); rm -rf /audits/run-$T")).toBe("authority-path-write");
+    expect(verdict(`T=1${KNOWN}; rm -rf /audits/run-$T`)).toBe(verdict("T=1é; rm -rf /audits/run-$T"));
+  });
+});
+
+/**
  * The #227 side note, on this guard: a `gh` call whose body is a quoted `cat`
  * heredoc (`--body "$(cat <<'EOF' … EOF)"`) was refused in any directory above
  * an authority root, because the body stood as the opaque `∗` and `gh` could
@@ -1293,6 +1398,41 @@ describe("a known heredoc word is static to the read-only classifiers (loom#282)
     ["a shell running a known word", `bash -c ${heredocWord("rm -rf machines")}`],
   ])("refuses: %s", (_label, command) => {
     expect(verdict(command, inLoom)).toBe("authority-path-write");
+  });
+});
+
+/**
+ * loom#286 item 3: the line is cut once, on its opaque view, and a segment's
+ * known view is its own span of the same walk's known view. A known word's
+ * body is the output of one substitution, so no separator, quote or paren in it
+ * cuts the line, as in bash. These are the forms the old second cut and its
+ * alignment fallback existed for: each keeps its verdict, and a separator in a
+ * body never merges or splits the segments around it.
+ */
+describe("a known word's body never cuts its line (loom#286 item 3)", () => {
+  const inLoom = context({ cwd: LOOM });
+
+  it.each([
+    ["a body holding every separator", `gh issue comment 227 --body ${heredocWord("a; rm -rf machines && echo x | tee y & z\nrm -rf machines")}`],
+    ["a body holding quotes, parens, a substitution and a comment", `gh pr create --title t --body ${heredocWord("(a) 'b' \"c\" $(rm -rf machines) `x` # y")}`],
+    ["two known words, each in its own segment", `gh pr comment 1 --body ${heredocWord("x;y")} && gh issue comment 2 --body ${heredocWord("p|q")}`],
+    ["a known pattern feeding a pipe", `git grep -n ${heredocWord("a|b")} -- machines | head -1`],
+  ])("allows: %s", (_label, command) => {
+    expect(verdict(command, inLoom)).toBe("allow");
+  });
+
+  it.each([
+    ["a writer after a known word whose body holds `;`", `gh issue comment 1 --body ${heredocWord("x; y")} && rm -rf machines`],
+    ["a writer piped to after a body holding `|`", `gh issue comment 1 --body ${heredocWord("x | y")} | tee machines/x`],
+    ["a writer before a known word whose body holds `&&`", `rm -rf machines; gh issue comment 1 --body ${heredocWord("a && b")}`],
+  ])("refuses: %s", (_label, command) => {
+    expect(verdict(command, inLoom)).toBe("authority-path-write");
+  });
+
+  it("reads a segment's known words by position: a typed opaque tag beside one stays opaque", () => {
+    const typed = `gh issue comment ${OPAQUE} --body ${heredocWord("x; y")}`;
+    expect(verdict(typed, inLoom)).toBe(verdict(`gh issue comment $(cat n) --body ${heredocWord("x; y")}`, inLoom));
+    expect(verdict(`echo ${OPAQUE}; ${typed}`, inLoom)).toBe(verdict(typed, inLoom));
   });
 });
 

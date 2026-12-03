@@ -208,10 +208,13 @@ describe("Claude SubagentStop project boundary", () => {
     expect(JSON.parse(readFileSync(statePath, "utf8")).tasks[0].failure_reason).toBe(settlement);
   }, 30_000);
 
-  it("settles a bound modern authority with a non-consuming infrastructure receipt when the boundary observation throws", async () => {
+  it("settles a bound modern authority with a non-consuming infrastructure receipt when the boundary cannot be observed", async () => {
     const { statePath, sessionId, authority, transcript } = await armedImplementationWorktree("bound");
-    vi.spyOn(config, "observeTaskGraphProjectBoundary").mockImplementation(() => {
-      throw new Error("git rev-parse could not start: scripted boundary failure");
+    // The resolved observation renders a thrown Git failure into its error
+    // channel (pinned in config-resolved-project-boundary.test.ts).
+    vi.spyOn(config, "observeResolvedTaskGraphProjectBoundary").mockReturnValue({
+      ok: false,
+      error: "git rev-parse could not start: scripted boundary failure",
     });
     const observation: ImplementationAuthorityObservation = {
       kind: "authority-observed",

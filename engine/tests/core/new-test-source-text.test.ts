@@ -7,6 +7,7 @@ import {
   countUnattributableDiffFiles,
   createdDiffFiles,
   JVM_TEST_ANNOTATIONS,
+  modifiedDiffFiles,
   testDefiningJvmAnnotations,
   type JvmAnnotationSource,
 } from "../../src/core/new-test-source-text";
@@ -853,6 +854,60 @@ describe("createdDiffFiles (pure)", () => {
       "+it('x', () => {});",
     ].join("\n");
     expect(createdDiffFiles(diff)).toEqual(["src/window.test.ts"]);
+  });
+});
+
+describe("modifiedDiffFiles (pure, ADR-0118)", () => {
+  const created = [
+    "diff --git a/src/window.test.ts b/src/window.test.ts",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/src/window.test.ts",
+    "@@ -0,0 +1 @@",
+    "+it('x', () => {});",
+  ].join("\n");
+  const deleted = [
+    "diff --git a/src/Old.java b/src/Old.java",
+    "deleted file mode 100644",
+    "--- a/src/Old.java",
+    "+++ /dev/null",
+    "@@ -1 +0,0 @@",
+    "-class Old {}",
+  ].join("\n");
+  const ROUTER = "src/test/java/dk/acme/AlertRouterTest.java";
+
+  it("names each file a patch changes in place, once, and no file it creates or deletes", () => {
+    const diff = [created, patch(ROUTER, "+  @Test"), deleted, patch(ROUTER, "+  @Test")].join("\n");
+    expect(modifiedDiffFiles(diff)).toEqual([ROUTER]);
+  });
+
+  it("names no file whose patch header cannot be attributed", () => {
+    expect(modifiedDiffFiles(["diff --git a/x b/x", "--- a/x", "+++ c/x", "@@ -1 +1 @@", "+  @Test"].join("\n"))).toEqual([]);
+  });
+});
+
+describe("the files a run decided leave the source-text count (ADR-0118)", () => {
+  const ROUTER = "src/test/java/dk/acme/AlertRouterTest.java";
+  const WINDOW = "src/window.test.ts";
+  const diff = [
+    patch(ROUTER, "+  @Test", "+  @Disabled", "+  void later() {}", "+  @Edge void edge() {}"),
+    patch(WINDOW, "+it('rejects late alerts', () => {});"),
+  ].join("\n");
+
+  it("counts every attributed file when no run decided any", () => {
+    expect(countNewTests(diff)).toMatchObject({ java: 1, ts: 1, total: 2 });
+  });
+
+  it("reads none of a run-decided file's added lines, neither for tests nor for annotation names", () => {
+    expect(countNewTests(diff, JVM_TEST_ANNOTATIONS, new Set([ROUTER]))).toMatchObject({ java: 0, ts: 1, total: 1 });
+    expect(addedJvmAnnotationNames(diff)).toEqual(new Set(["Test", "Disabled", "Edge"]));
+    expect(addedJvmAnnotationNames(diff, new Set([ROUTER]))).toEqual(new Set());
+  });
+
+  it("never raises the count by deciding a file by its run", () => {
+    fc.assert(fc.property(fc.subarray([ROUTER, WINDOW]), (decided) => {
+      expect(countNewTests(diff, JVM_TEST_ANNOTATIONS, new Set(decided)).total).toBeLessThanOrEqual(countNewTests(diff).total);
+    }));
   });
 });
 

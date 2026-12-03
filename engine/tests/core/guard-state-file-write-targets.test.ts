@@ -10,7 +10,6 @@
  *  - every write that reaches guarded state stays blocked, however spelled.
  */
 import { describe, expect, it } from "vitest";
-import { directoryChanges, type DirectoryChange } from "../../src/core/shell-command-head";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
 const MARKER = "/tmp/claude-subagents/agent-1.active";
@@ -276,20 +275,6 @@ describe("read-only awk, cd, pgrep and pidof (loom#282)", () => {
  * cannot be followed — runtime text, or `eval`s nested past the depth the
  * walker follows — is an unknown move, never none.
  */
-describe("directoryChanges (loom#282)", () => {
-  it.each<[string, readonly DirectoryChange[]]>([
-    ["cd /tmp/scratch", [{ kind: "move", args: ["/tmp/scratch"] }]],
-    ["eval eval eval eval cd /tmp/scratch", [{ kind: "move", args: ["/tmp/scratch"] }]],
-    ["eval eval eval eval eval cd /tmp/scratch", [{ kind: "unknown" }]],
-    ['eval "$X"', [{ kind: "unknown" }]],
-    ["builtin cd /tmp/scratch", [{ kind: "unknown" }]],
-    ["CDPATH=/tmp cd scratch", [{ kind: "unknown" }]],
-    ["cat x", []],
-  ])("%s", (line, changes) => {
-    expect(directoryChanges(line)).toEqual(changes);
-  });
-});
-
 /**
  * A path spelled with `.` or `..` segments names the directory it resolves
  * to: `/tmp/./claude-subagents` is the subagent dir, and the front gate must
@@ -311,5 +296,43 @@ describe("dot segments cannot hide a guarded directory from the front gate (loom
     ["dot segments elsewhere", "ls ./src/../docs"],
   ])("allows: %s", (_name, command) => {
     expect(guardDecision(command)).toBe("allow");
+  });
+});
+
+/**
+ * A launcher (`env -C`, `env --chdir=`, `sudo -D`) runs its command in the
+ * directory it names, not where the shell is (rf-286c pr-test-analyzer-2).
+ * The state guard reads that move with the one resolver the subagent guard
+ * reads it with: a launcher that places its command in `.claude` makes its
+ * relative write land on guarded state, and one placed elsewhere writes
+ * elsewhere. Any launcher on a line — placed or not — is a move, so the guard
+ * no longer knows where the line's OTHER relative writes land and blocks them
+ * (`relativeTargetsKnown`); the same write on a line without one is allowed.
+ * Each line names guarded state, so the front gate hands it to the segment
+ * judgment these pins hold.
+ */
+describe("a launcher's directory decides where its command writes", () => {
+  it.each([
+    ["env -C", `env -C .claude rm -rf state; cat ${GUARDED}`],
+    ["env --chdir=", `env --chdir=.claude rm -rf state; cat ${GUARDED}`],
+    ["sudo -D", `sudo -D .claude rm -rf state; cat ${GUARDED}`],
+  ])("blocks a write the launcher places in a guarded directory: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+
+  it.each([
+    ["a launched command that writes nothing", `env -C /tmp/x true && cat ${GUARDED}`],
+    ["a launched write placed outside guarded state", `env -C /tmp/x rm -rf state; cat ${GUARDED}`],
+    ["the same relative write with no launcher on the line", `cat ${GUARDED} > rel`],
+  ])("allows: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("allow");
+  });
+
+  it.each([
+    ["after a placed launcher", `env -C /tmp/x true; cat ${GUARDED} > rel`],
+    ["after a launcher whose directory is a variable", `env -C "$T" true; cat ${GUARDED} > rel`],
+    ["before the guarded mention", `env -C "$T" true; echo x > rel; cat ${GUARDED}`],
+  ])("blocks another relative write on a line holding a launcher: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
   });
 });

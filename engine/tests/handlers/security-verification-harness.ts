@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { subagentDir } from "../../src/config";
 import { orchestrationHandler, type Emission } from "../../src/handlers/helpers/orchestration";
 import { resolveEmissionEnvironment } from "../../src/utils/emission-environment";
+import { REVIEW_REQUEST_EXPANDING_HARNESSES } from "../../src/core/review-request-marker";
 import { recordClaudeSpawnCorrelation } from "../../src/handlers/post-tool-use/record-orchestration-spawn";
 import { captureClaudeResult } from "../../src/handlers/subagent-stop/capture-orchestration-result";
 import { isWireRecord } from "../../src/core/security-audit-contract";
@@ -104,6 +105,7 @@ export async function facade(args: readonly string[], stdin = ""): Promise<Reado
     routeGateFacts: () => { throw new Error("a Claude Code parent's batch is never route-gated"); },
     probe: async () => ({ kind: "refused", reason: "unused" }),
     output: { stdout: (text) => { printed.push(text); }, stderr: () => undefined },
+    reviewRequestExpanders: REVIEW_REQUEST_EXPANDING_HARNESSES,
   };
   const result = await orchestrationHandler(() => emission)(stdin, [...args]);
   if (result?.kind === "error") return { action: null, error: String(result.message) };

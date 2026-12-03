@@ -515,7 +515,7 @@ below contradicts one above, this one wins.
   or `pushd` on the same line may lead to; `securityAuditVerifyInvocations` read it only in the
   starting cwd, so `cd /b && bash run.sh` missed a verify import inside `/b/run.sh` and the Pi
   import gate let it through unproven. Both now widen the line's scope through one rule
-  (`lineScopesOf`, `core/subagent-authority.ts`; per segment since note K), so the gate and the
+  (`scopedLine`, `core/subagent-authority.ts`; per segment since note K), so the gate and the
   fence cannot disagree about where a script lives.
 - **`childAgentEnvironment` takes only the environment.** Its session parameter had one caller,
   which always passed `null`; the launching session is read from the inherited
@@ -545,7 +545,11 @@ a protected root, so a writer naming `.` there, or any path under `machines/`, r
     may set `HOME`) fall back to every directory the line may reach. Soundness is a property
     test against a bash oracle that models `&&`/`||` lists, `&` backgrounding a whole list,
     pipelines, the directory stack (`pushd -n`, `popd`), `OLDPWD`, bound variables and `HOME`
-    (`tests/core/subagent-authority-directories.property.test.ts`).
+    (`tests/core/subagent-authority-directories.property.test.ts`). *Amended by ADR-0120: the
+    move each segment makes is read by the one move resolver both Bash guards share
+    (`core/shell-directory-moves.ts`), so the walk also follows a quoted target, `eval` of one
+    move, `time`, an assignment after an opener, and a launcher's directory (`env -C`, `sudo -D`:
+    the launched command runs there, the shell stays).*
   - *Assignments* (`inertNamesOf`, `wordRoles` since ADR-0113). A bare `NAME=value` command names a path
     without writing above it only when its name is INERT: the shell does not read the name
     itself (`HOME`, `CDPATH`, `PATH`, `IFS`, `PWD`, `ENV`, `BASH_ENV`, … are never inert), every
@@ -568,7 +572,9 @@ a protected root, so a writer naming `.` there, or any path under `machines/`, r
     judged on what it names literally, judges such a word as written. This closes F's
     same-line symlink gap when the target is spelled through a bound variable; a variable whose
     value is runtime-built, or set outside the line, remains a gap. *Narrowed by note L: a
-    variable the shell inherits is judged with its observed value.*
+    variable the shell inherits is judged with its observed value.* *Amended by ADR-0117: a
+    value splices part by part (`spliceable`): literal text as above, a substitution's opaque
+    output always (ADR-0113), a known heredoc word never.*
   - *Read-only scripts* (`runsReadOnlyScript`; the list is `READ_ONLY_SCRIPTS` in
     `core/loom-cli-command.ts`, observed per decision as `LoomCommands.readOnlyScripts` in
     every spelling). A segment whose first word runs `scripts/read-context-packet.ts`,
@@ -639,7 +645,7 @@ wins.
     directory and no line on the way may set `PWD`, and a `cd` operand that starts by reading
     it is read relative to where the shell is (`cd $PWD/engine` is `cd ./engine`).
   - *`cd` landings.* A move the guard cannot place keeps the targets it CAN spell
-    (`DirectoryMove.unknown.landings`, from the bound spellings of a runtime-built operand,
+    (`landingsOf` over an unplaced move's operand, from the bound spellings of a runtime-built operand,
     with `~` resolved), and each joins the directories the line may reach exactly as a
     placed move does: searched along `CDPATH`, and an absolute one reached even when the
     starting directory is unknown. A searched move on a line that may set `CDPATH` is unknown

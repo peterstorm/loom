@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { claudeEmissionFrames, parseClaudeTranscript } from "../../src/core/claude-transcript-projection";
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
@@ -24,11 +24,15 @@ import captureOrchestrationResult, {
 } from "../../src/handlers/subagent-stop/capture-orchestration-result";
 import { recordClaudeSpawnCorrelation } from "../../src/handlers/post-tool-use/record-orchestration-spawn";
 import { piFinalPayloadCandidates, piResultFinalPayloadCandidates } from "../../../pi/transcript-adapter";
+import { capturePiSubagentResult } from "../../../pi/review-capture";
+import { piSpawnRosterId } from "../../../pi/tool-input";
+import type { SessionRunBinding } from "../../src/orchestration/session-run-bindings";
 import { createRunDirectory, openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import {
   captureAuditLine,
   captureEmissionObservation,
   captureHarnessResult,
+  captureUnavailable,
   resolveCorrelatedRequest,
   terminalCaptureRefusal,
   terminalizeCaptureRejection,
@@ -516,6 +520,152 @@ describe("Pi and Claude reach the same result", () => {
       const opened = openRunDirectory(runsRoot, directory);
       if (!opened.ok) throw new Error(opened.error.message);
       expect(opened.value.readCaptureRejection(request)).toEqual({ ok: true, value: null });
+    });
+
+    it.each(["pi", "claude"] as const)(
+      "releases a %s child's attempt claim when its capture fails retriably, so resume's re-spawn is not a duplicate (ADR-0119)",
+      async (harness) => {
+        const { runsRoot, directory, request } = await stagedRun();
+        await correlate(runsRoot, directory, harness, `${harness}-ended`, request);
+        const opened = openRunDirectory(runsRoot, directory);
+        if (!opened.ok) throw new Error(opened.error.message);
+        expect(opened.value.readRequestAttempt(request)).toMatchObject({ ok: true, value: { kind: "live" } });
+
+        const outcome = await captureHarnessResult({
+          harness,
+          runsRoot,
+          runDirectory: directory,
+          nativeId: `${harness}-ended`,
+          observe: () => captureUnavailable("transcript", "the final message could not be read"),
+        });
+
+        expect(outcome).toEqual({ kind: "retriable-failure", reason: "transcript", message: "the final message could not be read" });
+        // The claim is kept as withdrawn, never erased: the ended child stays named.
+        expect(opened.value.readRequestAttempt(request)).toEqual({
+          ok: true,
+          value: { kind: "withdrawn", spawn: { harness, nativeId: `${harness}-ended` } },
+        });
+        await correlate(runsRoot, directory, harness, `${harness}-respawned`, request);
+        expect(opened.value.readRequestAttempt(request)).toEqual({
+          ok: true,
+          value: { kind: "live", spawn: { harness, nativeId: `${harness}-respawned` } },
+        });
+      },
+    );
+
+    const candidatesOf = (harness: "pi" | "claude", text: string) =>
+      harness === "pi" ? piCandidates(text) : claudeCandidates(text);
+
+    it.each(["pi", "claude"] as const)(
+      "refuses a %s child's final after a re-spawn superseded it, and captures only the child that holds the attempt (loom#258)",
+      async (harness) => {
+        const { runsRoot, directory, request } = await stagedRun();
+        const stale = `${harness}-stale`;
+        const fresh = `${harness}-fresh`;
+        await correlate(runsRoot, directory, harness, stale, request);
+        expect((await captureHarnessResult({
+          harness, runsRoot, runDirectory: directory, nativeId: stale,
+          observe: () => captureUnavailable("transcript", "the final message could not be read"),
+        })).kind).toBe("retriable-failure");
+        await correlate(runsRoot, directory, harness, fresh, request);
+
+        // The stale child's final arrives late: it answers nothing, and it
+        // writes nothing that would end the fresh child's attempt.
+        const superseded = await captureHarnessResult({
+          harness, runsRoot, runDirectory: directory, nativeId: stale, candidates: candidatesOf(harness, AGENT_OUTPUT),
+        });
+        const label = harness === "pi" ? "Pi" : "Claude Code";
+        expect(superseded).toEqual({
+          kind: "terminal-rejection",
+          reason: "superseded-child",
+          message: `${label} child ${stale} no longer answers issued request ${request.requestId} attempt 1: ` +
+            `the attempt is live under ${label} child ${fresh}, which claimed it after this child withdrew; ` +
+            "a superseded child's result is never captured",
+        });
+        const opened = openRunDirectory(runsRoot, directory);
+        if (!opened.ok) throw new Error(opened.error.message);
+        expect(opened.value.readCaptureRejection(request)).toEqual({ ok: true, value: null });
+        expect(opened.value.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "live", spawn: { harness, nativeId: fresh } } });
+
+        expect((await captureHarnessResult({
+          harness, runsRoot, runDirectory: directory, nativeId: fresh, candidates: candidatesOf(harness, AGENT_OUTPUT),
+        })).kind).toBe("captured");
+        expect(opened.value.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "captured", spawn: { harness, nativeId: fresh } } });
+        // Once captured, the stale child is still refused as superseded, never as a duplicate capture.
+        expect(await captureHarnessResult({
+          harness, runsRoot, runDirectory: directory, nativeId: stale, candidates: candidatesOf(harness, AGENT_OUTPUT),
+        })).toMatchObject({ kind: "terminal-rejection", reason: "superseded-child" });
+      },
+    );
+
+    it("captures a correlated child of an attempt that predates claims: a pre-claim correlator answers as before", async () => {
+      const { runsRoot, directory, request } = await stagedRun();
+      await correlate(runsRoot, directory, "pi", "pi-pre-claim", request);
+      // A correlator written before claims existed has no claim beside it.
+      rmSync(join(directory, "transcripts", request.slotId, `attempt-${request.attempt}.spawned`));
+
+      expect((await captureHarnessResult({
+        harness: "pi", runsRoot, runDirectory: directory, nativeId: "pi-pre-claim", candidates: piCandidates(AGENT_OUTPUT),
+      })).kind).toBe("captured");
+    });
+
+    it("keeps a capture retriable when the attempt cannot be read: whether this child holds it is unknown", async () => {
+      const { runsRoot, directory, request } = await stagedRun();
+      await correlate(runsRoot, directory, "pi", "pi-unjudged", request);
+      writeFileSync(join(directory, "transcripts", request.slotId, `attempt-${request.attempt}.spawned`), "{not json");
+
+      expect(await captureHarnessResult({
+        harness: "pi", runsRoot, runDirectory: directory, nativeId: "pi-unjudged", candidates: piCandidates(AGENT_OUTPUT),
+      })).toMatchObject({ kind: "retriable-failure", reason: "attempt",
+        message: expect.stringContaining(`attempt claim for request ${request.requestId} cannot be read`) });
+      const opened = openRunDirectory(runsRoot, directory);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.readCaptureRejection(request)).toEqual({ ok: true, value: null });
+    });
+
+    it("reports a withdrawal that fails beside the retriable failure, never dropping it", async () => {
+      const { runsRoot, directory, request } = await stagedRun();
+      await correlate(runsRoot, directory, "pi", "pi-stuck", request);
+      const slot = join(directory, "transcripts", request.slotId);
+      chmodSync(slot, 0o555);
+      try {
+        const outcome = await captureHarnessResult({
+          harness: "pi", runsRoot, runDirectory: directory, nativeId: "pi-stuck",
+          observe: () => captureUnavailable("transcript", "the final message could not be read"),
+        });
+        expect(outcome).toMatchObject({
+          kind: "retriable-failure",
+          reason: "transcript",
+          message: expect.stringMatching(new RegExp(
+            "^the final message could not be read; its ended child still claims the attempt: " +
+            `cannot withdraw request ${request.requestId} attempt 1 claim safely: `)),
+        });
+      } finally {
+        chmodSync(slot, 0o755);
+      }
+      const opened = openRunDirectory(runsRoot, directory);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "live", spawn: { harness: "pi", nativeId: "pi-stuck" } } });
+    });
+
+    it("keeps a captured attempt's claim, so a second child of it is still refused", async () => {
+      const { runsRoot, directory, request } = await stagedRun();
+      await correlate(runsRoot, directory, "pi", "pi-captured", request);
+      expect((await captureHarnessResult({
+        harness: "pi",
+        runsRoot,
+        runDirectory: directory,
+        nativeId: "pi-captured",
+        candidates: piCandidates(AGENT_OUTPUT),
+      })).kind).toBe("captured");
+
+      const opened = openRunDirectory(runsRoot, directory);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.readRequestAttempt(request)).toEqual({
+        ok: true,
+        value: { kind: "captured", spawn: { harness: "pi", nativeId: "pi-captured" } },
+      });
+      await expect(correlate(runsRoot, directory, "claude", "claude-second", request)).rejects.toThrow("duplicate spawn refused");
     });
 
     it("is inert outside an orchestration run", async () => {
@@ -1020,6 +1170,84 @@ describe("Claude capture against a real run directory", () => {
       if (previousRun === undefined) delete process.env.LOOM_ORCHESTRATION_RUN_DIR;
       else process.env.LOOM_ORCHESTRATION_RUN_DIR = previousRun;
     }
+  });
+
+  it("refuses, at the SubagentStop hook, a Claude child a re-spawn superseded, and tombstones nothing (loom#258)", async () => {
+    const { runsRoot, runDir, request } = await stagedRun();
+    const previousRoot = process.env.LOOM_ORCHESTRATION_RUNS_ROOT;
+    const previousRun = process.env.LOOM_ORCHESTRATION_RUN_DIR;
+    process.env.LOOM_ORCHESTRATION_RUNS_ROOT = runsRoot;
+    process.env.LOOM_ORCHESTRATION_RUN_DIR = runDir;
+    const stop = (agentId: string, transcriptPath: string) => captureOrchestrationResult(JSON.stringify({
+      session_id: "s1", agent_id: agentId, agent_type: "code-reviewer", agent_transcript_path: transcriptPath,
+    }), []);
+    try {
+      // agent-abc's capture fails retriably, so it withdraws.
+      expect((await captureHarnessResult({
+        harness: "claude", runsRoot, runDirectory: runDir, nativeId: "agent-abc",
+        observe: () => captureUnavailable("transcript", "the final message could not be read"),
+      })).kind).toBe("retriable-failure");
+      const opened = openRunDirectory(runsRoot, runDir);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "withdrawn", spawn: { harness: "claude", nativeId: "agent-abc" } } });
+      // Resume re-spawns the same issued request; the real PostToolUse claims it.
+      const respawned = await recordClaudeSpawnCorrelation({
+        tool_name: "Agent",
+        tool_input: {
+          subagent_type: "code-reviewer",
+          prompt: `LOOM_REQUEST_ID: ${request.requestId}\nLOOM_CONTEXT_DIGEST: ${request.contextDigest}\nReview the reserved packet`,
+        },
+        tool_response: { agent_id: "agent-def" },
+      });
+      expect(respawned.kind).not.toBe("error");
+
+      // agent-abc's final arrives after all: it answers nothing.
+      expect(await stop("agent-abc", transcript(runDir, JSON.stringify({ findings: [] })))).toEqual({
+        kind: "error",
+        message: "request-bound capture rejected (superseded-child): Claude Code child agent-abc no longer answers " +
+          `issued request ${request.requestId} attempt 1: the attempt is live under Claude Code child agent-def, ` +
+          "which claimed it after this child withdrew; a superseded child's result is never captured",
+      });
+      expect(opened.value.readCaptureRejection(request)).toEqual({ ok: true, value: null });
+      expect(opened.value.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "live", spawn: { harness: "claude", nativeId: "agent-def" } } });
+    } finally {
+      if (previousRoot === undefined) delete process.env.LOOM_ORCHESTRATION_RUNS_ROOT;
+      else process.env.LOOM_ORCHESTRATION_RUNS_ROOT = previousRoot;
+      if (previousRun === undefined) delete process.env.LOOM_ORCHESTRATION_RUN_DIR;
+      else process.env.LOOM_ORCHESTRATION_RUN_DIR = previousRun;
+    }
+  });
+
+  it("refuses, at the Pi capture boundary, a Pi child a re-spawn superseded, and tombstones nothing (loom#258)", async () => {
+    const { runsRoot, runDir, request } = await stagedRun();
+    const binding = { runId: request.runId, runsRoot, runDirectory: runDir, requestIds: [request.requestId], resultDigest: null } as unknown as SessionRunBinding;
+    const stale = piSpawnRosterId("call-stale", 0, request.role);
+    const fresh = piSpawnRosterId("call-fresh", 0, request.role);
+    const opened = openRunDirectory(runsRoot, runDir);
+    if (!opened.ok) throw new Error(opened.error.message);
+    const correlate = async (nativeId: string) => expect((await opened.value.recordHarnessCorrelator({ schemaVersion: 1,
+      harness: "pi", nativeId, requestId: request.requestId, role: request.role, attempt: request.attempt })).ok).toBe(true);
+    const endsRetriably = async (harness: "pi" | "claude", nativeId: string) => expect((await captureHarnessResult({
+      harness, runsRoot, runDirectory: runDir, nativeId,
+      observe: () => captureUnavailable("transcript", "the final message could not be read"),
+    })).kind).toBe("retriable-failure");
+    // The staged Claude child ends retriably first, so a Pi child may take the attempt.
+    await endsRetriably("claude", "agent-abc");
+    await correlate(stale);
+    await endsRetriably("pi", stale);
+    await correlate(fresh);
+
+    const superseded = await capturePiSubagentResult("call-stale", 0, request.role,
+      [{ role: "assistant", content: [{ type: "text", text: JSON.stringify({ findings: [] }) }] }], binding);
+
+    expect(superseded).toEqual({
+      kind: "terminal-rejection",
+      reason: "superseded-child",
+      message: `Pi child ${stale} no longer answers issued request ${request.requestId} attempt 1: ` +
+        `the attempt is live under Pi child ${fresh}, which claimed it after this child withdrew; ` +
+        "a superseded child's result is never captured",
+    });
+    expect(opened.value.readCaptureRejection(request)).toEqual({ ok: true, value: null });
   });
 
   it("is inert for an agent that is not part of an orchestration run", async () => {

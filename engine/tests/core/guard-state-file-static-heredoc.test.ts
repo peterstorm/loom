@@ -47,7 +47,7 @@ describe("staticHeredocCat (pure)", () => {
       const seen: string[] = [];
       scanSubstitutions(command, (_body, context) => {
         seen.push(context.kind === "known-word" ? `known:${context.literal}` : "opaque");
-        return "";
+        return [];
       });
       return seen;
     };

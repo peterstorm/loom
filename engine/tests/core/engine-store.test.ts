@@ -143,8 +143,9 @@ describe("retiredStoreEntries", () => {
   it("property: retires exactly the copies unused past retention, never a kept one, and the staging an old materialization left", () => {
     fc.assert(fc.property(
       fc.uniqueArray(fc.record({ name: hex, age }), { selector: (entry) => entry.name, maxLength: 8 }),
-      fc.array(fc.record({ nonce: fc.stringMatching(/^[a-z0-9]{1,8}$/), age }), { maxLength: 4 }),
-      fc.array(fc.record({ name: fc.stringMatching(/^[A-Za-z][A-Za-z0-9_.-]{0,12}$/), age }), { maxLength: 4 }),
+      // A directory listing names each entry once, so every generated group is unique by name.
+      fc.uniqueArray(fc.record({ nonce: fc.stringMatching(/^[a-z0-9]{1,8}$/), age }), { selector: (entry) => entry.nonce, maxLength: 4 }),
+      fc.uniqueArray(fc.record({ name: fc.stringMatching(/^[A-Za-z][A-Za-z0-9_.-]{0,12}$/), age }), { selector: (entry) => entry.name, maxLength: 4 }),
       fc.nat(),
       (copies, stagings, others, keepIndex) => {
         const keep = new Set(copies.length === 0 ? [] : [copies[keepIndex % copies.length]!.name]);

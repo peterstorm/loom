@@ -39,6 +39,7 @@ import { fsSessionRegistry, parseSessionId } from "../engine/src/machine";
 import { stripNamespace } from "../engine/src/utils/strip-namespace";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
 import { runtimeWriteBoundaryForTasks } from "../engine/src/utils/runtime-baseline-restore";
+import { resolveBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import { STRICT_RUNTIME_WRITE_BOUNDARY, type RuntimeWriteBoundary } from "../engine/src/runtime-compatibility";
 import {
   RUN_DIR_ENV,
@@ -96,6 +97,7 @@ import {
   piResultAuthorityProblem,
   piTaskIdentity,
   recordPiRequestCaptureRejection,
+  withdrawPiUndispatchedAttempt,
 } from "./review-run-authority";
 import type { TrustedReviewWitnesses } from "./trusted-review-witness";
 import { capturePiSubagentResult, classifyPiEmissionStartupRefusal } from "./review-capture";
@@ -156,7 +158,7 @@ function implementationWriteBoundaryFor(
     if (tasks.length === 0) return STRICT_RUNTIME_WRITE_BOUNDARY;
     const boundary = observeTaskGraphProjectBoundary(manager.getPath());
     if (boundary.kind !== "git-repository") return STRICT_RUNTIME_WRITE_BOUNDARY;
-    return runtimeWriteBoundaryForTasks(boundary.root, tasks);
+    return runtimeWriteBoundaryForTasks(resolveBaseDirectory(boundary.root), tasks);
   } catch (error) {
     process.stderr.write(
       `loom(pi): implementation runtime-baseline restore unavailable, strict revision comparison stays: ` +
@@ -197,7 +199,7 @@ export async function reportImplementationStopChecks(
     stateFilePath: manager.getPath(),
     taskId,
     agentKey: `pi.${taskId}`,
-    changedFiles: epochChangedFiles(ledger, ports.pathExists),
+    changedFiles: epochChangedFiles(ledger, ports),
     taskMutation,
     taskOwnerCheck,
     hookStartedAtMs: ports.now(),
@@ -809,7 +811,20 @@ async function processPiResult(
     resultIndex,
   );
   record(startup.notice);
-  if (startup.kind === "retain-authority") return;
+  if (startup.kind === "retain-authority") {
+    // The child never received its task, so its attempt claim is withdrawn:
+    // the same issued request is retried by a new tool call, and a claim that
+    // outlived its child would refuse that retry as a duplicate spawn.
+    // `retain-authority` is only reachable under a run binding.
+    if (durableRunBinding !== null) {
+      const withdrawal = await withdrawPiUndispatchedAttempt(durableRunBinding, toolCallId, resultIndex, agentType);
+      if (withdrawal !== null) {
+        processingErrors.push(withdrawal);
+        process.stderr.write(`loom(pi): ${withdrawal}\n`);
+      }
+    }
+    return;
+  }
 
   // Request-bound capture runs BEFORE the standalone short-circuit and before
   // any StateManager resolution — the same two orderings dispatch.ts documents
@@ -882,9 +897,12 @@ async function processPiResult(
   // One observation owns both Pi adapters. A Git failure throws and the
   // per-result shell records infrastructure failure; it never substitutes the
   // runtime checkout or cwd for the TaskGraph's project boundary.
+  // The root is resolved once, here (ADR-0116), so every path settlement
+  // compares with it is spelled the way the root is.
   const projectBoundary = observeTaskGraphProjectBoundary(mgr.getPath());
+  const projectRoot = resolveBaseDirectory(projectBoundary.root);
   const repository: RepositoryProbe = {
-    root: () => projectBoundary.root,
+    root: () => projectRoot,
     isRepo: () => projectBoundary.kind === "git-repository",
   };
   const parentPrompt = event.content

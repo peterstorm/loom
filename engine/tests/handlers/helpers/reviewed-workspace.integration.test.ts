@@ -6,13 +6,14 @@ import { waveFrozenSource } from "../../../src/core/wave-frozen-source";
 import { observeReviewedWorkspace } from "../../../src/handlers/helpers/reviewed-workspace";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../../src/utils/no-follow-fs";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function repository(): string {
+function repository(): ResolvedBaseDirectory {
   const root = canonicalTempDir("loom-reviewed-workspace-");
   roots.push(root);
   execFileSync("git", ["init", "--quiet"], { cwd: root });
@@ -68,5 +69,22 @@ describe("observeReviewedWorkspace", () => {
     const root = repository();
     symlinkSync("src.ts", join(root, "alias.ts"));
     expect(() => observeReviewedWorkspace([task(["alias.ts"])], root)).toThrow("must not traverse a symlink");
+  });
+
+  it("reads a declared file named through a symlink to the repository as the repository's own (ADR-0116)", () => {
+    const root = repository();
+    const outside = canonicalTempDir("loom-reviewed-workspace-alias-");
+    roots.push(outside);
+    const alias = join(outside, "checkout");
+    symlinkSync(root, alias);
+    const [observed] = observeReviewedWorkspace([task([join(alias, "src.ts"), join(alias, "calibration", "run")])], root);
+    expect(observed?.scope).toEqual(["calibration/run", "src.ts"]);
+    const files = waveFrozenSource(observed!).files;
+    expect(files.map(({ path, kind }) => [path, kind])).toEqual([
+      ["calibration/run/a.ts", "text"],
+      ["calibration/run/removed.ts", "text"],
+      ["src.ts", "text"],
+    ]);
+    expect(files[2]).toMatchObject({ content: "export const s = 1;\n" });
   });
 });

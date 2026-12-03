@@ -28,7 +28,7 @@ import {
   writesTranscript,
 } from "../../fixtures/claude-implementation-attempt";
 import { AGENT_COMMAND_ORIGIN } from "../../../src/machine/types";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 const run = `uts-machine-${process.pid}-${Date.now()}`;
 const sid = (name: string) => `${run}-${name}`;
@@ -182,6 +182,39 @@ describe("machine terminal requirements gate the persisted verdict (Fix 7)", () 
     expect(byId("T2").status).toBe("pending");
     expect(state.executing_tasks).toEqual([]);
     expect(state.wave_gates["1"].impl_complete).toBe(false);
+  }, 30000);
+});
+
+/**
+ * ADR-0116, "Comparing supplied paths": a transcript may name the repository
+ * through a symlinked alias. That write is the repository's own, so settlement
+ * re-spells it onto the resolved root and credits it to the Task, never
+ * refusing it as unsafe modified-file evidence.
+ */
+describe("settlement of a write evidenced through a symlinked alias of the repository", () => {
+  it("credits the write to the Task instead of refusing it", async () => {
+    writeStrictMachine();
+    const armed = await armedClaudeImplementation({ label: "aliased-write", verificationPolicy: REGRESSION_ONLY });
+    disposals.push(armed.dispose);
+    const alias = join(tempDir(), "aliased-repository");
+    symlinkSync(armed.root, alias, "dir");
+    writeFileSync(join(armed.root, ARMED_ARTIFACT), "export const value = 2;\n");
+    writeFileSync(armed.transcript, writesTranscript("Changed the artifact.", [join(alias, ARMED_ARTIFACT)]));
+    const pass = { kind: "TestRun" as const, origin: AGENT_COMMAND_ORIGIN, command: "npm test", exit: 0, report: reportSummary(5, 0) };
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const result = await runUpdateTaskStatus(
+      armed.stopInput,
+      [],
+      { kind: "snapshot", events: [{ epoch: ARMED_EPOCH, event: pass }, { epoch: ARMED_EPOCH, event: pass }] },
+      armed.observation,
+    );
+
+    expect(result.kind, JSON.stringify(result)).toBe("passthrough");
+    const persisted = JSON.parse(readFileSync(armed.statePath, "utf-8"));
+    expect(persisted.tasks[0].failure_reason ?? "").not.toContain("unsafe modified-file evidence");
+    expect(persisted.tasks[0].status).toBe("implemented");
+    expect(persisted.tasks[0].files_modified).toEqual([ARMED_ARTIFACT]);
   }, 30000);
 });
 

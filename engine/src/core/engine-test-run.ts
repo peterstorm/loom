@@ -31,15 +31,22 @@ import {
   runnerCrashSummary,
   type TestReportSummary,
 } from "./structured-test-report";
+import { nonEmpty } from "./orchestration-contract/identity";
+import { parseTestcaseComparisons, type TestcaseComparisons } from "./testcase-comparison";
 
 /** The receipt line's fixed prefix; the JSON receipt follows it on the same line. */
 export const ENGINE_TEST_RUN_RECEIPT_PREFIX = "LOOM_TEST_RUN_RECEIPT " as const;
 
 const RECEIPT_KIND = "loom-engine-test-run" as const;
-const RECEIPT_SCHEMA_VERSION = 1 as const;
-const RECEIPT_KEYS: readonly string[] = Object.freeze(
+/**
+ * Schema 2 adds `testcases` (ADR-0118). A schema 1 receipt, printed by the
+ * helper of an earlier engine, still parses, comparing nothing.
+ */
+const RECEIPT_SCHEMA_VERSION = 2 as const;
+const SCHEMA_1_KEYS: readonly string[] = Object.freeze(
   ["schemaVersion", "kind", "repositoryRoot", "manifestDigest", "files", "exit", "report"],
 );
+const RECEIPT_KEYS: readonly string[] = Object.freeze([...SCHEMA_1_KEYS, "testcases"]);
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /** What an engine run is bound to: the canonical repository root it ran in and the frozen manifest it ran under. */
@@ -67,12 +74,15 @@ export function parseEngineRunBinding(record: Readonly<UnknownRecord>): Parsed<E
  * One engine run as the helper observed it. `exit` is the runner's own exit;
  * `report` is the parsed report, a `runner-crash` summary when the runner
  * exited non-zero without one, or null when no trusted summary exists (a
- * zero exit without a report).
+ * zero exit without a report). `testcases` holds the baseline comparison of
+ * each named file that got one (ADR-0118), and is absent when none did: the
+ * wire writes that as `[]`, and the parse reads `[]` back as absent.
  */
 export type EngineTestRunReceipt = EngineRunBinding & Readonly<{
   files: readonly string[];
   exit: number;
   report: TestReportSummary | null;
+  testcases?: TestcaseComparisons;
 }>;
 
 export type EngineTestRunReceiptParse = Parsed<EngineTestRunReceipt>;
@@ -89,7 +99,25 @@ export function formatEngineTestRunReceipt(receipt: EngineTestRunReceipt): strin
     files: receipt.files,
     exit: receipt.exit,
     report: receipt.report,
+    testcases: receipt.testcases ?? [],
   })}`;
+}
+
+/**
+ * The comparisons of a receipt, as its `testcases` field: none on schema 1,
+ * nor for schema 2's `[]`; otherwise each re-minted, and each naming a file
+ * the run named.
+ */
+function parseReceiptTestcases(
+  raw: Readonly<Record<string, unknown>>,
+  files: readonly string[],
+): Parsed<Readonly<{ testcases?: TestcaseComparisons }>> {
+  if (raw.schemaVersion === 1) return { ok: true, value: {} };
+  const parsed = parseTestcaseComparisons(raw.testcases);
+  if (parsed === null) return { ok: false, error: "testcases must be well-formed baseline comparisons, one per file" };
+  if (!parsed.every(({ file }) => files.includes(file))) return { ok: false, error: "testcases may compare only a file the run named" };
+  const comparisons = nonEmpty(parsed);
+  return { ok: true, value: comparisons === null ? {} : { testcases: comparisons } };
 }
 
 /**
@@ -125,8 +153,11 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
     return refused("the receipt is not JSON");
   }
   if (!isRecord(raw)) return refused("the receipt must be an object");
-  if (!hasExactKeys(raw, RECEIPT_KEYS)) return refused(`the receipt must carry exactly ${RECEIPT_KEYS.join(", ")}`);
-  if (raw.schemaVersion !== RECEIPT_SCHEMA_VERSION || raw.kind !== RECEIPT_KIND) return refused("the receipt tag is not recognized");
+  const keys = raw.schemaVersion === 1 ? SCHEMA_1_KEYS : RECEIPT_KEYS;
+  if (!hasExactKeys(raw, keys)) return refused(`the receipt must carry exactly ${keys.join(", ")}`);
+  if ((raw.schemaVersion !== 1 && raw.schemaVersion !== RECEIPT_SCHEMA_VERSION) || raw.kind !== RECEIPT_KIND) {
+    return refused("the receipt tag is not recognized");
+  }
   const binding = parseEngineRunBinding(raw);
   if (!binding.ok) return refused(binding.error);
   const { files, exit } = raw;
@@ -137,13 +168,17 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
   if (typeof exit !== "number" || !Number.isSafeInteger(exit)) return refused("exit must be an integer");
   const report = parseReceiptReport(raw.report, exit);
   if (!report.ok) return refused(report.error);
+  const named = Object.freeze([...(files as string[])]);
+  const testcases = parseReceiptTestcases(raw, named);
+  if (!testcases.ok) return refused(testcases.error);
   return Object.freeze({
     ok: true,
     value: Object.freeze({
       ...binding.value,
-      files: Object.freeze([...(files as string[])]),
+      files: named,
       exit,
       report: report.value,
+      ...testcases.value,
     }),
   });
 }

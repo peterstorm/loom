@@ -27,6 +27,8 @@ import { sha256Hex } from "../../core/digest";
 import { subagentDir } from "../../config";
 import { runCompletionCheck, type CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
+import { describePrefixProbeFailure, spellSuppliedOnBase } from "../../utils/repository-path";
+import { failure } from "../../core/orchestration-contract/identity";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
 import { observeJavaTestSupportReach } from "./java-test-tree";
 
@@ -218,6 +220,12 @@ export const PRODUCTION_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
   readReport: (path: string) => Uint8Array.from(readRunBytesNoFollow(path)),
   blocks: FILE_BLOCK_COUNTERS,
   pathExists: (root, path) => existsSync(join(root, path)),
+  // The root is canonical, so a resolved base: each write is spelled on it
+  // over the physical prefixes, and nothing re-resolves it (ADR-0116).
+  spellWrite: (root, path) => {
+    const spelled = spellSuppliedOnBase(root, path);
+    return spelled.ok ? spelled : failure({ reaches: spelled.error.reaches, reason: describePrefixProbeFailure(spelled.error) });
+  },
   testSupportReach: observeJavaTestSupportReach,
   now: () => Date.now(),
 });

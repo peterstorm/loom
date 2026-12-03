@@ -199,8 +199,11 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
       const authorityBytes = readFileSync(authorityPath);
       unlinkSync(authorityPath);
       try {
+        // A second child of the captured request is refused before it can capture:
+        // Pi's admission finds the request unavailable, and Claude's correlator
+        // claim refuses it as a duplicate spawn (ADR-0119).
         if (harness === "pi") await expect(native.capture(f.successor, f.requests.slice(0, 1), [["duplicate"]])).rejects.toThrow();
-        else expect(await native.capture(f.successor, f.requests.slice(0, 1), [["duplicate"]])).toMatchObject([{ kind: "error" }]);
+        else await expect(native.capture(f.successor, f.requests.slice(0, 1), [["duplicate"]])).rejects.toThrow("duplicate spawn refused");
         expect((await f.standalone.resumeStandaloneFacade(f.successor, f.registration)).ok).toBe(false);
         expect(existsSync(authorityPath)).toBe(false);
       } finally { writeFileSync(authorityPath, authorityBytes); }
@@ -243,9 +246,10 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
         };
         await refused(() => recapture([[JSON.stringify(payload) + " "]]), "original request/context/correlator observation");
         // A newly issued native correlator for the SAME request is not the native final
-        // that wrote these bytes. The retained delivery below still names the original.
+        // that wrote these bytes: a second child of a captured attempt is refused before
+        // it correlates (ADR-0119). The retained delivery below still names the original.
         await refused(() => native.capture(handle, requests.slice(0, 1), [[JSON.stringify(payload)]]),
-          harness === "pi" ? "unavailable for Pi spawn item" : "original request/context/correlator observation");
+          harness === "pi" ? "unavailable for Pi spawn item" : "duplicate spawn refused");
         const observationPath = join(handle.runDirectory, "artifacts/native-capture-observations", `${first.requestId}.json`);
         const observationBytes = readFileSync(observationPath);
         const receiptPath = join(handle.runDirectory, "receipts", `${effect}.json`);

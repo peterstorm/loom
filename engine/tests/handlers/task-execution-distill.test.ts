@@ -33,6 +33,7 @@ import { preI6DefaultVerificationManifest } from "../../src/core/verification-ma
 import { StateManager } from "../../src/state-manager";
 import { parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import {
   behaviourPreservedBasis as basisOf,
   distillSnapshotRefs,
@@ -61,7 +62,7 @@ const SCOPE = ["src/a.ts", "src/b.ts"] as const;
 const STATE = ".loom-state/active_task_graph.json";
 const NOT_STALE = { kind: "at-registration", anyActiveForGraph: false } as const;
 
-type Repo = Readonly<{ root: string; statePath: string }>;
+type Repo = Readonly<{ root: ResolvedBaseDirectory; statePath: string }>;
 
 const sibling = (id: string, file: string): Task => siblingTaskFixture({ id, status: "implemented", file_list: [file] });
 
@@ -117,7 +118,7 @@ function spawnOf(repo: Repo) {
   };
 }
 
-async function register(repo: Repo, snapshots?: DistillSnapshotPort): Promise<ImplementationAttemptAuthority> {
+async function register(repo: Repo, snapshots?: DistillSnapshotPort<ResolvedBaseDirectory>): Promise<ImplementationAttemptAuthority> {
   const outcome = await registerTaskExecutionBatch([spawnOf(repo)], "parallel", NOT_STALE, repo.root, snapshots);
   if (outcome.kind !== "registered") throw new Error(`registration refused: ${outcome.message}`);
   const authority = outcome.authorities[0];
@@ -130,7 +131,7 @@ type SettleOptions = Readonly<{
   /** The State File the settlement commits to; the repository's own by default. */
   stateFile?: ExactSettlementStatePort;
   /** The snapshot store; Git's by default. */
-  snapshots?: DistillSnapshotPort;
+  snapshots?: DistillSnapshotPort<ResolvedBaseDirectory>;
 }>;
 
 /** Settle and persist through the one entry point both transports use, with production ports. */
@@ -211,7 +212,7 @@ describe("registering a Distill Task attempt", () => {
   it("refuses the registration when the snapshot cannot be taken, reserving nothing", async () => {
     const repo = repository();
     const before = readFileSync(repo.statePath, "utf-8");
-    const failing: DistillSnapshotPort = {
+    const failing: DistillSnapshotPort<ResolvedBaseDirectory> = {
       ...gitDistillSnapshots,
       capture: () => ({ ok: false, error: { kind: "git-failed", command: "write-tree", detail: "exited 128: fatal: unable to write tree" } }),
     };
@@ -370,7 +371,7 @@ describe("settling a registered Distill Task attempt with the real snapshot stor
     writeFileSync(join(repo.root, "src/a.ts"), "export const a = 1 as number;\n");
     writeFileSync(join(repo.root, "docs/notes.md"), "rewritten by the distiller\n");
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const losingTheRelease: DistillSnapshotPort = {
+    const losingTheRelease: DistillSnapshotPort<ResolvedBaseDirectory> = {
       ...gitDistillSnapshots,
       discard: () => ({ ok: false, error: { kind: "git-failed", command: "update-ref", detail: "exited 128: fatal: cannot lock ref" } }),
     };
@@ -399,7 +400,7 @@ describe("settling a registered Distill Task attempt with the real snapshot stor
     const repo = repository();
     const first = await register(repo);
     writeFileSync(join(repo.root, "src/a.ts"), "export const a = 1 as number;\n");
-    const unrestorable: DistillSnapshotPort = {
+    const unrestorable: DistillSnapshotPort<ResolvedBaseDirectory> = {
       ...gitDistillSnapshots,
       restore: () => ({ ok: false, error: { kind: "scope-path-failed", path: "src/a.ts", detail: "EACCES: permission denied" } }),
     };

@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseRepositoryPath, parseRepositoryPathSet } from "../../src/core/repository-path";
 import { inspectRepositoryPath } from "../../src/utils/repository-path";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 
 const cleanup: string[] = [];
 afterEach(() => {
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function repository(): string {
+function repository(): ResolvedBaseDirectory {
   const root = canonicalTempDir("loom-repository-path-");
   cleanup.push(root);
   mkdirSync(join(root, "src"));

@@ -51,7 +51,7 @@ import {
   type AcceptancePlan,
   type AffectedPlan,
   type AffectedStopCheckNoteKind,
-  type ChangedFilePath,
+  type StopChecksPorts,
   type ChangedFiles,
   type StopCheckBlockCount,
   type StopCheckName,
@@ -96,6 +96,9 @@ import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import type { TaskGraph } from "../../types";
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
+import type { Evidence } from "../../machine/types";
+import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
+import { describeCause } from "../../utils/describe-cause";
 import { ACCEPTANCE_STOP_CHECK_MAX_BLOCKS, NO_BLOCKS_ISSUED, type StopCheckShellPorts } from "./acceptance-stop-check";
 
 /** The longest runner output tail a blocked agent is shown, per check. */
@@ -138,19 +141,70 @@ export type StopChecksInput = Readonly<{
   hookStartedAtMs: number;
 }>;
 
+/** The two filesystem facts the changed files of an epoch rest on. */
+export type EpochFilesystemPorts<Root extends string> = Pick<StopChecksPorts<Root, unknown>, "pathExists" | "spellWrite">;
+
+/**
+ * The epoch's events with every write spelled on the root (ADR-0116,
+ * "Comparing supplied paths"): an Agent may name the repository through a
+ * symlink to it, and `changedFilesAtStop` compares lexically, so such a write
+ * would otherwise drop out of the changed files.
+ *
+ * A write whose spelling cannot be probed is decided by what the probe's
+ * cause proves. Only a path lexically outside the root is ever probed, so the
+ * question is whether the failing prefix could still name the root:
+ * - `reaches: "nothing"` (a symlink loop): nothing resolves through the
+ *   prefix, so the write names no repository file now. It is external
+ *   evidence, set aside as `changedFilesAtStop` sets aside any write outside
+ *   the root, and the epoch's other writes are still observed.
+ * - `reaches: "unknown"` (permission denied, an I/O error): the prefix may be
+ *   a spelling of the root, so the write could be inside it. The epoch is
+ *   `unavailable`, naming the prefix, never an observation that silently
+ *   leaves the write out.
+ */
+function writesSpelledOnRoot<Root extends string>(
+  events: readonly Evidence[],
+  root: Root,
+  spellWrite: EpochFilesystemPorts<Root>["spellWrite"],
+): DomainResult<readonly Evidence[], string> {
+  const spelled: Evidence[] = [];
+  for (const event of events) {
+    if (event.kind !== "FileWrite") {
+      spelled.push(event);
+      continue;
+    }
+    const path = spellWrite(root, event.path);
+    if (path.ok) spelled.push(path.value === event.path ? event : Object.freeze({ ...event, path: path.value }));
+    else if (path.error.reaches === "unknown") {
+      return failure(`a write's path cannot be spelled on the repository root: ${path.error.reason}`);
+    }
+  }
+  return success(spelled);
+}
+
 /**
  * The changed files of one attempt epoch, as every stop shell derives them:
- * the epoch's ledger events and a stop-time existence predicate go to
- * `changedFilesAtStop`, the INV-7 owner, unfiltered. An epoch that could not
- * be read is `unavailable`, never an empty set of changed files.
+ * the epoch's ledger events, each write spelled on the root by the injected
+ * `spellWrite` port, and the stop-time `pathExists` predicate go to
+ * `changedFilesAtStop`, the INV-7 owner, unfiltered. A pure join over the two
+ * ports: an epoch that could not be read, or a write that could be inside the
+ * root but could not be spelled on it, is `unavailable`, never an empty set of
+ * changed files. The root reaches it already resolved: the stop shell's
+ * `repositoryRoot` port answers `no-root` when it cannot be.
  */
 export function epochChangedFiles<Root extends string>(
   ledger: LedgerObservation,
-  exists: (root: Root, path: ChangedFilePath) => boolean,
+  ports: EpochFilesystemPorts<Root>,
 ): (root: Root) => ChangedFilesObservation {
-  return (root) => ledger.kind === "read"
-    ? Object.freeze({ kind: "observed", changed: changedFilesAtStop(ledger.events, root, (path) => exists(root, path)) })
-    : Object.freeze({ kind: "unavailable", reason: `the attempt's ledger epoch is unreadable: ${ledger.reason}` });
+  return (root) => {
+    if (ledger.kind !== "read") {
+      return Object.freeze({ kind: "unavailable", reason: `the attempt's ledger epoch is unreadable: ${ledger.reason}` });
+    }
+    const events = writesSpelledOnRoot(ledger.events, root, ports.spellWrite);
+    return events.ok
+      ? Object.freeze({ kind: "observed", changed: changedFilesAtStop(events.value, root, (path) => ports.pathExists(root, path)) })
+      : Object.freeze({ kind: "unavailable", reason: events.error });
+  };
 }
 
 // --- Per-check results ---
@@ -169,7 +223,6 @@ type OnAcceptance = Extract<AcceptancePlan, { kind: "on" }>;
 type OnAffected = Extract<AffectedPlan, { kind: "on" }>;
 
 const IDLE: CheckResult = Object.freeze({ kind: "idle" });
-const describe = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
 const tail = (text: string): string => text.length <= OUTPUT_TAIL_CHARS ? text : `…${text.slice(-OUTPUT_TAIL_CHARS)}`;
 const runnerOutput = (run: Extract<CompletionCheckRunnerResult, { ok: true }>): string =>
   tail([run.value.diagnostics.stdoutTail, run.value.diagnostics.stderrTail].filter((part) => part.trim() !== "").join("\n"));
@@ -244,7 +297,7 @@ function recordObservation<Owed, Observation>(
   try {
     return observe(owed, resolvedRoot.root);
   } catch (cause) {
-    return Object.freeze({ kind: "unavailable", reason: describe(cause) });
+    return Object.freeze({ kind: "unavailable", reason: describeCause(cause) });
   }
 }
 
@@ -285,7 +338,7 @@ function readBack(ports: StopCheckShellPorts, root: CanonicalRepositoryRoot, rep
   try {
     bytes = ports.readReport(join(root, report.path));
   } catch (cause) {
-    return { ok: false, reason: `the report could not be read back: ${describe(cause)}` };
+    return { ok: false, reason: `the report could not be read back: ${describeCause(cause)}` };
   }
   return sha256Bytes(bytes) === report.digest ? { ok: true, bytes } : { ok: false, reason: "the report changed after the runner produced it" };
 }
@@ -503,7 +556,7 @@ async function runAdmitted(
   }
 }
 
-const crashNote = (taskId: string, cause: unknown): string => `stop checks for ${taskId} crashed and did not decide: ${describe(cause)}`;
+const crashNote = (taskId: string, cause: unknown): string => `stop checks for ${taskId} crashed and did not decide: ${describeCause(cause)}`;
 
 /** A non-runnable arm is already its result; a runnable one that never ran contributes nothing. */
 const resultOf = <Plan>(arm: Arm<Plan>): CheckResult => isRunnable(arm) ? IDLE : arm;
@@ -545,7 +598,7 @@ export async function runStopChecks(input: StopChecksInput, ports: StopCheckShel
     try {
       ports.blocks.clear(name, input.agentKey);
     } catch (error) {
-      faults.push(describe(error));
+      faults.push(describeCause(error));
     }
   }
   if (faults.length === 0) return outcome;

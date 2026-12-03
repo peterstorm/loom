@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { git, gitResult } from "../fixtures/git-repository";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ type RuntimeBaselineTask = Parameters<typeof runtimeBaselineRestoreForTasks>[1][
 
 /** A minimal loom-shaped checkout: the runtime revision domain is exactly
  *  `engine/src` + `pi` + the identity files, so the fixtures mirror that. */
-function gitFixture(objectFormat: "sha1" | "sha256" = "sha1"): { root: string; revision: string } {
+function gitFixture(objectFormat: "sha1" | "sha256" = "sha1"): { root: ResolvedBaseDirectory; revision: string } {
   const root = canonicalTempDir("loom-runtime-baseline-");
   roots.push(root);
   git(root, ["init", "-q", "-b", "main", `--object-format=${objectFormat}`]);

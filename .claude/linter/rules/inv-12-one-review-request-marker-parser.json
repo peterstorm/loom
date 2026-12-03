@@ -1,0 +1,15 @@
+{
+  "kind": "regex",
+  "name": "inv-12-one-review-request-marker-parser",
+  "description": "The review request spawn marker (LOOM_REVIEW_REQUEST: <request-id>, loom#258) has one writer and one reader, both in engine/src/core/review-request-marker.ts: renderReviewRequestMarker writes it and parseReviewRequestMarker reads it back as none | malformed | marker. Each harness must expand a marker through that reader (expandReviewRequest), so a second spelling of the marker is a second grammar that could admit what the first refuses, the drift the request-identity markers already suffered (inv-11). A module that spells the marker in code (a string or regex literal naming it, or the marker-line text) is that second reader; prose in a comment defines nothing and is not matched.",
+  "extensions": [".ts", ".tsx", ".mts", ".cts"],
+  "pattern": "^(?!\\s*(?:\\*|//|/\\*)).*(?:['\"`/]\\^?LOOM_REVIEW_REQUEST\\b|LOOM_REVIEW_REQUEST:)",
+  "flags": "",
+  "excludePatterns": [
+    "engine/src/core/review-request-marker.ts",
+    "/tests/",
+    ".test.ts"
+  ],
+  "fixHint": "Read a review request marker with parseReviewRequestMarker and write one only through renderReviewRequestMarker (engine/src/core/review-request-marker.ts); expand it with expandReviewRequest from engine/src/handlers/helpers/programs.",
+  "enabled": true
+}

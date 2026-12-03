@@ -37,7 +37,7 @@
 import type { OwedStopCheck } from "./acceptance-contract";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
 import type { AuthorizedWaveCompletionCheck } from "./completion-suite";
-import type { NonEmpty } from "./orchestration-contract";
+import type { DomainResult, NonEmpty } from "./orchestration-contract";
 import type { ReviewPath } from "./review-packet";
 import type { StopCheckOffReason, StopCheckPlanRendering, StopCheckPlanView, StopCheckRunnerCommand } from "./stop-check-plan-types";
 import type { ClassLevelError, JunitTestcasesResult } from "./structured-test-report";
@@ -305,6 +305,17 @@ export type StopCheckRunnerLock =
   | Readonly<{ kind: "held"; reason: string }>;
 
 /**
+ * Why a FileWrite path could not be spelled on the repository root (ADR-0116,
+ * "Comparing supplied paths"): a leading prefix of it could not be asked
+ * whether it names the root. `reaches` is what the cause proves about that
+ * prefix: `nothing` when no path through it resolves at all (a symlink loop),
+ * so the write names no repository file now; `unknown` when the prefix could
+ * not be inspected (permission denied, an I/O error), so it may still name
+ * the root. `reason` names the prefix and the cause.
+ */
+export type WriteSpellingFailure = Readonly<{ reaches: "nothing" | "unknown"; reason: string }>;
+
+/**
  * The I/O both stop checks need, injectable for tests. `Root` is the shell's
  * canonical repository root, and `RunResult` is the completion runner's
  * result. `blocks` holds both checks' counters behind one keyed port.
@@ -320,6 +331,12 @@ export type StopChecksPorts<Root extends string, RunResult> = Readonly<{
   /** Whether a changed file exists at stop time. This is the existence
    *  predicate the shell hands `changedFilesAtStop`. */
   pathExists: (root: Root, path: ChangedFilePath) => boolean;
+  /** A FileWrite path in the root's spelling (ADR-0116, "Comparing supplied
+   *  paths"): a path an Agent named through a symlink to the root is re-spelled
+   *  onto it, and a relative path or one already in the root's spelling is
+   *  returned as given. In production, `spellSuppliedOnBase` over the physical
+   *  prefixes. Never throws. */
+  spellWrite: (root: Root, path: string) => DomainResult<string, WriteSpellingFailure>;
   /** Resolves the reach of each changed Test Support File (ADR-0111): in
    *  production, `observeTestSupportReach` over the Java test source roots,
    *  read bounded and never following a link. Optional: without it no

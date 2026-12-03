@@ -31,7 +31,7 @@ import {
   renderProjectVerificationCoverage,
   type FrozenVerificationManifest,
 } from "../../core/verification-manifest";
-import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
+import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
 import { specIndexUnavailableMessage } from "../../core/requirement-coverage";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
@@ -124,7 +124,7 @@ function projectRootFromCanonicalStatePath(statePath: string): ResolvedProjectRo
 }
 
 type CanonicalGitRootObservation =
-  | Readonly<{ kind: "repository"; root: string }>
+  | Readonly<{ kind: "repository"; root: ResolvedBaseDirectory }>
   | Readonly<{ kind: "not-a-repository"; cause: string }>
   | Readonly<{ kind: "unavailable"; cause: string }>;
 
@@ -151,12 +151,15 @@ function canonicalGitRoot(): CanonicalGitRootObservation {
   const candidate = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
   try {
     const output = runGit(["rev-parse", "--show-toplevel"], { output: "text", cwd: candidate }).trim();
-    return output !== "" && isAbsolute(output) && resolve(output) === output
-      ? { kind: "repository", root: output }
-      : {
-          kind: "unavailable",
-          cause: `git returned an invalid repository root from ${candidate}: ${JSON.stringify(output)}`,
-        };
+    if (output === "" || !isAbsolute(output) || resolve(output) !== output) {
+      return {
+        kind: "unavailable",
+        cause: `git returned an invalid repository root from ${candidate}: ${JSON.stringify(output)}`,
+      };
+    }
+    // Git's answer is parsed through the one resolved-base seam (ADR-0116).
+    const root = resolveNamedBaseDirectory(output, "Git's repository root");
+    return root.ok ? { kind: "repository", root: root.value } : { kind: "unavailable", cause: root.error.reason };
   } catch (error) {
     const cause = gitFailureCause(error);
     const stderr = typeof error === "object" && error !== null && "stderr" in error

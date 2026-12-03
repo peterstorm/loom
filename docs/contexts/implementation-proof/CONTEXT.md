@@ -56,8 +56,16 @@ A Task's explicit, independently modeled requirements for regression execution a
 _Avoid_: Test flag, new-tests flag, test exemption
 
 **New-Test Observation**:
-How settlement decides the `new-tests` **Proof Obligation**: from the run where the run can answer (every testcase a trusted run executed from a test file the Task created is new), otherwise from the test declarations the diff adds; either way the diff must add an assertion.
+How settlement decides the `new-tests` **Proof Obligation**: from the run where a run can answer (every testcase a trusted run executed from a test file the Task created is new; a modified test file is decided by its **Testcase Comparison**), otherwise from the test declarations the diff adds, with the reason no run could answer. A file a run decided is judged by the run alone. Either way the diff must add an assertion.
 _Avoid_: New-test detector, annotation check, test count (alone)
+
+**Baseline Arm**:
+The second run `helper run-tests` makes of a test file it just passed, when the one executing Task declaring that file owes new tests and changed it since its `start_sha`: the same frozen runner over that file at its `start_sha` bytes, in an isolated worktree that differs from the workspace in that file only. Its counterpart is the current arm, the run that passed the file.
+_Avoid_: Baseline run (alone — a Wave's baseline is another thing), rerun, old run
+
+**Testcase Comparison**:
+One modified test file's two arms as an engine-run TestRun fact records them: the revision the **Baseline Arm** ran and, per arm, the testcase identities the runner reported for the file with their outcomes, or why the arm yielded none. Settlement credits the testcases the current arm ran beyond the baseline arm's, up to how many more ran now than at the baseline, less baseline testcases enabled since; a rename, a shifted parameter index, an enabled test or a skipped test credits nothing. A fact whose comparisons cannot be read records them as unreadable, never as none.
+_Avoid_: Testcase diff, identity ledger, test inventory
 
 **Completion Check Result**:
 One engine-observed deterministic check outcome carrying independent exit-code, timeout, signal, and report-production facts under an exact check identity and Task-or-Wave scope. Spawn failure is a separate arm, never disguised as a failed test.
@@ -170,6 +178,7 @@ _Avoid_: using it for new work
 - A TaskGraph has at most one **Test-File Classification**
 - A **Test Support File** is never a test file, and the **Affected-Test Stop Check** never hands one to the runner while its reach is resolved
 - A **Class-Level Error** is always a collection error; a **Zero-Test Entry** never is
+- A **Testcase Comparison** exists only on an engine-run TestRun, one per file whose **Baseline Arm** ran; settlement runs no test to make one
 - The **Evidence Minting Rule** is the only source of Evidence Ledger facts on either harness
 - **Changed Files** feed only the **Affected-Test Stop Check** and the **Stop-Check Plan**
 - A Task has at most one **Task Mutation Record** and at most one **Task Owner Record**

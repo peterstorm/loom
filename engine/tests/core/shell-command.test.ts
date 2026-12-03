@@ -25,76 +25,76 @@ import {
 
 describe("splitCommandSegmentsWithOps", () => {
   it("returns a single empty segment for empty input", () => {
-    expect(splitCommandSegmentsWithOps("")).toEqual([{ text: "", opBefore: null }]);
+    expect(splitCommandSegmentsWithOps("")).toEqual([{ text: "", start: 0, opBefore: null }]);
   });
 
   it("splits on &&, ||, ;, |, and & with the preceding operator recorded", () => {
     expect(splitCommandSegmentsWithOps("a && b || c ; d | e & f")).toEqual([
-      { text: "a ", opBefore: null },
-      { text: " b ", opBefore: "&&" },
-      { text: " c ", opBefore: "||" },
-      { text: " d ", opBefore: ";" },
-      { text: " e ", opBefore: "|" },
-      { text: " f", opBefore: "&" },
+      { text: "a ", start: 0, opBefore: null },
+      { text: " b ", start: 4, opBefore: "&&" },
+      { text: " c ", start: 9, opBefore: "||" },
+      { text: " d ", start: 13, opBefore: ";" },
+      { text: " e ", start: 17, opBefore: "|" },
+      { text: " f", start: 21, opBefore: "&" },
     ]);
   });
 
   it("treats |& as a single pipe operator, not a pipe plus background", () => {
     expect(splitCommandSegmentsWithOps("a |& b")).toEqual([
-      { text: "a ", opBefore: null },
-      { text: " b", opBefore: "|" },
+      { text: "a ", start: 0, opBefore: null },
+      { text: " b", start: 4, opBefore: "|" },
     ]);
   });
 
   it("does not split on &> (fd-merge redirect) — the & stays in the segment", () => {
     expect(splitCommandSegmentsWithOps("cmd &> f")).toEqual([
-      { text: "cmd &> f", opBefore: null },
+      { text: "cmd &> f", start: 0, opBefore: null },
     ]);
   });
 
   it("still splits on a standalone & after a redirection (the & is a separator there)", () => {
     expect(splitCommandSegmentsWithOps("a > b & c")).toEqual([
-      { text: "a > b ", opBefore: null },
-      { text: " c", opBefore: "&" },
+      { text: "a > b ", start: 0, opBefore: null },
+      { text: " c", start: 7, opBefore: "&" },
     ]);
   });
 
   it("keeps separators inside double quotes, single quotes, and backticks", () => {
     expect(splitCommandSegmentsWithOps('echo "a;b" && c')).toEqual([
-      { text: 'echo "a;b" ', opBefore: null },
-      { text: " c", opBefore: "&&" },
+      { text: 'echo "a;b" ', start: 0, opBefore: null },
+      { text: " c", start: 13, opBefore: "&&" },
     ]);
     expect(splitCommandSegmentsWithOps("echo 'a|b' | cat")).toEqual([
-      { text: "echo 'a|b' ", opBefore: null },
-      { text: " cat", opBefore: "|" },
+      { text: "echo 'a|b' ", start: 0, opBefore: null },
+      { text: " cat", start: 12, opBefore: "|" },
     ]);
     expect(splitCommandSegmentsWithOps("echo `a&b` && c")).toEqual([
-      { text: "echo `a&b` ", opBefore: null },
-      { text: " c", opBefore: "&&" },
+      { text: "echo `a&b` ", start: 0, opBefore: null },
+      { text: " c", start: 13, opBefore: "&&" },
     ]);
   });
 
   it("honors backslash escapes outside quotes (escaped separators stay literal)", () => {
     expect(splitCommandSegmentsWithOps("a \\; b")).toEqual([
-      { text: "a \\; b", opBefore: null },
+      { text: "a \\; b", start: 0, opBefore: null },
     ]);
     expect(splitCommandSegmentsWithOps("a \\& b")).toEqual([
-      { text: "a \\& b", opBefore: null },
+      { text: "a \\& b", start: 0, opBefore: null },
     ]);
   });
 
   it("does not let an escaped quote open a quote region (the ; between escaped quotes still splits)", () => {
     const input = 'echo \\"a;b\\"'; // runtime: echo \"a;b\" — both quotes escaped
     expect(splitCommandSegmentsWithOps(input)).toEqual([
-      { text: 'echo \\"a', opBefore: null },
-      { text: 'b\\"', opBefore: ";" },
+      { text: 'echo \\"a', start: 0, opBefore: null },
+      { text: 'b\\"', start: 9, opBefore: ";" },
     ]);
   });
 
   it("treats a newline as a ; separator", () => {
     expect(splitCommandSegmentsWithOps("a\nb")).toEqual([
-      { text: "a", opBefore: null },
-      { text: "b", opBefore: ";" },
+      { text: "a", start: 0, opBefore: null },
+      { text: "b", start: 2, opBefore: ";" },
     ]);
   });
 });
@@ -277,11 +277,11 @@ describe("readShellOperator", () => {
 });
 
 describe("the splitter and env-prefix strip read the one quote lexer", () => {
-  it("segments and the separators between them rebuild the command exactly", () => {
+  it("segments and the separators between them rebuild the command exactly, each starting where it says", () => {
     fc.assert(fc.property(shellText, (command) => {
       const segments = splitCommandSegmentsWithOps(command);
       let at = 0;
-      segments.forEach(({ text, opBefore }, k) => {
+      segments.forEach(({ text, start, opBefore }, k) => {
         if (k > 0) {
           // A separator never follows an unquoted `>` it would bind to.
           const operator = operatorAt(command, at);
@@ -290,6 +290,7 @@ describe("the splitter and env-prefix strip read the one quote lexer", () => {
         } else {
           expect(opBefore).toBeNull();
         }
+        expect(start).toBe(at);
         expect(command.startsWith(text, at)).toBe(true);
         at += text.length;
       });

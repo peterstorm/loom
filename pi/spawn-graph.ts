@@ -15,9 +15,10 @@
  * orchestrator's cwd where task graph exists") — so the spawn's declared cwd
  * is the boundary-trusted source for which graph authority the batch targets.
  * This module decides, per batch, whether a spawn-cwd graph exists and what
- * it is. The resolution reuses the engine's ONE task-graph finder
- * (`findTaskGraphPathFrom`), so the observation and the registration core can
- * never disagree about where the graph sits.
+ * it is. The resolution reuses the engine's ONE entry point from a declared
+ * working directory to its graph (`locateDeclaredTaskGraph`), so the
+ * observation and the registration core can never disagree about where the
+ * graph sits.
  *
  * The decision is fail-closed: diverging graph authorities inside one batch
  * refuse the whole batch (the batch-level registration machinery is
@@ -27,7 +28,8 @@
  */
 
 import { resolve } from "node:path";
-import { findTaskGraphPathFrom, pathExistsFailClosed } from "../engine/src/config";
+import { locateDeclaredTaskGraph, pathExistsFailClosed, type TaskGraphLocationRefusal } from "../engine/src/config";
+import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
 
 /** The raw batch entries, whichever spawn shape the caller used (`tasks`,
  *  `chain`, or a bare single entry). `null` = the input is too malformed to
@@ -91,7 +93,7 @@ export function extractSpawnBatchCwds(raw: unknown, defaultCwd?: string): SpawnB
 }
 
 /**
- * Which task graph one spawn batch targets.
+ * Which task graph one spawn batch targets, when one can be observed.
  *
  * `runtime` — no spawn-cwd graph governs the batch (or the input is
  * malformed): the orchestrator runtime's own graph applies exactly as before,
@@ -100,24 +102,41 @@ export function extractSpawnBatchCwds(raw: unknown, defaultCwd?: string): SpawnB
  * `spawn` — every item's declared cwd resolves to this graph: the batch is an
  * orchestration dispatch against the spawn's repository, and the whole chain
  * (registration, write grants, pointer binding, settlement) arms against it.
+ */
+export type SpawnBatchGraph =
+  | Readonly<{ kind: "runtime" }>
+  | Readonly<{ kind: "spawn"; graphPath: string }>;
+
+/**
+ * Why no graph can be observed for a batch; every refusal blocks it whole.
  *
  * `diverged` — the items resolve to disagreeing authorities (two different
  * graphs, or one graph and one absence): the single-graph registration
- * machinery cannot represent the batch, so it is refused and the operator
- * partitions it by spawn cwd.
+ * machinery cannot represent the batch, so the operator partitions it by
+ * spawn cwd.
+ *
+ * `unresolvable-cwd`, `git-unobservable` — an item's declared cwd cannot be
+ * resolved to a real directory, or Git cannot be observed for the repository
+ * holding it (ADR-0116): no graph can be located from it, and its logical
+ * spelling is never used instead.
  */
-export type SpawnBatchGraphObservation =
-  | Readonly<{ kind: "runtime" }>
-  | Readonly<{ kind: "spawn"; graphPath: string }>
+export type SpawnBatchGraphRefusal =
+  | TaskGraphLocationRefusal
   | Readonly<{ kind: "diverged"; reason: string }>;
 
+/** One batch's graph: observed, or refused. A refusal is never mistaken for a
+ *  runtime polarity, because the two live on different sides of the result. */
+export type SpawnBatchGraphObservation = DomainResult<SpawnBatchGraph, SpawnBatchGraphRefusal>;
+
 const diverged = (first: string, second: string): SpawnBatchGraphObservation =>
-  Object.freeze({
+  failure({
     kind: "diverged",
     reason:
       `spawn batch items resolve to diverging task-graph authorities (${first} vs ${second}); ` +
       "partition the batch so every item targets one repository",
   });
+
+const RUNTIME: SpawnBatchGraphObservation = success({ kind: "runtime" });
 
 /** Decide which graph authority one spawn batch targets. Every item's
  *  resolved cwd probes the engine's ONE task-graph finder, so the observation
@@ -129,14 +148,21 @@ const diverged = (first: string, second: string): SpawnBatchGraphObservation =>
  *  legitimate no-graph answer: collapsing the two made an absence-first
  *  batch adopt a later item's graph via the assignment branch instead of
  *  returning diverged, silently arming against a graph the contract says
- *  the operator partitions by spawn cwd. */
+ *  the operator partitions by spawn cwd.
+ *
+ *  Each cwd reaches its graph through `locateDeclaredTaskGraph`, as
+ *  registration does (ADR-0116): it is resolved to its real base first, so two
+ *  spellings of one repository observe one graph and the graph path every
+ *  later stage records is the physical one, and its refusal is the batch's. */
 export function observeSpawnBatchGraph(raw: unknown, defaultCwd?: string): SpawnBatchGraphObservation {
   const cwds = extractSpawnBatchCwds(raw, defaultCwd);
-  if (cwds.kind === "unresolved") return Object.freeze({ kind: "runtime" });
+  if (cwds.kind === "unresolved") return RUNTIME;
   let seen = false;
   let graphPath: string | null = null;
   for (const cwd of cwds.cwds) {
-    const candidate = findTaskGraphPathFrom(cwd);
+    const located = locateDeclaredTaskGraph(cwd);
+    if (!located.ok) return located;
+    const candidate = located.value.graphPath;
     const authority = pathExistsFailClosed(candidate) ? candidate : null;
     if (!seen) {
       seen = true;
@@ -147,7 +173,5 @@ export function observeSpawnBatchGraph(raw: unknown, defaultCwd?: string): Spawn
       return diverged(graphPath ?? "no graph", authority ?? "no graph");
     }
   }
-  return graphPath === null
-    ? Object.freeze({ kind: "runtime" })
-    : Object.freeze({ kind: "spawn", graphPath });
+  return graphPath === null ? RUNTIME : success({ kind: "spawn", graphPath });
 }

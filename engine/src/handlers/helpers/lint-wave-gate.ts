@@ -19,7 +19,8 @@ import { StateManager } from "../../state-manager";
 import { lintFiles as lintFilesBatch, formatOutput, formatBlockMessage } from "../../linter/index";
 import type { LintResult, LintOutput } from "../../linter/index";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
-import { repositoryRoot, visibleLeavesAt } from "../../utils/git";
+import { repositoryRootOrWorkingDirectory, visibleLeavesAt } from "../../utils/git";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { sha256Bytes } from "../../core/digest";
 import { lintRuntimeSkew, renderLintRuntimeSkew, type LintRuleDigests } from "../../core/lint-runtime-skew";
 import { lintRuleSourceFiles } from "../../linter/rule-sources";
@@ -57,9 +58,11 @@ const gitVisibleLeaves: ListDirectoryLeaves = (root, directory) => {
 /** Canonical, repository-confined filesystem targets for the lint shell.
  *  `files_modified` may name a declared directory artifact; it lints as its
  *  Git-visible regular files (ignored files and symlink leaves carry no source
- *  of this Task to lint). A named path must otherwise be a regular file. */
+ *  of this Task to lint). A named path must otherwise be a regular file. The
+ *  root is resolved once, by the caller, and a named path is re-spelled onto
+ *  it before it is compared with it (ADR-0116, "Comparing supplied paths"). */
 export function resolveLintTargets(
-  root: string,
+  root: ResolvedBaseDirectory,
   files: readonly string[],
   listLeaves: ListDirectoryLeaves = gitVisibleLeaves,
 ): readonly string[] {
@@ -199,7 +202,7 @@ function engineError(error: unknown): HookResult {
  *  throws: every failure becomes the engine-error block. */
 export function runFullTierWaveLint(tasks: readonly Task[], runtimeRoot: string = LINT_RUNTIME_ROOT): HookResult {
   try {
-    const root = repositoryRoot() ?? process.cwd();
+    const root = repositoryRootOrWorkingDirectory();
     const existingFiles = resolveLintTargets(root, collectModifiedFiles(tasks));
     if (existingFiles.length === 0) return { kind: "allow" };
     return withRuntimeSkewNote(aggregateResults(lintFiles(existingFiles, DEFAULT_RULES_DIR, projectRulesDir(root))), root, runtimeRoot);

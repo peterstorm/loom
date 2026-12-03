@@ -27,6 +27,7 @@ import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
+import { resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "task re-scope";
@@ -41,7 +42,7 @@ const readAtRevision: BaselineReader = (statePath, duty) => {
   }
   return Object.freeze({
     revision: duty.revision,
-    entries: captureDeclaredArtifactBaselineAtRevision(boundary.root, duty.revision, duty.paths),
+    entries: captureDeclaredArtifactBaselineAtRevision(resolveBaseDirectory(boundary.root), duty.revision, duty.paths),
   });
 };
 

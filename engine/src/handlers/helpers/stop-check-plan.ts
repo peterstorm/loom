@@ -76,7 +76,7 @@ export type LiveAttemptEvidenceFn = (taskId: string, statePath: string) => LiveA
 
 /** What the helper needs to turn an epoch into changed files, and their Test Support Files into the tests that reach them:
  *  the repository root, the existence predicate and the live stop's own Test Support reach capability. */
-export type StopCheckPlanPorts = Pick<StopCheckShellPorts, "repositoryRoot" | "pathExists" | "testSupportReach">;
+export type StopCheckPlanPorts = Pick<StopCheckShellPorts, "repositoryRoot" | "pathExists" | "spellWrite" | "testSupportReach">;
 
 const NO_LIVE_ATTEMPT: LiveAttemptEvidence = Object.freeze({ kind: "no-live-attempt" });
 
@@ -151,7 +151,7 @@ function planChangedFiles(live: LiveAttemptEvidence, statePath: string, graph: T
   }
   const root = ports.repositoryRoot(statePath);
   if (!root.ok) return { ok: false, message: `stop-check-plan: ${root.reason}` };
-  const observed = epochChangedFiles(live.ledger, ports.pathExists)(root.root);
+  const observed = epochChangedFiles(live.ledger, ports)(root.root);
   return observed.kind === "observed"
     ? {
         ok: true,
