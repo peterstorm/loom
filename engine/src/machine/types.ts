@@ -89,6 +89,18 @@ export type Evidence =
    */
   | { readonly kind: "SandboxRun"; readonly receipt: SandboxReceipt };
 
+/** One FileWrite fact. */
+export type FileWriteFact = Extract<Evidence, { kind: "FileWrite" }>;
+
+declare const PENDING_WRITES: unique symbol;
+/**
+ * The FileWrite facts one call appends if it succeeds, read before it runs
+ * (ADR-0124). Only `pendingWriteFacts`, the minting rule's own reading,
+ * produces one, so a decision over a call's pending writes can never be
+ * handed a TestRun, a FileRead or a hand-built path.
+ */
+export type PendingWrites = readonly FileWriteFact[] & { readonly [PENDING_WRITES]: true };
+
 /**
  * Branded attribution key (`<agent_id>:<agent_type>`, minted at
  * SubagentStart). Only `epochOf` (composition from branded identity) and

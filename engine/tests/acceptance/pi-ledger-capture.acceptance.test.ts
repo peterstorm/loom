@@ -549,21 +549,43 @@ function piEvents(step: ToolStep, callId: string): Readonly<{ call: Record<strin
   }
 }
 
-/** Deliver steps to a Pi child process as Pi does: `tool_call`, the tool runs, then `tool_result`. */
+/**
+ * Deliver one step to a Pi child process as Pi does (`tool_call`, the tool
+ * runs, then `tool_result`) and return what the evidence recorder's
+ * `tool_result` handler, the first one registered, gave back.
+ */
+async function deliverOneToPi(child: FakePi, root: string, session: string, step: ToolStep): Promise<unknown> {
+  const { call, result } = piEvents(step, `call_${randomUUID()}`);
+  const verdicts = await child.emit("tool_call", call, piContext(root, session));
+  expect(verdicts.filter((verdict) => verdict !== undefined), "fixture: the child's guards must admit the call").toEqual([]);
+  applyEffect(root, step);
+  const [recorded] = await child.emit("tool_result", result, piContext(root, session));
+  return recorded;
+}
+
+/** Deliver steps to a Pi child process as Pi does, one after another. */
 async function deliverToPi(
   child: FakePi,
   root: string,
   session: string,
   steps: readonly ToolStep[],
 ): Promise<void> {
-  for (const step of steps) {
-    const callId = `call_${randomUUID()}`;
-    const { call, result } = piEvents(step, callId);
-    const verdicts = await child.emit("tool_call", call, piContext(root, session));
-    expect(verdicts.filter((verdict) => verdict !== undefined), "fixture: the child's guards must admit the call").toEqual([]);
-    applyEffect(root, step);
-    await child.emit("tool_result", result, piContext(root, session));
-  }
+  for (const step of steps) await deliverOneToPi(child, root, session, step);
+}
+
+/** Offer one step to a Pi child's `tool_call` guards and return the reason they refused it; the tool never runs. */
+async function refusalByPi(child: FakePi, root: string, session: string, step: ToolStep): Promise<string> {
+  const verdicts = await child.emit("tool_call", piEvents(step, `call_${randomUUID()}`).call, piContext(root, session));
+  const [refusal, ...rest] = verdicts.filter((verdict) => verdict !== undefined) as Array<Readonly<{ block: true; reason: string }>>;
+  expect(rest, "fixture: one guard refuses the call").toEqual([]);
+  expect(refusal?.block, "fixture: the child's guards must refuse the call").toBe(true);
+  return refusal?.reason ?? "";
+}
+
+/** Run one step past the `tool_call` guards, as when they stand down (fail open), and deliver its `tool_result`. */
+async function deliverPastGuardsToPi(child: FakePi, root: string, session: string, step: ToolStep): Promise<void> {
+  applyEffect(root, step);
+  await child.emit("tool_result", piEvents(step, `call_${randomUUID()}`).result, piContext(root, session));
 }
 
 /** The child transcript the parent's subagent result carries for these steps. */
@@ -673,12 +695,11 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
     await withPopulatedRepository("loom-pi-ledger-as036-", i6RunnerManifest(), {}, async (repository) => {
       const { root } = repository;
       const reportPath = join(scratch, `as036-${randomUUID()}.json`);
+      // The red run comes before the implementation edit: the red-first guard
+      // (ADR-0124) refuses an implementation write that precedes every red.
       const steps: readonly ToolStep[] = [
         { kind: "read", path: resolve(root, "README.md") },
         { kind: "write", path: resolve(root, "notes.md"), content: "notes\n" },
-        { kind: "edit", path: resolve(root, IMPLEMENTATION_FILE), oldText: "=> 0;", newText: "=> 1;" },
-        { kind: "bash", command: "printf 'log\\n' > build.log", exit: 0, stdout: "" },
-        { kind: "bash", command: "mv build.log build.moved.log", exit: 0, stdout: "" },
         {
           kind: "bash",
           command: vitestCommand(reportPath),
@@ -686,6 +707,9 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
           stdout: " Tests  1 failed (1)\n",
           effect: () => writeFileSync(reportPath, vitestReport(root, "red")),
         },
+        { kind: "edit", path: resolve(root, IMPLEMENTATION_FILE), oldText: "=> 0;", newText: "=> 1;" },
+        { kind: "bash", command: "printf 'log\\n' > build.log", exit: 0, stdout: "" },
+        { kind: "bash", command: "mv build.log build.moved.log", exit: 0, stdout: "" },
       ];
 
       const claude = await bindClaudeAgent(root);
@@ -697,15 +721,15 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
       expect(claudeFacts).toEqual([
         { kind: "FileRead", path: resolve(root, "README.md") },
         { kind: "FileWrite", path: resolve(root, "notes.md"), via: "tool" },
-        { kind: "FileWrite", path: resolve(root, IMPLEMENTATION_FILE), via: "tool" },
-        { kind: "FileWrite", path: resolve(root, "build.log"), via: "shell" },
-        { kind: "FileWrite", path: resolve(root, "build.moved.log"), via: "shell" },
         {
           kind: "TestRun", origin: AGENT_COMMAND_ORIGIN,
           command: vitestCommand(reportPath),
           exit: 1,
           report: expect.objectContaining({ total: 1, failed: 1, source: "vitest-json" }),
         },
+        { kind: "FileWrite", path: resolve(root, IMPLEMENTATION_FILE), via: "tool" },
+        { kind: "FileWrite", path: resolve(root, "build.log"), via: "shell" },
+        { kind: "FileWrite", path: resolve(root, "build.moved.log"), via: "shell" },
       ]);
       expect(piParentEpochFacts(granted)).toEqual(claudeFacts);
     });
@@ -744,13 +768,39 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
     });
   }, 120_000);
 
+  it("ADR-0124: a granted child's tool_result carries the red-then-green notice its recorded facts owe, and every other result is its own", async () => {
+    await withPopulatedRepository("loom-pi-ledger-notice-", i6RunnerManifest(), {}, async (repository) => {
+      const { root } = repository;
+      const granted = await spawnGrantedChild(root);
+      const at = (step: ToolStep) => deliverOneToPi(granted.child, root, granted.childSession, step);
+
+      // An ordinary write, and the red, owe nothing: the result is the tool's own.
+      expect(await at(writeTestFile(root))).toBeUndefined();
+      expect(await at(vitestRun(root, "red"))).toBeUndefined();
+
+      // A green after the red with no implementation write is told at once,
+      // appended to the tool's own content: recorded first, then judged.
+      const green = vitestRun(root, "green");
+      const noticed = await at(green);
+      expect(noticed).toEqual({ content: expect.any(Array) });
+      const content = (noticed as Readonly<{ content: ReadonlyArray<Readonly<{ type: string; text: string }>> }>).content;
+      expect(content[0]).toEqual({ type: "text", text: green.stdout });
+      expect(content.at(-1)).toEqual({ type: "text", text: expect.stringContaining("proof:red-then-green-unproven:implementation-write-missing") });
+      expect(piParentEpochFacts(granted).filter(({ kind }) => kind === "TestRun")).toHaveLength(2);
+
+      // Once the implementation is written, the write and the green after it owe nothing.
+      expect(await at(implementFeature(root))).toBeUndefined();
+      expect(await at(vitestRun(root, "green"))).toBeUndefined();
+    });
+  }, 120_000);
+
   it("FR-032: a Pi child records into the parent session's ledger under the epoch of its parent-issued grant identity and agent type, never into its own session", async () => {
     await withPopulatedRepository("loom-pi-ledger-fr032-", i6RunnerManifest(), {}, async (repository) => {
       const { root } = repository;
       const granted = await spawnGrantedChild(root);
       await deliverToPi(granted.child, root, granted.childSession, [
         { kind: "read", path: resolve(root, "README.md") },
-        implementFeature(root),
+        writeTestFile(root),
       ]);
 
       const agentId = agentIdOf(granted.grantAgentId);
@@ -761,7 +811,7 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
       ]);
       expect(piParentEpochFacts(granted)).toEqual([
         { kind: "FileRead", path: resolve(root, "README.md") },
-        { kind: "FileWrite", path: resolve(root, IMPLEMENTATION_FILE), via: "tool" },
+        { kind: "FileWrite", path: resolve(root, TEST_FILE), via: "tool" },
       ]);
       expect(fsSessionRegistry.readEvidence(granted.childSession)).toEqual([]);
     });
@@ -943,14 +993,21 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
       const granted = await spawnGrantedChild(root);
       // Bun runs with no structured report: the ledger TestRuns stay
       // untrusted, and the transcript yields only Pi-structured evidence.
-      const steps: readonly ToolStep[] = [
-        writeTestFile(root),
-        { kind: "bash", command: `bun test ${TEST_FILE}`, exit: 1, stdout: "tests/feature.test.ts:\n(fail) works\n\n 0 pass\n 1 fail\nRan 1 test across 1 file.\n" },
-        implementFeature(root),
-        { kind: "bash", command: `bun test ${TEST_FILE}`, exit: 0, stdout: "tests/feature.test.ts:\n(pass) works\n\n 1 pass\n 0 fail\nRan 1 test across 1 file.\n" },
-      ];
-      await deliverToPi(granted.child, root, granted.childSession, steps);
-      await settleBatch(granted, steps);
+      const bunRed: ToolStep = { kind: "bash", command: `bun test ${TEST_FILE}`, exit: 1, stdout: "tests/feature.test.ts:\n(fail) works\n\n 0 pass\n 1 fail\nRan 1 test across 1 file.\n" };
+      const bunGreen: ToolStep = { kind: "bash", command: `bun test ${TEST_FILE}`, exit: 0, stdout: "tests/feature.test.ts:\n(pass) works\n\n 1 pass\n 0 fail\nRan 1 test across 1 file.\n" };
+      await deliverToPi(granted.child, root, granted.childSession, [writeTestFile(root), bunRed]);
+
+      // The untrusted red does not open the implementation (ADR-0124): the
+      // first implementation write is refused in flight, saying why.
+      const refusal = await refusalByPi(granted.child, root, granted.childSession, implementFeature(root));
+      expect(refusal).toContain("proof:red-then-green-unproven:red-missing");
+      expect(refusal).toContain("did not count");
+
+      // Stop stays the authority when the guard stands down: the write lands
+      // anyway, and settlement names the untrusted-only red.
+      await deliverPastGuardsToPi(granted.child, root, granted.childSession, implementFeature(root));
+      await deliverToPi(granted.child, root, granted.childSession, [bunGreen]);
+      await settleBatch(granted, [writeTestFile(root), bunRed, implementFeature(root), bunGreen]);
 
       expect(settledTask(repository).test_result, "fixture: the transcript yields Pi-structured evidence").toMatchObject({
         verdict: "untrusted",
@@ -973,7 +1030,8 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
     await withPopulatedRepository("loom-pi-ledger-as040-", frozen.value, { [AFFECTED_RUNNER_SCRIPT]: affectedRunnerScript(argvRecord) }, async (repository) => {
       const { root } = repository;
       const granted = await spawnGrantedChild(root);
-      const steps: readonly ToolStep[] = [writeTestFile(root), implementFeature(root)];
+      // Red first: the red-first guard (ADR-0124) refuses an implementation write before any red.
+      const steps: readonly ToolStep[] = [writeTestFile(root), vitestRun(root, "red"), implementFeature(root)];
       await deliverToPi(granted.child, root, granted.childSession, steps);
       await settleBatch(granted, steps);
 

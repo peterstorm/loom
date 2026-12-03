@@ -137,3 +137,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0121](ADR-0121-a-pi-batch-dispatches-only-at-its-admission-revision.md) | A Pi batch dispatches only at its Admission Revision | Accepted (2026-12-02) | amends ADR-0115; amended by ADR-0123 |
 | [ADR-0122](ADR-0122-a-machine-global-scan-places-each-entry-by-its-own-taskgraph-first.md) | A machine-global scan places each entry by its own TaskGraph first | Accepted (2026-12-02) | amends ADR-0024 |
 | [ADR-0123](ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md) | A reservation is reclaimed only when its agent is proven gone | Accepted (2026-12-03) | closes loom#301, loom#227; amends ADR-0115, ADR-0121 |
+| [ADR-0124](ADR-0124-the-red-then-green-order-is-held-at-the-write-that-would-break-it.md) | The red-then-green order is held at the write that would break it | Accepted (2026-12-03) | extends ADR-0024, ADR-0027 |

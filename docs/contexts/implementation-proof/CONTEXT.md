@@ -113,6 +113,14 @@ _Avoid_: Empty test, collection error (it is not one)
 The **Proof Obligation** that a Task show test-first work within one attempt's ledger facts, in order: a failing testcase in one of its test files, then the first write to one of its implementation files, then a passing run covering every one of its test files. Owed by a Task that requires new tests and is neither a claimant nor a Contract Task. It covers logged facts only: a write that mints no ledger event is a hole it cannot see.
 _Avoid_: TDD check, test-first gate, red/green (alone)
 
+**Red-Then-Green Progress**:
+Where one attempt's ledger facts stand on the **Red-Then-Green Obligation** at their latest fact: red owed, implementation open (a red and no implementation write yet), order broken (the first implementation write came before every red), green owed, or shown; or no test files. The stop verdict is read from it, and so is the in-flight feedback, so the two cannot disagree. An order once broken stays broken for the rest of the attempt.
+_Avoid_: TDD state, I6 status (alone), red-green phase
+
+**Red-First Guard**:
+The refusal of the write that would move an attempt's **Red-Then-Green Progress** from red owed to order broken: the attempt's first write to one of its implementation files while no qualifying red is recorded. It refuses only a write after which no continuation of the attempt shows the obligation, names the trusted run its TaskGraph's test-evidence policy counts, and on any input it cannot read admits the write and says why: stop stays the judge.
+_Avoid_: TDD gate, test-first block, red check
+
 **Test-File Classification**:
 The frozen split of paths into test files and implementation files, made by file-name suffix only. Every declared path that is not a test file is an implementation file, fixtures and helpers included. Its presence in a TaskGraph is what makes the Red-Then-Green Obligation owed.
 _Avoid_: Test glob, test pattern (alone), spec file
@@ -192,6 +200,7 @@ _Avoid_: using it for new work
 - A **Completion Suite Result** holds one or more **Completion Check Results**
 - An **Implementation Attempt** is settled on exactly one **Byte Scope Outcome**; a Task has no completion suite
 - A TaskGraph has at most one **Test-File Classification**
+- The **Red-First Guard** and the stop verdict read one **Red-Then-Green Progress**; the guard refuses no write after which the obligation could still be shown
 - A **Test Support File** is never a test file, and the **Affected-Test Stop Check** never hands one to the runner while its reach is resolved
 - A **Class-Level Error** is always a collection error; a **Zero-Test Entry** never is
 - A **Testcase Comparison** exists only on an engine-run TestRun, one per file whose **Baseline Arm** ran; settlement runs no test to make one

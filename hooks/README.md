@@ -18,6 +18,7 @@ Hooks act only while a run is active: most shims read the run's State File first
 | `Bash` | `guard-state-file.sh` → `pre-tool-use guard-state-file` | The Bash guard over protected state: the State File, ledgers, bindings and run directories, judged through the shared shell grammar | blocks |
 | `Bash` | `guard-subagent-authority.sh` → `pre-tool-use guard-subagent-authority` | A subagent may write only its audit and orchestration-authority surfaces | blocks |
 | `Edit\|Write\|MultiEdit\|Bash` | `rules-gate.sh` → `pre-tool-use rules-gate` | Blocks code mutation until the Loom rules and Skills are in the caller's context and adherence is stated | blocks |
+| `Edit\|Write\|MultiEdit\|Bash` | `guard-red-then-green.sh` → `pre-tool-use guard-red-then-green` | Refuses an implementation attempt's first write to a Task implementation file while its ledger epoch records no qualifying red run, naming the run to make (ADR-0124) | non-blocking (fails open: stop judges I6) |
 
 ## SubagentStart / SubagentStop
 
@@ -42,7 +43,7 @@ Hooks act only while a run is active: most shims read the run's State File first
 | `Task\|Agent` | `surface-stop-check-notes.sh` → `post-tool-use surface-stop-check-notes` | Surfaces the agent's stop-check notes to the parent session | non-blocking |
 | `Edit`, `Write`, `MultiEdit` (one entry each) | `lint-file.sh` → `post-tool-use lint-file` | The immediate lint tier after every edit; a violation blocks (fail-closed) | non-blocking |
 | `Edit\|Write\|MultiEdit` (timeout 45) | `type-diagnostics.sh` → `post-tool-use type-diagnostics` | Advisory compiler diagnostics for TypeScript sources | non-blocking |
-| `Read\|Edit\|Write\|MultiEdit\|Bash` | `record-evidence.sh` → `post-tool-use record-evidence` | Mints evidence-ledger facts from the tool call (the evidence ledger's minting shell) | non-blocking |
+| `Read\|Edit\|Write\|MultiEdit\|Bash` | `record-evidence.sh` → `post-tool-use record-evidence` | Mints evidence-ledger facts from the tool call (the evidence ledger's minting shell); after a recorded write or green run that puts an implementation attempt's red-then-green order at risk, tells the model at once as `additionalContext` (ADR-0124) | non-blocking |
 | PostToolUseFailure `Bash` | `record-evidence.sh` → `post-tool-use record-evidence` | The same recorder for a failed Bash call, whose exit and stderr the success event never carries | non-blocking |
 
 ## Failure polarity, precisely
@@ -50,7 +51,7 @@ Hooks act only while a run is active: most shims read the run's State File first
 Two layers decide what happens when something is broken:
 
 - **A crash outside the handler** (dynamic-import failure, stdin error) exits **2 (blocking)** for the ten PreToolUse gate routes listed in `FAIL_CLOSED_ROUTES` (`engine/src/handler-routes.ts`) and **1 (non-blocking)** for everything else. Exit 1 is non-blocking for a PreToolUse hook, so a gate route must never fail with it: a guard that crashes open is no guard.
-- **The shim's own failure posture**: when the runtime itself is unavailable (`CLAUDE_PLUGIN_ROOT` unset, `bun` off PATH) the gates fail closed with a stderr line — a guard that silently disables itself on PATH drift is no guard — while the recorders, the dispatcher and the SessionStart scripts fail open loudly: SubagentStop and SessionStart must never brick a session, but a silent skip says so on stderr.
+- **The shim's own failure posture**: when the runtime itself is unavailable (`CLAUDE_PLUGIN_ROOT` unset, `bun` off PATH) the gates fail closed with a stderr line — a guard that silently disables itself on PATH drift is no guard — while the recorders, the dispatcher and the SessionStart scripts fail open loudly: SubagentStop and SessionStart must never brick a session, but a silent skip says so on stderr. `guard-red-then-green` is the one PreToolUse guard that fails open, in the shim and in the handler: it only moves the I6 verdict stop gives earlier, so a guard that blocked on its own fault would deadlock a path stop accepts. It still says why: the shim on stderr, the handler as a `systemMessage` (and on stderr) for every call it could not judge, an unattributable caller and an unparseable session id included.
 
 ## Where the depth lives
 
