@@ -11,11 +11,12 @@
  * spawn. The sibling hooks stay wired: each still refuses on its own, so a
  * crash in this composition cannot let a spawn skip them.
  *
- * Each veto declares which payload it judges. Most judge the expanded brief:
- * the bytes the child receives. `validate-template-substitution` judges the
- * spawn request as the parent wrote it, because an engine-rendered brief has
- * no parent-filled template variables; it expands the marker itself only to
- * prove the brief renders, exactly as its wired sibling hook does.
+ * Each veto declares which payload it judges. Most judge the expanded prompt:
+ * the bytes the child receives, with any spawn marker (a review request or an
+ * implementation brief) expanded. `validate-template-substitution` judges the
+ * spawn request as the parent wrote it, because engine-composed text has no
+ * parent-filled template variables; it expands the marker itself only to prove
+ * it expands, exactly as its wired sibling hook does.
  */
 
 import type { HookHandler, HookResult } from "../../types";
@@ -24,24 +25,24 @@ import validateTemplateSubstitution from "./validate-template-substitution";
 import validateAgentModel from "./validate-agent-model";
 import validateAgentSkill from "./validate-agent-skill";
 
-/** Which payload a veto judges: the expanded brief the child receives, or
+/** Which payload a veto judges: the expanded prompt the child receives, or
  *  the spawn request as the parent wrote it (a marker stays a marker). */
-export type SpawnVetoPayload = "expanded-brief" | "spawn-request";
+export type SpawnVetoPayload = "expanded-prompt" | "spawn-request";
 
 /** One spawn veto: its hook route name (the hooks.json shim it mirrors), the
  *  payload it judges, and its handler. */
 export type SpawnVetoEntry = Readonly<{ name: string; judges: SpawnVetoPayload; handler: HookHandler }>;
 
-/** The hook payloads of one spawn: as requested, and with any brief marker
+/** The hook payloads of one spawn: as requested, and with every spawn marker
  *  expanded (the same bytes when there was no marker). */
 export type SpawnVetoPayloads = Readonly<Record<SpawnVetoPayload, string>>;
 
 /** The vetoes in evaluation order, each named as its own hook route. */
 export const SPAWN_VETOES: readonly SpawnVetoEntry[] = Object.freeze([
-  { name: "validate-phase-order", judges: "expanded-brief", handler: validatePhaseOrder },
+  { name: "validate-phase-order", judges: "expanded-prompt", handler: validatePhaseOrder },
   { name: "validate-template-substitution", judges: "spawn-request", handler: validateTemplateSubstitution },
-  { name: "validate-agent-model", judges: "expanded-brief", handler: validateAgentModel },
-  { name: "validate-agent-skill", judges: "expanded-brief", handler: validateAgentSkill },
+  { name: "validate-agent-model", judges: "expanded-prompt", handler: validateAgentModel },
+  { name: "validate-agent-skill", judges: "expanded-prompt", handler: validateAgentSkill },
 ]);
 
 /** A veto's refusal. */

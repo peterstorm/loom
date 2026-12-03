@@ -78,6 +78,18 @@ correlator write was idempotent for one child and silent about a second.
   registry or run, or two bindings that both issued the request block the spawn: whether it is a duplicate is
   then unknown. Spawns in one message race that read; the correlator claim refuses the loser's correlation, so
   its result is never captured.
+- **Claude Code expansion (slice 4).** `engine/src/handlers/pre-tool-use/review-request-marker.ts` is the Claude
+  spawn boundary: it calls `expandReviewRequest` with the run sources `claudeRequestRunSources` names (the
+  explicit pair, else this session's bindings) and maps every refusal to a block in its own words
+  (`describeReviewRequestRefusal`). Hooks on one matcher run in parallel on the original input, so
+  `engine/src/handlers/pre-tool-use/spawn-markers.ts` is the one composition every spawn hook expands through: the
+  review request first, then the implementation brief marker. `validate-task-execution` runs the duplicate check,
+  every veto and the reservation on the expanded text and is the one hook that rewrites the call
+  (`updatedInput`), so the child receives exactly the bytes every gate judged. Each sibling veto is wrapped in
+  `withSpawnMarkersExpanded`, so it judges the expanded text and refuses a marker it cannot expand, naming
+  itself. The no-TaskGraph shim forwards a payload naming the marker to the engine, because a standalone review
+  runs without one. PostToolUse correlates the spawn whichever input its payload carries: the recomposed text
+  through its authority markers, or the marker through `resolveClaudeMarkedRequest`.
 - **The marker.** `engine/src/core/review-request-marker.ts` is its one writer and reader (lint rule
   `.claude/linter/rules/inv-12-one-review-request-marker-parser.json`). The whole task must be exactly one
   canonical marker; any line claiming the token otherwise is `malformed`. `reviewRequestMarkerLicense` admits
@@ -94,9 +106,11 @@ correlator write was idempotent for one child and silent about a second.
   unless the result's own markers bind the request and its digest (`incoherentRecomposition`).
 - **Emission.** `emitRunAction` prints each licensed request's marker in place of its text under a parent in
   `Emission.reviewRequestExpanders`. Production uses `REVIEW_REQUEST_EXPANDING_HARNESSES`, the parent harnesses
-  whose spawn boundary calls the expansion. It is empty in slice 2 and gains each harness as slices 3 and 4
-  ship its expansion: a marker printed to a parent that cannot expand it would reach the child as its whole
-  task.
+  whose spawn boundary calls the expansion, derived from `REVIEW_REQUEST_EXPANSION_BOUNDARIES`: a total record
+  over `Harness` naming each harness's boundary module, or null while it has none. A test proves each named
+  module calls `expandReviewRequest`, so no harness enters the set before its boundary exists: a marker printed
+  to a parent that cannot expand it would reach the child as its whole task. Claude Code entered it with
+  slice 4.
 
 ## Consequences
 
@@ -106,6 +120,8 @@ correlator write was idempotent for one child and silent about a second.
   at capture on both harnesses, and leaves the new child's attempt untouched.
 - The marker's grammar, licence, resolution and expansion are decided once, before either harness wires it.
 - Pi's dispatch proof and the expansion observe a retry's appendix through one function.
+- A Claude Code orchestrator spawns a licensed review request with a one-line Agent call: the issued text
+  never passes through its context or its tool call, and every gate judges the text the child receives.
 
 **Negative:**
 - An attempt spawned before this change has a correlator but no claim, so it reads `unspawned`: one further
@@ -117,4 +133,12 @@ correlator write was idempotent for one child and silent about a second.
   unreadable) cannot withdraw at all.
 - A Claude spawn whose issuing run cannot be read is blocked, where before it proceeded to the correlator
   boundary: an unreadable binding registry now stops the spawn instead of deferring the question.
-- Nothing prints the marker yet; the transcription cost remains until slices 3 and 4 add expanders.
+- A Claude Code parent is printed the marker, so its expansion depends on the `validate-task-execution` hook
+  running. With the plugin's hooks disabled, or `bun` missing, the child receives the one-line marker as its
+  whole task, with no packet or read command to work from.
+- Every Claude spawn hook expands the same marker independently, so one marker spawn reads its run once per
+  hook (five times), where text costs no read.
+- The recomposition renders in the hook's process, whose parent is Claude Code, so the expanded text takes the
+  extraction-only route the printed text would have taken. A hook that ran under an announced Pi parent would
+  render the emission route instead.
+- A Pi parent is still printed the full text until slice 3 adds its expander.

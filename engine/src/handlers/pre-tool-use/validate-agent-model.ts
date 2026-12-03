@@ -41,7 +41,7 @@ import { resolveClaudeAgentDefinitionPath } from "../../utils/agent-definition";
 import { validatePiAgentDefinitionFile } from "../../utils/render-pi-agent";
 import { activeAgentDir, buildPiRoutingContext } from "../../utils/model-routing-context";
 import { piAgentDefinitionPath } from "../../core/pi-agent-directory";
-import { withBriefMarkerExpanded } from "./implementation-brief-marker";
+import { withSpawnMarkersExpanded } from "./spawn-markers";
 import { failClosedGuard } from "./pre-tool-use-input";
 
 type PiAgentDefinitionLookup =
@@ -335,5 +335,5 @@ function grandfatheredModelAuthorization(
       };
 }
 
-// A brief marker is judged as the brief it expands to, like every spawn veto.
-export default withBriefMarkerExpanded("validate-agent-model", handler);
+// A spawn marker is judged as the text it expands to, like every spawn veto.
+export default withSpawnMarkersExpanded("validate-agent-model", handler);

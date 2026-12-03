@@ -5,10 +5,11 @@
  * writes state (the execution reservation), so it first runs every read-only
  * spawn veto and reserves only when all of them admit the spawn.
  *
- * It is also the one hook that expands an implementation brief marker
- * (`implementation-brief-marker.ts`): the vetoes and the reservation judge the
- * rendered brief, and the admitted call is rewritten to carry it, so the child
- * receives exactly the bytes every gate judged.
+ * It is also the one hook that rewrites a spawn whose prompt is a spawn marker
+ * (`spawn-markers.ts`: a review request, then an implementation brief): the
+ * duplicate-spawn check, the vetoes and the reservation judge the expanded
+ * text, and the admitted call is rewritten to carry it, so the child receives
+ * exactly the bytes every gate judged.
  *
  * Before any veto or reservation it refuses a duplicate spawn (loom#258): a
  * prompt naming an issued request that already has a live, captured or
@@ -22,15 +23,14 @@ import { validateTaskExecution } from "../task-execution";
 import { claudeAgentTypeRefusal } from "../../core/model-profiles";
 import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { firstSpawnVeto, SPAWN_VETOES, type SpawnVetoEntry } from "./spawn-vetoes";
-import type { RenderTaskBrief } from "../../core/implementation-brief";
-import { expandBriefMarker, renderActiveTaskBrief } from "./implementation-brief-marker";
+import { expandSpawnMarkers, SPAWN_MARKER_EXPANDERS, type SpawnMarkerExpanders } from "./spawn-markers";
 import { claudeDuplicateSpawnRefusal, claudeRunContext } from "../../orchestration/claude-run-authority";
 
 const promptOf = (toolInput: Readonly<Record<string, unknown>>): string =>
   (toolInput.prompt as string) ?? (toolInput.task as string) ?? "";
 
-/** An admitted marker spawn proceeds with the brief as its prompt; every other result stands. */
-function rewrittenToBrief(result: HookResult, toolInput: Readonly<Record<string, unknown>>): HookResult {
+/** An admitted marker spawn proceeds with its expanded text as its prompt; every other result stands. */
+function rewrittenToExpansion(result: HookResult, toolInput: Readonly<Record<string, unknown>>): HookResult {
   return result.kind === "allow" || result.kind === "passthrough"
     ? preToolUseRewriteResult(toolInput, result.systemMessage)
     : result;
@@ -38,7 +38,7 @@ function rewrittenToBrief(result: HookResult, toolInput: Readonly<Record<string,
 
 export function createValidateTaskExecutionHandler(
   vetoes: readonly SpawnVetoEntry[] = SPAWN_VETOES,
-  render: RenderTaskBrief = renderActiveTaskBrief,
+  expanders: SpawnMarkerExpanders = SPAWN_MARKER_EXPANDERS,
 ): HookHandler {
   // Malformed hook input on a spawn-gate route: fail CLOSED. An uncaught
   // parse crash exits 1 (NON-blocking for PreToolUse), waving the Task
@@ -50,7 +50,7 @@ export function createValidateTaskExecutionHandler(
     const unresolvable = CLAUDE_SPAWN_TOOLS.has(input.tool_name) ? claudeAgentTypeRefusal(input.tool_input.subagent_type) : null;
     if (unresolvable !== null) return { kind: "block", message: `validate-task-execution: BLOCKED: ${unresolvable}` };
 
-    const expansion = expandBriefMarker(input, render);
+    const expansion = await expandSpawnMarkers(input, expanders);
     if (expansion.kind === "refused") return { kind: "block", message: `validate-task-execution: ${expansion.message}` };
     const expanded = expansion.kind === "expanded" ? expansion : null;
     const toolInput = expanded?.toolInput ?? input.tool_input;
@@ -61,7 +61,7 @@ export function createValidateTaskExecutionHandler(
     const refusal = duplicate.ok ? duplicate.value : duplicate.message;
     if (refusal !== null) return { kind: "block", message: `validate-task-execution: BLOCKED: ${refusal}` };
 
-    const veto = await firstSpawnVeto({ "spawn-request": stdin, "expanded-brief": expanded?.stdin ?? stdin }, vetoes);
+    const veto = await firstSpawnVeto({ "spawn-request": stdin, "expanded-prompt": expanded?.stdin ?? stdin }, vetoes);
     if (veto !== null) return veto;
 
     const result = await validateTaskExecution({
@@ -69,7 +69,7 @@ export function createValidateTaskExecutionHandler(
       prompt: promptOf(toolInput),
       description: (toolInput.description as string) ?? "",
     });
-    return expanded === null ? result : rewrittenToBrief(result, expanded.toolInput);
+    return expanded === null ? result : rewrittenToExpansion(result, expanded.toolInput);
   });
 }
 

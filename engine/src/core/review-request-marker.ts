@@ -26,7 +26,7 @@
  */
 import { match } from "ts-pattern";
 import { licensedAppendixKind, type RunObservedRetryAppendixKind } from "./issued-request-task";
-import type { Harness } from "./model-profiles";
+import { HARNESS_LABEL, type Harness } from "./model-profiles";
 import { canonicalRecord, parseRequestId } from "./orchestration-contract";
 import type { AgentRequestAuthority, RequestId } from "./orchestration-contract";
 
@@ -109,12 +109,30 @@ export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): Re
 }
 
 /**
- * The parent harnesses whose spawn boundary expands the marker. A harness
- * joins only once its spawn boundary calls `expandReviewRequest`: a marker
- * printed to a parent that cannot expand it would reach the child as its whole
- * task.
+ * Where each parent harness's spawn boundary expands the marker: the
+ * package-relative module whose spawn boundary calls `expandReviewRequest`, or
+ * null while that harness has none. Total over `Harness`, so a new harness is
+ * a compile error here until it decides; a test proves each named module
+ * exists and calls the expansion.
  */
-export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<Harness> = new Set<Harness>();
+export const REVIEW_REQUEST_EXPANSION_BOUNDARIES: Readonly<Record<Harness, string | null>> = Object.freeze({
+  "claude-code": "engine/src/handlers/pre-tool-use/review-request-marker.ts",
+  pi: null,
+});
+
+const isHarness = (key: string): key is Harness => Object.hasOwn(HARNESS_LABEL, key);
+
+/**
+ * The parent harnesses whose spawn boundary expands the marker, derived from
+ * `REVIEW_REQUEST_EXPANSION_BOUNDARIES`. A harness joins only once its spawn
+ * boundary calls `expandReviewRequest`: a marker printed to a parent that
+ * cannot expand it would reach the child as its whole task.
+ */
+export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<Harness> = new Set(
+  Object.keys(REVIEW_REQUEST_EXPANSION_BOUNDARIES)
+    .filter(isHarness)
+    .filter((harness) => REVIEW_REQUEST_EXPANSION_BOUNDARIES[harness] !== null),
+);
 
 /**
  * The emitted requests with each licensed request's task replaced by its

@@ -19,7 +19,7 @@ import {
   type DeclaredSkills,
 } from "../../core/agent-skills";
 import { isLoomNamespacedAgent } from "../../core/model-profiles";
-import { withBriefMarkerExpanded } from "./implementation-brief-marker";
+import { withSpawnMarkersExpanded } from "./spawn-markers";
 
 export { promptReferencesSkill } from "../../core/agent-skills";
 export type { DeclaredSkills } from "../../core/agent-skills";
@@ -154,6 +154,6 @@ const handler: HookHandler = failClosedGuard("validate-agent-skill", (input) => 
   return { kind: "allow" };
 }, orchestrating);
 
-// A brief marker is judged as the brief it expands to: the brief, not the
+// A spawn marker is judged as the text it expands to: that text, not the
 // marker, must reference the agent's skill.
-export default withBriefMarkerExpanded("validate-agent-skill", handler);
+export default withSpawnMarkersExpanded("validate-agent-skill", handler);

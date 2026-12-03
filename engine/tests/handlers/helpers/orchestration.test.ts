@@ -27,6 +27,7 @@ import { parseAgentRequestAuthority, type AgentRequestAuthority } from "../../..
 import { agentRequestAuthority } from "../../fixtures/agent-request-authority";
 import { disposeFixturePiSessions, withFixturePiSession } from "../../fixtures/pi-session";
 import { facadeParentEnvironment, parentAnnouncement, type FacadeParent } from "../../fixtures/facade-parent";
+import { claudeChildRequests, runAt } from "../../fixtures/claude-child-task";
 import { normalizeRunRoot } from "../../fixtures/emission-route-delta";
 import { fixturePiAgentDirectory } from "../../fixtures/fixture-pi-agent-directory";
 import { CURRENT_PI_CATALOG, DESKTOP_VLLM_ROUTE, type PiCatalog } from "../../../src/core/model-profiles";
@@ -1555,7 +1556,13 @@ describe("orchestration CLI", () => {
       const startedResponse = await runCli(["start", "standalone-review", "--runs-root", runsRoot, "--run", runDir],
         JSON.stringify({ kind: "all", files: null, dryRun: false }), root, {}, parent);
       expect(startedResponse.status, startedResponse.stderr).toBe(0);
-      const started = JSON.parse(startedResponse.stdout) as { kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[] };
+      type Batch = { kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[] };
+      // A Claude Code parent is printed markers; its children receive the
+      // recomposed text, read while each request is still owed.
+      const received = async (printed: Batch): Promise<Batch> => parent === "claude-code"
+        ? { ...printed, requests: await claudeChildRequests(runAt(runsRoot, "run.panel-route"), printed.requests) }
+        : printed;
+      const started = await received(JSON.parse(startedResponse.stdout) as Batch);
       const opened = openRunDirectory(runsRoot, runDir);
       if (!opened.ok) throw new Error(opened.error.message);
       const criticalTranscript = currentStandaloneCritical("README.md", "Panel route defect");
@@ -1565,7 +1572,7 @@ describe("orchestration CLI", () => {
       }
       const resumedResponse = await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root, {}, parent);
       expect(resumedResponse.status, resumedResponse.stderr).toBe(0);
-      const panel = JSON.parse(resumedResponse.stdout) as { kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[] };
+      const panel = await received(JSON.parse(resumedResponse.stdout) as Batch);
       return { root, started, panel };
     };
     const extraction = await runThroughPanel("claude-code");

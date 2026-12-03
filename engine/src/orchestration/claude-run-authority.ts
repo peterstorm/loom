@@ -38,6 +38,7 @@ import { subagentDir } from "../config";
 import { parseIssuedTaskIdentity, type TaskIdentity } from "../core/spawn-task-text";
 import { parseSessionId } from "../machine/evidence";
 import { PROSPECTIVE_SPAWN } from "../core/request-attempt";
+import type { RequestId } from "../core/orchestration-contract";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "./harness-capture-runtime";
 import { inspectRunDirectoryEntry, judgeSpawn, openRegisteredRunDirectory } from "./run-directory-handle";
 import {
@@ -48,6 +49,7 @@ import {
   readIssuedIdentities,
   readSessionRunBindings,
   resolveIssuingRun,
+  resolveRequestIssuingRun,
   type BindingResult,
   type RunLocation,
   type SessionRunBinding,
@@ -115,6 +117,45 @@ function sessionBindings(context: ClaudeRunContext): BindingResult<readonly Sess
     return failed("Claude orchestration hook payload names no session_id, so no session run binding can be read");
   }
   return readSessionRunBindings(context.bindingDirectory, context.sessionId, "claude-code");
+}
+
+/**
+ * What a Review Request Marker's id-only resolution reads for a Claude hook:
+ * the explicit `LOOM_ORCHESTRATION_*` run, and this session's bindings, read
+ * only when asked (never under an explicit run). These are the sources a
+ * marked prompt's identity resolves through, so a marker and its recomposed
+ * text name one run.
+ */
+export type ClaudeRequestRunSources = Readonly<{
+  explicit: BindingResult<RunLocation | null>;
+  bindings: () => BindingResult<readonly SessionRunBinding[]>;
+}>;
+
+export function claudeRequestRunSources(context: ClaudeRunContext): ClaudeRequestRunSources {
+  return Object.freeze({ explicit: explicitRun(context, "claude-code"), bindings: () => sessionBindings(context) });
+}
+
+/**
+ * The run and issued identity a spawn's Review Request Marker names, for a
+ * boundary that sees the marker rather than its recomposed text (Claude's
+ * PostToolUse, should its payload carry the call as the parent wrote it): the
+ * id-only arm of the Issuing Run rule (`resolveRequestIssuingRun`), then the
+ * request's issued context digest. None, several or an unreadable run fails
+ * closed, as a marked prompt's resolution does.
+ */
+export function resolveClaudeMarkedRequest(
+  context: ClaudeRunContext,
+  requestId: RequestId,
+): BindingResult<Readonly<{ run: RunLocation; identity: TaskIdentity }>> {
+  const { explicit, bindings } = claudeRequestRunSources(context);
+  const resolution = resolveRequestIssuingRun(explicit, bindings, requestId, "claude-code");
+  if (resolution.kind !== "resolved") return failed(resolution.message);
+  const issued = readIssuedIdentities(resolution.run);
+  if (!issued.ok) return issued;
+  const identity = issued.value.find((candidate) => candidate.requestId === requestId);
+  return identity === undefined
+    ? failed(`run ${resolution.run.runDirectory} issued no request ${requestId}`)
+    : ok(Object.freeze({ run: resolution.run, identity: Object.freeze({ requestId, contextDigest: identity.contextDigest }) }));
 }
 
 /**

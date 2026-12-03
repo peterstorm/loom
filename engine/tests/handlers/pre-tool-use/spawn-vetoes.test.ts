@@ -16,12 +16,12 @@ import { preI6DefaultVerificationManifest } from "../../../src/core/verification
 
 const returning = (result: HookResult, calls: string[], name: string): SpawnVetoEntry => ({
   name,
-  judges: "expanded-brief",
+  judges: "expanded-prompt",
   handler: (async () => { calls.push(name); return result; }) as HookHandler,
 });
 
-/** A spawn with no brief marker: the request and the expanded payload are one. */
-const SAME = { "spawn-request": "{}", "expanded-brief": "{}" } as const;
+// A spawn with no spawn marker: the request and the expanded payload are one.
+const SAME = { "spawn-request": "{}", "expanded-prompt": "{}" } as const;
 
 describe("firstSpawnVeto", () => {
   it("runs the sibling gates in order: phase order, template, model, skill", () => {
@@ -54,17 +54,17 @@ describe("firstSpawnVeto", () => {
     expect(calls).toEqual(["a", "b"]);
   });
 
-  it("hands each veto the payload it judges: the template gate the request, the rest the expanded brief", async () => {
+  it("hands each veto the payload it judges: the template gate the request, the rest the expanded prompt", async () => {
     expect(SPAWN_VETOES.map(({ name, judges }) => [name, judges])).toEqual([
-      ["validate-phase-order", "expanded-brief"],
+      ["validate-phase-order", "expanded-prompt"],
       ["validate-template-substitution", "spawn-request"],
-      ["validate-agent-model", "expanded-brief"],
-      ["validate-agent-skill", "expanded-brief"],
+      ["validate-agent-model", "expanded-prompt"],
+      ["validate-agent-skill", "expanded-prompt"],
     ]);
     const seen: string[] = [];
     const recording = (judges: SpawnVetoEntry["judges"]): SpawnVetoEntry =>
       ({ name: judges, judges, handler: async (stdin) => { seen.push(stdin); return { kind: "allow" }; } });
-    await firstSpawnVeto({ "spawn-request": "marker", "expanded-brief": "brief" }, [recording("expanded-brief"), recording("spawn-request")]);
+    await firstSpawnVeto({ "spawn-request": "marker", "expanded-prompt": "brief" }, [recording("expanded-prompt"), recording("spawn-request")]);
     expect(seen).toEqual(["brief", "marker"]);
   });
 
@@ -115,7 +115,7 @@ describe("validate-task-execution — no reservation behind a veto", () => {
     const statePath = stateFile();
     const before = readFileSync(statePath);
     const veto: HookResult = { kind: "block", message: "BLOCKED: Prompt doesn't reference required skill(s)." };
-    const handler = createValidateTaskExecutionHandler([{ name: "validate-agent-skill", judges: "expanded-brief", handler: async () => veto }]);
+    const handler = createValidateTaskExecutionHandler([{ name: "validate-agent-skill", judges: "expanded-prompt", handler: async () => veto }]);
     expect(await handler(spawn, [])).toEqual(veto);
     expect(readFileSync(statePath).equals(before)).toBe(true);
   });
@@ -133,7 +133,7 @@ describe("validate-task-execution — no reservation behind a veto", () => {
 
   it("reaches task-execution validation when every veto admits the spawn", async () => {
     stateFile();
-    const handler = createValidateTaskExecutionHandler([{ name: "admit", judges: "expanded-brief", handler: async () => ({ kind: "allow" }) }]);
+    const handler = createValidateTaskExecutionHandler([{ name: "admit", judges: "expanded-prompt", handler: async () => ({ kind: "allow" }) }]);
     const unbound = JSON.stringify({
       tool_name: "Agent",
       tool_input: { subagent_type: "loom:code-implementer-agent", prompt: "implement this without a binding", description: "" },

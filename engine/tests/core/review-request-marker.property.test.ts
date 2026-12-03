@@ -12,6 +12,7 @@ import {
   projectReviewRequestMarkers,
   renderReviewRequestMarker,
   REVIEW_REQUEST_EXPANDING_HARNESSES,
+  REVIEW_REQUEST_EXPANSION_BOUNDARIES,
   REVIEW_REQUEST_MARKER,
   reviewRequestMarkerLicense,
 } from "../../src/core/review-request-marker";
@@ -144,8 +145,12 @@ describe("projectReviewRequestMarkers", () => {
     }));
   });
 
-  it("names no harness whose spawn boundary does not call the expansion, so no parent is printed a marker it cannot expand", () => {
-    expect([...REVIEW_REQUEST_EXPANDING_HARNESSES]).toEqual([]);
+  it("names exactly the harnesses whose expansion boundary is declared, so no parent is printed a marker it cannot expand", () => {
+    const declared = Object.entries(REVIEW_REQUEST_EXPANSION_BOUNDARIES)
+      .filter(([, boundary]) => boundary !== null)
+      .map(([harness]) => harness);
+    expect([...REVIEW_REQUEST_EXPANDING_HARNESSES].sort()).toEqual(declared.sort());
+    expect(REVIEW_REQUEST_EXPANDING_HARNESSES.has("claude-code")).toBe(true);
   });
 });
 

@@ -314,7 +314,7 @@ describe("emitRunAction: the review request marker", () => {
     expect(printedTasks()).toEqual([renderReviewRequestMarker(authority.requestId)]);
   });
 
-  it("prints the full text to a parent that does not expand it, and to every parent while none ships its expansion", async () => {
+  it("prints the full text to a parent that does not expand it", async () => {
     claudeCodeParent();
     const authority = storedAuthority();
 
@@ -323,8 +323,16 @@ describe("emitRunAction: the review request marker", () => {
     expect(printedTasks()).toEqual([`task for ${authority.requestId}`]);
 
     stdout.length = 0;
-    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe))).toEqual({ kind: "allow" });
+    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe, new Set()))).toEqual({ kind: "allow" });
     expect(printedTasks()).toEqual([`task for ${authority.requestId}`]);
+  });
+
+  it("prints the marker to a Claude Code parent under the shipped expanders, whose PreToolUse boundary expands it", async () => {
+    claudeCodeParent();
+    const authority = storedAuthority();
+
+    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe))).toEqual({ kind: "allow" });
+    expect(printedTasks()).toEqual([renderReviewRequestMarker(authority.requestId)]);
   });
 });
 

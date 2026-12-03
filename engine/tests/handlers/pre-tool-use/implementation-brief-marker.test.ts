@@ -6,19 +6,19 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ImplementationBrief, RenderTaskBrief } from "../../../src/core/implementation-brief";
-import { expandBriefMarker, withBriefMarkerExpanded } from "../../../src/handlers/pre-tool-use/implementation-brief-marker";
+import { expandBriefMarker } from "../../../src/handlers/pre-tool-use/implementation-brief-marker";
+import { SPAWN_MARKER_EXPANDERS, withSpawnMarkersExpanded, type SpawnMarkerExpanders } from "../../../src/handlers/pre-tool-use/spawn-markers";
 import { SPAWN_VETOES } from "../../../src/handlers/pre-tool-use/spawn-vetoes";
 import validateTaskExecution, { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { hookSuccessStdout, preToolUseRewriteResult, type HookHandler, type PreToolUseInput } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
-import { satisfiedProof } from "../../fixtures/task-lifecycle";
+import { writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
 
 const MARKER = "LOOM_IMPLEMENTATION_BRIEF: T2";
 
@@ -39,19 +39,14 @@ const spawnInput = (prompt: unknown, subagentType = "loom:code-implementer-agent
 });
 
 describe("expandBriefMarker", () => {
-  it("expands an exact marker to the rendered brief, keeping every other input field", () => {
-    const input = spawnInput(MARKER);
-    const expansion = expandBriefMarker(input, rendering(brief("**Task ID:** T2\nthe brief")));
-    expect(expansion).toEqual({
-      kind: "expanded",
-      toolInput: { ...input.tool_input, prompt: "**Task ID:** T2\nthe brief" },
-      stdin: JSON.stringify({ ...input, tool_input: { ...input.tool_input, prompt: "**Task ID:** T2\nthe brief" } }),
-    });
+  it("expands an exact marker to the rendered brief", () => {
+    const expansion = expandBriefMarker(spawnInput(MARKER), rendering(brief("**Task ID:** T2\nthe brief")));
+    expect(expansion).toEqual({ kind: "expanded", prompt: "**Task ID:** T2\nthe brief" });
     expect(Object.isFrozen(expansion)).toBe(true);
   });
 
   it("accepts the marker with surrounding whitespace, as the Pi expansion does", () => {
-    expect(expandBriefMarker(spawnInput(`\n  ${MARKER}  \n`), rendering(brief("b")))).toMatchObject({ kind: "expanded", toolInput: { prompt: "b" } });
+    expect(expandBriefMarker(spawnInput(`\n  ${MARKER}  \n`), rendering(brief("b")))).toEqual({ kind: "expanded", prompt: "b" });
   });
 
   it("leaves a prompt that is not exactly one marker alone, without rendering anything", () => {
@@ -98,7 +93,10 @@ describe("expandBriefMarker", () => {
   });
 });
 
-describe("withBriefMarkerExpanded", () => {
+/** The production spawn-marker expanders with the brief rendered by `render`. */
+const briefExpanders = (render: RenderTaskBrief): SpawnMarkerExpanders => ({ ...SPAWN_MARKER_EXPANDERS, brief: render });
+
+describe("withSpawnMarkersExpanded over a brief marker", () => {
   const recording = () => {
     const seen: string[] = [];
     const handler: HookHandler = async (stdin) => { seen.push(stdin); return { kind: "allow" }; };
@@ -107,14 +105,14 @@ describe("withBriefMarkerExpanded", () => {
 
   it("hands the gate the expanded payload instead of the marker", async () => {
     const gate = recording();
-    const stdin = JSON.stringify(spawnInput(MARKER));
-    expect(await withBriefMarkerExpanded("g", gate.handler, rendering(brief("the brief")))(stdin, [])).toEqual({ kind: "allow" });
-    expect(JSON.parse(gate.seen[0]!).tool_input.prompt).toBe("the brief");
+    const input = spawnInput(MARKER);
+    expect(await withSpawnMarkersExpanded("g", gate.handler, briefExpanders(rendering(brief("the brief"))))(JSON.stringify(input), [])).toEqual({ kind: "allow" });
+    expect(gate.seen).toEqual([JSON.stringify({ ...input, tool_input: { ...input.tool_input, prompt: "the brief" } })]);
   });
 
   it("blocks, naming the gate, and never runs it when the marker cannot expand", async () => {
     const gate = recording();
-    const result = await withBriefMarkerExpanded("validate-agent-skill", gate.handler, failing("no TaskGraph"))(JSON.stringify(spawnInput(MARKER)), []);
+    const result = await withSpawnMarkersExpanded("validate-agent-skill", gate.handler, briefExpanders(failing("no TaskGraph")))(JSON.stringify(spawnInput(MARKER)), []);
     expect(result).toEqual({
       kind: "block",
       message: "validate-agent-skill: BLOCKED: the implementation brief marker for T2 cannot expand: no TaskGraph",
@@ -130,7 +128,7 @@ describe("withBriefMarkerExpanded", () => {
       "{not json",
     ]) {
       const gate = recording();
-      await withBriefMarkerExpanded("g", gate.handler, render)(stdin, []);
+      await withSpawnMarkersExpanded("g", gate.handler, briefExpanders(render))(stdin, []);
       expect(gate.seen).toEqual([stdin]);
     }
   });
@@ -156,37 +154,12 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** A protected graph in Wave 2 owing T2, whose dependency T1 passed its gate,
- *  with the plan the execute phase requires. `planContext` is T2's protected
- *  plan context, when given. */
+/** The Wave 2 graph owing T2 (`writeWaveTwoGraph`) in a scratch root this
+ *  suite removes. `planContext` is T2's protected plan context, when given. */
 function activeGraph(planContext?: string): string {
   const root = canonicalTempDir("loom-brief-marker-");
   roots.push(root);
-  mkdirSync(join(root, ".claude", "state"), { recursive: true });
-  mkdirSync(join(root, ".claude", "plans"), { recursive: true });
-  const plan = join(root, ".claude", "plans", "plan.md");
-  writeFileSync(plan, "# Plan\n");
-  const path = join(root, ".claude", "state", "active_task_graph.json");
-  writeFileSync(path, JSON.stringify({
-    current_phase: "execute", verification_manifest: preI6DefaultVerificationManifest(), current_wave: 2, phase_artifacts: {}, skipped_phases: ["plan-alignment"],
-    spec_file: null, plan_file: plan, executing_tasks: [],
-    wave_gates: {
-      "1": { impl_complete: true, tests_passed: true, reviews_complete: true, blocked: false },
-      "2": { impl_complete: false, tests_passed: null, reviews_complete: false, blocked: false },
-    },
-    tasks: [
-      {
-        id: "T1", description: "Build the seam", agent: "code-implementer-agent", wave: 1, depends_on: [],
-        file_list: ["src/seam.ts"], files_modified: ["src/seam.ts"], status: "completed", proof: satisfiedProof(["src/seam.ts"]),
-      },
-      {
-        id: "T2", description: "Use the seam", agent: "code-implementer-agent", wave: 2, depends_on: ["T1"],
-        file_list: ["src/use.ts"], status: "pending", ...(planContext === undefined ? {} : { plan_context: planContext }),
-      },
-    ],
-  }));
-  process.env.LOOM_STATE_PATH = path;
-  return path;
+  return writeWaveTwoGraph(root, planContext);
 }
 
 describe("validate-task-execution with a brief marker", () => {
@@ -195,9 +168,9 @@ describe("validate-task-execution with a brief marker", () => {
   it("runs every veto on the expanded brief and rewrites the admitted call to carry it", async () => {
     activeGraph();
     const seen: string[] = [];
-    const veto = { name: "record", judges: "expanded-brief" as const, handler: (async (stdin) => { seen.push(stdin); return { kind: "allow" }; }) as HookHandler };
+    const veto = { name: "record", judges: "expanded-prompt" as const, handler: (async (stdin) => { seen.push(stdin); return { kind: "allow" }; }) as HookHandler };
     const prompt = "**Task ID:** T2\nUse the seam";
-    const result = await createValidateTaskExecutionHandler([veto], rendering(brief(prompt)))(stdinOf(MARKER), []);
+    const result = await createValidateTaskExecutionHandler([veto], briefExpanders(rendering(brief(prompt))))(stdinOf(MARKER), []);
     expect(result).toEqual(preToolUseRewriteResult({ subagent_type: "loom:code-implementer-agent", model: "opus", description: "Implement T2", prompt }));
     expect(seen.map((stdin) => JSON.parse(stdin).tool_input.prompt)).toEqual([prompt]);
   });
@@ -206,7 +179,7 @@ describe("validate-task-execution with a brief marker", () => {
     const statePath = activeGraph();
     const before = readFileSync(statePath);
     const refusal = { kind: "block", message: "BLOCKED: Prompt doesn't reference required skill(s)." } as const;
-    const handler = createValidateTaskExecutionHandler([{ name: "skill", judges: "expanded-brief" as const, handler: async () => refusal }], rendering(brief("**Task ID:** T2")));
+    const handler = createValidateTaskExecutionHandler([{ name: "skill", judges: "expanded-prompt" as const, handler: async () => refusal }], briefExpanders(rendering(brief("**Task ID:** T2"))));
     expect(await handler(stdinOf(MARKER), [])).toEqual(refusal);
     expect(readFileSync(statePath).equals(before)).toBe(true);
   });
@@ -214,8 +187,8 @@ describe("validate-task-execution with a brief marker", () => {
   it("blocks a marker that cannot expand before any veto or reservation runs", async () => {
     const statePath = activeGraph();
     const before = readFileSync(statePath);
-    const vetoes = [{ name: "unreached", judges: "expanded-brief" as const, handler: (async () => { throw new Error("must not run"); }) as HookHandler }];
-    expect(await createValidateTaskExecutionHandler(vetoes, failing("Task T2 is completed"))(stdinOf(MARKER), [])).toEqual({
+    const vetoes = [{ name: "unreached", judges: "expanded-prompt" as const, handler: (async () => { throw new Error("must not run"); }) as HookHandler }];
+    expect(await createValidateTaskExecutionHandler(vetoes, briefExpanders(failing("Task T2 is completed")))(stdinOf(MARKER), [])).toEqual({
       kind: "block",
       message: "validate-task-execution: BLOCKED: the implementation brief marker for T2 cannot expand: Task T2 is completed",
     });
@@ -225,7 +198,7 @@ describe("validate-task-execution with a brief marker", () => {
   it("leaves a full-brief spawn as it was: judged as sent and never rewritten", async () => {
     activeGraph();
     const render: RenderTaskBrief = () => { throw new Error("must not render"); };
-    const result = await createValidateTaskExecutionHandler([], render)(stdinOf("**Task ID:** T2\nUse the seam"), []);
+    const result = await createValidateTaskExecutionHandler([], briefExpanders(render))(stdinOf("**Task ID:** T2\nUse the seam"), []);
     expect(result.kind).not.toBe("pre-tool-use-rewrite");
   });
 

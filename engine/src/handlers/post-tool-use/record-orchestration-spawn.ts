@@ -14,16 +14,28 @@
  * Which run the marker belongs to is resolved by `resolveClaudeSpawnRun`: the
  * explicit LOOM_ORCHESTRATION_* authority when set, otherwise the session run
  * binding the façade published for this Claude Code session.
+ *
+ * A spawn the parent sent as a Review Request Marker (loom#258) reaches the
+ * child as its recomposed text, through PreToolUse's `updatedInput`. Should
+ * this payload carry the call as the parent wrote it, the marker names the
+ * request by id alone, so it is resolved through the id-only arm of the same
+ * rule (`resolveClaudeMarkedRequest`) and correlated like any other: a
+ * background marker spawn holds its Request Attempt Claim from here on, not
+ * only from its stop.
  */
 
+import { match } from "ts-pattern";
 import type { HookHandler, HookResult } from "../../types";
 import {
   claudeRunContext,
   recordClaudeSpawnCorrelator,
+  resolveClaudeMarkedRequest,
   resolveClaudeSpawnRun,
+  type ClaudeRunContext,
 } from "../../orchestration/claude-run-authority";
-import { explicitRun } from "../../orchestration/session-run-bindings";
-import { parseIssuedTaskIdentity } from "../../core/spawn-task-text";
+import { explicitRun, failed, ok, type BindingResult, type RunLocation } from "../../orchestration/session-run-bindings";
+import { parseReviewRequestMarker } from "../../core/review-request-marker";
+import { parseIssuedTaskIdentity, type TaskIdentity } from "../../core/spawn-task-text";
 import { subagentDir } from "../../config";
 import { stripNamespace } from "../../utils/strip-namespace";
 
@@ -62,18 +74,17 @@ export async function recordClaudeSpawnCorrelation(
   const prompt = typeof toolInput?.["prompt"] === "string"
     ? toolInput["prompt"]
     : typeof toolInput?.["task"] === "string" ? toolInput["task"] : "";
-  const identity = parseIssuedTaskIdentity(prompt);
   const context = claudeRunContext(input?.session_id, process.env, bindingDirectory);
+  const claimed = claimedRequest(context, prompt);
+  if (!claimed.ok) return { kind: "error", message: claimed.message };
   // PostToolUse is global. A call without engine markers is unrelated legacy
   // work and must not be claimed by any run — but half an explicit authority
   // is still a fault, whatever the prompt carries.
-  if (identity.kind === "unbound") {
+  if (claimed.value === null) {
     const explicit = explicitRun(context, "claude-code");
     return explicit.ok ? { kind: "passthrough" } : { kind: "error", message: explicit.message };
   }
-  if (identity.kind === "malformed") return { kind: "error", message: `Claude orchestration prompt ${identity.reason}` };
-  const run = resolveClaudeSpawnRun(context, identity);
-  if (!run.ok) return { kind: "error", message: run.message };
+  const { run, identity } = claimed.value;
 
   const rawRole = toolInput?.["subagent_type"] ?? toolInput?.["agent"];
   const role = typeof rawRole === "string" ? stripNamespace(rawRole) : "";
@@ -83,12 +94,40 @@ export async function recordClaudeSpawnCorrelation(
     return { kind: "error", message: `Claude orchestration spawn must return exactly one native agent id; observed ${nativeIds.length}` };
   }
 
-  const recorded = await recordClaudeSpawnCorrelator(run.value, {
+  const recorded = await recordClaudeSpawnCorrelator(run, {
     identity,
     role,
     nativeId: nativeIds[0],
   });
   return recorded.ok ? { kind: "allow" } : { kind: "error", message: recorded.message };
+}
+
+/** The issued request a spawn claims and the run that issued it; null when it claims none. */
+type ClaimedRequest = BindingResult<Readonly<{ run: RunLocation; identity: TaskIdentity }> | null>;
+
+/**
+ * The issued request a spawn's prompt claims, and the run that issued it, or
+ * null when it claims none: its authority markers (the text the engine
+ * issued, or a marker's recomposition), else its Review Request Marker (the
+ * call as the parent wrote it). Malformed markers of either kind, and a claim
+ * no run can be resolved for, fail closed.
+ */
+function claimedRequest(
+  context: ClaudeRunContext,
+  prompt: string,
+): ClaimedRequest {
+  const identity = parseIssuedTaskIdentity(prompt);
+  if (identity.kind === "malformed") return failed(`Claude orchestration prompt ${identity.reason}`);
+  if (identity.kind === "bound") {
+    const run = resolveClaudeSpawnRun(context, identity);
+    return run.ok ? ok(Object.freeze({ run: run.value, identity })) : run;
+  }
+  return match(parseReviewRequestMarker(prompt))
+    .returnType<ClaimedRequest>()
+    .with({ kind: "none" }, () => ok(null))
+    .with({ kind: "malformed" }, ({ reason }) => failed(`Claude orchestration prompt: ${reason}`))
+    .with({ kind: "marker" }, ({ requestId }) => resolveClaudeMarkedRequest(context, requestId))
+    .exhaustive();
 }
 
 const handler: HookHandler = async (stdin) => {

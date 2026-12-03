@@ -5,8 +5,7 @@
  */
 
 import { afterAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { rmSync } from "node:fs";
 import fc from "fast-check";
 import {
   FAIL_CLOSED_GUARDS,
@@ -23,10 +22,11 @@ import validateAgentSkill from "../../../src/handlers/pre-tool-use/validate-agen
 import validatePhaseOrder from "../../../src/handlers/pre-tool-use/validate-phase-order";
 import validateTaskExecution from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import validateTemplateSubstitution from "../../../src/handlers/pre-tool-use/validate-template-substitution";
-import { SUBAGENT_DIR, TASK_GRAPH_PATH } from "../../../src/config";
+import { SUBAGENT_DIR } from "../../../src/config";
 import { bindMachineAgent, ledgerPath, machineBindingPath, unbindMachineAgent } from "../../../src/machine/ledger";
 import type { HookHandler, HookResult } from "../../../src/types";
 import { notAJsonObject } from "../../fixtures/json-wire";
+import { whileOrchestrating } from "../../fixtures/orchestration-armed";
 import { agentIdOf, agentTypeOf, sessionIdOf } from "../../fixtures/machine-identities";
 import { inMemorySessionRegistry } from "../../machine/fake-session-registry";
 
@@ -188,20 +188,6 @@ describe("failClosedGuard", () => {
 });
 
 describe("a wrong-shaped PreToolUse payload takes each guard's malformed-input direction", () => {
-  /** `handler` run while a TaskGraph exists, so a guard armed by orchestration is armed. */
-  const whileOrchestrating = (handler: HookHandler): HookHandler => async (stdin, args) => {
-    const created = !existsSync(TASK_GRAPH_PATH);
-    if (created) {
-      mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-      writeFileSync(TASK_GRAPH_PATH, "{}");
-    }
-    try {
-      return await handler(stdin, args);
-    } finally {
-      if (created) rmSync(TASK_GRAPH_PATH, { force: true });
-    }
-  };
-
   /** Every fail-closed guard's production handler, each armed. */
   const failClosed: Readonly<Record<FailClosedGuard, HookHandler>> = {
     "block-direct-edits": blockDirectEdits,

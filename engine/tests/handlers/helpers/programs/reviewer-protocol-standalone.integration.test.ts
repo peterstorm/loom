@@ -36,6 +36,7 @@ import { LOCAL_PI_BINDING } from "../../../fixtures/local-pi-binding";
 import { REVIEWER_EXTRACTION_RETRY_INSTRUCTION, reviewerRetryInstruction } from "../../../../src/core/reviewer-retry";
 import { expectParentIndependentIssuance, normalizeRunRoot, withoutEmissionRouteDelta } from "../../../fixtures/emission-route-delta";
 import { value } from "../../../fixtures/parse-result";
+import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
 
 const packageRoot = fileURLToPath(new URL("../../../../../", import.meta.url));
 const cli = fileURLToPath(new URL("../../../../src/cli.ts", import.meta.url));
@@ -380,7 +381,9 @@ describe("the issued emission route on the standalone program path (T6)", () => 
       const p = project();
       const initial = await runCli(p.root, ["start", "standalone-review", "--runs-root", p.runsRoot, "--run", "run.route"],
         JSON.stringify({ kind: "all", files: p.scope, dryRun: false }), parent);
-      return { p, requests: initial.requests! };
+      // A Claude Code parent is printed markers; its children receive the recomposed text.
+      const requests = parent === "claude-code" ? await claudeChildRequests(runAt(p.runsRoot, "run.route"), initial.requests!) : initial.requests!;
+      return { p, requests };
     });
     const extraction = await startRun("claude-code");
     const emission = await startRun("pi");

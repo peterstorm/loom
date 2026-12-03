@@ -19,6 +19,7 @@ import { type PreparedStandaloneSuccessor } from "../../../../src/core/standalon
 import { REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../../../src/core/reviewer-contract";
 import type { StandaloneReviewerPayloadV3 } from "../../../../src/core/standalone-lineage-contract";
 import { value } from "../../../fixtures/parse-result";
+import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
 
 const cli = fileURLToPath(new URL("../../../../src/cli.ts", import.meta.url));
 const roots: string[] = [];
@@ -114,7 +115,11 @@ function input(p: Awaited<ReturnType<typeof policy>>) {
 }
 async function successor(root: string, run: string, p: Awaited<ReturnType<typeof policy>>, f: Awaited<ReturnType<typeof predecessor>>,
   parent: FacadeParent = "pi") {
-  const started = await command(root, ["start", "standalone-review", ...flags(root, run)], json(input(p)), parent);
+  const printed = await command(root, ["start", "standalone-review", ...flags(root, run)], json(input(p)), parent);
+  // A Claude Code parent is printed markers; its children receive the recomposed text.
+  const started = parent === "claude-code"
+    ? { ...printed, requests: await claudeChildRequests(runAt(join(root, "runs"), run), printed.requests) }
+    : printed;
   expect(started.requests.map(row => row.authority.role)).toEqual(["code-reviewer", "type-design-analyzer"]);
   const handle = value(f.handles.openRegisteredRunDirectory(join(root, "runs"), run));
   const registration = value(f.helpers.parseRegistration(value(handle.readProgramRegistration())));

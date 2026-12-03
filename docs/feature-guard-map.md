@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 663 src files / ~182.9k lines TS; `engine/tests/` holds 1028 TS files / ~285.0k lines (fixtures and helpers included), of which 895 test files are executed (871 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 666 src files / ~183.1k lines TS; `engine/tests/` holds 1032 TS files / ~285.7k lines (fixtures and helpers included), of which 896 test files are executed (872 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 14.2k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
@@ -175,13 +175,15 @@ Fail-closed on crash.
 
 ### 4.2 The spawn gates (PreToolUse on `Task|Agent|subagent`)
 
-All five are fail-closed. Active only while a State File exists.
+All five are fail-closed. Active only while a State File exists, with one exception: without one,
+`validate-task-execution`'s shim still forwards any payload that names a spawn marker, because a
+standalone review spawns its review requests with no State File at all.
 
 | Gate | Mechanism | Why it exists |
 |---|---|---|
 | `validate-phase-order` | Phase sequencing: refuses a phase agent whose prerequisite phase is incomplete; refuses decompose until the plan design review is accepted for the **plan's current bytes** (digest via the `ArtifactProbe.sha256` port) or skipped | Order is authority: a phase completed out of order forges every later artifact's premise |
-| `validate-task-execution` | Expands the implementation brief marker, checks Wave order + dependency order + path ownership, reclaims only policy-eligible reservations, writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
-| `validate-template-substitution` | Refuses a parent-assembled prompt still holding an unfilled **Loom template variable**: a `{name}` whose name one of `commands/templates/*.md` declares (`LOOM_TEMPLATE_VARIABLES` in `engine/src/core/validate-template-substitution.ts`, pinned to that corpus by a test). Any other `{word}` (a key pattern `ab:outcome:{incidentId}`, a URL or path template, JSX) is the prompt's own text. A brief marker is judged as the request: the marker must render, and the engine-rendered brief is not re-judged, because the renderer proved its template filled before splicing in protected Task, plan, Spec and rule text. In `validate-task-execution`'s veto composition this gate therefore receives the request, not the expanded brief; on Pi the admission is told which tasks are briefs it just rendered. Operator notes, the parent's only text in a brief, are checked at parse | An unsubstituted variable means the parent skipped protocol assembly — the child would act on a half-specified prompt. Protected text the engine rendered is not a variable anyone forgot to fill, and refusing it made the Task undispatchable, since protected plan context has no operator edit path |
+| `validate-task-execution` | Expands every spawn marker (a review request, then an implementation brief) and rewrites the call to carry the expanded text, refuses a duplicate spawn of an issued request, checks Wave order + dependency order + path ownership, reclaims only policy-eligible reservations, writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
+| `validate-template-substitution` | Refuses a parent-assembled prompt still holding an unfilled **Loom template variable**: a `{name}` whose name one of `commands/templates/*.md` declares (`LOOM_TEMPLATE_VARIABLES` in `engine/src/core/validate-template-substitution.ts`, pinned to that corpus by a test). Any other `{word}` (a key pattern `ab:outcome:{incidentId}`, a URL or path template, JSX) is the prompt's own text. A spawn marker (an implementation brief or a review request) is judged as the request: the marker must expand, and the engine-composed text is not re-judged, because the renderer proved its template filled before splicing in protected Task, plan, Spec and rule text. In `validate-task-execution`'s veto composition this gate therefore receives the request, not the expanded prompt; on Pi the admission is told which tasks are briefs it just rendered. Operator notes, the parent's only text in a brief, are checked at parse | An unsubstituted variable means the parent skipped protocol assembly — the child would act on a half-specified prompt. Protected text the engine rendered is not a variable anyone forgot to fill, and refusing it made the Task undispatchable, since protected plan context has no operator edit path |
 | `validate-agent-model` | Model must match the Agent's LLM Profile | Model choice is policy, not improvisation; also blocks silently inheriting the (expensive) orchestrator model |
 | `validate-agent-skill` | Prompt must name the agent's required Skill | Skill preload is part of the agent's contract |
 
@@ -192,6 +194,18 @@ it, and returns it as the call's `updatedInput`. Sibling gates expand the marker
 themselves, because hooks on one matcher see only the original input. *Why:* the
 parent model never authors the Task's prompt — the engine does, from protected state,
 so scope and duties cannot drift between what was authorized and what the child reads.
+
+**The review request marker (loom#258, ADR-0119).** Under a Claude Code parent the façade
+prints a licensed review request as `LOOM_REVIEW_REQUEST: <request-id>`, and the orchestrator
+spawns it with that one line. Every gate expands it through the one spawn-marker composition
+(`engine/src/handlers/pre-tool-use/spawn-markers.ts`; the review request first, then a brief
+marker): the request's issued text is recomposed from the run that issued it, and every
+gate, the duplicate-spawn check and the reservation judge that text. `validate-task-execution`
+returns it as `updatedInput`. A marker that is malformed, unknown to this session, ambiguous,
+unresolvable, unsettled, a duplicate, spawned as another agent, unlicensed or incoherent is
+blocked with its own reason. *Why:* the issued text never passes through the parent's context,
+so it cannot be transcribed wrongly, and a second spawn of an attempt is refused before a
+second child exists.
 
 **Phase placement by identity (#223).** The phase gate's `detectPhase` used to fall back
 to regexes over the spawn prompt for any agent type it did not know — a general-purpose
@@ -1031,8 +1045,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **895 executed test files / ~285.0k lines** — 871 under `engine/tests/` (1028 TS files there
-  including fixtures and helpers; core 352 test files, handlers 197, pi 52,
+- **896 executed test files / ~285.7k lines** — 872 under `engine/tests/` (1032 TS files there
+  including fixtures and helpers; core 352 test files, handlers 198, pi 52,
   linter 47, orchestration 41, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).

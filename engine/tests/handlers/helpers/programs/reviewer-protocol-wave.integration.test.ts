@@ -50,6 +50,7 @@ import { git as gitWithEnvironment, PINNED_COMMIT_DATES } from "../../../fixture
 import { facadeParentEnvironment, type FacadeParent } from "../../../fixtures/facade-parent";
 import { expectParentIndependentIssuance, withoutEmissionRouteDelta } from "../../../fixtures/emission-route-delta";
 import { value } from "../../../fixtures/parse-result";
+import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
 import { parseSpec } from "../../../../src/core/parse-spec";
 import { parseTaskReopeningArgs, reopenImplementedTasks } from "../../../../src/core/task-reopening";
 import { successionPredecessorOf } from "../../../../src/core/wave-gate-registration";
@@ -1540,7 +1541,9 @@ describe("the issued emission route on the Wave program path (T6)", () => {
     const startRun = async (parent: FacadeParent) => {
       const p = project();
       const { action, handle } = await start(p, "run.route", parent);
-      return { p, handle, requests: action.requests! };
+      // A Claude Code parent is printed markers; its children receive the recomposed text.
+      const requests = parent === "claude-code" ? await claudeChildRequests(runAt(p.runsRoot, "run.route"), action.requests!) : action.requests!;
+      return { p, handle, requests };
     };
     // The route is decided by the parent harness alone: the same Wave started
     // from Claude Code (extraction-only) and from Pi (emission).
