@@ -291,6 +291,8 @@ Run:
 
 If reload is unavailable or fails, fully exit and restart Pi, preserving the session. Then retry the exact idempotent orchestration command. Do not remove newly valid fields, edit the TaskGraph, or recreate a Run Directory.
 
+A subagent result beginning `Loom refused N of M children of this batch before launch: checkout moved` is the same skew, caught while a batch was in flight. Loom refuses every child that has not started yet, rather than starting it on another engine than its batch was admitted under. Those children stay retriable. Run `/reload`, then run the `adopt-engine-revision` command the message names if the TaskGraph is pinned, then dispatch the refused children again ([ADR-0121](adr/ADR-0121-a-pi-batch-dispatches-only-at-its-admission-revision.md)).
+
 ### State or Wave operation is blocked
 
 Use canonical status and resume the registered program:

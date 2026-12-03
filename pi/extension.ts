@@ -89,9 +89,11 @@ import { grantWriteScope, sweepExpiredPiWriteGrants } from "./write-grant";
 import {
   captureLoomRuntimeIdentity,
   loadedRuntimeCompatibility,
+  observeLoomCheckout,
   PI_EXTENSION_RUNTIME_REVISION_ENV,
   PI_EXTENSION_RUNTIME_ROOT_ENV,
 } from "../engine/src/runtime-compatibility";
+import { engineRevisionOf } from "../engine/src/core/engine-revision-pin";
 import {
   LOOM_INTERACTIVE_SUBAGENT_TOOL,
   registerInteractiveSubagentTool,
@@ -122,6 +124,7 @@ import { piBashAuthorityDecision } from "./subagent-authority-gate";
 import { currentPiProcessMarker, markPiParentEnvironment, unmarkedSubagentLaunchNotice } from "./subagent-process";
 import {
   registerPiEmissionLaunchBridge,
+  type PiCheckoutObserver,
   type PiSubagentLaunchEventBus,
 } from "./emission-launch-bridge";
 import {
@@ -141,6 +144,11 @@ const PACKAGE_ROOT = installedLoomPackageRoot(dirname(dirname(fileURLToPath(impo
 // hash the checkout again before mutation; a changed checkout therefore cannot
 // write a schema this in-memory runtime may not parse.
 const LOADED_RUNTIME_IDENTITY = captureLoomRuntimeIdentity(PACKAGE_ROOT);
+// The Admission Revision of every batch this process admits: the spawn guard
+// admits a batch only while the checkout hashes to the loaded revision.
+const LOADED_ENGINE_REVISION = engineRevisionOf(LOADED_RUNTIME_IDENTITY.revision);
+/** The checkout a child about to start would load, as the dispatch guard observes it. */
+const observePackageCheckout: PiCheckoutObserver = () => observeLoomCheckout(PACKAGE_ROOT);
 // Resource materialization remains process-scoped: one loaded extension owns
 // one content-addressed cache. Spawn-facing agent discovery is session setup
 // state instead and is sampled inside the extension factory below.
@@ -252,6 +260,7 @@ export default function (
   pi: ExtensionAPI,
   startupSweepSource: PiStartupSweepSource = productionPiStartupSweeps,
   qualifyIssuedRoute: PiIssuedReviewRouteQualifier = qualifyPiIssuedReviewRequest,
+  observeCheckout: PiCheckoutObserver = observePackageCheckout,
 ) {
   assertAnchoredFilesystemPlatformSupported();
   // Resolved when the factory starts, not at module import: the Pi session
@@ -277,6 +286,7 @@ export default function (
   publishLoomReviewAuthorityBridge(globalThis, { verify: reviewWitnesses.verify });
   const emissionLaunchBridge = registerPiEmissionLaunchBridge(
     pi.events as unknown as PiSubagentLaunchEventBus | undefined,
+    observeCheckout,
   );
 
   // ─── Resource Discovery ───────────────────────────────────────────────
@@ -535,7 +545,7 @@ export default function (
           emissionLaunchBridge,
           reviewWitnesses,
           durableClaimReleases: piDurableClaimReleasePorts,
-          runtimeRevision: LOADED_RUNTIME_IDENTITY.revision,
+          admissionRevision: LOADED_ENGINE_REVISION,
           graphExists: pathExistsFailClosed,
           enterGuard: (guard) => { currentGuard = guard; },
         });

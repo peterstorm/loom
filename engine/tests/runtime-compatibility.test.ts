@@ -8,12 +8,14 @@ import { piRuntimeHandshakeRequired } from "../src/handler-routes";
 import {
   captureLoomRuntimeIdentity,
   loadedRuntimeCompatibility,
+  observeLoomCheckout,
   PI_EXTENSION_RUNTIME_REVISION_ENV,
   PI_EXTENSION_RUNTIME_ROOT_ENV,
   piCliMutationCompatibility,
   runtimeRevisionFromEntries,
 } from "../src/runtime-compatibility";
 import { StateManager } from "../src/state-manager";
+import { engineRevisionOf } from "../src/core/engine-revision-pin";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const CLI = join(ROOT, "engine", "src", "cli.ts");
@@ -22,6 +24,20 @@ const cleanup: string[] = [];
 afterEach(() => {
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
+
+/** A temporary package root holding one file of each kind the runtime identity hashes. */
+const minimalCheckout = (): string => {
+  const root = canonicalTempDir("loom-runtime-identity-");
+  cleanup.push(root);
+  mkdirSync(join(root, "engine", "src"), { recursive: true });
+  mkdirSync(join(root, "pi"), { recursive: true });
+  writeFileSync(join(root, "engine", "src", "state-manager.ts"), "export const schema = 1;\n");
+  writeFileSync(join(root, "pi", "extension.ts"), "export default () => {};\n");
+  writeFileSync(join(root, "package.json"), "{}\n");
+  writeFileSync(join(root, "engine", "package.json"), "{}\n");
+  writeFileSync(join(root, "engine", "bun.lock"), "lock-v1\n");
+  return root;
+};
 
 describe("Loom runtime revision", () => {
   it("content-addresses paths and bytes independently of input order", () => {
@@ -44,15 +60,7 @@ describe("Loom runtime revision", () => {
   });
 
   it("captures engine/Pi source drift without a manually bumped version", () => {
-    const root = canonicalTempDir("loom-runtime-identity-");
-    cleanup.push(root);
-    mkdirSync(join(root, "engine", "src"), { recursive: true });
-    mkdirSync(join(root, "pi"), { recursive: true });
-    writeFileSync(join(root, "engine", "src", "state-manager.ts"), "export const schema = 1;\n");
-    writeFileSync(join(root, "pi", "extension.ts"), "export default () => {};\n");
-    writeFileSync(join(root, "package.json"), "{}\n");
-    writeFileSync(join(root, "engine", "package.json"), "{}\n");
-    writeFileSync(join(root, "engine", "bun.lock"), "lock-v1\n");
+    const root = minimalCheckout();
 
     const before = captureLoomRuntimeIdentity(root);
     writeFileSync(join(root, "engine", "src", "state-manager.ts"), "export const schema = 2;\n");
@@ -79,6 +87,43 @@ describe("Loom runtime revision", () => {
       [PI_EXTENSION_RUNTIME_ROOT_ENV]: current.packageRoot,
       [PI_EXTENSION_RUNTIME_REVISION_ENV]: current.revision,
     }, current)).toEqual({ ok: true });
+  });
+});
+
+/**
+ * loom#226: the dispatch guard's one read of the checkout. It hashes exactly
+ * what `captureLoomRuntimeIdentity` hashes, so a child is admitted only at the
+ * revision a process loading the checkout now would run, and a checkout it
+ * cannot hash is reported, never thrown, so the guard refuses instead of
+ * crashing the launcher's resolve handshake.
+ */
+describe("observeLoomCheckout", () => {
+  it("observes the revision the runtime identity captures, as an Engine Revision", () => {
+    const root = minimalCheckout();
+    expect(observeLoomCheckout(root)).toEqual({
+      kind: "observed",
+      revision: engineRevisionOf(captureLoomRuntimeIdentity(root).revision),
+    });
+  });
+
+  it("observes a move: a changed hashed file changes the observed revision", () => {
+    const root = minimalCheckout();
+    const before = observeLoomCheckout(root);
+    writeFileSync(join(root, "engine", "src", "state-manager.ts"), "export const schema = 2;\n");
+    const after = observeLoomCheckout(root);
+    expect(before.kind).toBe("observed");
+    expect(after.kind).toBe("observed");
+    if (before.kind !== "observed" || after.kind !== "observed") return;
+    expect(after.revision).not.toBe(before.revision);
+  });
+
+  it("reports a checkout it cannot hash as unreadable with its cause, without throwing", () => {
+    const root = join(canonicalTempDir("loom-observe-checkout-gone-"), "missing-root");
+    cleanup.push(root);
+    const observation = observeLoomCheckout(root);
+    expect(observation.kind).toBe("unreadable");
+    if (observation.kind !== "unreadable") return;
+    expect(observation.cause.length).toBeGreaterThan(0);
   });
 });
 

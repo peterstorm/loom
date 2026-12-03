@@ -2,19 +2,24 @@
  * The installed-launcher port as the emission suites fake it: a plain
  * synchronous event bus standing in for `pi.events`, a fake ExtensionAPI with
  * no event bus, the launcher's v2 capability advertisement, the admitted
- * launch expectation and resolve envelope the parent bridge
- * (`pi/emission-launch-bridge.ts`) exchanges with it, and the directive that
+ * launch (`FixtureLaunch`) and resolve envelope the parent bridge
+ * (`pi/emission-launch-bridge.ts`) exchanges with it, the batch admission and
+ * checkout observer it stages and judges children by, and the directive that
  * exact handshake mints (`issuedLaunchDirective`).
  */
 
 import { resolve } from "node:path";
 import { renderEmissionDescriptor } from "../../src/core/issued-emission-capability";
+import { engineRevisionOf } from "../../src/core/engine-revision-pin";
+import type { PiSubagentLaunchSlot } from "../../src/core/pi-launch-slot";
+import type { EngineRevision } from "../../src/types";
 import {
   LOOM_SUBAGENT_LAUNCH_CHANNEL,
   registerPiEmissionLaunchBridge,
+  type PiCheckoutObserver,
   type PiEmissionLaunchExpectation,
+  type PiLaunchBatchAdmission,
   type PiSubagentLaunchReply,
-  type PiSubagentLaunchSlot,
 } from "../../../pi/emission-launch-bridge";
 import {
   contextDigestOf,
@@ -78,12 +83,39 @@ export const advertiseInstalledLaunchPort = (events: SynchronousEventBus): (() =
     }
   });
 
+/** The Admission Revision every fixture batch is staged at. */
+export const FIXTURE_ADMISSION_REVISION: EngineRevision = engineRevisionOf(`sha256:${"e".repeat(64)}`);
+
+/** A checkout that hashes to `revision` at every child dispatch. */
+export const checkoutAt = (revision: EngineRevision): PiCheckoutObserver =>
+  () => Object.freeze({ kind: "observed" as const, revision });
+
+/** A checkout that never moves from the fixture Admission Revision. */
+export const steadyCheckout: PiCheckoutObserver = checkoutAt(FIXTURE_ADMISSION_REVISION);
+
+/** The identity of the batch a fixture launch belongs to. */
+type FixtureBatchIdentity = Readonly<{ sessionId: string; toolCallId: string }>;
+
+/**
+ * A fixture launch: the expectation the bridge stages, beside the identity of
+ * the batch it belongs to. The bridge takes that identity once, from the
+ * batch's admission (`admissionOf`), and the launcher's resolve envelope
+ * carries it (`launchResolveEnvelope`); the staged expectation reads none.
+ */
+export type FixtureLaunch = PiEmissionLaunchExpectation & FixtureBatchIdentity;
+
+/** The admission of the batch `launch` belongs to. */
+export const admissionOf = (
+  launch: FixtureBatchIdentity,
+  admittedAt: EngineRevision = FIXTURE_ADMISSION_REVISION,
+): PiLaunchBatchAdmission => Object.freeze({ sessionId: launch.sessionId, toolCallId: launch.toolCallId, admittedAt });
+
 export const bridgeLaunchExpectation = (
   cell: RegistryCell,
   toolCallId: string,
   slot: PiSubagentLaunchSlot,
   task?: string,
-): PiEmissionLaunchExpectation => {
+): FixtureLaunch => {
   const binding = mintedBindingFor(cell, `req-installed-launch-${toolCallId.replace(/[^a-z0-9-]/g, "-")}`);
   const contextDigest = contextDigestOf(`installed-launch:${toolCallId}:${slot.kind}:${slot.index}`);
   return Object.freeze({
@@ -102,12 +134,11 @@ export const bridgeLaunchExpectation = (
         model: "glm-5.3-flash-spark-tp2-v14",
       }),
     }),
-    revision: "sha256:installed-launch-runtime",
   });
 };
 
 export const launchResolveEnvelope = (
-  launch: PiEmissionLaunchExpectation,
+  launch: FixtureLaunch,
   overrides: Readonly<Record<string, unknown>> = {},
 ): Record<string, unknown> => {
   const replies: unknown[] = [];
@@ -135,13 +166,18 @@ export const launchResolveEnvelope = (
  * handshake: a fresh bridge over a bus advertising the installed launch port,
  * the launch staged, and its exact resolve envelope answered. Throws unless
  * staging succeeded and the bridge answered with exactly one emission-rpc
- * directive — the verifier tests read only what differs per test.
+ * directive — the verifier tests read only what differs per test. The batch
+ * is admitted at `admittedAt`, the revision the directive's readiness check
+ * expects the child to report, over a checkout that has not moved from it.
  */
-export const issuedLaunchDirective = (launch: PiEmissionLaunchExpectation): PiEmissionRpcDirective => {
+export const issuedLaunchDirective = (
+  launch: FixtureLaunch,
+  admittedAt: EngineRevision = FIXTURE_ADMISSION_REVISION,
+): PiEmissionRpcDirective => {
   const bus = new SynchronousEventBus();
   advertiseInstalledLaunchPort(bus);
-  const bridge = registerPiEmissionLaunchBridge(bus);
-  const staged = bridge.stage([launch]);
+  const bridge = registerPiEmissionLaunchBridge(bus, checkoutAt(admittedAt));
+  const staged = bridge.stage(admissionOf(launch, admittedAt), [launch]);
   if (!staged.ok) throw new Error(`the bridge refused to stage ${launch.toolCallId}: ${staged.reason}`);
   const replies: PiSubagentLaunchReply[] = [];
   bus.emit(LOOM_SUBAGENT_LAUNCH_CHANNEL, launchResolveEnvelope(launch, {

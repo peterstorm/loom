@@ -1,8 +1,9 @@
 # ADR-0115: A pinned TaskGraph runs its materialized engine
 
 ## Status
-Accepted (2026-12-01) for Claude Code. Pi is left open; see Open questions. Extends the engine revision pin
-(loom#198, Cause 4; #205), which has no ADR of its own. Amended by
+Accepted (2026-12-01) for Claude Code. Amended by ADR-0121, which settles Pi by refusing a checkout move rather than
+pinning Pi children; see Open questions. Extends the engine revision pin (loom#198, Cause 4; #205), which has no ADR
+of its own. Amended by
 [ADR-0116](ADR-0116-a-declared-working-directory-is-resolved-once-before-its-taskgraph-is-located.md) (2026-12-02):
 the strict no-follow rule did misfire in production, on a spawn's declared working directory, which is now resolved
 once before its TaskGraph is located.
@@ -170,11 +171,26 @@ The effect: a pull in the plugin checkout reaches only new orchestrations, and t
   - or a Pi install that loads Loom from the store rather than from the checkout.
 
   Both are a change in how Loom is installed under Pi, which is the user's decision.
+
+  **Decided (2026-12-02): refuse on a move; pinning Pi children is declined for now.** The user chose not to change
+  how Pi loads Loom: children keep loading the checkout, Loom does not load from the store, and the subagent
+  extension does not change. Both pinning routes above change the Pi install, and the extension's runtime handshake
+  binds its own package root, so the parent and every child would have to agree on one store copy. Instead,
+  ADR-0121 enforces "one run, one revision" at the engine: every child of a Pi batch is judged at dispatch against
+  the batch's Admission Revision. On a move, the child and every later child of the batch are refused before launch
+  with one named Checkout Move, and their attempts and issued requests stay retriable. Pinning Pi children remains
+  open as a later install change; ADR-0121 does not close it off.
 - **Markdown that Claude Code reads from the plugin path.** Agents, skills, commands and the hook manifest are read
   by Claude Code from the plugin checkout, not by the engine. A pinned run therefore mixes the pinned engine with the
   checkout's current agent and skill text. The engine's own reads of `agents/`, `rules/` and `skills/` come from its
   copy. Pinning the markdown too would mean pointing the plugin path itself at a revision, which is the user's
   install choice.
+
+  **Decided (2026-12-02): the plugin path stays on the live checkout, and the mixed-revision limit is accepted.**
+  Claude Code keeps reading agents, skills, commands and the hook manifest from the checkout. A pinned run can
+  therefore pair its pinned engine with newer markdown until it adopts. The engine's own judgements (rosters,
+  contracts, the agent catalog it parses) still come from its copy, so a markdown change cannot move what the engine
+  enforces. It can only change the prose a model reads. Adopting the running engine realigns the two.
 - **A session pointer that names another repository.** A hook resolves its graph from the session pointer named by
   its stdin. The launcher reads only the environment and the working directory, because reading stdin first would
   take it from whichever engine runs. When the two name different graphs, the launcher may choose the wrong copy.

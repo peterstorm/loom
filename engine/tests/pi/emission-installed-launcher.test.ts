@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { installedPiAgentDirectory } from "../fixtures/installed-pi-agent-directory";
 import { captureLoomRuntimeIdentity } from "../../src/runtime-compatibility";
+import { engineRevisionOf } from "../../src/core/engine-revision-pin";
+import type { PiCheckoutObserver } from "../../../pi/emission-launch-bridge";
 import { renderPiAgentDefinition } from "../../src/utils/render-pi-agent";
 import { emissionToolPrimaryInstruction, projectEmissionTaskText } from "../../src/core/issued-emission-capability";
 import { issueEmissionBinding } from "../../src/core/emission-tool";
@@ -26,10 +28,9 @@ import loomPiExtension from "../../../pi/extension";
 import {
   LOOM_SUBAGENT_LAUNCH_CHANNEL,
   registerPiEmissionLaunchBridge,
-  type PiEmissionLaunchExpectation,
   type PiSubagentLaunchEventBus,
-  type PiSubagentLaunchSlot,
 } from "../../../pi/emission-launch-bridge";
+import type { PiSubagentLaunchSlot } from "../../src/core/pi-launch-slot";
 import { LOOM_EMISSION_BINDING_ENV } from "../../../pi/emission-tool";
 import type { PiIssuedReviewRouteQualifier } from "../../../pi/review-run-authority";
 import { buildReviewerContextPacket, encodeByteSection } from "../../src/core/context-packets";
@@ -45,7 +46,15 @@ import { withEnvOverlay } from "../fixtures/env-overlay";
 import { fixtureSession, withFixturePiSession } from "../fixtures/pi-session";
 import { recordOf, repoRoot, withProcessState } from "../fixtures/emission-child-harness";
 import { JUDGE_V1_CELL } from "../fixtures/emission-registry-cells";
-import { bridgeLaunchExpectation, NoEventBusFakePi, SynchronousEventBus } from "../fixtures/emission-launch-port";
+import {
+  admissionOf,
+  bridgeLaunchExpectation,
+  FIXTURE_ADMISSION_REVISION,
+  NoEventBusFakePi,
+  steadyCheckout,
+  SynchronousEventBus,
+  type FixtureLaunch,
+} from "../fixtures/emission-launch-port";
 import { value } from "../fixtures/parse-result";
 
 type PublishedParentSpawnFixture = Readonly<{
@@ -472,12 +481,13 @@ describe("production parent tool_call to installed launcher readiness barrier", 
     bus: SynchronousEventBus,
     toolCallId: string,
     qualified: { count: number },
+    observeCheckout?: PiCheckoutObserver,
   ): Promise<Readonly<{ pi: ParentGuardFakePi; result: unknown }>> => {
     return withProcessState({ env: { PI_CODING_AGENT_DIR: fixture.piAgentDir } }, async () => {
       const pi = new ParentGuardFakePi(bus);
       loomPiExtension(pi as never, () => Object.freeze([]), qualifiedPublishedReviewerRoute(() => {
         qualified.count += 1;
-      }));
+      }), observeCheckout);
       const result = await invokeExistingParentSpawn(pi, fixture, toolCallId);
       return Object.freeze({ pi, result });
     });
@@ -694,6 +704,63 @@ describe("production parent tool_call to installed launcher readiness barrier", 
     });
   });
 
+  it.skipIf(skipWithoutInstalledLauncher)("refuses a child whose checkout moved after its batch was admitted, names the one cause, and leaves the issued request retriable (loom#226)", async () => {
+    const installed = await loadInstalledLauncherModules();
+    // Whether or not Pi hands back the refused child's result, its slot is
+    // refused before launch: the claim its correlator took is withdrawn from
+    // the reservation (loom#258), so the retry is not a duplicate spawn.
+    for (const delivered of ["returned", "absent"] as const) {
+      await withPublishedFixture(`t5-parent-checkout-moved-${delivered}`, async (fixture) => {
+        const bus = new SynchronousEventBus();
+        installed.port.advertiseSubagentLaunchPort(bus);
+        const admittedAt = engineRevisionOf(captureLoomRuntimeIdentity(repoRoot).revision);
+        const moved = engineRevisionOf(`sha256:${"0".repeat(64)}`);
+        const checkout = { revision: admittedAt };
+        const observeCheckout: PiCheckoutObserver = () => ({ kind: "observed", revision: checkout.revision });
+        const qualified = { count: 0 };
+  
+        const toolCallId = "tool-call-parent-checkout-moved";
+        const parent = await invokeIssuedParentSpawn(fixture, bus, toolCallId, qualified, observeCheckout);
+        expect(parent.result).toBeUndefined();
+        // A parallel session merges into the checkout between admission and dispatch.
+        checkout.revision = moved;
+        const refused = await runInstalledChild(installed, bus, fixture, toolCallId, "matching");
+        const headline = `checkout moved: admitted at ${admittedAt}, now ${moved} — /reload and resume`;
+        expect(refused.result.exitCode).toBe(1);
+        expect(refused.result.stderr).toContain(headline);
+        // Refused before spawn: the child never reached its Task prompt.
+        expect(existsSync(refused.log)).toBe(false);
+  
+        const response = await deliverParentToolResult(
+          parent.pi,
+          fixture,
+          toolCallId,
+          delivered === "returned" ? [refused.result] : [],
+        );
+        expect(response).toMatchObject({ isError: true });
+        const text = JSON.stringify(response);
+        expect(text).toContain(`Loom refused 1 of 1 children of this batch before launch: ${headline}`);
+        expect(text).toContain("adopt-engine-revision");
+        expect(text).not.toContain("absent or unusable");
+        expect(text).not.toContain("terminal capture rejection");
+        expect(text).not.toContain("cannot withdraw");
+        expectUncapturedIssuedRequest(fixture);
+        const { run, first } = issuedRequestsOf(fixture);
+        expect(run.readRequestAttempt(first)).toMatchObject({ ok: true, value: { kind: "withdrawn", spawn: { harness: "pi" } } });
+  
+        // After /reload the same issued request dispatches again, at one revision.
+        checkout.revision = admittedAt;
+        const retryToolCallId = "tool-call-parent-checkout-moved-retry";
+        expect(await invokeExistingParentSpawn(parent.pi, fixture, retryToolCallId)).toBeUndefined();
+        expect(qualified.count).toBe(2);
+        const retry = await runInstalledChild(installed, bus, fixture, retryToolCallId, "matching");
+        expect(retry.result.exitCode).toBe(0);
+        expect(await readFile(retry.log, "utf8")).toBe("emission-task\n");
+        return parent.pi;
+      });
+    }
+  });
+
   it.skipIf(skipWithoutInstalledLauncher)("reports a pre-prompt refusal whose attempt claim cannot be withdrawn as a processing error (loom#258)", async () => {
     const installed = await loadInstalledLauncherModules();
     await withPublishedFixture("t5-parent-withdrawal-failure", async (fixture) => {
@@ -760,7 +827,7 @@ describe("production parent tool_call to installed launcher readiness barrier", 
       expect(run.readCapturedAttempts()).toEqual({ ok: true, value: new Set() });
       expect(run.readCaptureRejection(first)).toEqual({
         ok: true,
-        value: "capture-rejection: request-bound result 1 for code-reviewer was missing or mismatched; " +
+        value: "capture-rejection: request-bound result 1 for code-reviewer was missing or mismatched (launcher returned no result for this slot); " +
           "no typed pre-prompt outcome exists; terminal capture rejection",
       });
 
@@ -820,14 +887,14 @@ describe("native installed subagent launcher integration", { timeout: 20_000 }, 
     const bus = new SynchronousEventBus();
     const installed = await loadInstalledLauncherModules();
     installed.port.advertiseSubagentLaunchPort(bus);
-    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus);
+    const bridge = registerPiEmissionLaunchBridge(bus as PiSubagentLaunchEventBus, steadyCheckout);
     expect(bridge.probe()).toEqual({ kind: "available" });
 
     const agent = fixtureReviewerAgent(tmp);
     const routingSnapshot = emptyRoutingSnapshot(installed, "installed-launch-test");
     const ambientBinding = process.env[LOOM_EMISSION_BINDING_ENV];
 
-    const run = (launch: PiEmissionLaunchExpectation) => runInstalledAgent(installed, bus, agent, routingSnapshot, {
+    const run = (launch: FixtureLaunch) => runInstalledAgent(installed, bus, agent, routingSnapshot, {
       cwd: repoRoot,
       task: launch.task,
       sessionId: launch.sessionId,
@@ -859,11 +926,11 @@ describe("native installed subagent launcher integration", { timeout: 20_000 }, 
             `tool-call-native-${variant}`,
             { kind: "single", index: 0 },
           );
-          expect(bridge.stage([refused])).toEqual({ ok: true });
+          expect(bridge.stage(admissionOf(refused), [refused])).toEqual({ ok: true });
           process.env["FAKE_INSTALLED_LAUNCH_VARIANT"] = variant === "stale-revision" ? "matching" : variant;
           process.env["FAKE_INSTALLED_LAUNCH_REVISION"] = variant === "stale-revision"
             ? "sha256:stale-child"
-            : refused.revision;
+            : FIXTURE_ADMISSION_REVISION;
           const refusedResult = await run(refused);
           expect(refusedResult.exitCode, variant).toBe(1);
           expect(refusedResult.stderr, variant).toContain(diagnostic);
@@ -874,9 +941,9 @@ describe("native installed subagent launcher integration", { timeout: 20_000 }, 
         await expect(readFile(log, "utf8")).rejects.toThrow();
 
         const retry = bridgeLaunchExpectation(JUDGE_V1_CELL, "tool-call-native-retry", { kind: "single", index: 0 });
-        expect(bridge.stage([retry])).toEqual({ ok: true });
+        expect(bridge.stage(admissionOf(retry), [retry])).toEqual({ ok: true });
         process.env["FAKE_INSTALLED_LAUNCH_VARIANT"] = "matching";
-        process.env["FAKE_INSTALLED_LAUNCH_REVISION"] = retry.revision;
+        process.env["FAKE_INSTALLED_LAUNCH_REVISION"] = FIXTURE_ADMISSION_REVISION;
         const retryResult = await run(retry);
         expect(retryResult.exitCode).toBe(0);
         expect(await readFile(log, "utf8")).toBe("emission-task\n");
