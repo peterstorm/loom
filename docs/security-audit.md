@@ -176,7 +176,14 @@ transcript in the run must still hash to it.
    `verification.retiredRuns` (`[{ "run", "reason" }]`, empty when no run is
    retired). Read it before spending verifier spawns on a new generation.
 3. **Spawn the verifiers it issues.** The start returns a spawn batch; dispatch
-   each request with its task verbatim. The harness captures each verifier's
+   each request with its printed `task` as the whole prompt, exactly as
+   printed. Under a Claude Code or Pi parent an attempt-1 `task` is the one-line
+   `LOOM_REVIEW_REQUEST: <request-id>`, which the spawn boundary recomposes into
+   the issued brief from the run; a retry, whose diagnostic the boundary cannot
+   re-read, and every task under another parent, is printed in full. Never
+   retype, rebuild or shorten a request's text
+   ([ADR-0119](adr/ADR-0119-an-issued-request-is-spawned-once-and-may-travel-as-its-marker.md)).
+   The harness captures each verifier's
    final message into its slot and attests it. A malformed answer gets one
    retry, told why; a refused retry blocks the run. `helper orchestration
    resume` drives the run to `done`, publishing `result.json`. Start and resume

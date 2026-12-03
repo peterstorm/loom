@@ -4,6 +4,10 @@
 Accepted (2026-12-02). Extends ADR-0099: its one identity reader and issuing-run rule gain the
 `LOOM_REVIEW_REQUEST` marker's id-only arm and the Request Attempt Claim. Issue #258, slice 2.
 Amended (2026-12-03) by slice 3: Pi's spawn preparation expands the marker, so Pi parents are printed it.
+Amended (2026-12-03) by slice 4: Claude Code's PreToolUse hooks expand the marker, so Claude Code parents are
+printed it.
+Amended (2026-12-03) by slice 5: the protocol documents tell the orchestrator to pass the printed `task`
+unchanged and never to retype request text, and a docs test holds them to it.
 
 ## Context
 A run-issued review request's task is the engine's own text, but the parent agent retypes it into the Agent
@@ -139,6 +143,24 @@ correlator write was idempotent for one child and silent about a second.
   contract test (`engine/tests/handlers/review-request-boundaries.test.ts`) holds a
   `Record<ReviewRequestExpandingHarness, …>` of each listed harness's production boundary and drives each on a
   real marker, so a harness listed without a boundary that expands fails to compile or fails the suite.
+- **Protocol text (slice 5).** The orchestrator authors no request text on any parent. Every document that
+  tells it how to spawn an issued batch (`commands/review-pr.md`, `commands/wave-gate.md`,
+  `commands/security-audit.md`, `docs/security-audit.md`, `skills/review-and-fix/SKILL.md`) says the same
+  thing: spawn each request as its Agent on its model, with its printed `task` as the whole prompt, exactly as
+  printed. Under a parent in the expanding set that `task` is one line:
+
+  ```text
+  LOOM_REVIEW_REQUEST: request:f6e01837ae9a6d0c9314dd9f2b7d5b26d820ad4fcd3d99f78ccae0611e5cbdbf
+  ```
+
+  Under any other parent, and for an unlicensed retry, it is the full issued text. Never retype, rebuild,
+  shorten or add to it. `commands/review-pr.md` teaches the line under the `review-request-marker` wire
+  example, which `engine/tests/docs/doc-wire-examples.test.ts` admits only through `parseReviewRequestMarker`,
+  so the documented form cannot drift from the one grammar (decision records are not governed by that suite,
+  so the example lives in the protocol document, not here). `engine/tests/docs/protocol-spawn-text.test.ts`
+  fails any governed document that instructs copying a request's task text, any spawn protocol document that
+  does not state the rule, and any orchestrator document that teaches a review `spawn-batch` without stating
+  it or linking `/review-pr` step 4, the one full statement of it.
 
 ## Consequences
 
@@ -155,6 +177,8 @@ correlator write was idempotent for one child and silent about a second.
   selection saw.
 - Under a Pi parent a licensed request's spawn is one line, and its child receives the engine's text, never a
   copy the parent typed.
+- No protocol document teaches transcription any more: the instruction the orchestrator follows is the
+  behaviour the engine ships, on every parent, and a document that drifts back fails the docs suite.
 
 **Negative:**
 - An attempt spawned before this change has a correlator but no claim, so it reads `unspawned`: one further
@@ -181,4 +205,6 @@ correlator write was idempotent for one child and silent about a second.
   in `engine/tests/handlers/pre-tool-use/review-request-marker.test.ts` for Claude Code.
 - Pi's spawn guard now opens the issuing run once more per marker, before admission opens it again; the same
   reads the correlator already makes, bounded by the eight items of one call.
-- An unlicensed retry (spec-check, security verifier) still travels as its full text, which the parent copies.
+- An unlicensed retry (spec-check, security verifier) still travels as its full text, which passes through the
+  parent's context and its Agent call; the protocol tells the parent to pass it unchanged, as it was before
+  the marker.

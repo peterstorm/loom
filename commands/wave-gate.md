@@ -67,8 +67,18 @@ reviewed in full and a `wave-gate-narrowing-widened` JSON line names it.
 
 Execute only the one typed action returned by `start`, `resume`, or `decide`:
 
-- `spawn-batch`: spawn every exact request, preserving its model, required
-  Skill, task text, context reference, and `LOOM_REQUEST_ID`. Claude may send
+- `spawn-batch`: spawn every exact request as its Agent
+  (`loom:<authority.role>`) on its model, with its printed `task` as the whole
+  prompt, exactly as printed. Under a Claude Code or Pi parent that `task` is
+  one line, `LOOM_REVIEW_REQUEST: <request-id>`
+  ([format](review-pr.md#4-execute-returned-actions)), and the spawn boundary
+  recomposes the issued text (required Skill, context reference,
+  `LOOM_REQUEST_ID` and all) from the run before any gate or the child reads
+  it. A spec-check retry is printed in full even there, because its diagnostic
+  cannot be re-read at the spawn; under any other parent every `task` is the
+  full issued text. Never retype, rebuild, shorten or add to a request's text:
+  the engine authors it from protected state, and a marker that cannot expand
+  blocks the spawn, naming why. Claude may send
   the semantic batch in one message. Pi's native subagent transport accepts at
   most eight requests per call, so partition larger batches into ordered
   chunks of at most eight without changing, dropping, or duplicating any

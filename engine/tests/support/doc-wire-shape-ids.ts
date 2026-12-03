@@ -21,6 +21,7 @@ export const WIRE_SHAPE_IDS = [
   "linter-regex-rule",
   "refutation-verdict",
   "remediation-start",
+  "review-request-marker",
   "security-audit-start",
   "security-critic-result",
   "security-hunter-result",
