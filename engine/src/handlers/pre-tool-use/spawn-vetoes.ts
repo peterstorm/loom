@@ -11,38 +11,30 @@
  * spawn. The sibling hooks stay wired: each still refuses on its own, so a
  * crash in this composition cannot let a spawn skip them.
  *
- * Each veto declares which payload it judges. Most judge the expanded prompt:
- * the bytes the child receives, with any spawn marker (a review request or an
- * implementation brief) expanded. `validate-template-substitution` judges the
- * spawn request as the parent wrote it, because engine-composed text has no
- * parent-filled template variables; it expands the marker itself only to prove
- * it expands, exactly as its wired sibling hook does.
+ * Each entry holds the veto's own handler and declares which payload it
+ * judges. Most judge the expanded prompt: the bytes the child receives, with
+ * any spawn marker (a review request or an implementation brief) expanded.
+ * `validate-template-substitution` judges the spawn request as the parent
+ * wrote it, because engine-composed text has no parent-filled template
+ * variables. No handler here expands a marker: `validate-task-execution`
+ * expands once and hands each the payload it judges, and each wired sibling
+ * hook is the same entry behind `spawnVetoRoute` (`spawn-markers.ts`), which
+ * expands once and refuses a marker that cannot expand.
  */
 
-import type { HookHandler, HookResult } from "../../types";
-import validatePhaseOrder from "./validate-phase-order";
-import validateTemplateSubstitution from "./validate-template-substitution";
-import validateAgentModel from "./validate-agent-model";
-import validateAgentSkill from "./validate-agent-skill";
-
-/** Which payload a veto judges: the expanded prompt the child receives, or
- *  the spawn request as the parent wrote it (a marker stays a marker). */
-export type SpawnVetoPayload = "expanded-prompt" | "spawn-request";
-
-/** One spawn veto: its hook route name (the hooks.json shim it mirrors), the
- *  payload it judges, and its handler. */
-export type SpawnVetoEntry = Readonly<{ name: string; judges: SpawnVetoPayload; handler: HookHandler }>;
-
-/** The hook payloads of one spawn: as requested, and with every spawn marker
- *  expanded (the same bytes when there was no marker). */
-export type SpawnVetoPayloads = Readonly<Record<SpawnVetoPayload, string>>;
+import type { HookResult } from "../../types";
+import type { SpawnVetoEntry, SpawnVetoPayloads } from "./spawn-veto-entry";
+import { PHASE_ORDER_VETO } from "./validate-phase-order";
+import { TEMPLATE_SUBSTITUTION_VETO } from "./validate-template-substitution";
+import { AGENT_MODEL_VETO } from "./validate-agent-model";
+import { AGENT_SKILL_VETO } from "./validate-agent-skill";
 
 /** The vetoes in evaluation order, each named as its own hook route. */
 export const SPAWN_VETOES: readonly SpawnVetoEntry[] = Object.freeze([
-  { name: "validate-phase-order", judges: "expanded-prompt", handler: validatePhaseOrder },
-  { name: "validate-template-substitution", judges: "spawn-request", handler: validateTemplateSubstitution },
-  { name: "validate-agent-model", judges: "expanded-prompt", handler: validateAgentModel },
-  { name: "validate-agent-skill", judges: "expanded-prompt", handler: validateAgentSkill },
+  PHASE_ORDER_VETO,
+  TEMPLATE_SUBSTITUTION_VETO,
+  AGENT_MODEL_VETO,
+  AGENT_SKILL_VETO,
 ]);
 
 /** A veto's refusal. */

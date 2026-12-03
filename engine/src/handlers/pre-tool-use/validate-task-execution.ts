@@ -22,8 +22,9 @@ import { failClosedGuard } from "./pre-tool-use-input";
 import { validateTaskExecution } from "../task-execution";
 import { claudeAgentTypeRefusal } from "../../core/model-profiles";
 import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
-import { firstSpawnVeto, SPAWN_VETOES, type SpawnVetoEntry } from "./spawn-vetoes";
-import { expandSpawnMarkers, SPAWN_MARKER_EXPANDERS, type SpawnMarkerExpanders } from "./spawn-markers";
+import { firstSpawnVeto, SPAWN_VETOES } from "./spawn-vetoes";
+import type { SpawnVetoEntry } from "./spawn-veto-entry";
+import { expandSpawnMarkers, SPAWN_MARKER_EXPANDERS, spawnVetoPayloads, type SpawnMarkerExpanders } from "./spawn-markers";
 import { claudeDuplicateSpawnRefusal, claudeRunContext } from "../../orchestration/claude-run-authority";
 
 const promptOf = (toolInput: Readonly<Record<string, unknown>>): string =>
@@ -52,8 +53,8 @@ export function createValidateTaskExecutionHandler(
 
     const expansion = await expandSpawnMarkers(input, expanders);
     if (expansion.kind === "refused") return { kind: "block", message: `validate-task-execution: ${expansion.message}` };
-    const expanded = expansion.kind === "expanded" ? expansion : null;
-    const toolInput = expanded?.toolInput ?? input.tool_input;
+    const expanded = expansion.kind === "expanded" ? expansion.input : null;
+    const toolInput = (expanded ?? input).tool_input;
 
     // A refusal and an unanswerable question block alike: either way the spawn
     // may be a second child of an attempt that already has one.
@@ -61,7 +62,7 @@ export function createValidateTaskExecutionHandler(
     const refusal = duplicate.ok ? duplicate.value : duplicate.message;
     if (refusal !== null) return { kind: "block", message: `validate-task-execution: BLOCKED: ${refusal}` };
 
-    const veto = await firstSpawnVeto({ "spawn-request": stdin, "expanded-prompt": expanded?.stdin ?? stdin }, vetoes);
+    const veto = await firstSpawnVeto(spawnVetoPayloads(stdin, expanded), vetoes);
     if (veto !== null) return veto;
 
     const result = await validateTaskExecution({
@@ -69,7 +70,7 @@ export function createValidateTaskExecutionHandler(
       prompt: promptOf(toolInput),
       description: (toolInput.description as string) ?? "",
     });
-    return expanded === null ? result : rewrittenToExpansion(result, expanded.toolInput);
+    return expanded === null ? result : rewrittenToExpansion(result, expanded.tool_input);
   });
 }
 

@@ -14,7 +14,8 @@ import { SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { pathExistsFailClosed, taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { realArtifactProbe } from "../../orchestration/artifact-probe";
-import { withSpawnMarkersExpanded } from "./spawn-markers";
+import { spawnVetoRoute } from "./spawn-markers";
+import type { SpawnVetoEntry } from "./spawn-veto-entry";
 
 /**
  * The real protected-state read. It lives HERE rather than in the gate core
@@ -56,8 +57,10 @@ const handler = failClosedGuard("validate-phase-order", (input) => {
   }, realPhaseOrderDeps);
 });
 
-// A spawn marker is judged as the text it expands to.
-export default withSpawnMarkersExpanded("validate-phase-order", handler);
+/** This veto, as `SPAWN_VETOES` composes it: a spawn marker is judged as the text it expands to. */
+export const PHASE_ORDER_VETO: SpawnVetoEntry = Object.freeze({ name: "validate-phase-order", judges: "expanded-prompt", handler });
+
+export default spawnVetoRoute(PHASE_ORDER_VETO);
 
 // Re-export for tests that import from handler path
 export { detectPhase, checkArtifacts, isPanelAgent, canRunPanelAgent } from "../../core/validate-phase-order";

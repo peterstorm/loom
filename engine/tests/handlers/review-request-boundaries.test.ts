@@ -41,7 +41,7 @@ const BOUNDARIES: Readonly<Record<ReviewRequestExpandingHarness, Boundary>> = Ob
     const expansion = await expandSpawnMarkers({
       session_id: SESSION, tool_name: "Agent", tool_input: { subagent_type: `loom:${agent}`, prompt: marker },
     });
-    return expansion.kind === "expanded" ? String(expansion.toolInput.prompt) : null;
+    return expansion.kind === "expanded" ? String(expansion.input.tool_input.prompt) : null;
   },
   pi: async (marker: string, agent: string) => {
     const expansion = await expandPiReviewRequest(SESSION, marker, agent);

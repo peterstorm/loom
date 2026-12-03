@@ -13,12 +13,11 @@ import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ImplementationBrief, RenderTaskBrief } from "../../../src/core/implementation-brief";
 import { expandBriefMarker } from "../../../src/handlers/pre-tool-use/implementation-brief-marker";
-import { SPAWN_MARKER_EXPANDERS, withSpawnMarkersExpanded, type SpawnMarkerExpanders } from "../../../src/handlers/pre-tool-use/spawn-markers";
-import { SPAWN_VETOES } from "../../../src/handlers/pre-tool-use/spawn-vetoes";
+import { SPAWN_MARKER_EXPANDERS, spawnVetoRoute, type SpawnMarkerExpanders } from "../../../src/handlers/pre-tool-use/spawn-markers";
 import validateTaskExecution, { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { hookSuccessStdout, preToolUseRewriteResult, type HookHandler, type PreToolUseInput } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
+import { wiredSpawnVetoRoutes, writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
 
 const MARKER = "LOOM_IMPLEMENTATION_BRIEF: T2";
 
@@ -93,26 +92,29 @@ describe("expandBriefMarker", () => {
   });
 });
 
+/** Each spawn veto's wired hook route, as the CLI runs it. */
+const VETO_ROUTES = await wiredSpawnVetoRoutes();
+
 /** The production spawn-marker expanders with the brief rendered by `render`. */
 const briefExpanders = (render: RenderTaskBrief): SpawnMarkerExpanders => ({ ...SPAWN_MARKER_EXPANDERS, brief: render });
 
-describe("withSpawnMarkersExpanded over a brief marker", () => {
-  const recording = () => {
+describe("spawnVetoRoute over a brief marker", () => {
+  const recording = (name = "g") => {
     const seen: string[] = [];
     const handler: HookHandler = async (stdin) => { seen.push(stdin); return { kind: "allow" }; };
-    return { seen, handler };
+    return { seen, veto: { name, judges: "expanded-prompt" as const, handler } };
   };
 
   it("hands the gate the expanded payload instead of the marker", async () => {
     const gate = recording();
     const input = spawnInput(MARKER);
-    expect(await withSpawnMarkersExpanded("g", gate.handler, briefExpanders(rendering(brief("the brief"))))(JSON.stringify(input), [])).toEqual({ kind: "allow" });
+    expect(await spawnVetoRoute(gate.veto, briefExpanders(rendering(brief("the brief"))))(JSON.stringify(input), [])).toEqual({ kind: "allow" });
     expect(gate.seen).toEqual([JSON.stringify({ ...input, tool_input: { ...input.tool_input, prompt: "the brief" } })]);
   });
 
   it("blocks, naming the gate, and never runs it when the marker cannot expand", async () => {
-    const gate = recording();
-    const result = await withSpawnMarkersExpanded("validate-agent-skill", gate.handler, briefExpanders(failing("no TaskGraph")))(JSON.stringify(spawnInput(MARKER)), []);
+    const gate = recording("validate-agent-skill");
+    const result = await spawnVetoRoute(gate.veto, briefExpanders(failing("no TaskGraph")))(JSON.stringify(spawnInput(MARKER)), []);
     expect(result).toEqual({
       kind: "block",
       message: "validate-agent-skill: BLOCKED: the implementation brief marker for T2 cannot expand: no TaskGraph",
@@ -128,7 +130,7 @@ describe("withSpawnMarkersExpanded over a brief marker", () => {
       "{not json",
     ]) {
       const gate = recording();
-      await withSpawnMarkersExpanded("g", gate.handler, briefExpanders(render))(stdin, []);
+      await spawnVetoRoute(gate.veto, briefExpanders(render))(stdin, []);
       expect(gate.seen).toEqual([stdin]);
     }
   });
@@ -239,26 +241,26 @@ describe("brace placeholders in protected Task text", () => {
     expect(result.updatedInput.prompt as string).toContain(PLAN_CONTEXT);
   });
 
-  it("every sibling spawn veto admits the marker", async () => {
+  it("every sibling spawn veto's hook route admits the marker", async () => {
     activeGraph(PLAN_CONTEXT);
-    for (const { name, handler } of SPAWN_VETOES) {
-      const result = await handler(stdinOf(MARKER), []);
+    for (const [name, route] of VETO_ROUTES) {
+      const result = await route(stdinOf(MARKER), []);
       expect({ name, kind: result.kind }).not.toMatchObject({ kind: "block" });
     }
   });
 
   it("the template gate still refuses a hand-assembled prompt that left a Loom variable unfilled", async () => {
     activeGraph(PLAN_CONTEXT);
-    const veto = SPAWN_VETOES.find(({ name }) => name === "validate-template-substitution")!;
-    expect(await veto.handler(stdinOf("**Task ID:** T2\nRead {plan_file_path} first"), [])).toMatchObject({ kind: "block" });
+    const [, route] = VETO_ROUTES.find(([name]) => name === "validate-template-substitution")!;
+    expect(await route(stdinOf("**Task ID:** T2\nRead {plan_file_path} first"), [])).toMatchObject({ kind: "block" });
     // ...but not one that merely quotes a domain key pattern.
-    expect(await veto.handler(stdinOf("**Task ID:** T2\nWrite ab:outcome:{incidentId}"), [])).toEqual({ kind: "allow" });
+    expect(await route(stdinOf("**Task ID:** T2\nWrite ab:outcome:{incidentId}"), [])).toEqual({ kind: "allow" });
   });
 });
 
-describe("every spawn veto judges the expanded brief", () => {
-  it.each(SPAWN_VETOES.map(({ name, handler }) => [name, handler] as const))(
-    "%s refuses a marker it cannot expand, naming itself (a new veto that forgets the wrap fails here)",
+describe("every spawn veto's hook route judges the expanded brief", () => {
+  it.each(VETO_ROUTES)(
+    "%s refuses a marker it cannot expand, naming itself (a route that skips spawnVetoRoute fails here)",
     async (name, handler) => {
       activeGraph();
       // T1 is completed, so it is owed no dispatch and its brief never renders.

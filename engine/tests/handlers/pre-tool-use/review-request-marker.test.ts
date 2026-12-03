@@ -35,18 +35,18 @@ import { publishReviewInitialBatch } from "../../../src/handlers/helpers/program
 import { emitRunAction, type Emission } from "../../../src/handlers/helpers/orchestration";
 import type { FacadeAction } from "../../../src/handlers/helpers/programs/program-result";
 import { recordClaudeSpawnCorrelation } from "../../../src/handlers/post-tool-use/record-orchestration-spawn";
-import { SPAWN_VETOES, type SpawnVetoEntry } from "../../../src/handlers/pre-tool-use/spawn-vetoes";
+import type { SpawnVetoEntry } from "../../../src/handlers/pre-tool-use/spawn-veto-entry";
 import {
   expandSpawnMarkers,
   SPAWN_MARKER_EXPANDERS,
-  withSpawnMarkersExpanded,
+  spawnVetoRoute,
   type SpawnMarkerExpanders,
 } from "../../../src/handlers/pre-tool-use/spawn-markers";
 import validateTaskExecution, { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { establishClaudeStopRun } from "../../../src/handlers/subagent-stop/capture-orchestration-result";
 import { claudeRequestRunSources, claudeRunContext } from "../../../src/orchestration/claude-run-authority";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../../src/orchestration/harness-capture-runtime";
-import { createRunDirectory, openRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
+import { openRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import {
   ORCHESTRATION_RUNS_SUFFIX,
   registerSessionRunBinding,
@@ -58,7 +58,7 @@ import { preToolUseRewriteResult, type HookHandler, type HookResult, type PreToo
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { catalogAuthority } from "../../fixtures/reviewer-request";
 import { parentAnnouncement } from "../../fixtures/facade-parent";
-import { stageReviewRequestRun, writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
+import { stageReviewRequestRun, wiredSpawnVetoRoutes, writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
 import { whileOrchestrating } from "../../fixtures/orchestration-armed";
 import {
   issueWaveBatchFixture,
@@ -346,25 +346,25 @@ async function publishedWaveRequest(name: string, role: AgentRequestAuthority["r
   const batch = issueWaveBatchFixture(root, reviewGraphFixture(join(root, "plan", "plan.md"), [reviewedTaskFixture("T1", ["src/one.ts"])]), 2);
   const runsRoot = join(base, `runs-wave-${name}`);
   mkdirSync(runsRoot);
-  const created = createRunDirectory(runsRoot, WAVE_RUN);
-  if (!created.ok) throw new Error(created.error.message);
   const registration = waveRegistrationFixture(2, ["T1"]);
-  const registered = await created.value.registerProgram(registration);
-  if (!registered.ok) throw new Error(registered.error.message);
+  const { run, handle } = await stageReviewRequestRun(runsRoot, WAVE_RUN, [], registration);
   const packet = packetOf(batch, role, taskId);
   const authority = catalogAuthority({
     role, program: "wave-gate", requestId: packet.requestId, contextDigest: packet.digest, runId: WAVE_RUN, slotId: `standalone-slot:1:${role}`,
   });
-  const published = await publishReviewInitialBatch(created.value, [
+  const published = await publishReviewInitialBatch(handle, [
     { authority, context: { digest: packet.digest, slot: { kind: "fixed-artifact-slot", path: `contexts/${packet.digest}.json` } } },
   ], [packet], "wave-gate-current", registration);
   if (!published.ok) throw new Error(published.message);
-  return { run: { runsRoot, runDirectory: join(runsRoot, WAVE_RUN) }, handle: created.value, authority, action: published.action };
+  return { run, handle, authority, action: published.action };
 }
 
-describe("every spawn veto judges the expanded review request", () => {
-  it.each(SPAWN_VETOES.map(({ name, handler }) => [name, handler] as const))(
-    "%s refuses a review request marker it cannot expand, naming itself (a new veto that forgets the wrap fails here)",
+/** Each spawn veto's wired hook route, as the CLI runs it. */
+const VETO_ROUTES = await wiredSpawnVetoRoutes();
+
+describe("every spawn veto's hook route judges the expanded review request", () => {
+  it.each(VETO_ROUTES)(
+    "%s refuses a review request marker it cannot expand, naming itself (a route that skips spawnVetoRoute fails here)",
     async (name, handler) => {
       activeGraph();
       await boundRun("unexpandable", verifier());
@@ -376,7 +376,7 @@ describe("every spawn veto judges the expanded review request", () => {
     },
   );
 
-  it.each(SPAWN_VETOES.map(({ name, handler }) => [name, handler] as const))(
+  it.each(VETO_ROUTES)(
     "%s admits an expandable marker while armed by an active TaskGraph",
     async (_name, handler) => {
       activeGraph();
@@ -391,7 +391,7 @@ describe("every spawn veto judges the expanded review request", () => {
     const { run, authority } = await publishedWaveRequest("skill", "spec-check-invoker", null);
     await bind(run, [authority.requestId], WAVE_RUN);
     expect(authority.requiredSkill).toBe("spec-check");
-    const skill = whileOrchestrating(SPAWN_VETOES.find(({ name }) => name === "validate-agent-skill")!.handler);
+    const skill = whileOrchestrating(VETO_ROUTES.find(([name]) => name === "validate-agent-skill")![1]);
     expect(await skill(stdinOf(renderReviewRequestMarker(authority.requestId), "spec-check-invoker"), [])).toEqual({ kind: "allow" });
     // Control: a one-line prompt that is not a marker names no Skill and is refused.
     expect(await skill(stdinOf(`Check the Wave against ${authority.requestId}`, "spec-check-invoker"), [])).toMatchObject({
@@ -417,7 +417,39 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     };
     const expansion = await expandSpawnMarkers(input(renderReviewRequestMarker(verifier().requestId)), expanders);
     expect(order).toEqual([`review:${renderReviewRequestMarker(verifier().requestId)}`, "brief:T2"]);
-    expect(expansion).toMatchObject({ kind: "expanded", toolInput: { prompt: "the brief" } });
+    expect(expansion).toMatchObject({ kind: "expanded", input: { tool_input: { prompt: "the brief" } } });
+  });
+
+  it("stops at a review request refusal: the brief expander is never reached", async () => {
+    const refusal: ReviewRequestRefusal = { kind: "unknown", requestId: verifier().requestId, reason: "no binding" };
+    const expanders: SpawnMarkerExpanders = {
+      reviewRequest: async () => ({ kind: "refused", refusal }),
+      brief: () => { throw new Error("a refused review request must reach no brief"); },
+    };
+    expect(await expandSpawnMarkers(input(renderReviewRequestMarker(verifier().requestId)), expanders)).toEqual({
+      kind: "refused", message: `BLOCKED: ${describeReviewRequestRefusal(refusal)}`,
+    });
+  });
+
+  it("refuses when the review request expands to a brief marker whose brief cannot render", async () => {
+    const expanders: SpawnMarkerExpanders = {
+      reviewRequest: async () => ({ kind: "expanded", run: { runsRoot: "/r", runDirectory: "/r/run" }, authority: verifier(), task: "LOOM_IMPLEMENTATION_BRIEF: T2" }),
+      brief: () => ({ ok: false, error: "no TaskGraph" }),
+    };
+    expect(await expandSpawnMarkers(input(renderReviewRequestMarker(verifier().requestId)), expanders)).toEqual({
+      kind: "refused", message: "BLOCKED: the implementation brief marker for T2 cannot expand: no TaskGraph",
+    });
+  });
+
+  it("refuses a marker spawn that names no agent, saying so", async () => {
+    const request = verifier();
+    await boundRun("no-agent", request);
+    const { subagent_type: _omitted, ...toolInput } = spawnInput(renderReviewRequestMarker(request.requestId)).tool_input;
+    const refusal: ReviewRequestRefusal = { kind: "agent-mismatch", requestId: request.requestId, role: VERIFIER, agent: null };
+    expect(await expandSpawnMarkers({ session_id: SESSION, tool_name: "Agent", tool_input: toolInput })).toEqual({
+      kind: "refused", message: `BLOCKED: ${describeReviewRequestRefusal(refusal)}`,
+    });
+    expect(describeReviewRequestRefusal(refusal)).toContain(`it was issued to ${VERIFIER}, but the spawn names no agent`);
   });
 
   it("reports no marker, and renders nothing, for an ordinary prompt", async () => {
@@ -428,27 +460,38 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     expect(await expandSpawnMarkers(input("Verify the findings."), expanders)).toEqual({ kind: "no-marker" });
   });
 
-  it("builds the gates' payload from the expanded input, keeping every other field", async () => {
+  it("expands to the call with only its prompt replaced, every other field kept", async () => {
     const request = verifier();
     const staged = await boundRun("payload", request);
     const original = input(renderReviewRequestMarker(request.requestId));
     const expansion = await expandSpawnMarkers(original);
-    const toolInput = { ...original.tool_input, prompt: issuedText(staged, request) };
-    expect(expansion).toEqual({ kind: "expanded", toolInput, stdin: JSON.stringify({ ...original, tool_input: toolInput }) });
+    expect(expansion).toEqual({ kind: "expanded", input: { ...original, tool_input: { ...original.tool_input, prompt: issuedText(staged, request) } } });
     expect(Object.isFrozen(expansion)).toBe(true);
   });
+});
 
-  it("the sibling wrapper hands its gate the recomposed text and blocks, naming the gate, when it cannot expand", async () => {
+describe("spawnVetoRoute: a veto's hook route expands once and hands it the payload it judges", () => {
+  it("hands an expanded-prompt veto the recomposed text and blocks, naming the veto, when it cannot expand", async () => {
     const request = verifier();
-    const staged = await boundRun("wrapper", request);
+    const staged = await boundRun("route", request);
     const { seen, veto } = recordingVeto();
-    const wrapped = withSpawnMarkersExpanded("validate-agent-model", veto.handler);
-    expect(await wrapped(stdinOf(renderReviewRequestMarker(request.requestId)), [])).toEqual({ kind: "allow" });
+    const route = spawnVetoRoute({ ...veto, name: "validate-agent-model" });
+    expect(await route(stdinOf(renderReviewRequestMarker(request.requestId)), [])).toEqual({ kind: "allow" });
     expect(seen.map(promptOf)).toEqual([issuedText(staged, request)]);
-    expect(await wrapped(stdinOf(`${REVIEW_REQUEST_MARKER}: not-an-id!`), [])).toMatchObject({
+    expect(await route(stdinOf(`${REVIEW_REQUEST_MARKER}: not-an-id!`), [])).toMatchObject({
       kind: "block", message: expect.stringMatching(/^validate-agent-model: BLOCKED: review request marker refused: /),
     });
     expect(seen).toHaveLength(1);
+  });
+
+  it("hands a spawn-request veto the marker as the parent wrote it, once it is proved to expand", async () => {
+    const request = verifier();
+    await boundRun("route-request", request);
+    const { seen, veto } = recordingVeto();
+    const route = spawnVetoRoute({ ...veto, judges: "spawn-request" });
+    const marker = renderReviewRequestMarker(request.requestId);
+    expect(await route(stdinOf(marker), [])).toEqual({ kind: "allow" });
+    expect(seen).toEqual([stdinOf(marker)]);
   });
 });
 
@@ -488,6 +531,32 @@ describe("Claude PostToolUse correlates a marker spawn with the request it names
     expect(await recordClaudeSpawnCorrelation(postToolUse(renderReviewRequestMarker("request:elsewhere:1" as RequestId), "agent-x"), bindingDirectory))
       .toEqual({ kind: "error", message: "no Claude Code session run binding issued request request:elsewhere:1" });
     expect(correlatorOf(staged, "agent-x")).toBeNull();
+  });
+
+  it("refuses to correlate a malformed marker, recording nothing", async () => {
+    const request = verifier();
+    const staged = await boundRun("post-malformed", request);
+    const result = await recordClaudeSpawnCorrelation(postToolUse(`${renderReviewRequestMarker(request.requestId)}\nextra`, "agent-m"), bindingDirectory);
+    expect(result).toMatchObject({ kind: "error", message: expect.stringMatching(/^Claude orchestration prompt: /) });
+    expect(correlatorOf(staged, "agent-m")).toBeNull();
+  });
+
+  it("refuses to correlate a marker its bound run lists but never issued, recording nothing", async () => {
+    const staged = await stagedRun("post-unissued");
+    await bind(staged.run, ["request:panel-verifier:1"]);
+    expect(await recordClaudeSpawnCorrelation(postToolUse(renderReviewRequestMarker("request:panel-verifier:1" as RequestId), "agent-u"), bindingDirectory))
+      .toEqual({ kind: "error", message: `run ${staged.run.runDirectory} issued no request request:panel-verifier:1` });
+    expect(correlatorOf(staged, "agent-u")).toBeNull();
+  });
+
+  it("correlates a marker through the explicit run pair, with no session binding", async () => {
+    const request = verifier();
+    const staged = await stagedRun("post-explicit", request);
+    process.env[RUNS_ROOT_ENV] = staged.run.runsRoot;
+    process.env[RUN_DIR_ENV] = staged.run.runDirectory;
+    expect(await recordClaudeSpawnCorrelation(postToolUse(renderReviewRequestMarker(request.requestId), "agent-e"), bindingDirectory))
+      .toEqual({ kind: "allow" });
+    expect(correlatorOf(staged, "agent-e")).toMatchObject({ requestId: request.requestId, role: VERIFIER, attempt: 1 });
   });
 });
 

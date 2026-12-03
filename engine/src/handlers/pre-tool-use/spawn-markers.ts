@@ -7,46 +7,48 @@
  * (`LOOM_REVIEW_REQUEST: <id>`, `review-request-marker.ts`) or an owed
  * implementation (`LOOM_IMPLEMENTATION_BRIEF: T5`,
  * `implementation-brief-marker.ts`). The stages run in that order, the second
- * on the first's result; the triages are disjoint, so a prompt meets at most
- * one, and the first refusal blocks.
+ * on the first's result, and the first refusal blocks.
  *
- * Hooks on one matcher run in parallel on the ORIGINAL input. So:
- * - `validate-task-execution` expands through `expandSpawnMarkers`, runs every
- *   spawn veto, the duplicate-spawn check and the reservation on the expanded
- *   bytes, and is the one hook that rewrites the call (`updatedInput`);
- * - every sibling spawn veto is wrapped in `withSpawnMarkersExpanded`, so it
- *   judges the expanded text and refuses a marker it cannot expand. A test
- *   drives every `SPAWN_VETOES` entry with each marker, so a new veto that
- *   forgets the wrap fails the suite. `validate-template-substitution` expands
- *   only to refuse a marker that cannot expand; engine-composed text has no
- *   parent-filled template variables to judge.
+ * Hooks on one matcher run in parallel on the ORIGINAL input, so each hook
+ * expands once, here:
+ * - `validate-task-execution` expands through `expandSpawnMarkers`, runs the
+ *   duplicate-spawn check, every spawn veto and the reservation on the
+ *   expanded call, and is the one hook that rewrites it (`updatedInput`);
+ * - every sibling veto's hook route is `spawnVetoRoute(entry)`, built here
+ *   from the veto's `SPAWN_VETOES` entry: it expands, refuses a marker that
+ *   cannot expand (naming the veto), and hands the veto's handler the payload
+ *   its entry declares it judges. A veto handler therefore never meets an
+ *   unexpanded marker it must expand itself, and `validate-task-execution`
+ *   hands the same handlers the payloads it already expanded, so nothing
+ *   expands twice in one hook.
  */
 
-import { match } from "ts-pattern";
-import type { RenderTaskBrief } from "../../core/implementation-brief";
+import { parseImplementationBriefRequest, type RenderTaskBrief } from "../../core/implementation-brief";
+import { parseReviewRequestMarker } from "../../core/review-request-marker";
 import { SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { blockResult, type HookHandler, type PreToolUseInput } from "../../types";
+import { expandReviewRequest } from "../helpers/programs";
 import { expandBriefMarker, renderActiveTaskBrief } from "./implementation-brief-marker";
 import { parsePreToolUseInput } from "./pre-tool-use-input";
 import { expandClaudeReviewRequest, type ExpandReviewRequest } from "./review-request-marker";
-import { expandReviewRequest } from "../helpers/programs";
+import type { SpawnVetoEntry, SpawnVetoPayloads } from "./spawn-veto-entry";
 
-/** What a spawn's prompt asks for: nothing, its expanded text, or a refusal. */
+/** What a spawn's prompt asks for: nothing, its expanded call, or a refusal. */
 export type SpawnMarkerExpansion =
   | Readonly<{ kind: "no-marker" }>
   | Readonly<{
       kind: "expanded";
-      /** The call's input with `prompt` replaced by the expanded text. */
-      toolInput: Readonly<Record<string, unknown>>;
-      /** The hook payload the gates judge: the original with `toolInput`. */
-      stdin: string;
+      /** The call with its prompt replaced by the expanded text: the one value
+       *  every gate judges (as its hook payload) and the child receives. */
+      input: PreToolUseInput;
     }>
   | Readonly<{ kind: "refused"; message: string }>;
 
 /** The two expansions, as ports: the review request's and the brief's renderer. */
 export type SpawnMarkerExpanders = Readonly<{ reviewRequest: ExpandReviewRequest; brief: RenderTaskBrief }>;
 
-/** Production: the run-backed review request expansion and the active TaskGraph's brief. */
+/** Production, and the one place it is bound: the run-backed review request
+ *  expansion and the active TaskGraph's brief. */
 export const SPAWN_MARKER_EXPANDERS: SpawnMarkerExpanders = Object.freeze({
   reviewRequest: expandReviewRequest,
   brief: renderActiveTaskBrief,
@@ -55,7 +57,7 @@ export const SPAWN_MARKER_EXPANDERS: SpawnMarkerExpanders = Object.freeze({
 const NO_MARKER: SpawnMarkerExpansion = Object.freeze({ kind: "no-marker" });
 
 const withPrompt = (input: PreToolUseInput, prompt: string): PreToolUseInput =>
-  ({ ...input, tool_input: Object.freeze({ ...input.tool_input, prompt }) });
+  Object.freeze({ ...input, tool_input: Object.freeze({ ...input.tool_input, prompt }) });
 
 /** Expand every marker `input`'s prompt carries: the review request, then the brief. */
 export async function expandSpawnMarkers(
@@ -68,27 +70,36 @@ export async function expandSpawnMarkers(
   const brief = expandBriefMarker(reviewed, expanders.brief);
   if (brief.kind === "refused") return brief;
   if (review.kind === "no-marker" && brief.kind === "no-marker") return NO_MARKER;
-  const expanded = brief.kind === "expanded" ? withPrompt(reviewed, brief.prompt) : reviewed;
-  return Object.freeze({ kind: "expanded", toolInput: expanded.tool_input, stdin: JSON.stringify(expanded) });
+  return Object.freeze({ kind: "expanded", input: brief.kind === "expanded" ? withPrompt(reviewed, brief.prompt) : reviewed });
 }
 
 /**
- * `handler` judging the expanded text instead of any marker. A payload that is
- * not a spawn, or not parseable, reaches `handler` unchanged, which keeps its
- * own fail-closed parse; a marker that cannot expand blocks, naming `gate`.
+ * Whether `prompt` is a spawn marker, read by each marker's own parser without
+ * expanding anything. A veto that judges the spawn request uses it to tell
+ * engine-composed text from the parent's; its route has already proved the
+ * marker expands.
  */
-export function withSpawnMarkersExpanded(
-  gate: string,
-  handler: HookHandler,
-  expanders: SpawnMarkerExpanders = SPAWN_MARKER_EXPANDERS,
-): HookHandler {
+export const isSpawnMarker = (prompt: string): boolean =>
+  parseReviewRequestMarker(prompt).kind === "marker" || parseImplementationBriefRequest(prompt).kind === "request";
+
+/** The hook payloads of a spawn whose request is `stdin`: as requested, and
+ *  as `expanded` (the request again when no marker expanded). */
+export const spawnVetoPayloads = (stdin: string, expanded: PreToolUseInput | null): SpawnVetoPayloads =>
+  Object.freeze({ "spawn-request": stdin, "expanded-prompt": expanded === null ? stdin : JSON.stringify(expanded) });
+
+/**
+ * The hook route of one spawn veto: its spawn markers expanded once, a marker
+ * that cannot expand blocked with the veto's name, and the veto's handler
+ * handed the payload its entry judges. A payload that is not a spawn, or not
+ * parseable, reaches the handler unchanged, which keeps its own fail-closed
+ * parse.
+ */
+export function spawnVetoRoute(veto: SpawnVetoEntry, expanders: SpawnMarkerExpanders = SPAWN_MARKER_EXPANDERS): HookHandler {
   return async (stdin, args) => {
     const input = parsePreToolUseInput(stdin);
-    if (input instanceof Error || !SUBAGENT_SPAWN_TOOLS.has(input.tool_name)) return handler(stdin, args);
-    return match(await expandSpawnMarkers(input, expanders))
-      .with({ kind: "no-marker" }, () => handler(stdin, args))
-      .with({ kind: "refused" }, ({ message }) => blockResult(`${gate}: ${message}`))
-      .with({ kind: "expanded" }, (expanded) => handler(expanded.stdin, args))
-      .exhaustive();
+    if (input instanceof Error || !SUBAGENT_SPAWN_TOOLS.has(input.tool_name)) return veto.handler(stdin, args);
+    const expansion = await expandSpawnMarkers(input, expanders);
+    if (expansion.kind === "refused") return blockResult(`${veto.name}: ${expansion.message}`);
+    return veto.handler(spawnVetoPayloads(stdin, expansion.kind === "expanded" ? expansion.input : null)[veto.judges], args);
   };
 }

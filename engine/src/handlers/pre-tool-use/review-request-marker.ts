@@ -23,7 +23,6 @@
 import { match } from "ts-pattern";
 import {
   describeReviewRequestRefusal,
-  expandReviewRequest,
   type ReviewRequestExpansion,
   type ReviewRequestExpansionInput,
 } from "../helpers/programs";
@@ -31,7 +30,8 @@ import { claudeRequestRunSources, claudeRunContext } from "../../orchestration/c
 import type { PreToolUseInput } from "../../types";
 import { expandedPrompt, NO_SPAWN_MARKER, refusedSpawn, type SpawnMarkerStage } from "./spawn-marker-stage";
 
-/** The harness-neutral expansion, as a port: production is `expandReviewRequest`. */
+/** The harness-neutral expansion, as a port. Production binds
+ *  `expandReviewRequest` once, in `SPAWN_MARKER_EXPANDERS` (`spawn-markers.ts`). */
 export type ExpandReviewRequest = (input: ReviewRequestExpansionInput) => Promise<ReviewRequestExpansion>;
 
 /**
@@ -39,16 +39,13 @@ export type ExpandReviewRequest = (input: ReviewRequestExpansionInput) => Promis
  * run this Claude session (or the explicit run pair) names. An ordinary
  * prompt is `no-marker`, decided by the marker's one reader before any read.
  */
-export async function expandClaudeReviewRequest(
-  input: PreToolUseInput,
-  expand: ExpandReviewRequest = expandReviewRequest,
-): Promise<SpawnMarkerStage> {
+export async function expandClaudeReviewRequest(input: PreToolUseInput, expand: ExpandReviewRequest): Promise<SpawnMarkerStage> {
   const prompt = input.tool_input.prompt;
   if (typeof prompt !== "string") return NO_SPAWN_MARKER;
   const requested = input.tool_input.subagent_type;
   const expansion = await expand({
     task: prompt,
-    agent: typeof requested === "string" ? requested : "",
+    agent: typeof requested === "string" ? requested : null,
     harness: "claude-code",
     ...claudeRequestRunSources(claudeRunContext(input.session_id)),
   });

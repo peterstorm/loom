@@ -12,10 +12,10 @@ import {
   validateTemplateSubstitution,
 } from "../../../src/core/validate-template-substitution";
 import validateTemplateSubstitutionHandler, {
-  createValidateTemplateSubstitutionHandler,
+  TEMPLATE_SUBSTITUTION_VETO,
 } from "../../../src/handlers/pre-tool-use/validate-template-substitution";
 import type { ImplementationBrief, RenderTaskBrief } from "../../../src/core/implementation-brief";
-import { SPAWN_MARKER_EXPANDERS } from "../../../src/handlers/pre-tool-use/spawn-markers";
+import { SPAWN_MARKER_EXPANDERS, spawnVetoRoute } from "../../../src/handlers/pre-tool-use/spawn-markers";
 import { ACCEPTANCE_RUNNER_FILES_PLACEHOLDER } from "../../../src/core/verification-manifest";
 
 /**
@@ -177,14 +177,14 @@ describe("validate-template-substitution — the Claude Code hook", () => {
   it("admits a brief marker whose rendered brief quotes any brace text, even a Loom variable's name", async () => {
     const render: RenderTaskBrief = () => ({ ok: true, value: brief("**Task ID:** T2\nab:outcome:{incidentId} at {spec_file_path}") });
     await withState(async () => {
-      expect(await createValidateTemplateSubstitutionHandler({ ...SPAWN_MARKER_EXPANDERS, brief: render })(spawn("LOOM_IMPLEMENTATION_BRIEF: T2"), [])).toEqual({ kind: "allow" });
+      expect(await spawnVetoRoute(TEMPLATE_SUBSTITUTION_VETO, { ...SPAWN_MARKER_EXPANDERS, brief: render })(spawn("LOOM_IMPLEMENTATION_BRIEF: T2"), [])).toEqual({ kind: "allow" });
     });
   });
 
   it("refuses a brief marker that cannot render, naming itself", async () => {
     const render: RenderTaskBrief = () => ({ ok: false, error: "Task T2 is completed" });
     await withState(async () => {
-      expect(await createValidateTemplateSubstitutionHandler({ ...SPAWN_MARKER_EXPANDERS, brief: render })(spawn("LOOM_IMPLEMENTATION_BRIEF: T2"), [])).toEqual({
+      expect(await spawnVetoRoute(TEMPLATE_SUBSTITUTION_VETO, { ...SPAWN_MARKER_EXPANDERS, brief: render })(spawn("LOOM_IMPLEMENTATION_BRIEF: T2"), [])).toEqual({
         kind: "block",
         message: "validate-template-substitution: BLOCKED: the implementation brief marker for T2 cannot expand: Task T2 is completed",
       });
@@ -194,7 +194,7 @@ describe("validate-template-substitution — the Claude Code hook", () => {
   it("judges a hand-assembled prompt's bytes, never rendering anything", async () => {
     const render: RenderTaskBrief = () => { throw new Error("must not render"); };
     await withState(async () => {
-      const handler = createValidateTemplateSubstitutionHandler({ ...SPAWN_MARKER_EXPANDERS, brief: render });
+      const handler = spawnVetoRoute(TEMPLATE_SUBSTITUTION_VETO, { ...SPAWN_MARKER_EXPANDERS, brief: render });
       expect(await handler(spawn("Implement at {spec_file_path}"), [])).toMatchObject({ kind: "block" });
       expect(await handler(spawn("Implement ab:outcome:{incidentId}"), [])).toEqual({ kind: "allow" });
     });

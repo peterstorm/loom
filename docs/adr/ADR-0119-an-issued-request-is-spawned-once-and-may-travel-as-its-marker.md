@@ -108,9 +108,11 @@ correlator write was idempotent for one child and silent about a second.
   `engine/src/handlers/pre-tool-use/spawn-markers.ts` is the one composition every spawn hook expands through: the
   review request first, then the implementation brief marker. `validate-task-execution` runs the duplicate check,
   every veto and the reservation on the expanded text and is the one hook that rewrites the call
-  (`updatedInput`), so the child receives exactly the bytes every gate judged. Each sibling veto is wrapped in
-  `withSpawnMarkersExpanded`, so it judges the expanded text and refuses a marker it cannot expand, naming
-  itself. The no-TaskGraph shim forwards a payload naming the marker to the engine, because a standalone review
+  (`updatedInput`), so the child receives exactly the bytes every gate judged. `SPAWN_VETOES` holds each veto's
+  own handler, which never expands a marker; each sibling veto's hook route is built from its entry by
+  `spawnVetoRoute`, which expands once, refuses a marker it cannot expand naming the veto, and hands the handler
+  the payload its entry judges. `validate-task-execution` hands the same handlers the payloads it already
+  expanded, so no hook expands twice. The no-TaskGraph shim forwards a payload naming the marker to the engine, because a standalone review
   runs without one. PostToolUse correlates the spawn whichever input its payload carries: the recomposed text
   through its authority markers, or the marker through `resolveClaudeMarkedRequest`.
 - **The marker.** `engine/src/core/review-request-marker.ts` is its one writer and reader (lint rule
@@ -123,7 +125,8 @@ correlator write was idempotent for one child and silent about a second.
 - **Resolution and expansion.** `resolveRequestIssuingRun` is ADR-0099's rule with an id-only arm: the
   explicit run, else the one session binding listing the id. None is `unknown`, several are `ambiguous` and
   named. `expandReviewRequest` (`handlers/helpers/programs/review-request.ts`) resolves the run, then checks
-  the issued authority, the attempt (`judgeSpawn`), the agent and the licence. It observes the licensed
+  the issued authority, the attempt (`judgeSpawn`), the agent (a spawn that names none is `null`, refused as
+  naming none) and the licence. It observes the licensed
   appendix through `observeRunRetryAppendix`, the run-observed words Pi's dispatch proof
   (`observeIssuedRetryAppendix`) shares, and recomposes with the issuing function. It refuses as `incoherent`
   unless the result's own markers bind the request and its digest (`incoherentRecomposition`).
@@ -166,8 +169,9 @@ correlator write was idempotent for one child and silent about a second.
 - A Claude Code parent is printed the marker, so its expansion depends on the `validate-task-execution` hook
   running. With the plugin's hooks disabled, or `bun` missing, the child receives the one-line marker as its
   whole task, with no packet or read command to work from.
-- Every Claude spawn hook expands the same marker independently, so one marker spawn reads its run once per
-  hook (five times), where text costs no read.
+- Every Claude spawn hook expands the same marker independently, so one marker spawn reads its run once in
+  each of the five spawn hooks (`validate-task-execution` and its four sibling vetoes), where text costs no
+  read.
 - The recomposition renders in the boundary's process, whose announced parent decides the route: a Claude
   Code hook renders the extraction-only text the printed text would have carried, and Pi renders in its own
   process.
