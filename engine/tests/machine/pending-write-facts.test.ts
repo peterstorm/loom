@@ -15,6 +15,7 @@ import {
 } from "../../src/core/harness-tool-call";
 import { pendingWriteFacts, recordToolEvidence } from "../../src/machine/tool-evidence-recorder";
 import { epochOf } from "../../src/machine/evidence";
+import { mintsOrderFacts } from "../../src/machine/extract-evidence";
 import type { Evidence } from "../../src/machine/types";
 import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
 import { inMemorySessionRegistry } from "./fake-session-registry";
@@ -91,5 +92,45 @@ describe("pendingWriteFacts: the write facts a call mints, before it runs", () =
     expect(pendingWriteFacts(claudePendingToolCall("Write", {}, CWD))).toEqual([]);
     expect(pendingWriteFacts(claudePendingToolCall("constructor", { file_path: "a.ts" }, CWD))).toEqual([]);
     expect(pendingWriteFacts(piPendingToolCall("write", null, CWD))).toEqual([]);
+  });
+});
+
+describe("mintsOrderFacts: the tools whose calls can move a red-then-green order", () => {
+  /** Every fact one finished Claude Code call of `tool` mints. */
+  function mintedFacts(tool: string, input: Record<string, unknown>): readonly Evidence[] {
+    const call = claudeToolCall({
+      hook_event_name: "PostToolUse",
+      tool_name: tool,
+      tool_input: input,
+      tool_response: tool === "Bash" ? { stdout: "", stderr: "" } : { type: "update", filePath: String(input.file_path) },
+      tool_use_id: "call-1",
+      cwd: CWD,
+    });
+    return recordToolEvidence({ kind: "record", ledger: session, epoch, stamps: session }, call, {
+      registry: inMemorySessionRegistry(),
+      nowMs: () => 0,
+      isEngineCli: () => false,
+    });
+  }
+
+  const ORDER_FACTS: ReadonlySet<Evidence["kind"]> = new Set(["FileWrite", "TestRun"]);
+
+  it("is true for every tool some call of which mints a FileWrite or a TestRun, and false for one none of whose calls do", () => {
+    fc.assert(fc.property(fc.constantFrom("Write", "Edit", "MultiEdit", "Read", "Grep", "Bash"), pathArb, commandArb, (tool, path, command) => {
+      const minted = mintedFacts(tool, tool === "Bash" ? { command } : { file_path: path, content: "x" });
+      if (minted.some((fact) => ORDER_FACTS.has(fact.kind))) {
+        expect(mintsOrderFacts(claudePendingToolCall(tool, {}, CWD).tool)).toBe(true);
+      }
+    }), { numRuns: 300 });
+    expect(mintedFacts("Write", { file_path: "src/a.ts" }).some((fact) => fact.kind === "FileWrite")).toBe(true);
+    expect(mintedFacts("Bash", { command: "npx vitest run" }).some((fact) => fact.kind === "TestRun")).toBe(true);
+    expect(mintedFacts("Read", { file_path: "src/a.ts" }).every((fact) => !ORDER_FACTS.has(fact.kind))).toBe(true);
+    expect(["Write", "Edit", "MultiEdit", "Bash"].map((tool) => mintsOrderFacts(claudePendingToolCall(tool, {}, CWD).tool))).toEqual([true, true, true, true]);
+    expect(["Read", "Grep"].map((tool) => mintsOrderFacts(claudePendingToolCall(tool, {}, CWD).tool))).toEqual([false, false]);
+  });
+
+  it("reads Pi's tools through the same vocabulary", () => {
+    expect(["write", "edit", "multi_edit", "bash", "read", "grep"].map((tool) => mintsOrderFacts(piPendingToolCall(tool, {}, CWD).tool)))
+      .toEqual([true, true, true, true, false, false]);
   });
 });

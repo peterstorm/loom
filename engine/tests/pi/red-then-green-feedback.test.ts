@@ -15,7 +15,7 @@ import {
 import { createPiChildWriteGrants, type ActiveChildWriteGrant, type PiChildWriteGrants } from "../../../pi/child-write-grant";
 import { createPiEvidenceRecorder } from "../../../pi/evidence-recorder";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
-import type { RedThenGreenFeedbackPorts } from "../../src/handlers/red-then-green-feedback";
+import type { RedThenGreenFeedbackPorts, RedThenGreenWatch } from "../../src/handlers/red-then-green-feedback";
 import { productionRedThenGreenFeedbackPorts } from "../../src/handlers/red-then-green-feedback";
 import { epochOf, type SessionRegistry, type SessionTaskGraphPointerBinding } from "../../src/machine";
 import type { PiEvidenceLedgerAddress } from "../../src/machine/harness-tool-call-types";
@@ -65,17 +65,18 @@ const redirectImpl = { toolName: "bash", input: { command: `printf x > ${IMPL}` 
 
 describe("piRedThenGreenAttempt", () => {
   it("is the grant's Task under the epoch the evidence recorder appends to", () => {
-    expect(piRedThenGreenAttempt(implementationGrant, false)).toEqual({ taskGraphPath: GRAPH_PATH, taskId: "T1", ledger: parent, epoch });
+    expect(piRedThenGreenAttempt(implementationGrant, false))
+      .toEqual({ kind: "attempt", attempt: { taskGraphPath: GRAPH_PATH, taskId: "T1", ledger: parent, epoch } });
   });
 
-  it("is none for a phase grant, an unaddressed grant, cleanup debt or a rejected grant", () => {
+  it("is none for a phase grant, an unaddressed grant or cleanup debt, and a stand-down for a rejected grant", () => {
     const { implementationTask: _task, ...phase } = implementationGrant;
     const { evidenceLedger: _ledger, ...unaddressed } = implementationGrant;
-    expect(piRedThenGreenAttempt(phase, false)).toBeNull();
-    expect(piRedThenGreenAttempt(unaddressed, false)).toBeNull();
-    expect(piRedThenGreenAttempt({ ...implementationGrant, kind: "roster-cleanup-pending", pointerBinding: null }, false)).toBeNull();
-    expect(piRedThenGreenAttempt(implementationGrant, true)).toBeNull();
-    expect(piRedThenGreenAttempt(undefined, false)).toBeNull();
+    expect(piRedThenGreenAttempt(phase, false)).toEqual({ kind: "none" });
+    expect(piRedThenGreenAttempt(unaddressed, false)).toEqual({ kind: "none" });
+    expect(piRedThenGreenAttempt({ ...implementationGrant, kind: "roster-cleanup-pending", pointerBinding: null }, false)).toEqual({ kind: "none" });
+    expect(piRedThenGreenAttempt(undefined, false)).toEqual({ kind: "none" });
+    expect(piRedThenGreenAttempt(implementationGrant, true)).toEqual({ kind: "stand-down", reason: expect.stringContaining("rejected") });
   });
 });
 
@@ -138,11 +139,14 @@ describe("the tool_result notice", () => {
     expect(green?.[1]).toMatchObject({ type: "text", text: expect.stringContaining("proof:red-then-green-unproven:implementation-write-missing") });
   });
 
-  it("watches no read, and drops a notice that fails", () => {
+  it("watches no read, and notes a watch or a notice that stands down", () => {
     const feedback = createPiRedThenGreenFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith([])));
-    expect(feedback.watch({ toolName: "read", input: { path: IMPL } }, ctx)).toBeNull();
+    expect(feedback.watch({ toolName: "read", input: { path: IMPL } }, ctx)).toEqual({ kind: "none" });
     const notes: string[] = [];
-    expect(withRedThenGreenNotice([], () => { throw new Error("notice broke"); }, [], (line) => notes.push(line))).toBeNull();
+    const noticeFails: RedThenGreenWatch = { kind: "watching", noticeAfter: () => ({ kind: "stand-down", reason: "notice broke" }) };
+    expect(withRedThenGreenNotice([], noticeFails, [], (line) => notes.push(line))).toBeNull();
+    expect(withRedThenGreenNotice([], { kind: "stand-down", reason: "ledger torn" }, [], (line) => notes.push(line))).toBeNull();
     expect(notes.join("")).toContain("notice broke");
+    expect(notes.join("")).toContain("ledger torn");
   });
 });

@@ -643,6 +643,28 @@ export function attributeEvidence(
 }
 
 /**
+ * Why a call's facts are credited to no binding, in the words every reader
+ * of the attribution reports it with (the recorder, the red-first guard);
+ * null for an ungated session, where nothing was ever bound and nothing is
+ * lost.
+ */
+export function unattributedReason(attribution: Exclude<EvidenceAttribution, { kind: "caller" | "sole" }>): string | null {
+  return match(attribution)
+    .returnType<string | null>()
+    .with({ kind: "ungated" }, () => null)
+    .with({ kind: "corrupt" }, () => "machine binding authority has malformed rows")
+    .with({ kind: "caller-unparseable" }, ({ raw }) =>
+      `caller agent_id ${JSON.stringify(raw)} is reserved or path-unsafe — it cannot own a binding`)
+    .with({ kind: "caller-unbound" }, ({ agentId }) =>
+      `caller ${agentId} has no machine binding line — evidence is never credited to another agent`)
+    .with({ kind: "caller-ambiguous" }, ({ agentId, bindings }) =>
+      `caller ${agentId} owns ${bindings} binding lines — its epoch is ambiguous`)
+    .with({ kind: "contended" }, () =>
+      "call carries no agent_id and attribution is unsound (contended or leaked binding)")
+    .exhaustive();
+}
+
+/**
  * Which machine, if any, the live PreToolUse gate judges one tool call
  * against — decided from the same attribution the recorder uses, so the gate
  * and the ledger can never disagree about whose call it was.

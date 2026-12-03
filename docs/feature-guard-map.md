@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 666 src files / ~183.8k lines TS; `engine/tests/` holds 1041 TS files / ~287.0k lines (fixtures and helpers included), of which 906 test files are executed (882 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 667 src files / ~183.9k lines TS; `engine/tests/` holds 1042 TS files / ~287.4k lines (fixtures and helpers included), of which 907 test files are executed (883 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -235,10 +235,13 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   qualifying red. After such a write no continuation of the epoch shows I6, so the refusal removes no
   path stop would accept; it names the failure kind stop would mint and the exact trusted run to make
   (`helper run-tests` over the Task's test files in an engine-run graph). The pending facts are the
-  minting rule's own (`pendingWriteFacts`), so a Bash redirect or `tee` is guarded like a file tool;
-  the epoch is the caller's binding by the recorder's attribution and the Task its sidecar names. It
-  fails **open** on its own faults: stop stays the I6 authority. The Pi child's `tool_call` guard asks
-  the same decision for the Task its write grant names.
+  minting rule's own (`pendingWriteFacts`, the only producer of `PendingWrites`), so a Bash redirect or
+  `tee` is guarded like a file tool; the epoch is the caller's binding by the recorder's attribution
+  and the Task its sidecar names. The sequence is one shell entry, `guardRedThenGreenCall`, which both
+  harnesses run: the Pi child's `tool_call` guard runs it for the Task its write grant names. It fails
+  **open** through one rule: every unreadable input and fault is a `stand-down` naming why (a
+  `systemMessage` on Claude Code, stderr on Pi), an unattributable caller and an unparseable session
+  id included; stop stays the I6 authority.
 
 ### 4.4 The Bash guards and the shared shell grammar
 
@@ -1048,8 +1051,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **906 executed test files / ~287.0k lines** — 882 under `engine/tests/` (1041 TS files there
-  including fixtures and helpers; core 354 test files, handlers 200, pi 57,
+- **907 executed test files / ~287.4k lines** — 883 under `engine/tests/` (1042 TS files there
+  including fixtures and helpers; core 354 test files, handlers 201, pi 57,
   linter 47, orchestration 41, utils 34, machine 32, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1411,7 +1414,8 @@ proof-obligations.ts — what a Task must discharge to become implemented ·
 project-command-environment.ts — the environment one project command runs under, as the harness set it ·
 provider-key.ts — which key Pi would send to a custom provider ·
 read-only-git.ts — which git invocations write nothing outside .git ·
-red-then-green*.ts — the I6 judge, its surface, its progress fold and the in-flight feedback (refusal, notice) ·
+red-then-green*.ts — the I6 judge, its surface, its progress fold, the in-flight decisions (refusal, notice) and
+red-then-green-wording.ts, the one spelling of red the brief and the feedback share ·
 refutation-verifiers.ts — refutation panel verifier authority ·
 remediation-machine.ts — scope authority, exclusions, audit/stage/install lifecycle ·
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·

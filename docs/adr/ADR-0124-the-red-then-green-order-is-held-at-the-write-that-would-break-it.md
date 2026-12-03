@@ -39,7 +39,7 @@ write and any continuation, stop never shows I6. The cases the issue raised all 
 ## Decision
 **One pure fold reads where an epoch stands, the progress reading. The stop verdict and the in-flight feedback
 both read it. The write that would break the order is refused before it lands, and a green run after a red with no
-implementation write is noticed as soon as it is recorded, on both harnesses.**
+implementation write is noticed as soon as it is recorded, on both harnesses, through one shell sequence.**
 
 - **One reading.** `readRedThenGreen` (`engine/src/core/red-then-green.ts`) returns a `RedThenGreenProgress`:
   `no-test-files`, `red-owed`, `implementation-open`, `order-broken`, `green-owed` or `shown`. It also returns
@@ -47,11 +47,14 @@ implementation write is noticed as soon as it is recorded, on both harnesses.**
   precedence and its observations are unchanged, and its reference-model property tests still pass.
 - **The decision before a call.** `decideImplementationWrite` (`engine/src/core/red-then-green-feedback.ts`) compares
   the progress before the call with the progress after the call's pending FileWrite facts. It refuses exactly the
-  move from `red-owed` to `order-broken`. The pending facts come from the minting rule's own `writeFactsOf`, through
-  `pendingWriteFacts`, so a guarded write and a recorded write are the same fact. Shell redirects and `tee` targets
-  count, as they do at stop. The refusal names the write, the failure kind stop would mint, the Task's test files and
-  the exact run to make. In an engine-run graph that is `helper run-tests` over those files; otherwise it is one
-  bare report-writing command.
+  move from `red-owed` to `order-broken`. The pending facts are a `PendingWrites` value, which only
+  `pendingWriteFacts` produces, from the minting rule's own `writeFactsOf`. So a guarded write and a recorded write
+  are the same fact, and the decision can never be handed a TestRun, a FileRead or a hand-built path. Shell redirects
+  and `tee` targets count, as they do at stop.
+- **The run the Agent is told to make is the run the policy counts.** The Task's context holds one
+  `RedThenGreenTrustedRun`: the test-evidence policy together with the run it counts (`trustedRunOf`). In an
+  engine-run graph that is `helper run-tests` over the Task's test files; otherwise it is one bare report-writing
+  command. A context cannot pair one policy with the other policy's instruction.
 - **The notice after a call.** `redThenGreenNoticeAfter` compares the progress before the call with the progress
   after the facts the recorder just appended. It names:
   - `green-without-implementation-write`: the call recorded the latest green after a red, and no implementation write
@@ -61,23 +64,47 @@ implementation write is noticed as soon as it is recorded, on both harnesses.**
 
   Each notice carries the failure kind stop would mint at that event. A green before any red (a baseline run) is not
   noticed, because the refusal covers the next step.
-- **Claude Code.** A new PreToolUse hook, `guard-red-then-green`, runs on `Edit|Write|MultiEdit|Bash`. It finds the
-  caller's machine binding (the recorder's own attribution), the attempt its implementation sidecar names (binding it
-  first when no sidecar exists yet, as `block-direct-edits` does), and that epoch. It then blocks a refused write.
-  `record-evidence` reads the epoch before it mints and returns the notice as PostToolUse `additionalContext`.
-  Hooks on one event run in parallel, so only the recorder knows which facts it appended.
-- **Pi.** The child's `tool_call` guard asks the same decision for the Task its write grant is bound to, reading the
+- **The words.** The refusal and notice texts, and the sentences that say what red is, live in one pure module,
+  `engine/src/core/red-then-green-wording.ts`. The implementation brief and the in-flight feedback both import it,
+  so the red step the brief describes and the red step a refusal asks for are spelled once. The decision module holds
+  no text.
+- **One shell sequence for both harnesses.** `engine/src/handlers/red-then-green-feedback.ts` runs the whole guard:
+  `guardRedThenGreenCall` takes the pending call, resolves its attempt, reads the Task and the epoch, and decides,
+  returning `admit`, `refuse(message)` or `stand-down(reason)`. `watchRedThenGreenCall` reads the attempt before a
+  recorded call's facts are appended and returns `watching` (a pure `noticeAfter`), `none` or `stand-down(reason)`.
+  It watches only a tool that can mint a FileWrite or a TestRun (`mintsOrderFacts`, next to `writeFactsOf` in the
+  minting rule). Each harness hands in how it names the attempt, and only translates the result.
+- **Claude Code.** A new PreToolUse hook, `guard-red-then-green`, runs on `Edit|Write|MultiEdit|Bash`. The attempt
+  is `claudeCallerRedThenGreenAttempt`. It attributes the caller exactly as the recorder will credit its facts, then
+  takes the attempt its implementation sidecar names. When no sidecar exists yet, it first binds the caller, as
+  `block-direct-edits` does. A refusal blocks the call. `record-evidence` reads the epoch before it mints and returns
+  the notice as PostToolUse `additionalContext`. Hooks on one event run in parallel, so only the recorder knows which
+  facts it appended.
+- **Pi.** The child's `tool_call` guard runs the same sequence for the Task its write grant is bound to, reading the
   parent ledger epoch the grant names. Its evidence-recorder `tool_result` handler appends the notice to the result,
   after the facts are minted from the tool's own result.
-- **Fail open.** Stop remains the authority. Feedback that cannot read its inputs (no bound attempt, an unreadable
-  TaskGraph or ledger, an unresolvable root) admits the call and names why. It never blocks on an infrastructure
-  fault.
+- **Fail open, and say why.** Stop remains the authority. The shell's one rule (`failingOpen`) turns every input it
+  cannot read and every fault into a `stand-down` with its reason. It never throws and never blocks on an
+  infrastructure fault. No stand-down is silent:
+  - a call the recorder would credit to no binding gives the recorder's own reason;
+  - an unparseable session id names the id;
+  - a binding attempt that does not land names its reason;
+  - a rejected Pi grant says so.
+
+  Only an ungated session (nothing ever bound) and a caller that owes no I6 pass without a word.
+  - **Claude Code:** the guard, and a notice that fails after the call's facts are recorded, say why as a hook
+    `systemMessage`, and on stderr.
+  - **Pi and the shim:** the Pi guard and notice, a watch that stands down before the append, and the shim's
+    "runtime unavailable" line say why on stderr only.
 
 ## Consequences
-- An attempt can no longer reach stop unnoticed with a broken order through a recorded write. The 11 lost attempts
-  become one refused write each, or one notice.
+- An attempt can no longer reach stop unnoticed with a broken order through a recorded write. Each of the 11 lost
+  attempts would have met one refused write or one notice at the event that broke the order, instead of a refusal at
+  stop.
 - The in-flight feedback and the stop verdict read one fold, so they cannot disagree. A property test pins this over
   arbitrary epochs: every notice and every refusal names the failure kind the stop verdict gives.
+- The guard sequence, its fail-open rule and its stand-down contract live in one shell module. They are tested once
+  at that seam; the two harness files only translate the result into a block, a passthrough or a note.
 - Before a call, only a write-bearing call of a bound implementation Agent reads the TaskGraph and the ledger; every
   other call stops at the pure pending-write check. After a call, each recorded Bash, Write, Edit or MultiEdit call of
   such an Agent reads them once, before the append.

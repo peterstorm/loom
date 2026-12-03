@@ -1,25 +1,38 @@
 /**
- * The in-flight I6 feedback shell (ADR-0124), over fixture ports: it reads the
- * attempt's Task, duty, classification, root, policy and epoch exactly as
- * settlement does, hands them to the pure decisions, and admits the call,
- * saying why, on every input it cannot read.
+ * The in-flight I6 feedback shell (ADR-0124), over fixture ports: the one
+ * sequence both harnesses run (pending writes, then the attempt, then the
+ * shared decision), the one watch, and the one contract for a call it cannot
+ * judge: a `stand-down` naming why, never a throw and never a silent admit.
+ * It reads the attempt's Task, duty, classification, root, policy and epoch
+ * exactly as settlement does.
  */
 
 import { describe, expect, it } from "vitest";
-import { loomCommandsAt } from "../fixtures/loom-package-root";
+import { claudePendingToolCall } from "../../src/core/harness-tool-call";
+import type { ImplementationBinding } from "../../src/core/implementation-binding";
 import {
-  guardRedThenGreenWrite,
+  NO_RED_THEN_GREEN_ATTEMPT,
+  claudeCallerRedThenGreenAttempt,
+  claudeRedThenGreenAttempt,
+  guardRedThenGreenCall,
   observeRedThenGreenContext,
-  watchRedThenGreen,
+  redThenGreenStandDown,
+  watchRedThenGreenCall,
+  type ClaudeAttemptPorts,
   type RedThenGreenAttempt,
+  type RedThenGreenAttemptResolution,
   type RedThenGreenFeedbackPorts,
+  type RedThenGreenSource,
 } from "../../src/handlers/red-then-green-feedback";
-import { epochOf } from "../../src/machine";
+import { epochOf, type SessionRegistry } from "../../src/machine";
+import type { MachineBinding } from "../../src/machine/evidence";
 import type { Evidence } from "../../src/machine/types";
 import type { TaskGraph } from "../../src/types";
-import { OWED_ERA, i6Graph, requiredTask, waivedTask } from "../fixtures/red-then-green-status-fixtures";
+import { loomCommandsAt } from "../fixtures/loom-package-root";
+import { IMPLEMENTER_TYPE, agentIdOf, agentTypeOf, sessionIdOf } from "../fixtures/machine-identities";
 import { IMPL, ROOT, TEST_A, TEST_B, render, renderAll, type Step } from "../fixtures/red-then-green-epochs";
-import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
+import { OWED_ERA, i6Graph, requiredTask, waivedTask } from "../fixtures/red-then-green-status-fixtures";
+import { inMemorySessionRegistry } from "../machine/fake-session-registry";
 
 const COMMANDS = loomCommandsAt("/loom");
 const RUN_TESTS = COMMANDS.runTests([TEST_A, TEST_B]);
@@ -47,97 +60,199 @@ const ports = (epoch: readonly Step[], overrides: Partial<RedThenGreenFeedbackPo
 /** An engine-run graph. The epoch steps render agent-command runs, which it does not count, so it is used only where a refusal's run text is checked. */
 const ENGINE_RUN = { loadGraph: () => owedGraph(true) };
 
-const pendingImplementationWrite = (epoch: readonly Step[]): readonly Evidence[] => [render("write-impl", epoch.length)];
-
 const throwing = (): never => {
   throw new Error("must not be read");
 };
 
-describe("guardRedThenGreenWrite", () => {
-  it("refuses the first implementation write before any red, naming the engine test run over the Task's test files", () => {
-    const guard = guardRedThenGreenWrite(ATTEMPT, pendingImplementationWrite(["write-test"]), ports(["write-test"], ENGINE_RUN));
-    expect(guard.kind).toBe("refuse");
-    if (guard.kind !== "refuse") return;
-    expect(guard.message).toContain(RUN_TESTS);
-    expect(guard.message).toContain(IMPL);
-    expect(guard.message).toContain("proof:red-then-green-unproven:red-missing");
+/** A source naming `resolution` over `readPorts`. */
+const source = (
+  readPorts: RedThenGreenFeedbackPorts,
+  resolution: RedThenGreenAttemptResolution = { kind: "attempt", attempt: ATTEMPT },
+): RedThenGreenSource => ({ attempt: () => resolution, ports: () => readPorts });
+
+const WRITE_IMPL = claudePendingToolCall("Write", { file_path: IMPL, content: "x" }, ROOT);
+const SHELL_WRITE_IMPL = claudePendingToolCall("Bash", { command: `printf x > ${IMPL}` }, ROOT);
+const RUN = claudePendingToolCall("Bash", { command: "npx vitest run" }, ROOT);
+
+describe("guardRedThenGreenCall: pending writes, then the attempt, then the decision", () => {
+  it("refuses the first implementation write before any red, by file tool or shell write, naming the engine run", () => {
+    for (const call of [WRITE_IMPL, SHELL_WRITE_IMPL]) {
+      const verdict = guardRedThenGreenCall(call, source(ports(["write-test"], ENGINE_RUN)));
+      expect(verdict.kind).toBe("refuse");
+      if (verdict.kind !== "refuse") return;
+      expect(verdict.message).toContain(RUN_TESTS);
+      expect(verdict.message).toContain(IMPL);
+      expect(verdict.message).toContain("proof:red-then-green-unproven:red-missing");
+    }
   });
 
   it("names the bare report-writing command in a graph that admits the agent's own runs", () => {
-    const guard = guardRedThenGreenWrite(ATTEMPT, pendingImplementationWrite([]), ports([]));
-    expect(guard.kind).toBe("refuse");
-    if (guard.kind === "refuse") expect(guard.message).toContain("one bare report-writing command");
+    const verdict = guardRedThenGreenCall(WRITE_IMPL, source(ports([])));
+    expect(verdict.kind).toBe("refuse");
+    if (verdict.kind === "refuse") expect(verdict.message).toContain("one bare report-writing command");
   });
 
   it("admits the write once a red is recorded, and every later write", () => {
-    expect(guardRedThenGreenWrite(ATTEMPT, pendingImplementationWrite(["red"]), ports(["red"])).kind).toBe("admit");
-    expect(guardRedThenGreenWrite(ATTEMPT, pendingImplementationWrite(["write-impl"]), ports(["write-impl"])).kind).toBe("admit");
+    expect(guardRedThenGreenCall(WRITE_IMPL, source(ports(["red"])))).toEqual({ kind: "admit" });
+    expect(guardRedThenGreenCall(WRITE_IMPL, source(ports(["write-impl"])))).toEqual({ kind: "admit" });
   });
 
-  it("admits a call with no pending write without reading anything", () => {
-    expect(guardRedThenGreenWrite(ATTEMPT, [], ports([], { loadGraph: throwing, readEpoch: throwing })).kind).toBe("admit");
+  it("admits a call with no pending write without resolving an attempt or reading anything", () => {
+    expect(guardRedThenGreenCall(RUN, { attempt: throwing, ports: throwing })).toEqual({ kind: "admit" });
   });
 
-  it("admits a Task that owes no I6", () => {
-    expect(guardRedThenGreenWrite({ ...ATTEMPT, taskId: "T2" }, pendingImplementationWrite([]), ports([])).kind).toBe("admit");
+  it("admits a caller with no attempt, and a Task that owes no I6", () => {
+    expect(guardRedThenGreenCall(WRITE_IMPL, { attempt: () => NO_RED_THEN_GREEN_ATTEMPT, ports: throwing })).toEqual({ kind: "admit" });
+    expect(guardRedThenGreenCall(WRITE_IMPL, source(ports([]), { kind: "attempt", attempt: { ...ATTEMPT, taskId: "T2" } })))
+      .toEqual({ kind: "admit" });
   });
 
-  it("stands down, naming why, on every input it cannot read", () => {
-    const pending = pendingImplementationWrite([]);
-    const cases: ReadonlyArray<readonly [RedThenGreenAttempt, RedThenGreenFeedbackPorts, string]> = [
-      [ATTEMPT, ports([], { loadGraph: () => null }), "no TaskGraph"],
-      [{ ...ATTEMPT, taskId: "T9" }, ports([]), "names no Task T9"],
-      [ATTEMPT, ports([], { repositoryRoot: () => ({ ok: false, reason: "not a repository" }) }), "not a repository"],
-      [ATTEMPT, ports([], { readEpoch: () => { throw new Error("ledger torn"); } }), "ledger torn"],
-      [ATTEMPT, ports([], { loadGraph: () => { throw new Error("graph corrupt"); } }), "graph corrupt"],
+  it("stands down, naming why, on every input it cannot read and every fault", () => {
+    const cases: ReadonlyArray<readonly [RedThenGreenSource, string]> = [
+      [source(ports([]), redThenGreenStandDown("not bound yet")), "not bound yet"],
+      [source(ports([], { loadGraph: () => null })), "no TaskGraph"],
+      [source(ports([]), { kind: "attempt", attempt: { ...ATTEMPT, taskId: "T9" } }), "names no Task T9"],
+      [source(ports([], { repositoryRoot: () => ({ ok: false, reason: "not a repository" }) })), "not a repository"],
+      [source(ports([], { readEpoch: () => { throw new Error("ledger torn"); } })), "ledger torn"],
+      [source(ports([], { loadGraph: () => { throw new Error("graph corrupt"); } })), "graph corrupt"],
+      [{ attempt: () => { throw new Error("roster unreadable"); }, ports: () => ports([]) }, "roster unreadable"],
+      [{ attempt: () => ({ kind: "attempt", attempt: ATTEMPT }), ports: () => { throw new Error("no package root"); } }, "no package root"],
     ];
-    for (const [attempt, readPorts, reason] of cases) {
-      const guard = guardRedThenGreenWrite(attempt, pending, readPorts);
-      expect(guard.kind).toBe("unavailable");
-      if (guard.kind === "unavailable") expect(guard.reason).toContain(reason);
+    for (const [readSource, reason] of cases) {
+      expect(guardRedThenGreenCall(WRITE_IMPL, readSource)).toEqual({ kind: "stand-down", reason: expect.stringContaining(reason) });
     }
   });
 });
 
 describe("observeRedThenGreenContext", () => {
-  it("classifies the Task as settlement does, under the graph's evidence policy", () => {
-    const observed = observeRedThenGreenContext(ATTEMPT, ports([], ENGINE_RUN));
-    expect(observed).toMatchObject({
+  it("classifies the Task as settlement does, holding the run its graph's policy counts", () => {
+    expect(observeRedThenGreenContext(ATTEMPT, ports([], ENGINE_RUN))).toMatchObject({
       kind: "owed",
       context: {
         classification: { testFiles: [TEST_A, TEST_B] },
         repositoryRoot: ROOT,
-        policy: { kind: "engine-run", repositoryRoot: ROOT },
-        run: { kind: "engine-run", command: RUN_TESTS },
+        trustedRun: { policy: { kind: "engine-run", repositoryRoot: ROOT }, command: RUN_TESTS },
       },
+    });
+    expect(observeRedThenGreenContext(ATTEMPT, ports([]))).toMatchObject({
+      kind: "owed",
+      context: { trustedRun: { policy: { kind: "agent-command" } } },
     });
   });
 });
 
-describe("watchRedThenGreen", () => {
+describe("watchRedThenGreenCall: read before the append, judged after it", () => {
   it("notices a green after the red with no implementation write", () => {
-    const watched = watchRedThenGreen(ATTEMPT, ports(["red"]));
-    expect(watched.kind).toBe("owed");
-    if (watched.kind !== "owed") return;
-    const notice = watched.noticeAfter([render("green", 1)]);
-    expect(notice).toContain("proof:red-then-green-unproven:implementation-write-missing");
-    expect(notice).toContain("one bare report-writing command");
+    const watched = watchRedThenGreenCall("Bash", source(ports(["red"])));
+    expect(watched.kind).toBe("watching");
+    if (watched.kind !== "watching") return;
+    const outcome = watched.noticeAfter([render("green", 1)]);
+    expect(outcome).toEqual({ kind: "notice", text: expect.stringContaining("proof:red-then-green-unproven:implementation-write-missing") });
+    expect(outcome).toEqual({ kind: "notice", text: expect.stringContaining("one bare report-writing command") });
   });
 
   it("is silent through a legitimate red, write, green", () => {
     const steps: readonly Step[] = ["write-test", "red", "write-impl", "green"];
     steps.forEach((step, index) => {
-      const watched = watchRedThenGreen(ATTEMPT, ports(steps.slice(0, index)));
-      if (watched.kind !== "owed") throw new Error("expected an owed watch");
-      expect(watched.noticeAfter([render(step, index)])).toBeNull();
+      const watched = watchRedThenGreenCall("Write", source(ports(steps.slice(0, index))));
+      if (watched.kind !== "watching") throw new Error("expected a watch");
+      expect(watched.noticeAfter([render(step, index)])).toEqual({ kind: "none" });
     });
   });
 
-  it("owes nothing to a Task that owes no I6, and stands down on an unreadable epoch", () => {
-    expect(watchRedThenGreen({ ...ATTEMPT, taskId: "T2" }, ports([])).kind).toBe("not-owed");
-    expect(watchRedThenGreen(ATTEMPT, ports([], { readEpoch: () => { throw new Error("ledger torn"); } }))).toEqual({
-      kind: "unavailable",
-      reason: "ledger torn",
-    });
+  it("watches only a tool that can mint a FileWrite or a TestRun, reading nothing for another", () => {
+    expect(watchRedThenGreenCall("Read", { attempt: throwing, ports: throwing })).toEqual({ kind: "none" });
+    expect(watchRedThenGreenCall("Other", { attempt: throwing, ports: throwing })).toEqual({ kind: "none" });
+  });
+
+  it("owes nothing to a Task that owes no I6, and stands down with the reason before and after the append", () => {
+    expect(watchRedThenGreenCall("Bash", source(ports([]), { kind: "attempt", attempt: { ...ATTEMPT, taskId: "T2" } })))
+      .toEqual({ kind: "none" });
+    expect(watchRedThenGreenCall("Bash", source(ports([], { readEpoch: () => { throw new Error("ledger torn"); } }))))
+      .toEqual({ kind: "stand-down", reason: "ledger torn" });
+    const watched = watchRedThenGreenCall("Bash", source(ports(["red"])));
+    if (watched.kind !== "watching") throw new Error("expected a watch");
+    const torn = new Proxy([], { get: () => { throw new Error("minted facts unreadable"); } }) as unknown as readonly Evidence[];
+    expect(watched.noticeAfter(torn)).toEqual({ kind: "stand-down", reason: "minted facts unreadable" });
+  });
+});
+
+// ─── Claude Code attempt resolution ───────────────────────────────────────
+
+const session = sessionIdOf("i6-claude-attempt");
+const agent = agentIdOf("i6-claude-implementer");
+const BINDING: MachineBinding = { agentId: agent, agentType: IMPLEMENTER_TYPE, epoch: epochOf(agent, IMPLEMENTER_TYPE) };
+const MISSING = { kind: "authority-unavailable", failure: { kind: "missing-sidecar", message: "no sidecar" } } as const;
+
+const claudePorts = (ensure: ImplementationBinding | null): ClaudeAttemptPorts => ({
+  observeSidecar: () => MISSING,
+  ensureBinding: () => ensure,
+});
+
+describe("claudeRedThenGreenAttempt", () => {
+  it("names no attempt for an Agent of another type, without reading its sidecar", () => {
+    const reviewer = agentTypeOf("code-reviewer");
+    expect(claudeRedThenGreenAttempt(session, { ...BINDING, agentType: reviewer }, "ensure", { observeSidecar: throwing, ensureBinding: throwing }))
+      .toEqual({ kind: "none" });
+  });
+
+  it("observe: no sidecar is no attempt, and binds nothing", () => {
+    expect(claudeRedThenGreenAttempt(session, BINDING, "observe", { observeSidecar: () => MISSING, ensureBinding: throwing })).toEqual({ kind: "none" });
+  });
+
+  it("ensure with no sidecar: a roster that lists no implementation role stands down, saying so", () => {
+    expect(claudeRedThenGreenAttempt(session, BINDING, "ensure", claudePorts(null)))
+      .toEqual({ kind: "stand-down", reason: expect.stringContaining("lists it in no implementation role") });
+  });
+
+  it("ensure with no sidecar: a binding that does not land stands down with its reason", () => {
+    for (const outcome of [{ kind: "pending", reason: "transcript not written yet" }, { kind: "refused", reason: "graph moved" }] as const) {
+      expect(claudeRedThenGreenAttempt(session, BINDING, "ensure", claudePorts(outcome)))
+        .toEqual({ kind: "stand-down", reason: expect.stringContaining(outcome.reason) });
+    }
+  });
+
+  it("a sidecar that cannot be read stands down with its failure, in either mode, binding nothing", () => {
+    const corrupt = () => ({ kind: "authority-unavailable", failure: { kind: "malformed-sidecar", message: "sidecar is not JSON" } } as const);
+    for (const mode of ["observe", "ensure"] as const) {
+      expect(claudeRedThenGreenAttempt(session, BINDING, mode, { observeSidecar: corrupt, ensureBinding: throwing }))
+        .toEqual({ kind: "stand-down", reason: "sidecar is not JSON" });
+    }
+  });
+});
+
+describe("claudeCallerRedThenGreenAttempt: the recorder's attribution", () => {
+  const boundRegistry = async (): Promise<SessionRegistry> => {
+    const registry = inMemorySessionRegistry();
+    await registry.markActive(session, agent);
+    await registry.bind(session, IMPLEMENTER_TYPE, agent);
+    return registry;
+  };
+
+  it("an ungated session owes nothing, and says nothing", () => {
+    expect(claudeCallerRedThenGreenAttempt(session, agent, inMemorySessionRegistry(), claudePorts(null))).toEqual({ kind: "none" });
+  });
+
+  it("an unparseable session id stands down, naming it", () => {
+    for (const raw of ["../escape", undefined, 7]) {
+      expect(claudeCallerRedThenGreenAttempt(raw, agent, inMemorySessionRegistry(), claudePorts(null)))
+        .toEqual({ kind: "stand-down", reason: expect.stringContaining("invalid session id") });
+    }
+  });
+
+  it("a call the recorder would credit to no binding stands down with the recorder's own reason", async () => {
+    const registry = await boundRegistry();
+    expect(claudeCallerRedThenGreenAttempt(session, "someone-else", registry, claudePorts(null)))
+      .toEqual({ kind: "stand-down", reason: expect.stringContaining("has no machine binding line") });
+    expect(claudeCallerRedThenGreenAttempt(session, "../bad", registry, claudePorts(null)))
+      .toEqual({ kind: "stand-down", reason: expect.stringContaining("reserved or path-unsafe") });
+  });
+
+  it("the caller's own binding, or the sole one, resolves its attempt through the ensure path", async () => {
+    const registry = await boundRegistry();
+    for (const caller of [agent, undefined]) {
+      expect(claudeCallerRedThenGreenAttempt(session, caller, registry, claudePorts(null)))
+        .toEqual({ kind: "stand-down", reason: expect.stringContaining("lists it in no implementation role") });
+    }
   });
 });

@@ -14,7 +14,9 @@ import type {
   TestFileResult,
 } from "../../src/core/red-then-green-types";
 import { parseReportSummary } from "../../src/core/structured-test-report";
-import type { Evidence } from "../../src/machine/types";
+import { claudePendingToolCall, type PendingToolCall } from "../../src/core/harness-tool-call";
+import { pendingWriteFacts } from "../../src/machine/tool-evidence-recorder";
+import type { Evidence, PendingWrites } from "../../src/machine/types";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 
 export const ROOT = "/repo";
@@ -173,3 +175,28 @@ export function expected(
 
 export const stepArb = fc.constantFrom(...STEPS);
 export const epochArb = fc.array(stepArb, { maxLength: 12 });
+
+// --- Pending writes, through the minting rule ---
+
+/** The call a step stands for, before it runs, at the repository root. */
+function pendingCallOf(step: Step): PendingToolCall {
+  const write = (path: string) => claudePendingToolCall("Write", { file_path: path, content: "x" }, ROOT);
+  return match(step)
+    .returnType<PendingToolCall>()
+    .with("write-test", () => write(TEST_A))
+    .with("write-impl", () => write(IMPL))
+    .with("shell-write-impl", () => claudePendingToolCall("Bash", { command: `printf x > ${IMPL}` }, ROOT))
+    .with("absolute-write-impl", () => write(`${ROOT}/${IMPL}`))
+    .with("write-fixture", () => write(FIXTURE))
+    .with("write-outside", () => write(OUTSIDE))
+    .with("foreign-absolute-write", () => write(`/elsewhere/${IMPL}`))
+    .with("read-impl", () => claudePendingToolCall("Read", { file_path: IMPL }, ROOT))
+    .otherwise(() => claudePendingToolCall("Bash", { command: "npm test" }, ROOT));
+}
+
+/**
+ * The FileWrite facts a step's call would append, read before it runs by the
+ * minting rule itself (`pendingWriteFacts`, the only producer of
+ * `PendingWrites`). Paths come back resolved against `ROOT`, as appended.
+ */
+export const pendingWritesOf = (step: Step): PendingWrites => pendingWriteFacts(pendingCallOf(step));

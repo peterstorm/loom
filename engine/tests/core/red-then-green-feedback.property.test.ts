@@ -19,12 +19,13 @@ import { judgeRedThenGreen, readRedThenGreen, redThenGreenFailureKind } from "..
 import {
   decideImplementationWrite,
   redThenGreenNoticeAfter,
-  renderImplementationWriteRefusal,
-  renderRedThenGreenNotice,
+  trustedRunOf,
   type RedThenGreenFeedbackContext,
+  type RedThenGreenTrustedRun,
 } from "../../src/core/red-then-green-feedback";
+import { renderImplementationWriteRefusal, renderRedThenGreenNotice } from "../../src/core/red-then-green-wording";
 import type { RedThenGreenObservation, TestFileClassification } from "../../src/core/red-then-green-types";
-import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
+import { AGENT_COMMAND_EVIDENCE, type TestEvidencePolicy } from "../../src/core/test-evidence-policy";
 import type { Evidence } from "../../src/machine/types";
 import {
   CLASSIFIED,
@@ -40,6 +41,7 @@ import {
   commandAt,
   epochArb,
   expected,
+  pendingWritesOf,
   redSteps,
   render,
   renderAll,
@@ -49,10 +51,22 @@ import {
 
 const RUN_TESTS = "bun '/loom/engine/src/cli.ts' helper run-tests --files 'engine/tests/core/ledger.test.ts' --files 'engine/tests/core/replay.test.ts'";
 
-const contextFor = (classification: TestFileClassification, run: RedThenGreenFeedbackContext["run"] = { kind: "engine-run", command: RUN_TESTS }): RedThenGreenFeedbackContext =>
-  Object.freeze({ classification, repositoryRoot: ROOT, policy: AGENT_COMMAND_EVIDENCE, run });
+const AGENT_RUN: RedThenGreenTrustedRun = trustedRunOf(AGENT_COMMAND_EVIDENCE, () => RUN_TESTS, CLASSIFIED.testFiles);
+const DIGEST = "e".repeat(64);
+const ENGINE_POLICY: TestEvidencePolicy = Object.freeze({ kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST });
+const ENGINE_RUN: RedThenGreenTrustedRun = trustedRunOf(ENGINE_POLICY, () => RUN_TESTS, CLASSIFIED.testFiles);
 
-const ENGINE_CONTEXT = contextFor(CLASSIFIED);
+const contextFor = (classification: TestFileClassification, trustedRun: RedThenGreenTrustedRun = AGENT_RUN): RedThenGreenFeedbackContext =>
+  Object.freeze({ classification, repositoryRoot: ROOT, trustedRun });
+
+/** The fixture's own policy: the Agent's bare commands count, so every qualifying step counts. */
+const AGENT_CONTEXT = contextFor(CLASSIFIED);
+/** A graph that counts only the engine test run: the agent-command steps do not count in it. */
+const ENGINE_CONTEXT = contextFor(CLASSIFIED, ENGINE_RUN);
+
+/** The same fact as the engine test run ENGINE_POLICY counts would record it. */
+const asEngineRun = (event: Evidence): Evidence =>
+  event.kind === "TestRun" ? { ...event, origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST } } : event;
 
 /** The facts of `steps`, numbered from `offset`, as a call appended after `offset` earlier facts mints them. */
 const renderFrom = (steps: readonly Step[], offset: number): readonly Evidence[] =>
@@ -129,16 +143,16 @@ describe("decideImplementationWrite: before a call", () => {
   it("refuses only a write after which no continuation of the epoch is ever shown", () => {
     fc.assert(fc.property(epochArb, fc.constantFrom(...WRITE_STEPS), epochArb, fc.boolean(), (steps, pending, suffix, creates) => {
       const classification = classifiedFor(creates);
-      const decision = decideImplementationWrite(renderAll(steps), renderFrom([pending], steps.length), contextFor(classification));
+      const decision = decideImplementationWrite(renderAll(steps), pendingWritesOf(pending), contextFor(classification));
       if (decision.kind === "admit") return;
-      const continued = [...renderAll(steps), ...renderFrom([pending, ...suffix], steps.length)];
+      const continued = [...renderAll(steps), ...pendingWritesOf(pending), ...renderFrom(suffix, steps.length + 1)];
       expect(stopVerdict(continued, classification).kind).toBe("unproven");
     }), { numRuns: 2000 });
   });
 
   it("refuses exactly the first implementation write of an epoch with no red yet", () => {
     fc.assert(fc.property(epochArb, fc.constantFrom(...WRITE_STEPS), fc.boolean(), (steps, pending, creates) => {
-      const decision = decideImplementationWrite(renderAll(steps), renderFrom([pending], steps.length), contextFor(classifiedFor(creates)));
+      const decision = decideImplementationWrite(renderAll(steps), pendingWritesOf(pending), contextFor(classifiedFor(creates)));
       const breaks = IMPLEMENTATION_WRITES.has(pending) && !hasImplementationWrite(steps) && !hasRed(steps, creates);
       expect(decision.kind).toBe(breaks ? "refuse" : "admit");
     }), { numRuns: 2000 });
@@ -146,8 +160,8 @@ describe("decideImplementationWrite: before a call", () => {
 
   it("a refusal names the failure kind stop would mint if the write landed", () => {
     fc.assert(fc.property(fc.array(nonImplementationWriteArb, { maxLength: 8 }), implementationWriteArb, (steps, pending) => {
-      const pendingFacts = renderFrom([pending], steps.length);
-      const decision = decideImplementationWrite(renderAll(steps), pendingFacts, ENGINE_CONTEXT);
+      const pendingFacts = pendingWritesOf(pending);
+      const decision = decideImplementationWrite(renderAll(steps), pendingFacts, AGENT_CONTEXT);
       if (decision.kind !== "refuse") return;
       const verdict = stopVerdict([...renderAll(steps), ...pendingFacts], CLASSIFIED);
       expect(verdict.kind).toBe("unproven");
@@ -157,20 +171,20 @@ describe("decideImplementationWrite: before a call", () => {
 
   it("a Task with no test files is never refused: stop owes it no-test-files whatever it writes", () => {
     fc.assert(fc.property(epochArb, fc.constantFrom(...WRITE_STEPS), (steps, pending) => {
-      expect(decideImplementationWrite(renderAll(steps), renderFrom([pending], steps.length), contextFor(NO_TEST_FILES)).kind).toBe("admit");
+      expect(decideImplementationWrite(renderAll(steps), pendingWritesOf(pending), contextFor(NO_TEST_FILES)).kind).toBe("admit");
     }), { numRuns: 300 });
   });
 
   it("a collection error is the red that admits the write in a Task creating its module (FR-007a), and not otherwise", () => {
     const events = renderAll(["write-test", "json-collection-red"]);
-    const pending = renderFrom(["write-impl"], events.length);
+    const pending = pendingWritesOf("write-impl");
     expect(decideImplementationWrite(events, pending, contextFor(classifiedFor(true))).kind).toBe("admit");
     expect(decideImplementationWrite(events, pending, contextFor(classifiedFor(false))).kind).toBe("refuse");
   });
 
   it("a test-file write and a write outside the Task are never refused", () => {
-    expect(decideImplementationWrite([], renderFrom(["write-test"], 0), ENGINE_CONTEXT).kind).toBe("admit");
-    expect(decideImplementationWrite([], renderFrom(["write-outside"], 0), ENGINE_CONTEXT).kind).toBe("admit");
+    expect(decideImplementationWrite([], pendingWritesOf("write-test"), AGENT_CONTEXT).kind).toBe("admit");
+    expect(decideImplementationWrite([], pendingWritesOf("write-outside"), AGENT_CONTEXT).kind).toBe("admit");
   });
 });
 
@@ -244,9 +258,8 @@ describe("a legitimate red-first epoch", () => {
       expect(stopVerdict(renderAll(steps), CLASSIFIED).kind).toBe("shown");
       steps.forEach((step, index) => {
         const before = renderAll(steps.slice(0, index));
-        const call = renderFrom([step], index);
-        expect(decideImplementationWrite(before, call.filter((fact) => fact.kind === "FileWrite"), ENGINE_CONTEXT).kind).toBe("admit");
-        expect(redThenGreenNoticeAfter(before, call, ENGINE_CONTEXT)).toBeNull();
+        expect(decideImplementationWrite(before, pendingWritesOf(step), AGENT_CONTEXT).kind).toBe("admit");
+        expect(redThenGreenNoticeAfter(before, renderFrom([step], index), AGENT_CONTEXT)).toBeNull();
       });
     }), { numRuns: 1000 });
   });
@@ -254,7 +267,7 @@ describe("a legitimate red-first epoch", () => {
 
 describe("the messages name the exact next step", () => {
   it("a refusal names the engine test run over the Task's test files, the files, and the red it needs", () => {
-    const decision = decideImplementationWrite([], renderFrom(["write-impl"], 0), ENGINE_CONTEXT);
+    const decision = decideImplementationWrite([], pendingWritesOf("write-impl"), ENGINE_CONTEXT);
     expect(decision.kind).toBe("refuse");
     if (decision.kind !== "refuse") return;
     const message = renderImplementationWriteRefusal(decision, ENGINE_CONTEXT);
@@ -268,14 +281,14 @@ describe("the messages name the exact next step", () => {
 
   it("a refusal in a Task creating its module says a load error is red", () => {
     const context = contextFor(classifiedFor(true));
-    const decision = decideImplementationWrite([], renderFrom(["write-impl"], 0), context);
+    const decision = decideImplementationWrite([], pendingWritesOf("write-impl"), context);
     if (decision.kind !== "refuse") throw new Error("expected a refusal");
     expect(renderImplementationWriteRefusal(decision, context)).toContain("IS red");
   });
 
   it("a refusal in a graph that admits the agent's own command names the bare report-writing run", () => {
-    const context = contextFor(CLASSIFIED, { kind: "agent-command" });
-    const decision = decideImplementationWrite([], renderFrom(["write-impl"], 0), context);
+    const context = AGENT_CONTEXT;
+    const decision = decideImplementationWrite([], pendingWritesOf("write-impl"), context);
     if (decision.kind !== "refuse") throw new Error("expected a refusal");
     const message = renderImplementationWriteRefusal(decision, context);
     expect(message).not.toContain("run-tests");
@@ -284,14 +297,14 @@ describe("the messages name the exact next step", () => {
 
   it("a refusal after runs that did not count says so", () => {
     const events = renderAll(["untrusted-red"]);
-    const decision = decideImplementationWrite(events, renderFrom(["write-impl"], 1), ENGINE_CONTEXT);
+    const decision = decideImplementationWrite(events, pendingWritesOf("write-impl"), ENGINE_CONTEXT);
     if (decision.kind !== "refuse") throw new Error("expected a refusal");
     expect(decision.untrustedRunSeen).toBe(true);
     expect(renderImplementationWriteRefusal(decision, ENGINE_CONTEXT)).toContain("did not count");
   });
 
   it("each notice names the stop verdict and the next step", () => {
-    const green = redThenGreenNoticeAfter(renderAll(["red"]), renderFrom(["green"], 1), ENGINE_CONTEXT);
+    const green = redThenGreenNoticeAfter(renderAll(["red"]).map(asEngineRun), renderFrom(["green"], 1).map(asEngineRun), ENGINE_CONTEXT);
     if (green === null) throw new Error("expected a notice");
     const greenText = renderRedThenGreenNotice(green, ENGINE_CONTEXT);
     expect(greenText).toContain("proof:red-then-green-unproven:implementation-write-missing");
@@ -303,5 +316,39 @@ describe("the messages name the exact next step", () => {
     const brokenText = renderRedThenGreenNotice(broken, ENGINE_CONTEXT);
     expect(brokenText).toContain("proof:red-then-green-unproven:red-missing");
     expect(brokenText).toContain(IMPL);
+  });
+});
+
+describe("the context's trusted run is the run its policy counts", () => {
+  it("names the engine test run over the Task's test files only under the engine-run policy, holding that policy", () => {
+    expect(trustedRunOf(AGENT_COMMAND_EVIDENCE, () => RUN_TESTS, [TEST_A])).toEqual({ policy: AGENT_COMMAND_EVIDENCE });
+    expect(trustedRunOf(ENGINE_POLICY, (files) => `run ${files.join(" ")}`, [TEST_A, TEST_B]))
+      .toEqual({ policy: ENGINE_POLICY, command: `run ${TEST_A} ${TEST_B}` });
+  });
+
+  it("a refusal asks for the engine test run exactly when the context's policy counts only that run", () => {
+    fc.assert(fc.property(fc.boolean(), fc.array(nonImplementationWriteArb, { maxLength: 6 }), (engine, steps) => {
+      const context = contextFor(CLASSIFIED, trustedRunOf(engine ? ENGINE_POLICY : AGENT_COMMAND_EVIDENCE, () => RUN_TESTS, CLASSIFIED.testFiles));
+      const decision = decideImplementationWrite(renderAll(steps), pendingWritesOf("write-impl"), context);
+      if (decision.kind !== "refuse") return;
+      const message = renderImplementationWriteRefusal(decision, context);
+      expect(message.includes(RUN_TESTS)).toBe(engine);
+      expect(message.includes("one bare report-writing command")).toBe(!engine);
+    }), { numRuns: 300 });
+  });
+});
+
+describe("a decision is handed only the writes the minting rule reads from the call", () => {
+  it("rejects any other facts at compile time", () => {
+    // @ts-expect-error a TestRun is not a pending write: only pendingWriteFacts mints PendingWrites
+    const decision = decideImplementationWrite([], renderAll(["write-impl"]), AGENT_CONTEXT);
+    expect(decision.kind).toBe("refuse");
+  });
+
+  it("reads a call's writes resolved against its cwd, as the recorder appends them", () => {
+    expect(pendingWritesOf("write-impl")).toEqual([{ kind: "FileWrite", path: `${ROOT}/${IMPL}`, via: "tool" }]);
+    expect(pendingWritesOf("shell-write-impl")).toEqual([{ kind: "FileWrite", path: `${ROOT}/${IMPL}`, via: "shell" }]);
+    expect(pendingWritesOf("red")).toEqual([]);
+    expect(pendingWritesOf("read-impl")).toEqual([]);
   });
 });

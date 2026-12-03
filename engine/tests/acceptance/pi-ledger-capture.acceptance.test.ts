@@ -546,21 +546,28 @@ function piEvents(step: ToolStep, callId: string): Readonly<{ call: Record<strin
   }
 }
 
-/** Deliver steps to a Pi child process as Pi does: `tool_call`, the tool runs, then `tool_result`. */
+/**
+ * Deliver one step to a Pi child process as Pi does (`tool_call`, the tool
+ * runs, then `tool_result`) and return what the evidence recorder's
+ * `tool_result` handler, the first one registered, gave back.
+ */
+async function deliverOneToPi(child: FakePi, root: string, session: string, step: ToolStep): Promise<unknown> {
+  const { call, result } = piEvents(step, `call_${randomUUID()}`);
+  const verdicts = await child.emit("tool_call", call, piContext(root, session));
+  expect(verdicts.filter((verdict) => verdict !== undefined), "fixture: the child's guards must admit the call").toEqual([]);
+  applyEffect(root, step);
+  const [recorded] = await child.emit("tool_result", result, piContext(root, session));
+  return recorded;
+}
+
+/** Deliver steps to a Pi child process as Pi does, one after another. */
 async function deliverToPi(
   child: FakePi,
   root: string,
   session: string,
   steps: readonly ToolStep[],
 ): Promise<void> {
-  for (const step of steps) {
-    const callId = `call_${randomUUID()}`;
-    const { call, result } = piEvents(step, callId);
-    const verdicts = await child.emit("tool_call", call, piContext(root, session));
-    expect(verdicts.filter((verdict) => verdict !== undefined), "fixture: the child's guards must admit the call").toEqual([]);
-    applyEffect(root, step);
-    await child.emit("tool_result", result, piContext(root, session));
-  }
+  for (const step of steps) await deliverOneToPi(child, root, session, step);
 }
 
 /** Offer one step to a Pi child's `tool_call` guards and return the reason they refused it; the tool never runs. */
@@ -755,6 +762,32 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
           }),
         },
       ]);
+    });
+  }, 120_000);
+
+  it("ADR-0124: a granted child's tool_result carries the red-then-green notice its recorded facts owe, and every other result is its own", async () => {
+    await withPopulatedRepository("loom-pi-ledger-notice-", i6RunnerManifest(), {}, async (repository) => {
+      const { root } = repository;
+      const granted = await spawnGrantedChild(root);
+      const at = (step: ToolStep) => deliverOneToPi(granted.child, root, granted.childSession, step);
+
+      // An ordinary write, and the red, owe nothing: the result is the tool's own.
+      expect(await at(writeTestFile(root))).toBeUndefined();
+      expect(await at(vitestRun(root, "red"))).toBeUndefined();
+
+      // A green after the red with no implementation write is told at once,
+      // appended to the tool's own content: recorded first, then judged.
+      const green = vitestRun(root, "green");
+      const noticed = await at(green);
+      expect(noticed).toEqual({ content: expect.any(Array) });
+      const content = (noticed as Readonly<{ content: ReadonlyArray<Readonly<{ type: string; text: string }>> }>).content;
+      expect(content[0]).toEqual({ type: "text", text: green.stdout });
+      expect(content.at(-1)).toEqual({ type: "text", text: expect.stringContaining("proof:red-then-green-unproven:implementation-write-missing") });
+      expect(piParentEpochFacts(granted).filter(({ kind }) => kind === "TestRun")).toHaveLength(2);
+
+      // Once the implementation is written, the write and the green after it owe nothing.
+      expect(await at(implementFeature(root))).toBeUndefined();
+      expect(await at(vitestRun(root, "green"))).toBeUndefined();
     });
   }, 120_000);
 

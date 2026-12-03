@@ -13,6 +13,7 @@ export { judgeTestRun } from "./test-report";
 export {
   attributeExit,
   classifyTestCommandDetailed,
+  mintsOrderFacts,
   type ClassifiedTestCommand,
 } from "./extract-evidence";
 export type {
@@ -31,6 +32,7 @@ export {
   WRITE_GRANT_AGENT_NAMESPACE,
   parseSessionId,
   attributeEvidence,
+  unattributedReason,
   parseCallerIdentity,
   phaseGateTarget,
   type EvidenceAttribution,

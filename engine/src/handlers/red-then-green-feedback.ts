@@ -1,46 +1,67 @@
 /**
  * Shell: in-flight I6 feedback for one live implementation attempt
- * (ADR-0124), shared by both harnesses.
+ * (ADR-0124), the one sequence both harnesses run.
  *
- * Each harness names the attempt a tool call belongs to (`RedThenGreenAttempt`):
- * Claude Code from the caller's machine binding and implementation sidecar
- * (`claudeRedThenGreenAttempt`), Pi from the child's write grant. This module
- * reads what settlement reads for that attempt (the Task in its TaskGraph,
- * the I6 duty and classification, the project root, the test-evidence policy
- * and the attempt's ledger epoch) and hands it to the pure decisions in
- * `core/red-then-green-feedback.ts`.
+ * - `guardRedThenGreenCall` (before a call): the call's pending FileWrite
+ *   facts, then its attempt, then the shared decision; `admit`,
+ *   `refuse(message)` or `stand-down(reason)`.
+ * - `watchRedThenGreenCall` (before a recorded call's facts are appended):
+ *   `watching`, whose `noticeAfter` names the notice the appended facts owe,
+ *   `none`, or `stand-down(reason)`.
  *
- * Stop stays the authority: an input that cannot be read is `unavailable`
- * with its reason, and every caller admits the call on it. Nothing here
- * writes the ledger, the TaskGraph or a sidecar, except that
- * `claudeRedThenGreenAttempt` may publish the caller's own sidecar through
- * the idempotent `ensureRosteredImplementationBinding`, as `block-direct-edits`
+ * Each harness hands in a `RedThenGreenSource`: how it names the attempt a
+ * call belongs to (Claude Code from the caller's machine binding and
+ * implementation sidecar, `claudeCallerRedThenGreenAttempt`; Pi from the
+ * child's write grant) and the ports that read what settlement reads for it
+ * (the Task in its TaskGraph, the I6 duty and classification, the project
+ * root, the test-evidence policy and the attempt's ledger epoch). The harness
+ * file only translates the result into its own block, passthrough or note.
+ *
+ * Stop stays the authority, and this module is where that is enforced once:
+ * every input that cannot be read, and every fault, is a `stand-down` with its
+ * reason (`failingOpen`), never a throw and never a silent admit. Nothing here
+ * writes the ledger, the TaskGraph or a sidecar, except that the Claude Code
+ * attempt resolution may publish the caller's own sidecar through the
+ * idempotent `ensureRosteredImplementationBinding`, as `block-direct-edits`
  * does before every write decision.
  */
 
 import { match } from "ts-pattern";
 import { isImplementationAgent } from "../core/agent-catalog-projections";
+import type { PendingToolCall } from "../core/harness-tool-call";
 import { redThenGreenDuty } from "../core/implementation-application";
+import type { ImplementationBinding } from "../core/implementation-binding";
 import type { LoomCommands } from "../core/loom-cli-command";
 import {
   decideImplementationWrite,
   redThenGreenNoticeAfter,
-  renderImplementationWriteRefusal,
-  renderRedThenGreenNotice,
+  trustedRunOf,
   type RedThenGreenFeedbackContext,
 } from "../core/red-then-green-feedback";
+import { renderImplementationWriteRefusal, renderRedThenGreenNotice } from "../core/red-then-green-wording";
 import { classifyTaskFiles } from "../core/test-file-classification";
 import { observeResolvedTaskGraphProjectBoundary } from "../config";
-import { snapshotImplementationAttemptSidecar } from "../implementation-attempt-sidecar";
 import {
+  snapshotImplementationAttemptSidecar,
+  type ImplementationAuthorityObservation,
+} from "../implementation-attempt-sidecar";
+import {
+  attributeEvidence,
   eventsForEpoch,
   fsSessionRegistry,
+  mintsOrderFacts,
+  parseCallerIdentity,
+  parseSessionId,
+  pendingWriteFacts,
   readActiveAgentRoles,
+  unattributedReason,
+  type AgentId,
   type Epoch,
   type SessionId,
   type SessionRegistry,
 } from "../machine";
 import type { MachineBinding } from "../machine/evidence";
+import type { HarnessTool } from "../machine/harness-tool-call-types";
 import type { Evidence } from "../machine/types";
 import { StateManager } from "../state-manager";
 import type { TaskGraph } from "../types";
@@ -82,132 +103,175 @@ export function productionRedThenGreenFeedbackPorts(
   });
 }
 
-/** Whether a call's feedback could be read: the context and the epoch, nothing owed, or why not. */
-type Observed<T> =
-  | Readonly<{ kind: "owed" } & T>
-  | Readonly<{ kind: "not-owed" }>
-  | Readonly<{ kind: "unavailable"; reason: string }>;
+// ─── The one contract ─────────────────────────────────────────────────────
 
-const NOT_OWED = Object.freeze({ kind: "not-owed" as const });
-const unavailable = (reason: string) => Object.freeze({ kind: "unavailable" as const, reason });
+/** Why the in-flight feedback could not judge a call: the call proceeds, the harness says why, and stop still judges I6. */
+export type RedThenGreenStandDown = Readonly<{ kind: "stand-down"; reason: string }>;
+
+export const redThenGreenStandDown = (reason: string): RedThenGreenStandDown => Object.freeze({ kind: "stand-down", reason });
+
+/** The attempt a call belongs to, none (its caller owes no I6 feedback), or why it cannot be named. */
+export type RedThenGreenAttemptResolution =
+  | Readonly<{ kind: "attempt"; attempt: RedThenGreenAttempt }>
+  | Readonly<{ kind: "none" }>
+  | RedThenGreenStandDown;
+
+/** Nothing to judge: no attempt, no watch, no notice. One value for every `none` the shell returns. */
+const NONE = Object.freeze({ kind: "none" as const });
+
+export const NO_RED_THEN_GREEN_ATTEMPT: RedThenGreenAttemptResolution = NONE;
+
+/** Where a harness's feedback reads a call's attempt and inputs; each is read only when the call needs it. */
+export type RedThenGreenSource = Readonly<{
+  attempt: () => RedThenGreenAttemptResolution;
+  ports: () => RedThenGreenFeedbackPorts;
+}>;
+
+/** Before a call: admit it, refuse it with the text the Agent reads, or stand down. */
+export type RedThenGreenGuardVerdict =
+  | Readonly<{ kind: "admit" }>
+  | Readonly<{ kind: "refuse"; message: string }>
+  | RedThenGreenStandDown;
+
+/** After a recorded call: the notice its appended facts owe the Agent, none, or a stand-down. */
+export type RedThenGreenNoticeOutcome =
+  | Readonly<{ kind: "notice"; text: string }>
+  | Readonly<{ kind: "none" }>
+  | RedThenGreenStandDown;
+
+/** Handed the facts the recorder appended, the outcome they owe. Never throws. */
+export type RedThenGreenNoticeWatch = (minted: readonly Evidence[]) => RedThenGreenNoticeOutcome;
+
+/** Before a recorded call's facts are appended: watching it, nothing to watch, or a stand-down. */
+export type RedThenGreenWatch =
+  | Readonly<{ kind: "watching"; noticeAfter: RedThenGreenNoticeWatch }>
+  | Readonly<{ kind: "none" }>
+  | RedThenGreenStandDown;
+
+const ADMIT = Object.freeze({ kind: "admit" as const });
+
+/** The one fail-open rule (ADR-0124): a feedback step that throws stands down with its cause. */
+function failingOpen<T>(step: () => T | RedThenGreenStandDown): T | RedThenGreenStandDown {
+  try {
+    return step();
+  } catch (error) {
+    return redThenGreenStandDown(describeCause(error));
+  }
+}
+
+// ─── Reading the attempt ──────────────────────────────────────────────────
 
 /**
  * The attempt's Task as settlement judges it: owed I6 with its frozen
- * classification, root, policy and the trusted run to name, or not owed.
- * A Task whose TaskGraph freezes no classification is unavailable here, as it
- * is at settlement.
+ * classification, root and the trusted run its policy counts, or not owed.
+ * A Task whose TaskGraph freezes no classification stands down here, as it
+ * is unavailable at settlement.
  */
 export function observeRedThenGreenContext(
   attempt: RedThenGreenAttempt,
   ports: RedThenGreenFeedbackPorts,
-): Observed<{ context: RedThenGreenFeedbackContext }> {
+): Readonly<{ kind: "owed"; context: RedThenGreenFeedbackContext }> | Readonly<{ kind: "not-owed" }> | RedThenGreenStandDown {
   const graph = ports.loadGraph(attempt.taskGraphPath);
-  if (graph === null) return unavailable(`no TaskGraph at ${attempt.taskGraphPath}`);
+  if (graph === null) return redThenGreenStandDown(`no TaskGraph at ${attempt.taskGraphPath}`);
   const task = graph.tasks.find((candidate) => candidate.id === attempt.taskId);
-  if (task === undefined) return unavailable(`${attempt.taskGraphPath} names no Task ${attempt.taskId}`);
+  if (task === undefined) return redThenGreenStandDown(`${attempt.taskGraphPath} names no Task ${attempt.taskId}`);
   const duty = redThenGreenDuty(task, graph.verification_manifest);
-  if (duty.kind === "not-owed") return NOT_OWED;
-  if (duty.kind === "classification-unfrozen") return unavailable(duty.reason);
+  if (duty.kind === "not-owed") return Object.freeze({ kind: "not-owed" });
+  if (duty.kind === "classification-unfrozen") return redThenGreenStandDown(duty.reason);
   const root = ports.repositoryRoot(attempt.taskGraphPath);
-  if (!root.ok) return unavailable(`the project root of ${attempt.taskGraphPath} is unavailable: ${root.reason}`);
+  if (!root.ok) return redThenGreenStandDown(`the project root of ${attempt.taskGraphPath} is unavailable: ${root.reason}`);
   const classification = classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline);
-  const policy = testEvidencePolicyAt(graph.test_evidence, root.root);
   return Object.freeze({
     kind: "owed",
     context: Object.freeze({
       classification,
       repositoryRoot: root.root,
-      policy,
-      run: policy.kind === "engine-run"
-        ? Object.freeze({ kind: "engine-run", command: ports.commands.runTests(classification.testFiles) })
-        : Object.freeze({ kind: "agent-command" }),
+      trustedRun: trustedRunOf(testEvidencePolicyAt(graph.test_evidence, root.root), ports.commands.runTests, classification.testFiles),
     }),
   });
 }
 
-/** The context and the epoch's facts as they stand now. */
-function observeAttempt(
-  attempt: RedThenGreenAttempt,
-  ports: RedThenGreenFeedbackPorts,
-): Observed<{ context: RedThenGreenFeedbackContext; events: readonly Evidence[] }> {
-  try {
-    const observed = observeRedThenGreenContext(attempt, ports);
-    if (observed.kind !== "owed") return observed;
-    return Object.freeze({ kind: "owed", context: observed.context, events: ports.readEpoch(attempt.ledger, attempt.epoch) });
-  } catch (error) {
-    return unavailable(describeCause(error));
-  }
+type OwedAttempt = Readonly<{ kind: "owed"; context: RedThenGreenFeedbackContext; events: readonly Evidence[] }>;
+
+/** The call's attempt, its context and its epoch's facts as they stand now; none when nothing is owed. */
+function observeOwed(source: RedThenGreenSource): OwedAttempt | Readonly<{ kind: "none" }> | RedThenGreenStandDown {
+  const resolved = source.attempt();
+  if (resolved.kind !== "attempt") return resolved;
+  const ports = source.ports();
+  const observed = observeRedThenGreenContext(resolved.attempt, ports);
+  if (observed.kind === "not-owed") return NONE;
+  if (observed.kind === "stand-down") return observed;
+  return Object.freeze({ kind: "owed", context: observed.context, events: ports.readEpoch(resolved.attempt.ledger, resolved.attempt.epoch) });
 }
 
-/** Before a call: admit it, refuse it with the text the Agent reads, or say why it could not be judged (admitted). */
-export type RedThenGreenWriteGuard =
-  | Readonly<{ kind: "admit" }>
-  | Readonly<{ kind: "refuse"; message: string }>
-  | Readonly<{ kind: "unavailable"; reason: string }>;
-
-const ADMIT: RedThenGreenWriteGuard = Object.freeze({ kind: "admit" });
+// ─── The two entries ──────────────────────────────────────────────────────
 
 /**
- * Judge one call's pending FileWrite facts (`pendingWriteFacts`) against the
- * attempt's epoch. A call with none is admitted without reading anything.
+ * Judge one call before it runs. Its pending FileWrite facts are the ones
+ * the minting rule would append (`pendingWriteFacts`); a call with none is
+ * admitted without reading anything else.
  */
-export function guardRedThenGreenWrite(
-  attempt: RedThenGreenAttempt,
-  pendingWrites: readonly Evidence[],
-  ports: RedThenGreenFeedbackPorts,
-): RedThenGreenWriteGuard {
-  if (pendingWrites.length === 0) return ADMIT;
-  const observed = observeAttempt(attempt, ports);
-  if (observed.kind === "not-owed") return ADMIT;
-  if (observed.kind === "unavailable") return observed;
-  const decision = decideImplementationWrite(observed.events, pendingWrites, observed.context);
-  return decision.kind === "admit"
-    ? ADMIT
-    : Object.freeze({ kind: "refuse", message: renderImplementationWriteRefusal(decision, observed.context) });
+export function guardRedThenGreenCall(call: PendingToolCall, source: RedThenGreenSource): RedThenGreenGuardVerdict {
+  return failingOpen<RedThenGreenGuardVerdict>(() => {
+    const pending = pendingWriteFacts(call);
+    if (pending.length === 0) return ADMIT;
+    const owed = observeOwed(source);
+    if (owed.kind === "none") return ADMIT;
+    if (owed.kind === "stand-down") return owed;
+    const decision = decideImplementationWrite(owed.events, pending, owed.context);
+    return decision.kind === "admit"
+      ? ADMIT
+      : Object.freeze({ kind: "refuse", message: renderImplementationWriteRefusal(decision, owed.context) });
+  });
 }
 
-/** After a call, the notice text its recorded facts owe, or null. */
-export type RedThenGreenNoticeWatch = (minted: readonly Evidence[]) => string | null;
-
 /**
- * Read the attempt before a call's facts are recorded. The watch it returns
- * is pure: handed the facts the recorder appended, it names the notice they
- * owe the Agent.
+ * Read a recorded call's attempt before its facts are appended. Only a call
+ * whose tool can mint a FileWrite or a TestRun (`mintsOrderFacts`, the
+ * minting rule's own vocabulary) is watched. The watch it returns is pure:
+ * handed the facts the recorder appended, it names the notice they owe.
  */
-export function watchRedThenGreen(
-  attempt: RedThenGreenAttempt,
-  ports: RedThenGreenFeedbackPorts,
-): Observed<{ noticeAfter: RedThenGreenNoticeWatch }> {
-  const observed = observeAttempt(attempt, ports);
-  if (observed.kind !== "owed") return observed;
-  const { context, events } = observed;
-  return Object.freeze({
-    kind: "owed",
-    noticeAfter: (minted: readonly Evidence[]) => {
-      const notice = redThenGreenNoticeAfter(events, minted, context);
-      return notice === null ? null : renderRedThenGreenNotice(notice, context);
-    },
+export function watchRedThenGreenCall(tool: HarnessTool, source: RedThenGreenSource): RedThenGreenWatch {
+  return failingOpen<RedThenGreenWatch>(() => {
+    if (!mintsOrderFacts(tool)) return NONE;
+    const owed = observeOwed(source);
+    if (owed.kind !== "owed") return owed;
+    const { context, events } = owed;
+    return Object.freeze({
+      kind: "watching",
+      noticeAfter: (minted: readonly Evidence[]) => failingOpen<RedThenGreenNoticeOutcome>(() => {
+        const notice = redThenGreenNoticeAfter(events, minted, context);
+        return notice === null ? NONE : Object.freeze({ kind: "notice", text: renderRedThenGreenNotice(notice, context) });
+      }),
+    });
   });
 }
 
 // ─── Claude Code ──────────────────────────────────────────────────────────
 
-/** The caller's live attempt on Claude Code, none (not an implementation Agent, or not bound), or why it cannot be named. */
-export type ClaudeAttemptResolution =
-  | Readonly<{ kind: "attempt"; attempt: RedThenGreenAttempt }>
-  | Readonly<{ kind: "none" }>
-  | Readonly<{ kind: "unavailable"; reason: string }>;
+/** What resolving a Claude Code caller's attempt reads: its sidecar, and the lazy binding that publishes one. */
+export type ClaudeAttemptPorts = Readonly<{
+  observeSidecar: (sessionId: SessionId, agentId: AgentId) => ImplementationAuthorityObservation;
+  /** Bind a rostered implementation Agent as `block-direct-edits` does; null when the roster lists it in no implementation role. */
+  ensureBinding: (sessionId: SessionId, agentId: AgentId) => ImplementationBinding | null;
+}>;
 
-const NONE: ClaudeAttemptResolution = Object.freeze({ kind: "none" });
+export const PRODUCTION_CLAUDE_ATTEMPT_PORTS: ClaudeAttemptPorts = Object.freeze({
+  observeSidecar: snapshotImplementationAttemptSidecar,
+  ensureBinding: (sessionId, agentId) =>
+    ensureRosteredImplementationBinding({ sessionId, agentId, roster: readActiveAgentRoles(sessionId) }),
+});
 
 /**
  * The attempt a Claude Code caller's machine binding is recording into: its
  * implementation sidecar's Task and TaskGraph, under the binding's epoch (the
- * epoch the recorder appends to and settlement judges).
+ * epoch the recorder appends to and settlement judges). A caller of another
+ * agent type owes no I6 feedback.
  *
  * - `bind: "ensure"` (PreToolUse): with no sidecar yet, bind the caller as
  *   `block-direct-edits` does, since sibling hooks run in parallel and the
- *   first write may precede every other binding.
+ *   first write may precede every other binding. A binding that does not
+ *   land stands down with its reason.
  * - `bind: "observe"` (PostToolUse): read the sidecar only; no sidecar is no
  *   attempt.
  */
@@ -215,24 +279,25 @@ export function claudeRedThenGreenAttempt(
   sessionId: SessionId,
   binding: MachineBinding,
   bind: "ensure" | "observe",
-): ClaudeAttemptResolution {
-  if (!isImplementationAgent(binding.agentType)) return NONE;
-  try {
-    const observed = observeClaudeAttempt(sessionId, binding);
-    if (observed.kind !== "none" || bind === "observe") return observed;
-    const outcome = ensureRosteredImplementationBinding({ sessionId, agentId: binding.agentId, roster: readActiveAgentRoles(sessionId) });
-    if (outcome === null) return NONE;
-    if (outcome.kind !== "bound") return unavailable(`the implementation attempt of ${binding.agentId} is not bound yet: ${outcome.reason}`);
-    return observeClaudeAttempt(sessionId, binding);
-  } catch (error) {
-    return unavailable(describeCause(error));
+  ports: ClaudeAttemptPorts = PRODUCTION_CLAUDE_ATTEMPT_PORTS,
+): RedThenGreenAttemptResolution {
+  if (!isImplementationAgent(binding.agentType)) return NO_RED_THEN_GREEN_ATTEMPT;
+  const observed = observeClaudeAttempt(sessionId, binding, ports);
+  if (observed.kind !== "none" || bind === "observe") return observed;
+  const outcome = ports.ensureBinding(sessionId, binding.agentId);
+  if (outcome === null) {
+    return redThenGreenStandDown(
+      `${binding.agentId} is bound as ${binding.agentType}, but the session roster lists it in no implementation role, so no attempt can be bound`,
+    );
   }
+  if (outcome.kind !== "bound") return redThenGreenStandDown(`the implementation attempt of ${binding.agentId} is not bound yet: ${outcome.reason}`);
+  return observeClaudeAttempt(sessionId, binding, ports);
 }
 
 /** The attempt the caller's published sidecar names; none when no sidecar is published. */
-function observeClaudeAttempt(sessionId: SessionId, binding: MachineBinding): ClaudeAttemptResolution {
-  return match(snapshotImplementationAttemptSidecar(sessionId, binding.agentId))
-    .returnType<ClaudeAttemptResolution>()
+function observeClaudeAttempt(sessionId: SessionId, binding: MachineBinding, ports: ClaudeAttemptPorts): RedThenGreenAttemptResolution {
+  return match(ports.observeSidecar(sessionId, binding.agentId))
+    .returnType<RedThenGreenAttemptResolution>()
     .with({ kind: "authority-observed" }, ({ sidecar }) => Object.freeze({
       kind: "attempt",
       attempt: Object.freeze({
@@ -242,33 +307,42 @@ function observeClaudeAttempt(sessionId: SessionId, binding: MachineBinding): Cl
         epoch: binding.epoch,
       }),
     }))
-    .otherwise(({ failure }) => (failure.kind === "missing-sidecar" ? NONE : unavailable(failure.message)));
+    .with({ kind: "authority-unavailable" }, ({ failure }) =>
+      failure.kind === "missing-sidecar" ? NO_RED_THEN_GREEN_ATTEMPT : redThenGreenStandDown(failure.message))
+    .exhaustive();
 }
 
-/** Where a feedback shell says why it stood down: stderr, which the recorder's other stand-downs use. */
+/**
+ * The attempt of a Claude Code PreToolUse caller, attributed exactly as the
+ * recorder will credit its facts (`attributeEvidence`): only a call the
+ * recorder would credit to a binding reaches an epoch. An unparseable session
+ * id, and a call the recorder would credit to no binding, stand down saying
+ * why; an ungated session (nothing ever bound) owes nothing.
+ */
+export function claudeCallerRedThenGreenAttempt(
+  rawSessionId: unknown,
+  rawAgentId: unknown,
+  registry: Pick<SessionRegistry, "readBindingAuthority" | "readActiveRoster">,
+  ports: ClaudeAttemptPorts = PRODUCTION_CLAUDE_ATTEMPT_PORTS,
+): RedThenGreenAttemptResolution {
+  const sessionId = typeof rawSessionId === "string" ? parseSessionId(rawSessionId) : null;
+  if (sessionId === null) return redThenGreenStandDown(`invalid session id ${JSON.stringify(rawSessionId ?? null)}`);
+  const attribution = attributeEvidence(
+    parseCallerIdentity(rawAgentId),
+    registry.readBindingAuthority(sessionId),
+    registry.readActiveRoster(sessionId),
+  );
+  if (attribution.kind === "caller" || attribution.kind === "sole") {
+    return claudeRedThenGreenAttempt(sessionId, attribution.binding, "ensure", ports);
+  }
+  const reason = unattributedReason(attribution);
+  return reason === null ? NO_RED_THEN_GREEN_ATTEMPT : redThenGreenStandDown(`no epoch to judge the call against: ${reason}`);
+}
+
+/** Where a harness says why its feedback stood down. */
 export type StandDownNote = (line: string) => void;
 
 /** The production note: one line on stderr. */
 export const stderrNote: StandDownNote = (line) => {
   process.stderr.write(line.endsWith("\n") ? line : `${line}\n`);
 };
-
-/**
- * Claude Code's PostToolUse watch for one recorded call: the caller's bound
- * attempt, read before the recorder appends (ADR-0124). Null when the caller
- * owes no feedback, or when it cannot be read, which is noted on stderr:
- * recording never waits on it, and stop still judges the epoch.
- */
-export function claudeRedThenGreenNoticeWatch(
-  sessionId: SessionId,
-  binding: MachineBinding,
-  ports: RedThenGreenFeedbackPorts,
-  note: StandDownNote = stderrNote,
-): RedThenGreenNoticeWatch | null {
-  const resolved = claudeRedThenGreenAttempt(sessionId, binding, "observe");
-  if (resolved.kind === "none") return null;
-  const watched = resolved.kind === "attempt" ? watchRedThenGreen(resolved.attempt, ports) : resolved;
-  if (watched.kind === "owed") return watched.noticeAfter;
-  if (watched.kind === "unavailable") note(`record-evidence: red-then-green feedback unavailable for ${binding.agentId}: ${watched.reason}`);
-  return null;
-}

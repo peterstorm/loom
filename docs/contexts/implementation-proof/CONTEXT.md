@@ -102,7 +102,7 @@ Where one attempt's ledger facts stand on the **Red-Then-Green Obligation** at t
 _Avoid_: TDD state, I6 status (alone), red-green phase
 
 **Red-First Guard**:
-The refusal of the write that would move an attempt's **Red-Then-Green Progress** from red owed to order broken: the attempt's first write to one of its implementation files while no qualifying red is recorded. It refuses only a write after which no continuation of the attempt shows the obligation, names the trusted run to make, and admits the write on any input it cannot read: stop stays the judge.
+The refusal of the write that would move an attempt's **Red-Then-Green Progress** from red owed to order broken: the attempt's first write to one of its implementation files while no qualifying red is recorded. It refuses only a write after which no continuation of the attempt shows the obligation, names the trusted run its TaskGraph's test-evidence policy counts, and on any input it cannot read admits the write and says why: stop stays the judge.
 _Avoid_: TDD gate, test-first block, red check
 
 **Test-File Classification**:
