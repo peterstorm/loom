@@ -118,7 +118,7 @@ import {
   type PiEmissionReadinessHost,
   type PiEmissionReadinessRegistration,
 } from "./emission-readiness";
-import { piBashCommand, replacePiSpawnTask } from "./tool-input";
+import { piBashCommand, writePiSpawnTask } from "./tool-input";
 import { piWriteTargetPaths } from "../engine/src/core/harness-tool-call";
 import { piBashAuthorityDecision } from "./subagent-authority-gate";
 import { currentPiProcessMarker, markPiParentEnvironment, unmarkedSubagentLaunchNotice } from "./subagent-process";
@@ -484,7 +484,7 @@ export default function (
           renderBrief: (graphPath, request) => renderTaskImplementationBrief(graphPath, PACKAGE_ROOT, request),
           // Pi dispatches the live argument object it handed this handler, so
           // the issued text and the rendered brief are written into it in place.
-          rewriteTask: (slot, task) => replacePiSpawnTask(event.input, slot, task),
+          rewriteTask: (address, task) => writePiSpawnTask(event.input, address, task),
           admit: (input, graph, enterGuard, engineBriefs) => {
             // A spawn's rendered agent may carry the declared binding or a
             // routing-authorized inherit of the (local) parent model; the

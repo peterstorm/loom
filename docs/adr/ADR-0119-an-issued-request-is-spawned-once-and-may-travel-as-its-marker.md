@@ -73,20 +73,27 @@ correlator write was idempotent for one child and silent about a second.
   (ADR-0121), so that request stays retriable by a new tool call; a withdrawal that fails is reported among
   the result's processing errors.
 - **Pi expands the marker (slice 3).** `prepareSpawnBatch` (`pi/spawn-preparation.ts`) runs observe →
-  expand → admit, and its expansion stage now has two parts: review request markers first
-  (`pi/review-request-expansion.ts`, each item through `expandPiReviewRequest`, which resolves the run with the
-  same explicit-run and session-binding reads as `piIssuingRun`), then implementation brief markers. Both are
-  decided before either is written, so a refused marker refuses the whole call with no rewrite, in the
-  refusal's own words (`describeReviewRequestRefusal`), as does a call naming one request in two items or a
-  marker in a top-level task the call does not dispatch. The issued texts are then written into Pi's live
-  argument object, so the skill, phase and template gates, the issued-request authentication
+  expand → admit. Its expansion is one stage, `expandSpawnMarkers` (`pi/spawn-marker-expansion.ts`), run over
+  an ordered list of marker expanders: review request markers first (`pi/review-request-expansion.ts`, each
+  item through `expandPiReviewRequest`, which resolves the run with the same explicit-run and session-binding
+  reads as `piIssuingRun`), then implementation brief markers. The stage owns the two rules every marker kind
+  shares. Every expander decides before anything is written, so a refused marker refuses the whole call with
+  no rewrite, in the refusal's own words (`describeReviewRequestRefusal`), as does a call naming one request
+  in two items or a marker in a top-level task the call does not dispatch. And every refusal, crash and
+  rewrite carries the guard of the expander it came from. A further marker kind is one more expander, not a
+  new phase of the pipeline. Each rewrite names its item by the entry address the selection below minted,
+  never a bare slot, and the shell writes every rewrite once into Pi's live argument object through
+  `livePiSpawnEntry`, so the skill, phase and template gates, the issued-request authentication
   (`readPiIssuedSpawnRequest`), the correlator and its attempt claim, the extraction-only dispatch proof
   (`extractionOnlyDispatch`, whose fresh render and licensed tail the expansion's own composition equals) and
   the launch-bridge task check all read the expanded text: none of them ever sees a marker. The template gate
   judges it as parent-assembled text, as it judged the same bytes when the parent typed them. Every reader of
   a call's items now addresses the one mode Pi dispatches (`selectPiSpawnMode`, `core/pi-spawn-input.ts`),
   the mode the admission parses: a schema echo such as `tasks: []` beside a single spawn no longer hid that
-  spawn's task from the expansions.
+  spawn's task from the expansions, and `chain: []` beside `tasks` no longer labels a parallel call's launch
+  slot or Task Execution mode a chain. The selection is a frozen read view of the call (the record it was
+  selected from, and each entry with its address); the one writable handle on Pi's live object is
+  `livePiSpawnEntry`, which resolves an address only while the call still selects that entry.
 - **Claude Code.** `validate-task-execution` asks `claudeDuplicateSpawnRefusal` before any veto or
   reservation, refusing the second spawn before a second child exists. Only a spawn no run issued proceeds
   unjudged: a prompt with no bound markers, markers no session binding issued (`classifyIssuingRun` answers
@@ -124,6 +131,9 @@ correlator write was idempotent for one child and silent about a second.
   at capture on both harnesses, and leaves the new child's attempt untouched.
 - The marker's grammar, licence, resolution and expansion are decided once, before either harness wires it.
 - Pi's dispatch proof and the expansion observe a retry's appendix through one function.
+- Pi's marker kinds share one expansion stage, which owns the all-or-nothing rule and each outcome's guard:
+  a further marker kind is one more expander, and its rewrites can only land on the items the stage's
+  selection saw.
 - Under a Pi parent a licensed request's spawn is one line, and its child receives the engine's text, never a
   copy the parent typed.
 

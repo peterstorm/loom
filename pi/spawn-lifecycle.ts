@@ -27,6 +27,7 @@
 import { mkdirSync } from "node:fs";
 import type { SpawnAdmission } from "../engine/src/core/spawn-admission";
 import {
+  type ExecutionBatchMode,
   type TaskExecutionRosterObservation,
   type TaskExecutionSpawn,
 } from "../engine/src/core/validate-task-execution";
@@ -136,6 +137,17 @@ export type PiSpawnLifecyclePorts = Readonly<{
   /** Names the lifecycle stage about to run, for fail-closed attribution. */
   enterGuard: (guard: string) => void;
 }>;
+
+/** How a batch's implementations run, as Task Execution registers them: an
+ *  interactive spawn or a chain runs its children one after another, anything
+ *  else in parallel. The mode is the one Pi dispatches (`selectPiSpawnMode`),
+ *  so a schema echo (`chain: []` beside `tasks`) never makes a parallel batch
+ *  sequential. */
+export function piTaskExecutionMode(toolName: string, input: unknown): ExecutionBatchMode {
+  return toolName === LOOM_INTERACTIVE_SUBAGENT_TOOL || selectPiSpawnMode(input)?.kind === "chain"
+    ? "sequential"
+    : "parallel";
+}
 
 /**
  * Reserve one admitted batch's lifecycle, or refuse it with every claim it
@@ -494,10 +506,7 @@ async function reserveFromLedger(
   enterGuard("validate-task-execution");
   let taskRegistration;
   try {
-    const executionMode = event.toolName === LOOM_INTERACTIVE_SUBAGENT_TOOL ||
-        selectPiSpawnMode(event.input)?.kind === "chain"
-      ? "sequential" as const
-      : "parallel" as const;
+    const executionMode = piTaskExecutionMode(event.toolName, event.input);
     taskRegistration = orchestrationGraphActive
       ? await registerTaskExecutionBatch(
           spawnLifecycle.map(({ dispatchTaskExecutionSpawn }) => dispatchTaskExecutionSpawn),

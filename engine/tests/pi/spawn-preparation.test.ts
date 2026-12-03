@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SpawnAdmission } from "../../src/core/spawn-admission";
 import { prepareSpawnBatch, type SpawnPreparationPorts } from "../../../pi/spawn-preparation";
 import type { SpawnBatchGraphObservation, SpawnBatchGraphRefusal } from "../../../pi/spawn-graph";
-import { piSpawnItem } from "../../../pi/tool-input";
+import { writePiSpawnTask } from "../../../pi/tool-input";
 import { failure, success } from "../../src/core/orchestration-contract/identity";
 import { parseReviewRequestMarker, renderReviewRequestMarker } from "../../src/core/review-request-marker";
 import {
@@ -64,10 +64,10 @@ function fakePorts(overrides: Partial<{
             },
           };
     },
-    rewriteTask: (slot, task) => {
-      calls.push({ port: "rewriteTask", detail: { slot, task } });
+    rewriteTask: (address, task) => {
+      calls.push({ port: "rewriteTask", detail: { address, task } });
       if (payload === null) throw new Error("the pipeline rewrote a task before observing the batch");
-      piSpawnItem(payload, slot).task = task;
+      writePiSpawnTask(payload, address, task);
     },
     admit: (input, graph, _enterGuard, engineBriefs) => {
       calls.push({ port: "admit", detail: { input: structuredClone(input), graph, engineBriefs: [...engineBriefs] } });
@@ -101,7 +101,7 @@ describe("prepareSpawnBatch", () => {
       "observeGraph", "expandReviewRequest", "expandReviewRequest", "renderBrief", "rewriteTask", "admit",
     ]);
     expect(calls[3]!.detail).toEqual({ graphPath: "/worktree/graph.json", taskId: "T5", operatorNotes: [] });
-    expect(calls[4]!.detail).toEqual({ slot: 1, task: "rendered T5" });
+    expect(calls[4]!.detail).toEqual({ address: { mode: "parallel", index: 1 }, task: "rendered T5" });
   });
 
   it("expands a review request marker, then a brief marker, before admission sees the batch", async () => {
@@ -112,8 +112,8 @@ describe("prepareSpawnBatch", () => {
       "observeGraph", "runtimeGraphPath", "expandReviewRequest", "expandReviewRequest", "renderBrief", "rewriteTask", "rewriteTask", "admit",
     ]);
     expect(calls.filter(({ port }) => port === "rewriteTask").map(({ detail }) => detail)).toEqual([
-      { slot: 0, task: `issued ${REVIEW_REQUEST}` },
-      { slot: 1, task: "rendered T5" },
+      { address: { mode: "parallel", index: 0 }, task: `issued ${REVIEW_REQUEST}` },
+      { address: { mode: "parallel", index: 1 }, task: "rendered T5" },
     ]);
     // Every gate of the admission judges the expanded bytes, never a marker.
     expect(calls.find(({ port }) => port === "admit")?.detail).toMatchObject({
@@ -230,15 +230,32 @@ describe("prepareSpawnBatch", () => {
       expandReviewRequest: async () => { throw boom; },
     })).toEqual({ kind: "crashed", guard: "review-request-expansion", cause: boom });
 
+    const crashingRender = fakePorts();
+    expect(await prepareSpawnBatch(bothMarkersBatch(), {
+      ...crashingRender.ports,
+      renderBrief: () => { throw boom; },
+    })).toEqual({ kind: "crashed", guard: "implementation-brief-expansion", cause: boom });
+
+    // A failed write is attributed to the marker kind whose rewrite it was.
     const crashingRewrite = fakePorts();
     expect(await prepareSpawnBatch(markerBatch(), {
       ...crashingRewrite.ports,
       rewriteTask: () => { throw boom; },
     })).toEqual({ kind: "crashed", guard: "implementation-brief-expansion", cause: boom });
+    const crashingReviewRewrite = fakePorts();
+    expect(await prepareSpawnBatch(bothMarkersBatch(), {
+      ...crashingReviewRewrite.ports,
+      rewriteTask: () => { throw boom; },
+    })).toEqual({ kind: "crashed", guard: "review-request-expansion", cause: boom });
 
     // Admission work before any I/O port stamps a gate stays attributed to the
-    // expansion stage, exactly like the routing-context read the shell does there.
+    // last marker kind, exactly like the routing-context read the shell does there,
+    // whether or not the batch carried a marker.
     const crashingAdmissionSetup = fakePorts();
+    expect(await prepareSpawnBatch({ agent: "code-reviewer", task: "Review." }, {
+      ...crashingAdmissionSetup.ports,
+      admit: () => { throw boom; },
+    })).toEqual({ kind: "crashed", guard: "implementation-brief-expansion", cause: boom });
     expect(await prepareSpawnBatch(markerBatch(), {
       ...crashingAdmissionSetup.ports,
       admit: () => { throw boom; },

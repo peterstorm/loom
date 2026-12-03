@@ -36,37 +36,90 @@ export type ClassifiedPiSpawnBatch =
 
 const malformed = <T>(message: string): PolicyResult<T> => failure({ kind: "malformed-spawn-input", message });
 
-/** A Pi `subagent` input's populated spawn mode and its raw entries (`selectPiSpawnMode`). */
-export type PiSpawnMode = Readonly<{ kind: PiSpawnModeKind; entries: readonly unknown[] }>;
+/** A Pi `subagent` input's populated spawn mode, as a read view
+ *  (`selectPiSpawnMode`): the record it was selected from, and each entry Pi
+ *  dispatches with the address that entry was selected at. */
+export type PiSpawnMode = Readonly<{
+  kind: PiSpawnModeKind;
+  input: Readonly<Record<string, unknown>>;
+  entries: readonly PiSpawnEntry[];
+}>;
 export type PiSpawnModeKind = "single" | "parallel" | "chain";
 
-/**
- * The one spawn mode a Pi `subagent` input populates, and its raw entries:
- * `single` (a non-blank top-level `agent` and `task`; its one entry is the
- * input itself), `parallel` (a non-empty `tasks`) or `chain` (a non-empty
- * `chain`). Pi dispatches exactly that mode, so every reader of a batch (the
- * parse below, the graph observation, the marker expansions, the task writer
- * and the launch slot) addresses its items through this one selection, and
- * none can address items Pi does not dispatch.
- *
- * A vacuous form is not a mode: models echo the tool schema's optional fields
- * empty (`task: ""`, `tasks: []`) beside a populated mode, and that echo
- * neither counts as a second mode nor hides the populated one. `null` means no
- * mode or several are populated, which the parse refuses. Entries are
- * returned by reference, so a writer reaches the live payload.
- */
-export function selectPiSpawnMode(raw: unknown): PiSpawnMode | null {
+declare const piSpawnEntryAddressBrand: unique symbol;
+
+/** Where one dispatched entry sits: its mode and its position in that mode.
+ *  Only `selectPiSpawnMode` mints one, so an address always names an entry a
+ *  selection saw; `livePiSpawnEntry` resolves it against the live payload. */
+export type PiSpawnEntryAddress = Readonly<{ mode: PiSpawnModeKind; index: number }> & {
+  readonly [piSpawnEntryAddressBrand]: true;
+};
+
+/** One dispatched entry: its address and its raw value, unparsed. */
+export type PiSpawnEntry = Readonly<{ address: PiSpawnEntryAddress; value: unknown }>;
+
+/** The populated mode and the payload's own entry list for it, or `null`. */
+type LiveSelection = Readonly<{ kind: PiSpawnModeKind; input: Record<string, unknown>; entries: readonly unknown[] }>;
+
+function selectLive(raw: unknown): LiveSelection | null {
   if (!isRecord(raw)) return null;
-  const modes: PiSpawnMode[] = [];
+  const modes: LiveSelection[] = [];
   if (
     typeof raw.agent === "string" && raw.agent.trim() !== "" &&
     typeof raw.task === "string" && raw.task.trim() !== ""
   ) {
-    modes.push(Object.freeze({ kind: "single", entries: Object.freeze([raw]) }));
+    modes.push({ kind: "single", input: raw, entries: [raw] });
   }
-  if (Array.isArray(raw.tasks) && raw.tasks.length > 0) modes.push(Object.freeze({ kind: "parallel", entries: raw.tasks }));
-  if (Array.isArray(raw.chain) && raw.chain.length > 0) modes.push(Object.freeze({ kind: "chain", entries: raw.chain }));
-  return modes.length === 1 ? modes[0] : null;
+  if (Array.isArray(raw.tasks) && raw.tasks.length > 0) modes.push({ kind: "parallel", input: raw, entries: raw.tasks });
+  if (Array.isArray(raw.chain) && raw.chain.length > 0) modes.push({ kind: "chain", input: raw, entries: raw.chain });
+  return modes.length === 1 ? modes[0]! : null;
+}
+
+/**
+ * The one spawn mode a Pi `subagent` input populates: `single` (a non-blank
+ * top-level `agent` and `task`; its one entry is the input itself),
+ * `parallel` (a non-empty `tasks`) or `chain` (a non-empty `chain`). Pi
+ * dispatches exactly that mode, so every reader of a batch (the parse below,
+ * the graph observation, the marker expansions, the task writer and the
+ * launch slot) addresses its items through this one selection, and none can
+ * address items Pi does not dispatch.
+ *
+ * A vacuous form is not a mode: models echo the tool schema's optional fields
+ * empty (`task: ""`, `tasks: []`) beside a populated mode, and that echo
+ * neither counts as a second mode nor hides the populated one. `null` means
+ * the input is not an object, or populates no mode or several; the parse
+ * refuses those.
+ *
+ * The result is a read view, frozen whatever the mode: its entry list is a
+ * fresh array, never the payload's own. The entry values are the payload's
+ * objects, shared for reading; the one way to write the payload Pi dispatches
+ * is `livePiSpawnEntry`, through an address this selection minted.
+ */
+export function selectPiSpawnMode(raw: unknown): PiSpawnMode | null {
+  const selection = selectLive(raw);
+  if (selection === null) return null;
+  const { kind, input, entries } = selection;
+  return Object.freeze({
+    kind,
+    input,
+    entries: Object.freeze(entries.map((value, index) => Object.freeze({
+      address: Object.freeze({ mode: kind, index }) as PiSpawnEntryAddress,
+      value,
+    }))),
+  });
+}
+
+/**
+ * The live writer handle: the payload's own entry record at `address`, for a
+ * shell to write in place (Pi dispatches whatever its argument object holds
+ * after the extension returns). `null` when `raw` no longer selects the
+ * address's mode, or holds no record at its index.
+ */
+export function livePiSpawnEntry(raw: unknown, address: PiSpawnEntryAddress): Record<string, unknown> | null {
+  const selection = selectLive(raw);
+  if (selection === null || selection.kind !== address.mode) return null;
+  const entry = selection.entries[address.index];
+  return isRecord(entry) ? entry : null;
 }
 
 function parseRawPiSpawnItems(raw: unknown): PolicyResult<readonly ExternalPiSpawnItem[]> {
@@ -76,10 +129,8 @@ function parseRawPiSpawnItems(raw: unknown): PolicyResult<readonly ExternalPiSpa
   if (mode === null) {
     return malformed("Pi subagent input must provide exactly one non-empty single, parallel, or chain mode");
   }
-  const { entries } = mode;
   const items: ExternalPiSpawnItem[] = [];
-  for (let index = 0; index < entries.length; index++) {
-    const entry = entries[index];
+  for (const { address: { index }, value: entry } of mode.entries) {
     if (
       !isRecord(entry) || typeof entry.agent !== "string" || entry.agent.trim() === "" ||
       typeof entry.task !== "string" || entry.task.trim() === ""
