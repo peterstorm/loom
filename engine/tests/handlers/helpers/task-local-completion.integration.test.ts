@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
@@ -675,6 +675,28 @@ describe("New-test evidence for a Java Task over a real repository (loom#281, AD
     });
   });
 
+  it.skipIf(process.getuid?.() === 0)("names an unreadable @FastTest declaration in the verdict instead of missing it silently (loom#287)", () => {
+    const { root, head } = javaRepository();
+    writeFileSync(join(root, ROUTER_TEST), ROUTER_BEFORE.replace(
+      "}\n",
+      "}\n\n    @FastTest\n    void routesUnknownTenantsToTheDefault() {\n        assertThat(router.route(XX)).isEqualTo(DEFAULT);\n    }\n",
+    ));
+    chmodSync(join(root, SUPPORT), 0o000);
+    try {
+      expect(collectNewTestEvidence([ROUTER_TEST], { kind: "required" }, head, realDiffDepsAt(root), null)).toEqual({
+        ok: true,
+        value: {
+          kind: "not-written",
+          written: false,
+          evidence: "no test declarations found in modified files; annotation declarations left unread, so a test " +
+            `annotation they declare is not counted: ${SUPPORT} (unreadable)`,
+        },
+      });
+    } finally {
+      chmodSync(join(root, SUPPORT), 0o644);
+    }
+  });
+
   it("decides a created jqwik class from its trusted Surefire run", () => {
     const { root, head } = javaRepository();
     writeFileSync(join(root, WINDOW_TEST), WINDOW_EXAMPLES);
@@ -695,7 +717,8 @@ describe("New-test evidence for a Java Task over a real repository (loom#281, AD
       value: {
         kind: "written",
         written: true,
-        evidence: `1 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 1); 1 new test methods (java: 1 test-defining annotations), 1 assertions`,
+        // The run decided the file, so its `@Example` line is not counted again from source text (ADR-0118).
+        evidence: `1 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 1), 1 assertions`,
       },
     });
   });

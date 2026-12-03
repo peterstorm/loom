@@ -11,7 +11,13 @@
  * - a runner that exits non-zero without a report yields a runner-crash
  *   receipt; one that exits 0 without one yields a receipt with no report;
  * - a timeout or a kill prints no receipt;
- * - a held lock is waited for, within the bound, and released after the run.
+ * - a held lock is waited for, within the bound, and released after the run;
+ * - the baseline arm (ADR-0118): a green run of a file the one executing Task
+ *   owing new tests changed since its start_sha runs that file again at its
+ *   start_sha bytes, and the receipt carries both arms' identities; a red
+ *   run, a run with no report, a created or unchanged file and a Task that
+ *   owes no new tests run none, and a baseline that cannot be read or run is
+ *   recorded unobserved, with why on stderr.
  */
 
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -28,7 +34,10 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { AFFECTED_REPORT, affectedArgv, argvOf, observedRun } from "../../fixtures/stop-check-runners";
 import { junitReport, mutationManifest, type MutationManifestOverrides } from "../../fixtures/task-mutation";
-import { taskFixture } from "../../fixtures/task-lifecycle";
+import { executingGraphFixture, graphFixture, pendingTaskProof, taskFixture } from "../../fixtures/task-lifecycle";
+import { redThenGreenEra } from "../../../src/core/proof-obligations";
+import type { MatrixTestRun } from "../../../src/core/owner-verification/types";
+import { parseRunRoot } from "../../../src/core/report-run-root";
 
 const IMPL = "src/ledger.ts";
 const TEST = "src/ledger.test.ts";
@@ -47,7 +56,7 @@ afterEach(() => {
 
 type Workspace = Readonly<{ root: CanonicalRepositoryRoot; statePath: string; manifestDigest: string }>;
 
-function workspace(manifest: MutationManifestOverrides = {}): Workspace {
+function workspace(manifest: MutationManifestOverrides = {}, graph: (frozen: ReturnType<typeof mutationManifest>) => unknown = ownsNoNewTests): Workspace {
   const directory = canonicalTempDir("loom-run-tests-helper-");
   temporary.push(directory);
   const parsed = parseCanonicalRepositoryRoot(directory);
@@ -55,11 +64,28 @@ function workspace(manifest: MutationManifestOverrides = {}): Workspace {
   const root = parsed.value;
   mkdirSync(dirname(join(root, TEST)), { recursive: true });
   writeFileSync(join(root, TEST), "// the Task's test\n");
+  const frozen = mutationManifest(manifest);
+  const statePath = writeStateFile(root, JSON.stringify(graph(frozen)));
+  return { root, statePath, manifestDigest: frozen.manifestDigest };
+}
+
+/** A pending Task that owes no new tests: no run of its files gets a baseline arm. */
+function ownsNoNewTests(frozen: ReturnType<typeof mutationManifest>): unknown {
   const raw: unknown = JSON.parse(stateFileJson([taskFixture(task("T1", 1, [IMPL, TEST]))]));
   if (!isRecord(raw)) throw new Error("a State File is a JSON object");
-  const frozen = mutationManifest(manifest);
-  const statePath = writeStateFile(root, JSON.stringify({ ...raw, verification_manifest: frozen }));
-  return { root, statePath, manifestDigest: frozen.manifestDigest };
+  return { ...raw, verification_manifest: frozen };
+}
+
+const START_SHA = "b".repeat(40);
+
+/** One executing Task that declares the test file, owes new tests and records a start_sha. */
+function owesNewTests(frozen: ReturnType<typeof mutationManifest>): unknown {
+  const { proof: _waived, ...declared } = task("T1", 1, [IMPL, TEST]);
+  const owing = taskFixture({ ...declared, new_tests_required: true, start_sha: START_SHA });
+  const graph = executingGraphFixture({ ...graphFixture([owing]), spec_trace_version: 2 }, ["T1"]);
+  // The fixture graph freezes the pre-I6 manifest; under this one the Proof is the one its red-then-green era derives.
+  const proof = pendingTaskProof([IMPL, TEST], true, redThenGreenEra(frozen));
+  return { ...graph, tasks: graph.tasks.map((stored) => ({ ...stored, proof })), verification_manifest: frozen };
 }
 
 type Ran = Readonly<{ result: HookResult; stdout: string; stderr: string; launches: readonly StopCheckCommand[]; released: number }>;
@@ -97,6 +123,9 @@ async function helper(
     },
     sleep: async () => undefined,
     now: () => 0,
+    fileAtRevision: () => { throw new Error("no baseline arm was planned"); },
+    currentText: () => { throw new Error("no baseline arm was planned"); },
+    runBaselineArm: async () => { throw new Error("no baseline arm was planned"); },
     ...overrides,
   });
   return { result: await handler("", [...args]), stdout: stdout.join(""), stderr: stderr.join(""), launches, released };
@@ -214,5 +243,136 @@ describe("helper run-tests: only the frozen classification's test files", () => 
     const { result, launches } = await helper(workspace(), ["--files", IMPL, "--files", "src/other.ts"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining(`${IMPL}, src/other.ts are not a test file`) });
     expect(launches).toEqual([]);
+  });
+});
+
+describe("helper run-tests: the baseline arm (ADR-0118)", () => {
+  const GREEN = junitReport([{ file: TEST, name: "debits", outcome: "passed" }, { file: TEST, name: "credits", outcome: "passed" }]);
+  const GREEN_RUN: FakeRun = { bytes: GREEN, ending: { ending: { exitCode: 0, timedOut: false, signal: null } } };
+  const BASELINE_TEXT = "// the test as it was at the start\n";
+
+  /** The receipt on stdout compared no file: it carries no `testcases` at all. */
+  const comparedNothing = (stdout: string): void => {
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok).toBe(true);
+    expect(receipt.ok && receipt.value).not.toHaveProperty("testcases");
+  };
+
+  type Arm = Readonly<{ root: string; file: string; text: string }>;
+
+  /** Ports that read the file at the start_sha as `atRevision` says and run its arm once, recording the call. */
+  function baselinePorts(arms: Arm[], atRevision: string | null, run?: MatrixTestRun): Partial<RunTestsPorts> {
+    return {
+      fileAtRevision: (_root, revision, file) => {
+        expect([revision, file]).toEqual([START_SHA, TEST]);
+        return { ok: true, value: atRevision };
+      },
+      currentText: () => "// the test now\n",
+      runBaselineArm: async (root, _runner, file, text) => {
+        arms.push({ root, file, text });
+        if (run !== undefined) return run;
+        const worktree = parseRunRoot("/tmp/loom-isolated-worktree");
+        if (!worktree.ok) throw new Error(worktree.error);
+        return {
+          kind: "exited",
+          exitCode: 0,
+          signal: null,
+          report: { kind: "produced", bytes: junitReport([{ file: TEST, name: "debits", outcome: "passed" }]), runRoot: worktree.value },
+        };
+      },
+    };
+  }
+
+  it("runs a passed file the executing Task changed once more at its start_sha bytes, and the receipt carries both arms", async () => {
+    const at = workspace({}, owesNewTests);
+    const arms: Arm[] = [];
+    const { result, stdout, stderr } = await helper(at, undefined, GREEN_RUN, baselinePorts(arms, BASELINE_TEXT));
+    expect(result).toEqual({ kind: "passthrough" });
+    expect(arms).toEqual([{ root: at.root, file: TEST, text: BASELINE_TEXT }]);
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok && receipt.value.testcases).toEqual([{
+      file: TEST,
+      baselineRevision: START_SHA,
+      baseline: { kind: "observed", testcases: [{ identity: `${TEST}#debits`, outcome: "passed" }] },
+      current: {
+        kind: "observed",
+        testcases: [{ identity: `${TEST}#debits`, outcome: "passed" }, { identity: `${TEST}#credits`, outcome: "passed" }],
+      },
+    }]);
+    expect(stdout).toContain("1 compared with their baseline run");
+    expect(stderr).toContain(`${TEST} against its baseline at ${START_SHA}: 1 testcases then, 2 testcases now`);
+  });
+
+  it("runs no baseline arm for a red run: it proves nothing to compare", async () => {
+    const arms: Arm[] = [];
+    const { stdout } = await helper(workspace({}, owesNewTests), undefined, undefined, baselinePorts(arms, BASELINE_TEXT));
+    expect(arms).toEqual([]);
+    comparedNothing(stdout);
+  });
+
+  it("runs no baseline arm for a file absent at the start_sha: the created-file rule decides it", async () => {
+    const arms: Arm[] = [];
+    const { stdout } = await helper(workspace({}, owesNewTests), undefined, GREEN_RUN, baselinePorts(arms, null));
+    expect(arms).toEqual([]);
+    comparedNothing(stdout);
+  });
+
+  it("runs no baseline arm for a file unchanged since the start_sha", async () => {
+    const arms: Arm[] = [];
+    const { stdout } = await helper(workspace({}, owesNewTests), undefined, GREEN_RUN, baselinePorts(arms, "// the test now\n"));
+    expect(arms).toEqual([]);
+    comparedNothing(stdout);
+  });
+
+  it("runs no baseline arm for a Task that owes no new tests", async () => {
+    const { result, stdout } = await helper(workspace(), undefined, GREEN_RUN);
+    expect(result).toEqual({ kind: "passthrough" });
+    comparedNothing(stdout);
+  });
+
+  it("runs no baseline arm for a green run that left no report: it passed no file, so the current arm is never unread", async () => {
+    const arms: Arm[] = [];
+    const { result, stdout } = await helper(workspace({}, owesNewTests), undefined, { bytes: null }, baselinePorts(arms, BASELINE_TEXT));
+    expect(result).toEqual({ kind: "passthrough" });
+    expect(arms).toEqual([]);
+    expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { exit: 0, report: null } });
+    comparedNothing(stdout);
+  });
+
+  it("records a baseline arm that could not run as unobserved, names why on stderr, and still prints the receipt", async () => {
+    const arms: Arm[] = [];
+    const { result, stdout, stderr } = await helper(
+      workspace({}, owesNewTests),
+      undefined,
+      GREEN_RUN,
+      baselinePorts(arms, BASELINE_TEXT, { kind: "spawn-failed", message: "worktree-failed: no space left" }),
+    );
+    expect(result).toEqual({ kind: "passthrough" });
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok && receipt.value.testcases?.[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
+    expect(stderr).toContain(`the baseline arm of ${TEST} at ${START_SHA} did not finish: it could not run: worktree-failed: no space left`);
+  });
+
+  it.each<[string, MatrixTestRun, string]>([
+    ["timed out", { kind: "timed-out", elapsedMs: 30_000 }, "it timed out after 30000 ms"],
+    ["was killed", { kind: "exited", exitCode: null, signal: "SIGTERM", report: { kind: "missing" } }, "it was killed by SIGTERM"],
+    ["left no report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }, "it wrote no report"],
+  ])("names on stderr a baseline arm that %s, recording it run-failed", async (_label, run, cause) => {
+    const { stdout, stderr } = await helper(workspace({}, owesNewTests), undefined, GREEN_RUN, baselinePorts([], BASELINE_TEXT, run));
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok && receipt.value.testcases?.[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
+    expect(stderr).toContain(`did not finish: ${cause}`);
+  });
+
+  it("records baseline bytes that cannot be read as an unobserved arm, running nothing", async () => {
+    const arms: Arm[] = [];
+    const { stdout, stderr } = await helper(workspace({}, owesNewTests), undefined, GREEN_RUN, {
+      ...baselinePorts(arms, BASELINE_TEXT),
+      fileAtRevision: () => ({ ok: false, error: "bad object" }),
+    });
+    expect(arms).toEqual([]);
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok && receipt.value.testcases?.[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
+    expect(stderr).toContain("cannot be read: bad object");
   });
 });

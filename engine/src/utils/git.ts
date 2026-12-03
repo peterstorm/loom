@@ -5,12 +5,14 @@
  * functional core's (`core/new-test-source-text.ts`).
  */
 
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isExactGitSha } from "../core/git-sha";
+import { compareStrings } from "../core/ordering";
 import type { JvmAnnotationSourcesRead, UnreadJvmAnnotationSource } from "../core/new-test-observation";
 import type { JvmAnnotationSource } from "../core/new-test-source-text";
+import { isAbsence } from "./file-absence";
 import { observeGitProbe } from "./git-probe";
 import {
   nulSeparatedGitPaths,
@@ -609,6 +611,44 @@ function listedLeaves(
 /** The largest Java source read for annotation declarations; an annotation type is a few lines. */
 export const ANNOTATION_SOURCE_BUDGET_BYTES = 1024 * 1024;
 
+const errorCode = (error: unknown): unknown =>
+  typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+
+/** The file-system answer "this process may not read it": the mode or an ACL refuses it. */
+const isPermissionDenied = (error: unknown): boolean => errorCode(error) === "EACCES" || errorCode(error) === "EPERM";
+
+/** One Git-visible Java source as the annotation lookup finds it. */
+type JavaSourceLeaf =
+  | Readonly<{ kind: "readable"; absolute: string; size: number }>
+  | Readonly<{ kind: "unread"; reason: UnreadJvmAnnotationSource["reason"] }>
+  | Readonly<{ kind: "absent" }>;
+
+/**
+ * Classify one listed Java source by `lstat`, following no link. A path Git
+ * lists but the worktree no longer holds (a deleted index entry) is absent:
+ * there is nothing to read. A refused `lstat` (a parent directory the process
+ * may not enter) is unreadable, as is a regular file it may not open.
+ */
+function javaSourceLeaf(root: string, path: string): JavaSourceLeaf {
+  const absolute = join(root, path);
+  let stat;
+  try {
+    stat = lstatSync(absolute);
+  } catch (error) {
+    if (isAbsence(error)) return Object.freeze({ kind: "absent" });
+    if (isPermissionDenied(error)) return Object.freeze({ kind: "unread", reason: "unreadable" });
+    throw error;
+  }
+  if (!stat.isFile()) return Object.freeze({ kind: "unread", reason: "not-a-regular-file" });
+  try {
+    accessSync(absolute, constants.R_OK);
+  } catch (error) {
+    if (isPermissionDenied(error)) return Object.freeze({ kind: "unread", reason: "unreadable" });
+    throw error;
+  }
+  return Object.freeze({ kind: "readable", absolute, size: stat.size });
+}
+
 /**
  * Every Git-visible Java source in the worktree (tracked, or untracked and not
  * ignored) that declares an annotation type, with its bytes, for the JVM
@@ -623,29 +663,37 @@ export const ANNOTATION_SOURCE_BUDGET_BYTES = 1024 * 1024;
  * a verdict it may have changed names it: the lookup only widens the
  * built-in set, so leaving one out can keep a test uncounted but never
  * counts a non-test.
+ *
+ * `git grep` searches only the regular files it can open, and skips a symlink
+ * or a file it may not read without a word (loom#287): its exit status and its
+ * output are those of a search that found nothing there. So the lookup also
+ * lists every Git-visible Java source (`ls-files`, the same visibility rules)
+ * and names each one `git grep` could not have searched, whether or not it
+ * declares anything, since nothing can tell.
  */
 export function jvmAnnotationSourcesAt(root: string): JvmAnnotationSourcesRead {
-  let paths: readonly string[];
+  let declaring: ReadonlySet<string>;
   try {
-    paths = nulSeparatedGitPaths(root, [
+    declaring = new Set(nulSeparatedGitPaths(root, [
       "grep", "--untracked", "-I", "-l", "-z", "-E", "-e", "@[[:space:]]*interface", "--", "*.java",
-    ]);
+    ]));
   } catch (error) {
     const status = typeof error === "object" && error !== null && "status" in error
       ? (error as { status?: unknown }).status
       : undefined;
-    if (status === 1) return { ok: true, sources: [], unread: [] };
-    return { ok: false, error: `cannot list Java annotation declarations: ${commandFailure(error)}` };
+    if (status !== 1) return { ok: false, error: `cannot list Java annotation declarations: ${commandFailure(error)}` };
+    declaring = new Set();
   }
   try {
+    const visible = nulSeparatedGitPaths(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.java"]);
     const sources: JvmAnnotationSource[] = [];
     const unread: UnreadJvmAnnotationSource[] = [];
-    for (const path of paths) {
-      const absolute = join(root, path);
-      const stat = lstatSync(absolute);
-      if (!stat.isFile()) unread.push(Object.freeze({ path, reason: "not-a-regular-file" }));
-      else if (stat.size > ANNOTATION_SOURCE_BUDGET_BYTES) unread.push(Object.freeze({ path, reason: "over-read-budget" }));
-      else sources.push(Object.freeze({ path, content: readFileSync(absolute, "utf-8") }));
+    for (const path of [...new Set([...visible, ...declaring])].sort(compareStrings)) {
+      const leaf = javaSourceLeaf(root, path);
+      if (leaf.kind === "unread") unread.push(Object.freeze({ path, reason: leaf.reason }));
+      else if (leaf.kind === "absent" || !declaring.has(path)) continue;
+      else if (leaf.size > ANNOTATION_SOURCE_BUDGET_BYTES) unread.push(Object.freeze({ path, reason: "over-read-budget" }));
+      else sources.push(Object.freeze({ path, content: readFileSync(leaf.absolute, "utf-8") }));
     }
     return { ok: true, sources: Object.freeze(sources), unread: Object.freeze(unread) };
   } catch (error) {

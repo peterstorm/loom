@@ -35,6 +35,8 @@ import { graphFixture } from "../fixtures/task-lifecycle";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 import { parseEvidenceLine } from "../../src/machine/evidence";
 import { mutationRunFiles } from "../../src/core/task-mutation-check";
+import { parseTestcaseIdentity, type TestcaseComparison } from "../../src/core/testcase-comparison";
+import { gitSha } from "../fixtures/git-sha";
 
 const ROOT = "/repo";
 const MANIFEST = mutationManifest();
@@ -88,7 +90,9 @@ describe("the engine test-run receipt", () => {
       { files: [] },
       { exit: 0.5 },
       { kind: "other" },
-      { schemaVersion: 2 },
+      { schemaVersion: 3 },
+      // Schema 1 carries no comparisons.
+      { schemaVersion: 1 },
     ]) {
       expect(parseEngineTestRunReceipt(wire(patch)).ok, JSON.stringify(patch)).toBe(false);
     }
@@ -98,6 +102,52 @@ describe("the engine test-run receipt", () => {
     const body = JSON.parse(formatEngineTestRunReceipt(receipt()).slice(ENGINE_TEST_RUN_RECEIPT_PREFIX.length)) as Record<string, unknown>;
     const forged = { ...body, report: { ...(body.report as Record<string, unknown>), failed: 99 } };
     expect(parseEngineTestRunReceipt(`${ENGINE_TEST_RUN_RECEIPT_PREFIX}${JSON.stringify(forged)}`).ok).toBe(false);
+  });
+});
+
+describe("the receipt's baseline comparisons (ADR-0118)", () => {
+  const LATE = parseTestcaseIdentity("window late");
+  if (LATE === null) throw new Error("fixture names are never blank");
+  const COMPARED: TestcaseComparison = {
+    file: TEST_A,
+    baselineRevision: gitSha("7".repeat(40)),
+    baseline: { kind: "observed", testcases: [] },
+    current: { kind: "observed", testcases: [{ identity: LATE, outcome: "passed" }] },
+  };
+  const body = (overrides: Partial<EngineTestRunReceipt> = {}): Record<string, unknown> =>
+    JSON.parse(formatEngineTestRunReceipt(receipt(overrides)).slice(ENGINE_TEST_RUN_RECEIPT_PREFIX.length)) as Record<string, unknown>;
+  const wire = (raw: Record<string, unknown>): string => `${ENGINE_TEST_RUN_RECEIPT_PREFIX}${JSON.stringify(raw)}`;
+
+  it("round-trips through the receipt, and mints onto the engine-run TestRun", () => {
+    const line = formatEngineTestRunReceipt(receipt({ exit: 0, report: report([passing(TEST_A)]), testcases: [COMPARED] }));
+    expect(parseEngineTestRunReceipt(line)).toMatchObject({ ok: true, value: { testcases: [COMPARED] } });
+    expect(engineRuns(mint(RUN_TESTS, `${line}\n`)))
+      .toEqual([expect.objectContaining({ testcases: { kind: "compared", comparisons: [COMPARED] } })]);
+  });
+
+  it("mints no testcases field when the run compared nothing: every other TestRun line keeps its shape", () => {
+    const [run] = engineRuns(mint(RUN_TESTS, `${formatEngineTestRunReceipt(receipt())}\n`));
+    expect(run).not.toHaveProperty("testcases");
+  });
+
+  it("has one representation for no comparison: absent in memory, `[]` on the schema 2 wire, absent again once parsed", () => {
+    expect(body().testcases).toEqual([]);
+    const parsed = parseEngineTestRunReceipt(formatEngineTestRunReceipt(receipt()));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.ok && parsed.value).not.toHaveProperty("testcases");
+  });
+
+  it("still parses a schema 1 receipt, printed by an earlier engine's helper, comparing nothing", () => {
+    const { testcases: _none, ...schema1 } = body();
+    const parsed = parseEngineTestRunReceipt(wire({ ...schema1, schemaVersion: 1 }));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.ok && parsed.value).not.toHaveProperty("testcases");
+  });
+
+  it("refuses a comparison of a file the run did not name, and a malformed one", () => {
+    expect(parseEngineTestRunReceipt(wire({ ...body(), testcases: [{ ...COMPARED, file: "src/other.test.ts" }] })).ok).toBe(false);
+    expect(parseEngineTestRunReceipt(wire({ ...body(), testcases: [{ ...COMPARED, credited: 1 }] })).ok).toBe(false);
+    expect(parseEngineTestRunReceipt(wire({ ...body(), testcases: null })).ok).toBe(false);
   });
 });
 
@@ -276,6 +326,38 @@ describe("the ledger's TestRun origin, read back (loom#198)", () => {
     ["an array", [BINDING]],
   ])("fails closed to an agent command on %s", (_label, origin) => {
     expect(originOf({ origin })).toEqual(AGENT_COMMAND_ORIGIN);
+  });
+
+  describe("baseline comparisons on a ledger line (ADR-0118)", () => {
+    const late = parseTestcaseIdentity("window late");
+    const compared = {
+      file: TEST_A,
+      baselineRevision: "7".repeat(40),
+      baseline: { kind: "observed", testcases: [] },
+      current: { kind: "observed", testcases: [{ identity: late, outcome: "passed" }] },
+    };
+    const ENGINE_RUN = { kind: "engine-run", ...BINDING };
+    const read = (origin: unknown, testcases: unknown) => {
+      const parsed = parseEvidenceLine(line({ origin, testcases }));
+      if (!parsed.ok || parsed.value.event.kind !== "TestRun") throw new Error("expected a TestRun line");
+      return parsed.value.event;
+    };
+
+    it("re-mints the comparisons an engine run recorded, and records none where the line carries none", () => {
+      expect(read(ENGINE_RUN, { kind: "compared", comparisons: [compared] }).testcases).toEqual({ kind: "compared", comparisons: [compared] });
+      expect(read(ENGINE_RUN, undefined)).not.toHaveProperty("testcases");
+    });
+
+    it.each<[string, unknown, unknown]>([
+      ["a malformed comparison", ENGINE_RUN, { kind: "compared", comparisons: [{ ...compared, credited: 1 }] }],
+      ["an empty list, which no run records", ENGINE_RUN, { kind: "compared", comparisons: [] }],
+      ["an extra key", ENGINE_RUN, { kind: "compared", comparisons: [compared], extra: 1 }],
+      ["a bare list", ENGINE_RUN, [compared]],
+      ["a truncated field", ENGINE_RUN, null],
+      ["any field on an agent's own command, whose receipt cannot carry one", undefined, { kind: "compared", comparisons: [compared] }],
+    ])("reads %s back as unreadable, never as absent: damaged evidence stays distinct from none", (_label, origin, testcases) => {
+      expect(read(origin, testcases).testcases).toEqual({ kind: "unreadable" });
+    });
   });
 
   it("keeps a runner-crash report only on the engine run that minted it", () => {
