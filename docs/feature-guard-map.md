@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 677 src files / ~185.1k lines TS; `engine/tests/` holds 1055 TS files / ~290.0k lines (fixtures and helpers included), of which 916 test files are executed (892 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 677 src files / ~185.2k lines TS; `engine/tests/` holds 1055 TS files / ~290.3k lines (fixtures and helpers included), of which 916 test files are executed (892 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -889,7 +889,9 @@ Two tiers, **both fail closed**: the immediate tier (regex + immediate programma
 rules) runs after every edit (`lint-file.sh`) and returns a **block** carrying the
 violations (or the engine error) — the edit has landed, but the model is told at once
 and the run cannot treat it as clean; the full tier runs at the Wave Gate
-(`lint-wave-gate`), with **lint runtime skew** detection (whether the lint that judged
+(`lint-wave-gate`) over the Wave's `files_modified` less each path every writing Task
+proves restored to its baselines (`core/wave-lint-scope.ts`; each skipped path is named
+on stderr), with **lint runtime skew** detection (whether the lint that judged
 a branch ran over the same bytes now current).
 
 Scoping model — "everything is linted; exclusions are explicit and reasoned":
@@ -1085,7 +1087,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **916 executed test files / ~290.0k lines** — 892 under `engine/tests/` (1055 TS files there
+- **916 executed test files / ~290.3k lines** — 892 under `engine/tests/` (1055 TS files there
   including fixtures and helpers; core 358 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
