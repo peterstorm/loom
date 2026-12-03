@@ -1,7 +1,8 @@
 /**
  * Lint wave-gate helper — full-tier multi-file validation at phase boundaries.
  *
- * Reads the task graph to find `files_modified` for current wave tasks,
+ * Reads the task graph to find `files_modified` for current wave tasks, keeps
+ * the paths the Wave actually changed (`waveLintPaths`, core/wave-lint-scope),
  * runs `lintFiles(paths, "full")` over them, and aggregates results.
  *
  * Satisfies:
@@ -24,6 +25,12 @@ import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { sha256Bytes } from "../../core/digest";
 import { lintRuntimeSkew, renderLintRuntimeSkew, type LintRuleDigests } from "../../core/lint-runtime-skew";
 import { lintRuleSourceFiles } from "../../linter/rule-sources";
+import { waveLintScope, type WaveWrite } from "../../core/wave-lint-scope";
+import type { ArtifactSnapshot } from "../../core/artifact-baseline";
+import {
+  captureDeclaredArtifactBaseline,
+  captureDeclaredArtifactBaselineAtRevision,
+} from "../../utils/declared-artifact-snapshot";
 
 // --- Testable helper logic (pure transformations and filesystem adapters) ---
 
@@ -44,6 +51,56 @@ export function collectModifiedFiles(tasks: readonly Task[]): readonly string[] 
     }
   }
   return [...files].sort();
+}
+
+function snapshotsByArtifact(
+  entries: readonly Readonly<{ artifact: string; snapshot: ArtifactSnapshot }>[],
+): ReadonlyMap<string, ArtifactSnapshot> {
+  return new Map(entries.map(({ artifact, snapshot }) => [artifact, snapshot] as const));
+}
+
+/** The bytes one Task's paths held at its `start_sha`. A recorded revision
+ *  that cannot be read fails closed with the Task named: it is the Task's own
+ *  population baseline, so an unreadable one is a damaged run, not a reason
+ *  to guess either way. */
+function startShaSnapshots(root: ResolvedBaseDirectory, task: Task, paths: readonly string[]): ReadonlyMap<string, ArtifactSnapshot> {
+  if (task.start_sha === undefined) return new Map();
+  try {
+    return snapshotsByArtifact(captureDeclaredArtifactBaselineAtRevision(root, task.start_sha, paths));
+  } catch (error) {
+    throw new Error(
+      `cannot read Task ${task.id}'s start_sha ${task.start_sha} to scope full-tier lint: ` +
+      (error instanceof Error ? error.message : String(error)),
+    );
+  }
+}
+
+/** Observe each Task's writes against the baselines it recorded before it
+ *  ran: its population `artifact_baseline` entry for exactly that path, and
+ *  the path's bytes at its `start_sha`. Paths are canonicalized first, so a
+ *  path outside the repository is refused before any byte is read. */
+function observeWaveWrites(root: ResolvedBaseDirectory, tasks: readonly Task[]): readonly WaveWrite[] {
+  return tasks.flatMap((task) => {
+    const paths = [...new Set(canonicalRepositoryPaths(root, task.files_modified ?? [], "task.files_modified"))];
+    if (paths.length === 0) return [];
+    const current = snapshotsByArtifact(captureDeclaredArtifactBaseline(root, paths));
+    const population = snapshotsByArtifact(task.artifact_baseline ?? []);
+    const atStart = startShaSnapshots(root, task, paths);
+    return paths.map((path): WaveWrite => {
+      const now = current.get(path);
+      if (now === undefined) throw new Error(`no current snapshot of ${path}`);
+      const baselines = [population.get(path), atStart.get(path)].filter((snapshot) => snapshot !== undefined);
+      return Object.freeze({ path, current: now, baselines: Object.freeze(baselines) });
+    });
+  });
+}
+
+/** The Wave's full-tier lint scope: its written paths, less each one every
+ *  writing Task proves byte-for-byte unchanged against its own baselines.
+ *  `runFullTierWaveLint` is the one caller that lints, so the helper, the
+ *  Wave Gate start preflight and the completion suite cannot disagree. */
+export function waveLintPaths(root: ResolvedBaseDirectory, tasks: readonly Task[]): readonly string[] {
+  return waveLintScope(observeWaveWrites(root, tasks));
 }
 
 /** Repository-relative files at or below one directory, Git-visible only. */
@@ -203,7 +260,7 @@ function engineError(error: unknown): HookResult {
 export function runFullTierWaveLint(tasks: readonly Task[], runtimeRoot: string = LINT_RUNTIME_ROOT): HookResult {
   try {
     const root = repositoryRootOrWorkingDirectory();
-    const existingFiles = resolveLintTargets(root, collectModifiedFiles(tasks));
+    const existingFiles = resolveLintTargets(root, waveLintPaths(root, tasks));
     if (existingFiles.length === 0) return { kind: "allow" };
     return withRuntimeSkewNote(aggregateResults(lintFiles(existingFiles, DEFAULT_RULES_DIR, projectRulesDir(root))), root, runtimeRoot);
   } catch (error) {

@@ -11,6 +11,7 @@ import {
   aggregateResults,
   lintFiles,
   runFullTierWaveLint,
+  waveLintPaths,
   observeLintRuleDigests,
   lintRuntimeSkewNote,
   type FileLintResult,
@@ -20,6 +21,7 @@ import { satisfiedProof, taskFixture } from "../../fixtures/task-lifecycle";
 import { git } from "../../fixtures/git-repository";
 import type { LintResult } from "../../../src/linter/types";
 import { formatOutput } from "../../../src/linter/formatter";
+import type { ResolvedBaseDirectory } from "../../../src/utils/no-follow-fs";
 
 // --- Test helpers ---
 
@@ -591,6 +593,154 @@ describe("lint-wave-gate handler", () => {
       expect(run.stdout + run.stderr).toContain(`🚫 WAVE-GATE LINT: Cannot read task graph at ${statePath}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// --- Wave lint scope: a write the Wave restored to its baseline is not linted ---
+
+const NOISY = "export function noisy(): void {\n  console.log(\"debug\");\n}\n";
+const CLEAN = "export const clean = 1;\n";
+
+/** A committed fixture repository and its HEAD: the Tasks' population `start_sha`. */
+function populatedRepository(prefix: string, files: Readonly<Record<string, string>>): { root: ResolvedBaseDirectory; startSha: string } {
+  const root = canonicalTempDir(prefix);
+  for (const [relative, contents] of Object.entries(files)) {
+    mkdirSync(join(root, relative, ".."), { recursive: true });
+    writeFileSync(join(root, relative), contents);
+  }
+  git(root, ["init", "-q"]);
+  git(root, ["add", "-A"]);
+  git(root, ["-c", "user.name=Loom Test", "-c", "user.email=loom@example.test", "commit", "-qm", "population"]);
+  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf-8" }).stdout.trim();
+  return { root, startSha: head };
+}
+
+function inRepository<T>(root: string, body: () => T): T {
+  const previous = process.cwd();
+  process.chdir(root);
+  try {
+    return body();
+  } finally {
+    process.chdir(previous);
+  }
+}
+
+describe("waveLintPaths", () => {
+  it("drops a file an earlier attempt edited and the Task restored to its start_sha, then rescoped off", () => {
+    // Production regression (alert-bridge T65): files_modified is cumulative
+    // across attempts, so a restored, rescoped file stayed in the full-tier
+    // lint scope and its pre-existing violations blocked the Wave Gate.
+    const { root, startSha } = populatedRepository("loom-wave-scope-restored-", {
+      "src/Restored.ts": NOISY,
+      "src/edited.ts": CLEAN,
+    });
+    try {
+      writeFileSync(join(root, "src", "edited.ts"), "export const clean = 2;\n");
+      const task = makeTask({ start_sha: startSha, file_list: ["src/edited.ts"], files_modified: ["src/Restored.ts", "src/edited.ts"] });
+      expect(waveLintPaths(root, [task])).toEqual(["src/edited.ts"]);
+      expect(inRepository(root, () => runFullTierWaveLint([task]))).toEqual({ kind: "allow" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("still lints a changed file whole-file, pre-existing violations included", () => {
+    const { root, startSha } = populatedRepository("loom-wave-scope-changed-", { "src/noisy.ts": NOISY });
+    try {
+      writeFileSync(join(root, "src", "noisy.ts"), `${NOISY}export const touched = true;\n`);
+      const task = makeTask({ start_sha: startSha, files_modified: ["src/noisy.ts"] });
+      expect(waveLintPaths(root, [task])).toEqual(["src/noisy.ts"]);
+      const result = inRepository(root, () => runFullTierWaveLint([task]));
+      expect(result.kind).toBe("block");
+      if (result.kind === "block") expect(result.message).toContain("no-console-log");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lints a file the Wave created: absent at start_sha", () => {
+    const { root, startSha } = populatedRepository("loom-wave-scope-new-", { "src/seed.ts": CLEAN });
+    try {
+      writeFileSync(join(root, "src", "created.ts"), NOISY);
+      const task = makeTask({ start_sha: startSha, files_modified: [join(root, "src", "created.ts")] });
+      expect(waveLintPaths(root, [task])).toEqual(["src/created.ts"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lints a Task's writes when it recorded no baseline at all", () => {
+    const { root } = populatedRepository("loom-wave-scope-unbaselined-", { "src/noisy.ts": NOISY });
+    try {
+      expect(waveLintPaths(root, [makeTask({ files_modified: ["src/noisy.ts"] })])).toEqual(["src/noisy.ts"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lints a file equal to start_sha but not to the artifact_baseline the Task captured before it ran", () => {
+    // The worktree held an uncommitted change at population; the Task reverted
+    // it to HEAD. That revert is a change this Wave made.
+    const { root, startSha } = populatedRepository("loom-wave-scope-snapshot-", { "src/a.ts": CLEAN });
+    try {
+      const preWave = { artifact: "src/a.ts", snapshot: { kind: "sha256" as const, digest: "f".repeat(64) } };
+      const task = makeTask({ start_sha: startSha, file_list: ["src/a.ts"], artifact_baseline: [preWave], files_modified: ["src/a.ts"] });
+      expect(waveLintPaths(root, [task])).toEqual(["src/a.ts"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lints a path several Tasks wrote when any one of them cannot prove it unchanged", () => {
+    const { root, startSha } = populatedRepository("loom-wave-scope-shared-", { "src/shared.ts": NOISY });
+    try {
+      const restored = makeTask({ id: "T1", start_sha: startSha, files_modified: ["src/shared.ts"] });
+      const unbaselined = makeTask({ id: "T2", files_modified: ["src/shared.ts"] });
+      expect(waveLintPaths(root, [restored])).toEqual([]);
+      expect(waveLintPaths(root, [restored, unbaselined])).toEqual(["src/shared.ts"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("compares a directory artifact by its tree: restored drops it, a changed leaf lints it", () => {
+    const { root, startSha } = populatedRepository("loom-wave-scope-directory-", {
+      "calibration/pilot/a.ts": CLEAN,
+      "calibration/pilot/b.ts": NOISY,
+    });
+    try {
+      const task = makeTask({ start_sha: startSha, files_modified: ["calibration/pilot"] });
+      expect(waveLintPaths(root, [task])).toEqual([]);
+      writeFileSync(join(root, "calibration", "pilot", "a.ts"), "export const clean = 2;\n");
+      expect(waveLintPaths(root, [task])).toEqual(["calibration/pilot"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a deleted file in scope for the lint shell to skip", () => {
+    const { root, startSha } = populatedRepository("loom-wave-scope-deleted-", { "src/gone.ts": NOISY });
+    try {
+      rmSync(join(root, "src", "gone.ts"));
+      const task = makeTask({ start_sha: startSha, files_modified: ["src/gone.ts"] });
+      expect(waveLintPaths(root, [task])).toEqual(["src/gone.ts"]);
+      expect(inRepository(root, () => runFullTierWaveLint([task]))).toEqual({ kind: "allow" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed, naming the Task, when its start_sha cannot be read", () => {
+    const { root } = populatedRepository("loom-wave-scope-bad-sha-", { "src/a.ts": CLEAN });
+    try {
+      const task = makeTask({ id: "T9", start_sha: "0".repeat(40), files_modified: ["src/a.ts"] });
+      expect(() => waveLintPaths(root, [task])).toThrow(/T9.*start_sha/);
+      const result = inRepository(root, () => runFullTierWaveLint([task]));
+      expect(result.kind).toBe("block");
+      if (result.kind === "block") expect(result.message).toMatch(/^🚫 WAVE-GATE LINT ENGINE ERROR: .*T9/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
