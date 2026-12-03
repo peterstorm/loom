@@ -4,27 +4,28 @@
  * The readers the `tool_call` guards apply to Pi's raw tool input (one spawn
  * item and its cwd, a bash command; every write target is read by
  * `piWriteTargetPaths`, beside the Pi tool vocabulary in
- * `engine/src/core/harness-tool-call.ts`), the one writer that
- * replaces a spawn item's task in place, and the stable per-slot roster
- * identity shared by the spawn and result sides of a batch. Pi hands
- * extensions the live argument object it dispatches afterwards, so the writer
- * mutates that object by design; everything else here only reads.
+ * `engine/src/core/harness-tool-call.ts`), the writers that replace a spawn
+ * item's task in place, and the stable per-slot roster identity shared by the
+ * spawn and result sides of a batch. Pi hands extensions the live argument
+ * object it dispatches afterwards, so the writers mutate that object by
+ * design, always through `livePiSpawnEntry`; everything else here only reads.
  */
 
 import { resolve } from "node:path";
 import type { AdmittedSpawnItem } from "../engine/src/core/spawn-admission";
+import { livePiSpawnEntry, selectPiSpawnMode, type PiSpawnEntryAddress } from "../engine/src/core/pi-spawn-input";
 import { isRecord } from "../engine/src/core/plain-record";
 import { rosterAgentId } from "../engine/src/machine";
 import type { AgentId } from "../engine/src/machine/evidence";
-import { spawnEntryAt } from "./spawn-graph";
 
-/** The raw batch entry at `index`, whichever spawn shape the caller used
- *  (`tasks`, `chain`, or a bare single entry). Returned by reference: callers
- *  such as `replacePiSpawnTask` write its `task` field in place. The
- *  batch-shape read lives in `pi/spawn-graph.ts` — one home shared with the
- *  spawn-graph observation, so the two can never disagree about the shape. */
+/** The live batch entry at `index` of the batch's selected mode
+ *  (`selectPiSpawnMode`: `tasks`, `chain`, or a bare single entry), so the
+ *  admission's slot and this read always name the same item. Returned by
+ *  reference: callers such as `replacePiSpawnTask` write its `task` field in
+ *  place. */
 export function piSpawnItem(raw: Record<string, unknown>, index: number): Record<string, unknown> {
-  const entry = spawnEntryAt(raw, index);
+  const selected = selectPiSpawnMode(raw)?.entries[index];
+  const entry = selected === undefined ? null : livePiSpawnEntry(raw, selected.address);
   if (entry === null) throw new Error(`missing Pi spawn item ${index}`);
   return entry;
 }
@@ -52,6 +53,16 @@ export function piBashCommand(raw: unknown): string | null {
   if (!isRecord(raw)) return null;
   const command = raw.command;
   return typeof command === "string" ? command : null;
+}
+
+/** Write `task` into the live entry the spawn's selection minted `address`
+ *  for: the writer of the marker-expansion stage's rewrites, which name their
+ *  entry by address, never by a bare slot. Throws when the payload no longer
+ *  selects that entry. */
+export function writePiSpawnTask(raw: unknown, address: PiSpawnEntryAddress, task: string): void {
+  const entry = livePiSpawnEntry(raw, address);
+  if (entry === null) throw new Error(`missing Pi ${address.mode} spawn item ${address.index}`);
+  entry.task = task;
 }
 
 export function replacePiSpawnTask(raw: unknown, index: number, task: string): void {

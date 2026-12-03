@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
+import { withEnvOverlay } from "./fixtures/env-overlay";
 import { recordedSubagentEvent, replayRecordedEvent } from "./fixtures/pi-recorded/recorded-subagent-result";
 import { evaluateTaskProof } from "../src/core/proof-obligations";
 import {
@@ -87,6 +88,12 @@ class EmissionCapableFakePi extends FakePi {
     advertiseInstalledLaunchPort(this.events);
   }
 }
+
+/** `operation` as the Pi process runs it: Pi's CLI sets `PI_CODING_AGENT=true`
+ *  in its own environment at startup, so the extension's in-process expansion
+ *  of a review request marker (loom#258) renders the route the façade child it
+ *  parents issued. */
+const inPiProcess = <T>(operation: () => Promise<T>): Promise<T> => withEnvOverlay({ PI_CODING_AGENT: "true" }, operation);
 
 const extension = async (runtime: "no-event-bus" | "emission-capable" = "no-event-bus"): Promise<FakePi> => {
   const extensionSpecifier = "../../pi/extension.ts";
@@ -2215,7 +2222,7 @@ describe("Pi extension review tool_result integration", () => {
     }
   });
 
-  it("verifies only the current review witness, retires older accepted runs, and prunes on shutdown", async () => {
+  it("verifies only the current review witness, retires older accepted runs, and prunes on shutdown", () => inPiProcess(async () => {
     // The CLI issues each reviewer onto the emission route under this Pi parent.
     const pi = await extension("emission-capable");
     const session = "019fca39-f989-7510-8e62-50dadbcad43c";
@@ -2260,12 +2267,17 @@ describe("Pi extension review tool_result integration", () => {
     const request = action.requests[0]!;
     const before = readFileSync(statePath, "utf-8");
 
+    // Pi dispatches the live input the guard handed back, its printed review
+    // request marker expanded to the issued text (loom#258), and reports that
+    // task in its result.
+    const input = { agent: request.authority.role, task: request.task, agentScope: "user" };
     const call = await pi.emit("tool_call", {
       toolName: "subagent",
       toolCallId,
-      input: { agent: request.authority.role, task: request.task, agentScope: "user" },
+      input,
     }, { cwd: projectCwd, sessionManager: { getSessionId: () => session } });
     expect(call).toEqual([undefined]);
+    expect(input.task).not.toBe(request.task);
 
     const expected = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
     const responses = await pi.emit("tool_result", {
@@ -2276,7 +2288,7 @@ describe("Pi extension review tool_result integration", () => {
       content: [],
       details: { results: [{
         agent: request.authority.role,
-        task: request.task,
+        task: input.task,
         exitCode: 0,
         messages: [{ role: "assistant", content: [{ type: "text", text: expected }] }],
       }] },
@@ -2393,10 +2405,11 @@ describe("Pi extension review tool_result integration", () => {
     expect(secondAction).toMatchObject({ kind: "spawn-batch", requests: [{ authority: { role: "code-reviewer" } }] });
     const secondRequest = secondAction.requests[0]!;
     const secondToolCallId = "call-session-run-binding-second";
+    const secondInput = { agent: secondRequest.authority.role, task: secondRequest.task, agentScope: "user" };
     expect(await pi.emit("tool_call", {
       toolName: "subagent",
       toolCallId: secondToolCallId,
-      input: { agent: secondRequest.authority.role, task: secondRequest.task, agentScope: "user" },
+      input: secondInput,
     }, { cwd: projectCwd, sessionManager: { getSessionId: () => session } })).toEqual([undefined]);
     const secondResponses = await pi.emit("tool_result", {
       toolName: "subagent",
@@ -2406,7 +2419,7 @@ describe("Pi extension review tool_result integration", () => {
       content: [],
       details: { results: [{
         agent: secondRequest.authority.role,
-        task: secondRequest.task,
+        task: secondInput.task,
         exitCode: 0,
         messages: [{ role: "assistant", content: [{ type: "text", text: expected }] }],
       }] },
@@ -2488,7 +2501,7 @@ describe("Pi extension review tool_result integration", () => {
     });
     await expect(bridge.verify({ cwd: projectCwd, sessionId: session }))
       .rejects.toThrow(`no request-bound Loom captures were witnessed for Pi session ${session}`);
-  }, 60_000);
+  }), 60_000);
 
   it("reloads durable session authority when the Pi extension restarts between spawn and result", async () => {
     const beforeReload = await extension();
@@ -2718,7 +2731,7 @@ describe("Pi extension review tool_result integration", () => {
     writeState(initialGraph());
   });
 
-  it("terminalizes a missing Pi result so Standalone Review resumes at attempt 2", async () => {
+  it("terminalizes a missing Pi result so Standalone Review resumes at attempt 2", () => inPiProcess(async () => {
     // The CLI issues each reviewer onto the emission route under this Pi parent.
     const pi = await extension("emission-capable");
     const session = "019fca39-f989-7510-8e62-50dadbcad446";
@@ -2794,7 +2807,7 @@ describe("Pi extension review tool_result integration", () => {
       expect(authority.attempt).toBe(2);
       expect(authority.requestId).not.toBe(first?.requestId);
     }
-  });
+  }));
 
   it("does not mutate protected task state when a non-standalone run-bound result is missing", async () => {
     const planPath = join(temp, "run-bound-missing-wave-plan.md");

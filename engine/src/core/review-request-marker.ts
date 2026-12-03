@@ -109,12 +109,19 @@ export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): Re
 }
 
 /**
- * The parent harnesses whose spawn boundary expands the marker. A harness
- * joins only once its spawn boundary calls `expandReviewRequest`: a marker
- * printed to a parent that cannot expand it would reach the child as its whole
- * task.
+ * The parent harnesses whose spawn boundary expands the marker: Pi's spawn
+ * preparation (`pi/review-request-expansion.ts`). A marker printed to a parent
+ * that cannot expand it would reach the child as its whole task, so a harness
+ * joins with its expansion, never before it: `expandReviewRequest` takes only
+ * a `ReviewRequestExpandingHarness`, so no spawn boundary can call it for a
+ * harness outside this list, and listing one adds it to the printed set.
  */
-export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<Harness> = new Set<Harness>();
+const EXPANDING_HARNESSES = Object.freeze(["pi"] as const satisfies readonly Harness[]);
+
+/** A parent harness whose spawn boundary expands the marker. */
+export type ReviewRequestExpandingHarness = (typeof EXPANDING_HARNESSES)[number];
+
+export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<Harness> = new Set<Harness>(EXPANDING_HARNESSES);
 
 /**
  * The emitted requests with each licensed request's task replaced by its

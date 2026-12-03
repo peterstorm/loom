@@ -119,7 +119,7 @@ import {
   type PiEmissionReadinessHost,
   type PiEmissionReadinessRegistration,
 } from "./emission-readiness";
-import { piBashCommand, replacePiSpawnTask } from "./tool-input";
+import { piBashCommand, writePiSpawnTask } from "./tool-input";
 import { piWriteTargetPaths } from "../engine/src/core/harness-tool-call";
 import { piBashAuthorityDecision } from "./subagent-authority-gate";
 import { currentPiProcessMarker, markPiParentEnvironment, unmarkedSubagentLaunchNotice } from "./subagent-process";
@@ -129,6 +129,7 @@ import {
   type PiSubagentLaunchEventBus,
 } from "./emission-launch-bridge";
 import {
+  expandPiReviewRequest,
   qualifyPiIssuedReviewRequest,
   readPiIssuedSpawnRequest,
   type PiIssuedReviewRouteQualifier,
@@ -468,7 +469,7 @@ export default function (
             reason: "loom_interactive_subagent requires a parent TUI or RPC UI client; refusing to start an unanswerable interview.",
           };
         }
-        const prepared = prepareSpawnBatch(event.input, {
+        const prepared = await prepareSpawnBatch(event.input, {
           // Which graph authority does this batch target? The spawn's declared
           // cwd is the boundary-trusted source: the graph that governs a
           // repository lives IN that repository, so a batch whose items declare
@@ -478,10 +479,13 @@ export default function (
           // polarity and the admission's parse still refuses it.
           observeGraph: (input) => observeSpawnBatchGraph(input, ctx.cwd),
           runtimeGraph: { active: graphIsActive, path: () => taskGraphPath() },
+          // A review request marker resolves through this session's run
+          // bindings, as the batch's correlators later do (loom#258).
+          expandReviewRequest: (task, agent) => expandPiReviewRequest(sessionId, task, agent),
           renderBrief: (graphPath, request) => renderTaskImplementationBrief(graphPath, PACKAGE_ROOT, request),
           // Pi dispatches the live argument object it handed this handler, so
-          // the rendered brief is written into it in place.
-          rewriteTask: (slot, task) => replacePiSpawnTask(event.input, slot, task),
+          // the issued text and the rendered brief are written into it in place.
+          rewriteTask: (address, task) => writePiSpawnTask(event.input, address, task),
           admit: (input, graph, enterGuard, engineBriefs) => {
             // A spawn's rendered agent may carry the declared binding or a
             // routing-authorized inherit of the (local) parent model; the
