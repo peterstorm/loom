@@ -6,7 +6,7 @@
  */
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { issueEmissionBinding } from "../../src/core/emission-tool";
 import { issuedReviewerPayloadClaim } from "../../src/core/issued-emission-capability";
@@ -16,7 +16,7 @@ import { issuedRequestInstruction } from "../../src/core/issued-request-task";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import type { AdmittedSpawnItem } from "../../src/core/spawn-admission";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
-import { createRunDirectory, openRegisteredRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
+import { createRunDirectory, openRegisteredRunDirectory, parseRunDirectoryReference, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { renderExtractionOnlyTask } from "../../src/handlers/helpers/programs";
 import { appendRefutationRejection } from "../../src/handlers/helpers/programs/refutation-requests";
 import {
@@ -511,7 +511,12 @@ describe("a Pi spawn of an already spawned request", () => {
       const request = agentRequestAuthority(RUN);
       const { runsRoot, handle } = await stagedRun(request);
       const env = { [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
-      const binding = { runId: RUN, runsRoot, runDirectory: handle.runDirectory, requestIds: [request.requestId], resultDigest: null } as unknown as SessionRunBinding;
+      // The binding names the run as production registers it: the handle's own
+      // (real) run directory and its parent, parsed rather than cast, so on a
+      // host whose tmpdir is a symlink the two never disagree in spelling.
+      const reference = parseRunDirectoryReference(dirname(handle.runDirectory), handle.runDirectory);
+      if (!reference.ok) throw new Error(reference.error.message);
+      const binding: SessionRunBinding = { ...reference.value, requestIds: [request.requestId], resultDigest: null };
       const spawn = (toolCallId: string) => withEnvOverlay(env, () => recordPiSpawnCorrelators([enabledAdmission(request)],
         [piSpawnRosterId(toolCallId, 0, "code-reviewer")], `session-${toolCallId}`,
         { agent: "code-reviewer", task: task(request) }, IGNORE_ATTEMPT_CLAIMS));
