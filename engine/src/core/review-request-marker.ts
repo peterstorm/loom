@@ -26,7 +26,7 @@
  */
 import { match } from "ts-pattern";
 import { licensedAppendixKind, type RunObservedRetryAppendixKind } from "./issued-request-task";
-import { HARNESS_LABEL, type Harness } from "./model-profiles";
+import type { Harness } from "./model-profiles";
 import { canonicalRecord, parseRequestId } from "./orchestration-contract";
 import type { AgentRequestAuthority, RequestId } from "./orchestration-contract";
 
@@ -109,30 +109,23 @@ export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): Re
 }
 
 /**
- * Where each parent harness's spawn boundary expands the marker: the
- * package-relative module whose spawn boundary calls `expandReviewRequest`, or
- * null while that harness has none. Total over `Harness`, so a new harness is
- * a compile error here until it decides; a test proves each named module
- * exists and calls the expansion.
+ * The parent harnesses whose spawn boundary expands the marker: Pi's spawn
+ * preparation (`pi/review-request-expansion.ts`) and Claude Code's PreToolUse
+ * hooks (`handlers/pre-tool-use/review-request-marker.ts`). A marker printed to
+ * a parent that cannot expand it would reach the child as its whole task, so a
+ * harness joins with its expansion, never before it. Both directions are
+ * checked by the compiler: `expandReviewRequest` takes only a
+ * `ReviewRequestExpandingHarness`, so no boundary can expand for a harness
+ * outside this list; and the boundary contract test holds a
+ * `Record<ReviewRequestExpandingHarness, …>` of production boundaries, each
+ * driven on a real marker, so no harness is listed without one.
  */
-export const REVIEW_REQUEST_EXPANSION_BOUNDARIES: Readonly<Record<Harness, string | null>> = Object.freeze({
-  "claude-code": "engine/src/handlers/pre-tool-use/review-request-marker.ts",
-  pi: null,
-});
+const EXPANDING_HARNESSES = Object.freeze(["pi", "claude-code"] as const satisfies readonly Harness[]);
 
-const isHarness = (key: string): key is Harness => Object.hasOwn(HARNESS_LABEL, key);
+/** A parent harness whose spawn boundary expands the marker. */
+export type ReviewRequestExpandingHarness = (typeof EXPANDING_HARNESSES)[number];
 
-/**
- * The parent harnesses whose spawn boundary expands the marker, derived from
- * `REVIEW_REQUEST_EXPANSION_BOUNDARIES`. A harness joins only once its spawn
- * boundary calls `expandReviewRequest`: a marker printed to a parent that
- * cannot expand it would reach the child as its whole task.
- */
-export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<Harness> = new Set(
-  Object.keys(REVIEW_REQUEST_EXPANSION_BOUNDARIES)
-    .filter(isHarness)
-    .filter((harness) => REVIEW_REQUEST_EXPANSION_BOUNDARIES[harness] !== null),
-);
+export const REVIEW_REQUEST_EXPANDING_HARNESSES: ReadonlySet<Harness> = new Set<Harness>(EXPANDING_HARNESSES);
 
 /**
  * The emitted requests with each licensed request's task replaced by its

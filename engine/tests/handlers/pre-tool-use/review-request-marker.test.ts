@@ -12,7 +12,7 @@
  * end path from emission to the capture matcher.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -21,7 +21,6 @@ import { expectedSpawnModel } from "../../../src/core/model-profiles";
 import {
   renderReviewRequestMarker,
   REVIEW_REQUEST_EXPANDING_HARNESSES,
-  REVIEW_REQUEST_EXPANSION_BOUNDARIES,
   REVIEW_REQUEST_MARKER,
 } from "../../../src/core/review-request-marker";
 import {
@@ -489,22 +488,6 @@ describe("Claude PostToolUse correlates a marker spawn with the request it names
     expect(await recordClaudeSpawnCorrelation(postToolUse(renderReviewRequestMarker("request:elsewhere:1" as RequestId), "agent-x"), bindingDirectory))
       .toEqual({ kind: "error", message: "no Claude Code session run binding issued request request:elsewhere:1" });
     expect(correlatorOf(staged, "agent-x")).toBeNull();
-  });
-});
-
-describe("REVIEW_REQUEST_EXPANDING_HARNESSES", () => {
-  const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
-
-  it("includes Claude Code, whose spawn boundary now expands the marker", () => {
-    expect(REVIEW_REQUEST_EXPANDING_HARNESSES.has("claude-code")).toBe(true);
-  });
-
-  it("names only harnesses whose boundary module exists and calls the one expansion", () => {
-    for (const [harness, boundary] of Object.entries(REVIEW_REQUEST_EXPANSION_BOUNDARIES)) {
-      expect(REVIEW_REQUEST_EXPANDING_HARNESSES.has(harness as never)).toBe(boundary !== null);
-      if (boundary === null) continue;
-      expect(readFileSync(join(PACKAGE_ROOT, boundary), "utf8"), `${harness}: ${boundary}`).toMatch(/\bexpandReviewRequest\b/);
-    }
   });
 });
 

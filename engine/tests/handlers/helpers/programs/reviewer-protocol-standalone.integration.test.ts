@@ -37,6 +37,7 @@ import { REVIEWER_EXTRACTION_RETRY_INSTRUCTION, reviewerRetryInstruction } from 
 import { expectParentIndependentIssuance, normalizeRunRoot, withoutEmissionRouteDelta } from "../../../fixtures/emission-route-delta";
 import { value } from "../../../fixtures/parse-result";
 import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
+import { freshPiSession, piDispatchedCliOutput } from "../../../fixtures/pi-dispatched-request";
 
 const packageRoot = fileURLToPath(new URL("../../../../../", import.meta.url));
 const cli = fileURLToPath(new URL("../../../../src/cli.ts", import.meta.url));
@@ -67,7 +68,9 @@ function project() {
 }
 
 type Action = Readonly<{ kind: string; requests?: readonly Readonly<{ authority: AgentRequestAuthority; task: string }>[] }>;
-/** Child-only real runtime admission. No parent environment or live worktree mutation. */
+/** Child-only real runtime admission. No parent environment or live worktree mutation.
+ *  A Pi parent's requests are returned as its children receive them: the
+ *  printed review request markers expanded from the run (loom#258). */
 async function runCli(root: string, args: readonly string[], stdin = "", parent: FacadeParent = "pi"): Promise<Action> {
   const result = await collectedChild("bun", [cli, "helper", "orchestration", ...args], {
     cwd: root,
@@ -75,7 +78,7 @@ async function runCli(root: string, args: readonly string[], stdin = "", parent:
   }, stdin);
   expect(result.status, result.stderr).toBe(0);
   if (result.status !== 0) throw new Error(result.stderr);
-  return JSON.parse(result.stdout) as Action;
+  return parent === "pi" ? piDispatchedCliOutput(freshPiSession(root), args, result.stdout) as Promise<Action> : JSON.parse(result.stdout) as Action;
 }
 /** Manual submission from a non-capturing harness: a read-coverage attempt also hands over
  *  the reader pages its reviewer received (`--tool-outputs`, ADR-0022) — here every page. */

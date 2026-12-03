@@ -46,9 +46,14 @@ const PARENT_ANNOUNCEMENTS = Object.freeze({
   "claude-code": (sessionId: string | undefined): EnvironmentOverlay => Object.freeze({
     ...unset(PI_PARENT_VARIABLES), CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: sessionId,
   }),
+  // A façade run from a plain terminal: no harness announces itself, so no
+  // review request is printed as a marker (loom#258).
+  "unannounced": (): EnvironmentOverlay => Object.freeze({
+    ...unset(CLAUDE_CODE_PARENT_VARIABLES), ...unset(PI_PARENT_VARIABLES),
+  }),
 });
 
-/** The harness that parents the engine. */
+/** The harness that parents the engine, or none (`unannounced`). */
 export type FacadeParent = keyof typeof PARENT_ANNOUNCEMENTS;
 
 /** The overlay by which `parent` announces session `sessionId` to an in-process engine or a CLI child. */
@@ -85,9 +90,16 @@ export function claudeCodeParentEnvironment(repository: string): NodeJS.ProcessE
   });
 }
 
+/** The environment of a facade CLI child run from a terminal for `repository`: no parent announced. */
+const unannouncedParentEnvironment = (repository: string): NodeJS.ProcessEnv => overlaid(process.env, {
+  ...parentAnnouncement("unannounced", undefined),
+  LOOM_STATE_PATH: join(repository, ".claude", "state", "active_task_graph.json"),
+});
+
 const PARENT_ENVIRONMENTS = Object.freeze({
   "pi": fixturePiEnvironment,
   "claude-code": claudeCodeParentEnvironment,
+  "unannounced": unannouncedParentEnvironment,
 } satisfies Readonly<Record<FacadeParent, (repository: string) => NodeJS.ProcessEnv>>);
 
 /** The environment of a facade CLI child `parent` runs for the disposable `repository`. */

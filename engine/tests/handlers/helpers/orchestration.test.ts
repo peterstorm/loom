@@ -26,6 +26,7 @@ import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { parseAgentRequestAuthority, type AgentRequestAuthority } from "../../../src/core/orchestration-contract";
 import { agentRequestAuthority } from "../../fixtures/agent-request-authority";
 import { disposeFixturePiSessions, withFixturePiSession } from "../../fixtures/pi-session";
+import { freshPiSession, piDispatchedRequests, piDispatchedSpawnBatch, type PrintedSpawnBatch } from "../../fixtures/pi-dispatched-request";
 import { facadeParentEnvironment, parentAnnouncement, type FacadeParent } from "../../fixtures/facade-parent";
 import { claudeChildRequests, runAt } from "../../fixtures/claude-child-task";
 import { normalizeRunRoot } from "../../fixtures/emission-route-delta";
@@ -340,6 +341,17 @@ function runCli(
   }
   if (cwd === ENGINE || cwd === PACKAGE_ROOT) throw new Error("CLI fixture must not use a package checkout cwd");
   return collectedChild("bun", [CLI, "helper", "orchestration", ...args], { cwd, env }, stdin);
+}
+
+/** Resume the Pi-parented run once more and take its one-request retry
+ *  batch, each request as the Pi child receives it. */
+async function resumedSingleRetry(root: string, runsRoot: string, runDir: string): Promise<PrintedSpawnBatch> {
+  const resumed = await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root);
+  expect(resumed.status, resumed.stderr).toBe(0);
+  const retry = await piDispatchedSpawnBatch(freshPiSession(root), resumed.stdout);
+  expect(retry.kind, resumed.stdout).toBe("spawn-batch");
+  expect(retry.requests).toHaveLength(1);
+  return retry;
 }
 
 // --- status -----------------------------------------------------------------
@@ -1556,15 +1568,15 @@ describe("orchestration CLI", () => {
       const startedResponse = await runCli(["start", "standalone-review", "--runs-root", runsRoot, "--run", runDir],
         JSON.stringify({ kind: "all", files: null, dryRun: false }), root, {}, parent);
       expect(startedResponse.status, startedResponse.stderr).toBe(0);
-      type Batch = { kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[] };
-      // A Claude Code parent is printed markers; its children receive the
-      // recomposed text, read while each request is still owed.
-      const received = async (printed: Batch): Promise<Batch> => parent === "claude-code"
-        ? { ...printed, requests: await claudeChildRequests(runAt(runsRoot, "run.panel-route"), printed.requests) }
-        : printed;
-      const started = await received(JSON.parse(startedResponse.stdout) as Batch);
+      const printed = JSON.parse(startedResponse.stdout) as { kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[] };
       const opened = openRunDirectory(runsRoot, runDir);
       if (!opened.ok) throw new Error(opened.error.message);
+      // What each parent's child receives: both parents are printed markers
+      // their spawn boundary expands (loom#258), read while each request is owed.
+      const dispatched = (requests: readonly { authority: AgentRequestAuthority; task: string }[]) => parent === "pi"
+        ? piDispatchedRequests(freshPiSession(root), requests)
+        : claudeChildRequests(runAt(runsRoot, "run.panel-route"), requests);
+      const started = { ...printed, requests: await dispatched(printed.requests) };
       const criticalTranscript = currentStandaloneCritical("README.md", "Panel route defect");
       const cleanTranscript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
       for (const [index, { authority }] of started.requests.entries()) {
@@ -1572,7 +1584,8 @@ describe("orchestration CLI", () => {
       }
       const resumedResponse = await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root, {}, parent);
       expect(resumedResponse.status, resumedResponse.stderr).toBe(0);
-      const panel = await received(JSON.parse(resumedResponse.stdout) as Batch);
+      const printedPanel = JSON.parse(resumedResponse.stdout) as { kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[] };
+      const panel = { ...printedPanel, requests: await dispatched(printedPanel.requests) };
       return { root, started, panel };
     };
     const extraction = await runThroughPanel("claude-code");
@@ -2077,7 +2090,8 @@ describe("orchestration CLI", () => {
     expect(initial.requests.some(({ authority }) => authority.role === "spec-check-invoker" && authority.attempt === 1)).toBe(true);
     // Spec-check reads its sections only through the delivered engine reader;
     // running that exact command decodes its digest-verified authority.
-    const tasks = initial.requests as readonly { authority: AgentRequestAuthority; task: string }[];
+    const tasks = await piDispatchedRequests(freshPiSession(root),
+      initial.requests as readonly { authority: AgentRequestAuthority; task: string }[]);
     const specTask = tasks.find(({ authority }) => authority.role === "spec-check-invoker")!.task;
     const sectionCommand = /^LOOM_CONTEXT_SECTION_COMMAND: (.+)$/m.exec(specTask)?.[1];
     expect(sectionCommand, specTask).toBeDefined();
@@ -2393,15 +2407,7 @@ describe("orchestration CLI", () => {
       expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from(task)])).ok).toBe(true);
     }
 
-    const resumed = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-
-    expect(resumed.status, resumed.stderr).toBe(0);
-    const retry = JSON.parse(resumed.stdout) as {
-      kind: string;
-      requests: readonly { authority: AgentRequestAuthority; task: string }[];
-    };
-    expect(retry.kind).toBe("spawn-batch");
-    expect(retry.requests).toHaveLength(1);
+    const retry = await resumedSingleRetry(root, runsRoot, runDir);
     expect(retry.requests[0]?.authority).toMatchObject({
       role: rejected.role,
       slotId: rejected.slotId,
@@ -3308,9 +3314,7 @@ describe("orchestration CLI", () => {
     }
     const panelResult = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
     expect(panelResult.status, panelResult.stderr).toBe(0);
-    const panel = JSON.parse(panelResult.stdout) as {
-      kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[];
-    };
+    const panel = await piDispatchedSpawnBatch(freshPiSession(root), panelResult.stdout);
     expect(panel.kind).toBe("spawn-batch");
     for (const [index, request] of panel.requests.entries()) {
       const raw = index === 0
@@ -3319,14 +3323,7 @@ describe("orchestration CLI", () => {
       expect((await captureReviewedTranscript(opened.value, request.authority, [...Buffer.from(raw)])).ok).toBe(true);
     }
 
-    const resumed = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-
-    expect(resumed.status, resumed.stderr).toBe(0);
-    const retry = JSON.parse(resumed.stdout) as {
-      kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[];
-    };
-    expect(retry.kind, resumed.stdout).toBe("spawn-batch");
-    expect(retry.requests).toHaveLength(1);
+    const retry = await resumedSingleRetry(root, runsRoot, runDir);
     expect(retry.requests[0]?.authority).toMatchObject({
       attempt: 2, program: "refutation-panel", slotId: panel.requests[0]!.authority.slotId,
     });
@@ -3417,14 +3414,7 @@ describe("orchestration CLI", () => {
     // capture runtime will never accept its bytes again — and the verdict loop
     // must advance it to its prepared attempt-2 authority through the panel's
     // rejection path, with the real tombstone diagnostic on the retry task.
-    const resumed = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-
-    expect(resumed.status, resumed.stderr).toBe(0);
-    const retry = JSON.parse(resumed.stdout) as {
-      kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[];
-    };
-    expect(retry.kind, resumed.stdout).toBe("spawn-batch");
-    expect(retry.requests).toHaveLength(1);
+    const retry = await resumedSingleRetry(root, runsRoot, runDir);
     const tombstonedSlot = panel.requests.at(-1)!.authority;
     expect(retry.requests[0]?.authority).toMatchObject({
       attempt: 2, program: "refutation-panel", slotId: tombstonedSlot.slotId,
@@ -3790,16 +3780,9 @@ describe("orchestration CLI", () => {
     for (const { authority } of initial.requests.filter(({ authority }) => authority.requestId !== rejected.requestId)) {
       expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from(cleanTranscript)])).ok).toBe(true);
     }
-    const resumed = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-    expect(resumed.status, resumed.stderr).toBe(0);
-    const retry = JSON.parse(resumed.stdout) as {
-      kind: string;
-      requests: readonly { authority: AgentRequestAuthority; task: string }[];
-    };
     // Exactly the frozen attempt-2 authority for the rejected slot — not the
     // terminally rejected attempt-1 request again.
-    expect(retry.kind).toBe("spawn-batch");
-    expect(retry.requests).toHaveLength(1);
+    const retry = await resumedSingleRetry(root, runsRoot, runDir);
     expect(retry.requests[0]?.authority).toMatchObject({
       slotId: rejected.slotId,
       role: rejected.role,
@@ -3810,14 +3793,7 @@ describe("orchestration CLI", () => {
 
     // A later resume has no fresh rejection in its per-pass set. It must read
     // the durable diagnostic from LC-2 state when reissuing the exact retry.
-    const reissued = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-    expect(reissued.status, reissued.stderr).toBe(0);
-    const reissuedRetry = JSON.parse(reissued.stdout) as {
-      kind: string;
-      requests: readonly { authority: AgentRequestAuthority; task: string }[];
-    };
-    expect(reissuedRetry.kind).toBe("spawn-batch");
-    expect(reissuedRetry.requests).toHaveLength(1);
+    const reissuedRetry = await resumedSingleRetry(root, runsRoot, runDir);
     expect(reissuedRetry.requests[0]?.authority.requestId).toBe(retry.requests[0]?.authority.requestId);
     expect(reissuedRetry.requests[0]?.task).toContain("no-final-payload: result carried no final text payload");
 

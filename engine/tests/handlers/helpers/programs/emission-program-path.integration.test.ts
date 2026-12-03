@@ -24,6 +24,7 @@ import { facadeParentEnvironment, type FacadeParent } from "../../../fixtures/fa
 import { graphFixture, taskFixture, trustedPassEvidence } from "../../../fixtures/task-lifecycle";
 import { OTHER_CONTEXT_DIGEST, REVIEWER_V2 } from "../../../fixtures/issued-emission";
 import { withEnvOverlay } from "../../../fixtures/env-overlay";
+import { freshPiSession, piDispatchedRequests } from "../../../fixtures/pi-dispatched-request";
 import { LOCAL_PI_BINDING } from "../../../fixtures/local-pi-binding";
 import { value } from "../../../fixtures/parse-result";
 import { catalogAuthority, mustAuthority, reviewerAuthority } from "../../../fixtures/reviewer-request";
@@ -211,6 +212,17 @@ const spawnBatchRequests = (
   expect(action.kind).toBe("spawn-batch");
   return action.requests ?? [];
 };
+
+/** The requests a cloud-model Pi parent was printed, as its children receive
+ *  them: Pi's spawn preparation expands each review request marker
+ *  (loom#258) in the parent's own process, model and all. */
+const piDispatchedBatch = (
+  project: Readonly<{ root: string }>,
+  started: Readonly<{ status: number | null; stdout: string; stderr: string }>,
+): Promise<readonly Readonly<{ authority: AgentRequestAuthority; task: string }>[]> =>
+  withEnvOverlay(CLOUD_PI_PARENT_MODEL_ENV, () =>
+    piDispatchedRequests(freshPiSession(project.root), spawnBatchRequests(started)));
+
 describe("the wave-gate program path projects the frozen issued route (T6)", () => {
   it("keeps a Claude Code parent's reviewers extraction-only, logs the retained reason without changing the base instruction, and renders supplied registration byte-identically to durable fallback", async () => {
     const project = waveEmissionProject();
@@ -275,7 +287,7 @@ describe("positive program-path issuance through a Pi parent (T6)", () => {
   it("issues every Wave reviewer under its catalog profile on the local route with a v4 descriptor and tool-primary instruction, whatever model the Pi parent runs", async () => {
     const project = waveEmissionProject();
     const started = await startFacadeProgram(project, "wave-gate", "run.local-wave", { wave: 1 }, "pi", CLOUD_PI_PARENT_MODEL_ENV);
-    const requests = spawnBatchRequests(started);
+    const requests = await piDispatchedBatch(project, started);
     expect(requests).toHaveLength(6);
     const specCheck = requests.find(({ authority }) => authority.role === "spec-check-invoker");
     expect(specCheck?.authority.modelProfile).toBe("spec-check-review");
@@ -304,7 +316,7 @@ describe("positive program-path issuance through a Pi parent (T6)", () => {
     const project = standaloneEmissionProject();
     const started = await startFacadeProgram(project, "standalone-review", "run.local-standalone",
       { kind: "all", files: ["src/x.ts"], dryRun: false }, "pi", CLOUD_PI_PARENT_MODEL_ENV);
-    const requests = spawnBatchRequests(started);
+    const requests = await piDispatchedBatch(project, started);
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.find(({ authority }) => authority.role === "code-reviewer")?.authority.modelProfile).toBe("general-review");
     for (const { authority, task } of requests) {

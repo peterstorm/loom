@@ -14,10 +14,12 @@ import { PI_AGENT_DIRECTORY_VARIABLE } from "../engine/src/core/pi-agent-directo
 import { DESKTOP_VLLM_ROUTE } from "../engine/src/core/model-profiles";
 import { startRouteStub } from "./route-stub";
 import { parseIssuedTaskIdentity } from "../engine/src/core/spawn-task-text";
+import { parseReviewRequestMarker } from "../engine/src/core/review-request-marker";
 import { preI6DefaultVerificationManifest } from "../engine/src/core/verification-manifest";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const CLI = join(ROOT, "engine", "src", "cli.ts");
+const PI_EXPANSION = join(ROOT, "scripts", "pi-review-request-expansion.ts");
 const runtimeIdentity = captureLoomRuntimeIdentity(ROOT);
 const PASSING_SPEC_CHECK_FOOTER = [
   "SPEC_CHECK_WAVE: 1",
@@ -53,9 +55,12 @@ type Authority = Readonly<{
   contextDigest: string;
 }>;
 
-/** `task` is the spawn prompt the engine renders; the retry assertions below
- *  read it, so it belongs in the type rather than behind a `!`. */
-type SpawnRequest = Readonly<{ authority: Authority; task: string }>;
+/** `task` is the spawn prompt a Pi child receives: the façade's printed task,
+ *  or, when it printed the request's marker, the text Pi's spawn boundary
+ *  expands it to (`piDispatchedAction`). The retry assertions below read it,
+ *  so it belongs in the type rather than behind a `!`. `printedTask` is what
+ *  the façade printed. */
+type SpawnRequest = Readonly<{ authority: Authority; task: string; printedTask: string }>;
 type SpawnBatch = Readonly<{ kind: "spawn-batch"; requests: readonly SpawnRequest[] }>;
 type AwaitUser = Readonly<{
   kind: "await-user";
@@ -82,6 +87,20 @@ function record(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** The Pi parent process every façade child runs under, in `cwd`. */
+function piParentEnvironment(cwd: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PI_CODING_AGENT: "true",
+    PI_SESSION_ID: "facade-smoke-fixture",
+    [PI_AGENT_DIRECTORY_VARIABLE]: piAgentDir,
+    LOOM_SUBAGENT_DIR: transportRoot,
+    [PI_EXTENSION_RUNTIME_ROOT_ENV]: runtimeIdentity.packageRoot,
+    [PI_EXTENSION_RUNTIME_REVISION_ENV]: runtimeIdentity.revision,
+    LOOM_STATE_PATH: join(cwd, ".claude", "state", "active_task_graph.json"),
+  };
+}
+
 function invokeOrchestrationCli(cwd: string, args: readonly string[], stdin: string): CliResult {
   // Every call starts a fresh CLI process. No in-memory program state can cross
   // this boundary; progress must be recovered from the immutable run directory.
@@ -90,27 +109,57 @@ function invokeOrchestrationCli(cwd: string, args: readonly string[], stdin: str
     input: stdin,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
-    env: {
-      ...process.env,
-      PI_CODING_AGENT: "true",
-      PI_SESSION_ID: "facade-smoke-fixture",
-      [PI_AGENT_DIRECTORY_VARIABLE]: piAgentDir,
-      LOOM_SUBAGENT_DIR: transportRoot,
-      [PI_EXTENSION_RUNTIME_ROOT_ENV]: runtimeIdentity.packageRoot,
-      [PI_EXTENSION_RUNTIME_REVISION_ENV]: runtimeIdentity.revision,
-      LOOM_STATE_PATH: join(cwd, ".claude", "state", "active_task_graph.json"),
-    },
+    env: piParentEnvironment(cwd),
   }) as CliResult;
 }
+
+/** The façade commands that print an action. */
+const ACTION_COMMANDS: ReadonlySet<string> = new Set(["start", "resume", "submit"]);
 
 function run(cwd: string, args: readonly string[], stdin = ""): unknown {
   const result = invokeOrchestrationCli(cwd, args, stdin);
   check(result.status === 0, `CLI failed (${args.join(" ")}): ${result.stderr || result.stdout}`);
+  let printed: unknown;
   try {
-    return JSON.parse(result.stdout) as unknown;
+    printed = JSON.parse(result.stdout);
   } catch {
     return fail(`CLI emitted invalid JSON (${args.join(" ")}): ${result.stdout}`);
   }
+  return ACTION_COMMANDS.has(args[0] ?? "") ? piDispatchedAction(cwd, printed) : printed;
+}
+
+/**
+ * A printed action as the Pi parent dispatches it (loom#258): every request
+ * the façade printed as its `LOOM_REVIEW_REQUEST` marker carries the text Pi's
+ * spawn boundary expands that marker to, through Pi's own expansion
+ * (`expandPiReviewRequest`) run as its own process under the façade child's
+ * environment, so it resolves the run from this session's bindings exactly as
+ * Pi does. A marker must name its own request and must expand.
+ */
+function piDispatchedAction(cwd: string, printed: unknown): unknown {
+  if (typeof printed !== "object" || printed === null || Array.isArray(printed)) return printed;
+  const action = record(printed, "printed action");
+  if (!Array.isArray(action.requests)) return action;
+  return { ...action, requests: action.requests.map((candidate, index) => piDispatchedRequest(cwd, record(candidate, `printed request ${index}`))) };
+}
+
+function piDispatchedRequest(cwd: string, request: Record<string, unknown>): Record<string, unknown> {
+  const { task } = request;
+  const authority = record(request.authority, "printed request authority");
+  check(typeof task === "string", `printed request ${String(authority.requestId)} has no task`);
+  const marker = parseReviewRequestMarker(task);
+  if (marker.kind === "none") return { ...request, printedTask: task };
+  check(marker.kind === "marker" && marker.requestId === authority.requestId,
+    `the façade printed request ${String(authority.requestId)} as another request's or a malformed marker: ${task}`);
+  check(typeof authority.role === "string", `printed request ${marker.requestId} names no role`);
+  const expansion = spawnSync("bun", [PI_EXPANSION, authority.role, task], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    env: piParentEnvironment(cwd),
+  });
+  check(expansion.status === 0, `Pi's spawn boundary cannot expand ${task}: ${expansion.stderr || expansion.stdout}`);
+  return { ...request, task: expansion.stdout, printedTask: task };
 }
 
 function runFailure(cwd: string, args: readonly string[], stdin = ""): CliResult {
@@ -150,6 +199,11 @@ function asSpawnBatch(value: unknown, label: string): SpawnBatch {
     check(typeof authority.role === "string", `${label} role is missing`);
     check(typeof authority.contextDigest === "string", `${label} contextDigest is missing`);
     check(typeof request.task === "string", `${label} request task is missing`);
+    check(typeof request.printedTask === "string", `${label} request was not read as Pi dispatches it`);
+    // Slice 3 of loom#258: a Pi parent is printed every first attempt as its
+    // marker, never its text; the façade licenses attempt 1 of every role.
+    check(authority.attempt !== 1 || parseReviewRequestMarker(request.printedTask).kind === "marker",
+      `${label} printed attempt 1 of ${authority.requestId} to a Pi parent as text, not its review request marker`);
     const identity = parseIssuedTaskIdentity(request.task);
     check(identity.kind === "bound" && identity.requestId === authority.requestId &&
       identity.contextDigest === authority.contextDigest,

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { collectedChild } from "../../../fixtures/collected-child";
+import { freshPiSession, piDispatchedCliOutput } from "../../../fixtures/pi-dispatched-request";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,7 +51,7 @@ import { git as gitWithEnvironment, PINNED_COMMIT_DATES } from "../../../fixture
 import { facadeParentEnvironment, type FacadeParent } from "../../../fixtures/facade-parent";
 import { expectParentIndependentIssuance, withoutEmissionRouteDelta } from "../../../fixtures/emission-route-delta";
 import { value } from "../../../fixtures/parse-result";
-import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
+import { claudeChildRequests, claudeChildTask, runAt } from "../../../fixtures/claude-child-task";
 import { parseSpec } from "../../../../src/core/parse-spec";
 import { parseTaskReopeningArgs, reopenImplementedTasks } from "../../../../src/core/task-reopening";
 import { successionPredecessorOf } from "../../../../src/core/wave-gate-registration";
@@ -224,18 +225,21 @@ type Action = Readonly<{ kind: string; requests?: readonly Readonly<{ authority:
 async function cliResult(p: ReturnType<typeof project>, args: readonly string[], stdin = "", parent: FacadeParent = "pi") {
   return collectedChild("bun", [cli, "helper", "orchestration", ...args], { cwd: p.root, env: facadeParentEnvironment(parent, p.root) }, stdin);
 }
+/** A Pi parent's requests are returned as its children receive them: the
+ *  printed review request markers expanded from the run (loom#258). */
 async function runCli(p: ReturnType<typeof project>, args: readonly string[], stdin = "", parent: FacadeParent = "pi"): Promise<Action> {
   const result = await cliResult(p, args, stdin, parent);
   expect(result.status, result.stderr).toBe(0);
   if (result.status !== 0) throw new Error(result.stderr);
-  return JSON.parse(result.stdout) as Action;
+  return parent === "pi" ? piDispatchedCliOutput(freshPiSession(p.root), args, result.stdout) as Promise<Action> : JSON.parse(result.stdout) as Action;
 }
 async function start(p: ReturnType<typeof project>, runId = "run.current", parent: FacadeParent = "pi") {
   const action = await runCli(p, ["start", "wave-gate", "--runs-root", p.runsRoot, "--run", runId], JSON.stringify({ wave: 1 }), parent);
   expect(action.kind, JSON.stringify(action)).toBe("spawn-batch");
   return { action, handle: value(openRunDirectory(p.runsRoot, runId)) };
 }
-const resume = (p: ReturnType<typeof project>, handle: RunDirHandle) => runCli(p, ["resume", "--runs-root", p.runsRoot, "--run", handle.runId]);
+const resume = (p: ReturnType<typeof project>, handle: RunDirHandle, parent: FacadeParent = "pi") =>
+  runCli(p, ["resume", "--runs-root", p.runsRoot, "--run", handle.runId], "", parent);
 const graph = (p: ReturnType<typeof project>) => value(parseTaskGraph(JSON.parse(readFileSync(p.statePath, "utf8"))));
 /**
  * The State File without its Wave completion suite. A resume installs the
@@ -816,12 +820,26 @@ describe("registered Wave reviewer protocol", () => {
         legacyDelivery(published.action as Action);
       }
     }
-    const retries = await resume(p, handle);
+    // A retry packet published with no rejection section records no reason
+    // attempt 2 could name, so no harness can dispatch it: Pi's extraction-only
+    // dispatch proof refuses the text, and its marker (loom#258) refuses to
+    // expand on Pi and Claude Code alike, for the same recorded cause. Its
+    // delivered bytes are therefore read where they are printed as text, under
+    // no announced parent.
+    const parent: FacadeParent = kind === "unchanged-context" ? "unannounced" : "pi";
+    if (kind === "unchanged-context") {
+      const printed = await runCli(p, ["resume", "--runs-root", p.runsRoot, "--run", handle.runId], "", "claude-code");
+      await expect(claudeChildTask(runAt(p.runsRoot, handle.runId), printed.requests![1]!)).rejects.toThrow(/cannot be recomposed/);
+    }
+    const retries = await resume(p, handle, parent);
     legacyDelivery(retries);
     expect(retries.requests).toHaveLength(5);
     expect(retries.requests!.every(({ authority }) => authority.attempt === 2)).toBe(true);
-    expect(await resume(p, handle)).toEqual(retries);
-    legacyDelivery(await resume(p, handle));
+    if (kind === "unchanged-context") {
+      await expect(resume(p, handle)).rejects.toThrow(/carries no wave-review-attempt-1-rejection section/);
+    }
+    expect(await resume(p, handle, parent)).toEqual(retries);
+    legacyDelivery(await resume(p, handle, parent));
     for (const { authority } of retries.requests!) await capture(handle, authority, payload(handle, authority));
     expect((await resume(p, handle)).kind).toBe("done");
     expect((await resume(p, handle)).kind).toBe("done");

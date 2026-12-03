@@ -1,5 +1,7 @@
 /**
- * Pi expansion of implementation brief markers.
+ * Pi expansion of implementation brief markers: the implementation brief
+ * `MarkerExpander` of the spawn marker-expansion stage
+ * (`pi/spawn-marker-expansion.ts`).
  *
  * An orchestrator dispatches an owed implementation by spawning the Task's
  * agent with the one-line task `LOOM_IMPLEMENTATION_BRIEF: T5`. Before any
@@ -9,52 +11,39 @@
  * gates (template substitution, Task binding, skill, attempt authority, write
  * grant) then judge exactly the bytes the child receives.
  *
- * Pure: the expansion reads the batch and returns the rewrites as data; it
- * never touches the payload it was given. Pi hands extensions the tool call's
- * live argument object and dispatches whatever that object holds afterwards,
- * so the shell applies the returned rewrites to it in place (see
- * `prepareSpawnBatch`).
+ * Pure: the expansion reads the batch's selected mode and returns the
+ * rewrites as data, each addressed by the entry address the selection
+ * minted; the shell writes them into Pi's live argument object.
  *
  * All-or-nothing: a batch whose marker cannot be rendered, or whose spawned
  * agent is not the Task's agent, is refused whole and yields no rewrite.
  */
 
 import { triageBriefMarker, type RenderTaskBrief } from "../engine/src/core/implementation-brief";
-import { spawnBatchEntries } from "./spawn-graph";
+import type { PiSpawnMode } from "../engine/src/core/pi-spawn-input";
+import { isRecord } from "../engine/src/core/plain-record";
+import type { MarkerExpansion, MarkerRewrite } from "./spawn-marker-expansion";
 
-/** One marker's replacement: the batch slot whose `task` becomes `prompt`.
- *  `slot` addresses the same entry `spawnEntryAt` does, whichever spawn shape
- *  (`tasks`, `chain`, or a bare single entry) the batch used. */
-export type BriefRewrite = Readonly<{ slot: number; taskId: string; prompt: string }>;
+const refused = (reason: string): MarkerExpansion => Object.freeze({ ok: false, reason });
 
-export type BriefExpansion =
-  | Readonly<{ ok: true; rewrites: readonly BriefRewrite[] }>
-  | Readonly<{ ok: false; reason: string }>;
-
-export function expandImplementationBriefMarkers(raw: unknown, render: RenderTaskBrief): BriefExpansion {
-  const entries = spawnBatchEntries(raw);
-  if (entries === null) return Object.freeze({ ok: true, rewrites: Object.freeze([]) });
-  const rewrites: BriefRewrite[] = [];
-  for (const [index, entry] of entries.entries()) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-    const item = entry as Record<string, unknown>;
-    if (typeof item.task !== "string") continue;
-    const triage = triageBriefMarker(item.task, render);
+export function expandImplementationBriefMarkers(mode: PiSpawnMode, render: RenderTaskBrief): MarkerExpansion {
+  const rewrites: MarkerRewrite[] = [];
+  for (const { address, value: entry } of mode.entries) {
+    if (!isRecord(entry) || typeof entry.task !== "string") continue;
+    const item = address.index + 1;
+    const triage = triageBriefMarker(entry.task, render);
     if (triage.kind === "none") continue;
     if (triage.kind === "malformed") {
-      return Object.freeze({ ok: false, reason: `BLOCKED: spawn item ${index + 1} has a malformed implementation brief marker: ${triage.reason}` });
+      return refused(`BLOCKED: spawn item ${item} has a malformed implementation brief marker: ${triage.reason}`);
     }
     if (triage.kind === "unrenderable") {
-      return Object.freeze({ ok: false, reason: `BLOCKED: spawn item ${index + 1} cannot expand its implementation brief: ${triage.error}` });
+      return refused(`BLOCKED: spawn item ${item} cannot expand its implementation brief: ${triage.error}`);
     }
     const { brief, request: { taskId } } = triage;
-    if (item.agent !== brief.agent) {
-      return Object.freeze({
-        ok: false,
-        reason: `BLOCKED: spawn item ${index + 1} names agent ${String(item.agent)} but ${taskId} is assigned to ${brief.agent}`,
-      });
+    if (entry.agent !== brief.agent) {
+      return refused(`BLOCKED: spawn item ${item} names agent ${String(entry.agent)} but ${taskId} is assigned to ${brief.agent}`);
     }
-    rewrites.push(Object.freeze({ slot: index, taskId, prompt: brief.prompt }));
+    rewrites.push(Object.freeze({ address, task: brief.prompt }));
   }
   return Object.freeze({ ok: true, rewrites: Object.freeze(rewrites) });
 }
