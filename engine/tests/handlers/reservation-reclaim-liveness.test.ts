@@ -12,14 +12,13 @@
  * reason, so the loom#301 retro had to guess at 13 reclaims.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
-import {
-  createImplementationAttemptAuthority,
-  type ImplementationAttemptAuthority,
-} from "../../src/core/implementation-completion";
+import type { ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
+import { SILENCE_HORIZON_MS, renderHostIdentity } from "../../src/core/roster-liveness";
+import { currentHostIdentity } from "../../src/machine";
 import { publishImplementationAttemptSidecar } from "../../src/implementation-attempt-sidecar";
 import { observeGraphAgents } from "../../src/graph-agent-observation";
 import { retroFacts } from "../../src/core/retro-facts";
@@ -27,13 +26,13 @@ import { parseTaskGraph } from "../../src/state-manager";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
-import { labelledValue } from "../fixtures/parse-result";
+import { FIXTURE_AGENT, FIXTURE_SESSION, SIBLING_AGENT, heldReservation } from "../fixtures/graph-agents";
 import type { Task, TaskGraph } from "../../src/types";
 
-const SESSION = "11111111-2222-3333-4444-555555555555";
+const SESSION = FIXTURE_SESSION;
 const PI_SESSION = "22222222-3333-4444-5555-666666666666";
-const WORKER = "a0123456789abcdef";
-const SIBLING = "afedcba9876543210";
+const WORKER = FIXTURE_AGENT;
+const SIBLING = SIBLING_AGENT;
 const MINUTE = 60_000;
 
 const ASSISTANT_RECORD = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "still working" }] } });
@@ -84,17 +83,15 @@ const T1_BASELINE = [{ artifact: "src/a.ts", snapshot: { kind: "missing" as cons
 
 /** T1, executing under an attempt reserved `ageMs` ago, and an idle T2. */
 function writeHeldGraph(ageMs: number): ImplementationAttemptAuthority {
-  const authority = labelledValue("held T1", createImplementationAttemptAuthority({
-    taskId: "T1", wave: 1, semanticAttempt: 1, reservationId: "held-t1", headSha,
-    reservedAt: new Date(Date.now() - ageMs).toISOString(), taskScopeBaseline: T1_BASELINE, dirtySetBaseline: [],
-  }));
+  const held = heldReservation("T1", new Date(Date.now() - ageMs).toISOString(), { headSha, taskScopeBaseline: T1_BASELINE });
   const t1 = taskFixture({
     id: "T1", description: "one", agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [],
-    file_list: ["src/a.ts"], active_implementation_attempt: authority, reserved_at: authority.reservedAt,
-    attempt_artifact_baseline: T1_BASELINE, attempt_repository_baseline: [],
+    file_list: ["src/a.ts"], ...held,
   });
   const t2 = taskFixture({ id: "T2", description: "two", agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [], file_list: ["src/b.ts"] });
   writeFileSync(statePath, JSON.stringify({ ...graphFixture([t1, t2]), executing_tasks: ["T1"] }, null, 2));
+  const authority = held.active_implementation_attempt;
+  if (authority === undefined) throw new Error("held T1 carries no authority");
   return authority;
 }
 
@@ -160,6 +157,41 @@ describe("a live long-running agent keeps its reservation (loom#301)", () => {
 
     expect(outcome.kind === "block" ? outcome.message : "").toContain(`unclaimed, but ${WORKER}`);
   });
+
+  it.skipIf(process.getuid?.() === 0)("holds a reservation whose claimant's transcript cannot be read, while its session writes", async () => {
+    const authority = writeHeldGraph(45 * MINUTE);
+    claim(WORKER, authority);
+    roster(SESSION, [`${WORKER}\tcode-implementer-agent`], 45 * MINUTE);
+    transcript(SESSION, WORKER, [ASSISTANT_RECORD], 2 * SILENCE_HORIZON_MS);
+    const transcriptFile = join(config, "projects", "-work-project", SESSION, "subagents", `agent-${WORKER}.jsonl`);
+    chmodSync(transcriptFile, 0o000);
+    try {
+      const outcome = await respawnT1();
+      expect(outcome.kind === "block" ? outcome.message : "").toMatch(
+        new RegExp(`its reservation is held because agent ${WORKER} is unknown \\(transcript unreadable; session silent \\d+s\\)`, "u"),
+      );
+      expect(storedT1().active_implementation_attempt).toEqual(authority);
+    } finally {
+      chmodSync(transcriptFile, 0o600);
+    }
+  });
+
+  it("holds every reservation when the graph's agents could not be observed, naming why in the refusal", async () => {
+    const authority = writeHeldGraph(45 * MINUTE);
+
+    const outcome = await registerTaskExecutionBatch(
+      [{ kind: "implementation", prompt: "Task ID: T1", description: "" }],
+      "parallel",
+      { kind: "unavailable", reason: "cannot list implementation sidecars: EIO" },
+    );
+
+    expect(outcome).toEqual({
+      kind: "block",
+      message: "BLOCKED: Task T1 is already executing: its reservation is held because its agent cannot be judged: " +
+        "the graph's agents could not be observed (cannot list implementation sidecars: EIO).",
+    });
+    expect(storedT1().active_implementation_attempt).toEqual(authority);
+  });
 });
 
 describe("a gone agent's reservation is reclaimed with its reason", () => {
@@ -185,6 +217,18 @@ describe("a gone agent's reservation is reclaimed with its reason", () => {
     ]);
   });
 
+  it("reclaims a claimant whose own transcript has been silent past the horizon, as agent-silent", async () => {
+    const authority = writeHeldGraph(2 * SILENCE_HORIZON_MS);
+    claim(WORKER, authority);
+    transcript(SESSION, WORKER, [ASSISTANT_RECORD], SILENCE_HORIZON_MS + MINUTE);
+
+    expect(await respawnT1()).toMatchObject({ kind: "registered" });
+    expect(storedT1().implementation_attempt_history).toEqual([expect.objectContaining({
+      authorityDigest: authority.authorityDigest,
+      failureKinds: ["reclaim-reason:agent-silent", "reservation-reclaimed"],
+    })]);
+  });
+
   it("reclaims a reservation stranded by a spawn the harness refused after admission, once its start window passes", async () => {
     // loom#301 W1 and W4: registration reserved the Tasks, then the harness
     // refused the Agent call, so no agent ever started.
@@ -204,7 +248,7 @@ describe("a Pi entry is judged by its host process (loom#227)", () => {
 
   it("holds an unclaimed reservation while the Pi process that wrote its row runs", async () => {
     writeHeldGraph(45 * MINUTE);
-    roster(PI_SESSION, [`${PI_ROW}\t\thost:${process.pid}:-`], 45 * MINUTE);
+    roster(PI_SESSION, [`${PI_ROW}\t\t${renderHostIdentity(currentHostIdentity())}`], 45 * MINUTE);
 
     const outcome = await respawnT1();
 
@@ -224,5 +268,14 @@ describe("a Pi entry is judged by its host process (loom#227)", () => {
     expect((await respawnT1()).kind).toBe("registered");
     expect(storedT1().implementation_attempt_history?.[0]?.failureKinds)
       .toEqual(["reclaim-reason:unclaimed", "reservation-reclaimed"]);
+  });
+});
+
+describe("an executing Task always holds a judgeable reservation (ADR-0098)", () => {
+  it("refuses at load a graph whose executing Task holds no attempt authority, so no reservation escapes judgment", () => {
+    const t1 = taskFixture({ id: "T1", description: "one", agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [], file_list: ["src/a.ts"] });
+    const parsed = parseTaskGraph({ ...graphFixture([t1]), executing_tasks: ["T1"] });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.error).toContain('legacy State File refused (ADR-0098): Task "T1" in executing_tasks without active_implementation_attempt');
   });
 });

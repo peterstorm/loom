@@ -64,7 +64,7 @@ dispatched under, which is the drift the pin exists to stop. So the recovery sta
 it:
 
 1. Adopt the running engine, or restore the pinned one.
-2. The Task's reservation is reclaimed once its stopped agent is proven gone, with a recorded reason. (As written,
+2. The refused stop's cleanup removed the agent's sidecar and roster line, so its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` once its start window has passed and no implementation agent on the graph could still be serving it, with that reason recorded. (As written,
    this step waited a fixed 10 minutes and for no agent to be active; [ADR-0123](ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md) replaced that rule.)
 3. Dispatch the Task again from its brief.
 

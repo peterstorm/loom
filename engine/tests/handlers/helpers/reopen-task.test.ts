@@ -12,7 +12,7 @@ import { createReopenTaskOperation } from "../../../src/handlers/helpers/reopen-
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { appearsUnderTheLock } from "../../fixtures/subagent-activity";
+import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { satisfiedProof } from "../../fixtures/task-lifecycle";
 
@@ -51,7 +51,6 @@ function installState(): string {
 }
 
 const ARGS = ["--wave", "1", "--task", "T1", "--reason", "fix the advisory"] as const;
-const quiet = () => false;
 
 describe("reopen-task route traits", () => {
   it("takes only flags, requires the Pi runtime handshake and is parent-only, like every mutating operation", () => {
@@ -64,7 +63,7 @@ describe("reopen-task route traits", () => {
 describe("reopen-task shell", () => {
   it("commits the reopening and leaves the other Task implemented", async () => {
     const statePath = installState();
-    expect(await createReopenTaskOperation(quiet)([...ARGS])).toEqual({ kind: "allow" });
+    expect(await createReopenTaskOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
     const graph = JSON.parse(readFileSync(statePath, "utf8")) as {
       tasks: readonly { id: string; status: string; revalidation_required?: boolean }[];
       task_reopening_history: readonly unknown[];
@@ -78,14 +77,14 @@ describe("reopen-task shell", () => {
   });
 
   it("refuses malformed arguments before reading any graph", async () => {
-    const result = await createReopenTaskOperation(quiet)(["--wave", "1", "--reason", "r"]);
+    const result = await createReopenTaskOperation(quiescentActivity)(["--wave", "1", "--reason", "r"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("--task must name at least one implemented Task") });
   });
 
   it("refuses without writing while a subagent is active", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const result = await createReopenTaskOperation(() => true)([...ARGS]);
+    const result = await createReopenTaskOperation(heldActivity)([...ARGS]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("Task reopening refused while a subagent is active") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
@@ -103,20 +102,20 @@ describe("reopen-task shell", () => {
   it("refuses --needs tests on a TaskGraph that froze no Test-File Classification, without writing", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const result = await createReopenTaskOperation(quiet)([...ARGS, "--needs", "tests"]);
+    const result = await createReopenTaskOperation(quiescentActivity)([...ARGS, "--needs", "tests"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("froze no Test-File Classification") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
   it("refuses an unknown --needs before reading any graph", async () => {
-    const result = await createReopenTaskOperation(quiet)([...ARGS, "--needs", "everything"]);
+    const result = await createReopenTaskOperation(quiescentActivity)([...ARGS, "--needs", "everything"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("--needs must be implementation or tests") });
   });
 
   it("refuses a precondition without writing", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const result = await createReopenTaskOperation(quiet)(["--wave", "2", "--task", "T1", "--reason", "r"]);
+    const result = await createReopenTaskOperation(quiescentActivity)(["--wave", "2", "--task", "T1", "--reason", "r"]);
     expect(result).toMatchObject({
       kind: "error",
       message: "reopen-task refused without changing state: Wave 2 is not the active Wave 1",

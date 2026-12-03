@@ -45,6 +45,7 @@ import {
 import { preI6DefaultVerificationManifest } from "../src/core/verification-manifest";
 import { NATIVE_LEGACY_SCOPE_FILES, startNativeLegacyReview } from "./fixtures/standalone-native-history";
 import { committedRepository } from "./fixtures/git-repository";
+import { piGrantRosterLine } from "./fixtures/graph-agents";
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
 
@@ -3126,7 +3127,7 @@ describe("Pi extension review tool_result integration", () => {
         systemPrompt: "<!-- LOOM_PI_AGENT_ID:code-implementer-agent -->",
       }, { cwd: ROOT, sessionManager: { getSessionId: () => childSession } });
       expect(readFileSync(join(subagentDir, `${childSession}.active`), "utf-8").trim())
-        .toMatch(/^pi-grant-[0-9a-f]{16}\t\thost:[0-9]+:([0-9]+|-)$/u);
+        .toMatch(piGrantRosterLine());
       const edit = await pi.emit("tool_call", {
         toolName: "edit", input: { path: "README.md", edits: [] },
       }, { cwd: ROOT, sessionManager: { getSessionId: () => childSession } });
@@ -3258,7 +3259,7 @@ describe("Pi extension review tool_result integration", () => {
     // consumer is one of them and must not block the child start.
     expect(started).not.toContainEqual(expect.objectContaining({ message: expect.anything() }));
     expect(readFileSync(join(subagentDir, `${childSession}.active`), "utf-8").trim())
-      .toMatch(/^pi-grant-[0-9a-f]{16}\t\thost:[0-9]+:([0-9]+|-)$/u);
+      .toMatch(piGrantRosterLine());
 
     // The spec file — the artifact the template mandates — is writable.
     const inScope = await pi.emit("tool_call", {

@@ -65,8 +65,12 @@ function rosterOperation<Request, Outcome>(
       const outcome = await manager.updateAndReturn((locked) => {
         // An observed active subagent is a refusal; a probe that cannot answer
         // propagates as a failure, not as a refusal.
-        if (subagentActive(statePath)) {
-          throw new PlanChangeRefused({ kind: "subagent-active", message: `A subagent became active before ${spec.operation} could commit` });
+        const activity = subagentActive(statePath);
+        if (activity.kind === "held") {
+          throw new PlanChangeRefused({
+            kind: "subagent-active",
+            message: `A subagent became active before ${spec.operation} could commit (${activity.holders})`,
+          });
         }
         const decided = spec.decide(locked, request.value);
         if (!decided.ok) throw new PlanChangeRefused(decided.error);

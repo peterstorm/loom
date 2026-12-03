@@ -12,7 +12,7 @@ import { createRelocatePhaseArtifactsOperation } from "../../../src/handlers/hel
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import type { SubagentActivity } from "../../../src/handlers/helpers/subagent-quiescence";
 import { renderTaskImplementationBrief } from "../../../src/orchestration/implementation-brief";
-import { appearsUnderTheLock } from "../../fixtures/subagent-activity";
+import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import {
   briefOf,
   cleanupSkeletonRepos,
@@ -27,9 +27,8 @@ import { LOOM_PACKAGE_ROOT } from "../../../src/utils/loom-package-root";
 afterEach(cleanupSkeletonRepos);
 
 const FORMER = "/Users/someone/dev/java/alert-bridge";
-const quiet: SubagentActivity = () => false;
 const RELOCATE = ["--from", FORMER, "--reason", "run handed to another machine"] as const;
-const relocate = (args: readonly string[] = RELOCATE, active: SubagentActivity = quiet) =>
+const relocate = (args: readonly string[] = RELOCATE, active: SubagentActivity = quiescentActivity) =>
   createRelocatePhaseArtifactsOperation(active)(args);
 
 /** The fixture run as the other machine recorded it: its plan and spec by absolute path. */
@@ -118,7 +117,7 @@ describe("relocate-phase-artifacts", () => {
   it("refuses while a subagent is active, and when one appears under the lock", async () => {
     const { repo } = movedRun();
     const before = JSON.stringify(repo.rawState());
-    expect(await relocate(RELOCATE, () => true)).toMatchObject({
+    expect(await relocate(RELOCATE, heldActivity)).toMatchObject({
       kind: "error", message: expect.stringContaining("Phase artifact relocation refused while a subagent is active"),
     });
     expect(await relocate(RELOCATE, appearsUnderTheLock().probe)).toMatchObject({

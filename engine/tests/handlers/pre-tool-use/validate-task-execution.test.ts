@@ -15,18 +15,15 @@ import type { TaskGraph, Task, WaveGate } from "../../../src/types";
 import { taskFixture, type TaskFixtureInput } from "../../fixtures/task-lifecycle";
 import { capturedSpecCheck } from "../../../src/core/spec-check";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
-import { createImplementationAttemptAuthority } from "../../../src/core/implementation-completion";
 import {
   NO_GRAPH_AGENTS,
   RESERVATION_START_WINDOW_MS,
   reclaimableFrom,
-  reclaimableReservations,
   reservationLivenessByTask,
   type GraphAgentObservation,
   type ReservationLiveness,
 } from "../../../src/core/reservation-liveness";
-import { LIVE_UNBOUND_IMPLEMENTER } from "../../fixtures/graph-agents";
-import { value } from "../../fixtures/parse-result";
+import { LIVE_UNBOUND_IMPLEMENTER, graphObservedAt, heldReservation } from "../../fixtures/graph-agents";
 
 /** Each named reservation proven gone (unclaimed), as registration judges a reclaimable one. */
 const goneReservations = (...taskIds: readonly string[]): ReadonlyMap<string, ReservationLiveness> =>
@@ -357,18 +354,13 @@ describe("validate-task-execution — exclusive ownership", () => {
 describe("validate-task-execution — reservation liveness at registration (ADR-0123)", () => {
   const T0 = Date.parse("2026-01-01T00:00:00.000Z");
   const WINDOW = RESERVATION_START_WINDOW_MS;
-  const reserved = (id: string, atMs: number, status: Task["status"] = "pending"): Task => {
-    const authority = value(createImplementationAttemptAuthority({
-      taskId: id, wave: 1, semanticAttempt: 1, reservationId: `reservation-${id}`, headSha: "1".repeat(40),
-      reservedAt: new Date(atMs).toISOString(), taskScopeBaseline: [], dirtySetBaseline: [],
-    }));
-    return mkTask({
-      id, wave: 1, status, file_list: [`src/${id}.ts`],
-      active_implementation_attempt: authority, reserved_at: authority.reservedAt,
-    });
-  };
+  const reserved = (id: string, atMs: number, status: Task["status"] = "pending"): Task => mkTask({
+    id, wave: 1, status, file_list: [`src/${id}.ts`],
+    ...heldReservation(id, new Date(atMs).toISOString(), { reservationId: `reservation-${id}` }),
+  });
+  /** The reservations registration would reclaim, judged as it judges them: one observation, then the pure policy. */
   const reclaimable = (state: TaskGraph, graph: GraphAgentObservation, nowMs: number) =>
-    [...reclaimableReservations(state, graph, nowMs)];
+    [...reclaimableFrom(state, reservationLivenessByTask(state, graphObservedAt(nowMs, graph)))];
 
   it("shields a freshly committed reservation from reclamation (scenario A: live sibling mid-startup)", () => {
     // T1 was reserved an instant ago and its agent has not reached SubagentStart
@@ -415,10 +407,20 @@ describe("validate-task-execution — reservation liveness at registration (ADR-
     // liveness against THIS locked graph and sees an unclaimed reservation
     // inside its start window, so its locked ownership re-check blocks.
     const afterA = mkState([reserved("T1", T0)], { executing_tasks: ["T1"] });
-    const lockedForB = reservationLivenessByTask(afterA, NO_GRAPH_AGENTS, T0 + 10);
+    const lockedForB = reservationLivenessByTask(afterA, graphObservedAt(T0 + 10));
     expect([...reclaimableFrom(afterA, lockedForB)]).toEqual([]);
     expect(taskExecutionOwnershipError(afterA, ["T1"], "parallel", lockedForB))
       .toContain("already executing: its reservation is held because awaiting its agent's start");
+  });
+
+  it("holds every reservation when the graph's agents could not be observed, and the refusal says why", () => {
+    const state = mkState([reserved("T1", T0 - WINDOW * 100)], { executing_tasks: ["T1"] });
+    const unobserved = reservationLivenessByTask(state, { kind: "unavailable", reason: "cannot read /tmp/claude-subagents (EACCES)" });
+    expect([...reclaimableFrom(state, unobserved)]).toEqual([]);
+    expect(taskExecutionOwnershipError(state, ["T1"], "parallel", unobserved)).toBe(
+      "Task T1 is already executing: its reservation is held because its agent cannot be judged: " +
+        "the graph's agents could not be observed (cannot read /tmp/claude-subagents (EACCES)).",
+    );
   });
 });
 

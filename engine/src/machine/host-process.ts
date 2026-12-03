@@ -8,14 +8,45 @@
  * A pid alone can be reused once its process exits, so on Linux the identity
  * carries the process's start time (field 22 of `/proc/<pid>/stat`, in clock
  * ticks since boot) and a running pid with another start time is a different
- * process: the host has exited. Elsewhere the start is unknown and the pid
- * alone answers.
+ * process: the host has exited. Elsewhere the start is `unrecorded` for the
+ * platform and the pid alone answers. A Linux start time that cannot be read
+ * is recorded as `unreadable` and said on stderr, because the entry's pid
+ * reuse is then unguarded.
+ *
+ * The signal, the `/proc` read and the warning are ports, so every errno the
+ * observation can meet is testable without a process that produces it.
  */
 
 import { readFileSync } from "node:fs";
-import type { HostIdentity, HostProcessObservation } from "../core/roster-liveness";
+import { describeCause } from "../utils/describe-cause";
+import type { HostIdentity, HostProcessObservation, HostStart } from "../core/roster-liveness";
 
-const describeCause = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+/** What observing a host process touches. */
+export type HostProcessPorts = Readonly<{
+  platform: NodeJS.Platform;
+  /** The pid of the process recording its own identity. */
+  selfPid: number;
+  /** `process.kill(pid, 0)`: throws ESRCH when no process holds the pid, EPERM when one does that may not be signalled. */
+  signal: (pid: number) => void;
+  /** The text of `/proc/<pid>/stat`. */
+  readStat: (pid: number) => string;
+  warn: (line: string) => void;
+}>;
+
+const PROCESS_PORTS: HostProcessPorts = Object.freeze({
+  platform: process.platform,
+  selfPid: process.pid,
+  signal: (pid: number) => {
+    process.kill(pid, 0);
+  },
+  readStat: (pid: number) => readFileSync(`/proc/${pid}/stat`, "utf8"),
+  warn: (line: string) => {
+    process.stderr.write(line);
+  },
+});
+
+const errnoOf = (cause: unknown): unknown =>
+  cause instanceof Error && "code" in cause ? cause.code : undefined;
 
 /** Field 22 of a `/proc/<pid>/stat` line: the process's start time. The command name (field 2) may hold spaces and parentheses, so fields are counted after its last `)`. */
 function startTimeOf(stat: string): string | null {
@@ -24,44 +55,58 @@ function startTimeOf(stat: string): string | null {
   return start !== undefined && /^[0-9]{1,20}$/u.test(start) ? start : null;
 }
 
-type StartRead = Readonly<{ kind: "start"; start: string | null }> | Readonly<{ kind: "gone" }> | Readonly<{ kind: "unreadable"; reason: string }>;
+type StartRead =
+  | Readonly<{ kind: "start"; ticks: string }>
+  | Readonly<{ kind: "gone" }>
+  | Readonly<{ kind: "unreadable"; reason: string }>;
 
-function readStartTime(pid: number): StartRead {
+function readStartTime(pid: number, ports: HostProcessPorts): StartRead {
+  let stat: string;
   try {
-    return { kind: "start", start: startTimeOf(readFileSync(`/proc/${pid}/stat`, "utf8")) };
+    stat = ports.readStat(pid);
   } catch (cause) {
-    return (cause as NodeJS.ErrnoException).code === "ENOENT"
-      ? { kind: "gone" }
-      : { kind: "unreadable", reason: describeCause(cause) };
+    return errnoOf(cause) === "ENOENT" ? { kind: "gone" } : { kind: "unreadable", reason: describeCause(cause) };
   }
+  const ticks = startTimeOf(stat);
+  return ticks === null ? { kind: "unreadable", reason: `cannot parse /proc/${pid}/stat` } : { kind: "start", ticks };
+}
+
+function recordedStart(ports: HostProcessPorts): HostStart {
+  if (ports.platform !== "linux") return { kind: "unrecorded", why: "platform" };
+  const read = readStartTime(ports.selfPid, ports);
+  if (read.kind === "start") return { kind: "recorded", ticks: read.ticks };
+  const reason = read.kind === "unreadable" ? read.reason : `/proc/${ports.selfPid}/stat is missing`;
+  ports.warn(
+    `loom: cannot read the start time of host process ${ports.selfPid} (${reason}); ` +
+      "its roster entries cannot be told apart from a process that later reuses the pid\n",
+  );
+  return { kind: "unrecorded", why: "unreadable" };
 }
 
 /** This process, as a roster entry's host column records it. */
-export function currentHostIdentity(): HostIdentity {
-  if (process.platform !== "linux") return Object.freeze({ pid: process.pid, start: null });
-  const read = readStartTime(process.pid);
-  return Object.freeze({ pid: process.pid, start: read.kind === "start" ? read.start : null });
+export function currentHostIdentity(ports: HostProcessPorts = PROCESS_PORTS): HostIdentity {
+  return Object.freeze({ pid: ports.selfPid, start: Object.freeze(recordedStart(ports)) });
 }
 
 /** Whether a roster entry's host process still runs. Never throws: what cannot be observed is `unobservable`. */
-export function observeHostProcess(host: HostIdentity): HostProcessObservation {
+export function observeHostProcess(host: HostIdentity, ports: HostProcessPorts = PROCESS_PORTS): HostProcessObservation {
   try {
-    process.kill(host.pid, 0);
+    ports.signal(host.pid);
   } catch (cause) {
-    const code = (cause as NodeJS.ErrnoException).code;
+    const code = errnoOf(cause);
     if (code === "ESRCH") return { kind: "exited" };
     if (code !== "EPERM") return { kind: "unobservable", reason: describeCause(cause) };
   }
-  if (host.start === null) return { kind: "running" };
-  const read = readStartTime(host.pid);
+  if (host.start.kind === "unrecorded") return { kind: "running" };
+  const expected = host.start.ticks;
+  const read = readStartTime(host.pid, ports);
   switch (read.kind) {
     case "gone":
       return { kind: "exited" };
     case "unreadable":
       return { kind: "unobservable", reason: read.reason };
     case "start":
-      if (read.start === null) return { kind: "unobservable", reason: `cannot parse /proc/${host.pid}/stat` };
-      return read.start === host.start ? { kind: "running" } : { kind: "exited" };
+      return read.ticks === expected ? { kind: "running" } : { kind: "exited" };
     default: {
       const unreachable: never = read;
       return unreachable;

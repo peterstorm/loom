@@ -62,7 +62,7 @@ It requires no active subagent (checked before and under the lock) and a non-bla
 
 Adoption also materializes the engine it pins, so a repeat on a graph already pinned to the running revision gives a graph pinned before the store existed its copy.
 
-A settlement refused for a revision mismatch leaves its attempt unsettled: the Task keeps its reservation. Adopt (or restore the engine). The reservation is reclaimed once its stopped agent is proven gone ([ADR-0123](../adr/ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md)); the reclaim records why. Then dispatch the Task again from its brief. A refused settlement is not replayed: it would judge the attempt by an engine it was not dispatched under, and adoption must wait until the agent that produced it is gone.
+A settlement refused for a revision mismatch leaves its attempt unsettled, but its SubagentStop cleanup still removes the agent's sidecar and roster line. Adopt (or restore the engine). Then its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` once its start window has passed and no implementation agent on the graph could still be serving it ([ADR-0123](../adr/ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md)); the reclaim records why. Then dispatch the Task again from its brief. A refused settlement is not replayed: it would judge the attempt by an engine it was not dispatched under, and adoption must wait until the agent that produced it is gone.
 
 ## A run moved to another checkout
 

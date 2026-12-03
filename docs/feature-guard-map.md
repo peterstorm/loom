@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 667 src files / ~183.6k lines TS; `engine/tests/` holds 1032 TS files / ~285.7k lines (fixtures and helpers included), of which 898 test files are executed (874 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 668 src files / ~183.8k lines TS; `engine/tests/` holds 1035 TS files / ~286.3k lines (fixtures and helpers included), of which 901 test files are executed (877 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 40 modules / 14.2k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
@@ -478,7 +478,14 @@ security-hunter). Key mechanics:
   (`core/reclaim-reason.ts`) that `helper retro-facts` tallies. *Why:* the 10-minute
   graph-wide TTL could reclaim a live claimant the graph scan did not see, held a dead
   agent's reservation while any sibling ran, never judged a Pi entry, and recorded no
-  reason. Quiescence refusals now name the holding entries and their roster files.
+  reason. Quiescence is one probe (`observeGraphActivity`, `core/graph-activity.ts`):
+  the refusal and the holders it names come from one observation. Evidence that cannot
+  be read fails closed and is never forged: an unreadable or unparseable bound roster
+  and a sidecar whose file name keys no agent are Unjudgeable Evidence that holds until
+  repaired, an unreadable session heartbeat is never taken for silence, a Pi host start
+  time that could not be read is written `?` with a stderr note, and an unavailable
+  observation holds every reservation with its reason in the refusal. Every judgment of
+  one dispatch uses its observation's own instant.
 - **Settlement**: the engine's single decision on one piece of submitted work, in one
   atomic transition. Late or duplicate evidence settles nothing.
 - **Engine-run test evidence (loom#198 Cause 1, #201)** — the newest tier, which moves the
@@ -1044,9 +1051,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **898 executed test files / ~285.7k lines** — 874 under `engine/tests/` (1032 TS files there
-  including fixtures and helpers; core 354 test files, handlers 198, pi 52,
-  linter 47, orchestration 41, utils 34, machine 31, acceptance 20, security 20, …)
+- **901 executed test files / ~286.3k lines** — 877 under `engine/tests/` (1035 TS files there
+  including fixtures and helpers; core 355 test files, handlers 198, pi 52,
+  linter 47, orchestration 41, utils 34, machine 32, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1545,7 +1552,7 @@ task-addition-operations, and the rest of the whitelisted-helper surface
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 730 ln); spawn machinery (spawn-{claims,
+extension.ts (registration shell, 731 ln); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, preparation, reservation}, reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission
 machinery (emission-{tool,readiness,readiness-gate,readiness-protocol,

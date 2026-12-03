@@ -17,6 +17,7 @@ import { guardDecision } from "../../fixtures/guard-decision";
 import { specDefining } from "../../fixtures/spec-index-fixture";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
+import { heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 
 const BEFORE = specDefining(["FR-001"], ["AS-001"]);
 const AFTER = BEFORE.replace("FR-001: System MUST satisfy FR-001", "FR-001: System MUST satisfy FR-001 within budget");
@@ -65,7 +66,6 @@ function fixture(proposed: string): Readonly<{ statePath: string; specFile: stri
   return { statePath, specFile, proposedFile };
 }
 
-const quiet = () => false;
 const REASON = "Tighten FR-001 to the per-request budget";
 
 describe("amend-spec registration", () => {
@@ -92,7 +92,7 @@ describe("amend-spec registration", () => {
 describe("amend-spec helper", () => {
   it("commits the audit, then writes the new spec bytes", async () => {
     const { statePath, specFile, proposedFile } = fixture(AFTER);
-    const result = await createAmendSpecHandler(quiet)("", ["--from", proposedFile, "--reason", REASON]);
+    const result = await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON]);
     expect(result.kind, result.kind === "error" ? result.message : "").toBe("passthrough");
     expect(readFileSync(specFile, "utf8")).toBe(AFTER);
     const stored = new StateManager(statePath).load();
@@ -101,9 +101,9 @@ describe("amend-spec helper", () => {
 
   it("finishes a recorded amendment whose bytes were never written, without a second audit", async () => {
     const { statePath, specFile, proposedFile } = fixture(AFTER);
-    await createAmendSpecHandler(quiet)("", ["--from", proposedFile, "--reason", REASON]);
+    await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON]);
     writeFileSync(specFile, BEFORE); // a crash between the commit and the byte write
-    const result = await createAmendSpecHandler(quiet)("", ["--from", proposedFile, "--reason", REASON]);
+    const result = await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON]);
     expect(result.kind).toBe("passthrough");
     expect(readFileSync(specFile, "utf8")).toBe(AFTER);
     expect(new StateManager(statePath).load().spec_amendments).toHaveLength(1);
@@ -115,14 +115,14 @@ describe("amend-spec helper", () => {
     chmodSync(directory, 0o555);
     let result;
     try {
-      result = await createAmendSpecHandler(quiet)("", ["--from", proposedFile, "--reason", REASON]);
+      result = await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON]);
     } finally {
       chmodSync(directory, 0o755);
     }
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("the amendment is recorded, but writing") });
     expect(readFileSync(specFile, "utf8")).toBe(BEFORE);
     expect(existsSync(`${specFile}.amend-spec.tmp`)).toBe(false);
-    expect((await createAmendSpecHandler(quiet)("", ["--from", proposedFile, "--reason", REASON])).kind).toBe("passthrough");
+    expect((await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON])).kind).toBe("passthrough");
     expect(readFileSync(specFile, "utf8")).toBe(AFTER);
     expect(new StateManager(statePath).load().spec_amendments).toHaveLength(1);
   });
@@ -130,22 +130,22 @@ describe("amend-spec helper", () => {
   it("changes nothing when the spec already holds the proposed text", async () => {
     const { statePath, proposedFile } = fixture(BEFORE);
     const before = readFileSync(statePath, "utf8");
-    expect((await createAmendSpecHandler(quiet)("", ["--from", proposedFile, "--reason", REASON])).kind).toBe("passthrough");
+    expect((await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON])).kind).toBe("passthrough");
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
   it("records an added Requirement for amend-spec-trace to assign", async () => {
     const { statePath, proposedFile } = fixture(ADDED);
-    await createAmendSpecHandler(quiet)("", ["--from", proposedFile, "--reason", "Paging adds FR-002"]);
+    await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", "Paging adds FR-002"]);
     expect(new StateManager(statePath).load().spec_amendments?.[0]).toMatchObject({ added: ["FR-002"] });
   });
 
   it("refuses without writing anything while a subagent is active, or when the proposed file is unreadable", async () => {
     const { statePath, specFile, proposedFile } = fixture(AFTER);
     const before = readFileSync(statePath, "utf8");
-    const busy = await createAmendSpecHandler(() => true)("", ["--from", proposedFile, "--reason", REASON]);
+    const busy = await createAmendSpecHandler(heldActivity)("", ["--from", proposedFile, "--reason", REASON]);
     expect(busy).toMatchObject({ kind: "error", message: expect.stringContaining("Spec amendment refused while a subagent is active") });
-    const missing = await createAmendSpecHandler(quiet)("", ["--from", `${proposedFile}.missing`, "--reason", REASON]);
+    const missing = await createAmendSpecHandler(quiescentActivity)("", ["--from", `${proposedFile}.missing`, "--reason", REASON]);
     expect(missing).toMatchObject({ kind: "error", message: expect.stringContaining("cannot read") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
     expect(readFileSync(specFile, "utf8")).toBe(BEFORE);
@@ -154,7 +154,7 @@ describe("amend-spec helper", () => {
   it("refuses a core precondition without writing the state or the spec", async () => {
     const { statePath, specFile, proposedFile } = fixture(AFTER);
     const before = readFileSync(statePath, "utf8");
-    const result = await createAmendSpecHandler(quiet)("", ["--from", proposedFile, "--reason", "  "]);
+    const result = await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", "  "]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("refused without changing state (invalid-reason)") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
     expect(readFileSync(specFile, "utf8")).toBe(BEFORE);

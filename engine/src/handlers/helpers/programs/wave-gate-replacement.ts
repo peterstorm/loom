@@ -12,7 +12,7 @@ import { captureKey } from '../../../core/harness-capture';
 import { inspectRunDirectoryEntry, type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { TASK_GRAPH_PATH } from '../../../config';
 import { StateManager } from '../../../state-manager';
-import { anyActiveSubagent, explainGraphActivity } from '../../../machine';
+import { observeGraphActivity } from '../../../machine';
 import type { TaskGraph } from '../../../types';
 import { persistedWaveAttemptTwoCompatibilityProblem } from '../../../core/wave-gate-membership';
 import { reviewerRejectionReason } from '../../../core/wave-reviewer-transcript';
@@ -289,9 +289,9 @@ export async function recoverOrphanedWaveGateFacade(
     if (absent.value.kind !== "absent") {
       return failed(`orphan recovery refused: authoritative Run Directory ${absent.value.reference.runDirectory} still exists`);
     }
-    if (anyActiveSubagent(TASK_GRAPH_PATH)) {
-      const holders = explainGraphActivity(TASK_GRAPH_PATH);
-      return failed(`orphan recovery refused while a review or implementation subagent is active for this task graph${holders === null ? "" : ` (${holders})`}`);
+    const activity = observeGraphActivity(TASK_GRAPH_PATH);
+    if (activity.kind === "held") {
+      return failed(`orphan recovery refused while a review or implementation subagent is active for this task graph (${activity.holders})`);
     }
 
     const storedRaw = nextHandle.readProgramRegistration();
@@ -341,8 +341,9 @@ export async function recoverOrphanedWaveGateFacade(
       if (lockedAbsence.value.kind !== "absent") {
         throw new Error("authoritative Run Directory reappeared before orphan recovery could commit");
       }
-      if (anyActiveSubagent(TASK_GRAPH_PATH)) {
-        throw new Error("a review or implementation subagent became active before orphan recovery could commit");
+      const lockedActivity = observeGraphActivity(TASK_GRAPH_PATH);
+      if (lockedActivity.kind === "held") {
+        throw new Error(`a review or implementation subagent became active before orphan recovery could commit (${lockedActivity.holders})`);
       }
       const transition = prepareOrphanedWaveGateRecovery(locked, {
         runId: parsedRunId.value,

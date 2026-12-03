@@ -187,14 +187,14 @@ export async function registerTaskExecutionBatch(
   // its own prospective roster rows; other callers observe here. A racing
   // successful registration commits a fresh, unclaimed reservation, which the
   // same observation judges held (awaiting its agent's start) under the lock.
-  // An unavailable observation judges nothing, so nothing is reclaimed.
-  const now = Date.now();
-  const observed = graphAgents ?? observeGraphAgents(statePath, now);
+  // Every judgment uses the observation's own instant, one clock. An
+  // unavailable observation holds every reservation, and the refusal names why.
+  const observed = graphAgents ?? observeGraphAgents(statePath);
   if (observed.kind === "unavailable") {
     process.stderr.write(`[loom] reservation liveness unavailable, reclaiming nothing: ${observed.reason}\n`);
   }
   const livenessFor = (snapshot: TaskGraph): ReadonlyMap<string, ReservationLiveness> =>
-    observed.kind === "observed" ? reservationLivenessByTask(snapshot, observed.graph, now) : new Map();
+    reservationLivenessByTask(snapshot, observed);
   const ownershipError = taskExecutionOwnershipError(state, taskIds, mode, livenessFor(state));
   if (ownershipError !== null) return { kind: "block", message: `BLOCKED: ${ownershipError}` };
 
@@ -274,7 +274,7 @@ export async function registerTaskExecutionBatch(
     };
   }
 
-  const parsedReservedAt = parseIsoInstant(new Date(now).toISOString(), "reservation instant");
+  const parsedReservedAt = parseIsoInstant(new Date().toISOString(), "reservation instant");
   if (!parsedReservedAt.ok) {
     return { kind: "block", message: `BLOCKED: ${parsedReservedAt.error.errors.join("; ")}` };
   }

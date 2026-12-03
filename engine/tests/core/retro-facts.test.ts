@@ -11,12 +11,8 @@ import { parseTaskId } from "../../src/core/task-id";
 import { reopenedTaskIds } from "../../src/core/task-revalidation";
 import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy } from "../../src/core/verification-policy";
 import { value } from "../fixtures/parse-result";
-import {
-  createImplementationAttemptAuthority,
-  createReclaimedImplementationAttemptReceipt,
-  parseIsoInstant,
-  parseReservationId,
-} from "../../src/core/implementation-completion";
+import { createReclaimedImplementationAttemptReceipt, parseIsoInstant } from "../../src/core/implementation-completion";
+import { heldAuthority } from "../fixtures/graph-agents";
 import { canonicalJson } from "../../src/core/review-packet";
 import { sha256Hex } from "../../src/core/digest";
 import { renderRetroStatus, renderWaveDigest, retroStatusReport } from "../../src/core/retro-status";
@@ -138,10 +134,7 @@ describe("retroFacts", () => {
 
   it("shows each reservation reclaim with its recorded reason, per Task and counted per Wave (ADR-0123)", () => {
     const at = (minute: number) => value(parseIsoInstant(`2026-11-30T08:${String(minute).padStart(2, "0")}:00.000Z`));
-    const authority = (reservation: string) => value(createImplementationAttemptAuthority({
-      taskId: "T2", wave: 2, semanticAttempt: 1, reservationId: value(parseReservationId(reservation)),
-      headSha: "1".repeat(40), reservedAt: at(0), taskScopeBaseline: [], dirtySetBaseline: [],
-    }));
+    const authority = (reservationId: string) => heldAuthority("T2", at(0), { wave: 2, reservationId });
     const aborted = value(createReclaimedImplementationAttemptReceipt(authority("r-aborted"), at(10), "agent-aborted"));
     const unclaimed = value(createReclaimedImplementationAttemptReceipt(authority("r-unclaimed"), at(20), "unclaimed"));
     // A receipt written before ADR-0123 named no reason.

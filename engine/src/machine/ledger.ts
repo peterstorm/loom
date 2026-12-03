@@ -36,7 +36,7 @@
  * the gate or recorder sees for the session — the anchor is one per session
  * file, not per agent, so any session activity (including the parent's) keeps every
  * binding fresh. A dead subagent's binding therefore expires only once the
- * whole session has been idle past STALE_SUBAGENT_TTL_MS — the same TTL
+ * whole session has been idle past SILENCE_HORIZON_MS — the same TTL
  * the SessionStart sweep uses — after which readBindings treats it as
  * absent and it is reaped under the binding lock.
  *
@@ -62,7 +62,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { STALE_SUBAGENT_TTL_MS, subagentDir } from "../config";
+import { subagentDir } from "../config";
 import {
   describeAgentLiveness,
   isClaudeCodeAgentId,
@@ -72,12 +72,17 @@ import {
   renderHostIdentity,
   type AgentEvidence,
   type AgentLiveness,
+  SILENCE_HORIZON_MS,
   type GoneReason,
   type HostIdentity,
   type HostProcessObservation,
+  type SessionSilence,
   type TranscriptObservation,
 } from "../core/roster-liveness";
-import type { GraphAgent } from "../core/reservation-liveness";
+import type { GraphAgent, UnjudgeableEvidence } from "../core/reservation-liveness";
+import { graphActivityOf, type GraphActivity, type GraphRosterObservation } from "../core/graph-activity";
+import { describeCause } from "../utils/describe-cause";
+import { match } from "ts-pattern";
 import { observeHostProcess } from "./host-process";
 import { parseSessionId } from "./evidence";
 import { claudeConfigDir } from "../utils/claude-config-dir";
@@ -215,7 +220,7 @@ function classifyBindingLines(sessionId: SessionId, nowMs: number): ClassifiedLi
       .map((raw): ClassifiedLine => {
         const persisted = parseBindingLine(raw);
         if (persisted === null) return { kind: "malformed", raw };
-        return isBindingFresh({ boundAtMs: persisted.boundAtMs, anchorMs, nowMs, ttlMs: STALE_SUBAGENT_TTL_MS })
+        return isBindingFresh({ boundAtMs: persisted.boundAtMs, anchorMs, nowMs, ttlMs: SILENCE_HORIZON_MS })
           ? { kind: "fresh", raw, persisted }
           : { kind: "stale", raw, persisted };
       });
@@ -408,21 +413,27 @@ const LIVE_OBSERVERS: AgentEvidenceObservers = Object.freeze({
 /**
  * How long the session has written none of its tracking files: the heartbeat
  * of last resort for an entry whose own harness leaves no evidence the engine
- * can read. Infinity when none exists.
+ * can read. Infinite when none exists: only ENOENT proves a file absent. Any
+ * other failure to stat one makes the silence `unobservable`, never infinite,
+ * so an unreadable heartbeat can never release an entry as silent.
  */
-function sessionSilentMs(session: SessionId, nowMs: number): number {
-  const newest = SESSION_SUFFIXES.reduce((latest, suffix) => {
+function sessionSilence(session: SessionId, nowMs: number): SessionSilence {
+  let newest = Number.NEGATIVE_INFINITY;
+  for (const suffix of SESSION_SUFFIXES) {
+    const file = sessionFilePath(session, suffix);
     try {
-      return Math.max(latest, statSync(sessionFilePath(session, suffix)).mtimeMs);
-    } catch {
-      return latest;
+      newest = Math.max(newest, statSync(file).mtimeMs);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "ENOENT") {
+        return Object.freeze({ kind: "unobservable", reason: `cannot stat ${file} (${describeCause(cause)})` });
+      }
     }
-  }, Number.NEGATIVE_INFINITY);
-  return nowMs - newest;
+  }
+  return Object.freeze({ kind: "silent", ms: nowMs - newest });
 }
 
 /** The clocks one roster's entries are judged by. */
-type RosterClocks = Readonly<{ enrolledForMs: number; silentMs: number; nowMs: number }>;
+type RosterClocks = Readonly<{ enrolledForMs: number; silence: SessionSilence; nowMs: number }>;
 
 /** The evidence for one entry, chosen by the harness its line shows: a host column, a Claude Code id, or neither. */
 function agentEvidenceOf(
@@ -432,49 +443,58 @@ function agentEvidenceOf(
   observers: AgentEvidenceObservers,
 ): AgentEvidence {
   if (entry.host !== null) {
-    return { kind: "hosted", host: entry.host, process: observers.host(entry.host), silentMs: clocks.silentMs };
+    return { kind: "hosted", host: entry.host, process: observers.host(entry.host), silence: clocks.silence };
   }
   if (isClaudeCodeAgentId(entry.agentId)) {
     return {
       kind: "claude-code",
       transcript: observers.transcript(session, entry.agentId, clocks.nowMs),
       enrolledForMs: clocks.enrolledForMs,
-      silentMs: clocks.silentMs,
+      silence: clocks.silence,
     };
   }
-  return { kind: "unrecognised", silentMs: clocks.silentMs };
+  return { kind: "unrecognised", silence: clocks.silence };
 }
 
 /** One roster entry with what the engine can prove about its agent. */
 type JudgedRosterEntry = ActiveAgent & Readonly<{ liveness: AgentLiveness }>;
 
 /**
- * Every entry of `session`'s roster, judged (core/roster-liveness.ts). Null
- * when nothing is judged: the roster is empty or absent, or its age or
- * entries cannot be read (named on stderr). No side effect: the callers that
- * act on a judgment say so.
+ * One roster, judged: every entry with its Agent Liveness, or why none is.
+ * `absent` and `empty` rosters hold nothing; an `unreadable` one (its age or
+ * entries cannot be read) may hold anything, and says why.
  */
-function judgeRoster(
-  session: SessionId,
-  nowMs: number,
-  observers: AgentEvidenceObservers,
-): readonly JudgedRosterEntry[] | null {
+type RosterJudgment =
+  | Readonly<{ kind: "judged"; entries: readonly JudgedRosterEntry[] }>
+  | Readonly<{ kind: "empty" }>
+  | Readonly<{ kind: "absent" }>
+  | Readonly<{ kind: "unreadable"; reason: string }>;
+
+const ROSTER_EMPTY: RosterJudgment = Object.freeze({ kind: "empty" });
+const ROSTER_ABSENT: RosterJudgment = Object.freeze({ kind: "absent" });
+
+/** Every entry of `session`'s roster, judged (core/roster-liveness.ts). No side effect: the callers that act on a judgment say so. */
+function judgeRoster(session: SessionId, nowMs: number, observers: AgentEvidenceObservers): RosterJudgment {
+  let enrolledForMs: number;
+  let roster: readonly RosterEntry[];
   try {
-    const enrolledForMs = nowMs - statSync(activeFlagPath(session)).mtimeMs;
-    const roster = readRosterEntries(session);
-    if (roster.length === 0) return null;
-    const clocks: RosterClocks = { enrolledForMs, silentMs: sessionSilentMs(session, nowMs), nowMs };
-    return Object.freeze(roster.map((entry) => Object.freeze({
+    enrolledForMs = nowMs - statSync(activeFlagPath(session)).mtimeMs;
+    roster = readRosterEntries(session);
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === "ENOENT"
+      ? ROSTER_ABSENT
+      : Object.freeze({ kind: "unreadable", reason: describeCause(cause) });
+  }
+  if (roster.length === 0) return ROSTER_EMPTY;
+  const clocks: RosterClocks = { enrolledForMs, silence: sessionSilence(session, nowMs), nowMs };
+  return Object.freeze({
+    kind: "judged",
+    entries: Object.freeze(roster.map((entry) => Object.freeze({
       agentId: entry.agentId,
       agentType: entry.agentType,
       liveness: judgeAgentLiveness(agentEvidenceOf(session, entry, clocks, observers)),
-    })));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      process.stderr.write(`loom: cannot judge the roster of ${session}: ${describeCause(error)}\n`);
-    }
-    return null;
-  }
+    }))),
+  });
 }
 
 /**
@@ -489,13 +509,14 @@ export function judgeClaimant(
   nowMs: number,
   observers: AgentEvidenceObservers = LIVE_OBSERVERS,
 ): AgentLiveness {
-  const onRoster = judgeRoster(session, nowMs, observers)?.find((entry) => entry.agentId === agentId);
+  const roster = judgeRoster(session, nowMs, observers);
+  const onRoster = roster.kind === "judged" ? roster.entries.find((entry) => entry.agentId === agentId) : undefined;
   if (onRoster !== undefined) return onRoster.liveness;
-  const silentMs = sessionSilentMs(session, nowMs);
+  const silence = sessionSilence(session, nowMs);
   return judgeAgentLiveness(isClaudeCodeAgentId(agentId)
     // Off the roster, its SubagentStart is long past: enrolment is no clock.
-    ? { kind: "claude-code", transcript: observers.transcript(session, agentId, nowMs), enrolledForMs: Number.POSITIVE_INFINITY, silentMs }
-    : { kind: "unrecognised", silentMs });
+    ? { kind: "claude-code", transcript: observers.transcript(session, agentId, nowMs), enrolledForMs: Number.POSITIVE_INFINITY, silence }
+    : { kind: "unrecognised", silence });
 }
 
 /** A roster entry with no running agent behind it, and why. */
@@ -505,9 +526,9 @@ export type DeadRosterEntry = Readonly<{ agentId: AgentId; reason: GoneReason }>
  * The roster entries of `rawSession` proven gone (core/roster-liveness.ts:
  * never started, aborted, stopped, interrupted, host exited, or silent past
  * the horizon), and whether that is every entry. Null when nothing is
- * judged: the session id does not parse, the roster is empty, or its age or
- * entries cannot be read (named on stderr, since that keeps a dead entry in
- * place). No other side effect: the callers that act on it say so.
+ * judged: the session id does not parse, the roster is empty or absent, or
+ * its age or entries cannot be read (named on stderr, since that keeps a dead
+ * entry in place). No other side effect: the callers that act on it say so.
  */
 export function deadRosterEntries(
   rawSession: string,
@@ -516,11 +537,12 @@ export function deadRosterEntries(
 ): Readonly<{ entries: readonly DeadRosterEntry[]; all: boolean }> | null {
   const session = parseSessionId(rawSession);
   if (session === null) return null;
-  const judged = judgeRoster(session, nowMs, { ...LIVE_OBSERVERS, ...observers });
-  if (judged === null) return null;
-  const dead = judged.flatMap(({ agentId, liveness }): DeadRosterEntry[] =>
+  const roster = judgeRoster(session, nowMs, { ...LIVE_OBSERVERS, ...observers });
+  if (roster.kind === "unreadable") process.stderr.write(`loom: cannot judge the roster of ${session}: ${roster.reason}\n`);
+  if (roster.kind !== "judged") return null;
+  const dead = roster.entries.flatMap(({ agentId, liveness }): DeadRosterEntry[] =>
     liveness.kind === "gone" ? [Object.freeze({ agentId, reason: liveness.reason })] : []);
-  return Object.freeze({ entries: Object.freeze(dead), all: dead.length === judged.length });
+  return Object.freeze({ entries: Object.freeze(dead), all: dead.length === roster.entries.length });
 }
 
 /** `a1 (never-started), a2 (aborted)`: dead entries as stderr names them. */
@@ -556,23 +578,14 @@ export function countActiveAgents(sessionId: SessionId): number {
  * The ENOENT-vs-error split is load-bearing: absence is evidence, failure is
  * not. Every entry of a roster serving this graph is reported with its Agent
  * Liveness, so a dead entry of any harness (loom#227) is reported `gone`
- * instead of counted, and a bound roster whose entries cannot be judged is
- * reported as one `unknown` entry, never dropped. The compatibility
- * `anyActiveSubagent` adapter maps `unavailable` to active so callers that
- * need only a boolean still fail closed.
+ * instead of counted, and a bound roster that cannot be judged (its session
+ * id does not parse, or its age or entries cannot be read) is reported as
+ * `UnjudgeableEvidence` naming the file and the failure, never dropped and
+ * never dressed as an agent.
  */
-export type GraphRosterObservation =
-  | Readonly<{ kind: "observed"; agents: readonly GraphAgent[] }>
-  | Readonly<{ kind: "unavailable"; reason: string }>;
-
-/** Whether any subagent holds this graph: an entry not proven gone. */
-export type ActiveSubagentObservation =
-  | Readonly<{ kind: "observed"; anyActiveForGraph: boolean }>
-  | Readonly<{ kind: "unavailable"; reason: string }>;
 
 const OCCUPIED: RosterObservation = Object.freeze({ kind: "occupied" });
 const NO_POINTER: TaskGraphPointerObservation = Object.freeze({ kind: "absent" });
-const describeCause = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
 
 /** A non-empty roster's stat, or null for an empty or vanished one: idle whatever graph it serves. */
 function observeRoster(name: string): RosterObservation | null {
@@ -601,30 +614,27 @@ function observeTaskGraphPointer(session: string): TaskGraphPointerObservation {
     : Object.freeze({ kind: "malformed", error: parsed.error });
 }
 
-/** A bound roster whose entries cannot be judged: one entry of unknown liveness that never turns gone by itself. */
-const unjudgeableRoster = (sessionId: string): GraphAgent => Object.freeze({
-  sessionId,
-  agentId: "(unjudgeable roster)",
-  agentType: null,
-  liveness: Object.freeze({ kind: "unknown", evidence: Object.freeze({ kind: "unrecognised-harness", silentMs: 0 }) }),
-});
+/** The file of a session's roster, as diagnostics name it. */
+const rosterFileOf = (session: string): string => `${subagentDir()}/${session}.active`;
 
-/** Whether a roster holds no entry at all (blank lines and NUL damage are not entries). */
-function rosterIsEmpty(session: SessionId): boolean {
-  try {
-    return readRosterEntries(session).length === 0;
-  } catch {
-    return false;
-  }
-}
+type GraphRoster = Readonly<{ agents: readonly GraphAgent[]; unjudgeable: readonly UnjudgeableEvidence[] }>;
 
-/** The judged entries of a non-empty roster bound to the graph. */
-function judgeGraphRoster(rawSession: string, nowMs: number, observers: AgentEvidenceObservers): readonly GraphAgent[] {
+const unjudgeableRoster = (session: string, reason: string): GraphRoster =>
+  Object.freeze({ agents: [], unjudgeable: [Object.freeze({ kind: "roster", path: rosterFileOf(session), reason })] });
+
+/** The judged entries of a non-empty roster bound to the graph, or the roster as unjudgeable evidence. */
+function judgeGraphRoster(rawSession: string, nowMs: number, observers: AgentEvidenceObservers): GraphRoster {
   const session = parseSessionId(rawSession);
-  if (session === null) return [unjudgeableRoster(rawSession)];
-  const judged = judgeRoster(session, nowMs, observers);
-  if (judged === null) return rosterIsEmpty(session) ? [] : [unjudgeableRoster(session)];
-  return judged.map(({ agentId, agentType, liveness }) => Object.freeze({ sessionId: session, agentId, agentType, liveness }));
+  if (session === null) return unjudgeableRoster(rawSession, "its session id does not parse");
+  const roster = judgeRoster(session, nowMs, observers);
+  return match(roster)
+    .with({ kind: "judged" }, ({ entries }): GraphRoster => Object.freeze({
+      agents: entries.map(({ agentId, agentType, liveness }) => Object.freeze({ sessionId: session, agentId, agentType, liveness })),
+      unjudgeable: [],
+    }))
+    .with({ kind: "empty" }, { kind: "absent" }, (): GraphRoster => Object.freeze({ agents: [], unjudgeable: [] }))
+    .with({ kind: "unreadable" }, ({ reason }) => unjudgeableRoster(session, reason))
+    .exhaustive();
 }
 
 /** Every agent on a roster bound to `taskGraphPath`, judged. */
@@ -639,58 +649,54 @@ export function observeGraphRosterAgents(
     entries = readdirSync(subagentDir());
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === "ENOENT") {
-      return Object.freeze({ kind: "observed", agents: Object.freeze([]) });
+      return Object.freeze({ kind: "observed", agents: Object.freeze([]), unjudgeable: Object.freeze([]) });
     }
     return Object.freeze({ kind: "unavailable", reason: `cannot read ${subagentDir()} (${describeCause(cause)})` });
   }
   const agents: GraphAgent[] = [];
+  const unjudgeable: UnjudgeableEvidence[] = [];
   for (const name of entries.filter((entry) => entry.endsWith(".active"))) {
     const session = name.slice(0, -".active".length);
     const roster = observeRoster(name);
     if (roster === null) continue;
     const scope = rosterTaskGraphScope(session, name, roster, observeTaskGraphPointer(session), wanted);
     if (scope.kind === "unavailable") return scope;
-    if (scope.kind === "this-task-graph") agents.push(...judgeGraphRoster(session, nowMs, observers));
+    if (scope.kind === "this-task-graph") {
+      const judged = judgeGraphRoster(session, nowMs, observers);
+      agents.push(...judged.agents);
+      unjudgeable.push(...judged.unjudgeable);
+    }
   }
-  return Object.freeze({ kind: "observed", agents: Object.freeze(agents) });
+  return Object.freeze({ kind: "observed", agents: Object.freeze(agents), unjudgeable: Object.freeze(unjudgeable) });
 }
 
 /** `a1 of s: gone (aborted); a2 of s: live (...)`: judged agents as diagnostics name them. */
 const describeGraphAgents = (agents: readonly GraphAgent[]): string =>
   agents.map(({ sessionId, agentId, liveness }) => `${agentId} of ${sessionId}: ${describeAgentLiveness(liveness)}`).join("; ");
 
-/** Whether any agent not proven gone serves this graph; the gone ones are named on stderr. */
-export function observeAnyActiveSubagent(taskGraphPath: string): ActiveSubagentObservation {
-  const observed = observeGraphRosterAgents(taskGraphPath);
-  if (observed.kind === "unavailable") return observed;
-  const gone = observed.agents.filter(({ liveness }) => liveness.kind === "gone");
-  if (gone.length > 0) process.stderr.write(`loom: ignoring dead roster entries: ${describeGraphAgents(gone)}\n`);
-  return Object.freeze({ kind: "observed", anyActiveForGraph: gone.length < observed.agents.length });
-}
-
 /**
- * Who holds this graph, for a refusal that must name them (loom#227): every
- * entry not proven gone, with its roster file and judgment. Null when none
- * holds it.
+ * Whether this graph is quiescent, or what holds it, from ONE observation of
+ * its rosters (core/graph-activity.ts): the one quiescence probe, so a refusal
+ * and the holders it names never come from two different looks. Entries
+ * proven gone are named on stderr and ignored; rosters that cannot be
+ * observed hold the graph (fail closed), also said on stderr.
  */
-export function explainGraphActivity(taskGraphPath: string): string | null {
-  const observed = observeGraphRosterAgents(taskGraphPath);
-  if (observed.kind === "unavailable") return `the rosters cannot be judged: ${observed.reason}`;
-  const holding = observed.agents.filter(({ liveness }) => liveness.kind !== "gone");
-  if (holding.length === 0) return null;
-  const rosters = [...new Set(holding.map(({ sessionId }) => `${subagentDir()}/${sessionId}.active`))];
-  return `held by ${describeGraphAgents(holding)} (roster ${rosters.join(", ")}); ` +
-    "an entry whose liveness is unknown is released once its session has been silent for an hour";
-}
-
-export function anyActiveSubagent(taskGraphPath: string): boolean {
-  const observation = observeAnyActiveSubagent(taskGraphPath);
-  if (observation.kind === "observed") return observation.anyActiveForGraph;
-  const assumption = observation.reason.startsWith("malformed task-graph pointer")
-    ? "assuming it serves this graph"
-    : "assuming a subagent is active";
-  process.stderr.write(`anyActiveSubagent: ${observation.reason} — ${assumption} (fail closed)\n`);
-  return true;
+export function observeGraphActivity(
+  taskGraphPath: string,
+  nowMs: number = Date.now(),
+  observers: AgentEvidenceObservers = LIVE_OBSERVERS,
+): GraphActivity {
+  const observed = observeGraphRosterAgents(taskGraphPath, nowMs, observers);
+  if (observed.kind === "unavailable") {
+    const assumption = observed.reason.startsWith("malformed task-graph pointer")
+      ? "assuming it serves this graph"
+      : "assuming a subagent is active";
+    process.stderr.write(`loom: ${observed.reason} — ${assumption} (fail closed)\n`);
+  } else {
+    const gone = observed.agents.filter(({ liveness }) => liveness.kind === "gone");
+    if (gone.length > 0) process.stderr.write(`loom: ignoring dead roster entries: ${describeGraphAgents(gone)}\n`);
+  }
+  return graphActivityOf(observed, rosterFileOf);
 }
 
 /**
@@ -718,7 +724,7 @@ export function soleActiveBinding(sessionId: SessionId, nowMs: number = Date.now
  * session; the anchor is one mtime per session file, so this is SESSION-activity
  * liveness: any activity (the parent's included) keeps every binding
  * fresh, and a dead subagent's binding expires only after the whole
- * session idles past STALE_SUBAGENT_TTL_MS. Malformed lines are preserved:
+ * session idles past SILENCE_HORIZON_MS. Malformed lines are preserved:
  * they are the fail-closed evidence of a corrupt binding file, never
  * silently laundered away by a reap.
  */

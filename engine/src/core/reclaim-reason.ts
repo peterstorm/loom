@@ -11,14 +11,21 @@
 import { GONE_REASONS, type GoneReason } from "./roster-liveness";
 
 /**
- * Why a reservation was released: nobody claimed it within its start window,
- * its claimant is gone for the named reason, or its own spawn was withdrawn
- * before launch (a rollback by the harness that admitted it).
+ * Why Reservation Liveness judged a reservation reclaimable: nobody claimed it
+ * within its start window and no agent may be serving it, or its claimant is
+ * gone for the named reason.
  */
-export type ReclaimReason = "unclaimed" | "spawn-withdrawn" | `agent-${GoneReason}`;
+export type JudgedReclaim = "unclaimed" | `agent-${GoneReason}`;
+
+/**
+ * Why a reservation was released: judged reclaimable, or its own spawn was
+ * withdrawn before launch (a rollback by the harness that admitted it, which
+ * no liveness judgment produces).
+ */
+export type ReclaimReason = JudgedReclaim | "spawn-withdrawn";
 
 /** The reclaim reason of a claimant gone for `reason`. */
-export const claimantGone = (reason: GoneReason): ReclaimReason => `agent-${reason}`;
+export const claimantGone = (reason: GoneReason): JudgedReclaim => `agent-${reason}`;
 
 /** Every Reclaim Reason, closed. */
 export const RECLAIM_REASONS: readonly ReclaimReason[] = Object.freeze([

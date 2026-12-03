@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { anyActiveSubagent } from "../../src/machine";
+import { observeGraphActivity } from "../../src/machine";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 
@@ -40,6 +40,9 @@ afterEach(() => {
   }
 });
 
+/** Whether the one quiescence probe finds the graph held. */
+const graphHeld = (graph: string): boolean => observeGraphActivity(graph).kind === "held";
+
 /** Point the probe at a throwaway subagent dir. */
 function scopedSubagentDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "loom-active-probe-"));
@@ -57,13 +60,13 @@ function activeSession(dir: string, session: string, graph: string | null): void
   if (graph !== null) writeFileSync(join(dir, `${session}.task_graph`), graph);
 }
 
-describe("anyActiveSubagent", () => {
+describe("observeGraphActivity, as held or quiescent", () => {
   it("reports nothing running for an absent directory", () => {
     const dir = scopedSubagentDir();
     rmSync(dir, { recursive: true, force: true });
 
     // ENOENT is a real answer: the dir was never created, so no agent started.
-    expect(anyActiveSubagent(GRAPH)).toBe(false);
+    expect(graphHeld(GRAPH)).toBe(false);
   });
 
   it("reports nothing running for a directory with no roster", () => {
@@ -73,7 +76,7 @@ describe("anyActiveSubagent", () => {
     writeFileSync(join(dir, "session-a.callstart.json"), "{}");
     writeFileSync(join(dir, "session-a.task_graph"), GRAPH);
 
-    expect(anyActiveSubagent(GRAPH)).toBe(false);
+    expect(graphHeld(GRAPH)).toBe(false);
   });
 
   it("ignores an emptied roster left behind by cleanup", () => {
@@ -81,7 +84,7 @@ describe("anyActiveSubagent", () => {
     writeFileSync(join(dir, "session-a.active"), "");
     writeFileSync(join(dir, "session-a.task_graph"), GRAPH);
 
-    expect(anyActiveSubagent(GRAPH)).toBe(false);
+    expect(graphHeld(GRAPH)).toBe(false);
   });
 
   it("ignores an unreadable roster its pointer binds to another graph", () => {
@@ -89,7 +92,7 @@ describe("anyActiveSubagent", () => {
     symlinkSync("theirs.active", join(dir, "theirs.active"));
     writeFileSync(join(dir, "theirs.task_graph"), OTHER_GRAPH);
 
-    expect(anyActiveSubagent(GRAPH)).toBe(false);
+    expect(graphHeld(GRAPH)).toBe(false);
   });
 
   // An unreadable roster cannot be proven foreign without a pointer naming
@@ -105,7 +108,7 @@ describe("anyActiveSubagent", () => {
     if (pointer !== null) writeFileSync(join(dir, "unreadable.task_graph"), pointer);
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      expect(anyActiveSubagent(GRAPH)).toBe(true);
+      expect(graphHeld(GRAPH)).toBe(true);
       expect(stderr.mock.calls.map(([message]) => String(message)).join("")).toMatch(logged);
     } finally {
       stderr.mockRestore();
@@ -116,7 +119,7 @@ describe("anyActiveSubagent", () => {
     const dir = scopedSubagentDir();
     activeSession(dir, "session-a", GRAPH);
 
-    expect(anyActiveSubagent(GRAPH)).toBe(true);
+    expect(graphHeld(GRAPH)).toBe(true);
   });
 
   it("treats a readable non-canonical pointer as active fail-closed", () => {
@@ -124,7 +127,7 @@ describe("anyActiveSubagent", () => {
     activeSession(dir, "session-a", "/repo/ours/./.claude/state/../state/active_task_graph.json");
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      expect(anyActiveSubagent(GRAPH)).toBe(true);
+      expect(graphHeld(GRAPH)).toBe(true);
       expect(stderr.mock.calls.map(([message]) => String(message)).join(""))
         .toMatch(/malformed task-graph pointer.*assuming it serves this graph.*fail closed/i);
     } finally {
@@ -140,7 +143,7 @@ describe("anyActiveSubagent", () => {
     const dir = scopedSubagentDir();
     activeSession(dir, "session-a", pointer);
 
-    expect(anyActiveSubagent(GRAPH)).toBe(true);
+    expect(graphHeld(GRAPH)).toBe(true);
   });
 
   it("finds a roster in any session bound to this graph", () => {
@@ -148,7 +151,7 @@ describe("anyActiveSubagent", () => {
     activeSession(dir, "session-a", OTHER_GRAPH);
     activeSession(dir, "session-b", GRAPH);
 
-    expect(anyActiveSubagent(GRAPH)).toBe(true);
+    expect(graphHeld(GRAPH)).toBe(true);
   });
 
   // The defect this scoping exists to fix: SUBAGENT_DIR is global, so without
@@ -158,7 +161,7 @@ describe("anyActiveSubagent", () => {
       const dir = scopedSubagentDir();
       activeSession(dir, "other-project", OTHER_GRAPH);
 
-      expect(anyActiveSubagent(GRAPH)).toBe(false);
+      expect(graphHeld(GRAPH)).toBe(false);
     });
 
     it("ignores a roster bound to no graph at all", () => {
@@ -168,7 +171,7 @@ describe("anyActiveSubagent", () => {
       const dir = scopedSubagentDir();
       activeSession(dir, "stray-fixture", null);
 
-      expect(anyActiveSubagent(GRAPH)).toBe(false);
+      expect(graphHeld(GRAPH)).toBe(false);
     });
 
     it("still blocks when only one of several rosters is ours", () => {
@@ -177,7 +180,7 @@ describe("anyActiveSubagent", () => {
       activeSession(dir, "other-project", OTHER_GRAPH);
       activeSession(dir, "ours", GRAPH);
 
-      expect(anyActiveSubagent(GRAPH)).toBe(true);
+      expect(graphHeld(GRAPH)).toBe(true);
     });
 
     it("assumes ours when the pointer exists but cannot be read", () => {
@@ -194,7 +197,7 @@ describe("anyActiveSubagent", () => {
       } catch {
         unreadable = true;
       }
-      if (unreadable) expect(anyActiveSubagent(GRAPH)).toBe(true);
+      if (unreadable) expect(graphHeld(GRAPH)).toBe(true);
     });
   });
 
@@ -212,7 +215,7 @@ describe("anyActiveSubagent", () => {
     } catch {
       unreadable = true;
     }
-    if (unreadable) expect(anyActiveSubagent(GRAPH)).toBe(true);
+    if (unreadable) expect(graphHeld(GRAPH)).toBe(true);
   });
 });
 
@@ -247,7 +250,7 @@ describe("Pi ordering parity", () => {
     // a row of no recognised harness is unknown while its session is fresh
     // (ADR-0123), and Pi samples the graph before writing its own rows.
     activeSession(dir, "pi-session", GRAPH);
-    expect(anyActiveSubagent(GRAPH)).toBe(true);
+    expect(graphHeld(GRAPH)).toBe(true);
 
     // A reservation no judgment releases keeps the ownership invariant strict.
     const staleWhilePiRuns = new Map();

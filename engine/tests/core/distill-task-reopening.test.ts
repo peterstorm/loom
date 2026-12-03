@@ -56,6 +56,7 @@ import {
   siblingTaskFixture,
 } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import { quiescentActivity } from "../fixtures/subagent-activity";
 
 const authored = (id: string, wave: number, status: TaskStatus, extra: Partial<Task> = {}): Task => siblingTaskFixture({
   id,
@@ -394,7 +395,7 @@ describe("helper orchestration reopen-task over a Wave with a Distill Task", () 
       return true;
     });
     const args = ["--wave", "1", "--task", "T1", "--reason", REASON];
-    expect(await createReopenTaskOperation(() => false)(args)).toEqual({ kind: "allow" });
+    expect(await createReopenTaskOperation(quiescentActivity)(args)).toEqual({ kind: "allow" });
     const stored = protectedGraphFixture(JSON.parse(readFileSync(statePath, "utf8")));
     expect(statuses(stored)).toEqual({ T1: "pending", T2: "implemented", T3: "pending", T9: "pending", T10: "pending" });
     expect(stored.task_reopening_history?.[0]?.reopenedTaskIds).toEqual(["T1", "T9"]);
@@ -402,7 +403,7 @@ describe("helper orchestration reopen-task over a Wave with a Distill Task", () 
 
     // Replaying the command changes no byte and reports the same audit.
     const before = readFileSync(statePath);
-    expect(await createReopenTaskOperation(() => false)(args)).toEqual({ kind: "allow" });
+    expect(await createReopenTaskOperation(quiescentActivity)(args)).toEqual({ kind: "allow" });
     expect(readFileSync(statePath)).toEqual(before);
     expect(written.join("")).toContain("Wave 1: T1, T9 already reopened; nothing changed.");
   });

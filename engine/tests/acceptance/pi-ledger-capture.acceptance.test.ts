@@ -71,6 +71,7 @@ import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory"
 import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 import { agentCommandGraph, i6RunnerManifest } from "../fixtures/i6-runner-manifest";
+import { piGrantIdOf, piGrantRosterLine } from "../fixtures/graph-agents";
 
 // ─── Environment ──────────────────────────────────────────────────────────
 
@@ -493,8 +494,8 @@ async function spawnGrantedChild(root: string): Promise<PiChild> {
   expect(existsSync(rosterPath), `fixture: the child must activate its grant\n${stderrText()}`).toBe(true);
   // The grant's roster line names the child process serving it (ADR-0123): `<id>\t\thost:<pid>:<start>`.
   const rosterLine = readFileSync(rosterPath, "utf-8").trim();
-  expect(rosterLine).toMatch(new RegExp(`^pi-grant-[0-9a-f]{16}\t\thost:${process.pid}:([0-9]+|-)$`, "u"));
-  const grantAgentId = rosterLine.split("\t")[0]!;
+  expect(rosterLine).toMatch(piGrantRosterLine(process.pid));
+  const grantAgentId = piGrantIdOf(rosterLine);
   return { root, parent, parentSession, spawnCallId, child, childSession, prompt, grantAgentId };
 }
 

@@ -19,15 +19,19 @@ On Claude Code, the exact link between one running implementation Agent and the 
 _Avoid_: Write grant (Pi's mechanism), reservation guess, roster role
 
 **Agent Liveness**:
-What the engine can prove of one agent, judged from its own harness's evidence: live (its host process runs, or its transcript is still being written), gone with its reason (never started, aborted, stopped, interrupted, host exited, silent), or unknown with what it lacks. An agent of no recognised harness is unknown until its whole session has been silent for an hour, so unknown never holds forever (ADR-0123).
+What the engine can prove of one agent, judged from its own harness's evidence: live (its host process runs, or its transcript is still being written), gone with its reason (never started, aborted, stopped, interrupted, host exited, silent), or unknown with what it lacks. An agent of no recognised harness is unknown until its whole session has been measured silent for an hour. A session heartbeat that cannot be read is never taken for silence, so such an agent stays unknown until the file is repaired (ADR-0123).
 _Avoid_: Roster presence, active flag, Claude-id check
 
 **Reservation Liveness**:
-Whether the agent serving one held implementation reservation is live, gone or unknown. A claimed reservation (an **Implementation Binding** names its agent) is exactly as live as its claimant. An unclaimed one waits out its 10-minute start window, then is held while any implementer that may be serving it is not proven gone. It is never reclaimed by age alone (ADR-0123).
+Whether the agent serving one held implementation reservation is live, gone or unknown. A claimed reservation (an **Implementation Binding** names its agent) is exactly as live as its claimant. An unclaimed one waits out its 10-minute start window, then is held while any implementer that may be serving it is not proven gone, or while a roster or sidecar of the graph cannot be judged (**Unjudgeable Evidence**). It is never reclaimed by age alone, and every judgment of one dispatch is made at the instant its observation was taken (ADR-0123).
 _Avoid_: Reservation grace, TTL, stale reservation, lease expiry
 
+**Unjudgeable Evidence**:
+A roster or Implementation Binding sidecar of the graph that exists but cannot be judged: an unreadable roster, one named by no valid session, a sidecar whose file name keys no agent. It is carried as itself with its file and error, never as an agent, and holds every unclaimed reservation and the graph's quiescence until it is repaired or removed; no clock releases it (ADR-0123).
+_Avoid_: Unjudgeable roster agent, sentinel entry
+
 **Reclaim Reason**:
-Why a reservation was released without its agent's settled SubagentStop: `unclaimed`, `spawn-withdrawn`, or `agent-<reason>` for a claimant proven gone (for example agent-aborted or agent-host-exited). The infrastructure-blocked receipt records it as a failure kind, and `helper retro-facts` tallies it per Wave; a receipt from before ADR-0123 reads as `unrecorded`.
+Why a reservation was released without its agent's settled SubagentStop: `unclaimed` or `agent-<reason>` for a claimant proven gone (for example agent-aborted or agent-host-exited), the only reasons Reservation Liveness can judge, or `spawn-withdrawn` for a spawn its own harness rolled back before launch, which no judgment produces. The infrastructure-blocked receipt records it as a failure kind, and `helper retro-facts` tallies it per Wave; a receipt from before ADR-0123 reads as `unrecorded`.
 _Avoid_: Stale reason, reclaim cause (alone)
 
 **Predecessor Output**:

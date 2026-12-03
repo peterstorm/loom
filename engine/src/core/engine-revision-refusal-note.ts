@@ -129,7 +129,8 @@ export function renderEngineRevisionRefusals(notes: readonly EngineRevisionRefus
     "Recover, with the user's approval: restore the pinned engine, or continue on the running one with",
     `  ${adoptCommand}`,
     "which re-pins the graph and materializes the running engine for its hooks. Then re-read `helper orchestration status`.",
-    "A refused SubagentStop settled nothing: its Task keeps its reservation until its stopped agent is proven gone, " +
-      "then the next dispatch reclaims it with a recorded reason and the Task is dispatched again from its brief.",
+    "A refused SubagentStop settled nothing: its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` " +
+      "once its start window has passed and no implementation agent on the graph could still be serving it, " +
+      "and the Task is dispatched again from its brief.",
   ].join("\n");
 }

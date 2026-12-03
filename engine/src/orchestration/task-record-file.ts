@@ -17,7 +17,7 @@
  *   covers, under the same rule, so an unreadable file can never pass for a
  *   deleted one.
  * - Like every unsessioned runtime file a record is swept once it is older
- *   than `STALE_SUBAGENT_TTL_MS`; a swept record reads as not run.
+ *   than `SILENCE_HORIZON_MS`; a swept record reads as not run.
  *
  * Total: every function returns its fault as data and none throws.
  */

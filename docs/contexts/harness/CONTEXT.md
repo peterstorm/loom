@@ -111,7 +111,7 @@ The record of every capability one Pi spawn batch holds (write grants, roster en
 _Avoid_: Rollback list, cleanup closure, admission state
 
 **Host Identity**:
-The pid and kernel start time of the Pi process serving a roster entry, written as the entry's third column (`host:<pid>:<start>`). The entry is live while that exact process runs and gone once it exits, so a dead Pi session's entries are reaped like any other (loom#227, ADR-0123). An older reader skips the column.
+The pid and kernel start time of the Pi process serving a roster entry, written as the entry's third column (`host:<pid>:<start>`): the start is `-` on a platform without one and `?` when it could not be read, which is said on stderr because pid reuse is then unguarded. The entry is live while that exact process runs and gone once it exits, so a dead Pi session's entries are reaped like any other (loom#227, ADR-0123). An older reader skips the column.
 _Avoid_: Pi session index, session liveness file
 
 **Orphaned Spawn Claim**:

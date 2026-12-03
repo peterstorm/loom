@@ -17,7 +17,7 @@
  * damaged by a run of NUL bytes still reads, matches and is removed as the
  * line its agent wrote.
  */
-import { mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -31,9 +31,8 @@ import {
 } from "../../src/core/roster-liveness";
 import {
   deadRosterEntries,
-  explainGraphActivity,
   markAgentActive,
-  observeAnyActiveSubagent,
+  observeGraphActivity,
   readActiveAgentRoles,
   removeActiveAgent,
   rosterAgentId,
@@ -132,25 +131,31 @@ describe("the ledger ignores and removes dead roster entries", () => {
     writeFileSync(path, text);
     backdate(path, idleMs);
   };
-  const active = () => observeAnyActiveSubagent(statePath);
+  /** The graph's activity, from one observation of its rosters. */
+  const active = () => observeGraphActivity(statePath).kind;
+  /** What holds the graph, or null when it is quiescent. */
+  const holders = () => {
+    const observed = observeGraphActivity(statePath);
+    return observed.kind === "held" ? observed.holders : null;
+  };
   const OLD = GRACE * 2;
 
   it("does not count a roster of agents that never started", () => {
     roster([PHANTOM], OLD);
-    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+    expect(active()).toBe("quiescent");
   });
 
   it("counts an agent whose transcript exists, even under another project's directory", () => {
     roster([PHANTOM], OLD);
     transcriptFor(PHANTOM);
-    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: true });
+    expect(active()).toBe("held");
   });
 
   it("does not count agents an API error aborted, once their transcripts are quiet", () => {
     roster([PHANTOM, REAL], OLD);
     transcriptFor(PHANTOM, `${ASSISTANT_RECORD}\n${API_ERROR_RECORD}\n`, OLD);
     transcriptFor(REAL, `${API_ERROR_RECORD}\n`, OLD);
-    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+    expect(active()).toBe("quiescent");
     expect(deadRosterEntries(SESSION, Date.now())).toEqual({
       entries: [{ agentId: PHANTOM, reason: "aborted" }, { agentId: REAL, reason: "aborted" }],
       all: true,
@@ -160,40 +165,40 @@ describe("the ledger ignores and removes dead roster entries", () => {
   it("counts an agent whose API error is recent, or that wrote again after it", () => {
     roster([PHANTOM], OLD);
     transcriptFor(PHANTOM, `${API_ERROR_RECORD}\n`, 1_000);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
     transcriptFor(PHANTOM, `${API_ERROR_RECORD}\n${ASSISTANT_RECORD}\n`, OLD);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
   });
 
   it("finds the API error at the end of a transcript longer than the tail it reads", () => {
     roster([PHANTOM], OLD);
     const filler = `${JSON.stringify({ type: "user", text: "x".repeat(10_000) })}\n`.repeat(20);
     transcriptFor(PHANTOM, `${filler}${API_ERROR_RECORD}\n`, OLD);
-    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+    expect(active()).toBe("quiescent");
     transcriptFor(PHANTOM, `${filler}${API_ERROR_RECORD}\n${filler}`, OLD);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
   });
 
   it("counts a roster too young to judge, a non-Claude Code id, and a mixed roster", () => {
     roster([PHANTOM], 1_000);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
     roster(["pi-grant-7"], OLD);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
     roster([PHANTOM, REAL], OLD);
     transcriptFor(REAL);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
   });
 
   it("counts the agent when the configuration has no projects directory to prove absence", () => {
     rmSync(join(config, "projects"), { recursive: true, force: true });
     roster([PHANTOM], OLD);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
   });
 
   it("counts the agent when its transcript cannot be probed (a read fails other than by absence)", () => {
     writeFileSync(join(config, "projects", "a-file-not-a-directory"), "");
     roster([PHANTOM], OLD);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
   });
 
   describe("a roster that cannot be stat'ed is placed by its TaskGraph pointer first", () => {
@@ -204,34 +209,27 @@ describe("the ledger ignores and removes dead roster entries", () => {
       symlinkSync(path, path);
       if (pointer !== null) writeFileSync(join(subagents, `${broken}.task_graph`), pointer);
     };
-    const reasonOf = (observed: ReturnType<typeof active>) => observed.kind === "unavailable" ? observed.reason : "";
 
     it("sets it aside when its pointer names another TaskGraph, even one since deleted", () => {
       brokenRoster(join(root, "deleted-project", ".claude", "state", "active_task_graph.json"));
-      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+      expect(active()).toBe("quiescent");
     });
 
     it("fails closed when no pointer proves it foreign", () => {
       brokenRoster(null);
-      const observed = active();
-      expect(observed.kind).toBe("unavailable");
-      expect(reasonOf(observed)).toMatch(
-        new RegExp(`^cannot stat roster ${broken}\\.active \\(.+\\), and no task-graph pointer places it on another graph$`),
+      expect(holders()).toMatch(
+        new RegExp(`^the rosters cannot be judged: cannot stat roster ${broken}\\.active \\(.+\\), and no task-graph pointer places it on another graph$`),
       );
     });
 
     it("fails closed on the malformed pointer, which wins over the roster fault", () => {
       brokenRoster("relative/active_task_graph.json");
-      const observed = active();
-      expect(observed.kind).toBe("unavailable");
-      expect(reasonOf(observed)).toMatch(new RegExp(`^malformed task-graph pointer for ${broken}: `));
+      expect(holders()).toMatch(new RegExp(`^the rosters cannot be judged: malformed task-graph pointer for ${broken}: `));
     });
 
     it("fails closed on the roster fault when its pointer names this TaskGraph", () => {
       brokenRoster(statePath);
-      const observed = active();
-      expect(observed.kind).toBe("unavailable");
-      expect(reasonOf(observed)).toMatch(new RegExp(`^cannot stat roster ${broken}\\.active \\(.+\\)$`));
+      expect(holders()).toMatch(new RegExp(`^the rosters cannot be judged: cannot stat roster ${broken}\\.active \\(.+\\)$`));
     });
   });
 
@@ -239,6 +237,44 @@ describe("the ledger ignores and removes dead roster entries", () => {
     expect(deadRosterEntries("bad session", Date.now())).toBeNull();
     roster([], OLD);
     expect(deadRosterEntries(SESSION, Date.now(), { transcript: () => ABSENT })).toBeNull();
+  });
+
+  describe("a bound roster it cannot judge holds the graph as itself, never as a forged agent", () => {
+    const UNREPAIRED = /released once/u;
+
+    it("names a roster whose session id does not parse, and the repair", () => {
+      writeFileSync(join(subagents, "bad session.active"), `${PHANTOM}\tgeneral-purpose\n`);
+      writeFileSync(join(subagents, "bad session.task_graph"), statePath);
+      expect(holders()).toBe(`roster ${subagents}/bad session.active cannot be judged (its session id does not parse); repair or remove it`);
+      expect(holders()).not.toMatch(UNREPAIRED);
+    });
+
+    it.skipIf(process.getuid?.() === 0)("names a roster whose entries cannot be read, and the repair", () => {
+      const path = roster([PHANTOM], OLD);
+      chmodSync(path, 0o000);
+      try {
+        expect(holders()).toMatch(new RegExp(`^roster ${subagents}/${SESSION}\\.active cannot be judged \\(cannot read active roster .*EACCES.*\\); repair or remove it$`, "u"));
+        expect(deadRosterEntries(SESSION, Date.now())).toBeNull();
+      } finally {
+        chmodSync(path, 0o600);
+      }
+    });
+
+    it("holds nothing for a roster of blank and NUL-damaged lines alone", () => {
+      rawRoster(`\n${LOST_LINE}\n  \n`, OLD);
+      expect(active()).toBe("quiescent");
+    });
+
+    it("never takes a session heartbeat it cannot stat for silence: the entry stays unknown, and says why", () => {
+      rawRoster("pi-grant-7\n", SILENCE_HORIZON_MS * 2);
+      backdate(join(subagents, `${SESSION}.task_graph`), SILENCE_HORIZON_MS * 2);
+      const loop = join(subagents, `${SESSION}.cleanup`);
+      symlinkSync(loop, loop);
+      expect(holders()).toMatch(new RegExp(`^held by pi-grant-7 of ${SESSION}: unknown \\(no harness evidence; session heartbeat unreadable: cannot stat ${loop} \\(ELOOP`, "u"));
+      expect(holders()).not.toMatch(UNREPAIRED);
+      rmSync(loop);
+      expect(active()).toBe("quiescent");
+    });
   });
 
   it("asks the injected transcript observer, and names each dead entry's reason", () => {
@@ -274,14 +310,14 @@ describe("the ledger ignores and removes dead roster entries", () => {
     it("counts a Pi row while the process that wrote it runs, however long its session is silent", () => {
       rawRoster(`${PI_ROW}\t\t${host(process.pid)}\n`, SILENCE_HORIZON_MS * 2);
       sessionSilentFor(SILENCE_HORIZON_MS * 2);
-      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: true });
-      expect(explainGraphActivity(statePath)).toContain(`${PI_ROW} of ${SESSION}: live (host process ${process.pid} is running)`);
+      expect(active()).toBe("held");
+      expect(holders()).toContain(`${PI_ROW} of ${SESSION}: live (host process ${process.pid} is running`);
     });
 
     it("judges a Pi row gone once its host exits, and removes it when the next agent starts", async () => {
       const exited = 2 ** 22 + 7; // above Linux's pid_max default: no process holds it
       const path = rawRoster(`${PI_ROW}\t\t${host(exited)}\npi-grant-3\t\t${host(exited)}\n`, 1_000);
-      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+      expect(active()).toBe("quiescent");
       expect(deadRosterEntries(SESSION, Date.now())).toEqual({
         entries: [{ agentId: PI_ROW, reason: "host-exited" }, { agentId: "pi-grant-3", reason: "host-exited" }],
         all: true,
@@ -291,7 +327,7 @@ describe("the ledger ignores and removes dead roster entries", () => {
     });
 
     it("writes a hosted entry's host column, which an older reader skips past", async () => {
-      await markAgentActive(parsedSession(), rosterAgentId("pi-grant-9"), null, { pid: process.pid, start: null });
+      await markAgentActive(parsedSession(), rosterAgentId("pi-grant-9"), null, { pid: process.pid, start: { kind: "unrecorded", why: "platform" } });
       const line = readFileSync(join(subagents, `${SESSION}.active`), "utf8");
       expect(line).toBe(`pi-grant-9\t\t${host(process.pid)}\n`);
       expect(readActiveAgentRoles(parsedSession())).toEqual([{ agentId: "pi-grant-9", agentType: null }]);
@@ -300,14 +336,14 @@ describe("the ledger ignores and removes dead roster entries", () => {
     it("holds a row of no recognised harness while its session writes, and releases it once the session is silent for the horizon", () => {
       // The #227 roster: typeless Pi rows from before host columns, in a dead Pi session bound to the live graph.
       rawRoster(`${PI_ROW}\tcode-reviewer\ncall_chatcmpl-8b\tpr-test-analyzer\n`, 1_000);
-      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: true });
-      expect(explainGraphActivity(statePath)).toMatch(/unknown \(no harness evidence; session silent \d+s\).*roster .*\.active/u);
+      expect(active()).toBe("held");
+      expect(holders()).toMatch(/unknown \(no harness evidence; session silent \d+s\).*roster .*\.active/u);
       expect(subagentActiveRefusal(graphSubagentActivity, statePath, "engine revision adoption")).toMatch(
         new RegExp(`^Engine revision adoption refused while a subagent is active for this TaskGraph \\(held by ${PI_ROW} of ${SESSION}: unknown .*roster ${subagents}/${SESSION}\\.active.*\\); wait for it to settle and retry$`, "u"),
       );
       sessionSilentFor(SILENCE_HORIZON_MS);
-      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
-      expect(explainGraphActivity(statePath)).toBeNull();
+      expect(active()).toBe("quiescent");
+      expect(holders()).toBeNull();
       expect(subagentActiveRefusal(graphSubagentActivity, statePath, "engine revision adoption")).toBeNull();
     });
 
@@ -321,7 +357,7 @@ describe("the ledger ignores and removes dead roster entries", () => {
       roster([PHANTOM], SILENCE_HORIZON_MS * 3);
       sessionSilentFor(SILENCE_HORIZON_MS * 3);
       transcriptFor(PHANTOM, `${ASSISTANT_RECORD}\n`, 30_000);
-      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: true });
+      expect(active()).toBe("held");
     });
   });
 
@@ -345,7 +381,7 @@ describe("the ledger ignores and removes dead roster entries", () => {
     roster([PHANTOM, STOPPED], OLD);
     transcriptFor(PHANTOM, "", OLD);
     transcriptFor(STOPPED, `${ASSISTANT_RECORD}\n${HANDBACK_RECORD}\n${SUBAGENT_STOP_RECORD}\n`, OLD);
-    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+    expect(active()).toBe("quiescent");
     expect(deadRosterEntries(SESSION, Date.now())).toEqual({
       entries: [{ agentId: PHANTOM, reason: "never-started" }, { agentId: STOPPED, reason: "stopped" }],
       all: true,
@@ -355,11 +391,11 @@ describe("the ledger ignores and removes dead roster entries", () => {
   it("counts an agent whose transcript was created or stopped moments ago", () => {
     roster([PHANTOM], OLD);
     transcriptFor(PHANTOM, "", 1_000);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
     transcriptFor(PHANTOM, `${SUBAGENT_STOP_RECORD}\n`, 1_000);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
     transcriptFor(PHANTOM, `${SUBAGENT_STOP_RECORD}\n${ASSISTANT_RECORD}\n`, OLD);
-    expect(active()).toMatchObject({ anyActiveForGraph: true });
+    expect(active()).toBe("held");
   });
 
   it("frees a session wedged by two interrupted spawns and a NUL-damaged line of a stopped agent", () => {
@@ -376,7 +412,7 @@ describe("the ledger ignores and removes dead roster entries", () => {
       { agentId: REAL, agentType: "silent-failure-hunter" },
       { agentId: STOPPED, agentType: "comment-analyzer" },
     ]);
-    expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+    expect(active()).toBe("quiescent");
   });
 
   it("removes a NUL-damaged line by its agent's id and writes the survivors back clean", async () => {

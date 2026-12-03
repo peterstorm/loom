@@ -190,9 +190,9 @@ export function classifyImplementationWindow(
   }
   // Only a reservation whose agent is proven gone is dispatchable again
   // (ADR-0123); without an observation every reservation stays active.
-  const reservations: ReadonlyMap<string, ReservationLiveness> = observation?.kind === "observed"
-    ? reservationLivenessByTask(graph, observation.graph, observation.observedAtMs)
-    : new Map();
+  const reservations: ReadonlyMap<string, ReservationLiveness> = observation === undefined
+    ? new Map()
+    : reservationLivenessByTask(graph, observation);
   const reclaimable = reclaimableFrom(graph, reservations);
   const active = outstanding.filter((task) => !reclaimable.has(task.id) && holdsReservation(task));
   const activeIds = Object.freeze(active.map((task) => task.id));
