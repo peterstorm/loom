@@ -76,6 +76,10 @@ _Avoid_: Write permit, edit allowance, blanket phase write, Scoped Write Grant (
 The Pi-only transport for one interactive phase Agent: the parent relays the child's questions to its own dialogs and returns exactly correlated answers, keeping the same child process and Agent turn. Headless Agents stay on the normal subagent transport.
 _Avoid_: Question-file fallback, parent interview, interactive subagent (that is the tool surface, not the transport contract)
 
+**Declared Working Directory**:
+A working directory a caller or harness names rather than the engine: a spawn's `cwd` (on Pi the item's, then the batch's, then the session's), `CLAUDE_PROJECT_DIR`, or the working directory the harness started the engine in. It is resolved to its real path once, before any TaskGraph is located from it, so a symlink in it is accepted while every engine-owned component below it stays under the no-follow rule. Resolving it and locating its TaskGraph is one step every stage shares, so one directory names one TaskGraph throughout. One that cannot be resolved, or whose repository Git cannot observe, is refused by name, never used as spelled (ADR-0116). A path supplied against the resolved base (a marker's context path, a Task's declared file, an Agent's write evidence at settlement and at stop) is re-spelled onto it before it is compared with it, so a symlinked spelling of the base names the same files, while a `..` escape or a symlink below the base is still refused. A prefix whose resolution fails for any reason but absence is refused by name, never read as outside the base; only at stop, where the question is which repository files changed, is a write whose prefix provably resolves to nothing (a symlink loop) set aside as outside, while one that might still name the base makes the changed files unavailable. Every reader that compares a repository path with its root takes the resolved base itself, so the root is resolved once, by the outermost shell, and never again.
+_Avoid_: Spawn cwd (alone, when the resolution is meant), project dir, base (that is any resolved base, including engine-configured ones)
+
 **Orchestrated Repository**:
 The repository that owns a live State File: the root of the Git working tree holding it. The direct-edit guard protects this repository and Loom's own protected directories; a write whose every target lies outside both (another worktree, a scratchpad) is allowed, and a target that cannot be resolved stays guarded.
 _Avoid_: Project dir, cwd, checkout (when the guard's scope is meant)
@@ -83,6 +87,14 @@ _Avoid_: Project dir, cwd, checkout (when the guard's scope is meant)
 **Inline-Program Stdin Inheritance**:
 The case the state-file guard treats specially: an interpreter's inline program inherits the command's standard input, so when that program itself reads and executes its input, a heredoc body is a script and is judged as command text. When the inline program names its own source or only reads data, the body is data.
 _Avoid_: Nested interpreter, double interpreter, inner shell
+
+**Word Part**:
+One piece of a word as the Bash guards judge it once its substitutions are replaced: literal text the guard read from the command line, or a tag for text it did not read — a substitution's opaque output (unknown at guard time) or a known heredoc word (a static operand whose text the guard reads from the body). Tags are written and read only through `core/shell-word-parts.ts` (ADR-0117); no stage spells one as text. A literal part never holds a tag character; text from outside the codec (the command line, operator configuration such as `LOOM_SUBAGENT_DIR`) is read into parts, so a tag character it holds is its tag. What a tag means to a guard (it stands in like `*`, may produce a leading `.`, is completed at runtime, splices as what a substitution prints) is the codec's table's answer (`tagMeaning`), never a comparison of the tag's name; each tag renders as exactly one code unit, so a line's two substitution views stay aligned.
+_Avoid_: Placeholder (the state guard's part list for one substitution), sentinel, marker
+
+**Directory Move**:
+What one simple command does to the directory its line's relative paths resolve in, as both Bash guards read it through `core/shell-directory-moves.ts` (ADR-0120): it stays; it moves the shell to a target with one static spelling; it moves the shell somewhere the guard cannot place (unknown, never a guess); or it launches a command in a launcher's directory (`env -C`, `sudo -D`), where the shell stays and only the launched command runs in the target, which may itself be unplaced. A move of the shell is made by the builtin (`cd`, `pushd`, `popd`), by the directory stack alone (`pushd -n`), or indirectly (`eval` of one move, `time`). A move is read from the words as written (`writtenMove`), then placed with what the guard knows (`placedMove`). Each guard judges a segment paired with its own move (`SegmentMove`), never looked up by the segment's text. Where a move leads from where the shell is (the search path, separators, subshells) is each guard's own judgment.
+_Avoid_: cd target, directory change (as the type's name), chdir
 
 ### Pi session bookkeeping
 
@@ -146,7 +158,10 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - A spawn batch gets exactly one **Spawn Admission** decision
 - A Pi child holds at most one **Write Grant**; a read-only Agent holds none
 - An interactive Pi phase Agent runs through the **Interactive Phase Transport**; every headless role does not
+- A **Declared Working Directory** is resolved once, and the TaskGraph governing it is located from that resolution
 - A live State File has exactly one **Orchestrated Repository**
+- A substitution's output stands in a guarded word as exactly one tagged **Word Part**
+- Each simple command of a guarded line makes exactly one **Directory Move**, and both Bash guards read the same one
 - A Pi spawn batch has exactly one **Spawn Claims Ledger**; an **Orphaned Spawn Claim** belongs to none
 - A session's TaskGraph pointer has one **Session TaskGraph Pointer Lease Registry** with one lease per binder
 - A session and review root have at most one current run in the **Trusted Review Witness Aggregate**

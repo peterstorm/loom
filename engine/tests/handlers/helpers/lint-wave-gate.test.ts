@@ -133,6 +133,47 @@ describe("resolveLintTargets", () => {
     }
   });
 
+  it("re-spells an absolute target named through a symlink to the root onto the root (ADR-0116)", () => {
+    // The root is resolved physically; a declared file may still spell the
+    // repository through a symlink (macOS `/var/…`, a symlinked `~/dev`).
+    const root = canonicalTempDir("loom-lint-respell-");
+    const aliasParent = canonicalTempDir("loom-lint-respell-alias-");
+    try {
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "src", "a.ts"), "export {};\n");
+      symlinkSync(root, join(aliasParent, "repo"));
+      expect(resolveLintTargets(root, [join(aliasParent, "repo", "src", "a.ts")])).toEqual([join(root, "src", "a.ts")]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(aliasParent, { recursive: true, force: true });
+    }
+  });
+
+  it("re-spells a declared directory named through a symlink to the root before listing its leaves", () => {
+    const root = canonicalTempDir("loom-lint-respell-directory-");
+    const aliasParent = canonicalTempDir("loom-lint-respell-directory-alias-");
+    try {
+      mkdirSync(join(root, "calibration", "pilot"), { recursive: true });
+      writeFileSync(join(root, "calibration", "pilot", "a.ts"), "export {};\n");
+      writeFileSync(join(root, "calibration", "pilot", "b.ts"), "export {};\n");
+      symlinkSync(root, join(aliasParent, "repo"));
+      const listed: Array<readonly [string, string]> = [];
+      const recordingLeaves = (base: string, directory: string): readonly string[] => {
+        listed.push([base, directory]);
+        return ["calibration/pilot/a.ts", "calibration/pilot/b.ts"];
+      };
+
+      expect(resolveLintTargets(root, [join(aliasParent, "repo", "calibration", "pilot")], recordingLeaves)).toEqual([
+        join(root, "calibration", "pilot", "a.ts"),
+        join(root, "calibration", "pilot", "b.ts"),
+      ]);
+      expect(listed).toEqual([[root, "calibration/pilot"]]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(aliasParent, { recursive: true, force: true });
+    }
+  });
+
   it("rejects external and symlink-traversing transcript paths before lint reads", () => {
     const root = canonicalTempDir("loom-lint-root-");
     const outside = canonicalTempDir("loom-lint-outside-");

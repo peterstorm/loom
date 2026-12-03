@@ -23,6 +23,7 @@ import {
   readTestReport,
   readTestReportText,
   readTestRunSummary,
+  reportedTestcases,
   reportCounts,
   reconcileFileResults,
   type TestFileResult,
@@ -228,6 +229,27 @@ describe("Vitest JSON per-file projection", () => {
       { total: 4, passed: 1, failed: 0 },
     ));
     expect(summary?.files).toEqual(recorded([result("/repo/tests/a.test.ts", 4, 0, false, 3)]));
+  });
+
+  it("keeps each assertion as a testcase named by its fullName, and a file that failed to load as a collection error (ADR-0118)", () => {
+    const named = (status: string, fullName: string) => ({ ...assertion(status), fullName });
+    const read = readTestReportText(report([
+      { name: "/repo/tests/broken.test.ts", status: "failed", assertionResults: [], message: "Cannot find module" },
+      { name: "/repo/tests/b.test.ts", status: "failed", assertionResults: [named("passed", "b routes"), named("skipped", "b later"), named("failed", "b breaks")] },
+    ]));
+    expect(reportedTestcases(read)).toEqual([
+      expect.objectContaining({ file: "/repo/tests/broken.test.ts", kind: "collection-error" }),
+      { file: "/repo/tests/b.test.ts", classname: "", kind: "test", name: "b routes", outcome: "passed" },
+      { file: "/repo/tests/b.test.ts", classname: "", kind: "test", name: "b later", outcome: "skipped" },
+      expect.objectContaining({ file: "/repo/tests/b.test.ts", kind: "test", name: "b breaks", outcome: "failed" }),
+    ]);
+  });
+
+  it("names no testcases when an assertion carries no fullName, and none for what is no report", () => {
+    expect(reportedTestcases(readTestReportText(report([
+      { name: "/repo/tests/a.test.ts", status: "passed", assertionResults: [assertion("passed")] },
+    ], { total: 1, passed: 1, failed: 0 })))).toBeNull();
+    expect(reportedTestcases(readTestReportText("not a report"))).toBeNull();
   });
 
   it("FR-004: a report without testResults keeps its summary with per-file results unrecorded", () => {

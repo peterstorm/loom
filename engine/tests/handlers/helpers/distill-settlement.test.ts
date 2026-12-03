@@ -48,8 +48,9 @@ import {
 import { value } from "../../fixtures/parse-result";
 import { protectedGraphFixture, siblingTaskFixture, taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
+import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
 
-const ROOT = "/fixture";
+const ROOT = fakeResolvedBase("/fixture");
 const SCOPE = ["src/a.ts", "src/b.ts"] as const;
 const OUTSIDE = "docs/notes.md";
 

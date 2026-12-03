@@ -10,7 +10,9 @@ import { describe, expect, it } from "vitest";
 import { isReadOnlySubcommandInvocation } from "../../src/core/shell-command-head";
 import { literalSpelling, staticSpelling } from "../../src/core/shell-match-views";
 import { isReadOnlyGhInvocation } from "../../src/core/read-only-gh";
+import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts } from "../../src/core/shell-word-parts";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
+import { KNOWN, OPAQUE } from "../fixtures/word-tags";
 
 describe("read-only git and gh invocations that mention guarded state", () => {
   it.each([
@@ -68,6 +70,11 @@ describe("git and gh forms that write a file or run a program stay blocked", () 
   });
 });
 
+/** The state guard's placeholders for a substitution whose body names guarded
+ *  state: the guarded class as literal text, then the substitution's output. */
+const GUARDED_OPAQUE = renderWordParts([...wordParts("active_task_graph_"), OPAQUE_PART]);
+const GUARDED_KNOWN = renderWordParts([...wordParts("active_task_graph_"), KNOWN_WORD_PART]);
+
 describe("staticSpelling", () => {
   it.each<[string, string | null]>([
     ["plain", "plain"],
@@ -79,8 +86,14 @@ describe("staticSpelling", () => {
     ["$HOME", null],
     ["{a,b}", null],
     ["*.ts", null],
-    ["active_task_graph__subst__", null],
-    ["∗", null],
+    [GUARDED_OPAQUE, null],
+    [OPAQUE, null],
+    // A known word is one static operand; its tag is its spelling.
+    [GUARDED_KNOWN, GUARDED_KNOWN],
+    [KNOWN, KNOWN],
+    // loom#286: the words the placeholders were once spelled with are literal text.
+    ["active_task_graph__subst__", "active_task_graph__subst__"],
+    ["known_heredoc_text", "known_heredoc_text"],
   ])("reads %s as %s", (word, literal) => {
     expect(staticSpelling(word)).toBe(literal);
   });
@@ -152,9 +165,13 @@ describe("literalSpelling", () => {
     ["~/x", null],
     ["'open", null],
     ['"open', null],
-    ["∗", null],
-    ["active_task_graph__subst__", null],
-    ['"known_heredoc_text"', null],
+    [OPAQUE, null],
+    [GUARDED_OPAQUE, null],
+    [`"${KNOWN}"`, null],
+    [GUARDED_KNOWN, null],
+    // loom#286: the words the placeholders were once spelled with are literal text.
+    ["active_task_graph__subst__", "active_task_graph__subst__"],
+    ['"known_heredoc_text"', "known_heredoc_text"],
   ])("reads %s as %s", (word, literal) => {
     expect(literalSpelling(word)).toBe(literal);
   });

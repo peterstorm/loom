@@ -6,6 +6,8 @@ export type SegmentOp = "&&" | "||" | ";" | "|" | "&";
 /** A simple-command segment and the operator that preceded it. */
 export type CommandSegment = Readonly<{
   text: string;
+  /** Where `text` starts in the command it was cut from. */
+  start: number;
   opBefore: SegmentOp | null;
 }>;
 
@@ -24,13 +26,13 @@ export function splitCommandSegmentsWithOps(command: string): readonly CommandSe
     const { operator } = read;
     if (operator === null) return CONTINUE;
     if (operator.separator !== null) {
-      segments.push({ text: command.slice(start, index), opBefore: pendingOp });
+      segments.push({ text: command.slice(start, index), start, opBefore: pendingOp });
       pendingOp = operator.separator;
       start = index + operator.width;
     }
     return skip(index + operator.width);
   });
-  segments.push({ text: command.slice(start), opBefore: pendingOp });
+  segments.push({ text: command.slice(start), start, opBefore: pendingOp });
   return segments;
 }
 

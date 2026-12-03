@@ -31,7 +31,7 @@ import { parseCanonicalRepositoryRoot } from "../../../src/utils/workspace-diges
 import { contract, frozenPaths, surface, task } from "../../fixtures/contract-status-fixtures";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { inMemoryBlockCounters } from "../../fixtures/stop-check-block-counters";
-import { observedRun, parsedRun } from "../../fixtures/stop-check-runners";
+import { observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../../fixtures/stop-check-runners";
 import { TASK_RECORD_CHECK_OFF } from "../../../src/core/task-record";
 
 const SURFACE = surface("payload");
@@ -177,6 +177,7 @@ function ports(reportBytes: Uint8Array | null, overrides: Partial<StopCheckShell
     readReport: () => reportBytes ?? new Uint8Array(),
     blocks: counters,
     pathExists: () => true,
+    spellWrite: SPELL_WRITES_AS_GIVEN,
     now: () => Date.now(),
     ...overrides,
   };

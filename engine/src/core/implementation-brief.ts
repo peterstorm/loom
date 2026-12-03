@@ -1104,8 +1104,17 @@ function engineRunSection(
       "the tests did: read the summary line above the receipt for the result.",
     "Your own test commands (`npx vitest`, `npm test`, `mvn test`, ...) still run and still show you results, but settlement never counts " +
       "them: a Task whose only runs are its own commands fails its test evidence.",
+    ...(taskVerificationPolicy(task).newTests.kind === "required" ? [BASELINE_ARM_NOTE] : []),
   ].join("\n");
 }
+
+/** What a Task owing new tests needs to know of the baseline arm (ADR-0118). */
+const BASELINE_ARM_NOTE =
+  "When this call passes a test file that existed at your Task's start SHA and that you changed, it runs that file once more at its " +
+  "start-SHA bytes, in an isolated copy of the repository, so it can take about twice as long. Settlement counts as new the testcases the " +
+  "runner executed beyond that baseline run, up to how many more testcases it ran: a test counts when the runner ran it, whatever declares " +
+  "it, and a test it skipped or never collected, or one that only renames or replaces another, does not. Run it after your last edit to " +
+  "the file, so that run is the one settlement reads.";
 
 /**
  * Render one Task's implementation brief, or refuse with the exact reason the

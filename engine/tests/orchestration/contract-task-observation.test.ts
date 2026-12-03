@@ -132,7 +132,7 @@ describe("observeContractTask", () => {
     const repo = skeletonRepo();
     const graph = graphOf(repo);
     expect(observeContractTask(join(repo.root, "no-such-root"), graph, taskOf(graph, "T1")))
-      .toMatchObject({ ok: false, error: expect.stringContaining("cannot resolve the repository root") });
+      .toMatchObject({ ok: false, error: expect.stringContaining("the repository root") });
   });
 });
 

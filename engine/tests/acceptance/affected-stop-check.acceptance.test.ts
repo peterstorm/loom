@@ -64,6 +64,7 @@ import {
   observedRun,
   parsedRun,
 } from "../fixtures/stop-check-runners";
+import { PRODUCTION_STOP_CHECK_PORTS } from "../../src/handlers/subagent-stop/acceptance-stop-check";
 import { contract, frozenPaths, stateFileJson, surface, task, writeStateFile } from "../fixtures/contract-status-fixtures";
 
 type Ports = StopChecksPorts<CanonicalRepositoryRoot, CompletionCheckRunnerResult>;
@@ -323,6 +324,7 @@ function fakePorts(at: Project, options: FakeOptions = {}) {
     },
     blocks: blocks.counters,
     pathExists: (root, path) => existsSync(join(root, path)),
+    spellWrite: PRODUCTION_STOP_CHECK_PORTS.spellWrite,
     now: () => clock.ms,
   };
   return { ports, launches, reads, locks, counters: blocks.counts, clock, startedAtMs };

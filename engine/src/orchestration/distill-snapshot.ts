@@ -62,6 +62,7 @@ import { GIT_PROBE_OUTPUT_LIMIT, spawnGit, type SpawnGitRun } from "../utils/git
 import { worktreeVisibleLeafPaths } from "../utils/git-leaves";
 import { describeGitOutcome, gitCleanNegative, gitExitedWith, gitStdoutText } from "../utils/git-spawn-outcome";
 import { inspectRepositoryPath } from "../utils/repository-path";
+import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 
 type Outcome<T> = DomainResult<T, DistillSnapshotFailure>;
 
@@ -141,7 +142,7 @@ function leafAt(root: string, path: string): WorktreeSnapshotLeaf | null {
  * declared-artifact baseline hashes a directory by); an index entry the
  * worktree no longer holds has no bytes and contributes nothing.
  */
-function scopeLeaves(root: string, scopePath: string): Outcome<readonly WorktreeSnapshotLeaf[]> {
+function scopeLeaves(root: ResolvedBaseDirectory, scopePath: string): Outcome<readonly WorktreeSnapshotLeaf[]> {
   return atScopePath(scopePath, () => {
     const inspected = inspectRepositoryPath(root, scopePath, SCOPE_LABEL, { allowLeafSymlink: true });
     if (!inspected.exists) return ok([]);
@@ -184,7 +185,7 @@ function writeTree(root: string, entries: readonly DistillSnapshotEntry[]): Outc
   }
 }
 
-function capture(root: string, authorityDigest: string, scope: readonly string[]): DistillSnapshotResult {
+function capture(root: ResolvedBaseDirectory, authorityDigest: string, scope: readonly string[]): DistillSnapshotResult {
   const ref = distillSnapshotRef(authorityDigest);
   const leaves = allOf(scope.map((scopePath) => scopeLeaves(root, scopePath)));
   if (!leaves.ok) return leaves;
@@ -285,7 +286,7 @@ function writeEntry(root: string, entry: DistillSnapshotEntry, bytes: Buffer): v
 }
 
 /** Make one scope path what the snapshot holds: remove what it lacks, write back what it has. */
-function restoreScopePath(root: string, rawScopePath: string, tree: readonly DistillSnapshotEntry[]): Outcome<null> {
+function restoreScopePath(root: ResolvedBaseDirectory, rawScopePath: string, tree: readonly DistillSnapshotEntry[]): Outcome<null> {
   return atScopePath(rawScopePath, () => {
     const inspected = inspectRepositoryPath(root, rawScopePath, SCOPE_LABEL, { allowLeafSymlink: true });
     const scopePath = inspected.relative;
@@ -304,7 +305,7 @@ function restoreScopePath(root: string, rawScopePath: string, tree: readonly Dis
   });
 }
 
-function restore(root: string, authorityDigest: string, scope: readonly string[]): DistillSnapshotResult {
+function restore(root: ResolvedBaseDirectory, authorityDigest: string, scope: readonly string[]): DistillSnapshotResult {
   const ref = distillSnapshotRef(authorityDigest);
   const tree = snapshotTree(root, ref);
   if (!tree.ok) return tree;
@@ -316,7 +317,7 @@ function restore(root: string, authorityDigest: string, scope: readonly string[]
 // Discard
 // ---------------------------------------------------------------------------
 
-function discard(root: string, authorityDigest: string): DistillSnapshotResult {
+function discard(root: ResolvedBaseDirectory, authorityDigest: string): DistillSnapshotResult {
   const ref = distillSnapshotRef(authorityDigest);
   // Deleting a ref that does not exist exits 0, so a repeated discard is no failure.
   const deleted = git(root, "update-ref", [...NO_HOOKS, "update-ref", "-d", ref]);
@@ -328,10 +329,10 @@ function discard(root: string, authorityDigest: string): DistillSnapshotResult {
  * cannot be forgotten is a leftover ref: it is noted on stderr and never
  * refuses or fails the registration or settlement that let it go.
  */
-export function discardDistillSnapshots(
-  root: string,
+export function discardDistillSnapshots<Root extends string>(
+  root: Root,
   authorityDigests: readonly string[],
-  snapshots: DistillSnapshotPort,
+  snapshots: DistillSnapshotPort<Root>,
 ): void {
   for (const authorityDigest of authorityDigests) {
     const discarded = snapshots.discard(root, authorityDigest);
@@ -342,4 +343,4 @@ export function discardDistillSnapshots(
 }
 
 /** The production Distill Snapshot store: this repository's own object store and refs. */
-export const gitDistillSnapshots: DistillSnapshotPort = Object.freeze({ capture, restore, discard });
+export const gitDistillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = Object.freeze({ capture, restore, discard });

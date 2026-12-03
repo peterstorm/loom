@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import fc from "fast-check";
@@ -70,6 +70,24 @@ describe("reviewed workspace shell observation", () => {
       const restored = file.kind === "text" ? Buffer.from(file.content, "utf8") : Buffer.from(file.contentBase64, "base64");
       expect(restored).toEqual(Buffer.from(bytes));
     }), { seed: 9021, numRuns: 100 });
+  });
+
+  it("observes a declared path spelled through a symlink to the root as the same repository file (ADR-0116)", () => {
+    const root = canonicalTempDir("loom-reviewed-workspace-respell-");
+    const aliasParent = canonicalTempDir("loom-reviewed-workspace-alias-");
+    roots.push(root, aliasParent);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n");
+    symlinkSync(root, join(aliasParent, "repo"));
+    const task = taskFixture({ id: "T1", description: "snapshot", agent: "code-implementer-agent", wave: 1,
+      status: "implemented", depends_on: [], file_list: [join(aliasParent, "repo", "src", "a.ts")], files_modified: ["src/a.ts"] });
+
+    const [observed] = observeReviewedWorkspace([task], root);
+
+    expect(observed!.scope).toEqual(["src/a.ts"]);
+    expect(waveFrozenSource(observed!).files).toEqual([
+      expect.objectContaining({ path: "src/a.ts", kind: "text", content: "export const a = 1;\n" }),
+    ]);
   });
 
   it("owns copied bytes so later buffer mutation cannot rewrite an issued snapshot", () => {

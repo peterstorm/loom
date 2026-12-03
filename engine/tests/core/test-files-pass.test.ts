@@ -30,6 +30,8 @@ import { AGENT_COMMAND_EVIDENCE, type TestEvidencePolicy } from "../../src/core/
 import {
   describeTestFilesPassGap,
   judgeTestFilesPass,
+  passingTestFilesRun,
+  passingTestFilesRuns,
   testFilesPassFailureKind,
   type JudgedTestFilesPassGap,
   type TestFilesPassGap,
@@ -270,6 +272,20 @@ describe("judgeTestFilesPass", () => {
       const observation = judge(steps.map(render));
       expect(observation.kind === "passed" ? "passed" : observation.gap.kind).toBe(expected(steps));
     }), { numRuns: 500 });
+  });
+});
+
+describe("passingTestFilesRuns: every run the judge would accept (ADR-0118)", () => {
+  it("lists each passing run after the last write, in ledger order, the first being passingTestFilesRun's", () => {
+    const events = [green(), write(`${ROOT}/${TEST_A}`), run([failing(TEST_A), passing(TEST_B)]), green({ command: "a" }), green({ command: "b" })];
+    const runs = passingTestFilesRuns(events, SCOPE_FILES, ROOT, AGENT_COMMAND_EVIDENCE);
+    expect(runs.map(({ ref }) => ref)).toEqual([runRef(3, "a"), runRef(4, "b")]);
+    expect(passingTestFilesRun(events, SCOPE_FILES, ROOT, AGENT_COMMAND_EVIDENCE)?.ref).toEqual(runs[0]?.ref);
+  });
+
+  it("lists none the policy does not admit", () => {
+    expect(passingTestFilesRuns([green()], SCOPE_FILES, ROOT, ENGINE_POLICY)).toEqual([]);
+    expect(passingTestFilesRuns([green({ origin: ENGINE_ORIGIN })], SCOPE_FILES, ROOT, ENGINE_POLICY)).toHaveLength(1);
   });
 });
 

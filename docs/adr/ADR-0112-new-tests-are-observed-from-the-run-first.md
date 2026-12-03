@@ -1,7 +1,9 @@
 # ADR-0112: New tests are observed from the run first
 
 ## Status
-Accepted (2026-12-01).
+Accepted (2026-12-01). Amended by [ADR-0118](ADR-0118-a-modified-test-file-is-decided-by-comparing-its-run-with-its-baseline-run.md)
+(2026-12-02): a test file that existed at the Task's baseline is decided by comparing its trusted run with a run of its
+baseline bytes, and falls back to source text only where no run compared it.
 
 ## Context
 A Task whose Verification Policy requires new tests owes the `new-tests` Proof Obligation. Settlement decided

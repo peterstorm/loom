@@ -20,10 +20,9 @@ import type { UnresolvedSkeletonBinding } from "../core/skeleton/status";
 import type { ExportBinding, FrozenSurface, PathObservation } from "../core/skeleton/types";
 import type { Task, TaskGraph } from "../types";
 import { observeFrozenSurface, typedContract, type TypedContract } from "./frozen-surface-observation";
-import { resolveBaseDirectory } from "../utils/no-follow-fs";
+import { resolveNamedBaseDirectory } from "../utils/no-follow-fs";
 import { readRepositoryLeafNoFollow } from "./repository-leaf";
 import { canonicalContractSkeletons } from "./skeleton-refresh";
-import { describeCause } from "../utils/describe-cause";
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -63,12 +62,9 @@ export function observeSkeletonPaths(
   paths: readonly string[],
   canonicalSha256: (path: string) => string | null,
 ): DomainResult<ObservedSkeletonPaths, string> {
-  let realRoot: string;
-  try {
-    realRoot = resolveBaseDirectory(root);
-  } catch (error) {
-    return { ok: false, error: `cannot resolve the repository root ${root}: ${describeCause(error)}` };
-  }
+  const resolved = resolveNamedBaseDirectory(root, "the repository root");
+  if (!resolved.ok) return { ok: false, error: resolved.error.reason };
+  const realRoot = resolved.value;
   const observed = [...new Set(paths)].map((path) => [path, observePath(realRoot, path, canonicalSha256(path))] as const);
   return {
     ok: true,

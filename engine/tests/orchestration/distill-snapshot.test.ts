@@ -24,6 +24,7 @@ import { distillSnapshotRef } from "../../src/core/distill-task";
 import { gitDistillSnapshots } from "../../src/orchestration/distill-snapshot";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { git, gitResult, write } from "../fixtures/git-repository";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -35,7 +36,7 @@ const OTHER_DIGEST = "b".repeat(64);
 const REF = distillSnapshotRef(DIGEST);
 
 /** A committed repository holding `files`, with `.gitignore` ignoring `ignored/` and `*.log`. */
-function repository(files: Readonly<Record<string, string>>): string {
+function repository(files: Readonly<Record<string, string>>): ResolvedBaseDirectory {
   const root = canonicalTempDir("loom-distill-snapshot-");
   roots.push(root);
   git(root, ["init", "--quiet"]);

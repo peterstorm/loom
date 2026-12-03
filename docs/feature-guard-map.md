@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
-| `engine/` | The engine: 652 src files / ~179.5k lines TS; `engine/tests/` holds 1001 TS files / ~278.2k lines (fixtures and helpers included), of which 876 test files are executed (852 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 40 modules / 13.7k lines | — |
+| `engine/` | The engine: 658 src files / ~182.3k lines TS; `engine/tests/` holds 1023 TS files / ~283.3k lines (fixtures and helpers included), of which 891 test files are executed (867 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 40 modules / 13.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 144 docs incl. **115 ADRs** (index test-enforced) | — |
+| `docs/` | 148 docs incl. **119 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -180,7 +180,7 @@ All five are fail-closed. Active only while a State File exists.
 | Gate | Mechanism | Why it exists |
 |---|---|---|
 | `validate-phase-order` | Phase sequencing: refuses a phase agent whose prerequisite phase is incomplete; refuses decompose until the plan design review is accepted for the **plan's current bytes** (digest via the `ArtifactProbe.sha256` port) or skipped | Order is authority: a phase completed out of order forges every later artifact's premise |
-| `validate-task-execution` | Refuses a duplicate spawn of an issued request (ADR-0119), expands the implementation brief marker, checks Wave order + dependency order + path ownership, reclaims only policy-eligible reservations, writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
+| `validate-task-execution` | Expands the implementation brief marker, checks Wave order + dependency order + path ownership, reclaims only policy-eligible reservations, writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
 | `validate-template-substitution` | Refuses a parent-assembled prompt still holding an unfilled **Loom template variable**: a `{name}` whose name one of `commands/templates/*.md` declares (`LOOM_TEMPLATE_VARIABLES` in `engine/src/core/validate-template-substitution.ts`, pinned to that corpus by a test). Any other `{word}` (a key pattern `ab:outcome:{incidentId}`, a URL or path template, JSX) is the prompt's own text. A brief marker is judged as the request: the marker must render, and the engine-rendered brief is not re-judged, because the renderer proved its template filled before splicing in protected Task, plan, Spec and rule text. In `validate-task-execution`'s veto composition this gate therefore receives the request, not the expanded brief; on Pi the admission is told which tasks are briefs it just rendered. Operator notes, the parent's only text in a brief, are checked at parse | An unsubstituted variable means the parent skipped protocol assembly — the child would act on a half-specified prompt. Protected text the engine rendered is not a variable anyone forgot to fill, and refusing it made the Task undispatchable, since protected plan context has no operator edit path |
 | `validate-agent-model` | Model must match the Agent's LLM Profile | Model choice is policy, not improvisation; also blocks silently inheriting the (expensive) orchestrator model |
 | `validate-agent-skill` | Prompt must name the agent's required Skill | Skill preload is part of the agent's contract |
@@ -192,37 +192,6 @@ it, and returns it as the call's `updatedInput`. Sibling gates expand the marker
 themselves, because hooks on one matcher see only the original input. *Why:* the
 parent model never authors the Task's prompt — the engine does, from protected state,
 so scope and duties cannot drift between what was authorized and what the child reads.
-
-**One child per issued request attempt (loom#258, ADR-0119).** The run directory's
-correlator write, the one seam both harnesses register a child through, claims
-`transcripts/<slot>/attempt-<n>.spawned` under the slot's capture lock, and refuses
-any other child of a live, captured or terminally rejected attempt; the same child
-seen again (a foreground Claude spawn's SubagentStop then PostToolUse) is a
-re-observation. Read-only checks make the same judgment through `judgeSpawn` first,
-and refuse a spawn whose attempt cannot be read: `validate-task-execution` before any
-veto or reservation (blocking, too, when the issuing run cannot be resolved for any
-reason other than "no run issued it"), Pi's `recordPiSpawnCorrelators` before any
-correlator is written. A Pi admission that rolls back before dispatch, or a launcher
-that proves it refused before the Task prompt, withdraws its claim; on both harnesses
-a child whose capture fails retriably withdraws it too, so resume's re-spawn of the
-uncaptured request is admitted. A withdrawn claim is kept until that re-spawn
-replaces it, and capture accepts only the claim's child: the withdrawn child's late
-result is refused as `superseded-child` and writes no tombstone. *Why:* one Wave
-reviewer request was hand-spawned twice across two chunks and both children were
-accepted; a request is spawned once, a retry is a new request id, and one child
-answers each attempt.
-
-**The review request marker (engine side, loom#258).** A run-issued request's task
-may travel as `LOOM_REVIEW_REQUEST: <request-id>`: `emitRunAction` prints it in place
-of the text under a parent harness whose spawn boundary expands it, and
-`expandReviewRequest` recomposes the text from the run with the function that issued
-it, refusing a malformed marker, an unknown or ambiguous id, an unreadable request,
-a duplicate, a wrong agent, a retry whose appendix a spawn boundary cannot re-read,
-or an incoherent render. The expanding set, `REVIEW_REQUEST_EXPANDING_HARNESSES`,
-names only parents whose spawn boundary calls the expansion; every other parent
-receives the text. *Why:* the same principle as the brief marker, for review
-requests: the parent model should not author, by copying, a prompt the engine can
-recompose.
 
 **Phase placement by identity (#223).** The phase gate's `detectPhase` used to fall back
 to regexes over the spawn prompt for any agent type it did not know — a general-purpose
@@ -516,7 +485,11 @@ security-hunter). Key mechanics:
   back, is not UTF-8, or changed after the run prints no receipt and refuses, instead of
   becoming a runner-crash red; a run that did not finish (timed out, killed, could not
   start) proves nothing. The run holds the per-repository runner lock the stop checks
-  hold, so a stop check and this run never write the same report at once. *Why it works:*
+  hold, so a stop check and this run never write the same report at once. For a Task that
+  owes new tests, a green run of a test file it modified also runs that file at its
+  `start_sha` bytes in an isolated worktree (the baseline arm, ADR-0118), and the receipt
+  carries both runs' testcase identities, which settlement compares instead of reading the
+  file's source text. *Why it works:*
   the agent keeps semantic judgment (which files to test) while every mechanical authority
   (what runs, where, how long, what report, which receipt) is the engine's — closing the
   agent-writable-report residual of §8.6 at its root for engine-run graphs.
@@ -1025,7 +998,7 @@ per-mechanism *why it works* and *what remains*.
 | Guard | Layer | Fail-closed? | Protects |
 |---|---|---|---|
 | `validate-phase-order` | spawn | crash ⇒ block (exit 2) | phase sequence; decompose vs plan-design gate |
-| `validate-task-execution` | spawn | crash ⇒ block | one child per issued request attempt, wave/dependency order, path ownership, reservations, attempt authority |
+| `validate-task-execution` | spawn | crash ⇒ block | wave/dependency order, path ownership, reservations, attempt authority |
 | `validate-template-substitution` | spawn | crash ⇒ block | prompt completeness |
 | `validate-agent-model` | spawn | crash ⇒ block | model policy |
 | `validate-agent-skill` | spawn | crash ⇒ block | skill preload contract |
@@ -1038,7 +1011,7 @@ per-mechanism *why it works* and *what remains*.
 | `lint-file` | post | blocks on a violation or an engine error (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
 | `mark-subagent-active` | start | records | machine binding, attempt binding |
-| `record-orchestration-spawn` | post | records | correlator ↔ request authority; refuses a second child of one attempt |
+| `record-orchestration-spawn` | post | records | correlator ↔ request authority |
 | `surface-stop-check-notes` | post | records | agent notes reach the orchestrator |
 | `dispatch` (stop) | stop | routes | settlement of every agent kind |
 | `cleanup-*` / sweep | lifecycle | best-effort | stale binding/TTL hygiene |
@@ -1049,7 +1022,7 @@ Plus the **non-hook guards**: StateManager (mode/lock/rename/no-follow/Runtime
 Revision), RunDirHandle (anchoring/exclusivity), effect receipts, capture
 attestations, sandbox contract, coverage-ledger publication refusal, remediation
 exclusions, digest pins, route-reachability gate, emission readiness barrier, write
-grants, claims ledger, request attempt claims, reserved-slot authority, stdin caps, ReDoS wrapper, decay
+grants, claims ledger, reserved-slot authority, stdin caps, ReDoS wrapper, decay
 checks — plus, since the #201–#223 wave: the TaskGraph engine-revision pin, the
 per-repository runner lock, the restart carry plan, and the population-time
 roster-provability checks.
@@ -1058,8 +1031,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **876 executed test files / ~278.2k lines** — 852 under `engine/tests/` (1001 TS files there
-  including fixtures and helpers; core 337 test files, handlers 195, pi 51,
+- **891 executed test files / ~283.3k lines** — 867 under `engine/tests/` (1023 TS files there
+  including fixtures and helpers; core 349 test files, handlers 197, pi 51,
   linter 47, orchestration 41, utils 34, machine 31, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1068,7 +1041,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (115 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (119 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

@@ -14,6 +14,7 @@ import {
 } from "../core/artifact-baseline";
 import { sha256Bytes } from "../core/digest";
 import { changedPaths } from "./git";
+import type { ResolvedBaseDirectory } from "./no-follow-fs";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "./repository-path";
 
 type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
@@ -21,16 +22,19 @@ type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
 /** Git-visible tracked and untracked paths whose worktree/index state differs
  * from HEAD. Ignored files are deliberately outside Loom's review/lint scope.
  * Each source runs on the route `changedPathListing` (utils/git.ts) classifies
- * it for, so no clean filter executes while the paths are named. */
-export function repositoryChangedPaths(root: string): readonly string[] {
-  return Object.freeze([...canonicalRepositoryPaths(root, [
+ * it for, so no clean filter executes while the paths are named. Git answers
+ * relative to the root it ran in, so the one repository-path entry point
+ * parses them against the resolved root without probing any of them. */
+export function repositoryChangedPaths(root: ResolvedBaseDirectory): readonly string[] {
+  const changed = [
     ...changedPaths(root, "worktree"),
     ...changedPaths(root, "index"),
     ...changedPaths(root, "untracked"),
-  ], "repository change baseline")].sort());
+  ];
+  return Object.freeze([...canonicalRepositoryPaths(root, changed, "repository change baseline")].sort());
 }
 
-function snapshotRepositoryArtifact(root: string, artifact: string): ArtifactSnapshot {
+function snapshotRepositoryArtifact(root: ResolvedBaseDirectory, artifact: string): ArtifactSnapshot {
   const inspected = inspectRepositoryPath(root, artifact, "repository change", {
     allowLeafSymlink: true,
   });
@@ -44,7 +48,7 @@ function snapshotRepositoryArtifact(root: string, artifact: string): ArtifactSna
   throw new Error(`repository change must be a file or leaf symlink: ${artifact}`);
 }
 
-function captureRepositoryArtifacts(root: string, artifacts: readonly string[]): RepositoryChangeBaseline {
+function captureRepositoryArtifacts(root: ResolvedBaseDirectory, artifacts: readonly string[]): RepositoryChangeBaseline {
   const captured = REPOSITORY_CHANGE_BASELINE.capture(artifacts,
     (artifact) => snapshotRepositoryArtifact(root, artifact), "repository change baseline");
   if (!captured.ok) throw new Error(captured.errors.join("; "));
@@ -54,7 +58,7 @@ function captureRepositoryArtifacts(root: string, artifacts: readonly string[]):
 /** Compact repository boundary captured before an implementation attempt.
  * Clean tracked paths need no stored hash: if they become dirty, their entry in
  * repositoryChangedPaths is itself proof that this attempt changed them. */
-export function captureRepositoryChangeBaseline(root: string): RepositoryChangeBaseline {
+export function captureRepositoryChangeBaseline(root: ResolvedBaseDirectory): RepositoryChangeBaseline {
   return captureRepositoryArtifacts(root, repositoryChangedPaths(root));
 }
 
@@ -62,7 +66,7 @@ export function captureRepositoryChangeBaseline(root: string): RepositoryChangeB
  * boundary. Symmetric-difference paths became dirty or clean; paths dirty at
  * both observations are compared by exact bytes. */
 export function changedRepositoryArtifactsSince(
-  root: string,
+  root: ResolvedBaseDirectory,
   baseline: readonly DeclaredArtifactBaseline[] | undefined,
 ): readonly string[] {
   if (baseline === undefined) {

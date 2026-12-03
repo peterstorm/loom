@@ -463,6 +463,35 @@ describe("quality-program helper boundaries", () => {
     expect(cli(["helper", "review-packet", "verify", "--packet", packet], "", {}, root).trim()).toBe(id);
   });
 
+  it("scopes a review packet to the repository's own paths when the Task records them through a symlink to it (ADR-0116)", () => {
+    const root = reviewPacketRepository();
+    const alias = join(disposableDirectory(), "checkout");
+    symlinkSync(root, alias);
+    const dir = mkdtempSync(join(root, ".tmp-review-packet-alias-"));
+    cleanup.push(dir);
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf-8" }).trim();
+    const state = join(dir, "state.json");
+    const packet = join(dir, "packet.json");
+    writeReviewPacketTaskGraph(state, {
+      start_sha: head,
+      file_list: ["engine/src/core/model-profiles.ts"],
+      // A tool records the paths it wrote absolute, here through the alias.
+      files_modified: [join(alias, "engine/src/core/model-profiles.ts"), join(alias, "engine/src/types.ts")],
+      review_status: "pending",
+      review_generation: 1,
+      critical_findings: [],
+      advisory_findings: [],
+      refuted_findings: [],
+      resolved_findings: [],
+    });
+    cli(["helper", "review-packet", "create", "--task", "T1", "--output", packet], "", { LOOM_STATE_PATH: state }, root);
+    const written = JSON.parse(readFileSync(packet, "utf-8"));
+    expect(written.declaredPaths).toEqual(["engine/src/core/model-profiles.ts"]);
+    expect(written.modifiedPaths).toEqual(["engine/src/core/model-profiles.ts", "engine/src/types.ts"]);
+    expect(written.artifacts.map((artifact: { path: string }) => artifact.path))
+      .toEqual(["engine/src/core/model-profiles.ts", "engine/src/types.ts"]);
+  });
+
   it.each(["textconv", "external", "clean"] as const)(
     "does not execute a repository-controlled %s diff driver while creating a Review Packet",
     (driver) => {

@@ -45,6 +45,7 @@ import {
 import { gitOutput, worktreeVisibleLeafPaths } from "../../src/utils/git-leaves";
 import { observeWorkspaceDigest } from "../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { withEnvOverlaySync } from "../fixtures/env-overlay";
 import { git, pathspecContract, write } from "../fixtures/git-repository";
 import { value } from "../fixtures/parse-result";
@@ -85,7 +86,7 @@ afterEach(() => {
   for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
+function tempDir(prefix: string): ResolvedBaseDirectory {
   const dir = canonicalTempDir(prefix);
   cleanup.push(dir);
   return dir;
@@ -202,7 +203,7 @@ function withOperatorHome<T>(home: string, run: () => T): T {
 }
 
 /** A repository whose own config names an fsmonitor hook that leaves a marker. */
-function fsmonitorRepository(): Readonly<{ root: string; marker: string }> {
+function fsmonitorRepository(): Readonly<{ root: ResolvedBaseDirectory; marker: string }> {
   const root = tempDir("loom-git-policy-");
   const marker = join(root, "FSMONITOR_EXECUTED");
   git(root, ["init", "--quiet", "--initial-branch=main"]);

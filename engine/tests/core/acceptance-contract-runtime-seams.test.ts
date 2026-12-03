@@ -124,7 +124,7 @@ describe("runtimeSeamGaps reads only code", () => {
 
 describe("observeFrozenDigests", () => {
   it("returns each file's decoded text beside its digest, and refuses a link", () => {
-    const root = canonicalTempDir("loom-seam-observation-");
+    const root: string = canonicalTempDir("loom-seam-observation-");
     try {
       writeFileSync(join(root, "a.test.ts"), "encodeNodeCheckpoint(x)\n");
       symlinkSync(join(root, "a.test.ts"), join(root, "link.test.ts"));

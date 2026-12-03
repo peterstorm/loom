@@ -38,6 +38,7 @@ import {
   type LaunchPin,
   type OwnEngineReason,
 } from "./core/engine-store";
+import { success } from "./core/orchestration-contract/identity";
 import { locateStateFile, stateFileCandidates, type StateFileProbes } from "./core/state-file-location";
 import { engineStore, isMaterialized, refreshLastUse } from "./engine-store-observation";
 
@@ -73,8 +74,12 @@ function nearestGitRoot(directory: string): string | null {
   }
 }
 
-/** The launcher's probes: no Git process, since this runs on every invocation. */
-const LAUNCH_PROBES: StateFileProbes = Object.freeze({ isPresent: mayExist, repositoryRootOf: nearestGitRoot });
+/** The launcher's probes: no Git process, since this runs on every invocation,
+ *  and a walk that cannot fail (`never`). */
+const LAUNCH_PROBES: StateFileProbes<never> = Object.freeze({
+  isPresent: mayExist,
+  repositoryRootOf: (directory: string) => success(nearestGitRoot(directory)),
+});
 
 /**
  * The State File a Claude Code invocation in `cwd` governs, or null: the
@@ -84,7 +89,9 @@ const LAUNCH_PROBES: StateFileProbes = Object.freeze({ isPresent: mayExist, repo
  * the same file. `cli.ts` passes `process.cwd()`, which is already physical.
  */
 export function launchTaskGraphPath(env: Env, cwd: string): string | null {
-  return locateStateFile(cwd, stateFileCandidates(env, "claude"), LAUNCH_PROBES);
+  const located = locateStateFile(cwd, stateFileCandidates(env, "claude"), LAUNCH_PROBES);
+  // The failure side is `never`: the launcher's walk always answers.
+  return located.ok ? located.value : located.error;
 }
 
 /** The pin of the graph at `path`; an unreadable or unparseable graph launches its own engine. */

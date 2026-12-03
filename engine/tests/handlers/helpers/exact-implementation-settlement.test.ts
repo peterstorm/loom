@@ -23,6 +23,10 @@ import {
 import type { TaskGraph, TaskTestResult } from "../../../src/types";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
+import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
+
+// The settlement root the fake repository ports answer; nothing reads it.
+const ROOT = fakeResolvedBase("/fixture");
 
 function authority(reservationId = "shared-exact"): ImplementationAttemptAuthority {
   const parsed = createImplementationAttemptAuthority({
@@ -114,7 +118,7 @@ function ports(
 ): ExactImplementationSettlementPorts {
   return {
     repository: {
-      root: "/fixture",
+      root: ROOT,
       authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
       observeTaskLocal: () => buildTaskLocalByteObservation({
         attemptBaseline: [],
@@ -152,7 +156,7 @@ describe("shared exact implementation settlement shell", () => {
     const observingPorts: ExactImplementationSettlementPorts = {
       ...ports(),
       repository: {
-        root: "/fixture",
+        root: ROOT,
         authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
         observeTaskLocal: (args) => {
           observedSiblingPaths = args.siblingOwnedPaths;
@@ -253,7 +257,7 @@ describe("shared exact implementation settlement shell", () => {
     const unavailablePorts: ExactImplementationSettlementPorts = {
       ...ports(),
       repository: {
-        root: "/fixture",
+        root: ROOT,
         authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
         observeTaskLocal: () => unavailableTaskLocalByteObservation("HEAD drift"),
       },
@@ -268,7 +272,7 @@ describe("shared exact implementation settlement shell", () => {
     const defectPorts: ExactImplementationSettlementPorts = {
       ...ports(),
       repository: {
-        root: "/fixture",
+        root: ROOT,
         authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
         observeTaskLocal: () => { throw new Error("worktree unreadable"); },
       },
