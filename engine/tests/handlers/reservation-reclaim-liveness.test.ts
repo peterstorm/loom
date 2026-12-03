@@ -17,8 +17,15 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
 import type { ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
-import { SILENCE_HORIZON_MS, renderHostIdentity } from "../../src/core/roster-liveness";
+import {
+  SILENCE_HORIZON_MS,
+  describeAgentLiveness,
+  judgeAgentLiveness,
+  renderHostIdentity,
+  type HostIdentity,
+} from "../../src/core/roster-liveness";
 import { currentHostIdentity } from "../../src/machine";
+import type { HostProcessPorts } from "../../src/machine/host-process";
 import { publishImplementationAttemptSidecar } from "../../src/implementation-attempt-sidecar";
 import { observeGraphAgents } from "../../src/graph-agent-observation";
 import { retroFacts } from "../../src/core/retro-facts";
@@ -246,14 +253,48 @@ describe("a Pi entry is judged by its host process (loom#227)", () => {
   const PI_ROW = "call_chatcmpl-7f3a";
   const EXITED_PID = 2 ** 22 + 7; // above Linux's default pid_max: no process holds it
 
-  it("holds an unclaimed reservation while the Pi process that wrote its row runs", async () => {
+  /** This process's identity as a Pi host records it on `platform`, whose `/proc` stat reads as `stat`. */
+  const identityOn = (platform: NodeJS.Platform, stat: () => string): HostIdentity => {
+    const ports: HostProcessPorts = {
+      platform,
+      selfPid: process.pid,
+      signal: () => undefined,
+      readStat: stat,
+      warn: () => undefined,
+    };
+    return currentHostIdentity(ports);
+  };
+  const statUnreadable = (): never => {
+    throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  };
+  const statNeverRead = (): never => {
+    throw new Error("a platform without /proc start times reads no stat");
+  };
+
+  it.each<[string, () => HostIdentity, string]>([
+    ["as this platform records it", () => currentHostIdentity(), ""],
+    ["on a platform without /proc start times (darwin)", () => identityOn("darwin", statNeverRead), ":-"],
+    ["on Linux, its start time unreadable", () => identityOn("linux", statUnreadable), ":?"],
+  ])("holds an unclaimed reservation while the Pi process that wrote its row runs, %s", async (_case, identityOf, marker) => {
+    const identity = identityOf();
+    const column = renderHostIdentity(identity);
+    if (marker !== "") expect(column).toBe(`host:${process.pid}${marker}`);
     writeHeldGraph(45 * MINUTE);
-    roster(PI_SESSION, [`${PI_ROW}\t\t${renderHostIdentity(currentHostIdentity())}`], 45 * MINUTE);
+    roster(PI_SESSION, [`${PI_ROW}\t\t${column}`], 45 * MINUTE);
 
     const outcome = await respawnT1();
 
-    expect(outcome.kind === "block" ? outcome.message : "")
-      .toContain(`unclaimed, but ${PI_ROW} (live (host process ${process.pid} is running)) may be serving it`);
+    // The row's liveness is worded by the one describer, so a host whose start
+    // time was not recorded (darwin, or an unreadable Linux stat) says its pid
+    // reuse is unguarded, and a recorded one does not.
+    const live = describeAgentLiveness(judgeAgentLiveness({
+      kind: "hosted", host: identity, process: { kind: "running" }, silence: { kind: "silent", ms: 0 },
+    }));
+    expect(live.endsWith("cannot be told apart)")).toBe(identity.start.kind === "unrecorded");
+    expect(outcome).toEqual({
+      kind: "block",
+      message: `BLOCKED: Task T1 is already executing: its reservation is held because unclaimed, but ${PI_ROW} (${live}) may be serving it.`,
+    });
   });
 
   it("reclaims it once that Pi process has exited", async () => {
