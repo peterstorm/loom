@@ -7,10 +7,9 @@
 import type { HookHandler } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { amendSpecTrace, type SpecTraceAmendmentOutcome } from "../../core/spec-trace-amendment";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 function outcomeMessage(outcome: SpecTraceAmendmentOutcome): string {
   if (outcome.kind === "unchanged") return "Spec trace already matches the requested ownership; nothing written\n";
@@ -22,7 +21,7 @@ function outcomeMessage(outcome: SpecTraceAmendmentOutcome): string {
 
 const OPERATION = "spec trace amendment";
 
-export function createAmendSpecTraceHandler(subagentActive: SubagentActivity = anyActiveSubagent): HookHandler {
+export function createAmendSpecTraceHandler(subagentActive: SubagentActivity = graphSubagentActivity): HookHandler {
   return async (stdin, args) => {
     if (args.length > 0) return { kind: "error", message: "Usage: helper amend-spec-trace < amendment.json" };
 

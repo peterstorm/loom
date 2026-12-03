@@ -14,7 +14,15 @@
 import { standingDispositions, type AdvisoryDecision } from "./advisory-disposition";
 import { isDistillTask } from "./distill-task";
 import { reopeningNeedsOf } from "./reopen-scope";
+import { recordedReclaimOf, type RecordedReclaim } from "./reclaim-reason";
 import type { Task, TaskAddedEdit, TaskGraph, TaskWithdrawnEdit } from "../types";
+
+/**
+ * One reservation released without its agent's settled SubagentStop, as its
+ * receipt recorded it (ADR-0123): when, and why. A receipt from before reasons
+ * were recorded reads `unrecorded`.
+ */
+export type ReservationReclaim = Readonly<{ observedAt: string; reason: RecordedReclaim }>;
 
 /** Finding counts as review left them on the Task. */
 export type FindingTally = Readonly<{ critical: number; advisory: number; refuted: number }>;
@@ -31,6 +39,8 @@ export type TaskFriction = Readonly<{
   infrastructureBlocks: number;
   /** Every failure kind its receipts named, sorted and distinct. */
   failureKinds: readonly string[];
+  /** Each reclaim of its reservation, in receipt order, with its reason. */
+  reclaims: readonly ReservationReclaim[];
   /** Times an operator reopened it after it was implemented. */
   reopenings: number;
   /** Of those, the reopenings for tests only (ADR-0093). */
@@ -73,6 +83,8 @@ export type WaveFriction = Readonly<{
   escalations: number;
   remediations: number;
   infrastructureBlocks: number;
+  /** The Wave's reservation reclaims, counted by reason; a reason no reclaim had is absent. */
+  reclaimReasons: Readonly<Partial<Record<RecordedReclaim, number>>>;
   findings: FindingTally;
   /** The standing decision on each of the Wave's advisories (ADR-0090), counted by kind. */
   advisoryDispositions: Readonly<Record<AdvisoryDecision, number>>;
@@ -104,6 +116,10 @@ function taskFriction(graph: TaskGraph, task: Task): TaskFriction {
     remediations: transitions("escalation-remediated"),
     infrastructureBlocks: transitions("infrastructure-blocked"),
     failureKinds: freeze(failureKinds),
+    reclaims: freeze(receipts.flatMap((receipt): ReservationReclaim[] => {
+      const reason = recordedReclaimOf(receipt.failureKinds);
+      return reason === null ? [] : [freeze({ observedAt: receipt.observedAt, reason })];
+    })),
     reopenings: count(graph.task_reopening_history, (audit) => audit.reopenedTaskIds.some((id) => id === task.id)),
     testsOnlyReopenings: count(graph.task_reopening_history, (audit) =>
       reopeningNeedsOf(audit) === "tests" && audit.reopenedTaskIds.some((id) => id === task.id)),
@@ -119,6 +135,13 @@ function taskFriction(graph: TaskGraph, task: Task): TaskFriction {
       refuted: (task.refuted_findings ?? []).length,
     }),
   });
+}
+
+/** The reclaims of `tasks`, counted by reason. */
+function reclaimTally(tasks: readonly TaskFriction[]): Readonly<Partial<Record<RecordedReclaim, number>>> {
+  const tally: Partial<Record<RecordedReclaim, number>> = {};
+  for (const { reason } of tasks.flatMap((task) => task.reclaims)) tally[reason] = (tally[reason] ?? 0) + 1;
+  return freeze(tally);
 }
 
 /** Whether a Task recorded anything beyond one clean implementation. */
@@ -179,6 +202,7 @@ export function waveFriction(graph: TaskGraph, wave: number): WaveFriction {
     escalations: sum(all, (task) => task.escalations),
     remediations: sum(all, (task) => task.remediations),
     infrastructureBlocks: sum(all, (task) => task.infrastructureBlocks),
+    reclaimReasons: reclaimTally(all),
     findings: freeze({
       critical: sum(all, (task) => task.findings.critical),
       advisory: sum(all, (task) => task.findings.advisory),

@@ -6,7 +6,7 @@
  * when its call returns. A background spawn's PostToolUse fires at launch,
  * before its stop, so its note arrives with the next Task/Agent result
  * instead. An undelivered sidecar is swept with the other runtime files after
- * `STALE_SUBAGENT_TTL_MS`.
+ * `SILENCE_HORIZON_MS`.
  *
  * The channel carries one more note: a hook the State File refused for an
  * engine-revision mismatch (loom#245) leaves one sidecar per Agent (or one

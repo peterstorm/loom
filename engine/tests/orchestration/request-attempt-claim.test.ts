@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { createRunDirectory, judgeSpawn, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
-import { parseAttemptSpawn, PROSPECTIVE_SPAWN, sameSpawn, type AttemptSpawn } from "../../src/core/request-attempt";
+import { judgeAttemptChild, parseAttemptSpawn, PROSPECTIVE_SPAWN, sameSpawn, type AttemptSpawn } from "../../src/core/request-attempt";
 
 const cleanup: string[] = [];
 
@@ -165,10 +165,39 @@ describe("recordHarnessCorrelator claims the attempt it records", () => {
     expect(outcomes.filter(({ ok }) => ok)).toHaveLength(1);
   });
 
+  it("re-observes an ended child after its re-spawn claimed, and the re-spawn keeps the attempt", async () => {
+    // Property counterexample (CI run 47120991836): the ended child's correlator
+    // is seen again after the re-spawn claimed (a Claude foreground child's
+    // PostToolUse lands after its SubagentStop withdrew a retriable failure).
+    const { handle, request } = await reservedRun();
+    expect((await handle.recordHarnessCorrelator(correlator(request, PI_TWO))).ok).toBe(true);
+    expect((await handle.withdrawAttemptClaim(request, PI_TWO)).ok).toBe(true);
+    expect((await handle.recordHarnessCorrelator(correlator(request, PI_ONE))).ok).toBe(true);
+    const respawned = { ok: true, value: { kind: "live", spawn: PI_ONE } };
+
+    expect(await handle.recordHarnessCorrelator(correlator(request, PI_TWO))).toMatchObject({ ok: true });
+
+    // Seen again, never admitted again: the attempt has one live child, the
+    // ended one answers nothing, and no further child may spawn.
+    expect(handle.readRequestAttempt(request)).toEqual(respawned);
+    expect(judgeAttemptChild({ kind: "live", spawn: PI_ONE }, PI_TWO)).toMatchObject({ kind: "superseded", holder: PI_ONE });
+    expect((await handle.withdrawAttemptClaim(request, PI_TWO)).ok).toBe(false);
+    expect((await handle.recordHarnessCorrelator(correlator(request, CLAUDE_ONE))).ok).toBe(false);
+    expect(judgeSpawn(handle, request, PROSPECTIVE_SPAWN)).toMatchObject({ ok: true, value: { kind: "refused",
+      duplicate: { kind: "live", spawn: PI_ONE } } });
+    expect(handle.readRequestAttempt(request)).toEqual(respawned);
+
+    expect((await handle.rejectCapture(request, "refused")).ok).toBe(true);
+    expect(handle.readRequestAttempt(request)).toMatchObject({ ok: true, value: { kind: "rejected", spawn: PI_ONE } });
+  });
+
   /**
    * Model-based, against the real run directory: however spawns, withdrawals,
    * captures and rejections interleave, a new child is admitted only once the
    * child before it has withdrawn, and only the live holder's withdrawal lands.
+   * A child whose correlator is already recorded is seen again, never spawned
+   * again: its record is idempotent and leaves the attempt exactly as it was,
+   * so a re-spawn's claim survives its ended predecessor's late re-observation.
    */
   it("admits a new child only after the last one withdrew, over any sequence of events", async () => {
     const pool: readonly AttemptSpawn[] = [PI_ONE, PI_TWO, CLAUDE_ONE];
@@ -180,30 +209,39 @@ describe("recordHarnessCorrelator claims the attempt it records", () => {
     );
     await fc.assert(fc.asyncProperty(fc.array(event, { minLength: 1, maxLength: 8 }), async (events) => {
       const { handle, request } = await reservedRun();
+      const correlated: AttemptSpawn[] = [];
       let holder: AttemptSpawn | null = null;
       let open = true;
-      let settled = false;
+      let settled: "captured" | "rejected" | null = null;
       for (const next of events) {
         if (next.kind === "capture") {
-          if ((await handle.captureTranscript(request, [...Buffer.from("RESULT")])).ok) settled = true;
+          if (settled === null && (await handle.captureTranscript(request, [...Buffer.from("RESULT")])).ok) settled = "captured";
         } else if (next.kind === "reject") {
-          if ((await handle.rejectCapture(request, "refused")).ok) settled = true;
+          if (settled === null && (await handle.rejectCapture(request, "refused")).ok) settled = "rejected";
         } else if (next.kind === "withdraw") {
           const withdrawn = await handle.withdrawAttemptClaim(request, next.spawn);
           const holds = holder !== null && sameSpawn(holder, next.spawn);
           // Only another child's live claim is refused; everything else is a no-op or the withdrawal.
-          expect(withdrawn.ok).toBe(settled || open || holds);
-          if (!settled && holds) open = true;
+          expect(withdrawn.ok).toBe(settled !== null || open || holds);
+          if (settled === null && holds) open = true;
+        } else if (correlated.some((seen) => sameSpawn(seen, next.spawn))) {
+          const before = handle.readRequestAttempt(request);
+          expect((await handle.recordHarnessCorrelator(correlator(request, next.spawn))).ok).toBe(true);
+          expect(handle.readRequestAttempt(request)).toEqual(before);
         } else {
           const recorded = await handle.recordHarnessCorrelator(correlator(request, next.spawn));
-          const known = holder !== null && sameSpawn(holder, next.spawn);
-          if (known) continue; // a re-observation, whatever the attempt's state
-          expect(recorded.ok).toBe(open && !settled);
+          expect(recorded.ok).toBe(open && settled === null);
           if (recorded.ok) {
+            correlated.push(next.spawn);
             holder = next.spawn;
             open = false;
           }
         }
+        // The attempt names at most one child, and it is live only while no other child may spawn.
+        const attempt = handle.readRequestAttempt(request);
+        if (settled !== null) expect(attempt).toMatchObject({ ok: true, value: { kind: settled, spawn: holder } });
+        else if (holder === null) expect(attempt).toEqual({ ok: true, value: { kind: "unspawned" } });
+        else expect(attempt).toEqual({ ok: true, value: { kind: open ? "withdrawn" : "live", spawn: holder } });
       }
     }), { numRuns: 25 });
   });

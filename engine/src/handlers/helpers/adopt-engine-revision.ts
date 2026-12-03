@@ -15,11 +15,10 @@
 import { taskGraphPath } from "../../config";
 import { adoptEngineRevision, type EngineRevisionAdoptionOutcome } from "../../core/engine-revision-pin";
 import { materializationNotice, materializeRunningEngine, type MaterializePinnedEngine } from "../../engine-materialization";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
 import { argumentValue, unconsumedValueArguments } from "./cli-args";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "engine revision adoption";
 const FLAGS: ReadonlySet<string> = new Set(["--reason"]);
@@ -39,7 +38,7 @@ function outcomeMessage(outcome: EngineRevisionAdoptionOutcome): string {
  * pinned before the store existed gains its copy by adopting again.
  */
 export function createAdoptEngineRevisionOperation(
-  subagentActive: SubagentActivity = anyActiveSubagent,
+  subagentActive: SubagentActivity = graphSubagentActivity,
   runningRevision: () => string = () => runningEngineIdentity().revision,
   materialize: () => MaterializePinnedEngine = () => materializeRunningEngine(runningEngineIdentity().packageRoot),
 ): (args: readonly string[]) => Promise<HookResult> {

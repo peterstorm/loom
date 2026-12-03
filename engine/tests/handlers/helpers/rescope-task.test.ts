@@ -15,7 +15,7 @@ import { newWaveGate } from "../../../src/core/wave-gate-model";
 import type { Task, TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
-import { appearsUnderTheLock } from "../../fixtures/subagent-activity";
+import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { i6PendingTaskFixture, protectedGraphFixture } from "../../fixtures/task-lifecycle";
 
 const cleanup: string[] = [];
@@ -59,7 +59,6 @@ function installState(t1: Task = pendingTask("T1", ["src/t1.ts"]), root = canoni
 }
 
 const ARGS = ["--task", "T1", "--add-file", "src/t1.test.ts", "--reason", "T1 needs its test file"] as const;
-const quiet = () => false;
 const noRead: BaselineReader = () => { throw new Error("no baseline read is owed"); };
 
 type Written = Readonly<{ tasks: readonly Task[]; wave_plan_edits?: readonly Readonly<Record<string, unknown>>[] }>;
@@ -76,7 +75,7 @@ describe("rescope-task route traits", () => {
 describe("rescope-task shell", () => {
   it("commits the re-scope and its audit, reading no baseline when the Task carries none", async () => {
     const statePath = installState();
-    expect(await createRescopeTaskOperation(quiet, noRead)([...ARGS])).toEqual({ kind: "allow" });
+    expect(await createRescopeTaskOperation(quiescentActivity, noRead)([...ARGS])).toEqual({ kind: "allow" });
     const graph = written(statePath);
     expect(graph.tasks.find(({ id }) => id === "T1")?.file_list).toEqual(["src/t1.ts", "src/t1.test.ts"]);
     expect(graph.wave_plan_edits).toEqual([{
@@ -87,9 +86,9 @@ describe("rescope-task shell", () => {
 
   it("is idempotent: a repeat leaves the State File byte-identical", async () => {
     const statePath = installState();
-    await createRescopeTaskOperation(quiet, noRead)([...ARGS]);
+    await createRescopeTaskOperation(quiescentActivity, noRead)([...ARGS]);
     const once = readFileSync(statePath, "utf8");
-    expect(await createRescopeTaskOperation(quiet, noRead)([...ARGS])).toEqual({ kind: "allow" });
+    expect(await createRescopeTaskOperation(quiescentActivity, noRead)([...ARGS])).toEqual({ kind: "allow" });
     expect(readFileSync(statePath, "utf8")).toBe(once);
   });
 
@@ -104,7 +103,7 @@ describe("rescope-task shell", () => {
       reads.push(duty);
       return { revision: duty.revision, entries: [{ artifact: "src/t1.test.ts", snapshot: { kind: "missing" } }] };
     };
-    expect(await createRescopeTaskOperation(quiet, reader)([...ARGS])).toEqual({ kind: "allow" });
+    expect(await createRescopeTaskOperation(quiescentActivity, reader)([...ARGS])).toEqual({ kind: "allow" });
     expect(reads).toEqual([{ revision: start, paths: ["src/t1.test.ts"] }]);
     const t1 = written(statePath).tasks.find(({ id }) => id === "T1");
     expect(t1?.artifact_baseline?.map(({ artifact }) => artifact)).toEqual(["src/t1.ts", "src/t1.test.ts"]);
@@ -118,7 +117,7 @@ describe("rescope-task shell", () => {
     }));
     const before = readFileSync(statePath, "utf8");
     const failing: BaselineReader = () => { throw new Error("bad object bbbb"); };
-    expect(await createRescopeTaskOperation(quiet, failing)([...ARGS]))
+    expect(await createRescopeTaskOperation(quiescentActivity, failing)([...ARGS]))
       .toEqual({ kind: "error", message: "rescope-task refused without changing state: bad object bbbb" });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
@@ -138,7 +137,7 @@ describe("rescope-task shell", () => {
       artifact_baseline: [{ artifact: "src/t1.ts", snapshot: { kind: "missing" } }],
     }), root);
 
-    expect(await createRescopeTaskOperation(quiet)([...ARGS])).toEqual({ kind: "allow" });
+    expect(await createRescopeTaskOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
 
     const baseline = written(statePath).tasks.find(({ id }) => id === "T1")?.artifact_baseline;
     const added = baseline?.find(({ artifact }) => artifact === "src/t1.test.ts");
@@ -149,14 +148,14 @@ describe("rescope-task shell", () => {
   });
 
   it("refuses malformed arguments before reading any graph", async () => {
-    const result = await createRescopeTaskOperation(quiet, noRead)(["--task", "T1", "--reason", "r"]);
+    const result = await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T1", "--reason", "r"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("name at least one --add-file, --add-sealed-file or --remove-file") });
   });
 
   it("refuses without writing while a subagent is active", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const result = await createRescopeTaskOperation(() => true, noRead)([...ARGS]);
+    const result = await createRescopeTaskOperation(heldActivity, noRead)([...ARGS]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("refused while a subagent is active") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
@@ -174,7 +173,7 @@ describe("rescope-task shell", () => {
   it("refuses a decision without writing, naming the cause", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const result = await createRescopeTaskOperation(quiet, noRead)(["--task", "T2", "--remove-file", "src/t2.test.ts", "--reason", "r"]);
+    const result = await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T2", "--remove-file", "src/t2.test.ts", "--reason", "r"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringMatching(/^rescope-task refused without changing state: Task T2 requires new tests/) });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });

@@ -434,7 +434,7 @@ describe("sweepStaleSessions (fs)", () => {
       const staleSentinel = join(privateDir, "stale-sentinel.orchestration-runs.json");
       writeFileSync(staleSentinel, "x\n");
       const old = new Date(Date.now() - 3_600_000);
-      utimesSync(staleSentinel, old, old); // older than STALE_SUBAGENT_TTL_MS
+      utimesSync(staleSentinel, old, old); // older than SILENCE_HORIZON_MS
 
       // Transient stat failure → EACCES via a no-exec path component (may be
       // live behind a permission issue): surfaced through systemMessage and

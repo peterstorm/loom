@@ -26,11 +26,9 @@
 
 import { mkdirSync } from "node:fs";
 import type { SpawnAdmission } from "../engine/src/core/spawn-admission";
-import {
-  type ExecutionBatchMode,
-  type TaskExecutionRosterObservation,
-  type TaskExecutionSpawn,
-} from "../engine/src/core/validate-task-execution";
+import type { ExecutionBatchMode, TaskExecutionSpawn } from "../engine/src/core/validate-task-execution";
+import type { GraphAgentsObservation } from "../engine/src/core/reservation-liveness";
+import { observeGraphAgents } from "../engine/src/graph-agent-observation";
 import {
   registerTaskExecutionBatch,
   rollbackTaskExecutionRegistration,
@@ -42,8 +40,8 @@ import { subagentDir } from "../engine/src/config";
 import { isReviewAgent } from "../engine/src/core/agent-catalog-projections";
 import { StateManager } from "../engine/src/state-manager";
 import {
-  anyActiveSubagent,
   bindSessionTaskGraphPointer,
+  currentHostIdentity,
   fsSessionRegistry,
   parseAgentType,
 } from "../engine/src/machine";
@@ -300,19 +298,15 @@ async function reserveFromLedger(
     parentSessions.retainSpawnCleanupDebt(safeSessionId, toolCallId, debt.reservation);
     return errors;
   };
-  // Observe graph activity before this prospective batch writes its own
-  // roster rows. Those rows prove only that admission is in progress;
-  // treating them as an older reservation's liveness makes a timestamped
-  // reservation stranded by process death unrecoverable forever. Keep the
-  // observation typed so the registration core can limit this ordering
-  // exception to current-protocol (timestamped) reservations.
-  const rosterObservation: TaskExecutionRosterObservation | undefined =
+  // Observe the graph's agents before this prospective batch writes its own
+  // roster rows (ADR-0123). Those rows prove only that admission is in
+  // progress: untyped and hosted by this live parent, read afterwards they
+  // would hold every older unclaimed reservation for as long as the batch
+  // runs, so a reservation stranded by a dead process would wait on its retry.
+  const graphAgents: GraphAgentsObservation | undefined =
     orchestrationGraphActive && spawnLifecycle.some(({ admission }) =>
       admission.taskExecutionSpawn.kind === "implementation")
-      ? {
-          kind: "pre-roster-current-protocol",
-          anyActiveForGraph: anyActiveSubagent(orchestrationGraphPath),
-        }
+      ? observeGraphAgents(orchestrationGraphPath)
       : undefined;
   try {
     mkdirSync(subagentDir(), { recursive: true, mode: 0o700 });
@@ -331,7 +325,9 @@ async function reserveFromLedger(
           extractTaskId(state.admission.item.task),
         ),
       });
-      await fsSessionRegistry.markActive(safeSessionId, state.rosterId);
+      // This parent process hosts the entry until its subagent call settles:
+      // a parent that dies leaves an entry judged gone, never one held forever (ADR-0123).
+      await fsSessionRegistry.markActive(safeSessionId, state.rosterId, currentHostIdentity());
     }
     if (needsTaskGraphLifecycle && graphExists(orchestrationGraphPath)) {
       await claim({ kind: "pointer-lease", pointer: await bindSessionTaskGraphPointer(safeSessionId, orchestrationGraphPath) });
@@ -511,7 +507,7 @@ async function reserveFromLedger(
       ? await registerTaskExecutionBatch(
           spawnLifecycle.map(({ dispatchTaskExecutionSpawn }) => dispatchTaskExecutionSpawn),
           executionMode,
-          rosterObservation,
+          graphAgents,
           spawnGraphPath === null ? undefined : piSpawnCwd(event.input, 0, cwd),
         )
       : { kind: "registered" as const, authorities: Object.freeze([]) };

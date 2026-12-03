@@ -7,12 +7,11 @@
  */
 
 import { taskGraphPath } from "../../config";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { addDependency, parseAddDependencyArgs, type AddDependency } from "../../core/task-dependency-edit";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "dependency edit";
 
@@ -24,7 +23,7 @@ function outcomeMessage(outcome: AddDependency): string {
 
 /** The operation over an injected subagent probe; production uses the ledger. */
 export function createAddDependencyOperation(
-  subagentActive: SubagentActivity = anyActiveSubagent,
+  subagentActive: SubagentActivity = graphSubagentActivity,
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     const request = parseAddDependencyArgs(args);

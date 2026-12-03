@@ -202,6 +202,7 @@ describe("later-Wave progress refusal", () => {
       implementation_attempt_history: [value(createReclaimedImplementationAttemptReceipt(
         laterWaveAttempt(),
         "2026-08-24T00:01:00.000Z",
+        "unclaimed",
       ))],
     }), "Implementation Attempt history"],
     [(entry) => ({ ...entry, files_modified: [] }), "files"],

@@ -9,7 +9,7 @@
  * files (every SESSION_SUFFIXES entry — the single source of truth in
  * machine/evidence.ts — plus the per-agent sidecars, all classified to one
  * SessionGroupKey by sessionGroupOfTrackingFile) exceeds
- * STALE_SUBAGENT_TTL_MS (shared with the machine-binding liveness TTL). Files
+ * SILENCE_HORIZON_MS (shared with the machine-binding liveness TTL). Files
  * that match no known session suffix fall back to their own mtime.
  *
  * Idle time is not death. A session can sit idle past the TTL and still be
@@ -40,7 +40,8 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs
 import { join } from "node:path";
 import { match } from "ts-pattern";
 import { passthroughResult, type HookHandler } from "../../types";
-import { OPEN_RUN_GRACE_MS, PERSISTENT_SUBAGENT_DIR_ENTRIES, STALE_SUBAGENT_TTL_MS, SUBAGENT_DIR } from "../../config";
+import { OPEN_RUN_GRACE_MS, PERSISTENT_SUBAGENT_DIR_ENTRIES, SUBAGENT_DIR } from "../../config";
+import { SILENCE_HORIZON_MS } from "../../core/roster-liveness";
 import { observeBoundRun, type BoundRunObservation } from "../../orchestration/bound-run-liveness";
 import {
   ORCHESTRATION_RUNS_SUFFIX,
@@ -451,7 +452,7 @@ export function runCleanupStaleSubagents(
     : [];
   for (const failure of inputDiagnostics) process.stderr.write(`${renderDiagnostic(failure)}\n`);
   const named = startingSession.kind === "named" ? startingSession.sessionId : null;
-  const cutoffs = sweepCutoffs(nowMs - STALE_SUBAGENT_TTL_MS);
+  const cutoffs = sweepCutoffs(nowMs - SILENCE_HORIZON_MS);
   const diagnostics = [...inputDiagnostics, ...sweepStaleSessions(dir, cutoffs, operations, named)];
   return passthroughResult(
     diagnostics.length === 0 ? undefined : diagnostics.map(renderDiagnostic).join("\n"),

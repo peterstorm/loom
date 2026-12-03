@@ -6,9 +6,6 @@ import {
   classifyTaskExecutionSpawn,
   parseImplementationTaskBindings,
   registerTaskExecutionBaseline,
-  RESERVATION_GRACE_MS,
-  staleReservationsForRosterObservation,
-  staleReservationsFromState,
   taskExecutionDecision,
   taskExecutionOwnershipError,
   taskExecutionRegistrationError,
@@ -18,6 +15,19 @@ import type { TaskGraph, Task, WaveGate } from "../../../src/types";
 import { taskFixture, type TaskFixtureInput } from "../../fixtures/task-lifecycle";
 import { capturedSpecCheck } from "../../../src/core/spec-check";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
+import {
+  NO_GRAPH_AGENTS,
+  RESERVATION_START_WINDOW_MS,
+  reclaimableFrom,
+  reservationLivenessByTask,
+  type GraphAgentObservation,
+  type ReservationLiveness,
+} from "../../../src/core/reservation-liveness";
+import { LIVE_UNBOUND_IMPLEMENTER, graphObservedAt, heldReservation } from "../../fixtures/graph-agents";
+
+/** Each named reservation proven gone (unclaimed), as registration judges a reclaimable one. */
+const goneReservations = (...taskIds: readonly string[]): ReadonlyMap<string, ReservationLiveness> =>
+  new Map(taskIds.map((taskId) => [taskId, { kind: "gone", reason: "unclaimed" }] as const));
 
 /** Exercise the production pure decision while preserving concise assertions. */
 function validateExecution(
@@ -240,15 +250,15 @@ describe("validate-task-execution — exclusive ownership", () => {
   // gates vote. On Claude Code those gates are separate processes with no
   // shared rollback, so a spawn one of them denies strands `executing_tasks`
   // with no SubagentStop ever coming to clear it.
-  describe("reservations abandoned by a vetoed spawn", () => {
-    it("lets a proven-stale reservation re-claim its own task", () => {
+  describe("reservations whose agent is proven gone", () => {
+    it("lets a reclaimable reservation re-claim its own task", () => {
       const state = mkState([scoped("T1", "src/a.ts")], { executing_tasks: ["T1"] });
 
       expect(taskExecutionOwnershipError(state, ["T1"], "parallel")).toContain("already executing");
-      expect(taskExecutionOwnershipError(state, ["T1"], "parallel", new Set(["T1"]))).toBeNull();
+      expect(taskExecutionOwnershipError(state, ["T1"], "parallel", goneReservations("T1"))).toBeNull();
     });
 
-    it("releases the declared paths a stale reservation was holding hostage", () => {
+    it("releases the declared paths a reclaimable reservation was holding hostage", () => {
       const state = mkState(
         [scoped("T1", "src/a.ts"), scoped("T2", "src/a.ts")],
         { executing_tasks: ["T1"] },
@@ -256,7 +266,7 @@ describe("validate-task-execution — exclusive ownership", () => {
 
       expect(taskExecutionOwnershipError(state, ["T2"], "parallel"))
         .toContain("T1 owns declared path src/a.ts");
-      expect(taskExecutionOwnershipError(state, ["T2"], "parallel", new Set(["T1"]))).toBeNull();
+      expect(taskExecutionOwnershipError(state, ["T2"], "parallel", goneReservations("T1"))).toBeNull();
     });
 
     it("releases only the proven reservations, never the rest of the roster", () => {
@@ -265,13 +275,13 @@ describe("validate-task-execution — exclusive ownership", () => {
         { executing_tasks: ["T1", "T2"] },
       );
 
-      // T1 proven stale; T2 is not, so it still owns src/b.ts.
-      expect(taskExecutionOwnershipError(state, ["T3"], "parallel", new Set(["T1"])))
+      // T1 proven gone; T2 is not judged, so it still owns src/b.ts.
+      expect(taskExecutionOwnershipError(state, ["T3"], "parallel", goneReservations("T1")))
         .toContain("T2 owns declared path src/b.ts");
-      expect(taskExecutionOwnershipError(state, ["T1"], "parallel", new Set(["T1"]))).toBeNull();
+      expect(taskExecutionOwnershipError(state, ["T1"], "parallel", goneReservations("T1"))).toBeNull();
     });
 
-    it("keeps preflight and the locked re-check on the same stale set", () => {
+    it("keeps preflight and the locked re-check on the same judgment", () => {
       const input = [{ kind: "implementation" as const, prompt: "Task ID: T1", description: "" }];
       const baseline = [{ artifact: "src/a.ts", snapshot: { kind: "missing" as const } }];
       const baselines = new Map([[
@@ -283,12 +293,12 @@ describe("validate-task-execution — exclusive ownership", () => {
         executing_tasks: ["T1"],
       });
 
-      // Without the stale set the locked re-check would reject a spawn that
+      // Without the judgment the locked re-check would reject a spawn that
       // preflight had already accepted.
       expect(taskExecutionRegistrationError(state, input, ["T1"], "parallel", baselines))
         .toContain("already executing");
       expect(taskExecutionRegistrationError(
-        state, input, ["T1"], "parallel", baselines, new Set(["T1"]),
+        state, input, ["T1"], "parallel", baselines, goneReservations("T1"),
       )).toBeNull();
     });
   });
@@ -341,120 +351,76 @@ describe("validate-task-execution — exclusive ownership", () => {
   });
 });
 
-describe("validate-task-execution — reservation grace window (startup-race safety)", () => {
+describe("validate-task-execution — reservation liveness at registration (ADR-0123)", () => {
   const T0 = Date.parse("2026-01-01T00:00:00.000Z");
-  const iso = (ms: number) => new Date(ms).toISOString();
-  const reserved = (id: string, at: number | undefined) =>
-    mkTask({ id, wave: 1, file_list: [`src/${id}.ts`], ...(at === undefined ? {} : { reserved_at: iso(at) }) });
+  const WINDOW = RESERVATION_START_WINDOW_MS;
+  const reserved = (id: string, atMs: number, status: Task["status"] = "pending"): Task => mkTask({
+    id, wave: 1, status, file_list: [`src/${id}.ts`],
+    ...heldReservation(id, new Date(atMs).toISOString(), { reservationId: `reservation-${id}` }),
+  });
+  /** The reservations registration would reclaim, judged as it judges them: one observation, then the pure policy. */
+  const reclaimable = (state: TaskGraph, graph: GraphAgentObservation, nowMs: number) =>
+    [...reclaimableFrom(state, reservationLivenessByTask(state, graphObservedAt(nowMs, graph)))];
 
   it("shields a freshly committed reservation from reclamation (scenario A: live sibling mid-startup)", () => {
     // T1 was reserved an instant ago and its agent has not reached SubagentStart
-    // yet (no roster entry → anyActive false). A parallel sibling's probe must
-    // NOT treat T1 as stale, or it would drop a live reservation.
+    // yet: nothing claims it and no roster serves the graph. A parallel
+    // sibling's registration must NOT reclaim it.
     const state = mkState([reserved("T1", T0)], { executing_tasks: ["T1"] });
-    expect(staleReservationsFromState(state, false, T0 + 5_000)).toEqual(new Set());
+    expect(reclaimable(state, NO_GRAPH_AGENTS, T0 + 5_000)).toEqual([]);
   });
 
-  it("reclaims a reservation only after it ages past the grace window (vetoed spawn)", () => {
+  it("reclaims an unclaimed reservation once its start window passes with no agent that may serve it", () => {
     const state = mkState([reserved("T1", T0)], { executing_tasks: ["T1"] });
-    // Within grace: shielded.
-    expect(staleReservationsFromState(state, false, T0 + RESERVATION_GRACE_MS)).toEqual(new Set());
-    // Past grace with still no active agent: proven stranded → reclaimable.
-    expect(staleReservationsFromState(state, false, T0 + RESERVATION_GRACE_MS + 1)).toEqual(new Set(["T1"]));
+    expect(reclaimable(state, NO_GRAPH_AGENTS, T0 + WINDOW - 1)).toEqual([]);
+    expect(reclaimable(state, NO_GRAPH_AGENTS, T0 + WINDOW)).toEqual([["T1", "unclaimed"]]);
   });
 
-  it("never reclaims while an agent is active for the graph, at any age", () => {
+  it("never reclaims an unclaimed reservation while an unbound implementer is live for the graph, at any age", () => {
     const state = mkState([reserved("T1", T0)], { executing_tasks: ["T1"] });
-    expect(staleReservationsFromState(state, true, T0 + RESERVATION_GRACE_MS * 100)).toEqual(new Set());
+    expect(reclaimable(state, LIVE_UNBOUND_IMPLEMENTER, T0 + WINDOW * 100)).toEqual([]);
   });
 
-  it("reclaims a stranded reservation on an implemented task (veto after the task already ran)", () => {
-    // Wave remediation re-spawns against an already-implemented task; a sibling
-    // gate vetoes it AFTER this registration committed. No stop hook will ever
-    // clear the entry, so past grace with no active agent it must be reclaimed.
-    const done = taskFixture({ ...reserved("T1", T0), status: "implemented" });
-    const state = mkState([done], { executing_tasks: ["T1"] });
-    expect(staleReservationsFromState(state, false, T0 + RESERVATION_GRACE_MS + 1)).toEqual(new Set(["T1"]));
+  it("reclaims a stranded reservation on an implemented or failed Task (a refused remediation spawn)", () => {
+    const implemented = mkState([reserved("T1", T0, "implemented")], { executing_tasks: ["T1"] });
+    const failed = mkState([reserved("T1", T0, "failed")], { executing_tasks: ["T1"] });
+    expect(reclaimable(implemented, NO_GRAPH_AGENTS, T0 + WINDOW)).toEqual([["T1", "unclaimed"]]);
+    expect(reclaimable(failed, NO_GRAPH_AGENTS, T0 + WINDOW)).toEqual([["T1", "unclaimed"]]);
   });
 
-  it("reclaims a stranded reservation on a failed task", () => {
-    const failed = taskFixture({ ...reserved("T1", T0), status: "failed" });
-    const state = mkState([failed], { executing_tasks: ["T1"] });
-    expect(staleReservationsFromState(state, false, T0 + RESERVATION_GRACE_MS + 1)).toEqual(new Set(["T1"]));
+  it("never reclaims a completed Task, which can no longer be executed at all", () => {
+    const state = mkState([reserved("T1", T0, "completed")], { executing_tasks: ["T1"] });
+    expect(reclaimable(state, NO_GRAPH_AGENTS, T0 + WINDOW * 100)).toEqual([]);
   });
 
-  it("never reclaims a completed task, which can no longer be executed at all", () => {
-    const done = taskFixture({ ...reserved("T1", T0), status: "completed" });
-    const state = mkState([done], { executing_tasks: ["T1"] });
-    expect(staleReservationsFromState(state, false, T0 + RESERVATION_GRACE_MS * 100)).toEqual(new Set());
-  });
-
-  it("does not treat a pre-parse orphan reservation as stale-recovery authority", () => {
+  it("does not treat a pre-parse orphan reservation as reclaim authority", () => {
     const state = mkState([reserved("T1", T0)], { executing_tasks: ["T1", "T404"] });
-    expect(staleReservationsFromState(state, false, T0 + RESERVATION_GRACE_MS + 1)).toEqual(new Set(["T1"]));
-  });
-
-  it("still shields an implemented task's reservation inside the grace window", () => {
-    const done = taskFixture({ ...reserved("T1", T0), status: "implemented" });
-    const state = mkState([done], { executing_tasks: ["T1"] });
-    expect(staleReservationsFromState(state, false, T0 + RESERVATION_GRACE_MS)).toEqual(new Set());
-  });
-
-  it("still shields an aged implemented reservation while an agent is active for the graph", () => {
-    const done = taskFixture({ ...reserved("T1", T0), status: "implemented" });
-    const state = mkState([done], { executing_tasks: ["T1"] });
-    expect(staleReservationsFromState(state, true, T0 + RESERVATION_GRACE_MS * 100)).toEqual(new Set());
-  });
-
-  it("treats a legacy (timestamp-less) reservation as eligible so pre-upgrade strandings still recover", () => {
-    const state = mkState([reserved("T1", undefined)], { executing_tasks: ["T1"] });
-    expect(staleReservationsFromState(state, false, T0)).toEqual(new Set(["T1"]));
-  });
-
-  it("limits a pre-roster current-protocol observation to aged timestamped reservations", () => {
-    const aged = reserved("T1", T0 - RESERVATION_GRACE_MS - 1);
-    const fresh = reserved("T2", T0);
-    const legacy = reserved("T3", undefined);
-    const corrupt = mkTask({ id: "T4", wave: 1, reserved_at: "not-an-instant" });
-    const state = mkState([aged, fresh, legacy, corrupt], {
-      executing_tasks: ["T1", "T2", "T3", "T4", "T404"],
-    });
-
-    expect(staleReservationsForRosterObservation(
-      state,
-      { kind: "pre-roster-current-protocol", anyActiveForGraph: false },
-      T0,
-    )).toEqual(new Set(["T1"]));
-  });
-
-  it("never reclaims a timestamped reservation when the pre-roster observation found another active agent", () => {
-    const state = mkState(
-      [reserved("T1", T0 - RESERVATION_GRACE_MS - 1)],
-      { executing_tasks: ["T1"] },
-    );
-
-    expect(staleReservationsForRosterObservation(
-      state,
-      { kind: "pre-roster-current-protocol", anyActiveForGraph: true },
-      T0,
-    )).toEqual(new Set());
+    expect(reclaimable(state, NO_GRAPH_AGENTS, T0 + WINDOW)).toEqual([["T1", "unclaimed"]]);
   });
 
   it("closes the double-registration race (scenario B): a fresh reservation is not re-reclaimed under the lock", () => {
-    // Two concurrent retries of a genuinely stranded T1 (reserved long ago).
-    const strandedAt = T0 - RESERVATION_GRACE_MS - 60_000;
-    const preflight = mkState([reserved("T1", strandedAt)], { executing_tasks: ["T1"] });
-    // Both preflights (same aged snapshot) see T1 stale.
-    expect(staleReservationsFromState(preflight, false, T0)).toEqual(new Set(["T1"]));
+    // Two concurrent retries of a genuinely stranded T1, judged by one observation.
+    const preflight = mkState([reserved("T1", T0 - WINDOW - 60_000)], { executing_tasks: ["T1"] });
+    expect(reclaimable(preflight, NO_GRAPH_AGENTS, T0)).toEqual([["T1", "unclaimed"]]);
 
-    // Spawn A wins the lock and re-stamps reserved_at to ~now. Spawn B then
-    // re-derives staleness against THIS locked graph and must see T1 as young.
+    // Spawn A wins the lock and commits a fresh reservation. Spawn B re-derives
+    // liveness against THIS locked graph and sees an unclaimed reservation
+    // inside its start window, so its locked ownership re-check blocks.
     const afterA = mkState([reserved("T1", T0)], { executing_tasks: ["T1"] });
-    const lockedStaleForB = staleReservationsFromState(afterA, false, T0 + 10);
-    expect(lockedStaleForB).toEqual(new Set());
-    // So B's locked ownership re-check blocks the double execution.
-    expect(taskExecutionOwnershipError(afterA, ["T1"], "parallel", lockedStaleForB))
-      .toContain("already executing");
+    const lockedForB = reservationLivenessByTask(afterA, graphObservedAt(T0 + 10));
+    expect([...reclaimableFrom(afterA, lockedForB)]).toEqual([]);
+    expect(taskExecutionOwnershipError(afterA, ["T1"], "parallel", lockedForB))
+      .toContain("already executing: its reservation is held because awaiting its agent's start");
+  });
+
+  it("holds every reservation when the graph's agents could not be observed, and the refusal says why", () => {
+    const state = mkState([reserved("T1", T0 - WINDOW * 100)], { executing_tasks: ["T1"] });
+    const unobserved = reservationLivenessByTask(state, { kind: "unavailable", reason: "cannot read /tmp/claude-subagents (EACCES)" });
+    expect([...reclaimableFrom(state, unobserved)]).toEqual([]);
+    expect(taskExecutionOwnershipError(state, ["T1"], "parallel", unobserved)).toBe(
+      "Task T1 is already executing: its reservation is held because its agent cannot be judged: " +
+        "the graph's agents could not be observed (cannot read /tmp/claude-subagents (EACCES)).",
+    );
   });
 });
 

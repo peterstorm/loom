@@ -15,7 +15,6 @@
  */
 
 import { match } from "ts-pattern";
-import { RESERVATION_GRACE_MS } from "./validate-task-execution";
 import { isEngineRevision, type EngineRevisionMismatch } from "./engine-revision-pin";
 import type { EngineRevision } from "../types";
 
@@ -124,14 +123,14 @@ export function renderEngineRevisionRefusals(notes: readonly EngineRevisionRefus
   const items = notes.map(({ hook, agentId, statePath, mismatch, pinnedEngine }) =>
     `- ${hook}${agentId === null ? "" : ` (agent ${agentId})`}: ${statePath} is pinned to ${mismatch.pinned}; ` +
     `the hook ran ${mismatch.running}. ${pinnedEngineSentence(pinnedEngine)}`);
-  const graceMinutes = RESERVATION_GRACE_MS / 60_000;
   return [
     ENGINE_REVISION_REFUSAL_HEADING,
     ...items,
     "Recover, with the user's approval: restore the pinned engine, or continue on the running one with",
     `  ${adoptCommand}`,
     "which re-pins the graph and materializes the running engine for its hooks. Then re-read `helper orchestration status`.",
-    `A refused SubagentStop settled nothing: its Task keeps its reservation, which is reclaimed ${graceMinutes} minutes ` +
-      "after it was taken once no agent is active, and the Task is dispatched again from its brief.",
+    "A refused SubagentStop settled nothing: its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` " +
+      "once its start window has passed and no implementation agent on the graph could still be serving it, " +
+      "and the Task is dispatched again from its brief.",
   ].join("\n");
 }

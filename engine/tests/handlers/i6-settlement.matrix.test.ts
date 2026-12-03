@@ -98,6 +98,7 @@ import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 import { agentCommandGraph, i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { declaredFilesChangedPorts } from "../fixtures/declared-files-changed-ports";
+import { noAgentsNow } from "../fixtures/graph-agents";
 
 // --- Identities ---
 
@@ -951,7 +952,7 @@ describe("update-task-status hands settlement the agent's own epoch ledger (clau
     writeFileSync(statePath, JSON.stringify(graph));
     const registered = await registerTaskExecutionBatch([{
       kind: "implementation", prompt: "Task ID: T1", description: "implement T1",
-    }], "parallel", { kind: "at-registration", anyActiveForGraph: false }, repository);
+    }], "parallel", noAgentsNow(), repository);
     if (registered.kind !== "registered") throw new Error(registered.message);
     const authority = registered.authorities[0]!;
 

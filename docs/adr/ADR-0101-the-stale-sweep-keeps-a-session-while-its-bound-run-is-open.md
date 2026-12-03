@@ -5,7 +5,7 @@ Accepted (2026-11-22).
 
 ## Context
 The SessionStart sweep (`engine/src/handlers/session-start/cleanup-stale-subagents.ts`) deletes a session's
-tracking files once the whole session group has been idle past `STALE_SUBAGENT_TTL_MS` (one hour). Until now
+tracking files once the whole session group has been idle past `SILENCE_HORIZON_MS` (one hour). Until now
 it kept a session for only two reasons: it is the session that is starting, or its `<session>.task_graph`
 pointer names a TaskGraph that still exists.
 
