@@ -41,11 +41,15 @@ export type DistillSnapshotResult = DomainResult<Readonly<{ ref: string }>, Dist
  *   executable bit and symlinks written back, a path the snapshot lacks
  *   removed. It is idempotent and keeps the snapshot.
  * - `discard` forgets the snapshot; discarding none is not a failure.
+ *
+ * `Root` is the repository root as the shell types it: the core may not import
+ * the shell's resolved base, so the port is parametric, and the git store takes
+ * a `ResolvedBaseDirectory` (ADR-0116). Fakes keep the plain `string` default.
  */
-export type DistillSnapshotPort = Readonly<{
-  capture: (root: string, authorityDigest: string, scope: readonly string[]) => DistillSnapshotResult;
-  restore: (root: string, authorityDigest: string, scope: readonly string[]) => DistillSnapshotResult;
-  discard: (root: string, authorityDigest: string) => DistillSnapshotResult;
+export type DistillSnapshotPort<Root extends string = string> = Readonly<{
+  capture: (root: Root, authorityDigest: string, scope: readonly string[]) => DistillSnapshotResult;
+  restore: (root: Root, authorityDigest: string, scope: readonly string[]) => DistillSnapshotResult;
+  discard: (root: Root, authorityDigest: string) => DistillSnapshotResult;
 }>;
 
 /** One failure as an operator reads it. */

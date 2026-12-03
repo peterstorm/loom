@@ -32,10 +32,9 @@ import { CONFORMANCE_NOT_OWED } from "../core/skeleton/conformance-verdict";
 import type { ConformanceFile, ContractConformance, ContractSurface, SkeletonTarget } from "../core/skeleton/types";
 import type { Task, TaskGraph } from "../types";
 import { observeFrozenSurface, typedContract } from "./frozen-surface-observation";
-import { resolveBaseDirectory } from "../utils/no-follow-fs";
+import { resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { readRepositoryLeafNoFollow, type RepositoryLeaf } from "./repository-leaf";
 import { renderResolutionProblem } from "../core/skeleton/problems";
-import { describeCause } from "../utils/describe-cause";
 
 /** Every value, or the first failure. */
 function allOf<T>(results: readonly DomainResult<T, string>[]): DomainResult<readonly T[], string> {
@@ -65,12 +64,9 @@ function observeFile(readLeaf: RepositoryLeafReader, target: SkeletonTarget): Do
 }
 
 /** The repository root as the no-follow readers take it, or why it cannot be resolved. */
-export function resolveRepositoryRoot(root: string): DomainResult<string, string> {
-  try {
-    return { ok: true, value: resolveBaseDirectory(root) };
-  } catch (error) {
-    return { ok: false, error: `cannot resolve the repository root ${root}: ${describeCause(error)}` };
-  }
+export function resolveRepositoryRoot(root: string): DomainResult<ResolvedBaseDirectory, string> {
+  const resolved = resolveNamedBaseDirectory(root, "the repository root");
+  return resolved.ok ? resolved : { ok: false, error: resolved.error.reason };
 }
 
 export function observeContractConformance(

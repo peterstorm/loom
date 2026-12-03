@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import fc from "fast-check";
 import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +32,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fixture(): string {
+function fixture(): ResolvedBaseDirectory {
   const root = canonicalTempDir("loom-artifact-baseline-");
   roots.push(root);
   mkdirSync(join(root, "src"));

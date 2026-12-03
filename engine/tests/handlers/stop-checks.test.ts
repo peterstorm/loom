@@ -48,6 +48,7 @@ import { createStopCheckPlanHandler, type LiveAttemptEvidenceFn } from "../../sr
 import { UNKNOWN_TASK_PREFIX } from "../../src/core/stop-check-plan-types";
 import type { Evidence } from "../../src/machine";
 import type { TaskGraph } from "../../src/types";
+import { failure, success } from "../../src/core/orchestration-contract/identity";
 import { parseCanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { contract, frozenPaths, gitProject, surface, task, writeStateFile } from "../fixtures/contract-status-fixtures";
@@ -64,6 +65,7 @@ import {
   checkNameOf,
   observedRun,
   parsedRun,
+  SPELL_WRITES_AS_GIVEN,
 } from "../fixtures/stop-check-runners";
 import { TASK_RECORD_CHECK_OFF } from "../../src/core/task-record";
 
@@ -235,6 +237,7 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
     },
     blocks,
     pathExists: () => true,
+    spellWrite: SPELL_WRITES_AS_GIVEN,
     now: () => clock.ms,
   };
   return { ports, launches, locks, counters, clock };
@@ -403,7 +406,10 @@ describe("runStopChecks: the changed files", () => {
       { kind: "FileWrite", path: join(root, "src/new-name.ts"), via: "shell" },
     ];
 
-    const observation = epochChangedFiles<string>({ kind: "read", events }, (_root, path) => present.has(path))(root);
+    const observation = epochChangedFiles({ kind: "read", events }, {
+      pathExists: (_root, path) => present.has(path),
+      spellWrite: SPELL_WRITES_AS_GIVEN,
+    })(root);
 
     expect(observation).toEqual({ kind: "observed", changed: { kind: "some", files: ["src/ledger.ts", "src/new-name.ts"] } });
   });
@@ -417,30 +423,75 @@ describe("runStopChecks: the changed files", () => {
     symlinkSync(root, join(aliasParent, "repo"), "dir");
     const events: Evidence[] = [{ kind: "FileWrite", path: join(aliasParent, "repo", "src/ledger.ts"), via: "tool" }];
 
-    const observation = epochChangedFiles<string>({ kind: "read", events }, (_root, path) => path === "src/ledger.ts")(root);
+    const observation = epochChangedFiles({ kind: "read", events }, {
+      pathExists: (_root, path) => path === "src/ledger.ts",
+      spellWrite: PRODUCTION_STOP_CHECK_PORTS.spellWrite,
+    })(root);
 
     expect(observation).toEqual({ kind: "observed", changed: { kind: "some", files: ["src/ledger.ts"] } });
   });
 
-  it("is unavailable, naming the prefix, when a write's spelling cannot be probed, rather than dropping the write", () => {
+  // A symlink loop proves the prefix resolves nothing, so the write names no
+  // repository file now: external evidence, set aside like any write outside
+  // the root, while the epoch's other writes are still observed.
+  it("sets aside a write whose prefix reaches nothing (a symlink loop) as external, observing the others", () => {
     const root = repositoryRoot();
     const loopParent = canonicalTempDir("loom-stop-checks-loop-");
     roots.push(loopParent);
     const loop = join(loopParent, "loop");
     symlinkSync(loop, loop);
-    const events: Evidence[] = [{ kind: "FileWrite", path: join(loop, "src/ledger.ts"), via: "tool" }];
+    const events: Evidence[] = [
+      { kind: "FileWrite", path: join(loop, "src/ledger.ts"), via: "tool" },
+      { kind: "FileWrite", path: join(root, "src/payload.ts"), via: "tool" },
+    ];
 
-    const observation = epochChangedFiles<string>({ kind: "read", events }, () => true)(root);
+    const observation = epochChangedFiles({ kind: "read", events }, {
+      pathExists: () => true,
+      spellWrite: PRODUCTION_STOP_CHECK_PORTS.spellWrite,
+    })(root);
 
-    expect(observation).toMatchObject({
-      kind: "unavailable",
-      reason: expect.stringMatching(new RegExp(`cannot be spelled on the repository root: cannot tell whether ${loop} names the resolved base: ELOOP`)),
+    expect(observation).toEqual({ kind: "observed", changed: { kind: "some", files: ["src/payload.ts"] } });
+  });
+
+  // A prefix that could not be inspected (EACCES, EIO) may still name the
+  // root, so the write could be a repository file: never silently left out.
+  it("is unavailable, naming the prefix, when a write that could be inside the root cannot be spelled on it", () => {
+    const root = repositoryRoot();
+    const events: Evidence[] = [
+      { kind: "FileWrite", path: join(root, "src/payload.ts"), via: "tool" },
+      { kind: "FileWrite", path: "/sealed/inner/src/ledger.ts", via: "tool" },
+    ];
+    const reason = "cannot tell whether /sealed/inner names the resolved base: EACCES: permission denied";
+
+    const observation = epochChangedFiles({ kind: "read", events }, {
+      pathExists: () => true,
+      spellWrite: (_root, path) => (path.startsWith("/sealed/") ? failure({ reaches: "unknown", reason }) : success(path)),
+    })(root);
+
+    expect(observation).toEqual({ kind: "unavailable", reason: `a write's path cannot be spelled on the repository root: ${reason}` });
+  });
+
+  // The epoch never resolves the root: it reaches the join already canonical.
+  // A root that cannot be resolved is the stop shell's `repositoryRoot` port
+  // answering no root, which the check notes as repository-unavailable.
+  it("leaves an unresolvable root to the repository-root port, which answers no root for it", () => {
+    const missing = join(repositoryRoot(), "removed");
+    expect(parseCanonicalRepositoryRoot(missing)).toMatchObject({
+      ok: false,
+      error: { kind: "invalid-repository-root", message: expect.stringMatching(/cannot be resolved: ENOENT/) },
+    });
+    expect(PRODUCTION_STOP_CHECK_PORTS.repositoryRoot(join(missing, ".claude", "state.json"))).toEqual({
+      ok: false,
+      reason: "the protected TaskGraph's repository root is unavailable",
     });
   });
 
   it("an unreadable epoch is unavailable rather than no changed files, and the affected check notes it", async () => {
     const root = repositoryRoot();
-    const observation = epochChangedFiles<string>({ kind: "unreadable", reason: "ledger is corrupt" }, () => true)(root);
+    const observation = epochChangedFiles(
+      { kind: "unreadable", reason: "ledger is corrupt" },
+      { pathExists: () => true, spellWrite: SPELL_WRITES_AS_GIVEN },
+    )(root);
     expect(observation).toEqual({ kind: "unavailable", reason: "the attempt's ledger epoch is unreadable: ledger is corrupt" });
 
     const fake = fakePorts(root);

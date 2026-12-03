@@ -18,6 +18,7 @@ import type { ReviewPath } from "../core/review-packet";
 import { runGit } from "./git-execution-policy";
 import { gitOutput, revisionTreeLeaves, worktreeLeafBytes, worktreeVisibleLeaves } from "./git-leaves";
 import { inspectRepositoryPath } from "./repository-path";
+import type { ResolvedBaseDirectory } from "./no-follow-fs";
 
 type DeclaredBaseline = ArtifactBaseline<"declared-artifact">;
 
@@ -41,7 +42,7 @@ function worktreeEntries(root: string, artifact: string): readonly TreeEntry[] {
   });
 }
 
-function snapshotArtifact(root: string, artifact: string): ArtifactSnapshot {
+function snapshotArtifact(root: ResolvedBaseDirectory, artifact: string): ArtifactSnapshot {
   const inspected = inspectRepositoryPath(root, artifact, "declared artifact");
   if (!inspected.exists) return Object.freeze({ kind: "missing" });
   const digested = lstatSync(inspected.absolute).isDirectory()
@@ -58,7 +59,7 @@ function capture(artifacts: readonly string[], snapshot: (artifact: string) => A
 
 /** Imperative shell: capture every declared artifact's exact start state. */
 export function captureDeclaredArtifactBaseline(
-  root: string,
+  root: ResolvedBaseDirectory,
   artifacts: readonly string[],
 ): DeclaredBaseline {
   return capture(artifacts, (artifact) => snapshotArtifact(root, artifact));
@@ -119,7 +120,7 @@ function snapshotArtifactAtRevision(
  * current-worktree snapshot is intentionally taken first only to apply the
  * repository path boundary before any path enters a Git revision expression. */
 export function captureDeclaredArtifactBaselineAtRevision(
-  root: string,
+  root: ResolvedBaseDirectory,
   revision: string,
   artifacts: readonly string[],
 ): DeclaredBaseline {
@@ -138,7 +139,7 @@ function changedSince(baseline: DeclaredBaseline, current: DeclaredBaseline): re
  * This is the recovery source when a legacy retry overwrote artifact_baseline
  * after implementation bytes had already landed. */
 export function changedDeclaredArtifactsSinceRevision(
-  root: string,
+  root: ResolvedBaseDirectory,
   revision: string,
   artifacts: readonly string[],
 ): readonly string[] {
@@ -150,7 +151,7 @@ export function changedDeclaredArtifactsSinceRevision(
 
 /** Imperative shell over the pure exact-set comparison. */
 export function changedDeclaredArtifactsSince(
-  root: string,
+  root: ResolvedBaseDirectory,
   baseline: readonly DeclaredArtifactBaseline[] | undefined,
 ): readonly string[] {
   // No start snapshot proves no change. This fail-closed value leaves every

@@ -117,7 +117,7 @@ describe("Task-local completion observation shell", () => {
     expect(observed.attributedAttemptChangedPaths).toEqual(["src/a.ts"]);
   });
 
-  // architecture-tech-lead-1 (ADR-0116): a write the transcript spells through
+  // ADR-0116: a write the transcript spells through
   // a symlinked alias of the repository is the Task's write to that file,
   // not out-of-scope evidence and not an unsafe path.
   it("credits a write evidenced through a symlinked alias of the repository to the Task", () => {

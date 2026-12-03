@@ -41,8 +41,10 @@ import { observeGitProbe, type GitProbeStep } from "./utils/git-probe";
 import { observePathPresence } from "./utils/path-presence";
 import { claudeShellStateDirs } from "./utils/claude-config-dir";
 import { GIT_PROBE_OUTPUT_LIMIT, spawnGit, type GitSpawn } from "./utils/git-execution-policy";
+import { describeCause } from "./utils/describe-cause";
 import {
   resolveDeclaredWorkingDirectory,
+  resolveNamedBaseDirectory,
   type ResolvedBaseDirectory,
   type UnresolvableWorkingDirectory,
 } from "./utils/no-follow-fs";
@@ -593,6 +595,35 @@ export function observeTaskGraphProjectBoundary(statePath: string, spawn: GitSpa
   return root.value === null
     ? Object.freeze({ kind: "state-layout", root: projectRootForStateFile(absolute) })
     : Object.freeze({ kind: "git-repository", root: projectRootForStateFile(absolute, root.value) });
+}
+
+/** A TaskGraph's project boundary whose root is resolved, once (ADR-0116). */
+export type ResolvedTaskGraphProjectBoundary = Readonly<{
+  kind: TaskGraphProjectBoundary["kind"];
+  root: ResolvedBaseDirectory;
+}>;
+
+/**
+ * The project boundary of one TaskGraph with its root resolved, for a shell
+ * that compares repository paths with it: the one place a settlement, a
+ * reconciliation or a status read resolves that root, instead of a
+ * try/observe/resolve/catch/describe at each. The failure names why: Git
+ * could not be observed (the cause, rendered), or the root cannot be resolved
+ * (`resolveNamedBaseDirectory`'s reason). Never throws. `spawn` is the Git
+ * port `observeTaskGraphProjectBoundary` takes.
+ */
+export function observeResolvedTaskGraphProjectBoundary(
+  statePath: string,
+  spawn: GitSpawn = spawnGit,
+): DomainResult<ResolvedTaskGraphProjectBoundary, string> {
+  let boundary: TaskGraphProjectBoundary;
+  try {
+    boundary = observeTaskGraphProjectBoundary(statePath, spawn);
+  } catch (cause) {
+    return failure(describeCause(cause));
+  }
+  const root = resolveNamedBaseDirectory(boundary.root, "the TaskGraph's project root");
+  return root.ok ? success(Object.freeze({ kind: boundary.kind, root: root.value })) : failure(root.error.reason);
 }
 
 /** Why no TaskGraph can be located from a working directory (ADR-0116): the

@@ -19,7 +19,7 @@ import {
   type WorktreeLeafSelection,
 } from "./git-leaves";
 import { runGit, type GitOutput, type GitOutputValue, type GitRun } from "./git-execution-policy";
-import { resolveDeclaredWorkingDirectory, type ResolvedBaseDirectory } from "./no-follow-fs";
+import { resolveBaseDirectory, resolveDeclaredWorkingDirectory, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "./no-follow-fs";
 
 /**
  * Resolve the git repository root FRESH: CLAUDE_PROJECT_DIR > git rev-parse >
@@ -107,7 +107,7 @@ function currentRepoRoot(context = "git helper"): ResolvedBaseDirectory | undefi
 }
 
 export type GitRepositoryContext =
-  | Readonly<{ ok: true; root: string; headSha: string }>
+  | Readonly<{ ok: true; root: ResolvedBaseDirectory; headSha: string }>
   | Readonly<{ ok: false; error: string }>;
 
 function commandFailure(error: unknown): string {
@@ -146,11 +146,16 @@ function probeGitWithEmptyRetry(
  *  An explicit `cwd` (a spawn's declared cwd naming a linked worktree) wins
  *  over the ambient environment: the spawn cwd is the boundary-trusted source
  *  for which repository the caller targets, so it outranks CLAUDE_PROJECT_DIR.
- *  The no-argument call preserves the historical env-then-cwd precedence. */
+ *  The no-argument call preserves the historical env-then-cwd precedence.
+ *  Git's root answer is parsed through the one resolved-base seam (ADR-0116),
+ *  so every repository path read below it takes the root as resolved, once. */
 export function repositoryContext(cwd?: string): GitRepositoryContext {
   const base = cwd ?? (process.env.CLAUDE_PROJECT_DIR || process.cwd());
   try {
-    const root = probeGitWithEmptyRetry(["rev-parse", "--show-toplevel"], { cwd: base });
+    const answered = probeGitWithEmptyRetry(["rev-parse", "--show-toplevel"], { cwd: base });
+    const resolved = resolveNamedBaseDirectory(answered, "Git's repository root");
+    if (!resolved.ok) return { ok: false, error: resolved.error.reason };
+    const root = resolved.value;
     const headSha = probeGitWithEmptyRetry(["rev-parse", "--verify", "HEAD"], { cwd: root });
     if (!isExactGitSha(headSha)) {
       return { ok: false, error: `git returned an invalid HEAD for ${root}: ${JSON.stringify(headSha)}` };
@@ -173,6 +178,16 @@ export function repositoryContext(cwd?: string): GitRepositoryContext {
  */
 export function repositoryRoot(): ResolvedBaseDirectory | undefined {
   return currentRepoRoot("repositoryRoot");
+}
+
+/**
+ * The base a shell reads repository paths against when it must answer even
+ * outside a resolvable repository: the repository root, else the process's own
+ * working directory, either way resolved once (ADR-0116). Throws the cause when
+ * the working directory itself cannot be resolved (it was removed).
+ */
+export function repositoryRootOrWorkingDirectory(): ResolvedBaseDirectory {
+  return repositoryRoot() ?? resolveBaseDirectory(process.cwd());
 }
 
 export type GitHeadObservation =

@@ -10,9 +10,9 @@
  * dropping the flag from any one of them must fail a test rather than silently
  * start following links out of the run directory.
  */
-import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expectBrandMintedOnlyBy } from "../fixtures/brand-minting";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
@@ -656,7 +656,7 @@ describe("declared working directory resolution", () => {
     expect(resolveDeclaredWorkingDirectory(dangling)).toMatchObject({ ok: false, error: { kind: "unresolvable-cwd" } });
   });
 
-  // architecture-tech-lead-3: one minting seam, two presentations. The throwing
+  // One minting seam, two presentations. The throwing
   // resolver rethrows the seam's own cause, so callers that read its errno
   // (ENOENT meaning "never written") keep working.
   it("is the same resolution as resolveBaseDirectory, which throws the underlying errno instead of a Result", () => {
@@ -676,19 +676,7 @@ describe("declared working directory resolution", () => {
  *  no module can spell it structurally; this closes the remaining door, a
  *  cast, so `parseBaseDirectory` in `no-follow-fs` stays its one minting point. */
 describe("ResolvedBaseDirectory minting", () => {
-  const ENGINE = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
-  const MINTER = join(ENGINE, "src", "utils", "no-follow-fs.ts");
-  const CAST = /\bas\s+ResolvedBaseDirectory\b|<ResolvedBaseDirectory>/;
-
   it("is cast to in no production module but its own", () => {
-    const sources = [join(ENGINE, "src"), join(ENGINE, "..", "pi")].flatMap((directory) =>
-      readdirSync(directory, { recursive: true, encoding: "utf8" })
-        .filter((path) => path.endsWith(".ts"))
-        .map((path) => join(directory, path)));
-    const casting = sources.filter((path) => path !== MINTER && CAST.test(readFileSync(path, "utf8")));
-
-    expect(sources).toContain(MINTER);
-    expect(CAST.test(readFileSync(MINTER, "utf8"))).toBe(true);
-    expect(casting.map((path) => relative(ENGINE, path))).toEqual([]);
+    expectBrandMintedOnlyBy("ResolvedBaseDirectory", "src/utils/no-follow-fs.ts");
   });
 });

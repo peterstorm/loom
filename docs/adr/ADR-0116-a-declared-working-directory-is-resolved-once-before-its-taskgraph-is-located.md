@@ -57,6 +57,12 @@ the subagent directory once, and everything below it is held to the strict rule 
   refusal below; `resolveBaseDirectory` is that same Result unwrapped, rethrowing the underlying cause so callers that
   read its errno (ENOENT meaning "never written") keep it; `ensureResolvedBaseDirectory` goes through
   `resolveBaseDirectory`. A test refuses a cast to the type in any other production module.
+- `resolveNamedBaseDirectory(path, role)` is that Result for a shell that must not throw: its failure is
+  `NamedBaseFailure` (`absent` for ENOENT, `unresolvable` otherwise), with a reason naming the role, the path and the
+  cause. It replaces every hand-rolled try/`resolveBaseDirectory`/catch/describe at a boundary. A State File's
+  project root goes through `observeResolvedTaskGraphProjectBoundary` (`config.ts`), which observes the boundary and
+  resolves its root once, on one string error channel, for settlement and reconciliation; the conformance and
+  skeleton readers resolve theirs through `resolveNamedBaseDirectory` directly.
 - `resolveDeclaredWorkingDirectory` parses a caller- or harness-declared directory into one. It returns the
   repository's one Result shape, `DomainResult` from the orchestration kernel (utils may import the pure core). Its
   failure is the typed `UnresolvableWorkingDirectory` (`{ kind: "unresolvable-cwd", reason }`). The reason names the
@@ -86,10 +92,18 @@ the subagent directory once, and everything below it is held to the strict rule 
     blocks every refusal by its reason and matches the observed graph exhaustively, so a new variant cannot fall
     through as the runtime graph. Items that name one repository through different spellings observe one graph.
 - `resolveRepositoryRoot` (`engine/src/utils/git.ts`) returns a `ResolvedBaseDirectory`. It resolves
-  `CLAUDE_PROJECT_DIR` through the same parse, and parses Git's own `--show-toplevel` answer through it too. Its
-  roots reach `inspectRepositoryPath`, which refuses a root that is not canonical, so a symlinked project directory
-  refused every reviewed-workspace and lint-wave-gate read. A root that cannot be resolved is named on stderr and
-  answers none, as a failed `git rev-parse` already did.
+  `CLAUDE_PROJECT_DIR` through the same parse, and parses Git's own `--show-toplevel` answer through it too. Before,
+  its roots reached `inspectRepositoryPath` unresolved, and its canonical-root re-check refused a symlinked project
+  directory at every reviewed-workspace and lint-wave-gate read. A root that cannot be resolved is named on stderr and
+  answers none, as a failed `git rev-parse` already did. `repositoryContext` and the TaskGraph populator parse Git's
+  answer the same way, so their roots are `ResolvedBaseDirectory` too, and `CanonicalRepositoryRoot`
+  (`workspace-digest`) is a `ResolvedBaseDirectory` whose spelling was already canonical.
+- **Resolved once, typed.** Every reader that compares a repository path with its root takes the brand:
+  `inspectRepositoryPath`, `canonicalRepositoryPaths`, `repositoryChangedPaths` and the repository change baseline,
+  `resolveLintTargets`, `observeReviewedWorkspace`, the declared-artifact snapshot, the runtime baseline restore and
+  the distill snapshot store (`DistillSnapshotPort<Root>`, `gitDistillSnapshots` over `ResolvedBaseDirectory`). None of
+  them resolves again; the outermost shell resolves once, and the compiler follows every caller. `inspectRepositoryPath`
+  keeps only its lstat check that the root is still a real directory.
 - Pi's write grant resolves the spawn cwd once with `resolveDeclaredWorkingDirectory` instead of a private `realpath`
   wrapper. It stores that physical cwd, and normalizes every scope dir against it. Before, a scope dir was normalized
   against the cwd as spelled while the guarded-state and cwd-or-ancestor checks compared physical paths, so a
@@ -140,15 +154,19 @@ Rule: a supplied path is compared with a resolved base in the base's spelling, a
   resolved (absolute, `..` collapsed), and the filesystem is never asked. Otherwise each leading prefix is asked,
   shallowest first, whether it names the root, and the first that does is replaced by the root; every component below
   it is kept as supplied. A symlink further down that also leads to the root is a component below the root, never its
-  spelling. It returns `DomainResult<SameSpellingPath, E>`: a `SameSpellingPath` is the root and the path in one
-  spelling, a core brand only `respellOntoRoot` mints, so a pure rule that compares the two (the grandfathered
-  rescue's `anchoredRunDirectoryFromContextPath`) cannot be handed a pair spelled differently. A probe that cannot
-  answer is the failure, returned as given.
+  spelling. It returns `DomainResult<string, E>`, the plain re-spelled path: its probe is injected, so it cannot
+  prove the probe was physical. A probe that cannot answer is the failure, returned as given.
 - `respellOntoResolvedBase` (`utils/repository-path.ts`) asks whether a prefix resolves physically to the
-  `ResolvedBaseDirectory`. Only ENOENT and ENOTDIR mean the prefix names nothing, so the path keeps its spelling and
-  the containment check that follows refuses it. Any other errno (EACCES, ELOOP, EIO) is the typed
-  `PrefixProbeFailure` (`prefix-unprobeable`), which every caller refuses by name, so the refusal points at the real
-  cause rather than at containment. Before, every resolution failure read as "names nothing".
+  `ResolvedBaseDirectory`, and mints the `SameSpellingPath`: the root and the path in one spelling, a core brand whose
+  one minting point is this shell function, because only there are the root a resolved base and the probe physical.
+  A pure rule that compares the two (the grandfathered rescue's `anchoredRunDirectoryFromContextPath`) cannot be
+  handed a pair spelled differently, and `repository-path.test.ts` refuses a cast to the brand in any other
+  production module. Only ENOENT and ENOTDIR mean the prefix names nothing, so the path keeps its spelling and the
+  containment check that follows refuses it. Any other errno is the typed `PrefixProbeFailure`
+  (`prefix-unprobeable`), which every caller refuses by name, so the refusal points at the real cause rather than at
+  containment. Before, every resolution failure read as "names nothing". The failure carries `reaches`, what the
+  cause proves about the prefix: `nothing` for ELOOP and ENAMETOOLONG (no path through it resolves at all), `unknown`
+  for anything else (EACCES, EIO: it could not be inspected, so it may still name the base).
 - **One entry point for supplied paths.** `canonicalRepositoryPaths(base: ResolvedBaseDirectory, …)` is the only way a
   list of repository paths is parsed against a resolved base. It spells each path on the base first
   (`spellSuppliedOnBase`: an absolute path is re-spelled, a relative one is already spelled against the base and is
@@ -158,7 +176,8 @@ Rule: a supplied path is compared with a resolved base in the base's spelling, a
 - **One anchoring composition for markers.** `anchorMarkerPathOnBase(base, marker, label, anchor)` re-spells the
   marker, applies the pure `anchor` rule to the `SameSpellingPath`, and refuses an anchored path reached through a
   symlink below the base (`inspectRepositoryPath`). Its failure is `MarkerAnchorRefusal`: `prefix-unprobeable`,
-  `unanchored` or `indirect`, described by `describeMarkerAnchorRefusal`.
+  `unanchored` or `indirect`. `describeMarkerAnchorRefusal(refusal, refused)` describes each fully: the caller's
+  refused context, then the cause when the refusal has one.
 - Containment and the no-follow rule are unchanged and run after the re-spelling, on one spelling. A path that leaves
   the root through `..` stays outside it. A symlink below the root stays a component, and the no-follow walk
   (`inspectRepositoryPath`) refuses it. A symlink to a directory below the root is not a spelling of the root.
@@ -177,12 +196,12 @@ ADR changed them, and every caller that compares a Task-, Agent- or transcript-s
 | `observeTaskLocalCompletion`, `authoritativeStateRepositoryPath` (`task-local-completion`) | `TaskLocalCompletionArgs.repositoryRoot`, typed `ResolvedBaseDirectory` | transcript write paths, prior attributed paths, sibling-owned paths, the State File path | fixed: the same; see "Settlement" |
 | `productionExactSettlementPorts`, `currentWaveSiblingOwnedPaths` (`exact-implementation-settlement`) | `ExactSettlementRepositoryPort.root`, typed `ResolvedBaseDirectory` | sibling Tasks' `file_list` | fixed: the same |
 | Pi `readImplementationModifiedPaths` (`subagent-result`) | `RepositoryProbe.root()`, typed `ResolvedBaseDirectory` and resolved in `subagent-stop` | the Pi transcript's write targets | fixed: the same |
-| `epochChangedFiles` (`stop-checks`, Claude and Pi stop shells) | the stop's canonical repository root | the ledger epoch's `FileWrite` paths | fixed: each write is spelled on the root (`spellSuppliedOnBase`) before `changedFilesAtStop` compares lexically. Before, a write through a symlink to the root dropped out of the changed files, so the affected check saw fewer files than were written. A write that cannot be probed makes the epoch `unavailable`, a note, never an empty set. |
+| `epochChangedFiles` (`stop-checks`, Claude and Pi stop shells) | the stop's `CanonicalRepositoryRoot`, already resolved | the ledger epoch's `FileWrite` paths | fixed: a pure join over two injected ports. `spellWrite` (in production `spellSuppliedOnBase` over the physical prefixes) spells each write on the root before `changedFilesAtStop` compares lexically, and `pathExists` answers stop-time existence. Before, a write through a symlink to the root dropped out of the changed files, so the affected check saw fewer files than were written. A write that cannot be spelled is decided by its probe's `reaches`: `nothing` (a symlink loop) names no repository file, so it is external evidence, set aside like any write outside the root; `unknown` (EACCES, EIO) may name the root, so the epoch is `unavailable`, a note, never an empty set. The epoch never resolves the root: one that cannot be resolved is the stop shell's `repositoryRoot` port answering no root, noted as `repository-unavailable`. |
 | `repositoryChangedPaths` (`repository-change-baseline`) | the root, resolved | Git's own repository-relative answers | through `canonicalRepositoryPaths`; nothing is probed |
 | `currentPlan` (`accept-plan-design-review`) | `resolve(".")` | the State File's plan path | unchanged: it must parse as the Standalone Review's scope parses the same path, so re-spelling one side alone would split them |
 | `runDirectoryRelativePath` (`remediation-candidate`), `documentPathWithinProject` (`wave-spec-check-documents`) | the canonical root, the project boundary | engine-issued Run Directories, engine-recorded spec documents | unchanged: the engine spells these itself |
-| Pi write grant `scopeDirTouchesGuarded` | the resolved spawn cwd | guarded dirs as configured (`LOOM_STATE_PATH`, `LOOM_SUBAGENT_DIR`, `LOOM_MACHINES_DIR`, the cwd-relative state dirs) | fixed: the scope and each guarded dir are compared as written and at their real location (`canonicalWritePath`). A guarded dir configured through a symlink, or a scope dir that is itself a symlink into guarded state, now refuses the grant. Before, both missed the overlap at issue. |
-| Pi `grantWriteScope` cwd check | the grant's cwd, a `ResolvedBaseDirectory` | the tool's `ctx.cwd` | fixed: resolved by the same resolver (`resolveDeclaredWorkingDirectory`), not by `canonicalWritePath`'s `realpathSync`, which need not agree with `realpathSync.native` on a case-insensitive file system. No grant cwd, an unresolvable tool cwd and a mismatch are three distinct unresolved reasons. |
+| Pi write grant `scopeClearOfGuarded`, `scopeIsCwdOrAncestor` | the resolved spawn cwd | guarded dirs as configured (`LOOM_STATE_PATH`, `LOOM_SUBAGENT_DIR`, `LOOM_MACHINES_DIR`, the cwd-relative state dirs) | fixed: the scope and each guarded dir are compared as written and at their real location. One resolver owns a directory's real location for both checks (`directoryRealLocation`, over `resolveNamedBaseDirectory`, the resolver the grant's cwd is minted with): an existing directory is its resolved base, and an absent one is its nearest existing ancestor's real location with the absent remainder kept as written. A guarded dir configured through a symlink, or a scope dir that is itself a symlink into guarded state, refuses the grant. A directory that exists but whose real location cannot be established (permission denied, a loop, a dangling symlink) refuses the scoped grant at issue, naming it, rather than comparing the written spelling alone. Before, both overlaps were missed at issue. |
+| Pi `grantWriteScope` cwd check | the grant's cwd, a `ResolvedBaseDirectory` | the tool's `ctx.cwd` | fixed: resolved by the same resolver (`resolveDeclaredWorkingDirectory`), not by `canonicalWritePath`'s `realpathSync`, which need not agree with `realpathSync.native` on a case-insensitive file system. No grant cwd, an unresolvable tool cwd and a mismatch are three distinct unresolved reasons. The scope dirs here keep `canonicalWritePath`, because their partner is a write target the guard canonicalises the same way. |
 | `resolveClaudeAgentDefinitionPath` | `resolveRepositoryRoot` | none: fixed suffixes are joined to the root | safe |
 | `git.ts` helpers (`diffFiles`, `isTracked`, `untrackedLeaves`, …) | `repositoryRoot()` as Git's cwd | repository-relative paths from the State File | safe: Git resolves pathspecs itself |
 | `consumePiWriteGrant` | the stored grant cwd, re-minted at consume | the child's cwd | safe: both resolved by `resolveDeclaredWorkingDirectory`; a stored cwd that no longer resolves to itself refuses |
@@ -218,8 +237,8 @@ mistake.
   `resolveBaseDirectory`.
 - Paths the engine records from a declared cwd (the graph path in a write grant, its scope dirs, a pointer, a brief)
   are spelled physically, so two spellings of one repository no longer look like two graphs.
-- `inspectRepositoryPath` still takes a plain root and re-checks it: its roots also come from `repositoryContext`
-  and from callers' own resolution, so requiring the brand there is a wider change than this one.
+- Every repository-path reader takes a `ResolvedBaseDirectory`, so the compiler proves each root was resolved, once,
+  at its outermost shell; no reader re-resolves or re-checks the spelling.
 - A path supplied against a resolved base (a marker, a Task's declared file, a configured guarded dir) is compared
   with the base in one spelling. A symlinked project directory no longer refuses the grandfathered model rescue, the
   Wave lint targets or the reviewed workspace. A symlink below the root still refuses, and the rescue now refuses one
@@ -227,6 +246,9 @@ mistake.
 - A write an Agent names through a symlink to the repository is credited to its Task at settlement and counted as a
   changed file at stop, instead of settling the attempt as unobservable or dropping out of the affected check.
 - A prefix that cannot be probed (permission denied, a symlink loop) is refused by name, never read as "outside".
+  The one exception is the stop epoch, where a write whose prefix provably reaches nothing (a loop) is external
+  evidence, while one that may still name the root makes the epoch unavailable.
+- A scoped Pi write grant whose scope or guarded directory has no establishable real location is refused at issue.
 - Every settlement root is a `ResolvedBaseDirectory`, so the compiler proves no settlement path is parsed against a
   root that was not resolved; test suites whose repository is scripted mint a stand-in in their fixtures, not in
   production modules.

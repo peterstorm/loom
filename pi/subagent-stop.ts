@@ -157,7 +157,7 @@ function implementationWriteBoundaryFor(
     if (tasks.length === 0) return STRICT_RUNTIME_WRITE_BOUNDARY;
     const boundary = observeTaskGraphProjectBoundary(manager.getPath());
     if (boundary.kind !== "git-repository") return STRICT_RUNTIME_WRITE_BOUNDARY;
-    return runtimeWriteBoundaryForTasks(boundary.root, tasks);
+    return runtimeWriteBoundaryForTasks(resolveBaseDirectory(boundary.root), tasks);
   } catch (error) {
     process.stderr.write(
       `loom(pi): implementation runtime-baseline restore unavailable, strict revision comparison stays: ` +
@@ -198,7 +198,7 @@ export async function reportImplementationStopChecks(
     stateFilePath: manager.getPath(),
     taskId,
     agentKey: `pi.${taskId}`,
-    changedFiles: epochChangedFiles(ledger, ports.pathExists),
+    changedFiles: epochChangedFiles(ledger, ports),
     taskMutation,
     taskOwnerCheck,
     hookStartedAtMs: ports.now(),

@@ -27,8 +27,9 @@
  * `/var` are system symlinks, so a strict rule applied from the filesystem
  * root would refuse every real run directory.
  *
- * These live in `utils/` — the lowest shell layer, importing node builtins
- * and the pure core's result type only — because every shell layer needs them: the orchestration adapters (the
+ * These live in `utils/`, the lowest shell layer, importing node builtins,
+ * the pure core's result type and the leaf `describe-cause` helper only,
+ * because every shell layer needs them: the orchestration adapters (the
  * anchored `RunDirHandle`, panel and report stores, as ADR-0004 assigns), the
  * machine's task-graph pointer, the protected state writer, the CLI and the
  * hook handlers. Placing them here keeps every one of those import edges
@@ -283,11 +284,12 @@ declare const resolvedBaseDirectoryBrand: unique symbol;
  * symlink. Its brand key is a module-private unique symbol, so no other module
  * can spell the type structurally: `parseBaseDirectory` is its one minting
  * point, with one error channel, and every exported resolver is a projection
- * of it (`resolveBaseDirectory` unwraps it, `resolveDeclaredWorkingDirectory`
- * names its failure, `ensureResolvedBaseDirectory` creates the directory
- * first). A function that takes one knows its base was resolved exactly once
- * and holds everything below it to the strict no-follow rule.
- * `no-follow-fs.test.ts` refuses a cast to it anywhere else.
+ * of it (`resolveBaseDirectory` unwraps it, `resolveNamedBaseDirectory` names
+ * its failure, `resolveDeclaredWorkingDirectory` types that failure for a
+ * declared cwd, `ensureResolvedBaseDirectory` creates the directory first). A
+ * function that takes one knows its base was resolved exactly once and holds
+ * everything below it to the strict no-follow rule. `no-follow-fs.test.ts`
+ * refuses a cast to it in any other production module (`engine/src`, `pi/`).
  */
 export type ResolvedBaseDirectory = string & { readonly [resolvedBaseDirectoryBrand]: "resolved-base-directory" };
 
@@ -353,6 +355,38 @@ export function resolveBaseDirectory(path: string): ResolvedBaseDirectory {
   throw parsed.error.cause;
 }
 
+/**
+ * Why a named base cannot be resolved. `absent`: nothing is at the path
+ * (ENOENT, which a dangling symlink also answers). `unresolvable`: something is
+ * there, or may be, but it does not resolve to a directory (permission denied,
+ * a symlink loop, an I/O error, a file). `reason` names the base's role, the
+ * path and the thrown cause, whose errno appears once because a Node fs error
+ * message already opens with it.
+ */
+export type NamedBaseFailure = Readonly<{ kind: "absent" | "unresolvable"; reason: string }>;
+
+const errnoCode = (cause: unknown): unknown =>
+  cause !== null && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+
+/**
+ * `parseBaseDirectory` with its failure named: the one shape for a shell that
+ * resolves a base and reports why it could not, instead of a hand-rolled
+ * try/`resolveBaseDirectory`/catch/describe at each site. `role` says what the
+ * path is to the caller ("the repository root", "declared working directory").
+ */
+export function resolveNamedBaseDirectory(
+  path: string,
+  role: string,
+): DomainResult<ResolvedBaseDirectory, NamedBaseFailure> {
+  const parsed = parseBaseDirectory(path);
+  if (parsed.ok) return parsed;
+  const { cause } = parsed.error;
+  return failure({
+    kind: errnoCode(cause) === "ENOENT" ? "absent" : "unresolvable",
+    reason: `${role} ${path} cannot be resolved: ${describeCause(cause)}`,
+  });
+}
+
 /** Why a declared working directory has no resolved base: `reason` names it and its cause. */
 export type UnresolvableWorkingDirectory = Readonly<{ kind: "unresolvable-cwd"; reason: string }>;
 
@@ -366,22 +400,16 @@ export type UnresolvableWorkingDirectory = Readonly<{ kind: "unresolvable-cwd"; 
  * resolved here, once, before anything is located from it; the paths the
  * engine then builds below it stay under the strict no-follow rule. A
  * directory that cannot be resolved is a failure naming it and its cause,
- * never a fall-back to its unresolved spelling. The cause is the thrown
- * message alone: a Node fs error already opens with its errno, so the errno
- * appears once. `locateDeclaredTaskGraph` (config) composes this with the
- * TaskGraph locator; Pi's write grant mints, re-mints and checks its cwd
- * through it.
+ * never a fall-back to its unresolved spelling: `resolveNamedBaseDirectory`'s
+ * failure, typed for a declared cwd whether it is absent or unresolvable.
+ * `locateDeclaredTaskGraph` (config) composes this with the TaskGraph locator;
+ * Pi's write grant mints, re-mints and checks its cwd through the same seam.
  */
 export function resolveDeclaredWorkingDirectory(
   path: string,
 ): DomainResult<ResolvedBaseDirectory, UnresolvableWorkingDirectory> {
-  const parsed = parseBaseDirectory(path);
-  if (parsed.ok) return parsed;
-  const { cause } = parsed.error;
-  return failure({
-    kind: "unresolvable-cwd",
-    reason: `declared working directory ${path} cannot be resolved: ${describeCause(cause)}`,
-  });
+  const named = resolveNamedBaseDirectory(path, "declared working directory");
+  return named.ok ? named : failure({ kind: "unresolvable-cwd", reason: named.error.reason });
 }
 
 function assertLeafName(name: string): void {

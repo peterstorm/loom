@@ -269,9 +269,7 @@ function anchoredRunDirectory(repositoryRoot: ResolvedBaseDirectory, contextPath
     "spawn run directory",
     anchoredRunDirectoryFromContextPath,
   );
-  if (anchored.ok) return anchored;
-  const cause = describeMarkerAnchorRefusal(anchored.error);
-  return failure(cause === null ? UNANCHORED_CONTEXT : `${UNANCHORED_CONTEXT}: ${cause}`);
+  return anchored.ok ? anchored : failure(describeMarkerAnchorRefusal(anchored.error, UNANCHORED_CONTEXT));
 }
 
 /**

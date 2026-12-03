@@ -414,7 +414,7 @@ function restoreUnavailable(
  */
 function settleRestoredDistillAttempt(
   context: SettlementContext,
-  snapshots: DistillSnapshotPort,
+  snapshots: DistillSnapshotPort<ResolvedBaseDirectory>,
   after: NonEmpty<string>,
 ): ExactImplementationSettlement {
   const { task, facts, ports } = context;
@@ -439,7 +439,7 @@ function settleRestoredDistillAttempt(
  * semantic failure) discards the trial and settles again on the restored
  * bytes.
  */
-function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnapshotPort): ExactImplementationSettlement {
+function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnapshotPort<ResolvedBaseDirectory>): ExactImplementationSettlement {
   const trial = observeAndSettle(context);
   const decision = distillSettlementOutcome(trial.scopeChanged, trial.settlement.application).restore;
   switch (decision.kind) {
@@ -467,7 +467,7 @@ export function settleExactImplementation(
   state: TaskGraph,
   facts: ExactImplementationTransportFacts,
   ports: ExactImplementationSettlementPorts,
-  distillSnapshots: DistillSnapshotPort = gitDistillSnapshots,
+  distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = gitDistillSnapshots,
 ): ExactImplementationSettlement {
   const task = state.tasks.find((candidate) => candidate.id === facts.authority.taskId);
   if (task?.implementation_attempt_history?.some(
@@ -492,10 +492,10 @@ export function settleExactImplementation(
  * settlement.
  */
 function releaseSettledDistillSnapshot(
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
   authority: ImplementationAttemptAuthority,
   application: ImplementationSettlementApplicationResult,
-  distillSnapshots: DistillSnapshotPort,
+  distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory>,
 ): void {
   const task = application.state.tasks.find((candidate) => candidate.id === authority.taskId);
   // The scope delta decides only `restore`; retention reads the settlement alone.
@@ -533,7 +533,7 @@ export async function settleAndPersistExactImplementation(
   stateFile: ExactSettlementStatePort,
   facts: ExactImplementationTransportFacts,
   ports: ExactImplementationSettlementPorts,
-  distillSnapshots: DistillSnapshotPort = gitDistillSnapshots,
+  distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = gitDistillSnapshots,
 ): Promise<ExactImplementationSettlement> {
   const settled = await stateFile.updateAndReturn((locked) => {
     const settlement = settleExactImplementation(locked, facts, ports, distillSnapshots);

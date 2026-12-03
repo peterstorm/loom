@@ -74,10 +74,10 @@ class LockedRegistrationRefusal extends Error {}
  * catches one whose discard was lost.
  */
 function captureDistillSnapshots(
-  root: string,
+  root: ResolvedBaseDirectory,
   state: TaskGraph,
   plans: readonly TaskExecutionAuthorityPlan[],
-  snapshots: DistillSnapshotPort,
+  snapshots: DistillSnapshotPort<ResolvedBaseDirectory>,
 ): DomainResult<readonly string[], string> {
   const captured: string[] = [];
   for (const { authority, baselines } of plans) {
@@ -143,7 +143,7 @@ export async function registerTaskExecutionBatch(
   mode: ExecutionBatchMode = "parallel",
   rosterObservation?: TaskExecutionRosterObservation,
   spawnCwd?: string,
-  distillSnapshots: DistillSnapshotPort = gitDistillSnapshots,
+  distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = gitDistillSnapshots,
 ): Promise<TaskExecutionRegistrationOutcome> {
   const inputs = spawns.filter(
     (spawn): spawn is Extract<TaskExecutionSpawn, { kind: "implementation" }> =>
@@ -336,7 +336,7 @@ export async function registerTaskExecutionBatch(
 function discardRolledBackDistillSnapshots(
   rolledBack: readonly ImplementationAttemptAuthority[],
   base: ResolvedBaseDirectory | undefined,
-  snapshots: DistillSnapshotPort,
+  snapshots: DistillSnapshotPort<ResolvedBaseDirectory>,
 ): void {
   const digests = rolledBack.map(({ authorityDigest }) => authorityDigest);
   const repository = repositoryContext(base);
@@ -359,7 +359,7 @@ function discardRolledBackDistillSnapshots(
 export async function rollbackTaskExecutionRegistration(
   authorities: readonly ImplementationAttemptAuthority[],
   spawnCwd?: string,
-  distillSnapshots: DistillSnapshotPort = gitDistillSnapshots,
+  distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = gitDistillSnapshots,
 ): Promise<HookResult> {
   if (authorities.length === 0) return { kind: "allow" };
   let statePath = "<unresolved>";

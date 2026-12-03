@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import populate, { createPopulateTaskGraphHandler, observeEngineRevision, resolvedSpecFile } from "../../src/handlers/helpers/populate-task-graph";
 import type { Task, TaskGraph } from "../../src/types";
 import { isDistillTask } from "../../src/core/distill-task";
@@ -421,9 +421,9 @@ describe("populate-task-graph — protected verification manifest authority", ()
 
   it("records self-hosted when the repository holds the engine package, a pin otherwise (loom#198, Cause 4)", () => {
     const revision = `sha256:${"e".repeat(64)}`;
-    expect(observeEngineRevision({ kind: "repository", root: "/work/loom" }, { packageRoot: "/work/loom", revision }))
+    expect(observeEngineRevision({ kind: "repository", root: fakeResolvedBase("/work/loom") }, { packageRoot: "/work/loom", revision }))
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "self-hosted" } });
-    expect(observeEngineRevision({ kind: "repository", root: "/work/flexii" }, { packageRoot: "/plugins/loom", revision }))
+    expect(observeEngineRevision({ kind: "repository", root: fakeResolvedBase("/work/flexii") }, { packageRoot: "/plugins/loom", revision }))
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "pinned", revision, adoptions: [] } });
     expect(observeEngineRevision({ kind: "not-a-repository", cause: "fixture" }, { packageRoot: "/plugins/loom", revision }))
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "pinned", revision, adoptions: [] } });

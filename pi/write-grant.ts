@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -9,10 +10,11 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { guardedDirs, subagentDir } from "../engine/src/config";
 import type { WriteGrantScope } from "../engine/src/core/block-direct-edits";
 import { nonEmpty } from "../engine/src/core/acceptance-contract/kernel";
+import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
 import { canonicalWritePath } from "../engine/src/handlers/pre-tool-use/block-direct-edits";
 import {
   parseAgentType,
@@ -23,7 +25,12 @@ import {
 } from "../engine/src/machine/evidence";
 import type { PiEvidenceLedgerAddress } from "../engine/src/machine/harness-tool-call-types";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
-import { resolveDeclaredWorkingDirectory, type ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
+import { describeCause } from "../engine/src/utils/describe-cause";
+import {
+  resolveDeclaredWorkingDirectory,
+  resolveNamedBaseDirectory,
+  type ResolvedBaseDirectory,
+} from "../engine/src/utils/no-follow-fs";
 
 const GRANT_VERSION = 1 as const;
 /**
@@ -152,17 +159,52 @@ function normalizeScopeDir(dir: string, cwd: ResolvedBaseDirectory): string {
   return withTrailingSlash(resolve(cwd, dir));
 }
 
-/** The spellings one directory is compared under: as written, and at its real
- *  location by the confinement's own canonicalisation (`canonicalWritePath`)
- *  when that can be proven. Comparing both never refuses less than comparing
- *  the written spelling alone. */
-function directorySpellings(path: string): readonly string[] {
-  const absolute = resolve(path);
-  const real = canonicalWritePath(absolute);
-  return [...new Set([absolute, ...(real === null ? [] : [real])].map(withTrailingSlash))];
+/**
+ * The real location of a directory the grant compares (ADR-0116), by the one
+ * resolver the grant's cwd is minted with (`resolveNamedBaseDirectory`, the
+ * `ResolvedBaseDirectory` seam), so the guarded-overlap check and the cwd
+ * check cannot disagree about where a directory is. An existing directory is
+ * its resolved base. An absent one is its nearest existing ancestor's real
+ * location with the absent remainder kept as written: no symlink can sit in a
+ * component that does not exist. A dangling symlink (a later mkdir would
+ * follow it) or a component that exists but cannot be resolved (permission
+ * denied, a loop, a file) is the failure, naming it.
+ */
+function directoryRealLocation(path: string, role: string): DomainResult<string, string> {
+  const resolved = resolveNamedBaseDirectory(path, role);
+  if (resolved.ok) return resolved;
+  if (resolved.error.kind === "unresolvable") return failure(resolved.error.reason);
+  const leaf = leafPresence(path);
+  if (leaf !== "absent") return failure(leaf === "present" ? `${role} ${path} is a dangling symlink` : `${role} ${path}: ${leaf.cause}`);
+  const parent = dirname(path);
+  if (parent === path) return failure(resolved.error.reason);
+  const located = directoryRealLocation(parent, role);
+  return located.ok ? success(join(located.value, basename(path))) : located;
 }
 
-/** Reject scope dirs that reach INTO or ENCOMPASS loom-guarded state: a
+/** Whether a path's own entry exists, without following it: only ENOENT
+ *  proves it absent, and any other error is kept as the cause. */
+function leafPresence(path: string): "absent" | "present" | Readonly<{ cause: string }> {
+  try {
+    lstatSync(path);
+    return "present";
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : { cause: describeCause(cause) };
+  }
+}
+
+/** The spellings one directory is compared under: as written, and at its real
+ *  location (`directoryRealLocation`). Comparing both never refuses less than
+ *  comparing the written spelling alone. A directory whose real location
+ *  cannot be established is the failure, so the check fails closed with its
+ *  reason instead of quietly comparing the written spelling only. */
+function directorySpellings(path: string, role: string): DomainResult<readonly string[], string> {
+  const absolute = resolve(path);
+  const real = directoryRealLocation(absolute, role);
+  return real.ok ? success([...new Set([absolute, real.value].map(withTrailingSlash))]) : real;
+}
+
+/** Whether a scope reaches INTO or ENCOMPASSES loom-guarded state: a
  *  phase-agent grant must never authorize a write to the task graph, ledger,
  *  machines, or subagent evidence — and a scope that CONTAINS a guarded dir
  *  (e.g. the repo root or `.claude/`) would authorize writes into it.
@@ -174,17 +216,35 @@ function directorySpellings(path: string): readonly string[] {
  *  dir), possibly through a symlink. Both are compared at their real location
  *  as well as as written (ADR-0116, "Comparing supplied paths"), so neither a
  *  symlinked spelling of the guarded dir nor a scope dir that is itself a
- *  symlink into guarded state slips past the check. */
-function scopeDirTouchesGuarded(dir: string): boolean {
-  const scopes = directorySpellings(dir);
-  return guardedDirs().flatMap(directorySpellings).some((guarded) =>
-    scopes.some((scope) => scope.startsWith(guarded) || guarded.startsWith(scope)));
+ *  symlink into guarded state slips past the check. A guarded dir whose real
+ *  location cannot be established refuses the check with its reason. */
+function scopeTouchesGuarded(scopes: readonly string[]): DomainResult<boolean, string> {
+  for (const dir of guardedDirs()) {
+    const guarded = directorySpellings(dir, "loom-guarded dir");
+    if (!guarded.ok) return guarded;
+    if (guarded.value.some((spelling) => scopes.some((scope) => scope.startsWith(spelling) || spelling.startsWith(scope)))) {
+      return success(true);
+    }
+  }
+  return success(false);
 }
 
-/** A scope dir that is the grant cwd itself or one of its parents is
- *  equivalent to no scope at all — reject it. */
-function scopeIsCwdOrAncestor(dir: string, cwd: ResolvedBaseDirectory): boolean {
-  return cwd.startsWith(dir) || resolve(dir) === cwd;
+/** The spellings of a scope dir that touches no loom-guarded state, or why
+ *  the grant is refused: it overlaps guarded state, or the overlap cannot be
+ *  decided because a real location cannot be established (fail closed). */
+function scopeClearOfGuarded(normalized: string): DomainResult<readonly string[], string> {
+  const undecidable = (reason: string) => failure(`cannot be checked against loom-guarded state (${reason})`);
+  const scopes = directorySpellings(normalized, "write grant scope dir");
+  if (!scopes.ok) return undecidable(scopes.error);
+  const touches = scopeTouchesGuarded(scopes.value);
+  if (!touches.ok) return undecidable(touches.error);
+  return touches.value ? failure("overlaps loom-guarded state") : scopes;
+}
+
+/** A scope dir that is the grant cwd itself or one of its parents, under any
+ *  of its spellings, is equivalent to no scope at all — reject it. */
+function scopeIsCwdOrAncestor(scopes: readonly string[], cwd: ResolvedBaseDirectory): boolean {
+  return scopes.some((scope) => withTrailingSlash(cwd).startsWith(scope));
 }
 
 /**
@@ -234,10 +294,9 @@ function acceptedScopeDirs(dirs: readonly string[] | undefined, cwd: ResolvedBas
       throw new Error(`Pi write grant scope dir ${dir} contains a '..' traversal segment; refusing scoped grant`);
     }
     const normalized = normalizeScopeDir(dir, cwd);
-    if (scopeDirTouchesGuarded(normalized)) {
-      throw new Error(`Pi write grant scope dir ${normalized} overlaps loom-guarded state; refusing scoped grant`);
-    }
-    if (scopeIsCwdOrAncestor(normalized, cwd)) {
+    const scopes = scopeClearOfGuarded(normalized);
+    if (!scopes.ok) throw new Error(`Pi write grant scope dir ${normalized} ${scopes.error}; refusing scoped grant`);
+    if (scopeIsCwdOrAncestor(scopes.value, cwd)) {
       throw new Error(`Pi write grant scope dir ${normalized} is the spawn cwd or an ancestor; refusing scoped grant`);
     }
     // Deduplicate after normalization so syntactically different inputs that
@@ -400,6 +459,9 @@ function consumedEvidenceLedger(grant: StoredWriteGrant): PiEvidenceLedgerAddres
  * direct-edit guard's confinement: each scope dir canonicalised through its
  * nearest existing ancestor — the same canonicalisation the guard applies to
  * write targets, so a symlinked scope dir is compared by its real location.
+ * Here the scope's partner is a write target, so the scope dirs take the
+ * targets' canonicalisation (`canonicalWritePath`); a directory compared with
+ * the grant's cwd or guarded state takes the cwd's (`directoryRealLocation`).
  *
  * Targets are resolved once, against the tool's cwd, for placement and
  * confinement alike. The grant was authorized against `grantCwd`, so the two

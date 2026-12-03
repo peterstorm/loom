@@ -51,7 +51,7 @@ import {
   type AcceptancePlan,
   type AffectedPlan,
   type AffectedStopCheckNoteKind,
-  type ChangedFilePath,
+  type StopChecksPorts,
   type ChangedFiles,
   type StopCheckBlockCount,
   type StopCheckName,
@@ -99,8 +99,6 @@ import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
 import type { Evidence } from "../../machine/types";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import { describeCause } from "../../utils/describe-cause";
-import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
-import { describePrefixProbeFailure, spellSuppliedOnBase } from "../../utils/repository-path";
 import { ACCEPTANCE_STOP_CHECK_MAX_BLOCKS, NO_BLOCKS_ISSUED, type StopCheckShellPorts } from "./acceptance-stop-check";
 
 /** The longest runner output tail a blocked agent is shown, per check. */
@@ -143,51 +141,68 @@ export type StopChecksInput = Readonly<{
   hookStartedAtMs: number;
 }>;
 
+/** The two filesystem facts the changed files of an epoch rest on. */
+export type EpochFilesystemPorts<Root extends string> = Pick<StopChecksPorts<Root, unknown>, "pathExists" | "spellWrite">;
+
 /**
  * The epoch's events with every write spelled on the root (ADR-0116,
  * "Comparing supplied paths"): an Agent may name the repository through a
  * symlink to it, and `changedFilesAtStop` compares lexically, so such a write
- * would otherwise drop out of the changed files. A write whose spelling cannot
- * be probed fails, naming the prefix, instead of dropping out.
+ * would otherwise drop out of the changed files.
+ *
+ * A write whose spelling cannot be probed is decided by what the probe's
+ * cause proves. Only a path lexically outside the root is ever probed, so the
+ * question is whether the failing prefix could still name the root:
+ * - `reaches: "nothing"` (a symlink loop): nothing resolves through the
+ *   prefix, so the write names no repository file now. It is external
+ *   evidence, set aside as `changedFilesAtStop` sets aside any write outside
+ *   the root, and the epoch's other writes are still observed.
+ * - `reaches: "unknown"` (permission denied, an I/O error): the prefix may be
+ *   a spelling of the root, so the write could be inside it. The epoch is
+ *   `unavailable`, naming the prefix, never an observation that silently
+ *   leaves the write out.
  */
-function writesSpelledOnRoot(events: readonly Evidence[], root: string): DomainResult<readonly Evidence[], string> {
-  let base: ResolvedBaseDirectory;
-  try {
-    base = resolveBaseDirectory(root);
-  } catch (cause) {
-    return failure(`the repository root ${root} cannot be resolved: ${describeCause(cause)}`);
-  }
+function writesSpelledOnRoot<Root extends string>(
+  events: readonly Evidence[],
+  root: Root,
+  spellWrite: EpochFilesystemPorts<Root>["spellWrite"],
+): DomainResult<readonly Evidence[], string> {
   const spelled: Evidence[] = [];
   for (const event of events) {
     if (event.kind !== "FileWrite") {
       spelled.push(event);
       continue;
     }
-    const path = spellSuppliedOnBase(base, event.path);
-    if (!path.ok) return failure(`a write's path cannot be spelled on the repository root: ${describePrefixProbeFailure(path.error)}`);
-    spelled.push(path.value === event.path ? event : Object.freeze({ ...event, path: path.value }));
+    const path = spellWrite(root, event.path);
+    if (path.ok) spelled.push(path.value === event.path ? event : Object.freeze({ ...event, path: path.value }));
+    else if (path.error.reaches === "unknown") {
+      return failure(`a write's path cannot be spelled on the repository root: ${path.error.reason}`);
+    }
   }
   return success(spelled);
 }
 
 /**
  * The changed files of one attempt epoch, as every stop shell derives them:
- * the epoch's ledger events, each write spelled on the root, and a stop-time
- * existence predicate go to `changedFilesAtStop`, the INV-7 owner, unfiltered.
- * An epoch that could not be read, or a write that could not be spelled on the
- * root, is `unavailable`, never an empty set of changed files.
+ * the epoch's ledger events, each write spelled on the root by the injected
+ * `spellWrite` port, and the stop-time `pathExists` predicate go to
+ * `changedFilesAtStop`, the INV-7 owner, unfiltered. A pure join over the two
+ * ports: an epoch that could not be read, or a write that could be inside the
+ * root but could not be spelled on it, is `unavailable`, never an empty set of
+ * changed files. The root reaches it already resolved: the stop shell's
+ * `repositoryRoot` port answers `no-root` when it cannot be.
  */
 export function epochChangedFiles<Root extends string>(
   ledger: LedgerObservation,
-  exists: (root: Root, path: ChangedFilePath) => boolean,
+  ports: EpochFilesystemPorts<Root>,
 ): (root: Root) => ChangedFilesObservation {
   return (root) => {
     if (ledger.kind !== "read") {
       return Object.freeze({ kind: "unavailable", reason: `the attempt's ledger epoch is unreadable: ${ledger.reason}` });
     }
-    const events = writesSpelledOnRoot(ledger.events, root);
+    const events = writesSpelledOnRoot(ledger.events, root, ports.spellWrite);
     return events.ok
-      ? Object.freeze({ kind: "observed", changed: changedFilesAtStop(events.value, root, (path) => exists(root, path)) })
+      ? Object.freeze({ kind: "observed", changed: changedFilesAtStop(events.value, root, (path) => ports.pathExists(root, path)) })
       : Object.freeze({ kind: "unavailable", reason: events.error });
   };
 }

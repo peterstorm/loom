@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { resolveBaseDirectory } from "../../src/utils/no-follow-fs";
+import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { describe, expect, it } from "vitest";
 import type { TaskGraph } from "../../src/types";
 import type { TaskGraphProjectBoundary } from "../../src/config";
@@ -1483,7 +1483,7 @@ describe("applyImplementationPiResult", () => {
   const withCommittedTestRepository = async (
     prefix: string,
     testPath: string,
-    body: (repositoryRoot: string) => Promise<void>,
+    body: (repositoryRoot: ResolvedBaseDirectory) => Promise<void>,
   ): Promise<void> => {
     const repositoryRoot = canonicalTempDir(prefix);
     const previousProjectDir = process.env.CLAUDE_PROJECT_DIR;
@@ -1536,7 +1536,7 @@ describe("applyImplementationPiResult", () => {
     return { ...base, tasks: [task] } as TaskGraph;
   };
 
-  const modernize = (state: TaskGraph, root: string, reservationId: string): Readonly<{
+  const modernize = (state: TaskGraph, root: ResolvedBaseDirectory, reservationId: string): Readonly<{
     graph: TaskGraph;
     reservedSlot: NonNullable<Parameters<typeof applyImplementationPiResult>[0]["reservedSlot"]>;
   }> => {
@@ -1671,7 +1671,7 @@ describe("applyImplementationPiResult", () => {
         regression: verificationPolicy.regression,
         new_tests: verificationPolicy.newTests,
       },
-    }), process.cwd(), "pi-completed-modern-cleanup");
+    }), resolveBaseDirectory(process.cwd()), "pi-completed-modern-cleanup");
     const authority = implementationAuthorityOf(modern.reservedSlot);
     if (authority === null || authority === undefined) throw new Error("modern cleanup authority missing");
     const prompt = "Task ID: T1";
@@ -1734,7 +1734,7 @@ describe("applyImplementationPiResult", () => {
    * the operator should hear about at the point it happens.
    */
   it("explains a well-formed transcript that produced no structured test evidence", async () => {
-    const modern = modernize(implementationGraph({ attempt_artifact_baseline: [] }), process.cwd(), "pi-no-structured");
+    const modern = modernize(implementationGraph({ attempt_artifact_baseline: [] }), resolveBaseDirectory(process.cwd()), "pi-no-structured");
     const store = fakeStore(modern.graph);
     const outcome = await applyImplementationPiResult({
       store,
@@ -1762,7 +1762,7 @@ describe("applyImplementationPiResult", () => {
         regression: { kind: "required" },
         new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
       },
-    }), process.cwd(), "pi-regex-fallback");
+    }), resolveBaseDirectory(process.cwd()), "pi-regex-fallback");
     const store = fakeStore(modern.graph);
 
     await applyImplementationPiResult({
@@ -1811,7 +1811,7 @@ describe("applyImplementationPiResult", () => {
         regression: { kind: "required" },
         new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
       },
-    }), process.cwd(), "pi-structured-regression");
+    }), resolveBaseDirectory(process.cwd()), "pi-structured-regression");
     const store = fakeStore(modern.graph);
 
     await applyImplementationPiResult({
@@ -1900,7 +1900,7 @@ describe("applyImplementationPiResult", () => {
         regression: { kind: "waived", reason: "documentation-only" },
         new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
       },
-    }), process.cwd(), `pi-result-task-${label}`);
+    }), resolveBaseDirectory(process.cwd()), `pi-result-task-${label}`);
     const store = fakeStore(modern.graph);
 
     const applied = await applyImplementationPiResult({
@@ -1943,7 +1943,7 @@ describe("applyImplementationPiResult", () => {
         regression: { kind: "waived", reason: "documentation-only" },
         new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
       },
-    }), process.cwd(), `pi-infra-${label.replaceAll(" ", "-")}`);
+    }), resolveBaseDirectory(process.cwd()), `pi-infra-${label.replaceAll(" ", "-")}`);
     const store = fakeStore(modern.graph);
 
     const applied = await applyImplementationPiResult({
@@ -2016,8 +2016,8 @@ describe("applyImplementationPiResult", () => {
   });
 
   it("preserves a replacement when a stale successful Pi authority arrives", async () => {
-    const first = modernize(implementationGraph({ file_list: [] }), process.cwd(), "pi-stale-first");
-    const replacement = modernize(first.graph, process.cwd(), "pi-stale-replacement");
+    const first = modernize(implementationGraph({ file_list: [] }), resolveBaseDirectory(process.cwd()), "pi-stale-first");
+    const replacement = modernize(first.graph, resolveBaseDirectory(process.cwd()), "pi-stale-replacement");
     const store = fakeStore(replacement.graph);
 
     const applied = await applyImplementationPiResult({
@@ -2051,7 +2051,7 @@ describe("applyImplementationPiResult", () => {
       wave_gates: {
         "1": { impl_complete: false, tests_passed: true, reviews_complete: true, blocked: false },
       },
-    }, process.cwd(), "pi-no-change-preserves-green");
+    }, resolveBaseDirectory(process.cwd()), "pi-no-change-preserves-green");
     const store = fakeStore(modern.graph);
 
     await applyImplementationPiResult({

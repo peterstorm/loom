@@ -19,8 +19,8 @@ import { StateManager } from "../../state-manager";
 import { lintFiles as lintFilesBatch, formatOutput, formatBlockMessage } from "../../linter/index";
 import type { LintResult, LintOutput } from "../../linter/index";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
-import { repositoryRoot, visibleLeavesAt } from "../../utils/git";
-import { resolveBaseDirectory } from "../../utils/no-follow-fs";
+import { repositoryRootOrWorkingDirectory, visibleLeavesAt } from "../../utils/git";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { sha256Bytes } from "../../core/digest";
 import { lintRuntimeSkew, renderLintRuntimeSkew, type LintRuleDigests } from "../../core/lint-runtime-skew";
 import { lintRuleSourceFiles } from "../../linter/rule-sources";
@@ -59,24 +59,23 @@ const gitVisibleLeaves: ListDirectoryLeaves = (root, directory) => {
  *  `files_modified` may name a declared directory artifact; it lints as its
  *  Git-visible regular files (ignored files and symlink leaves carry no source
  *  of this Task to lint). A named path must otherwise be a regular file. The
- *  root is resolved once, and a named path is re-spelled onto it before it is
- *  compared with it (ADR-0116, "Comparing supplied paths"). */
+ *  root is resolved once, by the caller, and a named path is re-spelled onto
+ *  it before it is compared with it (ADR-0116, "Comparing supplied paths"). */
 export function resolveLintTargets(
-  root: string,
+  root: ResolvedBaseDirectory,
   files: readonly string[],
   listLeaves: ListDirectoryLeaves = gitVisibleLeaves,
 ): readonly string[] {
-  const base = resolveBaseDirectory(root);
   const targets = new Set<string>();
-  for (const path of canonicalRepositoryPaths(base, files, "task.files_modified")) {
-    const target = inspectRepositoryPath(base, path, "lint target");
+  for (const path of canonicalRepositoryPaths(root, files, "task.files_modified")) {
+    const target = inspectRepositoryPath(root, path, "lint target");
     if (!target.exists) continue;
     const stat = lstatSync(target.absolute);
     if (stat.isFile()) {
       targets.add(target.absolute);
     } else if (stat.isDirectory()) {
-      for (const leaf of listLeaves(base, path)) {
-        const inspected = inspectRepositoryPath(base, leaf, "lint target", { allowLeafSymlink: true });
+      for (const leaf of listLeaves(root, path)) {
+        const inspected = inspectRepositoryPath(root, leaf, "lint target", { allowLeafSymlink: true });
         if (inspected.exists && lstatSync(inspected.absolute).isFile()) targets.add(inspected.absolute);
       }
     } else {
@@ -203,7 +202,7 @@ function engineError(error: unknown): HookResult {
  *  throws: every failure becomes the engine-error block. */
 export function runFullTierWaveLint(tasks: readonly Task[], runtimeRoot: string = LINT_RUNTIME_ROOT): HookResult {
   try {
-    const root = repositoryRoot() ?? process.cwd();
+    const root = repositoryRootOrWorkingDirectory();
     const existingFiles = resolveLintTargets(root, collectModifiedFiles(tasks));
     if (existingFiles.length === 0) return { kind: "allow" };
     return withRuntimeSkewNote(aggregateResults(lintFiles(existingFiles, DEFAULT_RULES_DIR, projectRulesDir(root))), root, runtimeRoot);

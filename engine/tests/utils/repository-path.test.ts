@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { expectBrandMintedOnlyBy } from "../fixtures/brand-minting";
 import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -54,11 +55,6 @@ describe("partitionWriteEvidence", () => {
   });
 });
 
-/**
- * `respellOntoResolvedBase` (ADR-0116, "Comparing supplied paths") against a
- * real filesystem: a symlink naming the base is a spelling of it; a symlink
- * below the base, or one naming only part of it, is not.
- */
 /** A resolved base, and a symlink naming it from a sibling temp tree. */
 function aliasedBase() {
   const base = tempDir("loom-respell-base-");
@@ -83,6 +79,11 @@ function respelled(base: ResolvedBaseDirectory, supplied: string): string {
   return spelled.value.path;
 }
 
+/**
+ * `respellOntoResolvedBase` (ADR-0116, "Comparing supplied paths") against a
+ * real filesystem: a symlink naming the base is a spelling of it; a symlink
+ * below the base, or one naming only part of it, is not.
+ */
 describe("respellOntoResolvedBase", () => {
   it("re-spells a path named through a symlink to the base, existing or not", () => {
     const { base, alias } = aliasedBase();
@@ -123,12 +124,13 @@ describe("respellOntoResolvedBase", () => {
     expect(respelled(base, join(aliasParent, "file", "a.ts"))).toBe(join(aliasParent, "file", "a.ts"));
   });
 
-  // silent-failure-hunter-1: only ENOENT and ENOTDIR mean "names nothing".
+  // Only ENOENT and ENOTDIR mean "names nothing"; any other cause fails the
+  // re-spelling, and says whether the prefix can still reach anything.
   it("fails, naming the prefix and its errno, when a prefix cannot be resolved (a symlink loop)", () => {
     const { base, aliasParent } = aliasedBase();
     const loop = symlinkLoop(aliasParent);
     const spelled = respellOntoResolvedBase(base, join(loop, "a.ts"));
-    expect(spelled).toMatchObject({ ok: false, error: { kind: "prefix-unprobeable", prefix: loop } });
+    expect(spelled).toMatchObject({ ok: false, error: { kind: "prefix-unprobeable", prefix: loop, reaches: "nothing" } });
     if (!spelled.ok) expect(describePrefixProbeFailure(spelled.error)).toMatch(/^cannot tell whether .+ names the resolved base: ELOOP/);
   });
 
@@ -140,7 +142,10 @@ describe("respellOntoResolvedBase", () => {
     chmodSync(sealed, 0o000);
     try {
       expect(respellOntoResolvedBase(base, join(sealed, "inner", "a.ts")))
-        .toMatchObject({ ok: false, error: { kind: "prefix-unprobeable", prefix: join(sealed, "inner"), reason: expect.stringMatching(/^EACCES/) } });
+        .toMatchObject({
+          ok: false,
+          error: { kind: "prefix-unprobeable", prefix: join(sealed, "inner"), reaches: "unknown", reason: expect.stringMatching(/^EACCES/) },
+        });
     } finally {
       chmodSync(sealed, 0o700);
     }
@@ -242,13 +247,27 @@ describe("anchorMarkerPathOnBase", () => {
     const loop = symlinkLoop(aliasParent);
     const refused = anchorMarkerPathOnBase(base, join(loop, "anchors", "a", "marker.json"), "marker", anchorsDirectory);
     expect(refused).toMatchObject({ ok: false, error: { kind: "prefix-unprobeable", prefix: loop } });
-    if (!refused.ok) expect(describeMarkerAnchorRefusal(refused.error)).toMatch(/ELOOP/);
+    if (!refused.ok) expect(describeMarkerAnchorRefusal(refused.error, "refused")).toMatch(/^refused: .*ELOOP/);
   });
 
-  it("describes an unanchored marker with no cause, and the others by their cause", () => {
-    expect(describeMarkerAnchorRefusal({ kind: "unanchored" })).toBeNull();
-    expect(describeMarkerAnchorRefusal({ kind: "indirect", reason: "r" })).toBe("r");
-    expect(describeMarkerAnchorRefusal({ kind: "prefix-unprobeable", prefix: "/p", reason: "ELOOP: x" }))
-      .toBe("cannot tell whether /p names the resolved base: ELOOP: x");
+  it("describes a refusal fully: the refused context, then its cause when it has one", () => {
+    expect(describeMarkerAnchorRefusal({ kind: "unanchored" }, "outside the run")).toBe("outside the run");
+    expect(describeMarkerAnchorRefusal({ kind: "indirect", reason: "r" }, "outside the run")).toBe("outside the run: r");
+    expect(describeMarkerAnchorRefusal(
+      { kind: "prefix-unprobeable", prefix: "/p", reaches: "nothing", reason: "ELOOP: x" },
+      "outside the run",
+    )).toBe("outside the run: cannot tell whether /p names the resolved base: ELOOP: x");
+  });
+});
+
+/**
+ * `SameSpellingPath` is minted only where its fact is true: by
+ * `respellOntoResolvedBase`, from a `ResolvedBaseDirectory` and the physical
+ * probe. The pure rule (`respellOntoRoot`) is unbranded, so a cast anywhere
+ * else in production is the one way to forge it.
+ */
+describe("SameSpellingPath minting", () => {
+  it("is cast to in no production module but its minter", () => {
+    expectBrandMintedOnlyBy("SameSpellingPath", "src/utils/repository-path.ts");
   });
 });

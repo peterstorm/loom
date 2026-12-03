@@ -24,8 +24,14 @@ declare const sameSpellingBrand: unique symbol;
  * A supplied path and the root it is compared with, spelled the same way
  * (ADR-0116, "Comparing supplied paths"). A lexical rule over the pair
  * (containment, anchoring) then means what it says: an in-root path cannot
- * read as outside because the two were spelled differently. `respellOntoRoot`
- * is its one minting point, so the precondition is carried by the type.
+ * read as outside because the two were spelled differently.
+ *
+ * The pair is only the same spelling when the root is a resolved base and the
+ * prefixes were asked of the filesystem, so it is minted in the shell, by
+ * `respellOntoResolvedBase` (`utils/repository-path`), from a
+ * `ResolvedBaseDirectory` and the physical probe. `respellOntoRoot` below is
+ * the pure rule it applies and stays unbranded: a fake probe cannot mint one.
+ * `repository-path.test.ts` refuses a cast to it in any other production module.
  */
 export type SameSpellingPath = Readonly<{ root: string; path: string }> & { readonly [sameSpellingBrand]: true };
 
@@ -52,23 +58,24 @@ export type SameSpellingPath = Readonly<{ root: string; path: string }> & { read
  * Only the spelling changes. Whether the result lies inside the root, and
  * whether a component below the root is a symlink, stay the caller's
  * containment and no-follow checks, which then compare one spelling.
+ *
+ * Returns the re-spelled absolute path, unbranded: whether it is truly in the
+ * root's spelling depends on the probe, which this pure rule cannot vouch for.
  */
 export function respellOntoRoot<E>(
   root: string,
   path: string,
   namesRoot: (prefix: string) => DomainResult<boolean, E>,
-): DomainResult<SameSpellingPath, E> {
+): DomainResult<string, E> {
   const canonicalRoot = resolve(root);
   const absolute = resolve(canonicalRoot, path);
-  const spelledOnRoot = (respelled: string): SameSpellingPath =>
-    Object.freeze({ root: canonicalRoot, path: respelled }) as SameSpellingPath;
-  if (!escapesRoot(relative(canonicalRoot, absolute))) return success(spelledOnRoot(absolute));
+  if (!escapesRoot(relative(canonicalRoot, absolute))) return success(absolute);
   for (const prefix of leadingPrefixes(absolute)) {
     const answer = namesRoot(prefix);
     if (!answer.ok) return failure(answer.error);
-    if (answer.value) return success(spelledOnRoot(join(canonicalRoot, relative(prefix, absolute))));
+    if (answer.value) return success(join(canonicalRoot, relative(prefix, absolute)));
   }
-  return success(spelledOnRoot(absolute));
+  return success(absolute);
 }
 
 /**

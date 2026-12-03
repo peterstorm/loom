@@ -430,7 +430,7 @@ export const runDispatch = async (
       stateFilePath: manager.getPath(),
       taskId: sidecar.authority.taskId,
       agentKey: `${sidecar.sessionId}.${sidecar.agentId}`,
-      changedFiles: epochChangedFiles(epoch, stopCheckPorts.pathExists),
+      changedFiles: epochChangedFiles(epoch, stopCheckPorts),
       taskMutation: observeTaskMutation(LOOM_COMMANDS),
       taskOwnerCheck: observeTaskOwnerCheck(LOOM_COMMANDS),
       hookStartedAtMs,

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
@@ -17,6 +17,7 @@ import {
   type GitDiffResult,
 } from "../../src/utils/git";
 import { inspectRepositoryPath } from "../../src/utils/repository-path";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const withProjectDir = <T>(root: string, run: () => T): T => {
   const previous = process.env.CLAUDE_PROJECT_DIR;
@@ -533,7 +534,7 @@ describe("jvmAnnotationSourcesAt over a real repository (ADR-0112)", () => {
  *  project reached through a symlink passes the strict canonical-root check
  *  every repository-path reader applies. */
 describe("resolveRepositoryRoot over a declared CLAUDE_PROJECT_DIR", () => {
-  const scratch = (): string => realpathSync.native(mkdtempSync(join(tmpdir(), "loom-project-dir-")));
+  const scratch = (): string => canonicalTempDir("loom-project-dir-");
 
   it("answers the real root for a project directory reached through a symlink", () => {
     const root = scratch();
@@ -547,7 +548,8 @@ describe("resolveRepositoryRoot over a declared CLAUDE_PROJECT_DIR", () => {
       withProjectDir(alias, () => {
         const resolved = resolveRepositoryRoot("symlinked project dir test");
         expect(resolved).toBe(root);
-        expect(inspectRepositoryPath(resolved ?? alias, "src/a.ts", "declared file", { mustExist: true }).absolute)
+        if (resolved === undefined) throw new Error("the symlinked project dir must resolve");
+        expect(inspectRepositoryPath(resolved, "src/a.ts", "declared file", { mustExist: true }).absolute)
           .toBe(join(root, "src", "a.ts"));
       });
     } finally {

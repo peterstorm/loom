@@ -188,8 +188,8 @@ describe("machine terminal requirements gate the persisted verdict (Fix 7)", () 
 /**
  * ADR-0116, "Comparing supplied paths": a transcript may name the repository
  * through a symlinked alias. That write is the repository's own, so settlement
- * re-spells it onto the resolved root and credits it. It used to be refused as
- * unsafe modified-file evidence, which left the finished attempt unobservable.
+ * re-spells it onto the resolved root and credits it to the Task, never
+ * refusing it as unsafe modified-file evidence.
  */
 describe("settlement of a write evidenced through a symlinked alias of the repository", () => {
   it("credits the write to the Task instead of refusing it", async () => {

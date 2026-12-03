@@ -43,7 +43,7 @@ function fakeFilesystem(spellings: readonly string[], unprobeable: readonly stri
 function respelled(root: string, path: string, namesRoot: (prefix: string) => DomainResult<boolean, ProbeFailure>): string {
   const spelled = respellOntoRoot(root, path, namesRoot);
   if (!spelled.ok) throw new Error(`unexpected probe failure at ${spelled.error.prefix}`);
-  return spelled.value.path;
+  return spelled.value;
 }
 
 describe("respellOntoRoot", () => {
@@ -54,10 +54,10 @@ describe("respellOntoRoot", () => {
     }));
   });
 
-  it("pairs the re-spelled path with the root it was spelled on", () => {
+  it("answers the re-spelled path, in the root's spelling, unbranded", () => {
     fc.assert(fc.property(spelledRoot, tail, ({ root, alias }, below) => {
       const spelled = respellOntoRoot(root, join(alias, below), fakeFilesystem([root, alias]).namesRoot);
-      expect(spelled).toEqual({ ok: true, value: { root, path: join(root, below) } });
+      expect(spelled).toEqual({ ok: true, value: join(root, below) });
     }));
   });
 
