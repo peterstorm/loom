@@ -110,13 +110,17 @@ export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): Re
 
 /**
  * The parent harnesses whose spawn boundary expands the marker: Pi's spawn
- * preparation (`pi/review-request-expansion.ts`). A marker printed to a parent
- * that cannot expand it would reach the child as its whole task, so a harness
- * joins with its expansion, never before it: `expandReviewRequest` takes only
- * a `ReviewRequestExpandingHarness`, so no spawn boundary can call it for a
- * harness outside this list, and listing one adds it to the printed set.
+ * preparation (`pi/review-request-expansion.ts`) and Claude Code's PreToolUse
+ * hooks (`handlers/pre-tool-use/review-request-marker.ts`). A marker printed to
+ * a parent that cannot expand it would reach the child as its whole task, so a
+ * harness joins with its expansion, never before it. Both directions are
+ * checked by the compiler: `expandReviewRequest` takes only a
+ * `ReviewRequestExpandingHarness`, so no boundary can expand for a harness
+ * outside this list; and the boundary contract test holds a
+ * `Record<ReviewRequestExpandingHarness, …>` of production boundaries, each
+ * driven on a real marker, so no harness is listed without one.
  */
-const EXPANDING_HARNESSES = Object.freeze(["pi"] as const satisfies readonly Harness[]);
+const EXPANDING_HARNESSES = Object.freeze(["pi", "claude-code"] as const satisfies readonly Harness[]);
 
 /** A parent harness whose spawn boundary expands the marker. */
 export type ReviewRequestExpandingHarness = (typeof EXPANDING_HARNESSES)[number];

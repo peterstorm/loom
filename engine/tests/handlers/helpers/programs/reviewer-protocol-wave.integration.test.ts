@@ -51,6 +51,7 @@ import { git as gitWithEnvironment, PINNED_COMMIT_DATES } from "../../../fixture
 import { facadeParentEnvironment, type FacadeParent } from "../../../fixtures/facade-parent";
 import { expectParentIndependentIssuance, withoutEmissionRouteDelta } from "../../../fixtures/emission-route-delta";
 import { value } from "../../../fixtures/parse-result";
+import { claudeChildRequests, claudeChildTask, runAt } from "../../../fixtures/claude-child-task";
 import { parseSpec } from "../../../../src/core/parse-spec";
 import { parseTaskReopeningArgs, reopenImplementedTasks } from "../../../../src/core/task-reopening";
 import { successionPredecessorOf } from "../../../../src/core/wave-gate-registration";
@@ -820,11 +821,16 @@ describe("registered Wave reviewer protocol", () => {
       }
     }
     // A retry packet published with no rejection section records no reason
-    // attempt 2 could name, so Pi cannot dispatch it: its extraction-only
+    // attempt 2 could name, so no harness can dispatch it: Pi's extraction-only
     // dispatch proof refuses the text, and its marker (loom#258) refuses to
-    // expand for the same recorded cause. Its delivered bytes are therefore
-    // read where they are printed as text, under a Claude Code parent.
-    const parent: FacadeParent = kind === "unchanged-context" ? "claude-code" : "pi";
+    // expand on Pi and Claude Code alike, for the same recorded cause. Its
+    // delivered bytes are therefore read where they are printed as text, under
+    // no announced parent.
+    const parent: FacadeParent = kind === "unchanged-context" ? "unannounced" : "pi";
+    if (kind === "unchanged-context") {
+      const printed = await runCli(p, ["resume", "--runs-root", p.runsRoot, "--run", handle.runId], "", "claude-code");
+      await expect(claudeChildTask(runAt(p.runsRoot, handle.runId), printed.requests![1]!)).rejects.toThrow(/cannot be recomposed/);
+    }
     const retries = await resume(p, handle, parent);
     legacyDelivery(retries);
     expect(retries.requests).toHaveLength(5);
@@ -1553,7 +1559,9 @@ describe("the issued emission route on the Wave program path (T6)", () => {
     const startRun = async (parent: FacadeParent) => {
       const p = project();
       const { action, handle } = await start(p, "run.route", parent);
-      return { p, handle, requests: action.requests! };
+      // A Claude Code parent is printed markers; its children receive the recomposed text.
+      const requests = parent === "claude-code" ? await claudeChildRequests(runAt(p.runsRoot, "run.route"), action.requests!) : action.requests!;
+      return { p, handle, requests };
     };
     // The route is decided by the parent harness alone: the same Wave started
     // from Claude Code (extraction-only) and from Pi (emission).

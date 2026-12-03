@@ -101,6 +101,20 @@ correlator write was idempotent for one child and silent about a second.
   registry or run, or two bindings that both issued the request block the spawn: whether it is a duplicate is
   then unknown. Spawns in one message race that read; the correlator claim refuses the loser's correlation, so
   its result is never captured.
+- **Claude Code expansion (slice 4).** `engine/src/handlers/pre-tool-use/review-request-marker.ts` is the Claude
+  spawn boundary: it calls `expandReviewRequest` with the run sources `claudeRequestRunSources` names (the
+  explicit pair, else this session's bindings) and maps every refusal to a block in its own words
+  (`describeReviewRequestRefusal`). Hooks on one matcher run in parallel on the original input, so
+  `engine/src/handlers/pre-tool-use/spawn-markers.ts` is the one composition every spawn hook expands through: the
+  review request first, then the implementation brief marker. `validate-task-execution` runs the duplicate check,
+  every veto and the reservation on the expanded text and is the one hook that rewrites the call
+  (`updatedInput`), so the child receives exactly the bytes every gate judged. `SPAWN_VETOES` holds each veto's
+  own handler, which never expands a marker; each sibling veto's hook route is built from its entry by
+  `spawnVetoRoute`, which expands once, refuses a marker it cannot expand naming the veto, and hands the handler
+  the payload its entry judges. `validate-task-execution` hands the same handlers the payloads it already
+  expanded, so no hook expands twice. The no-TaskGraph shim forwards a payload naming the marker to the engine, because a standalone review
+  runs without one. PostToolUse correlates the spawn whichever input its payload carries: the recomposed text
+  through its authority markers, or the marker through `resolveClaudeMarkedRequest`.
 - **The marker.** `engine/src/core/review-request-marker.ts` is its one writer and reader (lint rule
   `.claude/linter/rules/inv-12-one-review-request-marker-parser.json`). The whole task must be exactly one
   canonical marker; any line claiming the token otherwise is `malformed`. `reviewRequestMarkerLicense` admits
@@ -111,17 +125,20 @@ correlator write was idempotent for one child and silent about a second.
 - **Resolution and expansion.** `resolveRequestIssuingRun` is ADR-0099's rule with an id-only arm: the
   explicit run, else the one session binding listing the id. None is `unknown`, several are `ambiguous` and
   named. `expandReviewRequest` (`handlers/helpers/programs/review-request.ts`) resolves the run, then checks
-  the issued authority, the attempt (`judgeSpawn`), the agent and the licence. It observes the licensed
+  the issued authority, the attempt (`judgeSpawn`), the agent (a spawn that names none is `null`, refused as
+  naming none) and the licence. It observes the licensed
   appendix through `observeRunRetryAppendix`, the run-observed words Pi's dispatch proof
   (`observeIssuedRetryAppendix`) shares, and recomposes with the issuing function. It refuses as `incoherent`
   unless the result's own markers bind the request and its digest (`incoherentRecomposition`).
 - **Emission.** `emitRunAction` prints each licensed request's marker in place of its text under a parent in
   `Emission.reviewRequestExpanders`. Production uses `REVIEW_REQUEST_EXPANDING_HARNESSES`, the parent harnesses
-  whose spawn boundary calls the expansion: `pi` since slice 3; Claude Code joins with slice 4. A marker printed
-  to a parent that cannot expand it would reach the child as its whole task, so the set is typed against the
-  expansion: `expandReviewRequest` takes only a `ReviewRequestExpandingHarness`, the type of the set's one
-  list, so no spawn boundary can call it for a harness that is not printed the marker, and listing a harness
-  is the change that lets its boundary call it.
+  whose spawn boundary calls the expansion: `pi` since slice 3, `claude-code` since slice 4. A marker printed
+  to a parent that cannot expand it would reach the child as its whole task, so the set is tied to the
+  expansion both ways. `expandReviewRequest` takes only a `ReviewRequestExpandingHarness`, the type of the
+  set's one list, so no spawn boundary can call it for a harness that is not printed the marker. The boundary
+  contract test (`engine/tests/handlers/review-request-boundaries.test.ts`) holds a
+  `Record<ReviewRequestExpandingHarness, …>` of each listed harness's production boundary and drives each on a
+  real marker, so a harness listed without a boundary that expands fails to compile or fails the suite.
 
 ## Consequences
 
@@ -131,6 +148,8 @@ correlator write was idempotent for one child and silent about a second.
   at capture on both harnesses, and leaves the new child's attempt untouched.
 - The marker's grammar, licence, resolution and expansion are decided once, before either harness wires it.
 - Pi's dispatch proof and the expansion observe a retry's appendix through one function.
+- A Claude Code orchestrator spawns a licensed review request with a one-line Agent call: the issued text
+  never passes through its context or its tool call, and every gate judges the text the child receives.
 - Pi's marker kinds share one expansion stage, which owns the all-or-nothing rule and each outcome's guard:
   a further marker kind is one more expander, and its rewrites can only land on the items the stage's
   selection saw.
@@ -147,12 +166,19 @@ correlator write was idempotent for one child and silent about a second.
   unreadable) cannot withdraw at all.
 - A Claude spawn whose issuing run cannot be read is blocked, where before it proceeded to the correlator
   boundary: an unreadable binding registry now stops the spawn instead of deferring the question.
-- Under a Claude Code parent the marker is not printed yet; the transcription cost remains there until slice 4
-  adds its expander. A Pi parent no longer retypes a licensed request.
-- The type ties a listed harness to a boundary that may call the expansion, not to one that does: a harness
-  listed without wiring its boundary would still print a marker nobody expands. Each listed harness therefore
-  carries an end-to-end test from emission to the child's task (`engine/tests/pi/review-request-marker-spawn.test.ts`
-  for Pi).
+- A Claude Code parent is printed the marker, so its expansion depends on the `validate-task-execution` hook
+  running. With the plugin's hooks disabled, or `bun` missing, the child receives the one-line marker as its
+  whole task, with no packet or read command to work from.
+- Every Claude spawn hook expands the same marker independently, so one marker spawn reads its run once in
+  each of the five spawn hooks (`validate-task-execution` and its four sibling vetoes), where text costs no
+  read.
+- The recomposition renders in the boundary's process, whose announced parent decides the route: a Claude
+  Code hook renders the extraction-only text the printed text would have carried, and Pi renders in its own
+  process.
+- The boundary contract test proves each listed harness's boundary expands, not that the harness runs it on
+  every spawn. That wiring is proven end to end per harness, from emission to the child's task:
+  `engine/tests/pi/review-request-marker-spawn.test.ts` for Pi, and the emission → PreToolUse → capture test
+  in `engine/tests/handlers/pre-tool-use/review-request-marker.test.ts` for Claude Code.
 - Pi's spawn guard now opens the issuing run once more per marker, before admission opens it again; the same
   reads the correlator already makes, bounded by the eight items of one call.
 - An unlicensed retry (spec-check, security verifier) still travels as its full text, which the parent copies.
