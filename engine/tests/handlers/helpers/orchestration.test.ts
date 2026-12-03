@@ -28,6 +28,7 @@ import { agentRequestAuthority } from "../../fixtures/agent-request-authority";
 import { disposeFixturePiSessions, withFixturePiSession } from "../../fixtures/pi-session";
 import { freshPiSession, piDispatchedRequests, piDispatchedSpawnBatch, type PrintedSpawnBatch } from "../../fixtures/pi-dispatched-request";
 import { facadeParentEnvironment, parentAnnouncement, type FacadeParent } from "../../fixtures/facade-parent";
+import { claudeChildRequests, runAt } from "../../fixtures/claude-child-task";
 import { normalizeRunRoot } from "../../fixtures/emission-route-delta";
 import { fixturePiAgentDirectory } from "../../fixtures/fixture-pi-agent-directory";
 import { CURRENT_PI_CATALOG, DESKTOP_VLLM_ROUTE, type PiCatalog } from "../../../src/core/model-profiles";
@@ -1570,10 +1571,11 @@ describe("orchestration CLI", () => {
       const printed = JSON.parse(startedResponse.stdout) as { kind: string; requests: readonly { authority: AgentRequestAuthority; task: string }[] };
       const opened = openRunDirectory(runsRoot, runDir);
       if (!opened.ok) throw new Error(opened.error.message);
-      // What each parent's child receives: a Pi parent is printed markers its
-      // spawn expands (loom#258); a Claude Code parent, the text itself.
-      const dispatched = (requests: readonly { authority: AgentRequestAuthority; task: string }[]) =>
-        parent === "pi" ? piDispatchedRequests(freshPiSession(root), requests) : Promise.resolve(requests);
+      // What each parent's child receives: both parents are printed markers
+      // their spawn boundary expands (loom#258), read while each request is owed.
+      const dispatched = (requests: readonly { authority: AgentRequestAuthority; task: string }[]) => parent === "pi"
+        ? piDispatchedRequests(freshPiSession(root), requests)
+        : claudeChildRequests(runAt(runsRoot, "run.panel-route"), requests);
       const started = { ...printed, requests: await dispatched(printed.requests) };
       const criticalTranscript = currentStandaloneCritical("README.md", "Panel route defect");
       const cleanTranscript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });

@@ -41,7 +41,8 @@ import { resolveClaudeAgentDefinitionPath } from "../../utils/agent-definition";
 import { validatePiAgentDefinitionFile } from "../../utils/render-pi-agent";
 import { activeAgentDir, buildPiRoutingContext } from "../../utils/model-routing-context";
 import { piAgentDefinitionPath } from "../../core/pi-agent-directory";
-import { withBriefMarkerExpanded } from "./implementation-brief-marker";
+import { spawnVetoRoute } from "./spawn-markers";
+import type { SpawnVetoEntry } from "./spawn-veto-entry";
 import { failClosedGuard } from "./pre-tool-use-input";
 
 type PiAgentDefinitionLookup =
@@ -335,5 +336,7 @@ function grandfatheredModelAuthorization(
       };
 }
 
-// A brief marker is judged as the brief it expands to, like every spawn veto.
-export default withBriefMarkerExpanded("validate-agent-model", handler);
+/** This veto, as `SPAWN_VETOES` composes it: a spawn marker is judged as the text it expands to. */
+export const AGENT_MODEL_VETO: SpawnVetoEntry = Object.freeze({ name: "validate-agent-model", judges: "expanded-prompt", handler });
+
+export default spawnVetoRoute(AGENT_MODEL_VETO);

@@ -323,12 +323,18 @@ describe("emitRunAction: the review request marker", () => {
       .toEqual({ kind: "allow" });
     expect(printedTasks()).toEqual([`task for ${authority.requestId}`]);
 
-    // Production: Claude Code's spawn boundary does not expand the marker yet.
     stdout.length = 0;
-    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe))).toEqual({ kind: "allow" });
+    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe, new Set()))).toEqual({ kind: "allow" });
     expect(printedTasks()).toEqual([`task for ${authority.requestId}`]);
   });
 
+  it("prints the marker to a Claude Code parent under the shipped expanders, whose PreToolUse boundary expands it", async () => {
+    claudeCodeParent();
+    const authority = storedAuthority();
+
+    expect(await emitRunAction(handle, spawnBatch([authority]), emission(probeFake({}).probe))).toEqual({ kind: "allow" });
+    expect(printedTasks()).toEqual([renderReviewRequestMarker(authority.requestId)]);
+  });
   it("prints the marker to a production Pi parent, whose spawn preparation expands it", async () => {
     piParent();
     const authority = storedAuthority();

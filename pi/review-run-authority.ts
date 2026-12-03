@@ -103,7 +103,7 @@ const piSessionBindings = (rawSessionId: string): BindingResult<readonly Session
  * lists the id — the same two reads `piIssuingRun` resolves a bound task by.
  * Never throws: a refusal is a value the spawn preparation blocks the batch on.
  */
-export function expandPiReviewRequest(rawSessionId: string, task: string, agent: string): Promise<ReviewRequestExpansion> {
+export function expandPiReviewRequest(rawSessionId: string, task: string, agent: string | null): Promise<ReviewRequestExpansion> {
   return expandReviewRequest({
     task,
     agent,

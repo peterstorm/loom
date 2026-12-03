@@ -31,6 +31,8 @@ import { securityVerifierRetryAppendixFrame } from "../../src/core/reviewer-retr
 import { STANDALONE_REVIEW_CONTEXT_MARKER as STANDALONE_MARKER } from "../../src/core/review-output";
 import { registeredSecurityAuditRuns } from "../../src/orchestration/security-audit-run-registry";
 import { aConfirmedFinding } from "../security/fixtures";
+import { claudeChildTask, runAt } from "../fixtures/claude-child-task";
+import { parseReviewRequestMarker } from "../../src/core/review-request-marker";
 import {
   PACKAGE_CLI,
   PRINTED_HELPER,
@@ -122,9 +124,12 @@ describe("security verification, end to end (ADR-0067)", () => {
     expect(batch.requests).toHaveLength(1);
     const [request] = batch.requests!;
     expect(request!.authority).toMatchObject({ program: "security-verification", role: "security-verifier-agent", modelProfile: "refutation", attempt: 1 });
-    expect(request!.task).toContain(`LOOM_REQUEST_ID: ${request!.authority.requestId}`);
+    // A Claude Code parent is printed the marker; its child receives the issued text, recomposed at PreToolUse.
+    expect(parseReviewRequestMarker(request!.task)).toEqual({ kind: "marker", requestId: request!.authority.requestId });
+    const task = await claudeChildTask(runAt(plan.runsRoot, plan.run), request!);
+    expect(task).toContain(`LOOM_REQUEST_ID: ${request!.authority.requestId}`);
     // The verifier reads its brief through the digest-verifying section reader the task names.
-    const reader = /^LOOM_CONTEXT_SECTION_COMMAND: (.+)$/m.exec(request!.task)?.[1];
+    const reader = /^LOOM_CONTEXT_SECTION_COMMAND: (.+)$/m.exec(task)?.[1];
     expect(reader).toBeDefined();
     const read = spawnSync("bash", ["-c", `${reader!} --section security-verification-brief`], { encoding: "utf8" });
     expect(read.status, read.stderr).toBe(0);
@@ -202,7 +207,7 @@ describe("security verification, end to end (ADR-0067)", () => {
     const plan = await owedPlan(run);
     const batch = await startVerification(plan);
     const [first] = batch.requests!;
-    expect(first!.task).not.toContain(STANDALONE_MARKER);
+    expect(await claudeChildTask(runAt(plan.runsRoot, plan.run), first!)).not.toContain(STANDALONE_MARKER);
     await deliver(plan, first!, "not json");
     const retry = await resumeVerification(plan);
     const [second] = retry.action!.requests!;

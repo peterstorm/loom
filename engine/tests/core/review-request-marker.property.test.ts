@@ -144,10 +144,11 @@ describe("projectReviewRequestMarkers", () => {
     }));
   });
 
-  // Pi's spawn preparation expands the marker (tests/pi/review-request-marker-spawn.test.ts
-  // drives emission → Pi spawn → the child's task); Claude Code joins with its own expansion.
+  // Each listed harness's production boundary is driven on a real marker by
+  // tests/handlers/review-request-boundaries.test.ts, whose boundary table is
+  // total over the listed harnesses.
   it("names only the harnesses whose spawn boundary calls the expansion, so no parent is printed a marker it cannot expand", () => {
-    expect([...REVIEW_REQUEST_EXPANDING_HARNESSES]).toEqual(["pi"]);
+    expect([...REVIEW_REQUEST_EXPANDING_HARNESSES].sort()).toEqual(["claude-code", "pi"]);
   });
 });
 
