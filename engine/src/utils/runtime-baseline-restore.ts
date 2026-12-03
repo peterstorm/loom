@@ -15,6 +15,7 @@ import {
 import { runtimeDomainPaths, STRICT_RUNTIME_WRITE_BOUNDARY, type RuntimeWriteBoundary } from "../runtime-compatibility";
 import { gitOutput, presentAtRevision } from "./git-leaves";
 import { repositoryChangedPaths } from "./repository-change-baseline";
+import type { ResolvedBaseDirectory } from "./no-follow-fs";
 
 /**
  * The runtime-baseline restoration map for the in-flight `tasks`. An
@@ -23,7 +24,7 @@ import { repositoryChangedPaths } from "./repository-change-baseline";
  * later write refusal reading as ordinary runtime drift.
  */
 export function runtimeBaselineRestoreForTasks(
-  root: string,
+  root: ResolvedBaseDirectory,
   tasks: readonly RuntimeBaselineTask[],
 ): RuntimeBaselineRestore {
   const dirtyNow = new Set(repositoryChangedPaths(root));
@@ -61,7 +62,7 @@ export function runtimeBaselineBytes(
  *  restores, otherwise restoring at the resolved attempt-start bytes. Throws
  *  like `runtimeBaselineRestoreForTasks` and `runtimeBaselineBytes`. */
 export function runtimeWriteBoundaryForTasks(
-  root: string,
+  root: ResolvedBaseDirectory,
   tasks: readonly RuntimeBaselineTask[],
 ): RuntimeWriteBoundary {
   const restore = runtimeBaselineRestoreForTasks(root, tasks);

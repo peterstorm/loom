@@ -1265,7 +1265,7 @@ describe("orchestratedRepositoryOf / canonicalEditTargets — Git working trees"
 
   it("another worktree of the same repository is outside; the orchestrated checkout and nested worktrees are inside", () => {
     const repository = orchestratedRepositoryOf([graph()], [subagents]);
-    const place = (path: string, cwd = base) => editPlacement(repository, canonicalEditTargets([path], cwd)).kind;
+    const place = (path: string, cwd: string = base) => editPlacement(repository, canonicalEditTargets([path], cwd)).kind;
     expect(place(join(worktree, "engine", "src", "x.ts"))).toBe("outside");
     expect(place("engine/src/x.ts", worktree)).toBe("outside");
     expect(place(join(repo, "engine", "src", "x.ts"))).toBe("inside");

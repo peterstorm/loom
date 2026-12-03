@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
-import { findTaskGraphPathFrom } from "../src/config";
+import { locateDeclaredTaskGraph } from "../src/config";
 import { engineRevisionOf } from "../src/core/engine-revision-pin";
 import {
   ENGINE_LAUNCHER_ROOT_VARIABLE,
@@ -27,6 +27,13 @@ const REV_B = engineRevisionOf(`sha256:${"b".repeat(64)}`);
 const WORKTREE_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const CLI = join(WORKTREE_ROOT, "engine", "src", "cli.ts");
 const NOW = Date.UTC(2026, 11, 1);
+
+/** The graph path the engine's one entry point locates from `cwd`; a refusal fails the test. */
+const engineGraphPath = (cwd: string): string => {
+  const located = locateDeclaredTaskGraph(cwd);
+  if (!located.ok) throw new Error(located.error.reason);
+  return located.value.graphPath;
+};
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -121,7 +128,7 @@ describe("the State File the launcher and the engine govern by", () => {
     }
   }
 
-  it("property: over generated trees, the launcher picks the graph config.ts findTaskGraphPathFrom picks, or none where it would create one", () => {
+  it("property: over generated trees, the launcher picks the graph config.ts locateDeclaredTaskGraph picks, or none where it would create one", () => {
     const layouts = fc.record({
       depth: fc.integer({ min: 0, max: 3 }),
       atCwd: fc.boolean(),
@@ -145,7 +152,7 @@ describe("the State File the launcher and the engine govern by", () => {
       if (between && depth > 1) plant(join(root, "d0"));
       if (atRoot) plant(root);
 
-      const engine = findTaskGraphPathFrom(cwd);
+      const engine = engineGraphPath(cwd);
       expect(launchTaskGraphPath({}, cwd)).toBe(existsSync(engine) ? engine : null);
     }), { numRuns: 40 }));
   }, 60_000);
@@ -167,11 +174,12 @@ describe("the State File the launcher and the engine govern by", () => {
     symlinkSync(root, join(parent, "alias"));
     const cwd = join(parent, "alias", "d0");
 
-    const engine = asClaudeCodeWithoutOverride(() => findTaskGraphPathFrom(cwd));
+    const engine = asClaudeCodeWithoutOverride(() => engineGraphPath(cwd));
     const launcher = launchTaskGraphPath({}, cwd);
     expect(launcher).not.toBeNull();
     expect(realpathSync(launcher ?? "")).toBe(realpathSync(engine));
-    expect(realpathSync(engine)).toBe(graph);
+    // The engine resolves its base first (ADR-0116), so it spells the file physically.
+    expect(engine).toBe(graph);
   });
 });
 

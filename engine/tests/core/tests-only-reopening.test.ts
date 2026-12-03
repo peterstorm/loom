@@ -77,7 +77,8 @@ import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence, type Task, type Ta
 import { captureDeclaredArtifactBaseline } from "../../src/utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../../src/utils/repository-change-baseline";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
-import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { unobservedSkeletons } from "../fixtures/frozen-signatures";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
@@ -697,7 +698,7 @@ describe("a tests-only attempt settled against a repository", () => {
     const state = registered(committed(graph()), attempt, declared, dirty);
     return { root, attempt, state };
   }
-  const observe = (root: string, state: TaskGraph, attempt: ImplementationAttemptAuthority, written: readonly string[]) =>
+  const observe = (root: ResolvedBaseDirectory, state: TaskGraph, attempt: ImplementationAttemptAuthority, written: readonly string[]) =>
     observeTaskLocalCompletion({
       repositoryRoot: root, task: byId(state, "T1"), authority: attempt,
       parserModifiedPaths: written.map((path) => join(root, path)), parserPathLabel: "test transcript paths",
@@ -761,7 +762,7 @@ describe("a tests-only reopening under a waived regression, from reopening to se
     const state = registeredWaived();
     const ports: ExactImplementationSettlementPorts = {
       repository: {
-        root: "/repo",
+        root: fakeResolvedBase("/repo"),
         authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
         observeTaskLocal: () => observedBytes(state, REOPENED, after),
       },

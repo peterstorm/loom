@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -395,6 +395,48 @@ describe("directory artifact packet recovery", () => {
       proof: { state: "satisfied" },
       files_modified: ["latest-only.ts", "src/feature"],
       recovered_artifact_writes: [{ packet_id: packet.value.packetId, modified_paths: ["src/feature"] }],
+    });
+  });
+
+  it("recovers packet evidence against the resolved repository root when the cwd is a symlink to it (ADR-0116)", () => {
+    // A Task's file_list is repository-relative by the State File parse, and a
+    // State File is opened without following a link, so the root is the one
+    // input here that an alias could reach: it must be the State File's
+    // resolved project boundary, never the process's symlinked cwd.
+    const { root, historical, poisonedStart, packet, packetRelative, statePath } =
+      poisonedRecoveryRepository("loom-proof-alias-recovery-", "src/feature/a.ts", "src/feature");
+    writeFileSync(statePath, JSON.stringify(wave2RecoveryGraph({
+      proof: unresolvedProof(["src/feature"]),
+      file_list: ["src/feature"],
+      start_sha: poisonedStart,
+      artifact_baseline: [{ artifact: "src/feature", snapshot: { kind: "missing" } }],
+      issued_review_packets: [{
+        task_id: "T5",
+        packet_id: packet.value.packetId,
+        packet_path: packetRelative,
+        base_sha: historical,
+        head_sha: poisonedStart,
+        scope: ["src/feature"],
+      }],
+    }), null, 2));
+    const outside = canonicalTempDir("loom-proof-alias-");
+    cleanup.push(outside);
+    const alias = join(outside, "checkout");
+    symlinkSync(root, alias);
+
+    const recovered = spawnSync("bun", [
+      CLI, "helper", "reconcile-implementation-proof", "--wave", "2",
+      "--baseline-sha", historical,
+      "--packet", `T5=${packetRelative}`,
+    ], {
+      cwd: alias, encoding: "utf-8", env: { ...process.env, LOOM_STATE_PATH: statePath },
+    });
+    expect(recovered.status, recovered.stderr).toBe(0);
+    const state = JSON.parse(readFileSync(statePath, "utf-8"));
+    expect(state.tasks[0]).toMatchObject({
+      proof: { state: "satisfied" },
+      files_modified: ["latest-only.ts", "src/feature"],
+      recovered_artifact_writes: [{ packet_id: packet.value.packetId, packet_path: packetRelative, modified_paths: ["src/feature"] }],
     });
   });
 });

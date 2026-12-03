@@ -24,7 +24,7 @@ import { parseGitSha } from "../../core/git-sha";
 import { isEngineOwnedRuntimePath } from "../../core/engine-runtime-paths";
 import type { DomainResult } from "../../core/orchestration-contract";
 import type { SkeletonRecord } from "../../core/skeleton/types";
-import { resolveBaseDirectory } from "../../utils/no-follow-fs";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { readRepositoryLeafNoFollow, type RepositoryLeaf } from "../../orchestration/repository-leaf";
 import { captureDeclaredArtifactBaseline } from "../../utils/declared-artifact-snapshot";
 import { changedRepositoryArtifactsSince } from "../../utils/repository-change-baseline";
@@ -43,7 +43,10 @@ import { createdDiffFiles, modifiedDiffFiles, type CreatedFile, type ModifiedFil
 export { analyzeNewTests } from "../../core/new-test-observation";
 
 export type TaskLocalCompletionArgs = Readonly<{
-  repositoryRoot: string;
+  /** Resolved once (ADR-0116): transcript write evidence, the Task's own
+   *  files and its siblings' are compared with it through the one
+   *  supplied-path entry point (`canonicalRepositoryPaths`). */
+  repositoryRoot: ResolvedBaseDirectory;
   task: Task;
   authority: ImplementationAttemptAuthority;
   parserModifiedPaths: readonly string[];
@@ -130,15 +133,14 @@ function authorityHead(
  *  authority. A State File outside this repository cannot appear in its Git
  *  change observation and therefore needs no exclusion. */
 export function authoritativeStateRepositoryPath(
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
   authoritativeStatePath: string,
 ): string | null {
-  const root = resolve(repositoryRoot);
   const absoluteStatePath = resolve(authoritativeStatePath);
-  const fromRoot = relative(root, absoluteStatePath);
+  const fromRoot = relative(repositoryRoot, absoluteStatePath);
   if (fromRoot === "" || fromRoot === ".." || fromRoot.startsWith("../") ||
       fromRoot.startsWith("..\\") || isAbsolute(fromRoot)) return null;
-  return canonicalRepositoryPaths(root, [absoluteStatePath], "authoritative State File")[0] ?? null;
+  return canonicalRepositoryPaths(repositoryRoot, [absoluteStatePath], "authoritative State File")[0] ?? null;
 }
 
 /**
@@ -148,14 +150,13 @@ export function authoritativeStateRepositoryPath(
  * observation is then unavailable.
  */
 export function observeEngineSkeletons(
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
   records: readonly SkeletonRecord[],
   readLeaf: RepositoryLeafReader,
 ): EngineSkeletonObservation {
   if (records.length === 0) return Object.freeze([]);
-  const realRoot = resolveBaseDirectory(repositoryRoot);
   return Object.freeze(records.map((record) => {
-    const leaf = readLeaf(realRoot, record.path);
+    const leaf = readLeaf(repositoryRoot, record.path);
     if (!leaf.ok) throw new Error(`engine skeleton ${record.path}: ${leaf.error}`);
     return Object.freeze({
       record,

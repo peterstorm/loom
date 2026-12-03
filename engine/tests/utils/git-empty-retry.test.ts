@@ -11,7 +11,7 @@
  * reproduced deterministically — a real repository cannot produce it on demand.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const scriptedResponses: { queue: string[]; calls: string[][] } = vi.hoisted(() => ({
   queue: [] as string[],
@@ -32,10 +32,14 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
+import { rmSync } from "node:fs";
 import { observeExactHead, repositoryContext } from "../../src/utils/git";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const SHA = "a".repeat(40);
-const ROOT = "/fixture/repo";
+// Git is scripted, but its root answer is parsed through the resolved-base
+// seam (ADR-0116), so the root it answers must be a real directory.
+const ROOT = canonicalTempDir("loom-git-empty-retry-");
 
 beforeEach(() => {
   scriptedResponses.queue = [];
@@ -45,6 +49,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
 describe("utils/git consumer retry of the transient empty-stdout Git probe", () => {
   it("recovers when the root probe answers empty once and pins the exact probe sequence", () => {

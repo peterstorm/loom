@@ -1,10 +1,190 @@
 import { lstatSync, realpathSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { match } from "ts-pattern";
+import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import {
   parseRepositoryPath,
   parseRepositoryPathSet,
+  respellOntoRoot,
   type RepositoryPath,
+  type SameSpellingPath,
 } from "../core/repository-path";
+import { describeCause } from "./describe-cause";
+import type { ResolvedBaseDirectory } from "./no-follow-fs";
+
+/**
+ * A leading prefix of a supplied path that exists, or may exist, but could
+ * not be asked whether it names the base. `reason` is the thrown cause, which
+ * opens with its errno. `reaches` is what the cause proves about the prefix:
+ * `nothing` when no path through it can resolve at all (a symlink loop, a name
+ * too long), so nothing reached through it lies in the base now; `unknown` when
+ * the prefix was not inspectable (permission denied, an I/O error), so it may
+ * still name the base. A strict caller refuses both by name; the stop epoch
+ * reads `reaches` (`epochChangedFiles`).
+ */
+export type PrefixProbeFailure = Readonly<{
+  kind: "prefix-unprobeable";
+  prefix: string;
+  reason: string;
+  reaches: "nothing" | "unknown";
+}>;
+
+/** The errno values that answer "this prefix names nothing": the prefix, or a
+ *  component of it, is absent or is not a directory. Every other failure is
+ *  a `PrefixProbeFailure`, never a silent "not the base". */
+const NAMES_NOTHING: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
+
+/** The errno values proving that resolution through the prefix cannot
+ *  succeed whatever it is: a `PrefixProbeFailure` that `reaches` nothing. */
+const REACHES_NOTHING: ReadonlySet<string> = new Set(["ELOOP", "ENAMETOOLONG"]);
+
+const errnoOf = (error: unknown): unknown =>
+  error !== null && typeof error === "object" && "code" in error ? error.code : undefined;
+
+/** Whether `prefix` resolves, physically, to `base`. An absent prefix names
+ *  nothing, so the path keeps its spelling and the containment check that
+ *  follows refuses it. Any other failure to resolve it is the typed failure:
+ *  the caller refuses the path and names why, so the refusal points at the
+ *  real cause (an unreadable or looping prefix), not at containment. */
+function namesBase(prefix: string, base: ResolvedBaseDirectory): DomainResult<boolean, PrefixProbeFailure> {
+  try {
+    return success(realpathSync.native(prefix) === base);
+  } catch (error) {
+    const code = errnoOf(error);
+    if (typeof code === "string" && NAMES_NOTHING.has(code)) return success(false);
+    return failure({
+      kind: "prefix-unprobeable",
+      prefix,
+      reason: describeCause(error),
+      reaches: typeof code === "string" && REACHES_NOTHING.has(code) ? "nothing" : "unknown",
+    });
+  }
+}
+
+export function describePrefixProbeFailure(probe: PrefixProbeFailure): string {
+  return `cannot tell whether ${probe.prefix} names the resolved base: ${probe.reason}`;
+}
+
+/**
+ * A path a caller, a marker or a harness supplied, spelled on a resolved base
+ * (ADR-0116, "Comparing supplied paths"): `respellOntoRoot` with each leading
+ * prefix asked whether it resolves to the base. The base is physical, so a
+ * logical spelling of it (the declared `CLAUDE_PROJECT_DIR`, macOS `/var/…`)
+ * becomes the base's own, and the path can be compared with the base in one
+ * spelling. Components below the base are kept as supplied, for the caller's
+ * containment and no-follow checks. A prefix that cannot be probed fails the
+ * re-spelling, naming the prefix and its cause.
+ *
+ * The one minting point of `SameSpellingPath`: the root is a
+ * `ResolvedBaseDirectory` and every prefix is asked of the filesystem, so the
+ * pair it returns is spelled the same way in fact, not just by construction.
+ */
+export function respellOntoResolvedBase(
+  base: ResolvedBaseDirectory,
+  supplied: string,
+): DomainResult<SameSpellingPath, PrefixProbeFailure> {
+  const spelled = respellOntoRoot(base, supplied, (prefix) => namesBase(prefix, base));
+  if (!spelled.ok) return spelled;
+  const pair: Readonly<{ root: string; path: string }> = Object.freeze({ root: base, path: spelled.value });
+  return success(pair as SameSpellingPath);
+}
+
+/**
+ * A supplied path in the base's spelling, still unparsed: an absolute path is
+ * re-spelled onto the base; a relative path is already spelled against the
+ * base and is returned as given, so a `..` that leaves the base stays outside
+ * it. The containment parse that follows sees one spelling either way.
+ */
+export function spellSuppliedOnBase(base: ResolvedBaseDirectory, supplied: string): DomainResult<string, PrefixProbeFailure> {
+  if (!isAbsolute(supplied)) return success(supplied);
+  return respellOntoRoot(base, supplied, (prefix) => namesBase(prefix, base));
+}
+
+/** Why a marker path is not anchored on its base: a prefix could not be
+ *  probed, the anchoring rule refused the re-spelled path, or the anchored
+ *  path is not reached from the base directly (a symlink below the base, a
+ *  non-directory component). */
+export type MarkerAnchorRefusal =
+  | PrefixProbeFailure
+  | Readonly<{ kind: "unanchored" }>
+  | Readonly<{ kind: "indirect"; reason: string }>;
+
+/**
+ * The whole refusal message, opening with `refused`, the caller's statement
+ * of what was not anchored. An `unanchored` refusal is that statement alone:
+ * the anchoring rule names no further cause. The other two add theirs.
+ */
+export function describeMarkerAnchorRefusal(refusal: MarkerAnchorRefusal, refused: string): string {
+  return match(refusal)
+    .with({ kind: "prefix-unprobeable" }, (probe) => `${refused}: ${describePrefixProbeFailure(probe)}`)
+    .with({ kind: "unanchored" }, () => refused)
+    .with({ kind: "indirect" }, ({ reason }) => `${refused}: ${reason}`)
+    .exhaustive();
+}
+
+/**
+ * Anchor a path a marker supplies on a resolved base (ADR-0116, "Comparing
+ * supplied paths"): the one composition of the three steps every such read
+ * needs, so no caller can do two of them.
+ *
+ * 1. The marker is re-spelled onto the base, so a logical spelling of the base
+ *    names it and the pair is compared in one spelling.
+ * 2. The pure `anchor` rule decides, over that `SameSpellingPath`, which path
+ *    below the base the marker names, or that it names none.
+ * 3. The anchored path must be reached from the base through no symlink, as
+ *    every engine-owned component below a resolved base is: a symlinked
+ *    directory would carry a later read out of what was anchored.
+ *
+ * Returns the anchored absolute path, spelled on the base.
+ */
+export function anchorMarkerPathOnBase(
+  base: ResolvedBaseDirectory,
+  marker: string,
+  label: string,
+  anchor: (spelled: SameSpellingPath) => string | null,
+): DomainResult<string, MarkerAnchorRefusal> {
+  const spelled = respellOntoResolvedBase(base, marker);
+  if (!spelled.ok) return failure(spelled.error);
+  const anchored = anchor(spelled.value);
+  if (anchored === null) return failure({ kind: "unanchored" });
+  try {
+    inspectRepositoryPath(base, anchored, label);
+  } catch (error) {
+    return failure({ kind: "indirect", reason: describeCause(error) });
+  }
+  return success(anchored);
+}
+
+/**
+ * The one entry point for repository paths compared with a resolved base
+ * (ADR-0116, "Comparing supplied paths"): a Task's declared or modified
+ * files, an Agent's transcript write evidence, and Git's own answers alike.
+ * Each path is spelled on the base first (`spellSuppliedOnBase`), so one
+ * spelled through a symlink to the base names its file. Then each is parsed
+ * lexically, canonicalized, deduplicated and sorted.
+ *
+ * A path already in the base's spelling is never probed, so engine-issued
+ * paths cost nothing here and need no second, lexical-only entry point. A
+ * prefix that cannot be probed, a path outside the base and a malformed
+ * spelling all throw, naming each refused path.
+ */
+export function canonicalRepositoryPaths(
+  base: ResolvedBaseDirectory,
+  raw: readonly string[],
+  label = "repository paths",
+): readonly string[] {
+  const spelled: string[] = [];
+  const unprobeable: string[] = [];
+  raw.forEach((path, index) => {
+    const spelling = spellSuppliedOnBase(base, path);
+    if (spelling.ok) spelled.push(spelling.value);
+    else unprobeable.push(`${label}[${index}]: ${describePrefixProbeFailure(spelling.error)}`);
+  });
+  if (unprobeable.length > 0) throw resultError(unprobeable);
+  const parsed = parseRepositoryPathSet(base, spelled, label);
+  if (!parsed.ok) throw resultError(parsed.errors);
+  return Object.freeze(parsed.value.map(({ relative }) => relative));
+}
 
 export interface InspectedRepositoryPath extends RepositoryPath {
   readonly exists: boolean;
@@ -36,27 +216,28 @@ function lstatIfPresent(path: string): Stats | null {
  * Canonicalize a repository path and reject every existing symlink component.
  * Walking components (rather than checking only the leaf) prevents both reads
  * and writes from escaping through an in-repository symlinked directory.
+ *
+ * The root is a `ResolvedBaseDirectory`, so the compiler proves it was
+ * resolved, once, before it got here (ADR-0116); the walk only re-checks that
+ * it is still a real directory, and holds every component below it to the
+ * no-follow rule.
  */
 export function inspectRepositoryPath(
-  root: string,
+  root: ResolvedBaseDirectory,
   raw: string,
   label = "repository path",
   options: RepositoryPathInspectionOptions = {},
 ): InspectedRepositoryPath {
-  const canonicalRoot = resolve(root);
-  const parsed = parseRepositoryPath(canonicalRoot, raw, label);
+  const parsed = parseRepositoryPath(root, raw, label);
   if (!parsed.ok) throw resultError(parsed.errors);
 
-  const rootStat = lstatIfPresent(canonicalRoot);
-  if (rootStat === null) throw new Error(`repository root does not exist: ${canonicalRoot}`);
+  const rootStat = lstatIfPresent(root);
+  if (rootStat === null) throw new Error(`repository root does not exist: ${root}`);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error(`repository root must be a real directory: ${canonicalRoot}`);
-  }
-  if (realpathSync(canonicalRoot) !== canonicalRoot) {
-    throw new Error(`repository root must be canonical: ${canonicalRoot}`);
+    throw new Error(`repository root must be a real directory: ${root}`);
   }
 
-  let current = canonicalRoot;
+  let current: string = root;
   const segments = parsed.value.relative.split("/");
   let pathExists = true;
   for (const [index, segment] of segments.entries()) {
@@ -133,15 +314,4 @@ export function partitionWriteEvidence(root: string, raw: readonly string[]): Pa
     (outside ? external : repository).push(path);
   }
   return Object.freeze({ repository: Object.freeze(repository), external: Object.freeze(external) });
-}
-
-/** Lexical canonicalization for transcript evidence before it enters state. */
-export function canonicalRepositoryPaths(
-  root: string,
-  raw: readonly string[],
-  label = "repository paths",
-): readonly string[] {
-  const parsed = parseRepositoryPathSet(resolve(root), raw, label);
-  if (!parsed.ok) throw resultError(parsed.errors);
-  return Object.freeze(parsed.value.map(({ relative }) => relative));
 }

@@ -36,6 +36,7 @@ import { parseRegisteredFacadeProgram } from './registration';
 import { reportUncaughtWaveGateFailure } from './wave-gate-outcome';
 import { issuedWaveProtocol } from './wave-review-context';
 import { resumeWaveGateFacade } from './wave-gate';
+import type { ResolvedBaseDirectory } from '../../../utils/no-follow-fs';
 
 /**
  * What restart observes for its carry decision (ADR-0089): every reviewed
@@ -48,7 +49,7 @@ export function observeRestartCarry(
   handle: RunDirHandle,
   graph: TaskGraph,
   registration: RegisteredWaveGateProgram,
-  root?: string,
+  root?: ResolvedBaseDirectory,
 ): Readonly<{ ok: true; value: RestartCarryObservation }> | Readonly<{ ok: false; message: string }> {
   const issued = handle.readIssuedRequests();
   if (!issued.ok) return { ok: false, message: issued.error.message };

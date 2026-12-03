@@ -13,8 +13,11 @@ import {
   diffUntracked,
   isTrackedAt,
   jvmAnnotationSourcesAt,
+  resolveRepositoryRoot,
   type GitDiffResult,
 } from "../../src/utils/git";
+import { inspectRepositoryPath } from "../../src/utils/repository-path";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const withProjectDir = <T>(root: string, run: () => T): T => {
   const previous = process.env.CLAUDE_PROJECT_DIR;
@@ -600,5 +603,55 @@ describe("jvmAnnotationSourcesAt over a real repository (ADR-0112)", () => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+});
+
+/** `CLAUDE_PROJECT_DIR` is a harness-declared working directory: it is
+ *  resolved once before any repository read starts from it (ADR-0116), so a
+ *  project reached through a symlink passes the strict canonical-root check
+ *  every repository-path reader applies. */
+describe("resolveRepositoryRoot over a declared CLAUDE_PROJECT_DIR", () => {
+  const scratch = (): string => canonicalTempDir("loom-project-dir-");
+
+  it("answers the real root for a project directory reached through a symlink", () => {
+    const root = scratch();
+    const elsewhere = scratch();
+    try {
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n");
+      const alias = join(elsewhere, "project");
+      symlinkSync(root, alias, "dir");
+
+      withProjectDir(alias, () => {
+        const resolved = resolveRepositoryRoot("symlinked project dir test");
+        expect(resolved).toBe(root);
+        if (resolved === undefined) throw new Error("the symlinked project dir must resolve");
+        expect(inspectRepositoryPath(resolved, "src/a.ts", "declared file", { mustExist: true }).absolute)
+          .toBe(join(root, "src", "a.ts"));
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("answers no root, and says why, when the declared project directory cannot be resolved", () => {
+    const elsewhere = scratch();
+    const missing = join(elsewhere, "missing");
+    const written: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      withProjectDir(missing, () => expect(resolveRepositoryRoot("missing project dir test")).toBeUndefined());
+    } finally {
+      process.stderr.write = write;
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+    expect(written.join("")).toContain(
+      `loom: CLAUDE_PROJECT_DIR failed at missing project dir test (declared working directory ${missing} cannot be resolved: ENOENT: no such file or directory, realpath '${missing}')`,
+    );
   });
 });
