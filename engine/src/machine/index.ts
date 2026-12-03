@@ -81,7 +81,7 @@ export {
   type LoadedMachine,
 } from "./ledger";
 export { fsSessionRegistry } from "./session-registry";
-export { recordToolEvidence } from "./tool-evidence-recorder";
+export { pendingWriteFacts, recordToolEvidence } from "./tool-evidence-recorder";
 export {
   bindSessionTaskGraphPointer,
   claimPersistedSessionTaskGraphPointerBinding,

@@ -23,12 +23,19 @@
  * Never blocks: the PreToolUse gate fails closed on missing evidence, and
  * the SubagentStop resolver labels a bound-but-empty ledger as degraded —
  * so a broken recorder surfaces downstream instead of silently passing.
+ *
+ * Tells the model one thing (ADR-0124): when the facts a PostToolUse call
+ * appended put an implementation attempt's red-then-green order at risk (a
+ * green after the red with no implementation write, or the first
+ * implementation write before any red), the notice rides back as the call's
+ * `additionalContext`. The attempt is read before the append and the notice
+ * after it, each in its own catch, so a fault there never costs the evidence.
  */
 
 import { readFileSync, statSync } from "node:fs";
 import { match } from "ts-pattern";
-import type { HookHandler } from "../../types";
-import { passthroughResult } from "../../types";
+import type { HookHandler, HookResult } from "../../types";
+import { passthroughResult, postToolUseContextResult } from "../../types";
 import {
   claudeToolCall,
   persistedBashOutput,
@@ -47,7 +54,15 @@ import {
   type SessionId,
   type SessionRegistry,
 } from "../../machine";
+import type { MachineBinding } from "../../machine/evidence";
+import type { Evidence } from "../../machine/types";
 import { isEngineCliScript } from "../../utils/engine-cli-path";
+import { enteredLoomCommands } from "../../utils/loom-package-root";
+import {
+  claudeRedThenGreenNoticeWatch,
+  productionRedThenGreenFeedbackPorts,
+  type RedThenGreenNoticeWatch,
+} from "../red-then-green-feedback";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
 
 /** Why a call recorded nothing, as the audit line the operator sees; null
@@ -152,10 +167,52 @@ function restoreSpilledOutput(payload: ClaudeToolPayload, read: ReadPersistedOut
   return payload;
 }
 
+/**
+ * The in-flight I6 watch over one recorded call (ADR-0124): read before the
+ * append, handed the appended facts after. Null when the caller owes no
+ * feedback. Only this recorder knows which facts a call appended: sibling
+ * PostToolUse hooks run in parallel with it.
+ */
+export type RedThenGreenWatchFn = (sessionId: SessionId, binding: MachineBinding, registry: SessionRegistry) => RedThenGreenNoticeWatch | null;
+
+export const claudeRedThenGreenWatch: RedThenGreenWatchFn = (sessionId, binding, registry) =>
+  claudeRedThenGreenNoticeWatch(sessionId, binding, productionRedThenGreenFeedbackPorts(enteredLoomCommands(), registry));
+
+/**
+ * The calls a notice can follow: those that mint a FileWrite or a TestRun.
+ * A PostToolUseFailure carries none: its context channel is PostToolUse's
+ * only, and a green run exits 0, so it always arrives as PostToolUse; the
+ * write a failed Bash call mints was already judged by `guard-red-then-green`
+ * before it ran.
+ */
+const WATCHED_TOOLS: ReadonlySet<string> = new Set(["Bash", "Write", "Edit", "MultiEdit"]);
+
+/** The watch, or null with a stderr note when it throws: a fault in the feedback must never cost the call its evidence. */
+function watchBeforeAppend(watch: () => RedThenGreenNoticeWatch | null): RedThenGreenNoticeWatch | null {
+  try {
+    return watch();
+  } catch (error) {
+    process.stderr.write(`record-evidence: red-then-green feedback failed before recording (recording anyway): ${error instanceof Error ? error.message : String(error)}\n`);
+    return null;
+  }
+}
+
+/** The notice the recorded facts owe, as the model's PostToolUse context; never throws past the append. */
+function noticeResult(watch: RedThenGreenNoticeWatch | null, minted: readonly Evidence[]): HookResult {
+  if (watch === null) return passthroughResult();
+  try {
+    const notice = watch(minted);
+    return notice === null ? passthroughResult() : postToolUseContextResult(notice);
+  } catch (error) {
+    return passthroughDiagnostic(`record-evidence: evidence recorded; red-then-green notice failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 export const runRecordEvidence = async (
   stdin: string,
   registry: SessionRegistry = fsSessionRegistry,
   readPersistedOutput: ReadPersistedOutput = readPersistedOutputFile,
+  watchRedThenGreen: RedThenGreenWatchFn = claudeRedThenGreenWatch,
 ) => {
   try {
     if (!stdin || stdin.trim() === "") return passthroughResult();
@@ -201,13 +258,18 @@ export const runRecordEvidence = async (
     // file authored by an interpreter (`python -c 'open(...)'`), `dd of=` —
     // mint nothing and can still stage an artifact.
     const payload = restoreSpilledOutput({ ...input, tool_name: toolName, cwd: input.cwd ?? process.cwd() }, readPersistedOutput);
-    recordToolEvidence(
+    // Read before the append: the notice compares the epoch before this
+    // call's facts with the epoch after them (ADR-0124).
+    const watch = input.hook_event_name === "PostToolUse" && WATCHED_TOOLS.has(toolName)
+      ? watchBeforeAppend(() => watchRedThenGreen(sessionId, binding, registry))
+      : null;
+    const minted = recordToolEvidence(
       { kind: "record", ledger: sessionId, epoch: binding.epoch, stamps: sessionId },
       claudeToolCall(payload),
       { registry, nowMs: Date.now, isEngineCli: isEngineCliScript },
     );
 
-    return passthroughResult();
+    return noticeResult(watch, minted);
   } catch (e) {
     // Fail-open (never block) — but this catch wraps JSON.parse,
     // refreshBindingActivity, extractEvidence, readEvidence and appendEvidence,

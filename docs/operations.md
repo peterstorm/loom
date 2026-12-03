@@ -222,6 +222,8 @@ A Task owes the red-then-green obligation (I6) when it requires new tests, is ne
 2. then its first write to an implementation file;
 3. then a qualifying green covering every one of its test files.
 
+The order is held while the attempt runs (ADR-0124). The attempt's first write to an implementation file is refused while its epoch records no qualifying red, and the refusal names the run to make (Claude Code: the `guard-red-then-green` PreToolUse hook; Pi: the child's `tool_call` guard). A green recorded after the red with no implementation write is told to the agent at once. Both read the progress the verdict reads, so neither can disagree with settlement. Both fail open: a refusal you expected but did not see leaves a stderr line naming why it could not judge.
+
 A qualifying run is a ledger `TestRun` with an exit code and a parsed structured report that records per-file results; in a TaskGraph with engine-run test evidence it must also be an engine run (`helper run-tests`). A project whose runner Loom reads no report from (mocha, say) gets qualifying runs only this way: declare an `affectedRunner` that writes a JUnit report before population, or adopt engine-run evidence with `helper orchestration adopt-engine-run-tests --reason <text>` once its manifest has one. What a run must be, the green rule and the order of the gaps are in [Red-then-green (I6): what a run must be](verification.md#red-then-green-i6-what-a-run-must-be); the soundness limit is in [Guarded Skill Machines](../machines/README.md#known-residual-limits).
 
 A failure reads `proof:red-then-green-unproven:<gap>` in the settlement line and in the retry receipt. Each gap points to a likely cause:

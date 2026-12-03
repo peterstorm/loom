@@ -266,6 +266,19 @@ export function claudeToolCall(payload: ClaudeToolPayload): HarnessToolCall {
   );
 }
 
+/**
+ * One tool call before it runs (ADR-0124): its tool and input as the harness
+ * will hand them to the minting rule once the call completes, and the
+ * directory it runs in. A guard reads from it the FileWrite facts the call
+ * would mint (`pendingWriteFacts`), never an outcome, which does not exist yet.
+ */
+export type PendingToolCall = Readonly<{ tool: HarnessToolCall["tool"]; input: Readonly<Record<string, unknown>>; cwd: string }>;
+
+/** Normalize Claude Code's PreToolUse payload fields into the call its PostToolUse will carry. */
+export function claudePendingToolCall(toolName: string, toolInput: unknown, cwd: string): PendingToolCall {
+  return Object.freeze({ tool: toolOf(CLAUDE_TOOLS, toolName), input: recordOrEmpty(toolInput), cwd });
+}
+
 // ─── Pi ───────────────────────────────────────────────────────────────────
 
 /** Pi's lowercase tool names, mapped onto the harness vocabulary: the one Pi
@@ -433,6 +446,11 @@ function piCallAs(tool: HarnessToolCall["tool"], event: PiToolResultEvent, cwd: 
  *  shell passes the session's. */
 export function piToolCall(event: PiToolResultEvent, cwd: string): HarnessToolCall {
   return piCallAs(toolOf(PI_TOOLS, event.toolName), event, cwd);
+}
+
+/** Normalize a Pi child's `tool_call` event into the call its `tool_result` will carry. */
+export function piPendingToolCall(toolName: string, input: unknown, cwd: string): PendingToolCall {
+  return Object.freeze({ tool: toolOf(PI_TOOLS, toolName), input: recordOrEmpty(input), cwd });
 }
 
 /** Normalize one tool call a Pi transcript recorded, paired with its result:

@@ -20,11 +20,24 @@
  */
 
 import { resolve } from "node:path";
+import type { PendingToolCall } from "../core/harness-tool-call";
 import { eventsForEpoch } from "./evidence";
-import { extractEvidence } from "./extract-evidence";
+import { extractEvidence, writeFactsOf } from "./extract-evidence";
 import type { RecordToolEvidenceFn } from "./harness-tool-call-types";
 import { findReport } from "./report-discovery";
 import type { Evidence } from "./types";
+
+/** A minted fact with its FileWrite path resolved against the call's cwd, as it is appended. */
+const resolvedAt = (cwd: string) => (event: Evidence): Evidence =>
+  event.kind === "FileWrite" ? { ...event, path: resolve(cwd, event.path) } : event;
+
+/**
+ * The FileWrite facts `call` appends if it succeeds, read before it runs
+ * (ADR-0124): the minting rule's own `writeFactsOf`, resolved against the
+ * call's cwd as `recordToolEvidence` resolves them.
+ */
+export const pendingWriteFacts = (call: PendingToolCall): readonly Evidence[] =>
+  writeFactsOf(call).map(resolvedAt(call.cwd));
 
 export const recordToolEvidence: RecordToolEvidenceFn = (target, call, { registry, nowMs, isEngineCli }) => {
   const minted = extractEvidence(call, (segment, run, currentCallWrites) => {
@@ -42,9 +55,7 @@ export const recordToolEvidence: RecordToolEvidenceFn = (target, call, { registr
     const callStartMs = call.callId === null ? null : registry.callStartFor(target.stamps, call.callId);
     return findReport(segment, call.cwd, run, { nowMs: nowMs(), callStartMs }, (path) => vetoed.has(path));
   }, (scriptWord) => isEngineCli(call.cwd, scriptWord));
-  const events: readonly Evidence[] = minted.map((event) =>
-    event.kind === "FileWrite" ? { ...event, path: resolve(call.cwd, event.path) } : event,
-  );
+  const events: readonly Evidence[] = minted.map(resolvedAt(call.cwd));
   registry.appendEvidence(target.ledger, target.epoch, events, call.callId ?? undefined);
   return events;
 };

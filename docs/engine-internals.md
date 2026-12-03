@@ -392,7 +392,7 @@ For each Wave, the orchestrator dispatches every dependency-ready implementation
 5. `validate-agent-skill` — refuses a prompt not naming the Agent's required Skill.
 6. `block-direct-edits` (matcher Edit/Write/MultiEdit) — the parent cannot edit; a phase agent writes only under its artifact roots; an implementation agent only once its exact attempt is bound (pending is a retriable block) and never while its Task is in attestation mode (ADR-0085).
 
-Bash-side, always armed during a run: `guard-state-file`, `guard-subagent-authority`, `rules-gate` (§8.3).
+Bash-side, always armed during a run: `guard-state-file`, `guard-subagent-authority`, `rules-gate` (§8.3). On every write-bearing call of a bound implementation Agent, file tool or Bash, `guard-red-then-green` refuses the attempt's first implementation write while no qualifying red is recorded; it fails open, since stop judges I6 (ADR-0124).
 
 **6.8.2 What `validate-task-execution` does, in order.** The parent sends only a marker — `LOOM_IMPLEMENTATION_BRIEF: T5`, optionally `LOOM_OPERATOR_NOTE: <text>` lines. The gate:
 
@@ -580,6 +580,7 @@ Determinism is scoped to what Loom can observe and own ([Architecture §Honest l
 | Spawn gates | `core/validate-phase-order.ts`, `core/validate-task-execution.ts`, `core/validate-template-substitution.ts` |
 | Implementation brief & retry context | `core/implementation-retry.ts` (`renderImplementationRetryContext`), `handlers/pre-tool-use/implementation-brief-marker.ts` |
 | Direct-edit block, write grants | `core/block-direct-edits.ts`, `core/artifact-write-scope.ts`, `core/pi-write-grant-plan.ts`, `pi/write-grant.ts` |
+| In-flight I6 feedback (red-first refusal, notice) | `core/red-then-green-feedback.ts` over `readRedThenGreen` in `core/red-then-green.ts`, `handlers/red-then-green-feedback.ts`, `handlers/pre-tool-use/guard-red-then-green.ts`, `pi/red-then-green-feedback.ts` |
 | State guard (Bash) | `core/guard-state-file.ts` over `core/shell-quoting.ts` (the quote lexer), `core/shell-command-head.ts`, `core/shell-redirects.ts`, `core/shell-heredoc.ts`, `core/shell-substitution.ts` |
 | StateManager, engine revision pin, runtime revision | `engine/src/state-manager.ts`, `core/engine-revision-pin.ts`, `runtime-compatibility.ts` |
 | Engine store, launcher, refusal notes | `core/engine-store.ts`, `core/state-file-location.ts`, `engine/src/engine-launch.ts`, `engine/src/engine-store-observation.ts`, `engine/src/engine-materialization.ts`, `engine/src/engine-revision-refusal.ts`, `core/engine-revision-refusal-note.ts`, `engine/src/engine-revision-refusal-notes.ts` |

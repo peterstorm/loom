@@ -291,10 +291,36 @@ export function extractEvidence(
   if (call.tool === "Other") return [];
   if (call.tool === "Bash") return bashEvidence(call.input, call.outcome, findReportForSegment, isEngineCli);
   if (call.outcome.kind === "failed") return [];
+  if (call.tool !== "Read") return writeFactsOf(call);
   const path = editedFilePath(call.input);
-  if (path === null) return [];
-  return call.tool === "Read" ? [{ kind: "FileRead", path }] : [{ kind: "FileWrite", path, via: "tool" }];
+  return path === null ? [] : [{ kind: "FileRead", path }];
 }
+
+/**
+ * The FileWrite facts a call mints from its input alone: a file tool's target
+ * (`via: "tool"`, minted only when the call succeeds), or a Bash command's
+ * static shell write targets (`via: "shell"`, minted in every outcome, ahead
+ * of the call's other facts). Read and `Other` mint none. The one reading of a
+ * call's writes, so a guard that judges a call before it runs
+ * (`pendingWriteFacts`, ADR-0124) sees the facts minting would append.
+ */
+export function writeFactsOf(call: Pick<HarnessToolCall, "tool" | "input">): Evidence[] {
+  return match(call.tool)
+    .returnType<Evidence[]>()
+    .with("Write", "Edit", "MultiEdit", () => {
+      const path = editedFilePath(call.input);
+      return path === null ? [] : [{ kind: "FileWrite", path, via: "tool" }];
+    })
+    .with("Bash", () => shellWriteFacts(extractShellWriteTargets(bashCommand(call.input))))
+    .with("Read", "Other", () => [])
+    .exhaustive();
+}
+
+const bashCommand = (input: Readonly<Record<string, unknown>>): string =>
+  typeof input.command === "string" ? input.command : "";
+
+const shellWriteFacts = (targets: readonly string[]): Evidence[] =>
+  targets.map((path) => ({ kind: "FileWrite", path, via: "shell" }));
 
 /** The reading of a Bash outcome that minting needs: an exit (null when
  *  unknown or killed), the stdout, and whether the harness killed the call. */
@@ -372,7 +398,7 @@ function bashEvidence(
   findReportForSegment: FindReportForSegment,
   isEngineCli: IsEngineCli,
 ): Evidence[] {
-  const command = typeof input.command === "string" ? input.command : "";
+  const command = bashCommand(input);
   const events: Evidence[] = [];
   // Bash-authored writes (redirects, tee) mint FileWrite regardless of the
   // tool_response shape: the shell opens/truncates a redirect target BEFORE
@@ -386,9 +412,7 @@ function bashEvidence(
   // read as "files modified AFTER the pass" and self-demote a trusted
   // verdict.
   const shellWrites = extractShellWriteTargets(command);
-  for (const path of shellWrites) {
-    events.push({ kind: "FileWrite", path, via: "shell" });
-  }
+  events.push(...shellWriteFacts(shellWrites));
   const run = bashRun(bashOutcome);
   // A sandboxed execution mints its receipt as a fact of its own. The command
   // must RUN the script (sandboxNonces) and the receipt must parse: a

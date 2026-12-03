@@ -46,6 +46,7 @@ import { redThenGreenDuty } from "./implementation-application";
 import { deriveImplementationRetryDisposition } from "./implementation-retry";
 import { testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
 import { isRedThenGreenFailureKind } from "./red-then-green";
+import { createdFilesRed, TESTCASE_RED } from "./red-then-green-feedback";
 import type { RedThenGreenFailureKind, TestFileClassification } from "./red-then-green-types";
 import { restoreScope, type RestoreScope } from "./i6-restore-scope";
 import { quoteShellArgument } from "./shell-quoting";
@@ -904,21 +905,6 @@ export function redThenGreenRemedy(
     `2. Run your tests and observe red: ${TESTCASE_RED}${createdFilesRed(classification.createdImplementationFiles)}`,
     "3. Then implement, and run your tests green.",
   ];
-}
-
-/** What red is for every Task (FR-007), stated once for both red steps. */
-const TESTCASE_RED = "at least one testcase in one of your test files fails.";
-
-/**
- * The FR-007a sentence for a Task that creates implementation files, appended
- * to each statement of the red step; empty for a Task that creates none, which
- * keeps strict FR-007.
- */
-function createdFilesRed(created: readonly string[]): string {
-  if (created.length === 0) return "";
-  const them = created.length === 1 ? "it" : "them";
-  return ` Your Task creates ${created.map((file) => `\`${file}\``).join(", ")}: before you write ${them}, ` +
-    `your tests failing to load ${them} (a collection or import error in one of your test files) IS red.`;
 }
 
 /** Why a brief cannot state I6: the duty's own named disagreement. */
