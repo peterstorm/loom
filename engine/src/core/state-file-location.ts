@@ -1,6 +1,6 @@
 /**
  * Where the State File that governs an invocation lives: one rule for the
- * engine (`config.ts` `findTaskGraphPathFrom`) and for the engine launcher
+ * engine (`config.ts` `locateDeclaredTaskGraph`) and for the engine launcher
  * (`engine-launch.ts`), which must pick the same graph before any other
  * engine module loads (ADR-0115).
  *
@@ -13,11 +13,13 @@
  * each shell keeps its own I/O. The engine asks Git for the root; the
  * launcher, which spawns nothing, walks up to the nearest `.git`. Both treat
  * a candidate whose presence cannot be observed as present (fail closed), so
- * neither skips an unreadable graph for another one.
+ * neither skips an unreadable graph for another one. A root that cannot be
+ * observed is the probe's typed failure, returned as the location's failure:
+ * no repository-root graph is ever mistaken for no graph, and nothing throws.
  */
 
 import { join, resolve } from "node:path";
-import type { NonEmpty } from "./orchestration-contract/identity";
+import { success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { canonicalTaskGraphPath } from "./engine-owned-paths";
 
 /** The State File override, honoured by every harness. */
@@ -42,22 +44,26 @@ export function stateFileCandidates(
 }
 
 /** What locating a State File reads: whether a path may exist, and the repository a directory sits in. */
-export type StateFileProbes = Readonly<{
+export type StateFileProbes<E> = Readonly<{
   /** Whether `path` is there. An unobservable path answers true (fail closed). */
   isPresent: (path: string) => boolean;
-  /** The root of the repository holding `directory`, or null outside one. Asked only when no candidate is under it. */
-  repositoryRootOf: (directory: string) => string | null;
+  /** The root of the repository holding `directory`, null outside one, or the
+   *  failure to observe it. Asked only when no candidate is under it. */
+  repositoryRootOf: (directory: string) => DomainResult<string | null, E>;
 }>;
 
-/** The absolute path of the State File that governs `cwd`, or null when none is present. */
-export function locateStateFile(
+/** The absolute path of the State File that governs `cwd`, null when none is
+ *  present, or the root probe's failure when the repository-root candidates
+ *  cannot be reached. */
+export function locateStateFile<E>(
   cwd: string,
   candidates: NonEmpty<string>,
-  probes: StateFileProbes,
-): string | null {
+  probes: StateFileProbes<E>,
+): DomainResult<string | null, E> {
   const here = candidates.map((candidate) => resolve(cwd, candidate)).find(probes.isPresent);
-  if (here !== undefined) return here;
+  if (here !== undefined) return success(here);
   const root = probes.repositoryRootOf(cwd);
-  if (root === null) return null;
-  return candidates.map((candidate) => join(root, candidate)).find(probes.isPresent) ?? null;
+  if (!root.ok || root.value === null) return root;
+  const atRoot = root.value;
+  return success(candidates.map((candidate) => join(atRoot, candidate)).find(probes.isPresent) ?? null);
 }

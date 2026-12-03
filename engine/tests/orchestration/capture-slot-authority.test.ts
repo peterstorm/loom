@@ -32,8 +32,10 @@ const digest = (seed: string): string => createHash("sha256").update(seed).diges
 const correlatorFile = (directory: string, harness: "pi" | "claude", nativeId: string): string =>
   join(directory, "requests", "correlators", `${createHash("sha256").update(`${harness}\0${nativeId}`).digest("hex")}.json`);
 
-/** One run directory holding two RESERVED requests of different slots. */
-async function stagedRun(): Promise<Readonly<{
+/** One run directory holding two RESERVED requests of different slots, the
+ *  first captured unless the test is about spawning it (a correlator records a
+ *  child before its capture; a new child of a captured attempt is a duplicate). */
+async function stagedRun({ captureFirst = true }: Readonly<{ captureFirst?: boolean }> = {}): Promise<Readonly<{
   runsRoot: string;
   directory: string;
   first: AgentRequestAuthority;
@@ -65,8 +67,10 @@ async function stagedRun(): Promise<Readonly<{
     const reserved = await handle.reserveRequest(request);
     if (!reserved.ok) throw new Error(reserved.error.message);
   }
-  const written = await handle.captureTranscript(first, Array.from(new TextEncoder().encode("FIRST EVIDENCE")));
-  if (!written.ok) throw new Error(written.error.message);
+  if (captureFirst) {
+    const written = await handle.captureTranscript(first, Array.from(new TextEncoder().encode("FIRST EVIDENCE")));
+    if (!written.ok) throw new Error(written.error.message);
+  }
   return { runsRoot, directory, first, second, handle };
 }
 
@@ -216,7 +220,7 @@ describe("harness correlator write-once discipline", () => {
   });
 
   it("accepts a byte-identical replay of the same binding", async () => {
-    const { handle, first } = await stagedRun();
+    const { handle, first } = await stagedRun({ captureFirst: false });
 
     const firstWrite = await handle.recordHarnessCorrelator(bindingFor("pi-native-1", first));
     const replay = await handle.recordHarnessCorrelator(bindingFor("pi-native-1", first));
@@ -228,7 +232,7 @@ describe("harness correlator write-once discipline", () => {
   });
 
   it("refuses one native id bound to two different requests", async () => {
-    const { handle, first, second } = await stagedRun();
+    const { handle, first, second } = await stagedRun({ captureFirst: false });
 
     await handle.recordHarnessCorrelator(bindingFor("pi-native-1", first));
     const conflict = await handle.recordHarnessCorrelator(bindingFor("pi-native-1", second));
@@ -239,7 +243,7 @@ describe("harness correlator write-once discipline", () => {
   });
 
   it("refuses a correlator recorded for the wrong attempt", async () => {
-    const { handle, first } = await stagedRun();
+    const { handle, first } = await stagedRun({ captureFirst: false });
 
     const wrongAttempt = await handle.recordHarnessCorrelator({
       ...bindingFor("pi-native-attempt", first),
@@ -252,7 +256,7 @@ describe("harness correlator write-once discipline", () => {
   });
 
   it("refuses a correlator recorded for the wrong role", async () => {
-    const { handle, first } = await stagedRun();
+    const { handle, first } = await stagedRun({ captureFirst: false });
 
     const wrongRole = await handle.recordHarnessCorrelator({
       ...bindingFor("pi-native-role", first),
@@ -265,7 +269,7 @@ describe("harness correlator write-once discipline", () => {
   });
 
   it("parses a correlator request id before it can address a request authority path", async () => {
-    const { handle, directory, first } = await stagedRun();
+    const { handle, directory, first } = await stagedRun({ captureFirst: false });
     const nativeId = "pi-native-traversal-request";
     writeFileSync(
       correlatorFile(directory, "pi", nativeId),
@@ -280,7 +284,7 @@ describe("harness correlator write-once discipline", () => {
   });
 
   it("refuses a reservation whose filename request id disagrees with its parsed body", async () => {
-    const { handle, directory, first, second } = await stagedRun();
+    const { handle, directory, first, second } = await stagedRun({ captureFirst: false });
     writeFileSync(
       join(directory, "requests", `${first.requestId}.json`),
       JSON.stringify(second),
@@ -294,7 +298,7 @@ describe("harness correlator write-once discipline", () => {
   });
 
   it("refuses a stored binding that answers to a different lookup identity", async () => {
-    const { handle, directory, first } = await stagedRun();
+    const { handle, directory, first } = await stagedRun({ captureFirst: false });
     await handle.recordHarnessCorrelator(bindingFor("pi-native-lookup", first));
 
     // Rewrite the file the lookup for `pi-native-lookup` resolves to so it
@@ -314,7 +318,7 @@ describe("harness correlator write-once discipline", () => {
   });
 
   it("refuses a symlinked correlator whose target is a FULLY VALID binding for another request", async () => {
-    const { handle, directory, first, second } = await stagedRun();
+    const { handle, directory, first, second } = await stagedRun({ captureFirst: false });
     // Bind the SECOND request legitimately, then swap the FIRST request's
     // correlator file for a symlink to it. The target parses and describes a
     // real reserved request, so only O_NOFOLLOW can refuse this swap — a
@@ -357,7 +361,7 @@ describe("the admitted emission decision a correlator carries", () => {
     ["an enabled decision, with its route", enabled],
     ["a not-enabled decision", { kind: "not-enabled" as const }],
   ])("records and reads back %s", async (_label, admittedEmission) => {
-    const { handle, first } = await stagedRun();
+    const { handle, first } = await stagedRun({ captureFirst: false });
     const recorded = await handle.recordHarnessCorrelator({ ...binding("pi-admitted", first), admittedEmission });
     expect(recorded).toMatchObject({ ok: true, value: { admittedEmission } });
     expect(handle.readHarnessCorrelator("pi", "pi-admitted")).toMatchObject({ ok: true, value: { admittedEmission } });
@@ -366,7 +370,7 @@ describe("the admitted emission decision a correlator carries", () => {
   });
 
   it("stores an unrecorded decision as the field's absence, byte-identical to a correlator written before it", async () => {
-    const { handle, directory, first } = await stagedRun();
+    const { handle, directory, first } = await stagedRun({ captureFirst: false });
     const recorded = await handle.recordHarnessCorrelator(binding("pi-legacy", first));
     expect(recorded).toMatchObject({ ok: true, value: { admittedEmission: { kind: "unrecorded" } } });
     expect(readFileSync(correlatorFile(directory, "pi", "pi-legacy"), "utf8")).toBe(JSON.stringify(binding("pi-legacy", first)));
@@ -376,7 +380,7 @@ describe("the admitted emission decision a correlator carries", () => {
   });
 
   it("refuses to re-record a correlator under a different decision", async () => {
-    const { handle, first } = await stagedRun();
+    const { handle, first } = await stagedRun({ captureFirst: false });
     await handle.recordHarnessCorrelator(binding("pi-switch", first));
     const conflict = await handle.recordHarnessCorrelator({ ...binding("pi-switch", first), admittedEmission: enabled });
     expect(conflict).toMatchObject({ ok: false, error: { message: expect.stringContaining("already bound to different request authority") } });
@@ -389,7 +393,7 @@ describe("the admitted emission decision a correlator carries", () => {
     ["a route with an extra field", { kind: "enabled", route: { provider: "desktop-vllm", model: "m", thinking: "high" } }],
     ["a not-enabled decision with an extra field", { kind: "not-enabled", route: enabled.route }],
   ])("refuses a stored correlator whose decision is %s", async (_label, admittedEmission) => {
-    const { handle, directory, first } = await stagedRun();
+    const { handle, directory, first } = await stagedRun({ captureFirst: false });
     writeFileSync(correlatorFile(directory, "pi", "pi-malformed"), JSON.stringify({ ...binding("pi-malformed", first), admittedEmission }));
     expect(handle.readHarnessCorrelator("pi", "pi-malformed"))
       .toMatchObject({ ok: false, error: { message: "harness correlator admitted emission violates its field contract" } });

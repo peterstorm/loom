@@ -45,6 +45,7 @@ import {
 } from "../engine/src/handlers/helpers/exact-implementation-settlement";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
 import { canonicalRepositoryPaths } from "../engine/src/utils/repository-path";
+import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import { parsePiMessages, piTranscriptToolCalls, piUnprovableWriteCalls, piWriteTargets } from "./transcript-adapter";
 import { piSubagentFailureSignals, type PiSubagentResult } from "./subagent-result-batch";
 import { describeCause } from "./cleanup-actions";
@@ -100,9 +101,11 @@ export type TaskGraphStore = Readonly<{
 /**
  * The git seam. Only two facts are needed, and both are questions about the
  * repository rather than operations on it, so the port stays a pair of reads.
+ * The root is resolved once (ADR-0116), so a child's write evidence is
+ * compared with it through the one supplied-path entry point.
  */
 export type RepositoryProbe = Readonly<{
-  root(): string;
+  root(): ResolvedBaseDirectory;
   isRepo(): boolean;
 }>;
 

@@ -68,6 +68,7 @@ import { newWaveGate } from "../../src/core/wave-gate-model";
 import type { Task, TaskGraph } from "../../src/types";
 import { contentDigest } from "./acceptance-fixtures";
 import { canonicalTempDir } from "./canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import {
   completedWaveGateFixture,
   graphFixture,
@@ -476,7 +477,7 @@ export type SkeletonRepoOptions = Readonly<{
 export type RawStateFile = Record<string, unknown>;
 
 export type SkeletonRepo = Readonly<{
-  root: string;
+  root: ResolvedBaseDirectory;
   statePath: string;
   /** The current bytes of a repository path, or null when it does not exist. */
   read: (path: string) => string | null;

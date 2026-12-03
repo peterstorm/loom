@@ -24,7 +24,18 @@ import type { AgentRequestAuthority } from "../../src/core/orchestration-contrac
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../src/core/spec-check";
 import { parseSettledFloor, unprojectedFloor } from "../../src/core/requirement-coverage";
 import type { SpecCheckFloorAuthority } from "../../src/core/requirement-coverage";
-import { observeRefutationRetry, observeSpecCheckRetry, observeStandaloneRetry } from "../../src/handlers/helpers/programs/retry-appendix-observation";
+import {
+  observeIssuedRetryAppendix,
+  observeRefutationRetry,
+  observeRunRetryAppendix,
+  observeSpecCheckRetry,
+  observeStandaloneRetry,
+} from "../../src/handlers/helpers/programs/retry-appendix-observation";
+import { standaloneRequestId } from "../../src/handlers/helpers/programs/standalone-requests";
+import { encodeByteSection } from "../../src/core/context-packets";
+import { STANDALONE_REVIEWER_PROTOCOL_V3 } from "../../src/core/standalone-lineage-contract";
+import { parseRequestId } from "../../src/core/orchestration-contract/identity";
+import { nativeLegacyRepository, startNativeLegacyReviewIn } from "../fixtures/standalone-native-history";
 import { appendRefutationRejection } from "../../src/handlers/helpers/programs/refutation-requests";
 import type { ProgramEventRecord } from "../../src/orchestration/program-journal";
 import type { EvidenceFailedSpecCheck, SpecCheck } from "../../src/types";
@@ -398,5 +409,113 @@ describe("a fresh handle over the same run derives the same bytes", () => {
     if (!second.ok) throw new Error(second.error);
     expect(appendixText(EXTRACTION, second.value)).toBe(appendixText(EXTRACTION, first.value));
     expect(appendixText(EXTRACTION, second.value)).toContain(PANEL_REJECTION);
+  });
+});
+
+/**
+ * The one routing of a retry's appendix (loom#258): Pi's per-request dispatch
+ * answer (`observeIssuedRetryAppendix`) and the marker expansion's
+ * run-observed words (`observeRunRetryAppendix`) read each license from the
+ * same record, so the two boundaries cannot recompose a retry differently.
+ * Each row names the license, the run it is observed in, and the answer.
+ */
+describe("observeIssuedRetryAppendix and observeRunRetryAppendix route each license to its record", () => {
+  /** A current (schema-3 successor) standalone registration, as the production reader parses it. */
+  const successorSource = value(encodeByteSection("standalone-frozen-source", JSON.stringify({ kind: "retry-routing-fixture" })));
+  const STANDALONE_V3_REGISTRATION = Object.freeze({
+    schemaVersion: 3,
+    reviewerProtocol: STANDALONE_REVIEWER_PROTOCOL_V3,
+    kind: "standalone-review",
+    input: {
+      schemaVersion: 3, kind: "all", files: ["src/x.ts"], dryRun: false,
+      successor: {
+        source: { locator: "/owned/source", runId: "source", resultDigest: "a".repeat(64) },
+        disposition: { kind: "historical-decision-unavailable" },
+      },
+    },
+    authority: {},
+    currentSource: {
+      label: successorSource.label, bytes: [...successorSource.bytes], digest: successorSource.digest, byteLength: successorSource.byteLength,
+    },
+    previousContexts: [],
+  });
+
+  /** A standalone run whose attempt 1 is reserved and journaled as rejected,
+   *  registered as `registration` (or not at all). */
+  async function standaloneRetryUnder(registration: unknown | null) {
+    const staged = await stagedStandalone();
+    if (registration !== null) value(await staged.handle.registerProgram(registration));
+    await staged.handle.appendEvent(rejectionEvent(staged.handle, staged.attemptOne, RECORDED_REJECTION));
+    return staged;
+  }
+
+  const issuedOf = (handle: RunDirHandle) => value(handle.readIssuedRequests());
+
+  it("observes nothing for an attempt 1, and keeps a frame-only license out of the run-observed words", async () => {
+    const { handle, attemptOne, attemptTwo } = await stagedSpecCheck(REJECTED_TRANSCRIPT);
+    expect(await observeIssuedRetryAppendix(handle, attemptOne, issuedOf(handle)))
+      .toEqual({ ok: true, value: { kind: "observed", appendix: { kind: "none" } } });
+    expect(await observeIssuedRetryAppendix(handle, attemptTwo, issuedOf(handle)))
+      .toEqual({ ok: true, value: { kind: "frame-only", license: "spec-check-retry" } });
+  });
+
+  it("observes a refutation retry from the panel's journaled rejection, identically on both routes", async () => {
+    const { handle, retry } = await stagedRefutation();
+    await appendRefutationRejection(handle, retry, PANEL_REJECTION);
+    const appendix = { kind: "refutation-retry", diagnostic: PANEL_REJECTION };
+    expect(await observeRunRetryAppendix(handle, retry, "refutation-retry", issuedOf(handle))).toEqual({ ok: true, value: appendix });
+    expect(await observeIssuedRetryAppendix(handle, retry, issuedOf(handle))).toEqual({ ok: true, value: { kind: "observed", appendix } });
+  });
+
+  it("observes a Wave reviewer retry from its frozen retry packet, refusing on both routes when the packet is absent", async () => {
+    const { handle, attemptOne } = await stagedStandalone();
+    const waveRetry = agentRequestAuthority(handle.runId, {
+      requestId: "request:wave-reviewer:2", slotId: "slot-wave", program: "wave-gate", role: "code-reviewer",
+      attempt: 2, contextDigest: digest("absent-wave-retry-packet"),
+    });
+    const issued = [attemptOne, waveRetry];
+    const run = await observeRunRetryAppendix(handle, waveRetry, "wave-reviewer-retry", issued);
+    expect(run).toMatchObject({ ok: false, error: expect.stringContaining(`Wave reviewer retry packet ${waveRetry.contextDigest} is unreadable`) });
+    expect(await observeIssuedRetryAppendix(handle, waveRetry, issued)).toEqual(run);
+  });
+
+  /** Both routes give `appendix` for `attemptTwo`. */
+  async function expectStandaloneAppendix(handle: RunDirHandle, attemptTwo: AgentRequestAuthority, schemaVersion: 1 | 2 | 3) {
+    const appendix = { kind: "standalone-retry", diagnostic: RECORDED_REJECTION, schemaVersion };
+    expect(await observeRunRetryAppendix(handle, attemptTwo, "standalone-retry", issuedOf(handle))).toEqual({ ok: true, value: appendix });
+    expect(await observeIssuedRetryAppendix(handle, attemptTwo, issuedOf(handle))).toEqual({ ok: true, value: { kind: "observed", appendix } });
+  }
+
+  it("observes a standalone retry of a v1 lineage under its registered schema version", async () => {
+    const repository = nativeLegacyRepository("retry-routing");
+    cleanup.push(repository);
+    const runsRoot = mkdtempSync(join(tmpdir(), "loom-standalone-v1-routing-"));
+    cleanup.push(runsRoot);
+    const handle = value(createRunDirectory(runsRoot, join(runsRoot, "run.standalone-v1-routing")));
+    await startNativeLegacyReviewIn(repository, handle);
+    const attemptOne = issuedOf(handle).find(({ role, attempt }) => role === "code-reviewer" && attempt === 1);
+    if (attemptOne === undefined) throw new Error("the v1 fixture issued no code-reviewer attempt 1");
+    const attemptTwo = { ...attemptOne, requestId: value(parseRequestId(standaloneRequestId(handle.runId, "code-reviewer", 2))), attempt: 2 as const };
+    await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION));
+    await expectStandaloneAppendix(handle, attemptTwo, 1);
+  }, 60_000);
+
+  it("observes a standalone retry of a current lineage under its registered schema version", async () => {
+    const { handle, attemptTwo } = await standaloneRetryUnder(STANDALONE_V3_REGISTRATION);
+    await expectStandaloneAppendix(handle, attemptTwo, 3);
+  });
+
+  it("refuses a standalone retry whose attempt 1 is not among the run's issued requests", async () => {
+    const { handle, attemptOne, attemptTwo } = await standaloneRetryUnder(STANDALONE_V3_REGISTRATION);
+    const withoutAttemptOne = issuedOf(handle).filter(({ requestId }) => requestId !== attemptOne.requestId);
+    const refusal = { ok: false, error: `standalone attempt-1 request ${attemptTwo.slotId} is not among the run's issued requests` };
+    expect(await observeRunRetryAppendix(handle, attemptTwo, "standalone-retry", withoutAttemptOne)).toEqual(refusal);
+    expect(await observeIssuedRetryAppendix(handle, attemptTwo, withoutAttemptOne)).toEqual(refusal);
+  });
+
+  it("refuses a standalone retry in a run with no standalone registration: its schema version is unknown", async () => {
+    const { handle, attemptTwo } = await standaloneRetryUnder(null);
+    expect(await observeRunRetryAppendix(handle, attemptTwo, "standalone-retry", issuedOf(handle)))
+      .toEqual({ ok: false, error: "the run's registration is not a standalone-review program, so its retry appendix has no registered schema version" });
   });
 });

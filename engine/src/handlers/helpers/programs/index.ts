@@ -22,13 +22,28 @@ export { publishedReviewerRequest } from './durable-requests';
 // The retry appendix observers: the one reading of each program's durable
 // rejection record, shared by the drives that re-issue a retry and by Pi's
 // dispatch check, so both name the same defect the same way.
+// `observeIssuedRetryAppendix` is Pi's per-request dispatch answer; it reads
+// its run-observed words through the same function the marker expansion uses
+// (`observeRunRetryAppendix`, internal to this volume), so the two boundaries
+// recompose a retry the same way.
 export {
+  observeIssuedRetryAppendix,
   observeRefutationRetry,
   observeSpecCheckRetry,
   observeStandaloneRetry,
   observeWaveReviewerRetry,
 } from './retry-appendix-observation';
 export { reviewerProtocolResolver } from './reviewer-protocol-resolution';
+// loom#258: the one expansion of a `LOOM_REVIEW_REQUEST` spawn marker into the
+// text the engine issued, recomposed from the run — the expansion each
+// harness's spawn boundary is to call.
+export {
+  describeReviewRequestRefusal,
+  expandReviewRequest,
+  type ReviewRequestExpansion,
+  type ReviewRequestExpansionInput,
+  type ReviewRequestRefusal,
+} from './review-request';
 // `renderExtractionOnlyTask` is the durable-compatibility/extraction-only
 // render: its input type has no emission authority at all, so a caller cannot
 // select or supply the route — whether a render carries a descriptor is decided

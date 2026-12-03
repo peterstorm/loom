@@ -33,6 +33,7 @@ import { headBase, resolvedInterpreter, shellWords, unquote } from "../core/shel
 import { SH_FAMILY_HEADS } from "../core/shell-heredoc";
 import { extractShellWriteTargets } from "../core/shell-write-targets";
 import { parseEngineTestRunReceipt } from "../core/engine-test-run";
+import { recordedComparisons } from "../core/testcase-comparison";
 import { AGENT_COMMAND_ORIGIN, type Evidence, type TestReportSummary } from "./types";
 
 /** `npx --prefix <dir> vitest …` resolves the runner from `<dir>`'s own
@@ -127,7 +128,7 @@ export function classifyTestCommandDetailed(command: string): ClassifiedTestComm
   // owned `echo`'s exit and output. When emptying every substitution body
   // changes the segmentation (or a substitution never closes), no segment's
   // position can be trusted, and nothing classifies.
-  const blanked = scanSubstitutions(command, () => "");
+  const blanked = scanSubstitutions(command, () => []);
   if (blanked.unclosed || splitCommandSegmentsWithOps(blanked.rebuilt).length !== raw.length) return null;
   const segments = raw
     .map((s, rawIndex) => ({ text: stripComment(s.text).trim(), opBefore: s.opBefore, rawIndex }))
@@ -234,7 +235,7 @@ export const NO_ENGINE_CLI: IsEngineCli = () => false;
  */
 function isSoleEngineRunInvocation(command: string, isEngineCli: IsEngineCli, shellWrites: readonly string[]): boolean {
   if (shellWrites.length > 0) return false;
-  const blanked = scanSubstitutions(command, () => "");
+  const blanked = scanSubstitutions(command, () => []);
   if (blanked.unclosed || blanked.rebuilt !== command) return false;
   const segments = splitCommandSegmentsWithOps(command)
     .map(({ text }) => stripComment(text).trim())
@@ -256,13 +257,14 @@ function engineRunTestRun(command: string, run: BashRun, isEngineCli: IsEngineCl
   if (run.interrupted || !isSoleEngineRunInvocation(command, isEngineCli, shellWrites)) return null;
   const receipt = parseEngineTestRunReceipt(run.stdout);
   if (!receipt.ok) return null;
-  const { repositoryRoot, manifestDigest, exit, report } = receipt.value;
+  const { repositoryRoot, manifestDigest, exit, report, testcases } = receipt.value;
   return {
     kind: "TestRun",
     origin: Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest }),
     command,
     exit,
     report,
+    ...(testcases === undefined ? {} : { testcases: recordedComparisons(testcases) }),
   };
 }
 

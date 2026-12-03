@@ -1,7 +1,11 @@
 # ADR-0113: The shell guards judge awk, cd and loops by what they write
 
 ## Status
-Accepted (2026-12-01). Amends ADR-0067 (the subagent authority guard's assignments).
+Accepted (2026-12-01). Amends ADR-0067 (the subagent authority guard's assignments). Amended by ADR-0117: a
+substitution's output, a known heredoc word and the state guard's placeholders are tagged word parts rendered by one
+codec, no longer the spellings this record names. Amended by ADR-0120: both guards read every `cd`, `pushd` and
+`popd` through one move resolver, which replaces the detection and admission this record describes for the state
+guard; the scope policy for a move it decided is kept.
 
 ## Context
 loom#282 collected read-only commands that the two Bash guards refused.
@@ -15,7 +19,7 @@ loom#282 collected read-only commands that the two Bash guards refused.
     `cd` segment, and the chain scope check skipped the writer.
   - `pgrep -af <pattern>`, which was on no allowlist.
   - `gh issue comment --body "$(cat <<'EOF' … EOF)"` when the body only mentions a state path. The substitution
-    placeholder for a guarded body carried the `__subst__` mark, so the word had no static spelling, and the gh
+    placeholder for a guarded body carried the \_\_subst\_\_ mark, so the word had no static spelling, and the gh
     classifier refused it.
 - **The subagent authority guard (`guard-subagent-authority`)** refused two commands from the #227 reviewer:
   - `for o in $(seq 0 4096 41828); do bun read-context-packet.ts … --offset $o; done` was refused as "may
@@ -71,8 +75,9 @@ Investigating these turned up fail-opens in the state guard. Each one was allowe
   excluded.
 - **cd, pushd and popd** (`guard-state-file.ts`).
   - Admission: a segment whose literal first word is one of the three, with no environment prefix, is admitted.
-  - Detection: `directoryChanges` in `shell-command-head.ts` finds every move on the line through the head walker,
-    so it sees reserved words, quotes, backslashes and wrappers, and it follows literal `eval` text.
+  - Detection: directoryChanges in `shell-command-head.ts` found every move on the line through the head walker,
+    so it saw reserved words, quotes, backslashes and wrappers, and it followed literal `eval` text. (loom#286 item 2
+    replaced it, and both guards' own move readings, with the one move resolver: ADR-0120.)
   - Every chain on the line is in scope, as it already was for a binding, when a move:
     - is not a plain move;
     - has a target that is not one static word;
@@ -82,11 +87,11 @@ Investigating these turned up fail-opens in the state guard. Each one was allowe
     - or when a line that moves holds a `..` path segment anywhere, before the move or after it.
   - On a line with any move, every relative redirect target is unknown, for helpers as well as reads.
 - **Known heredoc words** (`shell-match-views.ts`, `guard-state-file.ts`).
-  - `knownWordOutput` spells a known word as static text only when its literal does not start with `-`.
+  - knownWordOutput spells a known word as static text only when its literal does not start with `-`.
     Otherwise the word stays opaque.
   - In the state guard, a known word whose body names guarded state gets a placeholder that keeps its guarded
     class (`active_task_graph` followed by the known text, or a path in the subagent dir). The placeholder ends in the
-    known text rather than in `__subst__`. The word therefore stays guarded for every writer, redirect and
+    known text rather than in \_\_subst\_\_. The word therefore stays guarded for every writer, redirect and
     program, and has the one static spelling the classifiers need.
 - **Dot segments** (`referencesPattern`). Every view is also tested with `.` segments dropped and `x/..` folded.
   The folded view is tested beside the unfolded one, so folding can only reveal a mention, never hide one.

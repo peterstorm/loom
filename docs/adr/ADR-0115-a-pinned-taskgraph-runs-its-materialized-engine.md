@@ -3,7 +3,10 @@
 ## Status
 Accepted (2026-12-01) for Claude Code. Amended by ADR-0121, which settles Pi by refusing a checkout move rather than
 pinning Pi children; see Open questions. Extends the engine revision pin (loom#198, Cause 4; #205), which has no ADR
-of its own.
+of its own. Amended by
+[ADR-0116](ADR-0116-a-declared-working-directory-is-resolved-once-before-its-taskgraph-is-located.md) (2026-12-02):
+the strict no-follow rule did misfire in production, on a spawn's declared working directory, which is now resolved
+once before its TaskGraph is located.
 
 ## Context
 Population pins a TaskGraph to the content-addressed runtime revision of the engine that populated it
@@ -89,7 +92,7 @@ it:
   why they do not run a copy. Materialization refuses a store inside the package, and a package inside the store.
 - **Launcher.** `engine/src/cli.ts` is now a launcher. It imports only `engine-launch.ts` (core and node builtins);
   the routed CLI moved to `cli-main.ts`. Before any other engine module loads, the launcher:
-  1. finds the governing Claude Code State File by the rule the engine's `findTaskGraphPathFrom` uses
+  1. finds the governing Claude Code State File by the rule the engine's `locateDeclaredTaskGraph` uses
      (`locateStateFile`): `LOOM_STATE_PATH` alone when it is set, else the canonical path; the candidate under the
      working directory, else the one at the root of its repository, found by walking up to `.git` without spawning
      Git. A candidate it cannot read counts as present, as it does for the engine;
@@ -220,7 +223,7 @@ above.
   engine-revision, which no Agent's key can hold (`sidecarKey`), so no Agent's stop-check note can share a refusal
   note's name. The note's parse rejects a "mismatch" whose two revisions are equal.
 - **One State File location rule.** `core/state-file-location.ts` holds the rule both the engine
-  (`findTaskGraphPathFrom` in `config.ts`) and the launcher (`launchTaskGraphPath`) use: `stateFileCandidates` (the
+  (`locateDeclaredTaskGraph` in `config.ts`) and the launcher (`launchTaskGraphPath`) use: `stateFileCandidates` (the
   override alone; else Pi's path then the Claude-compatible one on Pi; else Claude Code's), and `locateStateFile` over
   injected probes (the first candidate present under the working directory, else at the repository root, else none).
   Earlier the engine counted an unreadable candidate as present and the launcher counted it as absent. Both now count

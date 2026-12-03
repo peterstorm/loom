@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { isEngineOwnedRuntimePath } from "../../../src/core/engine-runtime-paths";
 import { authoritativeStateRepositoryPath } from "../../../src/handlers/helpers/task-local-completion";
+import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
 
 describe("exact Task-local runtime ownership", () => {
   it("projects only an in-repository authoritative State File", () => {
     expect(authoritativeStateRepositoryPath(
-      "/project",
+      fakeResolvedBase("/project"),
       "/project/.custom/state/active_task_graph.json",
     )).toBe(".custom/state/active_task_graph.json");
-    expect(authoritativeStateRepositoryPath("/project", "/other/state.json")).toBeNull();
+    expect(authoritativeStateRepositoryPath(fakeResolvedBase("/project"), "/other/state.json")).toBeNull();
   });
 
   it("claims the authoritative State File but no other runtime artifact", () => {

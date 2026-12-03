@@ -13,8 +13,11 @@ import {
   diffUntracked,
   isTrackedAt,
   jvmAnnotationSourcesAt,
+  resolveRepositoryRoot,
   type GitDiffResult,
 } from "../../src/utils/git";
+import { inspectRepositoryPath } from "../../src/utils/repository-path";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const withProjectDir = <T>(root: string, run: () => T): T => {
   const previous = process.env.CLAUDE_PROJECT_DIR;
@@ -463,7 +466,7 @@ describe("jvmAnnotationSourcesAt over a real repository (ADR-0112)", () => {
     }
   });
 
-  it("never reads through a symlinked declaration, tracked or not, so the read stays inside the worktree", () => {
+  it("never reads through a symlinked declaration, tracked or not, and names each one it left unread (loom#287)", () => {
     const { base, root } = annotationRepository();
     try {
       mkdirSync(join(base, "outside"));
@@ -479,6 +482,11 @@ describe("jvmAnnotationSourcesAt over a real repository (ADR-0112)", () => {
       if (!read.ok) return;
       expect(read.sources.map(({ path }) => path)).toEqual(["src/FastTest.java"]);
       expect(read.sources.some(({ content }) => content.includes("Outside"))).toBe(false);
+      // `git grep` skips a symlink without a word, so the lookup names it.
+      expect(read.unread).toEqual([
+        { path: "src/Outside.java", reason: "not-a-regular-file" },
+        { path: "src/Tracked.java", reason: "not-a-regular-file" },
+      ]);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -496,6 +504,78 @@ describe("jvmAnnotationSourcesAt over a real repository (ADR-0112)", () => {
         ok: true,
         sources: [{ path: "src/FastTest.java", content: DECLARATION }],
         unread: [{ path: "src/Huge.java", reason: "over-read-budget" }],
+      });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  // Mode 000 does not stop root, so the reproduction means nothing there.
+  const runsAsRoot = process.getuid?.() === 0;
+
+  it.skipIf(runsAsRoot)("names a tracked declaration Git cannot read as unreadable instead of skipping it silently (loom#287)", () => {
+    const { base, root } = annotationRepository();
+    const declaration = join(root, "src", "FastTest.java");
+    try {
+      writeFileSync(join(root, "src", "SmokeTest.java"), "@Test\n@interface SmokeTest {}\n");
+      chmodSync(declaration, 0o000);
+
+      const read = jvmAnnotationSourcesAt(root);
+
+      expect(read).toEqual({
+        ok: true,
+        sources: [{ path: "src/SmokeTest.java", content: "@Test\n@interface SmokeTest {}\n" }],
+        unread: [{ path: "src/FastTest.java", reason: "unreadable" }],
+      });
+    } finally {
+      chmodSync(declaration, 0o644);
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(runsAsRoot)("names a tracked source below a directory Git cannot enter, and an unreadable untracked one, as unreadable", () => {
+    const { base, root } = annotationRepository();
+    const sealed = join(root, "sealed");
+    const untracked = join(root, "src", "Untracked.java");
+    try {
+      mkdirSync(sealed);
+      writeFileSync(join(sealed, "Sealed.java"), "@Test\n@interface Sealed {}\n");
+      execFileSync("git", ["add", "sealed/Sealed.java"], { cwd: root });
+      execFileSync("git", ["-c", "user.name=Loom Test", "-c", "user.email=loom@example.test", "commit", "--quiet", "-m", "sealed"], { cwd: root });
+      writeFileSync(untracked, "@Test\n@interface Untracked {}\n");
+      chmodSync(untracked, 0o000);
+      chmodSync(sealed, 0o000);
+
+      const read = jvmAnnotationSourcesAt(root);
+
+      expect(read).toEqual({
+        ok: true,
+        sources: [{ path: "src/FastTest.java", content: DECLARATION }],
+        unread: [
+          { path: "sealed/Sealed.java", reason: "unreadable" },
+          { path: "src/Untracked.java", reason: "unreadable" },
+        ],
+      });
+    } finally {
+      chmodSync(sealed, 0o755);
+      chmodSync(untracked, 0o644);
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores a tracked Java source deleted from the worktree: Git still lists it, but there is nothing to read", () => {
+    const { base, root } = annotationRepository();
+    try {
+      writeFileSync(join(root, "src", "SmokeTest.java"), "@Test\n@interface SmokeTest {}\n");
+      execFileSync("git", ["add", "src/SmokeTest.java"], { cwd: root });
+      execFileSync("git", ["-c", "user.name=Loom Test", "-c", "user.email=loom@example.test", "commit", "--quiet", "-m", "smoke"], { cwd: root });
+      rmSync(join(root, "src", "FastTest.java"));
+      expect(execFileSync("git", ["ls-files", "--", "*.java"], { cwd: root, encoding: "utf8" })).toContain("src/FastTest.java");
+
+      expect(jvmAnnotationSourcesAt(root)).toEqual({
+        ok: true,
+        sources: [{ path: "src/SmokeTest.java", content: "@Test\n@interface SmokeTest {}\n" }],
+        unread: [],
       });
     } finally {
       rmSync(base, { recursive: true, force: true });
@@ -523,5 +603,55 @@ describe("jvmAnnotationSourcesAt over a real repository (ADR-0112)", () => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+});
+
+/** `CLAUDE_PROJECT_DIR` is a harness-declared working directory: it is
+ *  resolved once before any repository read starts from it (ADR-0116), so a
+ *  project reached through a symlink passes the strict canonical-root check
+ *  every repository-path reader applies. */
+describe("resolveRepositoryRoot over a declared CLAUDE_PROJECT_DIR", () => {
+  const scratch = (): string => canonicalTempDir("loom-project-dir-");
+
+  it("answers the real root for a project directory reached through a symlink", () => {
+    const root = scratch();
+    const elsewhere = scratch();
+    try {
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n");
+      const alias = join(elsewhere, "project");
+      symlinkSync(root, alias, "dir");
+
+      withProjectDir(alias, () => {
+        const resolved = resolveRepositoryRoot("symlinked project dir test");
+        expect(resolved).toBe(root);
+        if (resolved === undefined) throw new Error("the symlinked project dir must resolve");
+        expect(inspectRepositoryPath(resolved, "src/a.ts", "declared file", { mustExist: true }).absolute)
+          .toBe(join(root, "src", "a.ts"));
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("answers no root, and says why, when the declared project directory cannot be resolved", () => {
+    const elsewhere = scratch();
+    const missing = join(elsewhere, "missing");
+    const written: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      withProjectDir(missing, () => expect(resolveRepositoryRoot("missing project dir test")).toBeUndefined());
+    } finally {
+      process.stderr.write = write;
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+    expect(written.join("")).toContain(
+      `loom: CLAUDE_PROJECT_DIR failed at missing project dir test (declared working directory ${missing} cannot be resolved: ENOENT: no such file or directory, realpath '${missing}')`,
+    );
   });
 });

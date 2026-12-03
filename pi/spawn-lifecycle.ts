@@ -72,7 +72,7 @@ import {
   type PiEmissionLaunchBridge,
   type PiEmissionLaunchExpectation,
 } from "./emission-launch-bridge";
-import { recordPiSpawnCorrelators } from "./review-run-authority";
+import { recordPiSpawnCorrelators, withdrawPiAttemptClaim } from "./review-run-authority";
 import type { TrustedReviewWitnesses } from "./trusted-review-witness";
 import {
   cleanupFailureSuffix,
@@ -260,6 +260,7 @@ async function reserveFromLedger(
     removeStagedLaunches: () => emissionLaunchBridge.removeToolCall(safeSessionId, toolCallId),
     restorePrompt: (slot: number, originalTask: string) => replacePiSpawnTask(event.input, slot, originalTask),
     retractWitnessRun: (binding: SessionRunBinding) => reviewWitnesses.retract(safeSessionId, binding),
+    withdrawAttemptClaim: withdrawPiAttemptClaim,
   });
   const rollbackLabel = (step: SpawnRollbackStep): string => spawnRollbackStepLabel(step, toolCallId);
   // Record a claim in the ledger; a refusal, with whatever it left unowned
@@ -325,12 +326,15 @@ async function reserveFromLedger(
     // Bind every Loom-owned Pi native spawn identity to the exact issued
     // request before the harness can dispatch the batch. The durable run
     // directory, not the in-memory lifecycle map below, owns capture
-    // authority for both Pi and Claude.
+    // authority for both Pi and Claude. Each correlator claims its request
+    // attempt; the claim is owed until dispatch, so a refusal below withdraws
+    // it and the request stays spawnable.
     orchestrationRunBinding = await recordPiSpawnCorrelators(
       spawnLifecycle.map(({ admission }) => admission),
       spawnLifecycle.map(({ rosterId }) => rosterId),
       safeSessionId,
       event.input,
+      (attemptClaim) => claim({ kind: "request-attempt", claim: attemptClaim }),
     );
     // The first exact standalone spawn makes its run current for the root;
     // a retry of the same run never reorders it. A run this spawn newly made

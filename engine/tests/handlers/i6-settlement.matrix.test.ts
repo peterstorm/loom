@@ -775,8 +775,15 @@ describe("the implementation brief states I6 up front and names the repair on re
     for (const root of [ROOT, "/home/dev/my repo", "/srv/project's work"]) {
       expect(guardDecision(baselineRestoreCommand("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL], root))).toBe("allow");
     }
-    // The pilot's form: an opaque `$(…)` the guard must assume could name guarded state.
-    expect(guardDecision(`(cd "$(git rev-parse --show-toplevel)" && git rev-parse --verify --quiet ${"d".repeat(40)}^0)`)).toBe("block");
+    // The pilot's form: an opaque `$(…)` the guard must assume could name guarded
+    // state, so the restore's writers run where the guard cannot place them.
+    const restore = baselineRestoreCommand("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL], ROOT);
+    const pilot = `(cd "$(git rev-parse --show-toplevel)"${restore.slice(restore.indexOf(" && "))}`;
+    expect(guardDecision(pilot)).toBe("block");
+    // Without a writer the move writes nothing: a subshell's `cd` is admitted like a group's (ADR-0120).
+    const probe = `cd "$(git rev-parse --show-toplevel)" && git rev-parse --verify --quiet ${"d".repeat(40)}^0`;
+    expect(guardDecision(`(${probe})`)).toBe("allow");
+    expect(guardDecision(`{ ${probe}; }`)).toBe("allow");
   });
 
   describe("the retry's restore command, run by real bash against a real repository", () => {

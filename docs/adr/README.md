@@ -81,7 +81,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0064](ADR-0064-bun-reports-file-identity-and-console-collection-errors.md) | Bun reports — file identity from the `file` attribute, collection errors from the console | Accepted (2026-11-09) | — |
 | [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
-| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113 |
+| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120 |
 | [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | — |
 | [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | amended by ADR-0114 |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
@@ -112,7 +112,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0095](ADR-0095-the-linter-measures-functions-through-a-lazy-compiler-seam.md) | The linter measures functions through a lazy compiler seam | Accepted (2026-11-18) | amends ADR-0042 |
 | [ADR-0096](ADR-0096-each-panel-has-one-driver-and-the-manual-review-helpers-retire.md) | Each panel has one driver, and the manual review helpers retire | Accepted (2026-11-20) | partly supersedes ADR-0030; amends ADR-0004, ADR-0018, ADR-0029; amended by ADR-0098 |
 | [ADR-0098](ADR-0098-legacy-state-file-shapes-are-refused-at-load.md) | Legacy State File shapes are refused at load | Accepted (2026-11-20) | amends ADR-0004, ADR-0052, ADR-0096 |
-| [ADR-0099](ADR-0099-one-reader-for-request-markers-and-one-issuing-run-rule.md) | One reader for request markers and one issuing-run rule | Accepted (2026-11-20) | amends ADR-0017 |
+| [ADR-0099](ADR-0099-one-reader-for-request-markers-and-one-issuing-run-rule.md) | One reader for request markers and one issuing-run rule | Accepted (2026-11-20) | amends ADR-0017; extended by ADR-0119 |
 | [ADR-0100](ADR-0100-a-testrun-passes-only-when-a-test-executed.md) | A TestRun passes only when a test executed | Accepted (2026-11-22) | amended by ADR-0103 |
 | [ADR-0101](ADR-0101-the-stale-sweep-keeps-a-session-while-its-bound-run-is-open.md) | The stale sweep keeps a session while its bound run is open | Accepted (2026-11-22) | — |
 | [ADR-0102](ADR-0102-owner-verification-reads-java-through-one-lazy-grammar-seam.md) | Owner verification reads Java through one lazy grammar seam | Accepted (2026-11-23) | extends ADR-0036 and ADR-0071 to Java; leaves ADR-0054 as it is |
@@ -125,8 +125,13 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088 |
 | [ADR-0110](ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md) | The engine owns the Prior Assessment Ledger, and a refused attempt's findings reach its retry | Accepted (2026-12-01) | amends ADR-0009, ADR-0084 |
 | [ADR-0111](ADR-0111-junit-file-level-entries-and-test-support-files.md) | JUnit file-level entries are read by one rule, and Test Support Files run through the tests that reach them | Accepted (2026-12-01) | amends ADR-0028, ADR-0037 |
-| [ADR-0112](ADR-0112-new-tests-are-observed-from-the-run-first.md) | New tests are observed from the run first | Accepted (2026-12-01) | — |
-| [ADR-0113](ADR-0113-the-shell-guards-judge-awk-cd-and-loops-by-what-they-write.md) | The shell guards judge awk, cd and loops by what they write | Accepted (2026-12-01) | amends ADR-0067 |
+| [ADR-0112](ADR-0112-new-tests-are-observed-from-the-run-first.md) | New tests are observed from the run first | Accepted (2026-12-01) | amended by ADR-0118 |
+| [ADR-0113](ADR-0113-the-shell-guards-judge-awk-cd-and-loops-by-what-they-write.md) | The shell guards judge awk, cd and loops by what they write | Accepted (2026-12-01) | amends ADR-0067; amended by ADR-0117, ADR-0120 |
 | [ADR-0114](ADR-0114-a-first-reviews-roster-follows-what-the-tasks-scope-holds.md) | A first review's roster follows what the Task's scope holds | Accepted (2026-12-01) | amends ADR-0047, ADR-0069; extends ADR-0094 |
-| [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) | A pinned TaskGraph runs its materialized engine | Accepted (2026-12-01) | extends the engine revision pin (loom#198, Cause 4); amended by ADR-0121 |
+| [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) | A pinned TaskGraph runs its materialized engine | Accepted (2026-12-01) | extends the engine revision pin (loom#198, Cause 4); amended by ADR-0116, ADR-0121 |
+| [ADR-0116](ADR-0116-a-declared-working-directory-is-resolved-once-before-its-taskgraph-is-located.md) | A declared working directory is resolved once, before its TaskGraph is located | Accepted (2026-12-02) | amends ADR-0115 |
+| [ADR-0117](ADR-0117-substitution-outputs-are-tagged-word-parts.md) | Substitution outputs are tagged word parts | Accepted (2026-12-02) | amends ADR-0067, ADR-0113 |
+| [ADR-0118](ADR-0118-a-modified-test-file-is-decided-by-comparing-its-run-with-its-baseline-run.md) | A modified test file is decided by comparing its run with its baseline run | Accepted (2026-12-02) | amends ADR-0112 |
+| [ADR-0119](ADR-0119-an-issued-request-is-spawned-once-and-may-travel-as-its-marker.md) | An issued request is spawned once, and may travel as its marker | Accepted (2026-12-02) | extends ADR-0099 |
+| [ADR-0120](ADR-0120-both-bash-guards-read-every-directory-move-through-one-resolver.md) | Both Bash guards read every directory move through one resolver | Accepted (2026-12-02) | amends ADR-0067, ADR-0113 |
 | [ADR-0121](ADR-0121-a-pi-batch-dispatches-only-at-its-admission-revision.md) | A Pi batch dispatches only at its Admission Revision | Accepted (2026-12-02) | amends ADR-0115 |

@@ -3,7 +3,6 @@ import {
   lstatSync,
   readFileSync,
   readlinkSync,
-  realpathSync,
   type BigIntStats,
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -16,11 +15,15 @@ import { parseReviewPath, type ReviewPath } from "../core/review-packet";
 import { spawnGit } from "./git-execution-policy";
 import { describeGitOutcome, gitExitedWith } from "./git-spawn-outcome";
 import { confirmedEmptyPassthrough, observeGitProbe } from "./git-probe";
+import { resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "./no-follow-fs";
 import { inspectRepositoryPath } from "./repository-path";
 
 declare const CANONICAL_REPOSITORY_ROOT: unique symbol;
-/** A canonical root is an absolute, resolved path, so it is also a `RunRoot` a report is read against. */
-export type CanonicalRepositoryRoot = RunRoot & {
+/** A canonical root is an absolute, resolved path, so it is also a `RunRoot` a
+ *  report is read against, and a `ResolvedBaseDirectory` every repository-path
+ *  read below it takes (ADR-0116). It is minted only here, from a resolved
+ *  base whose real path is the spelling given. */
+export type CanonicalRepositoryRoot = RunRoot & ResolvedBaseDirectory & {
   readonly [CANONICAL_REPOSITORY_ROOT]: true;
 };
 
@@ -70,23 +73,22 @@ function causeMessage(cause: unknown): string {
   return (cause instanceof Error ? cause.message : String(cause)).slice(0, 4_096);
 }
 
-/** Parse, don't validate: only an absolute, real, symlink-free directory is minted. */
+/** Parse, don't validate: only an absolute, real, symlink-free directory is
+ *  minted, through the one `ResolvedBaseDirectory` seam, and only when its real
+ *  path is the spelling given (a canonical root is never re-spelled here). */
 export function parseCanonicalRepositoryRoot(raw: unknown): WorkspaceDigestResult<CanonicalRepositoryRoot> {
   if (typeof raw !== "string" || !isAbsolute(raw) || resolve(raw) !== raw) {
     return failure({ kind: "invalid-repository-root", message: "repository root must be a canonical absolute path" });
   }
-  try {
-    const stat = lstatSync(raw);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync.native(raw) !== raw) {
-      return failure({
-        kind: "invalid-repository-root",
-        message: "repository root must be a canonical real directory without a symlink leaf",
-      });
-    }
-    return success(raw as CanonicalRepositoryRoot);
-  } catch (cause) {
-    return failure({ kind: "invalid-repository-root", message: causeMessage(cause) });
+  const base = resolveNamedBaseDirectory(raw, "repository root");
+  if (!base.ok) return failure({ kind: "invalid-repository-root", message: base.error.reason.slice(0, 4_096) });
+  if (base.value !== raw) {
+    return failure({
+      kind: "invalid-repository-root",
+      message: "repository root must be a canonical real directory without a symlink leaf",
+    });
   }
+  return success(base.value as CanonicalRepositoryRoot);
 }
 
 type GitOutput = WorkspaceDigestResult<Buffer>;
@@ -123,11 +125,10 @@ export function resolveCanonicalGitRepositoryRoot(
   if (rawRoot.length === 0 || rawRoot.includes("\0") || rawRoot.includes("\n") || rawRoot.includes("\r")) {
     return failure({ kind: "invalid-git-output", operation: "resolve-root", message: "Git returned no single repository root" });
   }
-  try {
-    return parseCanonicalRepositoryRoot(realpathSync.native(resolve(rawRoot)));
-  } catch (cause) {
-    return failure({ kind: "invalid-repository-root", message: causeMessage(cause) });
-  }
+  const base = resolveNamedBaseDirectory(rawRoot, "Git's repository root");
+  return base.ok
+    ? parseCanonicalRepositoryRoot(base.value)
+    : failure({ kind: "invalid-repository-root", message: base.error.reason.slice(0, 4_096) });
 }
 
 function exclusionSet(raw: readonly string[]): WorkspaceDigestResult<ReadonlySet<string>> {

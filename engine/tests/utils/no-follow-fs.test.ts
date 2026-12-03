@@ -12,7 +12,9 @@
  */
 import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { expectBrandMintedOnlyBy } from "../fixtures/brand-minting";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { openRunDirectory } from "../../src/orchestration/run-directory-handle";
 import {
@@ -23,6 +25,8 @@ import {
   ensureDirectoryNoFollow,
   ensureRelativeDirectoryNoFollow,
   ensureResolvedBaseDirectory,
+  resolveBaseDirectory,
+  resolveDeclaredWorkingDirectory,
   listDirectoryNamesNoFollow,
   openDirectoryNoFollow,
   publishStagedRunFile,
@@ -595,5 +599,84 @@ describe("run base resolution", () => {
     symlinkSync(secret, join(base, "authority.json"));
 
     expect(() => readRunFileNoFollow(join(base, "authority.json"))).toThrow(/ELOOP|too many symbolic/i);
+  });
+});
+
+/** A caller-declared working directory is parsed into a resolved base once, before anything is located from it (ADR-0116). */
+describe("declared working directory resolution", () => {
+  it("property: any chain of symlinks resolves to the real directory, and resolving that again changes nothing", () => {
+    fc.assert(fc.property(fc.integer({ min: 0, max: 4 }), fc.boolean(), (links, viaSubdirectory) => {
+      const root = workspace();
+      const real = join(root, "real");
+      mkdirSync(join(real, "sub"), { recursive: true });
+      let spelled = real;
+      for (let index = 0; index < links; index += 1) {
+        const link = join(root, `link-${index}`);
+        symlinkSync(spelled, link, "dir");
+        spelled = link;
+      }
+      const expected = viaSubdirectory ? join(real, "sub") : real;
+      const resolved = resolveDeclaredWorkingDirectory(viaSubdirectory ? join(spelled, "sub") : spelled);
+
+      expect(resolved).toEqual({ ok: true, value: expected });
+      if (resolved.ok) expect(resolveDeclaredWorkingDirectory(resolved.value)).toEqual(resolved);
+    }), { numRuns: 20 });
+  });
+
+  it("fails, naming the directory and its errno exactly once, when the directory does not exist", () => {
+    const missing = join(workspace(), "missing");
+
+    expect(resolveDeclaredWorkingDirectory(missing)).toEqual({
+      ok: false,
+      error: {
+        kind: "unresolvable-cwd",
+        reason: `declared working directory ${missing} cannot be resolved: ENOENT: no such file or directory, realpath '${missing}'`,
+      },
+    });
+  });
+
+  it("fails when the declared path is a file, not a directory", () => {
+    const file = join(workspace(), "file.txt");
+    writeFileSync(file, "not a directory\n");
+
+    expect(resolveDeclaredWorkingDirectory(file)).toEqual({
+      ok: false,
+      error: {
+        kind: "unresolvable-cwd",
+        reason: `declared working directory ${file} cannot be resolved: base directory is not a directory: ${file}`,
+      },
+    });
+  });
+
+  it("fails on a dangling symlink instead of keeping its logical spelling", () => {
+    const root = workspace();
+    const dangling = join(root, "dangling");
+    symlinkSync(join(root, "gone"), dangling, "dir");
+
+    expect(resolveDeclaredWorkingDirectory(dangling)).toMatchObject({ ok: false, error: { kind: "unresolvable-cwd" } });
+  });
+
+  // One minting seam, two presentations. The throwing
+  // resolver rethrows the seam's own cause, so callers that read its errno
+  // (ENOENT meaning "never written") keep working.
+  it("is the same resolution as resolveBaseDirectory, which throws the underlying errno instead of a Result", () => {
+    const root = workspace();
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(root, "linked"), "dir");
+    const missing = join(root, "missing");
+
+    expect(resolveDeclaredWorkingDirectory(join(root, "linked"))).toEqual({ ok: true, value: resolveBaseDirectory(join(root, "linked")) });
+    expect(() => resolveBaseDirectory(missing)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    expect(resolveDeclaredWorkingDirectory(missing)).toMatchObject({ ok: false, error: { reason: expect.stringContaining("ENOENT") } });
+  });
+});
+
+/** `ResolvedBaseDirectory`'s brand key is a module-private unique symbol, so
+ *  no module can spell it structurally; this closes the remaining door, a
+ *  cast, so `parseBaseDirectory` in `no-follow-fs` stays its one minting point. */
+describe("ResolvedBaseDirectory minting", () => {
+  it("is cast to in no production module but its own", () => {
+    expectBrandMintedOnlyBy("ResolvedBaseDirectory", "src/utils/no-follow-fs.ts");
   });
 });

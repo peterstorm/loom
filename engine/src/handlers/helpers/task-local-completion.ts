@@ -20,10 +20,11 @@ import type { ImplementationAttemptAuthority } from "../../core/implementation-c
 import type { DeclaredArtifactBaseline } from "../../core/artifact-baseline";
 import { attemptReopenBaseline } from "../../core/reopen-scope";
 import { sha256Bytes } from "../../core/digest";
+import { parseGitSha } from "../../core/git-sha";
 import { isEngineOwnedRuntimePath } from "../../core/engine-runtime-paths";
 import type { DomainResult } from "../../core/orchestration-contract";
 import type { SkeletonRecord } from "../../core/skeleton/types";
-import { resolveBaseDirectory } from "../../utils/no-follow-fs";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { readRepositoryLeafNoFollow, type RepositoryLeaf } from "../../orchestration/repository-leaf";
 import { captureDeclaredArtifactBaseline } from "../../utils/declared-artifact-snapshot";
 import { changedRepositoryArtifactsSince } from "../../utils/repository-change-baseline";
@@ -36,13 +37,16 @@ import {
   type NewTestRequirement,
   type NewTestRunEvidence,
 } from "../../core/new-test-observation";
-import { createdDiffFiles, type CreatedFile } from "../../core/new-test-source-text";
+import { createdDiffFiles, modifiedDiffFiles, type CreatedFile, type ModifiedFile } from "../../core/new-test-source-text";
 
 // Callers outside the shell import the pure verdict from here.
 export { analyzeNewTests } from "../../core/new-test-observation";
 
 export type TaskLocalCompletionArgs = Readonly<{
-  repositoryRoot: string;
+  /** Resolved once (ADR-0116): transcript write evidence, the Task's own
+   *  files and its siblings' are compared with it through the one
+   *  supplied-path entry point (`canonicalRepositoryPaths`). */
+  repositoryRoot: ResolvedBaseDirectory;
   task: Task;
   authority: ImplementationAttemptAuthority;
   parserModifiedPaths: readonly string[];
@@ -129,15 +133,14 @@ function authorityHead(
  *  authority. A State File outside this repository cannot appear in its Git
  *  change observation and therefore needs no exclusion. */
 export function authoritativeStateRepositoryPath(
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
   authoritativeStatePath: string,
 ): string | null {
-  const root = resolve(repositoryRoot);
   const absoluteStatePath = resolve(authoritativeStatePath);
-  const fromRoot = relative(root, absoluteStatePath);
+  const fromRoot = relative(repositoryRoot, absoluteStatePath);
   if (fromRoot === "" || fromRoot === ".." || fromRoot.startsWith("../") ||
       fromRoot.startsWith("..\\") || isAbsolute(fromRoot)) return null;
-  return canonicalRepositoryPaths(root, [absoluteStatePath], "authoritative State File")[0] ?? null;
+  return canonicalRepositoryPaths(repositoryRoot, [absoluteStatePath], "authoritative State File")[0] ?? null;
 }
 
 /**
@@ -147,14 +150,13 @@ export function authoritativeStateRepositoryPath(
  * observation is then unavailable.
  */
 export function observeEngineSkeletons(
-  repositoryRoot: string,
+  repositoryRoot: ResolvedBaseDirectory,
   records: readonly SkeletonRecord[],
   readLeaf: RepositoryLeafReader,
 ): EngineSkeletonObservation {
   if (records.length === 0) return Object.freeze([]);
-  const realRoot = resolveBaseDirectory(repositoryRoot);
   return Object.freeze(records.map((record) => {
-    const leaf = readLeaf(realRoot, record.path);
+    const leaf = readLeaf(repositoryRoot, record.path);
     if (!leaf.ok) throw new Error(`engine skeleton ${record.path}: ${leaf.error}`);
     return Object.freeze({
       record,
@@ -450,6 +452,20 @@ function createdFilesOf(arms: readonly DiffArm[], startSha: string | undefined):
 }
 
 /**
+ * The files the Task changed in place: present on both sides of a tracked
+ * arm and not created against its baseline. A run may compare each with its
+ * baseline bytes (ADR-0118).
+ */
+function modifiedFilesOf(arms: readonly DiffArm[], created: readonly CreatedFile[]): readonly ModifiedFile[] {
+  const createdPaths = new Set<string>(created);
+  const modified = arms
+    .filter(({ operation }) => operation !== "diff-untracked")
+    .flatMap(({ diff }) => modifiedDiffFiles(diff))
+    .filter((file) => !createdPaths.has(file));
+  return [...new Set(modified)];
+}
+
+/**
  * Shared Claude/Pi shell operation: collects the Task's diff and hands it to
  * `decideNewTestEvidence` with the repository's annotation declarations as a
  * supplier it calls only when it needs them. Waiver arms avoid unnecessary
@@ -471,8 +487,16 @@ export function collectNewTestEvidence(
   if (waiver !== null) return observationOk(waiver);
   const arms = collectDiffArms(filesModified, deps, startSha);
   if (!arms.ok) return arms;
+  const createdFiles = createdFilesOf(arms.value, startSha);
   const decided = decideNewTestEvidence(
-    { diff: joinedDiff(arms.value), requirement, createdFiles: createdFilesOf(arms.value, startSha), runs },
+    {
+      diff: joinedDiff(arms.value),
+      requirement,
+      createdFiles,
+      modifiedFiles: modifiedFilesOf(arms.value, createdFiles),
+      baselineRevision: parseGitSha(startSha),
+      runs,
+    },
     deps.jvmAnnotationSources,
   );
   return decided.ok

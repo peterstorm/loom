@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "nod
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   registerTaskExecutionBatch,
@@ -39,7 +40,7 @@ const previousState = process.env.LOOM_STATE_PATH;
 const previousProject = process.env.CLAUDE_PROJECT_DIR;
 const previousSubagents = process.env.LOOM_SUBAGENT_DIR;
 
-function repository(): Readonly<{ root: string; statePath: string; headSha: string }> {
+function repository(): Readonly<{ root: ResolvedBaseDirectory; statePath: string; headSha: string }> {
   const root = canonicalTempDir("loom-attempt-registration-");
   roots.push(root);
   execFileSync("git", ["init", "--quiet"], { cwd: root });

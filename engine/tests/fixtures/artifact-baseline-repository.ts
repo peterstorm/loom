@@ -13,8 +13,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "./canonical-temp-dir";
 import { git, gitResult, write } from "./git-repository";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 
-export type ArtifactBaselineRepository = Readonly<{ root: string; revision: string }>;
+export type ArtifactBaselineRepository = Readonly<{ root: ResolvedBaseDirectory; revision: string }>;
 
 /** A fresh temp repository holding `assets/icon.bin` (bytes 00 ff 01) and
  *  `unchanged.txt` ("same\n") at its one commit. The caller owns cleanup. */

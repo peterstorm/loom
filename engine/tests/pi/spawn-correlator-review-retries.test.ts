@@ -42,6 +42,9 @@ import { committedRepository } from "../fixtures/git-repository";
 import { value } from "../fixtures/parse-result";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 
+/** These tests judge the correlator, not the spawn ledger that owns attempt claims. */
+const IGNORE_ATTEMPT_CLAIMS = async (): Promise<void> => {};
+
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
@@ -84,7 +87,7 @@ async function dispatch(staged: IssuedRetry, task: string, call: string): Promis
   };
   const rawInput = { agent: staged.request.role, task };
   await withEnvOverlay({ ...CLAUDE_PARENT, [RUNS_ROOT_ENV]: staged.handle.identity.runsRoot, [RUN_DIR_ENV]: staged.handle.runDirectory },
-    () => recordPiSpawnCorrelators([admitted], [piSpawnRosterId(call, 0, staged.request.role)], `session-${call}`, rawInput));
+    () => recordPiSpawnCorrelators([admitted], [piSpawnRosterId(call, 0, staged.request.role)], `session-${call}`, rawInput, IGNORE_ATTEMPT_CLAIMS));
   return rawInput.task;
 }
 

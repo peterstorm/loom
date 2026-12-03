@@ -9,6 +9,8 @@ import { readTestReportText, testRunSummary } from "../../src/core/structured-te
 import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
 import { createdPatch, modifiedPatch } from "../fixtures/git-patch";
+import { gitSha } from "../fixtures/git-sha";
+import { parseTestcaseIdentity, recordedComparisons, type TestcaseIdentity } from "../../src/core/testcase-comparison";
 
 const diff = (value: string) => ({ ok: true as const, diff: value });
 
@@ -512,6 +514,54 @@ describe("collectNewTestEvidence: the run decides first (loom#281, ADR-0112)", (
     )).toEqual({
       ok: false,
       error: { kind: "git-observation-failed", operation: "list-test-annotations", message: "git grep failed" },
+    });
+  });
+});
+
+describe("collectNewTestEvidence: which files are modified (ADR-0118)", () => {
+  const START = "a".repeat(40);
+  const identity = (name: string): TestcaseIdentity => {
+    const minted = parseTestcaseIdentity(name);
+    if (minted === null) throw new Error("fixture names are never blank");
+    return minted;
+  };
+  /** A passing run that also carries a comparison of WINDOW_TEST crediting one testcase, as if it were a modified file. */
+  const comparedWindowRun = (): Evidence => {
+    const plain = surefireRun(SUREFIRE_JQWIK);
+    if (plain.kind !== "TestRun") throw new Error("unreachable");
+    return {
+      ...plain,
+      testcases: recordedComparisons([{
+        file: WINDOW_TEST,
+        baselineRevision: gitSha(START),
+        baseline: { kind: "observed", testcases: [] },
+        current: { kind: "observed", testcases: [{ identity: identity("AlertWindowTest#late"), outcome: "passed" }] },
+      }]),
+    };
+  };
+
+  it("treats a file created since start_sha as created, never as modified, even when a later arm changes it in place", () => {
+    // Committed after the start SHA (the since arm creates it), then edited again (the worktree arm modifies it).
+    const deps = fakeDeps({
+      diffFilesSince: () => diff(createdPatch(WINDOW_TEST, ...CUSTOM_ANNOTATED_CLASS)),
+      diffFiles: () => diff(modifiedPatch(WINDOW_TEST, "    // tidied")),
+    });
+    // Were it also modified, the comparison would credit it a second time: 3 testcases, not 2.
+    expect(collectNewTestEvidence([WINDOW_TEST], { kind: "required" }, START, deps, runs(comparedWindowRun()))).toEqual({
+      ok: true,
+      value: { kind: "written", written: true, evidence: `2 new testcases ran and passed in a trusted run (${WINDOW_TEST}: 2), 1 assertions` },
+    });
+  });
+
+  it("never reads an untracked file's diff as a modification: it has no baseline bytes to compare", () => {
+    const deps = fakeDeps({
+      isTracked: () => ({ ok: true, tracked: false }),
+      diffUntracked: (f) => diff(modifiedPatch(f, "  @Edge", "  void late() {", "    assertThat(late).isTrue();")),
+    });
+    // Were it modified, a passing run with no comparison would name it as a fallback.
+    expect(collectNewTestEvidence([WINDOW_TEST], { kind: "required" }, START, deps, runs(surefireRun(SUREFIRE_JQWIK)))).toEqual({
+      ok: true,
+      value: { kind: "not-written", written: false, evidence: "no test declarations found in modified files" },
     });
   });
 });

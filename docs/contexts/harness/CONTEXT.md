@@ -64,6 +64,18 @@ _Avoid_: Request marker (one of the two lines), prompt metadata, request id (alo
 The orchestration run that issued a task's identity: the explicit run the `LOOM_ORCHESTRATION_*` pair names (both or neither), otherwise the one session run binding whose run issued every named request under its exact digest. None or several is a refusal, never "unrelated". One rule answers it for Claude Code and Pi: `resolveIssuingRun` gives its location, and `resolveIssuingSessionBinding` (its session half) gives the binding Pi keeps.
 _Avoid_: Bound run (a run a session binding lists, whether or not it issued this request), current run
 
+**Request Attempt Claim**:
+The run directory's record of the last harness-native child that claimed an issued request attempt (`transcripts/<slot>/attempt-<n>.spawned`), taken atomically when that child's correlator is recorded, and standing `live` or `withdrawn`. Any other spawn of a live, captured or terminally rejected attempt is a **Duplicate Spawn**; the same child seen again is a re-observation. A child withdraws its claim only when it never received its task (a Pi spawn refused before dispatch) or ended with a retriable capture failure, so the request it leaves uncaptured can be spawned again. A withdrawn claim is kept, never erased, until the next spawn replaces it; from then on the withdrawn child is superseded and its result is never captured. Only the claim's child answers the attempt; a correlated child of an attempt with no claim predates claims and answers as before.
+_Avoid_: Spawn lock, reservation (the request's slot, which exists before any spawn), correlator (the native-id binding the claim travels with)
+
+**Duplicate Spawn**:
+A spawn of an issued request attempt whose **Request Attempt Claim** is live, or whose attempt is captured or terminally rejected, by any child other than the one the attempt records: refused on both harnesses with the attempt's state and the child holding it. An attempt whose state cannot be read is refused the same way, since whether a spawn would duplicate it is unknown. A retry is never one: attempt 2 is its own request id.
+_Avoid_: Respawn, retry (a new attempt), double capture (only the claim's child is captured)
+
+**Review Request Marker**:
+`LOOM_REVIEW_REQUEST: <request-id>` as the whole task of a spawn: the façade prints it in place of a run-issued request's text under a parent harness that expands it, and the spawn boundary recomposes the text from the run with the function that issued it. Written only by `renderReviewRequestMarker` and read only by `parseReviewRequestMarker`; resolved through the id-only arm of the **Issuing Run** rule. A spec-check or security-verifier retry never travels as one.
+_Avoid_: Request marker (that is the **Issued Task Identity**'s line), task pointer, prompt reference
+
 **Write Grant**:
 A one-time Pi capability minted per spawn that lets one child write while a TaskGraph is active. An implementation Agent's grant covers the session and is bound to its Task; a phase or panel writer's grant is scoped to the artifact directories its prompt names. Issuance follows the Agent's role: a read-only Agent (judge, verifier, reviewer, decompose, spec-check) receives none even when its prompt names artifact paths.
 _Avoid_: Write permit, edit allowance, blanket phase write, Scoped Write Grant (as the name of the concept — "scoped" is the phase and panel writers' kind)
@@ -71,6 +83,10 @@ _Avoid_: Write permit, edit allowance, blanket phase write, Scoped Write Grant (
 **Interactive Phase Transport**:
 The Pi-only transport for one interactive phase Agent: the parent relays the child's questions to its own dialogs and returns exactly correlated answers, keeping the same child process and Agent turn. Headless Agents stay on the normal subagent transport.
 _Avoid_: Question-file fallback, parent interview, interactive subagent (that is the tool surface, not the transport contract)
+
+**Declared Working Directory**:
+A working directory a caller or harness names rather than the engine: a spawn's `cwd` (on Pi the item's, then the batch's, then the session's), `CLAUDE_PROJECT_DIR`, or the working directory the harness started the engine in. It is resolved to its real path once, before any TaskGraph is located from it, so a symlink in it is accepted while every engine-owned component below it stays under the no-follow rule. Resolving it and locating its TaskGraph is one step every stage shares, so one directory names one TaskGraph throughout. One that cannot be resolved, or whose repository Git cannot observe, is refused by name, never used as spelled (ADR-0116). A path supplied against the resolved base (a marker's context path, a Task's declared file, an Agent's write evidence at settlement and at stop) is re-spelled onto it before it is compared with it, so a symlinked spelling of the base names the same files, while a `..` escape or a symlink below the base is still refused. A prefix whose resolution fails for any reason but absence is refused by name, never read as outside the base; only at stop, where the question is which repository files changed, is a write whose prefix provably resolves to nothing (a symlink loop) set aside as outside, while one that might still name the base makes the changed files unavailable. Every reader that compares a repository path with its root takes the resolved base itself, so the root is resolved once, by the outermost shell, and never again.
+_Avoid_: Spawn cwd (alone, when the resolution is meant), project dir, base (that is any resolved base, including engine-configured ones)
 
 **Orchestrated Repository**:
 The repository that owns a live State File: the root of the Git working tree holding it. The direct-edit guard protects this repository and Loom's own protected directories; a write whose every target lies outside both (another worktree, a scratchpad) is allowed, and a target that cannot be resolved stays guarded.
@@ -80,10 +96,18 @@ _Avoid_: Project dir, cwd, checkout (when the guard's scope is meant)
 The case the state-file guard treats specially: an interpreter's inline program inherits the command's standard input, so when that program itself reads and executes its input, a heredoc body is a script and is judged as command text. When the inline program names its own source or only reads data, the body is data.
 _Avoid_: Nested interpreter, double interpreter, inner shell
 
+**Word Part**:
+One piece of a word as the Bash guards judge it once its substitutions are replaced: literal text the guard read from the command line, or a tag for text it did not read — a substitution's opaque output (unknown at guard time) or a known heredoc word (a static operand whose text the guard reads from the body). Tags are written and read only through `core/shell-word-parts.ts` (ADR-0117); no stage spells one as text. A literal part never holds a tag character; text from outside the codec (the command line, operator configuration such as `LOOM_SUBAGENT_DIR`) is read into parts, so a tag character it holds is its tag. What a tag means to a guard (it stands in like `*`, may produce a leading `.`, is completed at runtime, splices as what a substitution prints) is the codec's table's answer (`tagMeaning`), never a comparison of the tag's name; each tag renders as exactly one code unit, so a line's two substitution views stay aligned.
+_Avoid_: Placeholder (the state guard's part list for one substitution), sentinel, marker
+
+**Directory Move**:
+What one simple command does to the directory its line's relative paths resolve in, as both Bash guards read it through `core/shell-directory-moves.ts` (ADR-0120): it stays; it moves the shell to a target with one static spelling; it moves the shell somewhere the guard cannot place (unknown, never a guess); or it launches a command in a launcher's directory (`env -C`, `sudo -D`), where the shell stays and only the launched command runs in the target, which may itself be unplaced. A move of the shell is made by the builtin (`cd`, `pushd`, `popd`), by the directory stack alone (`pushd -n`), or indirectly (`eval` of one move, `time`). A move is read from the words as written (`writtenMove`), then placed with what the guard knows (`placedMove`). Each guard judges a segment paired with its own move (`SegmentMove`), never looked up by the segment's text. Where a move leads from where the shell is (the search path, separators, subshells) is each guard's own judgment.
+_Avoid_: cd target, directory change (as the type's name), chdir
+
 ### Pi session bookkeeping
 
 **Spawn Claims Ledger**:
-The record of every capability one Pi spawn batch holds (write grants, roster entries, the pointer lease, the staged launch batch, a newly bound review run), released together by one rule on refusal, settlement or shutdown. It is total: a duplicate or unclaimed capability is refused, never dropped or overwritten. What fails to release stays on the parent session as cleanup debt.
+The record of every capability one Pi spawn batch holds (write grants, roster entries, the pointer lease, the staged launch batch, a newly bound review run, the **Request Attempt Claims** its correlators took), released together by one rule on refusal, settlement or shutdown. It is total: a duplicate or unclaimed capability is refused, never dropped or overwritten. What fails to release stays on the parent session as cleanup debt.
 _Avoid_: Rollback list, cleanup closure, admission state
 
 **Orphaned Spawn Claim**:
@@ -134,6 +158,8 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - A Pi child runs on exactly one **Launch Route**, which carries one **Served-Model Evidence**
 - An engine-issued Agent request has exactly one **Agent Request Authority**
 - An engine-issued spawn task carries exactly one bound **Issued Task Identity**, which names at most one **Issuing Run**
+- An issued request attempt has at most one **Request Attempt Claim**, and only its child's result is captured; every other spawn of a live or settled attempt is a **Duplicate Spawn**
+- A **Review Request Marker** names one issued request; its expansion is that request's issued text or one named refusal
 - A Pi-launched mutating CLI process must match the extension's **Runtime Revision**
 - A Pi spawn batch has exactly one **Admission Revision**; each of its children is dispatched at that revision or refused with the batch's one **Checkout Move**
 - An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists, unless it is an adoption
@@ -141,7 +167,10 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - A spawn batch gets exactly one **Spawn Admission** decision
 - A Pi child holds at most one **Write Grant**; a read-only Agent holds none
 - An interactive Pi phase Agent runs through the **Interactive Phase Transport**; every headless role does not
+- A **Declared Working Directory** is resolved once, and the TaskGraph governing it is located from that resolution
 - A live State File has exactly one **Orchestrated Repository**
+- A substitution's output stands in a guarded word as exactly one tagged **Word Part**
+- Each simple command of a guarded line makes exactly one **Directory Move**, and both Bash guards read the same one
 - A Pi spawn batch has exactly one **Spawn Claims Ledger**; an **Orphaned Spawn Claim** belongs to none
 - A session's TaskGraph pointer has one **Session TaskGraph Pointer Lease Registry** with one lease per binder
 - A session and review root have at most one current run in the **Trusted Review Witness Aggregate**

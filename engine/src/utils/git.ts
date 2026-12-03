@@ -5,12 +5,14 @@
  * functional core's (`core/new-test-source-text.ts`).
  */
 
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isExactGitSha } from "../core/git-sha";
+import { compareStrings } from "../core/ordering";
 import type { JvmAnnotationSourcesRead, UnreadJvmAnnotationSource } from "../core/new-test-observation";
 import type { JvmAnnotationSource } from "../core/new-test-source-text";
+import { isAbsence } from "./file-absence";
 import { observeGitProbe } from "./git-probe";
 import {
   nulSeparatedGitPaths,
@@ -19,6 +21,7 @@ import {
   type WorktreeLeafSelection,
 } from "./git-leaves";
 import { runGit, type GitOutput, type GitOutputValue, type GitRun } from "./git-execution-policy";
+import { resolveBaseDirectory, resolveDeclaredWorkingDirectory, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "./no-follow-fs";
 
 /**
  * Resolve the git repository root FRESH: CLAUDE_PROJECT_DIR > git rev-parse >
@@ -39,9 +42,31 @@ import { runGit, type GitOutput, type GitOutputValue, type GitRun } from "./git-
  *
  * `context` names the caller so a stderr line identifies which resolution
  * failed, not just that one did.
+ *
+ * The root is a `ResolvedBaseDirectory` (ADR-0116), so the readers it reaches
+ * that refuse a non-canonical root (`inspectRepositoryPath`) receive one by
+ * type. `CLAUDE_PROJECT_DIR` is a harness-declared working directory, and the
+ * harness may name the project through a symlink: it is resolved once to its
+ * real path. Git answers its root physically, and that answer is parsed
+ * through the same resolution to mint the brand. A root that cannot be
+ * resolved is named and answers no root, as a failed `git rev-parse` does; it
+ * never falls back to its unresolved spelling.
  */
-export function resolveRepositoryRoot(context = "repository root"): string | undefined {
-  if (process.env.CLAUDE_PROJECT_DIR) return process.env.CLAUDE_PROJECT_DIR;
+export function resolveRepositoryRoot(context = "repository root"): ResolvedBaseDirectory | undefined {
+  const declared = process.env.CLAUDE_PROJECT_DIR;
+  const spelled = declared || gitToplevel(context);
+  if (spelled === undefined) return undefined;
+  const root = resolveDeclaredWorkingDirectory(spelled);
+  if (root.ok) return root.value;
+  process.stderr.write(
+    `loom: ${declared ? "CLAUDE_PROJECT_DIR" : "git rev-parse --show-toplevel"} failed at ${context} (${root.error.reason}) — ` +
+      `git helpers refuse their observations until a repository root resolves\n`,
+  );
+  return undefined;
+}
+
+/** Git's own answer for the repository root, or undefined once its failure is named on stderr. */
+function gitToplevel(context: string): string | undefined {
   try {
     return probeGitWithEmptyRetry(["rev-parse", "--show-toplevel"], { stdin: "pipe" });
   } catch (error) {
@@ -73,9 +98,9 @@ export function resolveRepositoryRoot(context = "repository root"): string | und
  * `git rev-parse`, and a changed environment re-resolves instead of silently
  * answering for the old one.
  */
-let rootCache: Readonly<{ key: string; root: string | undefined }> | null = null;
+let rootCache: Readonly<{ key: string; root: ResolvedBaseDirectory | undefined }> | null = null;
 
-function currentRepoRoot(context = "git helper"): string | undefined {
+function currentRepoRoot(context = "git helper"): ResolvedBaseDirectory | undefined {
   const key = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
   if (rootCache !== null && rootCache.key === key) return rootCache.root;
   const root = resolveRepositoryRoot(context);
@@ -84,7 +109,7 @@ function currentRepoRoot(context = "git helper"): string | undefined {
 }
 
 export type GitRepositoryContext =
-  | Readonly<{ ok: true; root: string; headSha: string }>
+  | Readonly<{ ok: true; root: ResolvedBaseDirectory; headSha: string }>
   | Readonly<{ ok: false; error: string }>;
 
 function commandFailure(error: unknown): string {
@@ -123,11 +148,16 @@ function probeGitWithEmptyRetry(
  *  An explicit `cwd` (a spawn's declared cwd naming a linked worktree) wins
  *  over the ambient environment: the spawn cwd is the boundary-trusted source
  *  for which repository the caller targets, so it outranks CLAUDE_PROJECT_DIR.
- *  The no-argument call preserves the historical env-then-cwd precedence. */
+ *  The no-argument call preserves the historical env-then-cwd precedence.
+ *  Git's root answer is parsed through the one resolved-base seam (ADR-0116),
+ *  so every repository path read below it takes the root as resolved, once. */
 export function repositoryContext(cwd?: string): GitRepositoryContext {
   const base = cwd ?? (process.env.CLAUDE_PROJECT_DIR || process.cwd());
   try {
-    const root = probeGitWithEmptyRetry(["rev-parse", "--show-toplevel"], { cwd: base });
+    const answered = probeGitWithEmptyRetry(["rev-parse", "--show-toplevel"], { cwd: base });
+    const resolved = resolveNamedBaseDirectory(answered, "Git's repository root");
+    if (!resolved.ok) return { ok: false, error: resolved.error.reason };
+    const root = resolved.value;
     const headSha = probeGitWithEmptyRetry(["rev-parse", "--verify", "HEAD"], { cwd: root });
     if (!isExactGitSha(headSha)) {
       return { ok: false, error: `git returned an invalid HEAD for ${root}: ${JSON.stringify(headSha)}` };
@@ -148,8 +178,18 @@ export function repositoryContext(cwd?: string): GitRepositoryContext {
  * typed result. This one answers only "where do my commands run", and both now
  * resolve against the live environment rather than one captured at module load.
  */
-export function repositoryRoot(): string | undefined {
+export function repositoryRoot(): ResolvedBaseDirectory | undefined {
   return currentRepoRoot("repositoryRoot");
+}
+
+/**
+ * The base a shell reads repository paths against when it must answer even
+ * outside a resolvable repository: the repository root, else the process's own
+ * working directory, either way resolved once (ADR-0116). Throws the cause when
+ * the working directory itself cannot be resolved (it was removed).
+ */
+export function repositoryRootOrWorkingDirectory(): ResolvedBaseDirectory {
+  return repositoryRoot() ?? resolveBaseDirectory(process.cwd());
 }
 
 export type GitHeadObservation =
@@ -571,6 +611,44 @@ function listedLeaves(
 /** The largest Java source read for annotation declarations; an annotation type is a few lines. */
 export const ANNOTATION_SOURCE_BUDGET_BYTES = 1024 * 1024;
 
+const errorCode = (error: unknown): unknown =>
+  typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+
+/** The file-system answer "this process may not read it": the mode or an ACL refuses it. */
+const isPermissionDenied = (error: unknown): boolean => errorCode(error) === "EACCES" || errorCode(error) === "EPERM";
+
+/** One Git-visible Java source as the annotation lookup finds it. */
+type JavaSourceLeaf =
+  | Readonly<{ kind: "readable"; absolute: string; size: number }>
+  | Readonly<{ kind: "unread"; reason: UnreadJvmAnnotationSource["reason"] }>
+  | Readonly<{ kind: "absent" }>;
+
+/**
+ * Classify one listed Java source by `lstat`, following no link. A path Git
+ * lists but the worktree no longer holds (a deleted index entry) is absent:
+ * there is nothing to read. A refused `lstat` (a parent directory the process
+ * may not enter) is unreadable, as is a regular file it may not open.
+ */
+function javaSourceLeaf(root: string, path: string): JavaSourceLeaf {
+  const absolute = join(root, path);
+  let stat;
+  try {
+    stat = lstatSync(absolute);
+  } catch (error) {
+    if (isAbsence(error)) return Object.freeze({ kind: "absent" });
+    if (isPermissionDenied(error)) return Object.freeze({ kind: "unread", reason: "unreadable" });
+    throw error;
+  }
+  if (!stat.isFile()) return Object.freeze({ kind: "unread", reason: "not-a-regular-file" });
+  try {
+    accessSync(absolute, constants.R_OK);
+  } catch (error) {
+    if (isPermissionDenied(error)) return Object.freeze({ kind: "unread", reason: "unreadable" });
+    throw error;
+  }
+  return Object.freeze({ kind: "readable", absolute, size: stat.size });
+}
+
 /**
  * Every Git-visible Java source in the worktree (tracked, or untracked and not
  * ignored) that declares an annotation type, with its bytes, for the JVM
@@ -585,29 +663,37 @@ export const ANNOTATION_SOURCE_BUDGET_BYTES = 1024 * 1024;
  * a verdict it may have changed names it: the lookup only widens the
  * built-in set, so leaving one out can keep a test uncounted but never
  * counts a non-test.
+ *
+ * `git grep` searches only the regular files it can open, and skips a symlink
+ * or a file it may not read without a word (loom#287): its exit status and its
+ * output are those of a search that found nothing there. So the lookup also
+ * lists every Git-visible Java source (`ls-files`, the same visibility rules)
+ * and names each one `git grep` could not have searched, whether or not it
+ * declares anything, since nothing can tell.
  */
 export function jvmAnnotationSourcesAt(root: string): JvmAnnotationSourcesRead {
-  let paths: readonly string[];
+  let declaring: ReadonlySet<string>;
   try {
-    paths = nulSeparatedGitPaths(root, [
+    declaring = new Set(nulSeparatedGitPaths(root, [
       "grep", "--untracked", "-I", "-l", "-z", "-E", "-e", "@[[:space:]]*interface", "--", "*.java",
-    ]);
+    ]));
   } catch (error) {
     const status = typeof error === "object" && error !== null && "status" in error
       ? (error as { status?: unknown }).status
       : undefined;
-    if (status === 1) return { ok: true, sources: [], unread: [] };
-    return { ok: false, error: `cannot list Java annotation declarations: ${commandFailure(error)}` };
+    if (status !== 1) return { ok: false, error: `cannot list Java annotation declarations: ${commandFailure(error)}` };
+    declaring = new Set();
   }
   try {
+    const visible = nulSeparatedGitPaths(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.java"]);
     const sources: JvmAnnotationSource[] = [];
     const unread: UnreadJvmAnnotationSource[] = [];
-    for (const path of paths) {
-      const absolute = join(root, path);
-      const stat = lstatSync(absolute);
-      if (!stat.isFile()) unread.push(Object.freeze({ path, reason: "not-a-regular-file" }));
-      else if (stat.size > ANNOTATION_SOURCE_BUDGET_BYTES) unread.push(Object.freeze({ path, reason: "over-read-budget" }));
-      else sources.push(Object.freeze({ path, content: readFileSync(absolute, "utf-8") }));
+    for (const path of [...new Set([...visible, ...declaring])].sort(compareStrings)) {
+      const leaf = javaSourceLeaf(root, path);
+      if (leaf.kind === "unread") unread.push(Object.freeze({ path, reason: leaf.reason }));
+      else if (leaf.kind === "absent" || !declaring.has(path)) continue;
+      else if (leaf.size > ANNOTATION_SOURCE_BUDGET_BYTES) unread.push(Object.freeze({ path, reason: "over-read-budget" }));
+      else sources.push(Object.freeze({ path, content: readFileSync(leaf.absolute, "utf-8") }));
     }
     return { ok: true, sources: Object.freeze(sources), unread: Object.freeze(unread) };
   } catch (error) {
