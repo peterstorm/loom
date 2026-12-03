@@ -54,6 +54,12 @@ export type RecordedLlmProfileId = (typeof RECORDED_LLM_PROFILE_IDS)[number];
 export type ClaudeCodeModel = "haiku" | "sonnet" | "opus";
 export type Harness = "claude-code" | "pi";
 
+/** The operator-facing name of each harness, used in every diagnostic that names one. */
+export const HARNESS_LABEL: Readonly<Record<Harness, string>> = Object.freeze({
+  "claude-code": "Claude Code",
+  "pi": "Pi",
+});
+
 /**
  * The one local vLLM deployment the catalog targets: the single owner of its
  * provider/served-model literal. Emission route qualification

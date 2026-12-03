@@ -97,6 +97,7 @@ import {
   piResultAuthorityProblem,
   piTaskIdentity,
   recordPiRequestCaptureRejection,
+  withdrawPiUndispatchedAttempt,
 } from "./review-run-authority";
 import type { TrustedReviewWitnesses } from "./trusted-review-witness";
 import { capturePiSubagentResult, classifyPiEmissionStartupRefusal } from "./review-capture";
@@ -810,7 +811,20 @@ async function processPiResult(
     resultIndex,
   );
   record(startup.notice);
-  if (startup.kind === "retain-authority") return;
+  if (startup.kind === "retain-authority") {
+    // The child never received its task, so its attempt claim is withdrawn:
+    // the same issued request is retried by a new tool call, and a claim that
+    // outlived its child would refuse that retry as a duplicate spawn.
+    // `retain-authority` is only reachable under a run binding.
+    if (durableRunBinding !== null) {
+      const withdrawal = await withdrawPiUndispatchedAttempt(durableRunBinding, toolCallId, resultIndex, agentType);
+      if (withdrawal !== null) {
+        processingErrors.push(withdrawal);
+        process.stderr.write(`loom(pi): ${withdrawal}\n`);
+      }
+    }
+    return;
+  }
 
   // Request-bound capture runs BEFORE the standalone short-circuit and before
   // any StateManager resolution — the same two orderings dispatch.ts documents

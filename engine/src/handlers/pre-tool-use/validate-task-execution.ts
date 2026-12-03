@@ -9,6 +9,11 @@
  * (`implementation-brief-marker.ts`): the vetoes and the reservation judge the
  * rendered brief, and the admitted call is rewritten to carry it, so the child
  * receives exactly the bytes every gate judged.
+ *
+ * Before any veto or reservation it refuses a duplicate spawn (loom#258): a
+ * prompt naming an issued request that already has a live, captured or
+ * rejected attempt, or whose issuing run or attempt cannot be read
+ * (`claudeDuplicateSpawnRefusal`).
  */
 
 import { preToolUseRewriteResult, type HookHandler, type HookResult } from "../../types";
@@ -19,6 +24,10 @@ import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabu
 import { firstSpawnVeto, SPAWN_VETOES, type SpawnVetoEntry } from "./spawn-vetoes";
 import type { RenderTaskBrief } from "../../core/implementation-brief";
 import { expandBriefMarker, renderActiveTaskBrief } from "./implementation-brief-marker";
+import { claudeDuplicateSpawnRefusal, claudeRunContext } from "../../orchestration/claude-run-authority";
+
+const promptOf = (toolInput: Readonly<Record<string, unknown>>): string =>
+  (toolInput.prompt as string) ?? (toolInput.task as string) ?? "";
 
 /** An admitted marker spawn proceeds with the brief as its prompt; every other result stands. */
 function rewrittenToBrief(result: HookResult, toolInput: Readonly<Record<string, unknown>>): HookResult {
@@ -46,12 +55,18 @@ export function createValidateTaskExecutionHandler(
     const expanded = expansion.kind === "expanded" ? expansion : null;
     const toolInput = expanded?.toolInput ?? input.tool_input;
 
+    // A refusal and an unanswerable question block alike: either way the spawn
+    // may be a second child of an attempt that already has one.
+    const duplicate = claudeDuplicateSpawnRefusal(claudeRunContext(input.session_id), promptOf(toolInput));
+    const refusal = duplicate.ok ? duplicate.value : duplicate.message;
+    if (refusal !== null) return { kind: "block", message: `validate-task-execution: BLOCKED: ${refusal}` };
+
     const veto = await firstSpawnVeto({ "spawn-request": stdin, "expanded-brief": expanded?.stdin ?? stdin }, vetoes);
     if (veto !== null) return veto;
 
     const result = await validateTaskExecution({
       agentType: (toolInput.subagent_type as string) ?? (toolInput.agent as string) ?? "",
-      prompt: (toolInput.prompt as string) ?? (toolInput.task as string) ?? "",
+      prompt: promptOf(toolInput),
       description: (toolInput.description as string) ?? "",
     });
     return expanded === null ? result : rewrittenToBrief(result, expanded.toolInput);

@@ -22,7 +22,12 @@
  * refusal, which is the only way a drive can report it without guessing.
  */
 import type { AgentRequestAuthority, DomainResult } from "../../../core/orchestration-contract";
-import type { RetryAppendix } from "../../../core/issued-request-task";
+import {
+  licensedAppendixKind,
+  type FrameOnlyRetryAppendixKind,
+  type RetryAppendix,
+  type RunObservedRetryAppendixKind,
+} from "../../../core/issued-request-task";
 import type { ContextPacket } from "../../../core/context-packets";
 import { parseWaveRetryDiagnosticSection } from "../../../core/reviewer-retry";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../../core/spec-check";
@@ -30,6 +35,7 @@ import type { SpecCheckFloorAuthority } from "../../../core/requirement-coverage
 import type { SpecCheck } from "../../../types";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
 import { durableCaptureRejection } from "./durable-requests";
+import { parseRegisteredFacadeProgram } from "./registration";
 
 /** The packet section `deriveWaveAttemptTwo` appends to a retry packet: the
  *  attempt-1 parser rejection, in the exact bytes `waveRetryDiagnostic`
@@ -263,3 +269,99 @@ const STANDALONE_REJECTION_KIND = "standalone-result-rejected" as const;
 /** The journal event `appendRefutationRejection` writes for the retry a panel
  *  rejection licenses. */
 const REFUTATION_REJECTION_KIND = "refutation-result-rejected" as const;
+
+/**
+ * What one issued request's retry appendix is, observed from the run alone —
+ * the answer Pi's extraction-only dispatch proof asks of every request it
+ * dispatches:
+ *
+ *  - `observed`: the appendix the request carries — `none` for attempt 1 and
+ *    for a program that licenses none, otherwise the words its durable
+ *    rejection record produces (`observeRunRetryAppendix`);
+ *  - `frame-only`: the request's license is a `FrameOnlyRetryAppendixKind`,
+ *    whose diagnostic is a decision under state a spawn boundary may not
+ *    re-read, so only the licensed frame is knowable here, never the words.
+ *
+ * Absence of a durable record is a refusal, never a weaker answer.
+ */
+export type IssuedRetryAppendix =
+  | Readonly<{ kind: "observed"; appendix: RetryAppendix }>
+  | Readonly<{ kind: "frame-only"; license: FrameOnlyRetryAppendixKind }>;
+
+const NO_APPENDIX: DomainResult<IssuedRetryAppendix, string> = { ok: true, value: { kind: "observed", appendix: { kind: "none" } } };
+
+/** Observe `request`'s retry appendix (see `IssuedRetryAppendix`). `issued` is
+ *  the run's issued requests, where a standalone retry finds its attempt 1. */
+export async function observeIssuedRetryAppendix(
+  handle: RunDirHandle,
+  request: AgentRequestAuthority,
+  issued: readonly AgentRequestAuthority[],
+): Promise<DomainResult<IssuedRetryAppendix, string>> {
+  if (request.attempt === 1) return NO_APPENDIX;
+  const licensed = licensedAppendixKind(request);
+  switch (licensed) {
+    case null:
+      return NO_APPENDIX;
+    case "spec-check-retry":
+    case "security-verifier-retry":
+      return { ok: true, value: { kind: "frame-only", license: licensed } };
+    case "wave-reviewer-retry":
+    case "refutation-retry":
+    case "standalone-retry": {
+      const observed = await observeRunRetryAppendix(handle, request, licensed, issued);
+      return observed.ok ? { ok: true, value: { kind: "observed", appendix: observed.value } } : observed;
+    }
+    default: {
+      // A new appendix license is a compile error here, never a request whose
+      // tail goes unobserved.
+      const exhaustive: never = licensed;
+      throw new Error(`unhandled retry appendix license ${String(exhaustive)}`);
+    }
+  }
+}
+
+/**
+ * The words of one run-observed retry appendix (`RunObservedRetryAppendixKind`),
+ * read from the request's durable rejection record: the one observation both
+ * Pi's dispatch proof and the `LOOM_REVIEW_REQUEST` marker expansion make, so
+ * the two boundaries cannot recompose a retry differently. `issued` is the
+ * run's issued requests, where a standalone retry finds its attempt 1.
+ */
+export async function observeRunRetryAppendix(
+  handle: RunDirHandle,
+  request: AgentRequestAuthority,
+  kind: RunObservedRetryAppendixKind,
+  issued: readonly AgentRequestAuthority[],
+): Promise<DomainResult<RetryAppendix, string>> {
+  switch (kind) {
+    case "wave-reviewer-retry":
+      return observeWaveReviewerRetry(handle, request);
+    case "refutation-retry":
+      return observeRefutationRetry({ handle, authority: request });
+    case "standalone-retry": {
+      const attemptOne = issued.find((candidate) => candidate.slotId === request.slotId && candidate.attempt === 1);
+      if (attemptOne === undefined) {
+        return { ok: false, error: `standalone attempt-1 request ${request.slotId} is not among the run's issued requests` };
+      }
+      const schemaVersion = registeredStandaloneSchemaVersion(handle);
+      if (!schemaVersion.ok) return schemaVersion;
+      return observeStandaloneRetry({ handle, authority: request, attemptOne, schemaVersion: schemaVersion.value });
+    }
+    default: {
+      const exhaustive: never = kind;
+      throw new Error(`unhandled run-observed retry appendix ${String(exhaustive)}`);
+    }
+  }
+}
+
+/** The registered standalone program's schema version, which selects the retry
+ *  appendix a v1 lineage restates and a current one states fresh. */
+function registeredStandaloneSchemaVersion(handle: RunDirHandle): DomainResult<1 | 2 | 3, string> {
+  const stored = handle.readProgramRegistration(16_777_216);
+  if (!stored.ok) return { ok: false, error: `the run's program registration is unreadable: ${stored.error.message}` };
+  const parsed = parseRegisteredFacadeProgram(stored.value);
+  if (parsed.kind === "invalid") return { ok: false, error: `the run's program registration is invalid: ${parsed.message}` };
+  return parsed.kind === "registered" && parsed.program.kind === "standalone-review"
+    ? { ok: true, value: parsed.program.schemaVersion }
+    : { ok: false, error: "the run's registration is not a standalone-review program, so its retry appendix has no registered schema version" };
+}

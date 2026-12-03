@@ -56,6 +56,18 @@ _Avoid_: Request marker (one of the two lines), prompt metadata, request id (alo
 The orchestration run that issued a task's identity: the explicit run the `LOOM_ORCHESTRATION_*` pair names (both or neither), otherwise the one session run binding whose run issued every named request under its exact digest. None or several is a refusal, never "unrelated". One rule answers it for Claude Code and Pi: `resolveIssuingRun` gives its location, and `resolveIssuingSessionBinding` (its session half) gives the binding Pi keeps.
 _Avoid_: Bound run (a run a session binding lists, whether or not it issued this request), current run
 
+**Request Attempt Claim**:
+The run directory's record of the last harness-native child that claimed an issued request attempt (`transcripts/<slot>/attempt-<n>.spawned`), taken atomically when that child's correlator is recorded, and standing `live` or `withdrawn`. Any other spawn of a live, captured or terminally rejected attempt is a **Duplicate Spawn**; the same child seen again is a re-observation. A child withdraws its claim only when it never received its task (a Pi spawn refused before dispatch) or ended with a retriable capture failure, so the request it leaves uncaptured can be spawned again. A withdrawn claim is kept, never erased, until the next spawn replaces it; from then on the withdrawn child is superseded and its result is never captured. Only the claim's child answers the attempt; a correlated child of an attempt with no claim predates claims and answers as before.
+_Avoid_: Spawn lock, reservation (the request's slot, which exists before any spawn), correlator (the native-id binding the claim travels with)
+
+**Duplicate Spawn**:
+A spawn of an issued request attempt whose **Request Attempt Claim** is live, or whose attempt is captured or terminally rejected, by any child other than the one the attempt records: refused on both harnesses with the attempt's state and the child holding it. An attempt whose state cannot be read is refused the same way, since whether a spawn would duplicate it is unknown. A retry is never one: attempt 2 is its own request id.
+_Avoid_: Respawn, retry (a new attempt), double capture (only the claim's child is captured)
+
+**Review Request Marker**:
+`LOOM_REVIEW_REQUEST: <request-id>` as the whole task of a spawn: the façade prints it in place of a run-issued request's text under a parent harness that expands it, and the spawn boundary recomposes the text from the run with the function that issued it. Written only by `renderReviewRequestMarker` and read only by `parseReviewRequestMarker`; resolved through the id-only arm of the **Issuing Run** rule. A spec-check or security-verifier retry never travels as one.
+_Avoid_: Request marker (that is the **Issued Task Identity**'s line), task pointer, prompt reference
+
 **Write Grant**:
 A one-time Pi capability minted per spawn that lets one child write while a TaskGraph is active. An implementation Agent's grant covers the session and is bound to its Task; a phase or panel writer's grant is scoped to the artifact directories its prompt names. Issuance follows the Agent's role: a read-only Agent (judge, verifier, reviewer, decompose, spec-check) receives none even when its prompt names artifact paths.
 _Avoid_: Write permit, edit allowance, blanket phase write, Scoped Write Grant (as the name of the concept — "scoped" is the phase and panel writers' kind)
@@ -87,7 +99,7 @@ _Avoid_: cd target, directory change (as the type's name), chdir
 ### Pi session bookkeeping
 
 **Spawn Claims Ledger**:
-The record of every capability one Pi spawn batch holds (write grants, roster entries, the pointer lease, emission launches, a newly bound review run), released together by one rule on refusal, settlement or shutdown. It is total: a duplicate or unclaimed capability is refused, never dropped or overwritten. What fails to release stays on the parent session as cleanup debt.
+The record of every capability one Pi spawn batch holds (write grants, roster entries, the pointer lease, emission launches, a newly bound review run, the **Request Attempt Claims** its correlators took), released together by one rule on refusal, settlement or shutdown. It is total: a duplicate or unclaimed capability is refused, never dropped or overwritten. What fails to release stays on the parent session as cleanup debt.
 _Avoid_: Rollback list, cleanup closure, admission state
 
 **Orphaned Spawn Claim**:
@@ -138,6 +150,8 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - A Pi child runs on exactly one **Launch Route**, which carries one **Served-Model Evidence**
 - An engine-issued Agent request has exactly one **Agent Request Authority**
 - An engine-issued spawn task carries exactly one bound **Issued Task Identity**, which names at most one **Issuing Run**
+- An issued request attempt has at most one **Request Attempt Claim**, and only its child's result is captured; every other spawn of a live or settled attempt is a **Duplicate Spawn**
+- A **Review Request Marker** names one issued request; its expansion is that request's issued text or one named refusal
 - A Pi-launched mutating CLI process must match the extension's **Runtime Revision**
 - An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists, unless it is an adoption
 - An Agent run is bound to at most one **Guarded Skill Machine**

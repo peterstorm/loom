@@ -30,16 +30,14 @@ import {
   terminalizeCaptureRejection,
   type CorrelatedRequestResolution,
 } from "../engine/src/orchestration/harness-capture-runtime";
-import { openRegisteredRunDirectory, type RunDirHandle } from "../engine/src/orchestration/run-directory-handle";
+import { judgeSpawn, openRegisteredRunDirectory, type RunDirHandle } from "../engine/src/orchestration/run-directory-handle";
 import {
-  observeRefutationRetry,
-  observeStandaloneRetry,
-  observeWaveReviewerRetry,
+  observeIssuedRetryAppendix,
   parseRegisteredFacadeProgram,
   publishedReviewerRequest,
   renderIssuedRequestHead,
 } from "../engine/src/handlers/helpers/programs";
-import { appendixText, licensedAppendixKind, type RetryAppendix } from "../engine/src/core/issued-request-task";
+import { appendixText } from "../engine/src/core/issued-request-task";
 import { securityVerifierRetryAppendixFrame, specCheckRetryAppendixFrame } from "../engine/src/core/reviewer-retry";
 import {
   issuedTaskForDispatch,
@@ -58,6 +56,8 @@ import {
   type SessionRunBinding,
 } from "../engine/src/orchestration/session-run-bindings";
 import { captureKey } from "../engine/src/core/harness-capture";
+import { observedSpawn, parseAttemptSpawn, type AttemptSpawn } from "../engine/src/core/request-attempt";
+import type { PiAttemptClaim } from "./spawn-claims";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
 import type {
   AgentRequestAuthority,
@@ -413,6 +413,13 @@ export function piIssuedSpawnRequestRefusal(
  * as a processing error, and `persistCaptureRejection` terminalises the
  * reservation, because a run directory exists precisely to collect that result.
  *
+ * Recording a correlator claims its request attempt (loom#258): a request that
+ * already has a live, captured or rejected attempt is refused as a duplicate
+ * spawn, in PASS 1 before anything is written and again, atomically, by the
+ * run directory in PASS 2. Each claim taken is handed to `onAttemptClaimed`,
+ * so the batch's spawn ledger can withdraw it if admission later rolls back
+ * before dispatch.
+ *
  * This is a fail-spawn boundary and therefore throws when exact run/request
  * authority cannot be recorded. The tool-call guard catches the failure,
  * rolls back lifecycle reservations, and refuses dispatch.
@@ -422,6 +429,7 @@ export async function recordPiSpawnCorrelators(
   rosterIds: readonly string[],
   rawSessionId: string,
   rawInput: unknown,
+  onAttemptClaimed: (claim: PiAttemptClaim) => Promise<void>,
 ): Promise<SessionRunBinding | null> {
   if (itemAdmissions.length !== rosterIds.length) throw new Error("Pi correlator roster length does not match spawn batch");
   const parsedMarkers = itemAdmissions.map(({ item }, index) =>
@@ -440,7 +448,11 @@ export async function recordPiSpawnCorrelators(
   );
   const consumed = new Set<string>();
   const canonicalTasks: string[] = [];
-  const resolved: { request: AgentRequestAuthority; expectation: AdmittedSpawnItem["emissionExpectation"] }[] = [];
+  const resolved: {
+    request: AgentRequestAuthority;
+    expectation: AdmittedSpawnItem["emissionExpectation"];
+    spawn: AttemptSpawn;
+  }[] = [];
 
   // PASS 1 — resolve and dispatch-check every item. Every refusal below throws
   // BEFORE any correlator is written, so a refused batch leaves no partial
@@ -471,7 +483,15 @@ export async function recordPiSpawnCorrelators(
     if (request.contextDigest !== markers.contextDigest) {
       throw new Error(`issued request ${exactRequestId} context digest does not match the Pi spawn marker`);
     }
-    if (rosterIds[index] === undefined) throw new Error(`Pi spawn item ${index + 1} has no native correlator`);
+    const child = parseAttemptSpawn("pi", rosterIds[index]);
+    if (!child.ok) throw new Error(`Pi spawn item ${index + 1} has no native correlator: ${child.error}`);
+    const spawn = child.value;
+    // A live attempt of this request (another tool call's child, or a Claude
+    // child) is a duplicate spawn, refused before any correlator is written;
+    // an attempt whose state cannot be read is refused the same way.
+    const judged = judgeSpawn(handle, request, observedSpawn(spawn));
+    if (!judged.ok) throw new Error(judged.error);
+    if (judged.value.kind === "refused") throw new Error(judged.value.message);
     // Emission admission already authenticated this exact task's issuance
     // markers and descriptor. Re-rendering through the durable fallback here
     // could erase a descriptor selected by an explicit transport-route adapter;
@@ -486,7 +506,7 @@ export async function recordPiSpawnCorrelators(
     const dispatched = expectation.kind === "emission-enabled"
       ? item.task
       : await extractionOnlyDispatch(handle, request, issued, item.task);
-    resolved.push({ request, expectation });
+    resolved.push({ request, expectation, spawn });
     canonicalTasks.push(dispatched);
     consumed.add(request.requestId);
   }
@@ -494,13 +514,11 @@ export async function recordPiSpawnCorrelators(
   // correlator sits beside the reservation, so capture judges this child by the
   // route it was dispatched on, not by whatever the routing context resolves to
   // when the result arrives.
-  for (const [index, { request, expectation }] of resolved.entries()) {
-    const nativeId = rosterIds[index];
-    if (nativeId === undefined) throw new Error(`Pi spawn item ${index + 1} has no native correlator`);
+  for (const { request, expectation, spawn } of resolved) {
     const recorded = await handle.recordHarnessCorrelator({
       schemaVersion: 1,
-      harness: "pi",
-      nativeId,
+      harness: spawn.harness,
+      nativeId: spawn.nativeId,
       requestId: request.requestId,
       role: request.role,
       attempt: request.attempt,
@@ -509,6 +527,7 @@ export async function recordPiSpawnCorrelators(
         : { kind: "not-enabled" },
     });
     if (!recorded.ok) throw new Error(recorded.error.message);
+    await onAttemptClaimed(Object.freeze({ binding: runBinding, request, spawn }));
   }
   for (const [index, task] of canonicalTasks.entries()) replacePiSpawnTask(rawInput, index, task);
   return runBinding;
@@ -581,6 +600,9 @@ async function extractionOnlyDispatch(
  * Absence is a refusal, never a weaker check: a retry with no durable rejection
  * record was published by an engine that could not have named the defect, and
  * dispatching it anyway would prompt the child with text no record justifies.
+ * The observation is the engine's `observeIssuedRetryAppendix`, the one the
+ * review-request marker expansion makes too; this boundary only turns it into
+ * the tail `issuedTaskForDispatch` proves.
  */
 async function licensedDispatchAppendix(
   handle: RunDirHandle,
@@ -588,52 +610,20 @@ async function licensedDispatchAppendix(
   issued: readonly AgentRequestAuthority[],
   route: Parameters<typeof appendixText>[0],
 ): Promise<DomainResult<LicensedAppendixTail, string>> {
-  if (request.attempt === 1) return success({ kind: "none" });
-  /** The observed rejection FACT becomes the licensed words through the core's
-   *  one composition, so this boundary cannot spell an appendix itself. */
-  const words = (observed: DomainResult<RetryAppendix, string>): DomainResult<LicensedAppendixTail, string> =>
-    observed.ok ? success({ kind: "words", text: appendixText(route, observed.value) }) : failure(observed.error);
-  const licensed = licensedAppendixKind(request);
-  switch (licensed) {
-    case null:
-      return success({ kind: "none" });
-    case "spec-check-retry":
-      return success({ kind: "frame-only", frame: specCheckRetryAppendixFrame() });
-    case "security-verifier-retry":
-      return success({ kind: "frame-only", frame: securityVerifierRetryAppendixFrame() });
-    case "wave-reviewer-retry":
-      return words(observeWaveReviewerRetry(handle, request));
-    case "refutation-retry":
-      return words(await observeRefutationRetry({ handle, authority: request }));
-    case "standalone-retry": {
-      const attemptOne = issued.find((candidate) =>
-        candidate.slotId === request.slotId && candidate.attempt === 1);
-      if (attemptOne === undefined) {
-        return failure(`standalone attempt-1 request ${request.slotId} is not among the run's issued requests`);
-      }
-      const schemaVersion = registeredStandaloneSchemaVersion(handle);
-      if (!schemaVersion.ok) return schemaVersion;
-      return words(await observeStandaloneRetry({ handle, authority: request, attemptOne, schemaVersion: schemaVersion.value }));
-    }
-    default: {
-      // A new appendix kind is a compile error here, never a request that
-      // silently dispatches without a tail check.
-      const exhaustive: never = licensed;
-      throw new Error(`unhandled retry appendix license ${String(exhaustive)}`);
-    }
+  const observed = await observeIssuedRetryAppendix(handle, request, issued);
+  if (!observed.ok) return failure(observed.error);
+  const { value } = observed;
+  if (value.kind === "frame-only") {
+    return success({
+      kind: "frame-only",
+      frame: value.license === "spec-check-retry" ? specCheckRetryAppendixFrame() : securityVerifierRetryAppendixFrame(),
+    });
   }
-}
-
-/** The registered standalone program's schema version, which selects the retry
- *  appendix a v1 lineage restates and a current one states fresh. */
-function registeredStandaloneSchemaVersion(handle: RunDirHandle): DomainResult<1 | 2 | 3, string> {
-  const stored = handle.readProgramRegistration(16_777_216);
-  if (!stored.ok) return failure(`the run's program registration is unreadable: ${stored.error.message}`);
-  const parsed = parseRegisteredFacadeProgram(stored.value);
-  if (parsed.kind === "invalid") return failure(`the run's program registration is invalid: ${parsed.message}`);
-  return parsed.kind === "registered" && parsed.program.kind === "standalone-review"
-    ? success(parsed.program.schemaVersion)
-    : failure("the run's registration is not a standalone-review program, so its retry appendix has no registered schema version");
+  // The observed rejection FACT becomes the licensed words through the core's
+  // one composition, so this boundary cannot spell an appendix itself.
+  return success(value.appendix.kind === "none"
+    ? { kind: "none" }
+    : { kind: "words", text: appendixText(route, value.appendix) });
 }
 
 /** Resolve one Pi result through the shared harness correlation protocol. */
@@ -701,6 +691,41 @@ export async function recordPiRequestCaptureRejection(
       (outcome.kind === "terminal-rejection" && outcome.reason === "rejection-audit-unsynchronized")
     ? `${agentType}[${resultIndex}] ${outcome.message}`
     : null;
+}
+
+/**
+ * Withdraw the attempt claim of one Pi child that never received its task — a
+ * launcher that proved it refused before the Task prompt — so the same issued
+ * request can be spawned again by a new tool call (loom#258: a claimed attempt
+ * refuses every other child). Returns the operator-facing failure text, or null
+ * when the claim is withdrawn or was never taken.
+ */
+export async function withdrawPiUndispatchedAttempt(
+  runBinding: SessionRunBinding,
+  toolCallId: unknown,
+  resultIndex: number,
+  agentType: string,
+): Promise<string | null> {
+  const correlation = piRequestCorrelation(runBinding, toolCallId, resultIndex, agentType);
+  if (!correlation.ok) {
+    return `cannot withdraw the attempt claim of ${agentType}[${resultIndex}]: ${describeCaptureFailure(correlation.outcome)}`;
+  }
+  const { handle, request, child } = correlation.value;
+  const withdrawn = await handle.withdrawAttemptClaim(request, child);
+  return withdrawn.ok ? null : `${agentType}[${resultIndex}] ${withdrawn.error.message}`;
+}
+
+/**
+ * The spawn ledger's release of one attempt claim a refused admission took
+ * before dispatch (`withdraw-attempt-claim`). Throws, as every release port
+ * does, when the run cannot be opened or refuses the withdrawal; the ledger
+ * then reports the step as a cleanup failure.
+ */
+export async function withdrawPiAttemptClaim(claim: PiAttemptClaim): Promise<void> {
+  const opened = openRegisteredRunDirectory(claim.binding.runsRoot, claim.binding.runDirectory);
+  if (!opened.ok) throw new Error(opened.error.message);
+  const withdrawn = await opened.value.withdrawAttemptClaim(claim.request, claim.spawn);
+  if (!withdrawn.ok) throw new Error(withdrawn.error.message);
 }
 
 export function piResultAuthorityProblem(

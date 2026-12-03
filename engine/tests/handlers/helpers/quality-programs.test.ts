@@ -192,8 +192,11 @@ describe("quality-program helper boundaries", () => {
 
     expect(Object.keys(surface).sort()).toEqual([
       "applyWaveFacadeSubmission",
+      "describeReviewRequestRefusal",
+      "expandReviewRequest",
       "inspectRemediationFacade",
       "inspectStandaloneFacade",
+      "observeIssuedRetryAppendix",
       "observeRefutationRetry",
       "observeSpecCheckRetry",
       "observeStandaloneRetry",

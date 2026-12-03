@@ -2,7 +2,8 @@
 
 ## Status
 Accepted (2026-11-20). Amends ADR-0017: the task identity its expected-capability decision reads is now
-the one identity every harness reads.
+the one identity every harness reads. Extended by ADR-0119: the `LOOM_REVIEW_REQUEST` marker resolves its
+run through an id-only arm of the issuing-run rule, and an issued request attempt is spawned once.
 
 ## Context
 Every engine-issued spawn task carries two authority markers, `LOOM_REQUEST_ID` and `LOOM_CONTEXT_DIGEST`,
