@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 677 src files / ~185.2k lines TS; `engine/tests/` holds 1055 TS files / ~290.3k lines (fixtures and helpers included), of which 916 test files are executed (892 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 677 src files / ~185.5k lines TS; `engine/tests/` holds 1056 TS files / ~291.0k lines (fixtures and helpers included), of which 917 test files are executed (893 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 152 docs incl. **123 ADRs** (index test-enforced) | — |
+| `docs/` | 153 docs incl. **124 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -205,7 +205,11 @@ returns it as `updatedInput`. A marker that is malformed, unknown to this sessio
 unresolvable, unsettled, a duplicate, spawned as another agent, unlicensed or incoherent is
 blocked with its own reason. *Why:* the issued text never passes through the parent's context,
 so it cannot be transcribed wrongly, and a second spawn of an attempt is refused before a
-second child exists.
+second child exists. Pi expands the same marker at spawn preparation; any other parent is
+printed the full text. `/review-pr` step 4 is the one statement that the orchestrator passes
+the printed `task` unchanged and never retypes request text; the protocol documents that defer
+to it are the roster `SPAWN_PROTOCOL_DOCS` in `engine/tests/docs/protocol-spawn-text.test.ts`,
+which also fails a governed doc that instructs copying request text.
 
 **Phase placement by identity (#223).** The phase gate's `detectPhase` used to fall back
 to regexes over the spawn prompt for any agent type it did not know — a general-purpose
@@ -314,7 +318,14 @@ the State File through the old contract). Design, verified in source:
   still names the file) — collapse only errs fail-closed.
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
   judged depth-capped, then replaced by placeholders that preserve guarded-token
-  status; unbalanced substitution syntax fails closed.
+  status; unbalanced substitution syntax fails closed. A substitution's output is a
+  word tag (`core/shell-word-parts.ts`, ADR-0117): a reserved noncharacter code unit
+  that no outside text can spell. The command line, configured directories, scripts the
+  guard reads and decoded `$'…'` escapes are read through `literalText` first, so a typed
+  `∗` or `≡` is judged exactly as `é` is, and a refusal shows a tag as its glyph
+  (ADR-0125, loom#314). The types enforce it: the guards' entries take only `LiteralText`,
+  the configured locations and the subagent context are read by one walk (`literalFields`),
+  and every refusal field is shown by one walk (`displayFields`) as `DisplayText`.
 - **Heredocs** are data unless the owning group executes stdin (interpreter reading
   program from stdin, recursing into inline `-c` programs) or the body is unquoted
   with live substitutions. Prose in a quoted heredoc is never judged as a command.
@@ -889,9 +900,7 @@ Two tiers, **both fail closed**: the immediate tier (regex + immediate programma
 rules) runs after every edit (`lint-file.sh`) and returns a **block** carrying the
 violations (or the engine error) — the edit has landed, but the model is told at once
 and the run cannot treat it as clean; the full tier runs at the Wave Gate
-(`lint-wave-gate`) over the Wave's `files_modified` less each path every writing Task
-proves restored to its baselines (`core/wave-lint-scope.ts`; each skipped path is named
-on stderr), with **lint runtime skew** detection (whether the lint that judged
+(`lint-wave-gate`), with **lint runtime skew** detection (whether the lint that judged
 a branch ran over the same bytes now current).
 
 Scoping model — "everything is linted; exclusions are explicit and reasoned":
@@ -1087,7 +1096,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **916 executed test files / ~290.3k lines** — 892 under `engine/tests/` (1055 TS files there
+- **917 executed test files / ~291.0k lines** — 893 under `engine/tests/` (1056 TS files there
   including fixtures and helpers; core 358 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
@@ -1097,7 +1106,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (123 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (124 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1423,6 +1432,7 @@ i6-restore-scope.ts — which files the I6 repair may restore on retry ·
 implementation-* (application/binding/brief/completion/evidence/lifecycle/retry/window) — the attempt lifecycle: binding, briefs, completion aggregate, evidence precedence, retry admission, window policy ·
 invariant-id.ts — the branded Invariant id (INV-3) ·
 issued-emission-capability.ts — the emission capability contract ·
+issued-request-task.ts — the one composition of an issued request's task text: instruction, Task/Wave binding line, retry appendix (loom#258) ·
 judged-paths.ts — decompose-time rule: a judge never runs after its subject's Wave ·
 ledger-epoch-view.ts — one epoch's facts rendered for I6 ·
 lint-coverage-ignore.ts — the user's silenced-repository list ·
@@ -1457,9 +1467,12 @@ remediation-machine.ts — scope authority, exclusions, audit/stage/install life
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
+request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·
 requirement-coverage.ts — spec index × task claims join ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
+retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·
 review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/packet/panel/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
+review-request-marker.ts — `LOOM_REVIEW_REQUEST: <request-id>`: its one writer and reader (lint rule inv-12), its licence and the emission projection (ADR-0119) ·
 review-subject.ts — the Subject Digest of a Wave review and its seal on an acceptance (ADR-0091) ·
 reviewer-contract.ts — reviewer wire definitions only: no issuance, Findings behavior, or shell authority ·
 rules-gate.ts — the shared rules-gate decision core ·
@@ -1493,7 +1506,7 @@ validate-* (phase-order/task-execution/template-substitution) — the spawn-gate
 verification-* (manifest, manifest-install, policy, verified-claim-hashes) — manifest freeze and waivers; hash re-anchoring ·
 test-evidence-{mode,policy,authority}.ts / engine-test-run.ts — the frozen test-evidence mode (#198), the engine-run receipt and its admission (#201) ·
 verify-slice.ts — which part of `npm run verify` one invocation runs ·
-wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, full-tier lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
+wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* (9 modules) — the shared bash grammar (see §4.4) ·
@@ -1528,7 +1541,8 @@ wave-review-carry.ts / wave-review-carry-plan.ts / wave-review-carry-audit.ts �
 lint + advisory type functions), red-then-green-feedback (the in-flight I6 shell both harnesses
 share, ADR-0124), task-execution, type-diagnostics-{edit,runner,run-slot};
 **pre-tool-use/** — the eleven gates of §4.2–4.4 plus payload parse (`pre-tool-use-input`),
-brief-marker expansion, spawn vetoes, transcript events, subagent-authority operations;
+spawn-marker expansion (`spawn-markers`: the review request marker, then the brief
+marker), spawn vetoes, transcript events, subagent-authority operations;
 **post-tool-use/** — lint-file, record-evidence, record-orchestration-spawn,
 surface-stop-check-notes, type-diagnostics;
 **subagent-stop/** — dispatch, capture-orchestration-result, advance-phase,

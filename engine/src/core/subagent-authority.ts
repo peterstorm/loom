@@ -158,7 +158,16 @@ import {
   wordViews,
   type LeadingDotPolicy,
 } from "./shell-match-views";
-import { tagMeaning, wordParts } from "./shell-word-parts";
+import {
+  displayFields,
+  literalFields,
+  literalText,
+  tagMeaning,
+  wordParts,
+  type DisplayFields,
+  type LiteralFields,
+  type LiteralText,
+} from "./shell-word-parts";
 
 // ── Inputs and decision ──────────────────────────────────────────────────────
 
@@ -272,6 +281,28 @@ export const LEXICAL_FILESYSTEM: SubagentFilesystemView = Object.freeze({
   readScript: () => ({ kind: "unreadable" as const, reason: "no filesystem view" }),
 });
 
+/**
+ * The context as the guard judges in it: every text it holds is outside text,
+ * read by one walk (`literalFields`, loom#314, ADR-0125) when the line is read
+ * (`readAuthorityLine`). That is the working directory, home, the run and
+ * protected directories, the read-only scripts, the search path, and whatever
+ * the filesystem answers (a canonical path, a script's text, a reason). None
+ * can then spell a word tag. Every judgment takes this type and none takes the
+ * observed context, so a field added to the context is read with the rest, and
+ * a judgment cannot be handed a context that was not read.
+ *
+ * A canonical path is only ever compared literally with the roots and the
+ * read-only scripts (`literalTouches`, `runsReadOnlyScript`), which are read
+ * the same way, so a directory whose real name holds a reserved code unit
+ * still equals its configured root. A glob, the only path a stand-in tag
+ * matters in, is never canonicalized; a known-word tag in the unresolved rest
+ * of a path reads as U+FFFD there, which names no root that does not hold it.
+ */
+type LiteralContext = LiteralFields<SubagentAuthorityContext>;
+
+/** The filesystem port as the guard reads it: what it answers is read text. */
+type LiteralFilesystem = LiteralContext["filesystem"];
+
 /** The helpers whose write operations are subagent-forbidden. */
 const AUTHORITY_HELPERS = ["security-audit", "orchestration"] as const;
 export type AuthorityHelper = (typeof AUTHORITY_HELPERS)[number];
@@ -286,7 +317,9 @@ export type AuthorityHelper = (typeof AUTHORITY_HELPERS)[number];
 export type HelperOperationSplit = Readonly<{ known: ReadonlySet<string>; readOnly: ReadonlySet<string> }>;
 export type AuthorityHelperOperations = Readonly<Record<AuthorityHelper, HelperOperationSplit>>;
 
-export type SubagentAuthorityRefusal =
+/** A refusal as the guard judged it: each text is guard text, a tag still its
+ *  reserved code unit. Never leaves the guard; `SubagentAuthorityRefusal` does. */
+type JudgedRefusal =
   | Readonly<{ rule: "authority-helper-operation"; segment: string; helper: AuthorityHelper | "unresolved"; operation: string | null }>
   | Readonly<{ rule: "authority-path-write"; segment: string; path: string }>
   | Readonly<{ rule: "unparseable-authority-command"; segment: string }>
@@ -294,6 +327,14 @@ export type SubagentAuthorityRefusal =
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
   | Readonly<{ rule: "interpreter-authority-code"; segment: string; reason: string }>
   | Readonly<{ rule: "unreadable-script"; segment: string; path: string; reason: string }>;
+
+/**
+ * A refusal as the subagent is shown it: the judged refusal through one
+ * display walk (`displayFields`, ADR-0125), so every text field of every rule
+ * is `DisplayText`, each tag shown as its glyph. A field added to a rule is
+ * shown with the rest, and no field is guard text a judgment could take back.
+ */
+export type SubagentAuthorityRefusal = DisplayFields<JudgedRefusal>;
 
 export type SubagentAuthorityDecision =
   | Readonly<{ kind: "allow" }>
@@ -423,14 +464,15 @@ type PathScope = Readonly<{
    *  rule). */
   cwds: readonly string[];
   cwdUnresolved: boolean;
-  home: string | null;
-  /** `CDPATH`, as the context observed it. */
-  cdSearchPath: readonly string[];
+  /** Home, as the context was read (`LiteralContext`), or null when unknown or rebound. */
+  home: LiteralText | null;
+  /** `CDPATH`, as the context was read. */
+  cdSearchPath: readonly LiteralText[];
   /** What the judged line, and the lines it is nested in, do to the shell (`withLineShell`). */
   shell: LineShell;
   policy: LeadingDotPolicy;
-  /** The filesystem port's canonical spelling of an absolute path. */
-  canonicalize: (absolutePath: string) => string;
+  /** The filesystem port's canonical spelling of an absolute path, read as outside text. */
+  canonicalize: (absolutePath: string) => LiteralText;
   /**
    * `typed`: every over-approximation applies (a word the shell completes at
    * runtime, a relative word after an unresolvable `cd`, or a glob counts as
@@ -1256,9 +1298,9 @@ function scopedLine(line: ParsedText, inherited: PathScope): ScopedLine {
   };
 }
 
-type Judged = SubagentAuthorityRefusal | null;
+type Judged = JudgedRefusal | null;
 
-const refuseUnparseable = (segment: string): SubagentAuthorityRefusal =>
+const refuseUnparseable = (segment: string): JudgedRefusal =>
   ({ rule: "unparseable-authority-command", segment });
 
 const XARGS_VALUE_FLAGS: ReadonlySet<string> = new Set(["-I", "-i", "-n", "-P", "-L", "-l", "-d", "-E", "-e", "-s", "-a"]);
@@ -1332,7 +1374,7 @@ function scriptLocations(word: string, scope: PathScope): readonly string[] | nu
 }
 
 /** Read the script a word names, through the port, in every location it may be. */
-function readScriptWord(word: string, scope: PathScope, filesystem: SubagentFilesystemView, kind: "shell" | "code"): readonly FedProgram[] {
+function readScriptWord(word: string, scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] {
   const locations = scriptLocations(word, scope);
   if (locations === null) return [{ kind: "unreadable", path: word, reason: "the path is completed by the shell at runtime" }];
   return locations.map((location): FedProgram => {
@@ -1354,7 +1396,7 @@ function shebangInterpreter(text: string): string | null {
  *  extension) names a shell. A binary, another interpreter's script (only
  *  literal code is scanned), the Loom CLI itself (judged by its arguments) or
  *  a file the guard cannot read is not judged here — the head's name is. */
-function executedFilePrograms(literalHead: string, scope: PathScope, filesystem: SubagentFilesystemView): readonly FedProgram[] {
+function executedFilePrograms(literalHead: string, scope: PathScope, filesystem: LiteralFilesystem): readonly FedProgram[] {
   if (!literalHead.includes("/") || CLI_ENTRY.test(headBase(literalHead)) || headBase(literalHead) === "loom") return [];
   return readScriptWord(literalHead, scope, filesystem, "shell").flatMap((read): readonly FedProgram[] => {
     if (read.kind !== "shell") return [];
@@ -1392,7 +1434,7 @@ const inputRedirectFiles = (segment: string): readonly string[] =>
  *  file reader's files, or every other producer's literal argument text
  *  (`echo`/`printf` and anything else — an over-approximation that only
  *  ever judges MORE text). */
-function pipedText(producers: readonly string[], scope: PathScope, filesystem: SubagentFilesystemView, kind: "shell" | "code"): readonly FedProgram[] {
+function pipedText(producers: readonly string[], scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] {
   return producers.flatMap((producer): readonly FedProgram[] => {
     const { head, args } = segmentCommand(producer);
     const operands = args.filter((arg) => !arg.startsWith("-"));
@@ -1427,7 +1469,7 @@ function fedPrograms(
   chain: readonly string[],
   index: number,
   scope: PathScope,
-  filesystem: SubagentFilesystemView,
+  filesystem: LiteralFilesystem,
 ): readonly FedProgram[] {
   const segment = chain[index];
   const { literalHead, head, args: words } = segmentCommand(segment);
@@ -1471,7 +1513,7 @@ const ENGINE_AUTHORITY_MODULE =
  *  security-audit|orchestration <op>` invocation of a write (or unknown)
  *  operation, a CLI entry point followed by a hook route, or an import of an
  *  engine authority module. */
-function codeAuthorityReason(code: string, context: SubagentAuthorityContext): string | null {
+function codeAuthorityReason(code: string, context: LiteralContext): string | null {
   const tokens = code.split(/[^A-Za-z0-9_./@:-]+/).filter((token) => token !== "");
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
@@ -1521,7 +1563,7 @@ function packageRunnerTarget(head: string, args: readonly string[]): string | nu
 }
 
 /** The hook route a Loom CLI invocation names, or null. */
-function hookRouteOf(context: SubagentAuthorityContext, head: string, args: readonly string[], mode: ScopeMode): string | null {
+function hookRouteOf(context: LiteralContext, head: string, args: readonly string[], mode: ScopeMode): string | null {
   const cliArgs = loomCliArguments(head, args, mode);
   const route = cliArgs?.[0];
   if (route === undefined || hasRuntimePart(route)) return null;
@@ -1604,16 +1646,18 @@ type ParsedLine =
 /** A line that parsed. */
 type ParsedText = Extract<ParsedLine, { kind: "parsed" }>;
 
-/** Parses one line of a command's tree at its nesting depth. */
+/** Parses one line of a command's tree at its nesting depth: a text cut from
+ *  the command line (a body, an executed or fed program) is guard text too. */
 type LineParser = (text: string, depth: number) => ParsedLine;
 
 /**
- * The parser for one command's tree: each (text, depth) is parsed once
- * (`parseLine`), and every later ask for it gets that same parse. `parseLine`
+ * The parser for one command's tree: the command line, read as outside text
+ * (`LiteralText`), at depth 0, and each (text, depth) under it parsed once
+ * (`parseLine`), every later ask for it getting that same parse. `parseLine`
  * is pure, so sharing a parse changes only the work. The memo is the one
  * mutable thing here; it lives exactly as long as the command's tree.
  */
-function lineParser(): LineParser {
+function lineParser(): (line: LiteralText) => ParsedLine {
   const parsed = new Map<string, ParsedLine>();
   const parse: LineParser = (text, depth) => {
     const key = `${depth}:${text}`;
@@ -1623,7 +1667,7 @@ function lineParser(): LineParser {
     parsed.set(key, line);
     return line;
   };
-  return parse;
+  return (line) => parse(line, 0);
 }
 
 /** One line at `depth`, each line nested in it parsed through `parse`. */
@@ -1667,16 +1711,16 @@ type SegmentFacts = Readonly<{
 /** A segment is refused on its own (an authority helper operation, or a
  *  program it executes), or yields the facts its pipe-chain is judged on. */
 type SegmentJudgment =
-  | Readonly<{ kind: "refused"; refusal: SubagentAuthorityRefusal }>
+  | Readonly<{ kind: "refused"; refusal: JudgedRefusal }>
   | Readonly<{ kind: "judged"; facts: SegmentFacts }>;
 
-function judgeLine(line: ParsedLine, context: SubagentAuthorityContext, scope: PathScope): Judged {
+function judgeLine(line: ParsedLine, context: LiteralContext, scope: PathScope): Judged {
   if (line.kind === "blank") return null;
   if (line.kind === "too-deep") return refuseUnparseable(line.text);
   return judgeScopedLine(scopedLine(line, scope), context);
 }
 
-function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: SubagentAuthorityContext): Judged {
+function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: LiteralContext): Judged {
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
   for (const body of line.nested) {
     const judged = judgeLine(body, context, everywhere);
@@ -1720,7 +1764,7 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Suba
 function judgeFedPrograms(
   line: ParsedText,
   { segment, chain, index }: SegmentSite,
-  context: SubagentAuthorityContext,
+  context: LiteralContext,
   scope: PathScope,
 ): Judged {
   for (const program of fedPrograms(chain, index, scope, context.filesystem)) {
@@ -1757,7 +1801,7 @@ function segmentCommand(segment: string): SegmentCommand {
 function judgeSegment(
   { segment, known, command: { head, args }, executed }: SegmentSite,
   move: DirectoryMove,
-  context: SubagentAuthorityContext,
+  context: LiteralContext,
   scope: PathScope,
 ): SegmentJudgment {
   for (const program of executed.programs) {
@@ -1843,7 +1887,7 @@ export const decideSubagentAuthority = (command: string, context: SubagentAuthor
 /** The path scope a command is judged in: protected directories (everything
  *  beneath them), registered runs (their authority entries), and the inherited
  *  environment, every variable of it pinned until a line rebinds it. */
-function pathScope(command: string, context: SubagentAuthorityContext): PathScope {
+function pathScope(command: LiteralText, context: LiteralContext): PathScope {
   const roots: AuthorityRoot[] = [
     ...context.protectedDirectories.map((path) => ({ path: trimSlash(normalize(path)), entries: "all" as const })),
     ...(context.runs.kind === "known"
@@ -1889,24 +1933,35 @@ export type AuthorityLine = Readonly<{
   verifyInvocations: () => readonly SecurityAuditVerifyInvocation[];
 }>;
 
-/** A judgment as the decision it answers: no refusal is the guard's no-opinion `allow`. */
-const decided = (refusal: Judged): SubagentAuthorityDecision => (refusal === null ? ALLOW : { kind: "refuse", refusal });
+/** A judgment as the decision it answers: no refusal is the guard's no-opinion
+ *  `allow`, and a refusal is shown (`displayFields`). */
+const decided = (refusal: Judged): SubagentAuthorityDecision =>
+  (refusal === null ? ALLOW : { kind: "refuse", refusal: displayFields(refusal) });
 
-export function readAuthorityLine(command: string, context: SubagentAuthorityContext): AuthorityLine {
-  const line = lineParser()(command, 0);
+/**
+ * The line both decisions start from. The command is read through
+ * `literalText` and the context through `literalFields` first (loom#314,
+ * ADR-0125), each once, so every tag in the guard text is one the substitution
+ * scan wrote, and a `∗` or `≡` typed on the line is the literal character it
+ * is. The decisions are shown (`displayFields`); `moves` stay guard text.
+ */
+export function readAuthorityLine(raw: string, observed: SubagentAuthorityContext): AuthorityLine {
+  const command = literalText(raw);
+  const context = literalFields(observed);
+  const line = lineParser()(command);
   const scope = pathScope(command, context);
   if (line.kind !== "parsed") {
     return {
       moves: [],
       decision: () => decided(judgeLine(line, context, scope)),
-      verifyInvocations: () => collectVerifyInvocations(line, context, scope),
+      verifyInvocations: () => displayFields(collectVerifyInvocations(line, context, scope)),
     };
   }
   const scoped = scopedLine(line, scope);
   return {
     moves: scoped.chains.map((chain) => chain.map(({ site, move }) => ({ segment: site.segment, move }))),
     decision: () => decided(judgeScopedLine(scoped, context)),
-    verifyInvocations: () => collectScopedVerifyInvocations(scoped, context),
+    verifyInvocations: () => displayFields(collectScopedVerifyInvocations(scoped, context)),
   };
 }
 
@@ -1922,13 +1977,21 @@ export function readAuthorityLine(command: string, context: SubagentAuthorityCon
  * script file, a pipe, a here-string or interpreter code — whose text the
  * shell reads at runtime, after this check). Flags are NOT read here — the
  * shell reads them with the CLI's own reader, so the two cannot disagree.
+ *
+ * Shown through one display walk (`displayFields`, ADR-0125), as a refusal
+ * is: every text field is `DisplayText`. A static invocation's arguments are
+ * values the gate reads and hold no tag (a word holding one is unresolved), so
+ * showing them leaves them as they are.
  */
-export type SecurityAuditVerifyInvocation =
+export type SecurityAuditVerifyInvocation = DisplayFields<FoundVerifyInvocation>;
+
+/** A verify invocation as the collector found it, in guard text. */
+type FoundVerifyInvocation =
   | Readonly<{ kind: "static"; segment: string; args: readonly string[] }>
   | Readonly<{ kind: "unresolved"; segment: string; reason: string }>;
 
 /** A helper invocation that may be `security-audit verify`, or null. */
-function verifyInvocationOf(segment: string, invocation: HelperInvocation | null): SecurityAuditVerifyInvocation | null {
+function verifyInvocationOf(segment: string, invocation: HelperInvocation | null): FoundVerifyInvocation | null {
   if (invocation === null || invocation.helper === "orchestration" || invocation.operation === null) return null;
   if (!namesLiteral(invocation.operation, "verify", "typed")) return null;
   const args: string[] = [];
@@ -1950,7 +2013,7 @@ function verifyInvocationOf(segment: string, invocation: HelperInvocation | null
 
 /** Every invocation found inside FED text is unresolved: the shell reads that
  *  text at runtime, after the gate. */
-const asFed = (found: readonly SecurityAuditVerifyInvocation[], source: string): readonly SecurityAuditVerifyInvocation[] =>
+const asFed = (found: readonly FoundVerifyInvocation[], source: string): readonly FoundVerifyInvocation[] =>
   found.map((invocation) => ({ kind: "unresolved", segment: invocation.segment, reason: `the invocation is fed to the shell from ${source} at runtime` }));
 
 /** Fold one parsed line (parseLine — the same structure `judgeLine` folds):
@@ -1960,18 +2023,18 @@ const asFed = (found: readonly SecurityAuditVerifyInvocation[], source: string):
  *  collecting verify invocations. */
 function collectVerifyInvocations(
   line: ParsedLine,
-  context: SubagentAuthorityContext,
+  context: LiteralContext,
   scope: PathScope,
-): readonly SecurityAuditVerifyInvocation[] {
+): readonly FoundVerifyInvocation[] {
   if (line.kind === "blank") return [];
   if (line.kind === "too-deep") return [{ kind: "unresolved", segment: line.text, reason: "nested too deeply to read" }];
   // The line's segments run where its `cd`s lead, exactly as `judgeLine` reads them.
   return collectScopedVerifyInvocations(scopedLine(line, scope), context);
 }
 
-function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine, context: SubagentAuthorityContext): readonly SecurityAuditVerifyInvocation[] {
+function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine, context: LiteralContext): readonly FoundVerifyInvocation[] {
   const { text: command } = line;
-  const found: SecurityAuditVerifyInvocation[] = line.nested
+  const found: FoundVerifyInvocation[] = line.nested
     .flatMap((body) => collectVerifyInvocations(body, context, everywhere));
   if (line.unparseable && /security-audit/.test(command)) {
     found.push({ kind: "unresolved", segment: command, reason: "the command cannot be parsed" });
@@ -1981,7 +2044,7 @@ function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine
       const { segment, chain: texts, index, command: { head, args }, executed } = site;
       for (const program of fedPrograms(texts, index, scope, context.filesystem)) {
         found.push(...match(program)
-          .returnType<readonly SecurityAuditVerifyInvocation[]>()
+          .returnType<readonly FoundVerifyInvocation[]>()
           .with({ kind: "shell" }, ({ text, source }) =>
             asFed(collectVerifyInvocations(line.fed(text), context, scope), source))
           .with({ kind: "code" }, ({ text, source }) => /security-audit/.test(text) && /verify/.test(text)

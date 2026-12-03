@@ -307,16 +307,23 @@ export function isGoverned(path: string): boolean {
     !UNGOVERNED.some((entry) => (entry.path.endsWith("/") ? path.startsWith(entry.path) : path === entry.path));
 }
 
-export type GovernedDoc = Readonly<{ file: string; scan: DocScan }>;
+export type GovernedSource = Readonly<{ file: string; text: string }>;
 
-/** Read and scan every governed doc of the repository, in path order. */
-export function readGovernedDocs(repoRoot: string = REPO_ROOT): readonly GovernedDoc[] {
+/** Read every governed doc of the repository, in path order. */
+export function readGovernedSources(repoRoot: string = REPO_ROOT): readonly GovernedSource[] {
   return GOVERNED_ROOTS
     .flatMap((root) => readdirSync(join(repoRoot, root), { recursive: true, encoding: "utf8" })
       .map((entry) => `${root}/${entry.split("\\").join("/")}`))
     .filter(isGoverned)
     .sort()
-    .map((file) => ({ file, scan: scanDoc(file, readFileSync(join(repoRoot, file), "utf8")) }));
+    .map((file) => ({ file, text: readFileSync(join(repoRoot, file), "utf8") }));
+}
+
+export type GovernedDoc = Readonly<{ file: string; scan: DocScan }>;
+
+/** Read and scan every governed doc of the repository, in path order. */
+export function readGovernedDocs(repoRoot: string = REPO_ROOT): readonly GovernedDoc[] {
+  return readGovernedSources(repoRoot).map(({ file, text }) => ({ file, scan: scanDoc(file, text) }));
 }
 
 /** Every marked example of the governed docs. */

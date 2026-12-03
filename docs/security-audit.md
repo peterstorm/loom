@@ -176,7 +176,11 @@ transcript in the run must still hash to it.
    `verification.retiredRuns` (`[{ "run", "reason" }]`, empty when no run is
    retired). Read it before spending verifier spawns on a new generation.
 3. **Spawn the verifiers it issues.** The start returns a spawn batch; dispatch
-   each request with its task verbatim. The harness captures each verifier's
+   each request as
+   [`/review-pr` step 4](../commands/review-pr.md#4-execute-returned-actions)
+   says: its printed `task` passed whole, never retyped. A verifier retry is
+   printed in full even under Claude Code or Pi, because its diagnostic cannot
+   be re-read at the spawn. The harness captures each verifier's
    final message into its slot and attests it. A malformed answer gets one
    retry, told why; a refused retry blocks the run. `helper orchestration
    resume` drives the run to `done`, publishing `result.json`. Start and resume

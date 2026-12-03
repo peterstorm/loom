@@ -90,7 +90,7 @@ bun engine/src/cli.ts <hook-type> <handler> [arguments]
 Three details the table does not show:
 
 - **Implementation brief marker.** The parent sends only a marker (`LOOM_IMPLEMENTATION_BRIEF: T5`, optionally followed by `LOOM_OPERATOR_NOTE: <text>` lines that become the brief's Operator Note section). `validate-task-execution` renders the brief, runs every spawn veto and the reservation on it, and returns it as the call's `updatedInput`. Its sibling gates expand the marker themselves, because hooks on one matcher see only the original input (`engine/src/handlers/pre-tool-use/implementation-brief-marker.ts`).
-- **Review request marker.** Under a Claude Code parent the façade prints a licensed review request as `LOOM_REVIEW_REQUEST: <request-id>`, and the orchestrator spawns it with that one line. The gates recompose the request's issued text from the run that issued it (`engine/src/handlers/pre-tool-use/review-request-marker.ts`) and judge that text; `validate-task-execution` returns it as `updatedInput`. Both markers expand through one composition, `engine/src/handlers/pre-tool-use/spawn-markers.ts`, the review request first ([ADR-0119](adr/ADR-0119-an-issued-request-is-spawned-once-and-may-travel-as-its-marker.md)).
+- **Review request marker.** Under a Claude Code parent the façade prints a licensed review request as `LOOM_REVIEW_REQUEST: <request-id>`, and the orchestrator spawns it with that one line. The gates recompose the request's issued text from the run that issued it (`engine/src/handlers/pre-tool-use/review-request-marker.ts`) and judge that text; `validate-task-execution` returns it as `updatedInput`. Both markers expand through one composition, `engine/src/handlers/pre-tool-use/spawn-markers.ts`, the review request first ([ADR-0119](adr/ADR-0119-an-issued-request-is-spawned-once-and-may-travel-as-its-marker.md)). Pi expands the same marker at its spawn preparation; any other parent is printed the full text. The protocol documents tell the orchestrator to pass whichever `task` it was printed, unchanged, and never to retype or rebuild a request's text.
 - **Stop checks.** At SubagentStop, `handlers/subagent-stop/stop-checks.ts` runs the Acceptance Stop Check and then the Affected-Test Stop Check from one planner (`planStopChecks`). The Task Mutation Check and the Task Owner Check run nothing at the stop: each reads the record its helper (`helper mutation-check`, `helper owner-check`) left, and both records share one pure core (`core/task-record.ts`: digest, envelope, standing, stop verdict) and one file module (`orchestration/task-record-file.ts`) ([ADR-0071](adr/ADR-0071-the-task-mutation-check-names-surviving-mutants-before-the-stop.md), [ADR-0092](adr/ADR-0092-owner-verification-runs-at-the-stop-of-a-task-that-writes-the-family.md)). What each check does is in [verification](verification.md#acceptance-stop-check-claimants).
 
 ### Pi
@@ -157,7 +157,7 @@ The Wave Gate, standalone review, refutation/architecture panels, and remediatio
 
 The public action algebra is deliberately small:
 
-- `spawn-batch` — execute exact engine-issued Agent requests;
+- `spawn-batch` — execute exact engine-issued Agent requests, each `task` passed exactly as printed: under a Claude Code or Pi parent a licensed request's one-line `LOOM_REVIEW_REQUEST: <request-id>`, which the spawn boundary expands, else the full issued text; the parent never retypes or rebuilds it;
 - `await-user` — obtain one explicit decision;
 - `blocked` — stop with typed diagnostics;
 - `done` — report an authoritative completion receipt.

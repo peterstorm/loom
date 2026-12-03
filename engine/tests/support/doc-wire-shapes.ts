@@ -20,6 +20,7 @@ import { parseImplementationBriefRequest } from "../../src/core/implementation-b
 import { CODEBASE_FIT_CRITERION, PANEL_LENSES, PRIMARY_AXES, candidateFilename, parseJudgeVerdict } from "../../src/core/panel-contract";
 import { parseArchitecturePanelJournal, reduceArchitectureProgram, startArchitectureDispatchProgram } from "../../src/core/panel-program";
 import { REVIEW_LENSES, parseRefutationVerdict, parseWaveFindingId } from "../../src/core/review-panel";
+import { parseReviewRequestMarker } from "../../src/core/review-request-marker";
 import { parseSecurityAuditStart } from "../../src/core/security-audit-start";
 import { canonicalCoverageId, isWireRecord } from "../../src/core/security-audit-contract";
 import { parseCoverageSeeds, parseCriticResult, parseHunterResult } from "../../src/core/security-coverage";
@@ -85,6 +86,14 @@ const requireRecord = (raw: unknown, parse: (record: Readonly<Record<string, unk
 
 const entriesOf = (raw: unknown): readonly Readonly<Record<string, unknown>>[] =>
   isJsonArray(raw) ? raw.filter(isWireRecord) : [];
+
+/** A text shape: admitted when its spawn-marker parser answers `admitted`; any other answer is reported whole. */
+const textMarker = <P extends Readonly<{ kind: string }>>(parse: (text: string) => P, admitted: P["kind"]) =>
+  (raw: unknown): WireParse => {
+    if (typeof raw !== "string") return refused("the example is not text");
+    const parsed = parse(raw);
+    return parsed.kind === admitted ? ADMITTED : refused(JSON.stringify(parsed));
+  };
 
 // --- Surrounding authority, from the suite's fixtures ---
 
@@ -205,11 +214,7 @@ export const WIRE_SHAPES: Readonly<Record<WireShapeId, WireShape>> = {
   "implementation-brief-request": {
     format: "text",
     placeholders: NO_PLACEHOLDERS,
-    parse: (raw) => {
-      if (typeof raw !== "string") return refused("the example is not text");
-      const parsed = parseImplementationBriefRequest(raw);
-      return parsed.kind === "request" ? ADMITTED : refused(JSON.stringify(parsed));
-    },
+    parse: textMarker(parseImplementationBriefRequest, "request"),
   },
   "judge-verdict": {
     format: "json",
@@ -253,6 +258,11 @@ export const WIRE_SHAPES: Readonly<Record<WireShapeId, WireShape>> = {
       const input = parseRemediationStartInput(raw);
       return input.ok ? parseAccounting(input.value.defectFamily) : settle(input);
     },
+  },
+  "review-request-marker": {
+    format: "text",
+    placeholders: NO_PLACEHOLDERS,
+    parse: textMarker(parseReviewRequestMarker, "marker"),
   },
   "security-audit-start": {
     format: "json",

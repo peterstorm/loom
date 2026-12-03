@@ -4,10 +4,11 @@
  * must round-trip, must be the only characters the codec reads as tags, and
  * must never be shell syntax: a tag inside a word keeps the word one word and
  * the line one segment. A literal part never holds a tag character: `wordParts`
- * is its only minter, a part forged elsewhere is refused where it would become
- * guard text, and text from outside the codec (the command line, an operator's
- * LOOM_SUBAGENT_DIR) is read by `wordParts`, which reads a tag character as its
- * tag and so never widens a verdict.
+ * is its only minter, and a part forged elsewhere is refused where it would
+ * become guard text. Text from outside the codec (the command line, an
+ * operator's LOOM_SUBAGENT_DIR) is read through `literalText` first, so it can
+ * never spell a tag (loom#314, ADR-0125), and a refusal shows each tag as its
+ * glyph (`displayText`).
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -25,15 +26,22 @@ import {
 } from "../../src/core/shell-match-views";
 import { scanSubstitutions, substitutionOutput } from "../../src/core/shell-substitution";
 import {
+  displayFields,
+  displayText,
   holdsAnyTag,
   holdsRuntimeTag,
   KNOWN_WORD_PART,
+  literalFields,
+  literalText as readOutsideText,
   OPAQUE_PART,
   renderWordParts,
   tagAt,
   tagMeaning,
   tagMeaningAt,
   wordParts,
+  type DisplayText,
+  type GuardText,
+  type LiteralText,
   type TagMeaning,
   type TagPart,
   type WordPart,
@@ -59,6 +67,18 @@ const MEANING_OF_TAG: Readonly<Record<WordTag, TagMeaning>> = {
   opaque: { standsIn: true, leadingDot: true, runtime: true, splices: true },
   "known-word": { standsIn: false, leadingDot: false, runtime: false, splices: false },
 };
+/** The glyph a refusal shows each tag as, an independent oracle in the same way (ADR-0125). */
+const GLYPH_OF_TAG: Readonly<Record<WordTag, string>> = { opaque: "∗", "known-word": "≡" };
+
+/** The block of code units the codec reserves for tags (ADR-0125), and what outside text reads each as. */
+const RESERVED_FIRST = 0xfdd0;
+const RESERVED_LAST = 0xfdef;
+const REPLACEMENT = "\uFFFD";
+const RESERVED_UNITS: readonly string[] = Array.from(
+  { length: RESERVED_LAST - RESERVED_FIRST + 1 },
+  (_, index) => String.fromCharCode(RESERVED_FIRST + index),
+);
+
 const TAGS = Object.keys(PART_OF_TAG) as readonly WordTag[];
 const tagText = (tag: WordTag): string => renderWordParts([PART_OF_TAG[tag]]);
 const OPAQUE = tagText("opaque");
@@ -75,9 +95,13 @@ const literal = (text: string): WordPart => {
 /** Text holding no tag character. */
 const literalText = fc.string({ unit: "binary", maxLength: 12 }).filter((text) => !holdsAnyTag(text));
 
-/** Any text, tag characters included: what the command line or the environment may hold. */
+/** Any text, tag characters, other reserved code units, the tags' glyphs and
+ *  lone surrogates included: what the command line or the environment may hold. */
 const anyText = fc
-  .array(fc.oneof(fc.string({ unit: "binary", minLength: 1, maxLength: 1 }), fc.constantFrom(OPAQUE, KNOWN)), { maxLength: 12 })
+  .array(fc.oneof(
+    fc.string({ unit: "binary", minLength: 1, maxLength: 1 }),
+    fc.constantFrom(OPAQUE, KNOWN, ...RESERVED_UNITS, "∗", "≡", "\uDC00", "\uD83D"),
+  ), { maxLength: 12 })
   .map((characters) => characters.join(""));
 
 const parts = fc.array(
@@ -149,6 +173,141 @@ describe("word parts codec", () => {
   });
 });
 
+/**
+ * loom#314 (ADR-0125): no text from outside the codec can spell a tag. Each
+ * tag is a code unit of the reserved noncharacter block, outside text enters
+ * guard text only through `literalText`, which reads every code unit of that
+ * block as U+FFFD, and a refusal shows each tag as its glyph.
+ */
+describe("outside text can never spell a tag", () => {
+  it.each(TAGS)("gives the %s tag a code unit from the reserved block, never its glyph", (tag) => {
+    const code = tagText(tag).charCodeAt(0);
+    expect(code).toBeGreaterThanOrEqual(RESERVED_FIRST);
+    expect(code).toBeLessThanOrEqual(RESERVED_LAST);
+    expect(tagText(tag)).not.toBe(GLYPH_OF_TAG[tag]);
+    expect(tagAt(GLYPH_OF_TAG[tag])).toBeNull();
+  });
+
+  it("reads outside text with no tag in it, whatever it held", () => {
+    fc.assert(fc.property(anyText, (text) => {
+      const read = readOutsideText(text);
+      expect(holdsAnyTag(read)).toBe(false);
+      expect(wordParts(read).every((part) => part.kind === "literal")).toBe(true);
+    }));
+  });
+
+  it("reads each reserved code unit as U+FFFD and keeps every other code unit, position for position", () => {
+    fc.assert(fc.property(anyText, (text) => {
+      const read = readOutsideText(text);
+      expect(read).toHaveLength(text.length);
+      for (let index = 0; index < text.length; index++) {
+        const unit = text[index] as string;
+        expect(read[index]).toBe(RESERVED_UNITS.includes(unit) ? REPLACEMENT : unit);
+      }
+    }));
+  });
+
+  it("is idempotent", () => {
+    fc.assert(fc.property(anyText, (text) => {
+      expect(readOutsideText(readOutsideText(text))).toBe(readOutsideText(text));
+    }));
+  });
+
+  it("keeps the glyphs a refusal shows: a typed `∗` or `≡` is the literal character it is", () => {
+    expect(readOutsideText("rm -rf .claude/stat∗ ≡")).toBe("rm -rf .claude/stat∗ ≡");
+    expect(holdsAnyTag("∗≡")).toBe(false);
+  });
+
+  it.each(TAGS)("shows the %s tag as its glyph", (tag) => {
+    expect(displayText(tagText(tag))).toBe(GLYPH_OF_TAG[tag]);
+    expect(displayText(`rm a${tagText(tag)}/b`)).toBe(`rm a${GLYPH_OF_TAG[tag]}/b`);
+  });
+
+  it("shows every character but a tag as it is", () => {
+    fc.assert(fc.property(anyText, (text) => {
+      const read = readOutsideText(text);
+      expect(displayText(read)).toBe(read);
+      const shown = displayText(renderWordParts(wordParts(text)));
+      expect(holdsAnyTag(shown)).toBe(false);
+    }));
+  });
+});
+
+/** Every string a structure holds: its fields, items, set entries and map keys and values. */
+const textsIn = (value: unknown): readonly string[] => {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(textsIn);
+  if (value instanceof Set) return [...value].flatMap(textsIn);
+  if (value instanceof Map) return [...value].flatMap(([key, item]) => [...textsIn(key), ...textsIn(item)]);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(textsIn);
+  return [];
+};
+
+/** A structure of the shapes a context or a refusal is made of, any text in any leaf. */
+const structure = fc.object({
+  key: fc.stringMatching(/^[a-z]{1,6}$/),
+  values: [anyText, fc.integer(), fc.boolean(), fc.constant(null)],
+  maxDepth: 3,
+  withSet: true,
+  withMap: true,
+});
+
+/**
+ * ADR-0125: a structure of outside text (the subagent context, the guarded
+ * locations) is read by one walk over every text it holds, and a decision is
+ * shown by one walk over every text it holds. A field added to the structure
+ * is walked with the rest: no caller lists the fields.
+ */
+describe("one walk reads or shows every text of a structure", () => {
+  it("reads a structure with no reserved code unit left anywhere in it", () => {
+    fc.assert(fc.property(structure, (value) => {
+      for (const text of textsIn(literalFields(value))) expect(text).not.toMatch(/[\uFDD0-\uFDEF]/);
+    }));
+  });
+
+  it("is idempotent, and leaves a structure already read as it is", () => {
+    fc.assert(fc.property(structure, (value) => {
+      const read = literalFields(value);
+      expect(literalFields(read)).toEqual(read);
+    }));
+  });
+
+  it("reads what a function of the structure returns, and passes its arguments as they are", () => {
+    const read = literalFields({ echo: (path: string) => `${path}\uFDD0`, nested: { name: () => "a\uFDD1" } });
+    expect(read.echo("/p/")).toBe("/p/\uFFFD");
+    expect(read.nested.name()).toBe("a\uFFFD");
+  });
+
+  it("shows a structure with every tag as its glyph and no reserved code unit left", () => {
+    fc.assert(fc.property(structure, (value) => {
+      for (const text of textsIn(displayFields(value))) expect(text).not.toMatch(/[\uFDD0-\uFDEF]/);
+    }));
+    expect(displayFields({ segment: `rm ${OPAQUE}`, path: [KNOWN], none: null })).toEqual({ segment: "rm ∗", path: ["≡"], none: null });
+  });
+
+  it("shows a structure read from outside text exactly as it is", () => {
+    fc.assert(fc.property(structure, (value) => {
+      const read = literalFields(value);
+      expect(displayFields(read)).toEqual(read);
+    }));
+  });
+
+  it("mints each brand only through its own parse", () => {
+    const judged = (text: LiteralText): string => text;
+    const guard = (text: GuardText): string => text;
+    const shown = (text: DisplayText): string => text;
+    // @ts-expect-error — a plain string is outside text until it is read
+    expect(judged("rm -rf x")).toBe("rm -rf x");
+    // @ts-expect-error — display text is never judged again
+    expect(guard(displayText(renderWordParts([OPAQUE_PART])))).toBe("∗");
+    // @ts-expect-error — guard text is shown only once displayed
+    expect(shown(renderWordParts([KNOWN_WORD_PART]))).toBe(KNOWN);
+    expect(guard(readOutsideText("x"))).toBe("x");
+    expect(guard(renderWordParts([OPAQUE_PART]))).toBe(OPAQUE);
+    expect(shown(displayText(OPAQUE))).toBe("∗");
+  });
+});
+
 describe("a literal part never holds a tag character", () => {
   it("every literal part the reader mints holds no tag character and is never empty", () => {
     fc.assert(fc.property(anyText, (text) => {
@@ -174,18 +333,18 @@ describe("a literal part never holds a tag character", () => {
 
 /**
  * LOOM_SUBAGENT_DIR is operator input, and the state guard's protected
- * placeholder spells it. The placeholder reads it with `wordParts`, so a tag
- * character in it reads as its tag, exactly as the same character typed on the
- * command line does: an opaque tag is unknown text, matched like `*`, and a
- * known-word tag is a static character outside the literal class. Either way
- * the verdict is never wider than the guard gives the same directory spelled
- * with a neutral character in place of the tag.
+ * placeholder spells it. The guard reads it as it reads the command line,
+ * through `literalText` (ADR-0125): a reserved code unit in it is U+FFFD and a
+ * glyph is the literal character it is, so the placeholder is one literal part
+ * and the output tag, and every verdict is exactly the one the same directory
+ * gets spelled with a neutral character instead.
  */
-describe("a tag character in the operator's subagent dir never widens a verdict", () => {
+describe("the operator's subagent dir can never spell a tag", () => {
   const locationsWith = (subagentDir: string): GuardedLocations =>
     Object.freeze({ stateDirs: Object.freeze([".claude/state", ".loom"]), subagentDir, machinesDir: "/opt/loom/machines" });
-  const NEUTRAL = "é";
-  const DIRS = TAGS.flatMap((tag) => [`/tmp/claude${tagText(tag)}subagents`, `/tmp/${tagText(tag)}`, `/tmp/sub/x${tagText(tag)}`]);
+  /** A dir is judged as outside text reads it: a reserved code unit is U+FFFD, a glyph is itself. */
+  const DIRS = [...TAGS.map(tagText), ...TAGS.map((tag) => GLYPH_OF_TAG[tag])]
+    .flatMap((character) => [`/tmp/claude${character}subagents`, `/tmp/${character}`, `/tmp/sub/x${character}`]);
   const COMMANDS: readonly ((dir: string) => string)[] = [
     (dir) => `rm -rf $(echo ${dir})/x`,
     (dir) => `echo x > "$(printf %s ${dir})/.active"`,
@@ -196,22 +355,33 @@ describe("a tag character in the operator's subagent dir never widens a verdict"
     (dir) => `echo $(cat ${dir}/x)`,
     (dir) => `ls $(dirname ${dir})`,
   ];
-  const neutral = (text: string): string => [...text].map((character) => (tagAt(character) === null ? character : NEUTRAL)).join("");
+  /** The dir with each glyph a neutral character outside the literal class, and each reserved code unit U+FFFD. */
+  const NEUTRAL_OF_GLYPH: readonly (readonly [string, string])[] = [["∗", "ö"], ["≡", "é"]];
+  const neutral = (text: string): string =>
+    NEUTRAL_OF_GLYPH.reduce<string>((spelled, [glyph, plain]) => spelled.split(glyph).join(plain), readOutsideText(text));
+  const glyphsOf = (text: string): string =>
+    NEUTRAL_OF_GLYPH.reduce<string>((spelled, [glyph, plain]) => spelled.split(plain).join(glyph), text);
 
-  it.each(DIRS)("the protected placeholder for %j spells the dir's bytes and keeps its protected class", (dir) => {
-    const scope = guardScope(locationsWith(dir));
+  it("builds a scope only from locations read as outside text", () => {
+    // @ts-expect-error — configured locations are outside text: a scope takes them read (`literalFields`)
+    expect(guardScope(locationsWith("/tmp/x")).protectedDir("/tmp/x/a")).toBe(true);
+  });
+
+  it.each(DIRS)("the protected placeholder for %j spells the dir as outside text reads it, and keeps its protected class", (dir) => {
+    const scope = guardScope(literalFields(locationsWith(dir)));
     for (const output of [OPAQUE_PART, KNOWN_WORD_PART]) {
       const placeholder = renderWordParts(scope.protectedPlaceholder(output));
-      expect(placeholder).toBe(`${dir}/${renderWordParts([output])}`);
+      expect(placeholder).toBe(`${readOutsideText(dir)}/${renderWordParts([output])}`);
+      expect(wordParts(placeholder).filter((part) => part.kind !== "literal")).toEqual([output]);
       expect(scope.protectedDir(placeholder)).toBe(true);
     }
   });
 
-  it.each(DIRS)("every command judged under %j is blocked wherever its neutral spelling is", (dir) => {
+  it.each(DIRS)("every command judged under %j gets exactly the decision of its neutral spelling", (dir) => {
     for (const command of COMMANDS) {
-      const spelled = guardStateFileDecision(command(dir), locationsWith(dir)).kind;
-      const respelled = guardStateFileDecision(command(neutral(dir)), locationsWith(neutral(dir))).kind;
-      if (respelled === "block") expect(spelled, command(dir)).toBe("block");
+      const spelled = guardStateFileDecision(command(dir), locationsWith(dir));
+      const respelled = guardStateFileDecision(command(neutral(dir)), locationsWith(neutral(dir)));
+      expect(JSON.stringify(spelled), command(dir)).toBe(glyphsOf(JSON.stringify(respelled)));
     }
   });
 

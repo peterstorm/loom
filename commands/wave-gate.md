@@ -67,8 +67,11 @@ reviewed in full and a `wave-gate-narrowing-widened` JSON line names it.
 
 Execute only the one typed action returned by `start`, `resume`, or `decide`:
 
-- `spawn-batch`: spawn every exact request, preserving its model, required
-  Skill, task text, context reference, and `LOOM_REQUEST_ID`. Claude may send
+- `spawn-batch`: spawn every exact request as
+  [`/review-pr` step 4](review-pr.md#4-execute-returned-actions) says, its
+  printed `task` passed whole and never retyped. The Wave's own exception: a
+  spec-check retry is printed in full even under Claude Code or Pi, because
+  its diagnostic cannot be re-read at the spawn. Claude may send
   the semantic batch in one message. Pi's native subagent transport accepts at
   most eight requests per call, so partition larger batches into ordered
   chunks of at most eight without changing, dropping, or duplicating any
