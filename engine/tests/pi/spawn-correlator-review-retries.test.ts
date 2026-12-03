@@ -33,7 +33,8 @@ import { deriveWaveAttemptTwo } from "../../src/handlers/helpers/programs/wave-r
 import { captureHarnessResult, RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
 import { createRunDirectory, openRegisteredRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { parseTaskGraph } from "../../src/state-manager";
-import { recordPiSpawnCorrelators } from "../../../pi/review-run-authority";
+import { expandPiReviewRequest, recordPiSpawnCorrelators } from "../../../pi/review-run-authority";
+import { renderReviewRequestMarker } from "../../src/core/review-request-marker";
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { withEnvOverlay } from "../fixtures/env-overlay";
@@ -89,6 +90,17 @@ async function dispatch(staged: IssuedRetry, task: string, call: string): Promis
   await withEnvOverlay({ ...CLAUDE_PARENT, [RUNS_ROOT_ENV]: staged.handle.identity.runsRoot, [RUN_DIR_ENV]: staged.handle.runDirectory },
     () => recordPiSpawnCorrelators([admitted], [piSpawnRosterId(call, 0, staged.request.role)], `session-${call}`, rawInput, IGNORE_ATTEMPT_CLAIMS));
   return rawInput.task;
+}
+
+/** The text Pi's spawn preparation expands the retry's `LOOM_REVIEW_REQUEST`
+ *  marker to (loom#258), resolved through the explicit run as `dispatch` is. */
+async function expandedMarker(staged: IssuedRetry): Promise<string> {
+  const expansion = await withEnvOverlay(
+    { ...CLAUDE_PARENT, [RUNS_ROOT_ENV]: staged.handle.identity.runsRoot, [RUN_DIR_ENV]: staged.handle.runDirectory },
+    () => expandPiReviewRequest("session-marker", renderReviewRequestMarker(staged.request.requestId), staged.request.role),
+  );
+  if (expansion.kind !== "expanded") throw new Error(`the retry's marker did not expand: ${JSON.stringify(expansion)}`);
+  return expansion.task;
 }
 
 /** The refusal a dispatch raised, after proving it left no correlator. */
@@ -155,6 +167,16 @@ describe("Pi dispatches a standalone reviewer retry only against its journaled r
     expect(journaled.length).toBeGreaterThan(0);
 
     expect(await dispatch(staged, staged.task, "call-standalone-retry")).toBe(staged.task);
+  }, 60_000);
+
+  it("expands the retry's marker to the issued text, journal-backed appendix included, which Pi dispatches verbatim", async () => {
+    const staged = await journaledRetry();
+
+    const expanded = await expandedMarker(staged);
+
+    expect(expanded).toBe(staged.task);
+    expect(expanded).toContain(UNOBSERVED);
+    expect(await dispatch(staged, expanded, "call-standalone-marker")).toBe(staged.task);
   }, 60_000);
 
   it("refuses an attempt-2 retry the run holds no rejection record for, naming both records it read", async () => {
@@ -239,6 +261,16 @@ describe("Pi dispatches a Wave reviewer retry only against its frozen retry pack
     expect(staged.task).toContain(REASON);
 
     expect(await dispatch(staged, staged.task, "call-wave-retry")).toBe(staged.task);
+  }, 60_000);
+
+  it("expands the retry's marker to the issued text, packet-backed appendix included, which Pi dispatches verbatim", async () => {
+    const { staged } = await waveRetry("run.wave-retry-marker", REASON);
+
+    const expanded = await expandedMarker(staged);
+
+    expect(expanded).toBe(staged.task);
+    expect(expanded).toContain(REASON);
+    expect(await dispatch(staged, expanded, "call-wave-marker")).toBe(staged.task);
   }, 60_000);
 
   it("refuses an attempt-2 retry whose packet carries no rejection section", async () => {

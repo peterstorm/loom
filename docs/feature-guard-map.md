@@ -59,10 +59,10 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 666 src files / ~183.7k lines TS; `engine/tests/` holds 1035 TS files / ~286.0k lines (fixtures and helpers included), of which 901 test files are executed (877 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 41 modules / 14.4k lines | — |
+| `engine/` | The engine: 666 src files / ~183.8k lines TS; `engine/tests/` holds 1041 TS files / ~287.0k lines (fixtures and helpers included), of which 906 test files are executed (882 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
-| `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
+| `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
 | `docs/` | 151 docs incl. **122 ADRs** (index test-enforced) | — |
@@ -1048,8 +1048,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **901 executed test files / ~286.0k lines** — 877 under `engine/tests/` (1035 TS files there
-  including fixtures and helpers; core 353 test files, handlers 200, pi 53,
+- **906 executed test files / ~287.0k lines** — 882 under `engine/tests/` (1041 TS files there
+  including fixtures and helpers; core 354 test files, handlers 200, pi 57,
   linter 47, orchestration 41, utils 34, machine 32, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1550,8 +1550,9 @@ task-addition-operations, and the rest of the whitelisted-helper surface
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 751 ln); spawn machinery (spawn-{claims,
-claim-shell, graph, lifecycle, preparation, reservation}, reserved-{slot,results},
+extension.ts (registration shell, 755 ln); spawn machinery (spawn-{claims,
+claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
+reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission
 machinery (emission-{tool,readiness,readiness-gate,readiness-protocol,
 readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); capability machinery
@@ -1559,7 +1560,10 @@ readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); capability machi
 (evidence-recorder — child → parent ledger under its grant's epoch; red-then-green-feedback —
 the in-flight I6 refusal and notice for the attempt the grant names, ADR-0124); review machinery
 (review-capture, review-run-authority, trusted-review-witness); adapters
-(implementation-brief-expansion, rules-gate — twin of the Claude hook over one core,
+(review-request-expansion and implementation-brief-expansion — spawn preparation expands
+both markers, in that order, in one all-or-nothing stage (spawn-marker-expansion) before
+admission, over the one Spawn Mode the admission parses;
+rules-gate — twin of the Claude hook over one core,
 lint-coverage — twin over one shell, ask-user-question, resources, session-model-env,
 tool-input, transcript-adapter — the one Pi transcript projection: messages →
 `HarnessToolCall`s paired with results through core/harness-tool-call's Pi vocabulary,

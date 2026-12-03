@@ -30,63 +30,32 @@
 import { resolve } from "node:path";
 import { locateDeclaredTaskGraph, pathExistsFailClosed, type TaskGraphLocationRefusal } from "../engine/src/config";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
-
-/** The raw batch entries, whichever spawn shape the caller used (`tasks`,
- *  `chain`, or a bare single entry). `null` = the input is too malformed to
- *  address entries at all; the admission's parse refuses those batches, so
- *  the observation answers with the runtime polarity instead of guessing.
- *  Shared with `pi/tool-input.ts`'s `piSpawnItem` so the batch-shape read
- *  lives in exactly one place. */
-export function spawnBatchEntries(raw: unknown): readonly unknown[] | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const input = raw as Record<string, unknown>;
-  if (Array.isArray(input.tasks)) return input.tasks;
-  if (Array.isArray(input.chain)) return input.chain;
-  return [input];
-}
-
-/** The raw batch entry at `index`, or `null` when the input cannot address
- *  one. Returned by reference: callers such as `replacePiSpawnTask` write its
- *  `task` field in place. */
-export function spawnEntryAt(raw: unknown, index: number): Record<string, unknown> | null {
-  const entries = spawnBatchEntries(raw);
-  if (entries === null) return null;
-  const entry = entries[index];
-  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
-  return entry as Record<string, unknown>;
-}
+import { selectPiSpawnMode } from "../engine/src/core/pi-spawn-input";
+import { isRecord } from "../engine/src/core/plain-record";
 
 /** One batch's per-item spawn cwds, resolved against the parent cwd with the
- *  same precedence `piSpawnCwd` applies (item cwd → batch cwd → parent cwd).
- *  `unresolved` means the raw input is malformed; the admission blocks those
- *  batches, so the runtime graph polarity applies and nothing is gated that
- *  the admission would not already have refused. A non-string `defaultCwd` is
- *  a malformed CALL (a harness context that omits cwd), not a malformed
- *  batch: resolve() would crash on the undefined parent instead of answering,
- *  so the runtime graph polarity applies there too — the admission's parse
- *  still refuses malformed batches, so nothing is gated that the admission
- *  would refuse. */
+ *  same precedence `piSpawnCwd` applies (item cwd → batch cwd → parent cwd),
+ *  over the entries of the batch's selected mode (`selectPiSpawnMode`), so
+ *  the observation reads exactly the items Pi dispatches. `unresolved` means
+ *  the input is not an object, populates no mode or several, or holds an
+ *  entry that is not a record; the admission's parse refuses those batches,
+ *  so the runtime graph polarity applies and nothing is gated that the
+ *  admission would not already have refused. A non-string `defaultCwd` is a
+ *  malformed CALL (a harness context that omits cwd), not a malformed batch:
+ *  resolve() would crash on the undefined parent instead of answering, so the
+ *  runtime graph polarity applies there too. */
 export type SpawnBatchCwds =
   | Readonly<{ kind: "resolved"; cwds: readonly string[] }>
   | Readonly<{ kind: "unresolved" }>;
 
 export function extractSpawnBatchCwds(raw: unknown, defaultCwd?: string): SpawnBatchCwds {
-  const entries = spawnBatchEntries(raw);
-  // A non-string defaultCwd is a malformed CALL (a harness context that omits
-  // cwd), not a malformed batch: resolve() would crash on the undefined parent
-  // instead of answering. The runtime graph polarity applies per the module
-  // contract — the admission's parse still refuses malformed batches, so
-  // nothing is gated that the admission would refuse.
-  if (entries === null || typeof defaultCwd !== "string") return Object.freeze({ kind: "unresolved" });
-  const input = raw as Record<string, unknown>;
-  const batchCwd = typeof input.cwd === "string" ? input.cwd : undefined;
+  const mode = selectPiSpawnMode(raw);
+  if (mode === null || typeof defaultCwd !== "string") return Object.freeze({ kind: "unresolved" });
+  const batchCwd = typeof mode.input.cwd === "string" ? mode.input.cwd : undefined;
   const cwds: string[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-      return Object.freeze({ kind: "unresolved" });
-    }
-    const item = entry as Record<string, unknown>;
-    const cwd = typeof item.cwd === "string" ? item.cwd : batchCwd ?? defaultCwd;
+  for (const { value: entry } of mode.entries) {
+    if (!isRecord(entry)) return Object.freeze({ kind: "unresolved" });
+    const cwd = typeof entry.cwd === "string" ? entry.cwd : batchCwd ?? defaultCwd;
     cwds.push(resolve(defaultCwd, cwd));
   }
   return Object.freeze({ kind: "resolved", cwds: Object.freeze(cwds) });

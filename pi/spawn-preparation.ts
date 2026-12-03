@@ -9,24 +9,35 @@
  *    may run before it. A refused observation (diverging authorities, a
  *    declared cwd that cannot be resolved, a repository Git cannot observe)
  *    refuses the whole batch.
- * 2. **Expand** implementation brief markers against the observed graph and
- *    write the rendered briefs into the live payload, so every later gate
- *    judges exactly the bytes the child receives. A batch whose marker cannot
- *    be rendered is refused whole, with no rewrite applied.
+ * 2. **Expand** the batch's markers in the marker-expansion stage
+ *    (`expandSpawnMarkers`): review request markers first, then
+ *    implementation brief markers against the observed graph (loom#258: the
+ *    two triages are disjoint, so a batch may carry both). The stage decides
+ *    every marker before any is written, so a batch with one refused marker is
+ *    refused whole with no rewrite applied; then this shell writes every
+ *    rewrite into the live payload at the entry address the stage's selection
+ *    minted, so every later gate (skill, phase, template, issued-request
+ *    authentication, correlator and dispatch proof) judges exactly the bytes
+ *    the child receives.
  * 3. **Admit** the expanded payload under the observed graph authority,
  *    telling the admission which items carry an engine-rendered brief.
  *
  * Every effect is a port, so tests drive the ordering with plain fakes. The
  * pipeline names the guard that was executing for every outcome, including a
- * crash in a port: the shell reports that guard and fails closed.
+ * crash in a port: the shell reports that guard and fails closed. A marker
+ * outcome, a failed rewrite among them, is attributed to the guard of the
+ * expander that owns the marker.
  */
 
 import type { SpawnAdmission, SpawnGuardName } from "../engine/src/core/spawn-admission";
 import type { ImplementationBrief, ImplementationBriefRequest } from "../engine/src/core/implementation-brief";
 import type { DomainResult } from "../engine/src/core/orchestration-contract";
+import type { PiSpawnEntryAddress } from "../engine/src/core/pi-spawn-input";
 import { match } from "ts-pattern";
 import { expandImplementationBriefMarkers } from "./implementation-brief-expansion";
+import { expandReviewRequestMarkers, type ExpandReviewRequest } from "./review-request-expansion";
 import type { SpawnBatchGraphObservation } from "./spawn-graph";
+import { expandSpawnMarkers, type MarkerExpander } from "./spawn-marker-expansion";
 
 /** The task-graph authority one batch is admitted and dispatched against.
  *  `spawnGraphPath` is non-null exactly when the spawn's declared cwd, not
@@ -38,7 +49,9 @@ export type SpawnBatchGraphAuthority = Readonly<{
   spawnGraphPath: string | null;
 }>;
 
-export type SpawnPreparationGuard = SpawnGuardName | "implementation-brief-expansion";
+type MarkerGuard = "review-request-expansion" | "implementation-brief-expansion";
+
+export type SpawnPreparationGuard = SpawnGuardName | MarkerGuard;
 
 export type SpawnPreparationPorts = Readonly<{
   /** Which graph authority the batch's declared cwds resolve to. */
@@ -46,10 +59,13 @@ export type SpawnPreparationPorts = Readonly<{
   /** The orchestrator runtime's own graph, used when no spawn graph governs.
    *  The path is read lazily: a spawn-governed batch never resolves it. */
   runtimeGraph: Readonly<{ active: boolean; path: () => string }>;
+  /** Expand one item's review request marker from the run that issued it. */
+  expandReviewRequest: ExpandReviewRequest;
   /** Render the implementation brief a marker requests against the governing graph. */
   renderBrief: (graphPath: string, request: ImplementationBriefRequest) => DomainResult<ImplementationBrief, string>;
-  /** Write one rendered brief into the live spawn payload at `slot`. */
-  rewriteTask: (slot: number, task: string) => void;
+  /** Write one expanded task into the live spawn payload at the entry
+   *  `address` names (`writePiSpawnTask`). */
+  rewriteTask: (address: PiSpawnEntryAddress, task: string) => void;
   /** Run the Spawn Admission core over the expanded payload. Admission ports
    *  that perform I/O call `enterGuard` first, so a crash names its gate.
    *  `engineBriefs` holds the exact briefs step 2 wrote into the payload: an
@@ -73,7 +89,19 @@ export type SpawnPreparation =
     }>
   | Readonly<{ kind: "crashed"; guard: SpawnPreparationGuard; cause: unknown }>;
 
-export function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts): SpawnPreparation {
+/** The batch's marker kinds, in expansion order. */
+const markerExpanders = (
+  ports: SpawnPreparationPorts,
+  graph: SpawnBatchGraphAuthority,
+): readonly MarkerExpander<MarkerGuard>[] => [
+  { guard: "review-request-expansion", expand: (mode) => expandReviewRequestMarkers(mode, ports.expandReviewRequest) },
+  {
+    guard: "implementation-brief-expansion",
+    expand: (mode) => expandImplementationBriefMarkers(mode, (request) => ports.renderBrief(graph.path, request)),
+  },
+];
+
+export async function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts): Promise<SpawnPreparation> {
   let guard: SpawnPreparationGuard = "parse-pi-subagent-batch";
   try {
     const observed = ports.observeGraph(input);
@@ -88,12 +116,27 @@ export function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts):
       spawnGraphPath,
     });
 
+    const markers = await expandSpawnMarkers(input, markerExpanders(ports, graph));
+    if (!markers.ok) {
+      return match(markers)
+        .with({ kind: "refused" }, ({ guard: refusing, reason }): SpawnPreparation =>
+          Object.freeze({ kind: "block", guard: refusing, reason }))
+        .with({ kind: "crashed" }, ({ guard: crashing, cause }): SpawnPreparation =>
+          Object.freeze({ kind: "crashed", guard: crashing, cause }))
+        .exhaustive();
+    }
+    for (const rewrite of markers.rewrites) {
+      guard = rewrite.guard;
+      ports.rewriteTask(rewrite.address, rewrite.task);
+    }
+    // Admission work before its first I/O port stamps a gate (the shell's
+    // routing-context read) is attributed to the last marker kind, as it was
+    // before the marker kinds shared one stage.
     guard = "implementation-brief-expansion";
-    const briefs = expandImplementationBriefMarkers(input, (request) => ports.renderBrief(graph.path, request));
-    if (!briefs.ok) return Object.freeze({ kind: "block", guard, reason: briefs.reason });
-    for (const { slot, prompt } of briefs.rewrites) ports.rewriteTask(slot, prompt);
 
-    const engineBriefs: ReadonlySet<string> = new Set(briefs.rewrites.map(({ prompt }) => prompt));
+    const engineBriefs: ReadonlySet<string> = new Set(
+      markers.rewrites.filter((rewrite) => rewrite.guard === "implementation-brief-expansion").map(({ task }) => task),
+    );
     const admission = ports.admit(input, graph, (entered) => { guard = entered; }, engineBriefs);
     if (admission.kind === "block") {
       return Object.freeze({ kind: "block", guard: admission.guard, reason: admission.reason });

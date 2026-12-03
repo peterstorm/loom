@@ -14,6 +14,7 @@ import { type StandaloneDispositionPublicationReference } from "../../../../src/
 import { parseStandaloneDispositionStartBytes, standaloneDispositionReceipt } from "../../../../src/core/standalone-disposition-machine";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
 import { value } from "../../../fixtures/parse-result";
+import { currentPiSession, freshPiSession, piDispatchedSpawnBatch, type PiSession } from "../../../fixtures/pi-dispatched-request";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import type { StandaloneDispositionRecord } from "../../../../src/core/standalone-lineage-contract";
 type Action = Readonly<{ kind: string; requests: readonly { authority: AgentRequestAuthority }[];
@@ -66,18 +67,28 @@ async function invoke(root: string, args: readonly string[], input = "", skew = 
     child.stdin.end(input);
   });
 }
-async function command(root: string, args: readonly string[], raw = "", parent: FacadeParent = "pi") {
-  const result = await invoke(root, args, raw, false, parent);
+/** A CLI child's result, asserted to have exited 0. */
+async function succeeded<R extends { code: number | null; stderr: string }>(child: Promise<R>): Promise<R> {
+  const result = await child;
   expect(result.code, result.stderr).toBe(0);
+  return result;
+}
+async function command(root: string, args: readonly string[], raw = "", parent: FacadeParent = "pi") {
+  const result = await succeeded(invoke(root, args, raw, false, parent));
   return JSON.parse(result.stdout) as Action;
 }
 const flags = (root: string, run: string) => ["--runs-root", join(root, "runs"), "--run", run];
 /** The source standalone review, issued and submitted by CLI children under
  *  `parent`: the route-agnostic disposition control runs one source from each
  *  parent harness, so one is extraction-only and the other emits. */
-async function sourceFixture(root: string, parent: FacadeParent = "pi") {
-  const initial = await command(root, ["start", "standalone-review", ...flags(root, "source")],
-    JSON.stringify({ kind: "simplify", files: ["README.md"], dryRun: false }), parent);
+async function sourceFixture(root: string, parent: FacadeParent = "pi", session: PiSession = currentPiSession) {
+  const startArgs = ["start", "standalone-review", ...flags(root, "source")];
+  const startInput = JSON.stringify({ kind: "simplify", files: ["README.md"], dryRun: false });
+  // A Pi parent's requests as its children receive them (loom#258), read
+  // before any is submitted: like Pi, the expansion refuses a captured attempt.
+  const initial = parent === "pi"
+    ? await piDispatchedSpawnBatch(session, (await succeeded(invoke(root, startArgs, startInput, false, parent))).stdout)
+    : await command(root, startArgs, startInput, parent);
   const requests: readonly { authority: AgentRequestAuthority; task?: string }[] = initial.requests;
   for (const [index, { authority }] of requests.entries()) {
     await command(root, ["submit", ...flags(root, "source"), "--request", authority.requestId, "--slot", authority.slotId, "--attempt", "1",
@@ -442,7 +453,7 @@ describe.sequential("admitted standalone advisory publication, correction and re
     const extractionRoot = project();
     const emissionRoot = project();
     const extraction = await sourceFixture(extractionRoot, "claude-code");
-    const emission = await sourceFixture(emissionRoot, "pi");
+    const emission = await sourceFixture(emissionRoot, "pi", freshPiSession(emissionRoot));
 
     // The control is genuinely exercised: the Pi-parented source run issues
     // descriptors and tool-primary instructions, the Claude Code run does not.
