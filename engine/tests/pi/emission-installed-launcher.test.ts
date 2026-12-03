@@ -706,46 +706,59 @@ describe("production parent tool_call to installed launcher readiness barrier", 
 
   it.skipIf(skipWithoutInstalledLauncher)("refuses a child whose checkout moved after its batch was admitted, names the one cause, and leaves the issued request retriable (loom#226)", async () => {
     const installed = await loadInstalledLauncherModules();
-    await withPublishedFixture("t5-parent-checkout-moved", async (fixture) => {
-      const bus = new SynchronousEventBus();
-      installed.port.advertiseSubagentLaunchPort(bus);
-      const admittedAt = engineRevisionOf(captureLoomRuntimeIdentity(repoRoot).revision);
-      const moved = engineRevisionOf(`sha256:${"0".repeat(64)}`);
-      const checkout = { revision: admittedAt };
-      const observeCheckout: PiCheckoutObserver = () => ({ kind: "observed", revision: checkout.revision });
-      const qualified = { count: 0 };
-
-      const toolCallId = "tool-call-parent-checkout-moved";
-      const parent = await invokeIssuedParentSpawn(fixture, bus, toolCallId, qualified, observeCheckout);
-      expect(parent.result).toBeUndefined();
-      // A parallel session merges into the checkout between admission and dispatch.
-      checkout.revision = moved;
-      const refused = await runInstalledChild(installed, bus, fixture, toolCallId, "matching");
-      const headline = `checkout moved: admitted at ${admittedAt}, now ${moved} — /reload and resume`;
-      expect(refused.result.exitCode).toBe(1);
-      expect(refused.result.stderr).toContain(headline);
-      // Refused before spawn: the child never reached its Task prompt.
-      expect(existsSync(refused.log)).toBe(false);
-
-      const response = await deliverParentToolResult(parent.pi, fixture, toolCallId, [refused.result]);
-      expect(response).toMatchObject({ isError: true });
-      const text = JSON.stringify(response);
-      expect(text).toContain(`Loom refused 1 of 1 children of this batch before launch: ${headline}`);
-      expect(text).toContain("adopt-engine-revision");
-      expect(text).not.toContain("absent or unusable");
-      expect(text).not.toContain("terminal capture rejection");
-      expectUncapturedIssuedRequest(fixture);
-
-      // After /reload the same issued request dispatches again, at one revision.
-      checkout.revision = admittedAt;
-      const retryToolCallId = "tool-call-parent-checkout-moved-retry";
-      expect(await invokeExistingParentSpawn(parent.pi, fixture, retryToolCallId)).toBeUndefined();
-      expect(qualified.count).toBe(2);
-      const retry = await runInstalledChild(installed, bus, fixture, retryToolCallId, "matching");
-      expect(retry.result.exitCode).toBe(0);
-      expect(await readFile(retry.log, "utf8")).toBe("emission-task\n");
-      return parent.pi;
-    });
+    // Whether or not Pi hands back the refused child's result, its slot is
+    // refused before launch: the claim its correlator took is withdrawn from
+    // the reservation (loom#258), so the retry is not a duplicate spawn.
+    for (const delivered of ["returned", "absent"] as const) {
+      await withPublishedFixture(`t5-parent-checkout-moved-${delivered}`, async (fixture) => {
+        const bus = new SynchronousEventBus();
+        installed.port.advertiseSubagentLaunchPort(bus);
+        const admittedAt = engineRevisionOf(captureLoomRuntimeIdentity(repoRoot).revision);
+        const moved = engineRevisionOf(`sha256:${"0".repeat(64)}`);
+        const checkout = { revision: admittedAt };
+        const observeCheckout: PiCheckoutObserver = () => ({ kind: "observed", revision: checkout.revision });
+        const qualified = { count: 0 };
+  
+        const toolCallId = "tool-call-parent-checkout-moved";
+        const parent = await invokeIssuedParentSpawn(fixture, bus, toolCallId, qualified, observeCheckout);
+        expect(parent.result).toBeUndefined();
+        // A parallel session merges into the checkout between admission and dispatch.
+        checkout.revision = moved;
+        const refused = await runInstalledChild(installed, bus, fixture, toolCallId, "matching");
+        const headline = `checkout moved: admitted at ${admittedAt}, now ${moved} — /reload and resume`;
+        expect(refused.result.exitCode).toBe(1);
+        expect(refused.result.stderr).toContain(headline);
+        // Refused before spawn: the child never reached its Task prompt.
+        expect(existsSync(refused.log)).toBe(false);
+  
+        const response = await deliverParentToolResult(
+          parent.pi,
+          fixture,
+          toolCallId,
+          delivered === "returned" ? [refused.result] : [],
+        );
+        expect(response).toMatchObject({ isError: true });
+        const text = JSON.stringify(response);
+        expect(text).toContain(`Loom refused 1 of 1 children of this batch before launch: ${headline}`);
+        expect(text).toContain("adopt-engine-revision");
+        expect(text).not.toContain("absent or unusable");
+        expect(text).not.toContain("terminal capture rejection");
+        expect(text).not.toContain("cannot withdraw");
+        expectUncapturedIssuedRequest(fixture);
+        const { run, first } = issuedRequestsOf(fixture);
+        expect(run.readRequestAttempt(first)).toMatchObject({ ok: true, value: { kind: "withdrawn", spawn: { harness: "pi" } } });
+  
+        // After /reload the same issued request dispatches again, at one revision.
+        checkout.revision = admittedAt;
+        const retryToolCallId = "tool-call-parent-checkout-moved-retry";
+        expect(await invokeExistingParentSpawn(parent.pi, fixture, retryToolCallId)).toBeUndefined();
+        expect(qualified.count).toBe(2);
+        const retry = await runInstalledChild(installed, bus, fixture, retryToolCallId, "matching");
+        expect(retry.result.exitCode).toBe(0);
+        expect(await readFile(retry.log, "utf8")).toBe("emission-task\n");
+        return parent.pi;
+      });
+    }
   });
 
   it.skipIf(skipWithoutInstalledLauncher)("reports a pre-prompt refusal whose attempt claim cannot be withdrawn as a processing error (loom#258)", async () => {

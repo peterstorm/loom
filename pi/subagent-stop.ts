@@ -5,8 +5,9 @@
  * its `tool_call` recorded (recovering that reservation from the Run
  * Directory when the in-memory copy is gone, and parsing either against the
  * session that owns the batch): it releases the batch's write grants and
- * roster entries, finalizes reserved implementation attempts, reconciles
- * missing gate-owned results, captures request-bound results,
+ * roster entries, finalizes reserved implementation attempts, withdraws the
+ * attempt claims of slots refused before launch, reconciles missing
+ * gate-owned results, captures request-bound results,
  * hands each remaining result to its named applier in `pi/subagent-result`,
  * and releases the pointer lease last — the equivalent of Claude Code's
  * SubagentStop hooks. Both releases run the batch's claims ledger
@@ -745,6 +746,47 @@ async function reconcileMissingReservedResults(
   }
 }
 
+/**
+ * Withdraw the attempt claim of every reserved slot the batch's dispatch guard
+ * refused before launch (loom#226 with loom#258). The child never received its
+ * task — the same fact that makes `retain-authority` withdraw — so its issued
+ * request stays retriable only once the claim its correlator took is released:
+ * a claim that outlived its child would refuse the documented retry as a
+ * duplicate spawn.
+ *
+ * Driven by the reservation, not by the results array: the claim was taken
+ * under the reserved item's own agent identity, and a refused slot Pi returned
+ * no result for still holds one. A batch without a run binding took no claim.
+ */
+async function withdrawRefusedAttemptClaims(
+  reservation: OwnedPiSpawnReservation,
+  toolCallId: unknown,
+  dispositions: BatchSlotDispositions,
+): Promise<readonly string[]> {
+  const runBinding = reservation.orchestrationRunBinding;
+  if (runBinding === null) return [];
+  const failures: string[] = [];
+  for (const [index, item] of reservation.items.entries()) {
+    if (dispositions.slots[index]?.kind !== "refused-before-launch") continue;
+    failures.push(...await withdrawUndispatchedAttempt(runBinding, toolCallId, index, item.agentType));
+  }
+  return failures;
+}
+
+/** Withdraw one undispatched child's attempt claim; returns the failure to
+ *  record when the claim could not be withdrawn. */
+async function withdrawUndispatchedAttempt(
+  runBinding: SessionRunBinding,
+  toolCallId: unknown,
+  resultIndex: number,
+  agentType: string,
+): Promise<readonly string[]> {
+  const failure = await withdrawPiUndispatchedAttempt(runBinding, toolCallId, resultIndex, agentType);
+  if (failure === null) return [];
+  process.stderr.write(`loom(pi): ${failure}\n`);
+  return [failure];
+}
+
 /** The per-result facts every stage of one result's processing reads. */
 type PiResultContext = Readonly<{
   batch: PiStopBatch;
@@ -853,11 +895,7 @@ async function processPiResult(
     // outlived its child would refuse that retry as a duplicate spawn.
     // `retain-authority` is only reachable under a run binding.
     if (durableRunBinding !== null) {
-      const withdrawal = await withdrawPiUndispatchedAttempt(durableRunBinding, toolCallId, resultIndex, agentType);
-      if (withdrawal !== null) {
-        processingErrors.push(withdrawal);
-        process.stderr.write(`loom(pi): ${withdrawal}\n`);
-      }
+      processingErrors.push(...await withdrawUndispatchedAttempt(durableRunBinding, toolCallId, resultIndex, agentType));
     }
     return;
   }
@@ -1060,7 +1098,8 @@ async function settleBatchResults(
     switch (disposition.kind) {
       case "refused-before-launch":
         // The child never ran: nothing it returned is evidence, and capturing
-        // or rejecting it would spend a retriable request.
+        // or rejecting it would spend a retriable request. Its attempt claim
+        // was already withdrawn, by `withdrawRefusedAttemptClaims`.
         processingErrors.push(...emitNotice(dispatchRefusedSlotNotice(stripNamespace(result.agent), resultIndex)));
         continue;
       case "settle":
@@ -1208,6 +1247,7 @@ export async function dispatchPiSubagentStop(
   }
 
   if (reservation) {
+    processingErrors.push(...await withdrawRefusedAttemptClaims(reservation, toolCallId, batch.dispositions));
     processingErrors.push(...await reconcileMissingReservedResults(reservation, rawResults, toolCallId, batch.dispositions));
   }
 

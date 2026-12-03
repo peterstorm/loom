@@ -75,6 +75,11 @@ missing-slot rejection names what the launcher left at its slot.**
   - leaves the refused slots out of the missing-result reconciliation and out of the shared-fault guess;
   - never captures, rejects or applies a refused slot's result, so its issued request keeps its authority, and names
     the slot with a cause-neutral notice that points at the batch notice;
+  - withdraws the Request Attempt Claim (ADR-0119) the slot's correlator took at admission
+    (`withdrawRefusedAttemptClaims`), under the reserved item's own spawn identity, whether or not a result came back
+    at its index. The child never received its task, the same fact that withdraws an `emission-startup-refused`
+    child's claim; a claim that outlived it would refuse the retry as a duplicate spawn. A failed withdrawal is a
+    processing error;
   - settles a refused implementation slot as unavailable, with `<agent> was refused before launch: <cause>`, which
     spends no retry budget.
 

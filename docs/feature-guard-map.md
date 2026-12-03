@@ -60,7 +60,7 @@ Two persistence domains carry all authority:
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 20 shell shims | 22 files |
 | `engine/` | The engine: 661 src files / ~182.5k lines TS; `engine/tests/` holds 1027 TS files / ~284.4k lines (fixtures and helpers included), of which 894 test files are executed (870 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 40 modules / 13.8k lines | — |
+| `pi/` | Pi adapter: 40 modules / 14.2k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
