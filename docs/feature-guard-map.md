@@ -62,7 +62,7 @@ Two persistence domains carry all authority:
 | `engine/` | The engine: 663 src files / ~183.0k lines TS; `engine/tests/` holds 1034 TS files / ~285.9k lines (fixtures and helpers included), of which 900 test files are executed (876 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 42 modules / 14.4k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
-| `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 12 files |
+| `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
 | `docs/` | 150 docs incl. **121 ADRs** (index test-enforced) | — |
