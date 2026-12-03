@@ -19,7 +19,8 @@ import {
   type DeclaredSkills,
 } from "../../core/agent-skills";
 import { isLoomNamespacedAgent } from "../../core/model-profiles";
-import { withBriefMarkerExpanded } from "./implementation-brief-marker";
+import { spawnVetoRoute } from "./spawn-markers";
+import type { SpawnVetoEntry } from "./spawn-veto-entry";
 
 export { promptReferencesSkill } from "../../core/agent-skills";
 export type { DeclaredSkills } from "../../core/agent-skills";
@@ -154,6 +155,8 @@ const handler: HookHandler = failClosedGuard("validate-agent-skill", (input) => 
   return { kind: "allow" };
 }, orchestrating);
 
-// A brief marker is judged as the brief it expands to: the brief, not the
-// marker, must reference the agent's skill.
-export default withBriefMarkerExpanded("validate-agent-skill", handler);
+/** This veto, as `SPAWN_VETOES` composes it: a spawn marker is judged as the
+ *  text it expands to, so that text, not the marker, must reference the skill. */
+export const AGENT_SKILL_VETO: SpawnVetoEntry = Object.freeze({ name: "validate-agent-skill", judges: "expanded-prompt", handler });
+
+export default spawnVetoRoute(AGENT_SKILL_VETO);

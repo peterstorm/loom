@@ -32,8 +32,9 @@ import type { RequestId } from "../engine/src/core/orchestration-contract";
 import { describeReviewRequestRefusal, type ReviewRequestExpansion } from "../engine/src/handlers/helpers/programs";
 import type { MarkerExpansion, MarkerRewrite } from "./spawn-marker-expansion";
 
-/** Port: expand one spawn item's task, spawned as `agent`, from the run that issued it. */
-export type ExpandReviewRequest = (task: string, agent: string) => Promise<ReviewRequestExpansion>;
+/** Port: expand one spawn item's task, spawned as `agent` (null when the item
+ *  names none), from the run that issued it. */
+export type ExpandReviewRequest = (task: string, agent: string | null) => Promise<ReviewRequestExpansion>;
 
 const refused = (reason: string): MarkerExpansion => Object.freeze({ ok: false, reason });
 
@@ -48,11 +49,11 @@ export async function expandReviewRequestMarkers(mode: PiSpawnMode, expand: Expa
   const expanded: Readonly<{ requestId: RequestId; rewrite: MarkerRewrite }>[] = [];
   for (const { address, value: entry } of mode.entries) {
     if (!isRecord(entry) || typeof entry.task !== "string") continue;
-    const agent = typeof entry.agent === "string" ? entry.agent : "";
+    const agent = typeof entry.agent === "string" ? entry.agent : null;
     const expansion = await expand(entry.task, agent);
     if (expansion.kind === "none") continue;
     if (expansion.kind === "refused") {
-      return refused(`BLOCKED: spawn item ${address.index + 1} (${agent}): ${describeReviewRequestRefusal(expansion.refusal)}`);
+      return refused(`BLOCKED: spawn item ${address.index + 1} (${agent ?? "no agent"}): ${describeReviewRequestRefusal(expansion.refusal)}`);
     }
     const { requestId } = expansion.authority;
     const earlier = expanded.find((named) => named.requestId === requestId);

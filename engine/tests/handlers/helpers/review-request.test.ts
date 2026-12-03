@@ -19,7 +19,7 @@ import {
   type ReviewRequestRefusal,
 } from "../../../src/handlers/helpers/programs";
 import { appendRefutationRejection } from "../../../src/handlers/helpers/programs/refutation-requests";
-import { createRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
+import type { RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import {
   failed,
   ok,
@@ -28,6 +28,7 @@ import {
   type SessionRunBinding,
 } from "../../../src/orchestration/session-run-bindings";
 import { catalogAuthority } from "../../fixtures/reviewer-request";
+import { stageReviewRequestRun } from "../../fixtures/spawn-marker-fixtures";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -35,15 +36,6 @@ afterEach(() => {
 });
 
 const RUN = "run.review-request";
-
-/** A minimal parsed registration, as the spawn-task render requires. */
-const WAVE_REGISTRATION = Object.freeze({
-  schemaVersion: 1 as const,
-  kind: "wave-gate" as const,
-  input: { wave: 1 },
-  taskIds: ["T1"],
-  authorityDigest: "b".repeat(64),
-});
 
 /** A Refutation Panel verifier request: outside the reviewer emission gate and
  *  with no Wave subject, so its render reads no packet. */
@@ -53,15 +45,7 @@ const verifier = (requestId = "request:panel-verifier:1"): AgentRequestAuthority
 async function stagedRun(...requests: readonly AgentRequestAuthority[]): Promise<Readonly<{ run: RunLocation; handle: RunDirHandle }>> {
   const runsRoot = mkdtempSync(join(tmpdir(), "loom-review-request-"));
   cleanups.push(() => rmSync(runsRoot, { recursive: true, force: true }));
-  const created = createRunDirectory(runsRoot, RUN);
-  if (!created.ok) throw new Error(created.error.message);
-  const registered = await created.value.registerProgram(WAVE_REGISTRATION);
-  if (!registered.ok) throw new Error(registered.error.message);
-  for (const request of requests) {
-    const reserved = await created.value.reserveRequest(request);
-    if (!reserved.ok) throw new Error(reserved.error.message);
-  }
-  return { run: { runsRoot, runDirectory: join(runsRoot, RUN) }, handle: created.value };
+  return stageReviewRequestRun(runsRoot, RUN, requests);
 }
 
 /** An expansion under the explicit run, the way a supervisor-driven parent pins it. */

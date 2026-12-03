@@ -28,6 +28,7 @@ import { freshPiSession, piDispatchedRequests } from "../../../fixtures/pi-dispa
 import { LOCAL_PI_BINDING } from "../../../fixtures/local-pi-binding";
 import { value } from "../../../fixtures/parse-result";
 import { catalogAuthority, mustAuthority, reviewerAuthority } from "../../../fixtures/reviewer-request";
+import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
 import {
   DESKTOP_VLLM_ROUTE,
@@ -226,7 +227,7 @@ describe("the wave-gate program path projects the frozen issued route (T6)", () 
   it("keeps a Claude Code parent's reviewers extraction-only, logs the retained reason without changing the base instruction, and renders supplied registration byte-identically to durable fallback", async () => {
     const project = waveEmissionProject();
     const started = await startFacadeProgram(project, "wave-gate", "run.wiring", { wave: 1 }, "claude-code");
-    const requests = spawnBatchRequests(started);
+    const requests = await claudeChildRequests(runAt(project.runsRoot, "run.wiring"), spawnBatchRequests(started));
     expect(requests.length).toBeGreaterThan(1);
     const specCheck = requests.find(({ authority }) => authority.role === "spec-check-invoker");
     expect(specCheck).toBeDefined();
@@ -442,7 +443,7 @@ describe("the standalone-review v2 program path projects the issued route (T6)",
     const project = standaloneEmissionProject();
     const started = await startFacadeProgram(project, "standalone-review", "run.standalone-wiring",
       { kind: "all", files: ["src/x.ts"], dryRun: false }, "claude-code");
-    const requests = spawnBatchRequests(started);
+    const requests = await claudeChildRequests(runAt(project.runsRoot, "run.standalone-wiring"), spawnBatchRequests(started));
     expect(requests.length).toBeGreaterThan(0);
     expect(started.stderr).toContain('"kind":"extraction-only"');
     expect(started.stderr).toContain("the parent harness is not Pi");

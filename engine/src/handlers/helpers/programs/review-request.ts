@@ -23,7 +23,8 @@
  *     record cannot be read, or its text cannot be rendered from them;
  *  6. `duplicate` — the request already has a live, captured or terminally
  *     rejected attempt (the Request Attempt Claim, `judgeSpawn`);
- *  7. `agent-mismatch` — the spawn names an agent other than the request's role;
+ *  7. `agent-mismatch` — the spawn names an agent other than the request's
+ *     role, or names none;
  *  8. `unlicensed` — a retry whose appendix words a spawn boundary cannot
  *     re-read (spec-check, security verifier), so its text never travels as a
  *     marker;
@@ -62,7 +63,7 @@ export type ReviewRequestRefusal =
   | Readonly<{ kind: "unresolvable"; requestId: RequestId; reason: string }>
   | Readonly<{ kind: "unsettled"; requestId: RequestId; reason: string }>
   | Readonly<{ kind: "duplicate"; requestId: RequestId; duplicate: DuplicateSpawn; reason: string }>
-  | Readonly<{ kind: "agent-mismatch"; requestId: RequestId; role: string; agent: string }>
+  | Readonly<{ kind: "agent-mismatch"; requestId: RequestId; role: string; agent: string | null }>
   | Readonly<{ kind: "unlicensed"; requestId: RequestId; reason: string }>
   | Readonly<{ kind: "incoherent"; requestId: RequestId; reason: string }>;
 
@@ -80,8 +81,9 @@ export type ReviewRequestExpansion =
 export type ReviewRequestExpansionInput = Readonly<{
   /** The spawn's whole task text. */
   task: string;
-  /** The spawned agent, namespaced or not (`loom:code-reviewer`). */
-  agent: string;
+  /** The spawned agent, namespaced or not (`loom:code-reviewer`), or null
+   *  when the spawn names none. */
+  agent: string | null;
   /** The parent harness whose spawn boundary expands: only a harness the
    *  marker is printed to (`REVIEW_REQUEST_EXPANDING_HARNESSES`) can call this. */
   harness: ReviewRequestExpandingHarness;
@@ -112,7 +114,7 @@ export async function expandReviewRequest(input: ReviewRequestExpansionInput): P
 
 /** The expansion of `requestId` in the run that issued it: the request's
  *  authority, its attempt, its spawning agent and license, then its text. */
-async function expandInRun(run: RunLocation, requestId: RequestId, rawAgent: string): Promise<ReviewRequestExpansion> {
+async function expandInRun(run: RunLocation, requestId: RequestId, rawAgent: string | null): Promise<ReviewRequestExpansion> {
   const unsettled = (reason: string): ReviewRequestExpansion => refused({ kind: "unsettled", requestId, reason });
   const opened = openRegisteredRunDirectory(run.runsRoot, run.runDirectory);
   if (!opened.ok) return unsettled(opened.error.message);
@@ -130,7 +132,7 @@ async function expandInRun(run: RunLocation, requestId: RequestId, rawAgent: str
     return refused({ kind: "duplicate", requestId, duplicate: judged.value.duplicate, reason: judged.value.message });
   }
 
-  const agent = stripNamespace(rawAgent);
+  const agent = rawAgent === null ? null : stripNamespace(rawAgent);
   if (agent !== authority.role) return refused({ kind: "agent-mismatch", requestId, role: authority.role, agent });
 
   // The licence names the appendix to observe, and never a frame-only one, so
@@ -189,7 +191,8 @@ export function describeReviewRequestRefusal(refusal: ReviewRequestRefusal): str
       `review request ${requestId} refused: its text cannot be recomposed from the run (${reason})`)
     .with({ kind: "duplicate" }, ({ reason }) => reason)
     .with({ kind: "agent-mismatch" }, ({ requestId, role, agent }) =>
-      `review request ${requestId} refused: it was issued to ${role}, not ${agent}; spawn it as loom:${role}`)
+      `review request ${requestId} refused: it was issued to ${role}, ` +
+        `${agent === null ? "but the spawn names no agent" : `not ${agent}`}; spawn it as loom:${role}`)
     .with({ kind: "unlicensed" }, ({ requestId, reason }) =>
       `review request ${requestId} refused: it may not travel as a marker (${reason}); spawn it with the task text the façade printed`)
     .with({ kind: "incoherent" }, ({ requestId, reason }) =>

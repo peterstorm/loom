@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { STANDALONE_REVIEWER_ROLES } from "../../src/core/standalone-review-scope";
+import { expectedSpawnModel } from "../../src/core/model-profiles";
+import { renderReviewRequestMarker } from "../../src/core/review-request-marker";
+import validateTaskExecution from "../../src/handlers/pre-tool-use/validate-task-execution";
 import { recordClaudeSpawnCorrelation } from "../../src/handlers/post-tool-use/record-orchestration-spawn";
 import { runDispatch } from "../../src/handlers/subagent-stop/dispatch";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
@@ -31,7 +34,7 @@ import { git } from "../fixtures/git-repository";
 
 const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 const EMPTY_REVIEW = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
-const ENV_KEYS = [RUNS_ROOT_ENV, RUN_DIR_ENV, "LOOM_SUBAGENT_DIR"] as const;
+const ENV_KEYS = [RUNS_ROOT_ENV, RUN_DIR_ENV, "LOOM_SUBAGENT_DIR", "LOOM_STATE_PATH"] as const;
 const roots: string[] = [];
 let previousEnv: readonly (readonly [string, string | undefined])[];
 
@@ -167,17 +170,38 @@ async function backgroundReview(p: Project, agentId: string, request: Readonly<{
   expect(stopped, JSON.stringify(stopped)).toEqual({ kind: "passthrough" });
 }
 
-async function startReview(p: Project, runId: string): Promise<readonly Readonly<{ authority: AgentRequestAuthority; task: string }>[]> {
+type Request = Readonly<{ authority: AgentRequestAuthority; task: string }>;
+
+/**
+ * The orchestrator's Agent call for a printed request, through the real
+ * PreToolUse hook: the façade prints a Review Request Marker (loom#258), and
+ * the hook rewrites the call to the issued text the child receives.
+ */
+async function spawned(p: Project, request: Request): Promise<Request> {
+  expect(request.task).toBe(renderReviewRequestMarker(request.authority.requestId));
+  const model = expectedSpawnModel(request.authority.role, "claude-code");
+  if (!model.ok) throw new Error(`no Claude Code model for ${request.authority.role}`);
+  const call = { session_id: p.sessionId, tool_name: "Agent",
+    tool_input: { description: `${request.authority.role} review`, subagent_type: `loom:${request.authority.role}`, model: model.value, prompt: request.task } };
+  const result = await validateTaskExecution(JSON.stringify(call), []);
+  if (result.kind !== "pre-tool-use-rewrite") throw new Error(`the marker spawn was not rewritten: ${JSON.stringify(result)}`);
+  const prompt = result.updatedInput.prompt;
+  if (typeof prompt !== "string") throw new Error("the rewritten call carries no prompt");
+  return { ...request, task: prompt };
+}
+
+async function startReview(p: Project, runId: string): Promise<readonly Request[]> {
   // The hooks run in-process here; they must learn the run from the binding alone.
   delete process.env[RUNS_ROOT_ENV];
   delete process.env[RUN_DIR_ENV];
   process.env.LOOM_SUBAGENT_DIR = p.bindingDirectory;
+  process.env.LOOM_STATE_PATH = join(p.root, ".claude/state/active_task_graph.json");
   const initial = await facade(p, ["start", "standalone-review", "--runs-root", p.runsRoot, "--run", runId],
     JSON.stringify({ kind: "all", files: p.scope, dryRun: false }));
   expect(initial.kind).toBe("spawn-batch");
   const requests = initial.requests!;
   expect(requests.map(({ authority }) => authority.role)).toEqual(STANDALONE_REVIEWER_ROLES);
-  return requests;
+  return Promise.all(requests.map((request) => spawned(p, request)));
 }
 
 describe("Claude Code standalone review through session run bindings", () => {
@@ -231,7 +255,7 @@ describe("Claude Code standalone review through session run bindings", () => {
     const retried = await facade(p, ["resume", "--runs-root", p.runsRoot, "--run", "run.claude-coverage"]);
     expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
     expect(retried.requests!.map(({ authority }) => [authority.slotId, authority.attempt])).toEqual([[skimmer!.authority.slotId, 2]]);
-    const retry = retried.requests![0]!;
+    const retry = await spawned(p, retried.requests![0]!);
     expect(retry.task).toContain("read coverage incomplete");
     expect(retry.task).toMatch(/README\.md \(\d+ of \d+ units unread: \d+-\d+\)/);
     expect(retry.task).toContain("not only these ranges");

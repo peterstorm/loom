@@ -32,9 +32,9 @@ const issued = (requestId: RequestId): string => `LOOM_REQUEST_ID: ${requestId}\
  *  text for a marker, or the refusal `refusals` names for its request. */
 function fakeExpansion(refusals: Readonly<Record<string, ReviewRequestRefusal>> = {}): Readonly<{
   expand: ExpandReviewRequest;
-  calls: readonly Readonly<{ task: string; agent: string }>[];
+  calls: readonly Readonly<{ task: string; agent: string | null }>[];
 }> {
-  const calls: { task: string; agent: string }[] = [];
+  const calls: { task: string; agent: string | null }[] = [];
   const expand: ExpandReviewRequest = async (task, agent) => {
     calls.push({ task, agent });
     const parsed = parseReviewRequestMarker(task);
@@ -118,6 +118,18 @@ describe("expandReviewRequestMarkers", () => {
       reason: `BLOCKED: spawn item 2 (code-reviewer): ${describeReviewRequestRefusal(refusal)}`,
     });
     expect(input.tasks.map(({ task }) => task)).toEqual([marker("request:a:1"), marker("request:refused:1")]);
+  });
+
+  it("hands the expansion no agent, never a blank one, for an item that names none, and says so when it refuses", async () => {
+    const refusal: ReviewRequestRefusal = { kind: "agent-mismatch", requestId, role: "code-reviewer", agent: null };
+    const input = { tasks: [{ task: marker("request:refused:1") }] };
+    const { expand, calls } = fakeExpansion({ [requestId]: refusal });
+
+    expect(await expansionOf(input, expand)).toEqual({
+      ok: false,
+      reason: `BLOCKED: spawn item 1 (no agent): ${describeReviewRequestRefusal(refusal)}`,
+    });
+    expect(calls.map(({ agent }) => agent)).toEqual([null]);
   });
 
   it("gives every refusal kind its own message", () => {
