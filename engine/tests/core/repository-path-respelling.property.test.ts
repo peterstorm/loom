@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { failure, success, type DomainResult } from "../../src/core/orchestration-contract/identity";
 import { parseRepositoryPath, respellOntoRoot } from "../../src/core/repository-path";
 
@@ -89,7 +89,12 @@ describe("respellOntoRoot", () => {
   });
 
   it("collapses '..' before re-spelling, so a path that leaves the root's spelling stays outside the root", () => {
-    fc.assert(fc.property(spelledRoot, segments(1), ({ root, alias }, beside) => {
+    // `beside` names a sibling of the alias: a first component equal to the
+    // alias's own name would walk straight back into it, which is inside the root.
+    const leavingAlias = fc
+      .tuple(spelledRoot, segments(1))
+      .filter(([{ alias }, beside]) => beside[0] !== basename(alias));
+    fc.assert(fc.property(leavingAlias, ([{ root, alias }, beside]) => {
       const fs = fakeFilesystem([root, alias]);
       const escaping = `${alias}/../${beside.join("/")}`;
       const spelled = respelled(root, escaping, fs.namesRoot);

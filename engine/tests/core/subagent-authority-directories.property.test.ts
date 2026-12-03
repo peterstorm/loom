@@ -3,8 +3,13 @@
  * directories it may run in, following the line's `cd`s and separators. The
  * property: that set is SOUND. For any chain of `cd`/`pushd`/`popd`, variable
  * and `HOME` assignments, a `cd` through an inherited variable or `$PWD`,
- * `true` and `false` joined by `&&`, `||`, `;`, `|` and `&`, a `rm -rf .` at its end is refused whenever bash would really run it in
- * a directory that holds a protected one.
+ * every spelling of a move the one move resolver reads (loom#286 item 2:
+ * quoted and escaped, behind `builtin`/`command`/`time`/`eval`, an assignment
+ * prefix or an option, and the launchers that move nothing), `true` and
+ * `false` joined by `&&`, `||`, `;`, `|` and `&`, a `rm -rf .` at its end —
+ * run plainly or through a launcher's directory (`env -C`, `sudo -D`) — is
+ * refused whenever bash would really run it in a directory that holds a
+ * protected one.
  *
  * The oracle is a small bash interpreter over a fixed directory tree: exit
  * statuses, `&&`/`||` short-circuiting on the last status, pipelines running
@@ -31,8 +36,20 @@ const COMMANDS = [
   "T=/a", "T=/missing", "cd $T", "HOME=/b",
   "cd $E", "E=/b", "cd $PWD/b",
   "true", "false",
+  // loom#286 item 2: spellings of the moves above.
+  "cd '/a'", "cd /'a'/b", "\\cd /b", "'cd' b", "command cd /a", "eval 'cd /b'", "eval cd b",
+  "time cd /a", "X=1 cd /b", "cd -P /a", "cd -- b",
+  // Moves bash does not make: an external program cannot move the shell; `cd` takes one operand.
+  "sudo cd /a", "env cd /a", "command -v cd >/dev/null", "cd /a /b",
 ] as const;
 type Command = (typeof COMMANDS)[number];
+
+/** Each spelling of a move as the move it makes; null for a command that moves nothing and fails. */
+const SPELLED: Readonly<Partial<Record<Command, string | null>>> = {
+  "cd '/a'": "cd /a", "cd /'a'/b": "cd /a/b", "\\cd /b": "cd /b", "'cd' b": "cd b", "command cd /a": "cd /a",
+  "eval 'cd /b'": "cd /b", "eval cd b": "cd b", "time cd /a": "cd /a", "X=1 cd /b": "cd /b", "cd -P /a": "cd /a",
+  "cd -- b": "cd b", "sudo cd /a": null, "env cd /a": null, "command -v cd >/dev/null": "true", "cd /a /b": null,
+};
 type Separator = "&&" | "||" | ";" | "|" | "&";
 
 type Shell = Readonly<{
@@ -48,8 +65,11 @@ type Shell = Readonly<{
 const INITIAL: Shell = { cwd: START, oldpwd: null, stack: [], status: 0, t: undefined, e: "/a", home: "/home/u" };
 
 /** One command's effect, as bash runs it. The initial home is not in the tree. */
-function run(shell: Shell, command: Command): Shell {
+function run(shell: Shell, written: Command): Shell {
   const failed: Shell = { ...shell, status: 1 };
+  const spelled = SPELLED[written];
+  if (spelled === null) return failed;
+  const command = spelled ?? written;
   const moveTo = (target: string, stack: readonly string[] = shell.stack): Shell =>
     DIRECTORIES.has(target) ? { ...shell, cwd: target, oldpwd: shell.cwd, stack, status: 0 } : failed;
   if (command === "T=/a" || command === "T=/missing") return { ...shell, t: command.slice(2), status: 0 };
@@ -129,22 +149,34 @@ const protecting = (directory: string): SubagentAuthorityContext => ({
   filesystem: LEXICAL_FILESYSTEM,
 });
 
-const line = (commands: readonly Command[], separators: readonly Separator[]): string =>
-  commands.map((command, index) => `${command} ${separators[index]} `).join("") + "rm -rf .";
+/** The final segment: `rm -rf .` run plainly, or launched in a directory of its own. */
+const FINALS = ["rm -rf .", "env -C b rm -rf .", "sudo -D /a rm -rf ."] as const;
+type Final = (typeof FINALS)[number];
+
+/** The directory a final segment's launcher runs it in, from where the shell is. */
+const LAUNCHED_IN: Readonly<Record<Final, string | null>> = { "rm -rf .": null, "env -C b rm -rf .": "b", "sudo -D /a rm -rf .": "/a" };
+
+const line = (commands: readonly Command[], separators: readonly Separator[], final: Final = "rm -rf ."): string =>
+  commands.map((command, index) => `${command} ${separators[index]} `).join("") + final;
 
 const chains = fc.integer({ min: 1, max: 6 }).chain((length) => fc.tuple(
   fc.array(fc.constantFrom(...COMMANDS), { minLength: length, maxLength: length }),
   fc.array(fc.constantFrom<Separator>("&&", "||", ";", "|", "&"), { minLength: length, maxLength: length }),
+  fc.constantFrom(...FINALS),
 ));
 
 describe("the directories a segment is judged in are sound (#177)", () => {
   it("refuses `rm -rf .` wherever bash would run it beside a protected directory", () => {
-    fc.assert(fc.property(chains, ([commands, separators]) => {
-      const ranIn = finalDirectory(commands, separators);
-      fc.pre(ranIn !== null);
-      const decision = decideSubagentAuthority(line(commands, separators), protecting(ranIn!));
-      expect(decision.kind, `${line(commands, separators)} ran in ${ranIn}`).toBe("refuse");
-    }), { numRuns: 3000 });
+    fc.assert(fc.property(chains, ([commands, separators, final]) => {
+      const shellIn = finalDirectory(commands, separators);
+      fc.pre(shellIn !== null);
+      const launched = LAUNCHED_IN[final];
+      const ranIn = launched === null ? shellIn! : posix.resolve(shellIn!, launched);
+      // A launcher whose directory does not exist runs nothing.
+      fc.pre(DIRECTORIES.has(ranIn));
+      const decision = decideSubagentAuthority(line(commands, separators, final), protecting(ranIn));
+      expect(decision.kind, `${line(commands, separators, final)} ran in ${ranIn}`).toBe("refuse");
+    }), { numRuns: 4000 });
   });
 
   it("the oracle agrees with bash on the cases the example tests pin", () => {
@@ -165,6 +197,11 @@ describe("the directories a segment is judged in are sound (#177)", () => {
     expect(finalDirectory(["cd $E"], ["&&"])).toBe("/a");
     expect(finalDirectory(["E=/b", "cd $E"], [";", "&&"])).toBe("/b");
     expect(finalDirectory(["cd /a", "cd $PWD/b"], ["&&", "&&"])).toBe("/a/b");
+    expect(finalDirectory(["cd /'a'/b"], ["&&"])).toBe("/a/b");
+    expect(finalDirectory(["eval 'cd /b'"], ["&&"])).toBe("/b");
+    expect(finalDirectory(["sudo cd /a"], ["||"])).toBe(START);
+    expect(finalDirectory(["cd /a /b"], ["||"])).toBe(START);
+    expect(finalDirectory(["command -v cd >/dev/null"], ["&&"])).toBe(START);
     expect(decideSubagentAuthority(line(["cd /a"], ["&&"]), protecting(START)).kind).toBe("allow");
     // A cd through an inherited variable no line rebinds is placed at its observed value.
     expect(decideSubagentAuthority(line(["cd $E"], ["&&"]), protecting(START)).kind).toBe("allow");

@@ -19,7 +19,7 @@
 
 import { findClosingBacktick, findClosingParen } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
-import { analyzeCommandHead, headBase, resolvedInterpreter, unquote } from "./shell-command-head";
+import { analyzeCommandHead, headBase, resolvedCommand, resolvedInterpreter, unquote } from "./shell-command-head";
 
 /** Substitution nesting deeper than this on a guarded line is nobody's
  *  legitimate command — fail closed rather than recurse further. */
@@ -434,7 +434,7 @@ function textReadsStdinViaSubstitution(text: string): boolean {
     const { bodyStart, close } = span;
     if (close === -1) return false;
     const body = text.slice(bodyStart, close);
-    const analyzed = analyzeCommandHead(body);
+    const analyzed = analyzeCommandHead(body, "head-judgment");
     if (analyzed !== null && SUBSTITUTION_READER_HEADS.has(analyzed.head)) return true;
     if (textReadsStdinViaSubstitution(body)) return true;
     i = close;
@@ -465,7 +465,7 @@ function commandsExecuteStdin(text: string, depth: number): boolean {
   let executesVar = false;
   for (const raw of commands) {
     if (textReadsStdinViaSubstitution(raw)) readsStdin = true;
-    const analyzed = analyzeCommandHead(raw);
+    const analyzed = analyzeCommandHead(raw, "head-judgment");
     if (analyzed === null) continue;
     const { head, args } = analyzed;
     if (READER_HEADS.has(head)) { readsStdin = true; continue; }
@@ -484,7 +484,7 @@ function commandsExecuteStdin(text: string, depth: number): boolean {
     // checks both bind to the RESOLVED interpreter — a wrapper front
     // (`sudo bash -c 'sh'`, `env -S 'bash -c "sh"'`) must not hide the
     // interpreter the stdin actually reaches.
-    const resolved = resolvedInterpreter(head, args);
+    const resolved = resolvedCommand(analyzed);
     if (resolved === null) continue;
     const verdict = stdinVerdict(resolved);
     if (verdict === "script") return true;

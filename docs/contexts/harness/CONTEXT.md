@@ -76,6 +76,14 @@ _Avoid_: Project dir, cwd, checkout (when the guard's scope is meant)
 The case the state-file guard treats specially: an interpreter's inline program inherits the command's standard input, so when that program itself reads and executes its input, a heredoc body is a script and is judged as command text. When the inline program names its own source or only reads data, the body is data.
 _Avoid_: Nested interpreter, double interpreter, inner shell
 
+**Word Part**:
+One piece of a word as the Bash guards judge it once its substitutions are replaced: literal text the guard read from the command line, or a tag for text it did not read — a substitution's opaque output (unknown at guard time) or a known heredoc word (a static operand whose text the guard reads from the body). Tags are written and read only through `core/shell-word-parts.ts` (ADR-0117); no stage spells one as text. A literal part never holds a tag character; text from outside the codec (the command line, operator configuration such as `LOOM_SUBAGENT_DIR`) is read into parts, so a tag character it holds is its tag. What a tag means to a guard (it stands in like `*`, may produce a leading `.`, is completed at runtime, splices as what a substitution prints) is the codec's table's answer (`tagMeaning`), never a comparison of the tag's name; each tag renders as exactly one code unit, so a line's two substitution views stay aligned.
+_Avoid_: Placeholder (the state guard's part list for one substitution), sentinel, marker
+
+**Directory Move**:
+What one simple command does to the directory its line's relative paths resolve in, as both Bash guards read it through `core/shell-directory-moves.ts` (ADR-0120): it stays; it moves the shell to a target with one static spelling; it moves the shell somewhere the guard cannot place (unknown, never a guess); or it launches a command in a launcher's directory (`env -C`, `sudo -D`), where the shell stays and only the launched command runs in the target, which may itself be unplaced. A move of the shell is made by the builtin (`cd`, `pushd`, `popd`), by the directory stack alone (`pushd -n`), or indirectly (`eval` of one move, `time`). A move is read from the words as written (`writtenMove`), then placed with what the guard knows (`placedMove`). Each guard judges a segment paired with its own move (`SegmentMove`), never looked up by the segment's text. Where a move leads from where the shell is (the search path, separators, subshells) is each guard's own judgment.
+_Avoid_: cd target, directory change (as the type's name), chdir
+
 ### Pi session bookkeeping
 
 **Spawn Claims Ledger**:
@@ -138,6 +146,8 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - An interactive Pi phase Agent runs through the **Interactive Phase Transport**; every headless role does not
 - A **Declared Working Directory** is resolved once, and the TaskGraph governing it is located from that resolution
 - A live State File has exactly one **Orchestrated Repository**
+- A substitution's output stands in a guarded word as exactly one tagged **Word Part**
+- Each simple command of a guarded line makes exactly one **Directory Move**, and both Bash guards read the same one
 - A Pi spawn batch has exactly one **Spawn Claims Ledger**; an **Orphaned Spawn Claim** belongs to none
 - A session's TaskGraph pointer has one **Session TaskGraph Pointer Lease Registry** with one lease per binder
 - A session and review root have at most one current run in the **Trusted Review Witness Aggregate**
