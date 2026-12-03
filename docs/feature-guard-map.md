@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 676 src files / ~185.0k lines TS; `engine/tests/` holds 1055 TS files / ~290.0k lines (fixtures and helpers included), of which 916 test files are executed (892 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 676 src files / ~185.2k lines TS; `engine/tests/` holds 1055 TS files / ~290.4k lines (fixtures and helpers included), of which 916 test files are executed (892 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 152 docs incl. **123 ADRs** (index test-enforced) | — |
+| `docs/` | 153 docs incl. **124 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -318,7 +318,14 @@ the State File through the old contract). Design, verified in source:
   still names the file) — collapse only errs fail-closed.
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
   judged depth-capped, then replaced by placeholders that preserve guarded-token
-  status; unbalanced substitution syntax fails closed.
+  status; unbalanced substitution syntax fails closed. A substitution's output is a
+  word tag (`core/shell-word-parts.ts`, ADR-0117): a reserved noncharacter code unit
+  that no outside text can spell. The command line, configured directories, scripts the
+  guard reads and decoded `$'…'` escapes are read through `literalText` first, so a typed
+  `∗` or `≡` is judged exactly as `é` is, and a refusal shows a tag as its glyph
+  (ADR-0125, loom#314). The types enforce it: the guards' entries take only `LiteralText`,
+  the configured locations and the subagent context are read by one walk (`literalFields`),
+  and every refusal field is shown by one walk (`displayFields`) as `DisplayText`.
 - **Heredocs** are data unless the owning group executes stdin (interpreter reading
   program from stdin, recursing into inline `-c` programs) or the body is unquoted
   with live substitutions. Prose in a quoted heredoc is never judged as a command.
@@ -1089,7 +1096,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **916 executed test files / ~290.0k lines** — 892 under `engine/tests/` (1055 TS files there
+- **916 executed test files / ~290.4k lines** — 892 under `engine/tests/` (1055 TS files there
   including fixtures and helpers; core 357 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
@@ -1099,7 +1106,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (123 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (124 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
