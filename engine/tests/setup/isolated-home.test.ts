@@ -1,12 +1,14 @@
 /**
  * Pins the per-run isolated home (`isolated-home.ts`): no worker and no child
  * it spawns can resolve the developer's home, so the Pi agent directory every
- * routing read starts from is the run's own, empty one.
+ * routing read starts from is the run's own, empty one; and the subagent
+ * directory is the run's own, never the machine-global live one.
  */
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_SUBAGENT_DIR, SUBAGENT_DIR, subagentDir } from "../../src/config";
 import { PI_AGENT_DIRECTORY_VARIABLE, resolvePiAgentDirectory } from "../../src/core/pi-agent-directory";
 import { runTempRoot } from "../fixtures/run-temp-root";
 
@@ -20,6 +22,12 @@ describe("per-run isolated home", () => {
     const child = spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:os').homedir())"], { encoding: "utf8" });
     expect(child.status, child.stderr).toBe(0);
     expect(child.stdout).toBe(homedir());
+  });
+
+  it("points the subagent directory inside the run's temp root, never at the machine-global default", () => {
+    expect(subagentDir()).toBe(join(runTempRoot(), "claude-subagents"));
+    expect(SUBAGENT_DIR).toBe(subagentDir());
+    expect(subagentDir()).not.toBe(DEFAULT_SUBAGENT_DIR);
   });
 
   it("leaves no ambient Pi agent directory, so Pi's default resolves under the isolated home", () => {

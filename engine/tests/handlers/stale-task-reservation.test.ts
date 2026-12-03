@@ -86,14 +86,29 @@ describe("anyActiveSubagent", () => {
     expect(anyActiveSubagent(GRAPH)).toBe(false);
   });
 
-  it("logs an unreadable roster before assuming a subagent is active", () => {
+  it("ignores an unreadable roster its pointer binds to another graph", () => {
+    const dir = scopedSubagentDir();
+    symlinkSync("theirs.active", join(dir, "theirs.active"));
+    writeFileSync(join(dir, "theirs.task_graph"), OTHER_GRAPH);
+
+    expect(anyActiveSubagent(GRAPH)).toBe(false);
+  });
+
+  // An unreadable roster cannot be proven foreign without a pointer naming
+  // another graph: it may serve this one (its pointer not yet written), so
+  // the probe fails closed and says why.
+  it.each([
+    ["bound to this graph", GRAPH, /cannot stat roster unreadable\.active.*assuming a subagent is active.*fail closed/i],
+    ["bound to no graph", null,
+      /cannot stat roster unreadable\.active.*no task-graph pointer places it on another graph.*assuming a subagent is active.*fail closed/i],
+  ])("logs an unreadable roster %s before assuming a subagent is active", (_case, pointer, logged) => {
     const dir = scopedSubagentDir();
     symlinkSync("unreadable.active", join(dir, "unreadable.active"));
+    if (pointer !== null) writeFileSync(join(dir, "unreadable.task_graph"), pointer);
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       expect(anyActiveSubagent(GRAPH)).toBe(true);
-      expect(stderr.mock.calls.map(([message]) => String(message)).join(""))
-        .toMatch(/cannot stat roster unreadable\.active.*assuming a subagent is active.*fail closed/i);
+      expect(stderr.mock.calls.map(([message]) => String(message)).join("")).toMatch(logged);
     } finally {
       stderr.mockRestore();
     }

@@ -8,15 +8,21 @@
  * - one live, rostered sidecar: its own epoch, read back;
  * - two live sidecars naming one Task: unreadable, naming the count;
  * - a sidecar whose agent left its roster, or that names another Task or
- *   TaskGraph: no live attempt;
+ *   TaskGraph: no live attempt, even when that other TaskGraph was deleted
+ *   (a sidecar is placed by the TaskGraph it records before anything about
+ *   that graph is required, so another project's orphan never degrades this
+ *   one);
+ * - a sidecar that may name this TaskGraph but cannot be placed (a
+ *   non-canonical spelling of it, an unresolvable path, a file name with no
+ *   valid key): uninspectable;
  * - a rostered agent with no parseable role: unreadable;
  * - a corrupt ledger: unreadable, with the reader's reason;
  * - an unreadable sidecar with no readable one naming the Task: uninspectable,
  *   and the plan prints a note saying its changed files may be incomplete.
  */
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createImplementationAttemptAuthority } from "../../../src/core/implementation-completion";
 import {
@@ -24,7 +30,10 @@ import {
   createStopCheckPlanHandler,
   type LiveAttemptEvidence,
 } from "../../../src/handlers/helpers/stop-check-plan";
-import { publishImplementationAttemptSidecar } from "../../../src/implementation-attempt-sidecar";
+import {
+  implementationAttemptSidecarLeaf,
+  publishImplementationAttemptSidecar,
+} from "../../../src/implementation-attempt-sidecar";
 import {
   appendEvidence,
   epochOf,
@@ -93,6 +102,19 @@ async function live(agentId: string, events: readonly Evidence[] = []): Promise<
   if (events.length > 0) appendEvidence(session, epochOf(id, agentType), events);
 }
 
+/** The path the publisher names `agentId`'s sidecar at in this session. */
+function sidecarPath(agentId: string): string {
+  return join(process.env.LOOM_SUBAGENT_DIR ?? "", required(implementationAttemptSidecarLeaf(SESSION, agentId), "sidecar leaf"));
+}
+
+/** Rewrite `agentId`'s published sidecar record in place, as a later filesystem change or a foreign writer would leave it. */
+function rewriteSidecar(agentId: string, edit: (record: Record<string, unknown>) => Record<string, unknown>): void {
+  const path = sidecarPath(agentId);
+  const record: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (typeof record !== "object" || record === null) throw new Error("fixture sidecar must be an object");
+  writeFileSync(path, `${JSON.stringify(edit(record as Record<string, unknown>))}\n`);
+}
+
 const write = (path: string): Evidence => ({ kind: "FileWrite", path, via: "tool" });
 const evidence = (): LiveAttemptEvidence => claudeLiveAttemptEvidence("T1", statePath);
 const sessionFile = (suffix: string): string => join(process.env.LOOM_SUBAGENT_DIR ?? "", `${SESSION}${suffix}`);
@@ -146,12 +168,56 @@ describe("claudeLiveAttemptEvidence: the plan view's live-attempt port", () => {
   });
 
   it("is uninspectable, never no live attempt, when a sidecar cannot be read and none names the Task", () => {
-    const leaf = `${SESSION}.${Buffer.from("agent-broken", "utf8").toString("hex")}${IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX}`;
-    writeFileSync(join(process.env.LOOM_SUBAGENT_DIR ?? "", leaf), "{ not a sidecar");
+    writeFileSync(sidecarPath("agent-broken"), "{ not a sidecar");
     const observed = evidence();
     expect(observed.kind).toBe("uninspectable");
     expect(observed.kind === "uninspectable" ? observed.reason : "")
       .toMatch(/^1 implementation attempt sidecar\(s\) could not be read \(.+\), so a live attempt of T1 may be missed$/);
+  });
+
+  it("reads a sidecar naming another TaskGraph that no longer exists as no live attempt, never uninspectable", async () => {
+    const otherGraph = writeStateFile(join(root, "deleted-project"), stateFileJson([task("T1", 1, ["src/a.ts"])]));
+    sidecar("agent-orphan", "T1", otherGraph);
+    await live("agent-orphan");
+    rmSync(join(root, "deleted-project"), { recursive: true, force: true });
+    expect(evidence()).toEqual({ kind: "no-live-attempt" });
+  });
+
+  it("still reads this Task's live attempt beside an orphaned sidecar of a deleted TaskGraph", async () => {
+    const otherGraph = writeStateFile(join(root, "deleted-project"), stateFileJson([task("T1", 1, ["src/a.ts"])]));
+    sidecar("agent-orphan", "T1", otherGraph);
+    rmSync(join(root, "deleted-project"), { recursive: true, force: true });
+    sidecar("agent-1", "T1");
+    await live("agent-1", [write("src/a.ts")]);
+    expect(evidence()).toEqual({ kind: "live", ledger: { kind: "read", events: [write("src/a.ts")] } });
+  });
+
+  it("is uninspectable when a sidecar names this TaskGraph through a path that is not its canonical one", () => {
+    sidecar("agent-1", "T1");
+    const link = join(root, "linked-state");
+    symlinkSync(dirname(statePath), link);
+    rewriteSidecar("agent-1", (record) => ({ ...record, canonicalTaskGraphPath: join(link, basename(statePath)) }));
+    const observed = evidence();
+    expect(observed.kind).toBe("uninspectable");
+    expect(observed.kind === "uninspectable" ? observed.reason : "").toContain("TaskGraph path is not canonical");
+  });
+
+  it("is uninspectable when a sidecar's TaskGraph cannot be resolved, so it may be this one", () => {
+    sidecar("agent-1", "T1");
+    const loop = join(root, "loop");
+    symlinkSync(loop, loop);
+    rewriteSidecar("agent-1", (record) => ({ ...record, canonicalTaskGraphPath: join(loop, "active_task_graph.json") }));
+    const observed = evidence();
+    expect(observed.kind).toBe("uninspectable");
+    expect(observed.kind === "uninspectable" ? observed.reason : "").toContain("TaskGraph path is unavailable");
+  });
+
+  it("is uninspectable when a sidecar's file name carries no valid session and agent key", () => {
+    const leaf = `not a session.${Buffer.from("agent-1", "utf8").toString("hex")}${IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX}`;
+    writeFileSync(join(process.env.LOOM_SUBAGENT_DIR ?? "", leaf), "{}");
+    const observed = evidence();
+    expect(observed.kind).toBe("uninspectable");
+    expect(observed.kind === "uninspectable" ? observed.reason : "").toContain("session/agent key");
   });
 
   it("prints the plan and then the note when the Task's attempt is uninspectable", async () => {

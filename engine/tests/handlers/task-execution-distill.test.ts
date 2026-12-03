@@ -26,6 +26,7 @@ import reconcileImplementationProof, {
 import { runUpdateTaskStatus } from "../../src/handlers/subagent-stop/update-task-status";
 import { registerTaskExecutionBatch, rollbackTaskExecutionRegistration } from "../../src/handlers/task-execution";
 import type { ImplementationAuthorityObservation } from "../../src/implementation-attempt-sidecar";
+import { recordedTaskGraphPath } from "../fixtures/claude-implementation-attempt";
 import { gitDistillSnapshots } from "../../src/orchestration/distill-snapshot";
 import { NO_CONTRACT_TASK_OBSERVATION } from "../../src/core/proof-obligations";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
@@ -439,7 +440,7 @@ describe("the Claude Code stop transport", () => {
       sidecar: {
         schemaVersion: 1, kind: "claude-implementation-attempt-sidecar",
         sessionId: sessionId as never, agentId: "agent-9" as never,
-        canonicalTaskGraphPath: repo.statePath, authority,
+        canonicalTaskGraphPath: recordedTaskGraphPath(repo.statePath), authority,
       },
     };
     const stop = (written: readonly string[]) => {

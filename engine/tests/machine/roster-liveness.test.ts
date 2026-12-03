@@ -13,7 +13,7 @@
  * damaged by a run of NUL bytes still reads, matches and is removed as the
  * line its agent wrote.
  */
-import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -207,6 +207,45 @@ describe("the ledger ignores and removes dead roster entries", () => {
     writeFileSync(join(config, "projects", "a-file-not-a-directory"), "");
     roster([PHANTOM], OLD);
     expect(active()).toMatchObject({ anyActiveForGraph: true });
+  });
+
+  describe("a roster that cannot be stat'ed is placed by its TaskGraph pointer first", () => {
+    const broken = "99999999-2222-3333-4444-555555555555";
+    /** A self-referential roster link: every stat of it fails with ELOOP. */
+    const brokenRoster = (pointer: string | null) => {
+      const path = join(subagents, `${broken}.active`);
+      symlinkSync(path, path);
+      if (pointer !== null) writeFileSync(join(subagents, `${broken}.task_graph`), pointer);
+    };
+    const reasonOf = (observed: ReturnType<typeof active>) => observed.kind === "unavailable" ? observed.reason : "";
+
+    it("sets it aside when its pointer names another TaskGraph, even one since deleted", () => {
+      brokenRoster(join(root, "deleted-project", ".claude", "state", "active_task_graph.json"));
+      expect(active()).toEqual({ kind: "observed", anyActiveForGraph: false });
+    });
+
+    it("fails closed when no pointer proves it foreign", () => {
+      brokenRoster(null);
+      const observed = active();
+      expect(observed.kind).toBe("unavailable");
+      expect(reasonOf(observed)).toMatch(
+        new RegExp(`^cannot stat roster ${broken}\\.active \\(.+\\), and no task-graph pointer places it on another graph$`),
+      );
+    });
+
+    it("fails closed on the malformed pointer, which wins over the roster fault", () => {
+      brokenRoster("relative/active_task_graph.json");
+      const observed = active();
+      expect(observed.kind).toBe("unavailable");
+      expect(reasonOf(observed)).toMatch(new RegExp(`^malformed task-graph pointer for ${broken}: `));
+    });
+
+    it("fails closed on the roster fault when its pointer names this TaskGraph", () => {
+      brokenRoster(statePath);
+      const observed = active();
+      expect(observed.kind).toBe("unavailable");
+      expect(reasonOf(observed)).toMatch(new RegExp(`^cannot stat roster ${broken}\\.active \\(.+\\)$`));
+    });
   });
 
   it("judges nothing for a roster whose session id does not parse, or that is empty", () => {

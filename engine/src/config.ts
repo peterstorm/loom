@@ -245,16 +245,21 @@ assertPanelExecuteDisjoint();
 /** Tool vocabulary (defined in core/tool-vocabulary — re-exported here, config stays the documented home) */
 export { FILE_MODIFYING_TOOLS, SUBAGENT_SPAWN_TOOLS, TEST_COMMAND_PATTERNS } from "./core/tool-vocabulary";
 
+/** The subagent tracking directory when LOOM_SUBAGENT_DIR is unset: one
+ *  machine-global directory every project's sessions share. The hook scripts
+ *  repeat it; `tests/machine/subagent-dir-sync.test.ts` holds them to it. */
+export const DEFAULT_SUBAGENT_DIR = "/tmp/claude-subagents";
+
 /** Subagent tracking directory — resolved once at import (consumers that
  *  never re-point LOOM_SUBAGENT_DIR at runtime). */
-export const SUBAGENT_DIR = process.env.LOOM_SUBAGENT_DIR ?? "/tmp/claude-subagents";
+export const SUBAGENT_DIR = process.env.LOOM_SUBAGENT_DIR ?? DEFAULT_SUBAGENT_DIR;
 
 /** Subagent tracking directory, resolved LAZILY — like machinesDir(), reads
  *  LOOM_SUBAGENT_DIR at call time so pi-path consumers (write-grant
  *  directors, session registries, direct-edit guards) observe per-test or
  *  per-harness re-pointing without a module reload. Production behavior is
  *  identical to SUBAGENT_DIR (the env never changes mid-process there). */
-export const subagentDir = (): string => process.env.LOOM_SUBAGENT_DIR ?? "/tmp/claude-subagents";
+export const subagentDir = (): string => process.env.LOOM_SUBAGENT_DIR ?? DEFAULT_SUBAGENT_DIR;
 
 declare const PERSISTENT_SUBAGENT_STORE: unique symbol;
 

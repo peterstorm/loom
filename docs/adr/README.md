@@ -38,7 +38,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0021](ADR-0021-measure-useful-acceptance-not-only-syntactic-success.md) | Measure useful acceptance, not only syntactic success | Accepted | — |
 | [ADR-0022](ADR-0022-engine-observed-standalone-read-coverage.md) | Admit a standalone reviewer only after the engine observed it read the whole frozen diff | Accepted | — |
 | [ADR-0023](ADR-0023-pi-runs-local-only-and-releases-per-route.md) | Pi runs local models only, fails closed on an unreachable route, and releases emission per route | Accepted (2026-10-08) | — |
-| [ADR-0024](ADR-0024-approach-1-facts-plus-two-pure-judges-behind-one-planner.md) | Approach 1: facts plus two pure judges behind one planner | Accepted | — |
+| [ADR-0024](ADR-0024-approach-1-facts-plus-two-pure-judges-behind-one-planner.md) | Approach 1: facts plus two pure judges behind one planner | Accepted | amended by ADR-0122 |
 | [ADR-0025](ADR-0025-the-i6-era-marker-is-the-frozen-test-file-classification.md) | The I6-era marker is the frozen test-file classification | Accepted | — |
 | [ADR-0026](ADR-0026-i6-enters-proof-as-one-obligation-one-failure-variant-and-one-evidence-variant.md) | I6 enters proof as one obligation, one failure variant and one evidence variant | Accepted (2026-10-17) | — |
 | [ADR-0027](ADR-0027-pi-ledger-capture-through-one-shared-minting-rule.md) | Pi ledger capture through one shared minting rule | Accepted (2026-10-17) | — |
@@ -135,3 +135,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0119](ADR-0119-an-issued-request-is-spawned-once-and-may-travel-as-its-marker.md) | An issued request is spawned once, and may travel as its marker | Accepted (2026-12-02) | extends ADR-0099 |
 | [ADR-0120](ADR-0120-both-bash-guards-read-every-directory-move-through-one-resolver.md) | Both Bash guards read every directory move through one resolver | Accepted (2026-12-02) | amends ADR-0067, ADR-0113 |
 | [ADR-0121](ADR-0121-a-pi-batch-dispatches-only-at-its-admission-revision.md) | A Pi batch dispatches only at its Admission Revision | Accepted (2026-12-02) | amends ADR-0115 |
+| [ADR-0122](ADR-0122-a-machine-global-scan-places-each-entry-by-its-own-taskgraph-first.md) | A machine-global scan places each entry by its own TaskGraph first | Accepted (2026-12-02) | amends ADR-0024 |

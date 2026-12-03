@@ -1,7 +1,8 @@
 /**
  * SUBAGENT_DIR default ↔ hook scripts sync — enforced by test, not by a
  * comment. The default `${LOOM_SUBAGENT_DIR:-/tmp/claude-subagents}` is
- * duplicated across five hook scripts and engine/src/config.ts; if one drifts,
+ * duplicated across five hook scripts and engine/src/config.ts
+ * (`DEFAULT_SUBAGENT_DIR`); if one drifts,
  * a hook that shells out to spawn the guard/recorder would target a different
  * directory than the engine guards, silently FAILING OPEN (the guard/recorder
  * never sees the write). This test reads every source of that default and
@@ -11,6 +12,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DEFAULT_SUBAGENT_DIR } from "../../src/config";
 
 const SCRIPTS_DIR = join(__dirname, "../../../hooks/scripts");
 const CONFIG_PATH = join(__dirname, "../../src/config.ts");
@@ -31,21 +33,18 @@ function shellDefault(body: string): string | null {
   return m ? m[1] : null;
 }
 
-/** Extract config.ts's SUBAGENT_DIR default (the `?? "<default>"` fallback). */
-function configDefault(body: string): string | null {
-  const m = body.match(/LOOM_SUBAGENT_DIR\s*\?\?\s*"([^"]+)"/);
-  return m ? m[1] : null;
+/** Every fallback config.ts gives LOOM_SUBAGENT_DIR (the `?? <default>` right-hand side). */
+function configFallbacks(body: string): readonly string[] {
+  return [...body.matchAll(/LOOM_SUBAGENT_DIR\s*\?\?\s*([^;\s]+)/g)].map((m) => m[1] ?? "");
 }
 
 describe("SUBAGENT_DIR default ↔ hook scripts sync", () => {
-  const config = readFileSync(CONFIG_PATH, "utf-8");
-  const expected = configDefault(config);
+  const expected = DEFAULT_SUBAGENT_DIR;
 
-  it("config.ts declares a SUBAGENT_DIR default (the single source of truth)", () => {
-    expect(
-      expected,
-      "config.ts no longer matches `LOOM_SUBAGENT_DIR ?? \"…\"` — update this test if the shape changed",
-    ).not.toBeNull();
+  it("config.ts falls back to DEFAULT_SUBAGENT_DIR everywhere (the single source of truth)", () => {
+    const fallbacks = configFallbacks(readFileSync(CONFIG_PATH, "utf-8"));
+    expect(fallbacks.length, "config.ts no longer reads LOOM_SUBAGENT_DIR with a `??` fallback — update this test if the shape changed").toBeGreaterThan(0);
+    expect(new Set(fallbacks)).toEqual(new Set(["DEFAULT_SUBAGENT_DIR"]));
   });
 
   for (const script of HOOK_SCRIPTS) {
