@@ -48,9 +48,10 @@ import {
   protectedGraphFixture,
   executingGraphFixture,
 } from "../fixtures/task-lifecycle";
+import { graphObservedAt } from "../fixtures/graph-agents";
 
 const NOW = Date.parse("2026-11-18T09:00:00.000Z");
-const observed = () => ({ kind: "observed" as const, observedAtMs: NOW, anyActiveForGraph: false });
+const observed = () => graphObservedAt(NOW);
 
 const REASON = "T3's per-request budget test measures 33.8 MB against 10 MB on src/serve.ts";
 const BASE = [

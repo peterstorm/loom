@@ -14,6 +14,7 @@ import { runUpdateTaskStatus } from "../../../src/handlers/subagent-stop/update-
 import { SUBAGENT_DIR } from "../../../src/config";
 import type { ImplementationAuthorityObservation } from "../../../src/implementation-attempt-sidecar";
 import { recordedTaskGraphPath } from "../../fixtures/claude-implementation-attempt";
+import { noAgentsNow } from "../../fixtures/graph-agents";
 
 const roots: string[] = [];
 const pointers: string[] = [];
@@ -85,7 +86,7 @@ describe("Claude SubagentStop project boundary", () => {
       kind: "implementation",
       prompt: `Task ID: T1${attestationContext?.ok ? `\n${attestationContext.promptAppendix}` : ""}`,
       description: "change the worktree",
-    }], "parallel", { kind: "at-registration", anyActiveForGraph: false }, worktree);
+    }], "parallel", noAgentsNow(), worktree);
     if (registered.kind !== "registered") throw new Error(registered.message);
     const authority = registered.authorities[0]!;
     const sessionId = `claude-linked-${process.pid}-${Date.now()}`;
@@ -161,7 +162,7 @@ describe("Claude SubagentStop project boundary", () => {
       kind: "implementation",
       prompt: "Task ID: T1",
       description: "change the worktree",
-    }], "parallel", { kind: "at-registration", anyActiveForGraph: false }, worktree);
+    }], "parallel", noAgentsNow(), worktree);
     if (registered.kind !== "registered") throw new Error(registered.message);
     const authority = registered.authorities[0]!;
     const sessionId = `claude-boundary-${label}-${process.pid}-${Date.now()}`;

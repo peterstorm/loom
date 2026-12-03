@@ -24,6 +24,14 @@ export function retroStatusReport(
   return Object.freeze({ kind: "observed", facts, suggestions: freshRetroSuggestions(facts) });
 }
 
+/** `2 reservation reclaims (agent-aborted 1, unclaimed 1)`, or null when the Wave had none. */
+function renderReclaims({ reclaimReasons }: WaveFriction): string | null {
+  const reasons = Object.entries(reclaimReasons).sort(([left], [right]) => left.localeCompare(right));
+  const total = reasons.reduce((sum, [, count]) => sum + (count ?? 0), 0);
+  if (total === 0) return null;
+  return `${total} reservation ${total === 1 ? "reclaim" : "reclaims"} (${reasons.map(([reason, count]) => `${reason} ${count}`).join(", ")})`;
+}
+
 /** One Wave's digest as one line: the counts that are not zero. */
 export function renderWaveDigest(digest: WaveFriction): string {
   const counts: readonly (readonly [string, string, number])[] = [
@@ -46,7 +54,11 @@ export function renderWaveDigest(digest: WaveFriction): string {
     ["advisory deferred", "advisories deferred", digest.advisoryDispositions.deferred],
     ["advisory dismissed", "advisories dismissed", digest.advisoryDispositions.dismissed],
   ];
-  const shown = counts.filter(([, , value]) => value > 0).map(([one, many, value]) => `${value} ${value === 1 ? one : many}`);
+  const reclaims = renderReclaims(digest);
+  const shown = [
+    ...counts.filter(([, , value]) => value > 0).map(([one, many, value]) => `${value} ${value === 1 ? one : many}`),
+    ...(reclaims === null ? [] : [reclaims]),
+  ];
   return `Wave ${digest.wave} (${digest.progress}): ${shown.length === 0 ? "no friction recorded" : shown.join(", ")}`;
 }
 

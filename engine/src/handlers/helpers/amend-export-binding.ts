@@ -12,12 +12,11 @@ import {
   parseExportBindingAmendmentArgs,
   type ExportBindingAmendmentOutcome,
 } from "../../core/export-binding-amendment";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { StateManager } from "../../state-manager";
 import type { ExportBindingChange } from "../../core/skeleton/types";
 import type { HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "export binding amendment";
 
@@ -37,7 +36,7 @@ function outcomeMessage(outcome: ExportBindingAmendmentOutcome): string {
 
 /** The operation over an injected subagent probe; production uses the ledger. */
 export function createAmendExportBindingOperation(
-  subagentActive: SubagentActivity = anyActiveSubagent,
+  subagentActive: SubagentActivity = graphSubagentActivity,
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     const request = parseExportBindingAmendmentArgs(args);

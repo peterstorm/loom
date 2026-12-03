@@ -8,7 +8,6 @@
  */
 
 import { taskGraphPath } from "../../config";
-import { anyActiveSubagent } from "../../machine/ledger";
 import {
   parseTaskReopeningArgs,
   reopenImplementedTasks,
@@ -18,7 +17,7 @@ import {
 import { reopeningNeedsOf } from "../../core/reopen-scope";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
-import { assertQuiescentUnderLock, subagentActiveRefusal, type SubagentActivity } from "./subagent-quiescence";
+import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "task reopening";
 
@@ -41,7 +40,7 @@ function outcomeMessage(outcome: TaskReopening): string {
 
 /** The operation over an injected subagent probe; production uses the evidence ledger. */
 export function createReopenTaskOperation(
-  subagentActive: SubagentActivity = anyActiveSubagent,
+  subagentActive: SubagentActivity = graphSubagentActivity,
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     const request = parseTaskReopeningArgs(args);

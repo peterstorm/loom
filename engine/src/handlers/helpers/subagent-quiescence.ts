@@ -3,12 +3,24 @@
  * TaskGraph in one StateManager update: refuse while a subagent is active for
  * the TaskGraph, then check again under the lock, so a subagent that starts
  * between the first check and the commit still refuses the write.
+ *
+ * Every refusal names what holds the graph (loom#227, ADR-0123): the roster
+ * entries no judgment releases, their liveness and the roster files they sit
+ * in, and any roster or sidecar that cannot be judged, instead of a bare "a
+ * subagent is active". The decision and its holders come from ONE observation
+ * (`GraphActivity`), so they can never disagree.
  */
 
-/** Whether a subagent is active for this TaskGraph: the injected probe the
- *  evidence ledger (`anyActiveSubagent`) answers in production and a test fake
- *  answers in the helpers' tests. */
-export type SubagentActivity = (statePath: string) => boolean;
+import type { GraphActivity } from "../../core/graph-activity";
+import { observeGraphActivity } from "../../machine/ledger";
+
+/** Whether this TaskGraph is quiescent, or what holds it: the injected probe
+ *  the evidence ledger answers in production and a test fake answers in the
+ *  helpers' tests. */
+export type SubagentActivity = (statePath: string) => GraphActivity;
+
+/** The production probe: the graph's roster entries, judged (ADR-0123), in one observation. */
+export const graphSubagentActivity: SubagentActivity = (statePath) => observeGraphActivity(statePath);
 
 /** The helpers that follow the protocol. */
 export type QuiescentOperation =
@@ -45,23 +57,27 @@ const SETTLE: Readonly<Record<QuiescentOperation, string>> = Object.freeze({
   "advisory disposition": "wait for it to settle and retry",
 });
 
-/** The pre-lock refusal for `operation`, or null when no subagent is active. */
+/** The pre-lock refusal for `operation`, naming the holders, or null when the graph is quiescent. */
 export function subagentActiveRefusal(
   subagentActive: SubagentActivity,
   statePath: string,
   operation: QuiescentOperation,
 ): string | null {
-  if (!subagentActive(statePath)) return null;
+  const activity = subagentActive(statePath);
+  if (activity.kind === "quiescent") return null;
   const subject = operation.charAt(0).toUpperCase() + operation.slice(1);
-  return `${subject} refused while a subagent is active for this TaskGraph; ${SETTLE[operation]}`;
+  return `${subject} refused while a subagent is active for this TaskGraph (${activity.holders}); ${SETTLE[operation]}`;
 }
 
-/** The in-lock re-check: throws, aborting the locked update, when a subagent
- *  became active after the pre-lock check. */
+/** The in-lock re-check: throws, aborting the locked update and naming the
+ *  holders, when a subagent became active after the pre-lock check. */
 export function assertQuiescentUnderLock(
   subagentActive: SubagentActivity,
   statePath: string,
   operation: QuiescentOperation,
 ): void {
-  if (subagentActive(statePath)) throw new Error(`A subagent became active before the ${operation} could commit`);
+  const activity = subagentActive(statePath);
+  if (activity.kind === "held") {
+    throw new Error(`A subagent became active before the ${operation} could commit (${activity.holders})`);
+  }
 }

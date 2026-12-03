@@ -19,12 +19,10 @@ import {
   parseImplementationTaskBindings,
   proveStaleReservations,
   rollbackTaskExecutionAuthorityBatch,
-  staleReservationsForRosterObservation,
   taskExecutionDecision,
   taskExecutionOwnershipError,
   taskExecutionRegistrationError,
   type ExecutionBatchMode,
-  type TaskExecutionRosterObservation,
   type TaskExecutionAuthorityPlan,
   type TaskExecutionSpawn,
   type ValidateTaskExecutionInput,
@@ -33,7 +31,13 @@ import { parseTaskBaselineField, type ArtifactBaseline } from "../core/artifact-
 import { captureDeclaredArtifactBaseline } from "../utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../utils/repository-change-baseline";
 import { repositoryContext } from "../utils/git";
-import { anyActiveSubagent } from "../machine";
+import {
+  reclaimableFrom,
+  reservationLivenessByTask,
+  type GraphAgentsObservation,
+  type ReservationLiveness,
+} from "../core/reservation-liveness";
+import { observeGraphAgents } from "../graph-agent-observation";
 import { materializeTaskSkeletons } from "../orchestration/skeleton-materialization";
 import { renderLeftPreparedName } from "../core/skeleton/problems";
 import {
@@ -141,7 +145,7 @@ function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGra
 export async function registerTaskExecutionBatch(
   spawns: readonly TaskExecutionSpawn[],
   mode: ExecutionBatchMode = "parallel",
-  rosterObservation?: TaskExecutionRosterObservation,
+  graphAgents?: GraphAgentsObservation,
   spawnCwd?: string,
   distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = gitDistillSnapshots,
 ): Promise<TaskExecutionRegistrationOutcome> {
@@ -177,21 +181,21 @@ export async function registerTaskExecutionBatch(
   const bindings = parseImplementationTaskBindings(state, inputs);
   if (!bindings.ok) return { kind: "block", message: `BLOCKED: ${bindings.error}` };
   const taskIds = bindings.taskIds;
-  // The roster fact and clock are resolved ONCE in the shell; the pure
-  // staleness predicate is re-derived under the lock against the graph the lock
-  // actually holds. Pi supplies the fact sampled before its own prospective
-  // roster rows were added. Other callers probe here. In either case a racing
-  // successful registration carries a fresh `reserved_at`, so grace protects
-  // it when this same observation is reused under the lock.
-  const now = Date.now();
-  const observedRoster: TaskExecutionRosterObservation = rosterObservation ?? {
-    kind: "at-registration",
-    anyActiveForGraph: anyActiveSubagent(statePath),
-  };
-  const staleFor = (snapshot: TaskGraph) =>
-    staleReservationsForRosterObservation(snapshot, observedRoster, now);
-  const staleReservations = staleFor(state);
-  const ownershipError = taskExecutionOwnershipError(state, taskIds, mode, staleReservations);
+  // The graph's agents are observed ONCE in the shell (ADR-0123); the pure
+  // Reservation Liveness is re-derived under the lock against the graph the
+  // lock actually holds. Pi supplies the observation it sampled before adding
+  // its own prospective roster rows; other callers observe here. A racing
+  // successful registration commits a fresh, unclaimed reservation, which the
+  // same observation judges held (awaiting its agent's start) under the lock.
+  // Every judgment uses the observation's own instant, one clock. An
+  // unavailable observation holds every reservation, and the refusal names why.
+  const observed = graphAgents ?? observeGraphAgents(statePath);
+  if (observed.kind === "unavailable") {
+    process.stderr.write(`[loom] reservation liveness unavailable, reclaiming nothing: ${observed.reason}\n`);
+  }
+  const livenessFor = (snapshot: TaskGraph): ReadonlyMap<string, ReservationLiveness> =>
+    reservationLivenessByTask(snapshot, observed);
+  const ownershipError = taskExecutionOwnershipError(state, taskIds, mode, livenessFor(state));
   if (ownershipError !== null) return { kind: "block", message: `BLOCKED: ${ownershipError}` };
 
   for (const taskId of taskIds) {
@@ -270,7 +274,7 @@ export async function registerTaskExecutionBatch(
     };
   }
 
-  const parsedReservedAt = parseIsoInstant(new Date(now).toISOString(), "reservation instant");
+  const parsedReservedAt = parseIsoInstant(new Date().toISOString(), "reservation instant");
   if (!parsedReservedAt.ok) {
     return { kind: "block", message: `BLOCKED: ${parsedReservedAt.error.errors.join("; ")}` };
   }
@@ -299,18 +303,18 @@ export async function registerTaskExecutionBatch(
       // Every graph-derived preflight fact is recomputed under the State File
       // lock. The stale proofs are minted from THIS snapshot, and application
       // still compares their exact authority digests before releasing anything.
-      const lockedStale = staleFor(current);
+      const lockedLiveness = livenessFor(current);
       const lockedPlansError = taskExecutionRegistrationError(
         current,
         inputs,
         taskIds,
         mode,
         baselines,
-        lockedStale,
+        lockedLiveness,
         authorityBatch.plans,
       );
       if (lockedPlansError !== null) throw new LockedRegistrationRefusal(lockedPlansError);
-      const staleProofs = proveStaleReservations(current, lockedStale);
+      const staleProofs = proveStaleReservations(current, reclaimableFrom(current, lockedLiveness));
       return {
         state: applyTaskExecutionAuthorityBatch(current, authorityBatch.plans, staleProofs, reservedAt, authorityBatch.skeletonRecords),
         value: Object.freeze(authorityBatch.plans.map(({ authority }) => authority)),
@@ -391,10 +395,10 @@ export async function rollbackTaskExecutionRegistration(
 export async function validateTaskExecutionBatch(
   spawns: readonly TaskExecutionSpawn[],
   mode: ExecutionBatchMode = "parallel",
-  rosterObservation?: TaskExecutionRosterObservation,
+  graphAgents?: GraphAgentsObservation,
   spawnCwd?: string,
 ): Promise<HookResult> {
-  const result = await registerTaskExecutionBatch(spawns, mode, rosterObservation, spawnCwd);
+  const result = await registerTaskExecutionBatch(spawns, mode, graphAgents, spawnCwd);
   return result.kind === "registered" ? { kind: "allow" } : result;
 }
 

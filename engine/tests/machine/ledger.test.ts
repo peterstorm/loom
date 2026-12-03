@@ -22,7 +22,7 @@ const sid = (name: string) => ledger.parseSessionId(`${run}-${name}`)!;
 
 // Sweep by run prefix, NOT by a hand-maintained session list. The list rotted
 // once already: sessions added by a later test leaked `.active` files into the
-// shared SUBAGENT_DIR, and a stray roster there makes anyActiveSubagent report
+// shared SUBAGENT_DIR, and a stray roster there makes observeGraphActivity report
 // a live agent — disabling stale-reservation recovery for every project using
 // that directory. The failure is far too quiet to police by hand, so cleanup
 // derives from the unique run prefix every session id here already carries.

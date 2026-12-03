@@ -14,7 +14,7 @@ import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/han
 import { parseTaskGraph } from "../../../src/state-file-wire";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { sealedWaveGraph } from "../../fixtures/sealed-wave";
-import { appearsUnderTheLock } from "../../fixtures/subagent-activity";
+import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 
 const cleanup: string[] = [];
 let previousStatePath: string | undefined;
@@ -39,7 +39,6 @@ const ARGS = [
   "--sealed-file", "src/serve.ts", "--before", "T3",
   "--description", "Stop re-parsing selected leads", "--reason", "T3's budget test fails on src/serve.ts",
 ] as const;
-const quiet = () => false;
 const loaded = (statePath: string) => parseTaskGraph(JSON.parse(readFileSync(statePath, "utf8")) as unknown);
 
 describe("add-task and withdraw-task route traits", () => {
@@ -58,7 +57,7 @@ describe("add-task and withdraw-task route traits", () => {
 describe("add-task shell", () => {
   it("commits the Task, its edge and its edit, and the loader accepts the result", async () => {
     const statePath = installState();
-    expect(await createAddTaskOperation(quiet)([...ARGS])).toEqual({ kind: "allow" });
+    expect(await createAddTaskOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
     const graph = loaded(statePath);
     expect(graph.ok).toBe(true);
     if (!graph.ok) return;
@@ -73,21 +72,21 @@ describe("add-task shell", () => {
 
   it("replays an identical request without writing", async () => {
     const statePath = installState();
-    await createAddTaskOperation(quiet)([...ARGS]);
+    await createAddTaskOperation(quiescentActivity)([...ARGS]);
     const after = readFileSync(statePath, "utf8");
-    expect(await createAddTaskOperation(quiet)([...ARGS])).toEqual({ kind: "allow" });
+    expect(await createAddTaskOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
     expect(readFileSync(statePath, "utf8")).toBe(after);
   });
 
   it("refuses malformed arguments before reading any graph", async () => {
-    const result = await createAddTaskOperation(quiet)(["--description", "d", "--reason", "r"]);
+    const result = await createAddTaskOperation(quiescentActivity)(["--description", "d", "--reason", "r"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("add-task: name at least one --file or --sealed-file") });
   });
 
   it("refuses without writing while a subagent is active", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const result = await createAddTaskOperation(() => true)([...ARGS]);
+    const result = await createAddTaskOperation(heldActivity)([...ARGS]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("Adding a Task refused while a subagent is active") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
@@ -105,7 +104,7 @@ describe("add-task shell", () => {
   it("refuses a precondition without writing", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const result = await createAddTaskOperation(quiet)(["--file", "src/serve.ts", "--description", "d", "--reason", "r"]);
+    const result = await createAddTaskOperation(quiescentActivity)(["--file", "src/serve.ts", "--description", "d", "--reason", "r"]);
     expect(result).toMatchObject({
       kind: "error",
       message: expect.stringContaining("add-task refused without changing state (path-not-addable): src/serve.ts belongs to T1"),
@@ -121,7 +120,7 @@ describe("add-task shell", () => {
     const result = await createAddTaskOperation(() => {
       calls += 1;
       if (calls > 1) throw new Error("ledger unreadable");
-      return false;
+      return { kind: "quiescent" };
     })([...ARGS]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("add-task failed;") });
     if (result.kind === "error") {
@@ -141,7 +140,7 @@ describe("withdraw-task", () => {
   /** A State File holding a committed, never-dispatched added Task T5, and its bytes. */
   const installAdded = async (): Promise<Readonly<{ statePath: string; before: string }>> => {
     const statePath = installState();
-    expect(await createAddTaskOperation(quiet)([...ARGS])).toEqual({ kind: "allow" });
+    expect(await createAddTaskOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
     return { statePath, before: readFileSync(statePath, "utf8") };
   };
 
@@ -168,7 +167,7 @@ describe("withdraw-task", () => {
   it("refuses a Task add-task did not append, without writing", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const result = await createWithdrawTaskOperation(quiet)(["--task", "T4", "--reason", "r"]);
+    const result = await createWithdrawTaskOperation(quiescentActivity)(["--task", "T4", "--reason", "r"]);
     expect(result).toMatchObject({
       kind: "error",
       message: expect.stringContaining("withdraw-task refused without changing state (not-an-added-task)"),
@@ -178,27 +177,27 @@ describe("withdraw-task", () => {
 
   it("replays a committed withdrawal without writing", async () => {
     const { statePath } = await installAdded();
-    expect(await createWithdrawTaskOperation(quiet)([...WITHDRAW])).toEqual({ kind: "allow" });
+    expect(await createWithdrawTaskOperation(quiescentActivity)([...WITHDRAW])).toEqual({ kind: "allow" });
     const after = readFileSync(statePath, "utf8");
-    expect(await createWithdrawTaskOperation(quiet)([...WITHDRAW])).toEqual({ kind: "allow" });
+    expect(await createWithdrawTaskOperation(quiescentActivity)([...WITHDRAW])).toEqual({ kind: "allow" });
     expect(readFileSync(statePath, "utf8")).toBe(after);
   });
 
   it("refuses malformed arguments before reading any graph", async () => {
-    const result = await createWithdrawTaskOperation(quiet)(["--task", "T5"]);
+    const result = await createWithdrawTaskOperation(quiescentActivity)(["--task", "T5"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("withdraw-task: --reason must say why") });
   });
 
   it("reports a missing task graph", async () => {
     const statePath = installState();
     rmSync(statePath);
-    const result = await createWithdrawTaskOperation(quiet)([...WITHDRAW]);
+    const result = await createWithdrawTaskOperation(quiescentActivity)([...WITHDRAW]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("withdraw-task: No task graph at") });
   });
 
   it("refuses without writing while a subagent is active", async () => {
     const { statePath, before } = await installAdded();
-    const result = await createWithdrawTaskOperation(() => true)([...WITHDRAW]);
+    const result = await createWithdrawTaskOperation(heldActivity)([...WITHDRAW]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("Withdrawing a Task refused while a subagent is active") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });

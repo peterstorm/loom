@@ -15,6 +15,7 @@ import { parseSandboxReceiptValue } from "../core/security-sandbox";
 import { parseEngineRunBinding } from "../core/engine-test-run";
 import { parseRecordedComparisons, UNREADABLE_COMPARISONS, type RecordedComparisons } from "../core/testcase-comparison";
 import { hasExactKeys, isRecord } from "../core/plain-record";
+import type { HostIdentity } from "../core/roster-liveness";
 export { judgeTestRun, type TrustedTestVerdict } from "./test-report";
 
 // --- Branded agent identity ---
@@ -735,7 +736,8 @@ export interface SessionRegistry {
     agentType: AgentType,
     agentId: AgentId,
   ) => Promise<MachineBindingRelease>;
-  readonly markActive: (sessionId: SessionId, agentId: AgentId) => Promise<void>;
+  /** Enrol an agent on the roster; `host` names the process serving it, for a harness whose liveness is that process (ADR-0123). */
+  readonly markActive: (sessionId: SessionId, agentId: AgentId, host?: HostIdentity) => Promise<void>;
   readonly removeActive: (sessionId: SessionId, agentId: AgentId) => Promise<void>;
   readonly countActiveAgents: (sessionId: SessionId) => number;
   /** The `.active` roster's identity column — the input of the sole-active

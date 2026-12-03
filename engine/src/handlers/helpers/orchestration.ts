@@ -131,7 +131,6 @@ import {
 } from "../../core/skeleton/status";
 import { parseTaskGraph, StateManager } from "../../state-manager";
 import { abandonWaveGateRegistration, parseWaveGateAbandonment, type ActiveWaveGateAbandonmentResult } from "../../core/wave-gate-registration";
-import { observeAnyActiveSubagent } from "../../machine";
 import type {
   ActiveWaveGateRegistration,
   HookHandler,
@@ -142,7 +141,8 @@ import type {
 } from "../../types";
 import { deriveWaveReadiness } from "../../core/wave-gate-machine";
 import type { GateDeps } from "../../core/wave-gate-checks";
-import type { ImplementationReservationStatusObservation } from "../../core/implementation-window";
+import type { GraphAgentsObservation } from "../../core/reservation-liveness";
+import { observeGraphAgents } from "../../graph-agent-observation";
 import {
   deriveLoomStatusFromParsedGraph,
   renderLoomStatusHuman,
@@ -613,21 +613,14 @@ export async function observedAdvisoryApproval(
 function implementationReservationObservation(
   parsedGraph: ReturnType<typeof parseStatusGraph>,
   statePath: string,
-): ImplementationReservationStatusObservation {
+): GraphAgentsObservation {
   if (!parsedGraph.ok) {
     return Object.freeze({
       kind: "unavailable",
       reason: `protected graph unavailable before roster observation: ${parsedGraph.error}`,
     });
   }
-  const roster = observeAnyActiveSubagent(statePath);
-  return roster.kind === "observed"
-    ? Object.freeze({
-        kind: "observed",
-        observedAtMs: Date.now(),
-        anyActiveForGraph: roster.anyActiveForGraph,
-      })
-    : roster;
+  return observeGraphAgents(statePath);
 }
 
 /**

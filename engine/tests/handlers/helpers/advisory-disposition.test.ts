@@ -20,7 +20,7 @@ import { findingFixture } from "../../fixtures/finding";
 import { i6PlanTask } from "../../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { value } from "../../fixtures/parse-result";
-import { appearsUnderTheLock } from "../../fixtures/subagent-activity";
+import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { protectedGraphFixture } from "../../fixtures/task-lifecycle";
 
 const cleanup: string[] = [];
@@ -71,7 +71,6 @@ const observer = (content: string): ReviewedWorkspaceObserver => (tasks) => task
 });
 
 const STDIN = JSON.stringify({ dispositions: [{ finding: "T1:code-reviewer-1", decision: "deferred", reason: "next Wave owns it", target: "Wave 2" }] });
-const quiet = () => false;
 type Written = Readonly<{ advisory_dispositions?: readonly Readonly<Record<string, unknown>>[] }>;
 const written = (statePath: string): Written => JSON.parse(readFileSync(statePath, "utf8")) as Written;
 
@@ -88,7 +87,7 @@ describe("disposition shell", () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const statePath = installState();
     const observe = observer("v1");
-    expect(await createAdvisoryDispositionOperation(quiet, observe)(STDIN)).toEqual({ kind: "allow" });
+    expect(await createAdvisoryDispositionOperation(quiescentActivity, observe)(STDIN)).toEqual({ kind: "allow" });
     const [t1] = JSON.parse(readFileSync(statePath, "utf8")).tasks;
     const [workspace] = observe([t1]);
     expect(written(statePath).advisory_dispositions).toEqual([{
@@ -96,14 +95,14 @@ describe("disposition shell", () => {
       reason: "next Wave owns it", target: "Wave 2", anchor: anchorDigest("src/t1.ts", workspace!.artifacts),
     }]);
     const before = readFileSync(statePath, "utf8");
-    expect(await createAdvisoryDispositionOperation(quiet, observe)(STDIN)).toEqual({ kind: "allow" });
+    expect(await createAdvisoryDispositionOperation(quiescentActivity, observe)(STDIN)).toEqual({ kind: "allow" });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
   it("reports only once committed: a failed report is never a refusal that left the record behind", async () => {
     vi.spyOn(process.stdout, "write").mockImplementation(() => { throw new Error("stdout closed"); });
     const statePath = installState();
-    await expect(createAdvisoryDispositionOperation(quiet, observer("v1"))(STDIN)).rejects.toThrow("stdout closed");
+    await expect(createAdvisoryDispositionOperation(quiescentActivity, observer("v1"))(STDIN)).rejects.toThrow("stdout closed");
     expect(written(statePath).advisory_dispositions).toHaveLength(1);
   });
 
@@ -115,12 +114,12 @@ describe("disposition shell", () => {
       seen.push(...tasks.map(({ id }) => id));
       return observer("v1")(tasks);
     };
-    expect(await createAdvisoryDispositionOperation(quiet, recording)(STDIN)).toEqual({ kind: "allow" });
+    expect(await createAdvisoryDispositionOperation(quiescentActivity, recording)(STDIN)).toEqual({ kind: "allow" });
     expect(seen).toEqual(["T1"]);
   });
 
   it("refuses malformed input before reading any graph", async () => {
-    const result = await createAdvisoryDispositionOperation(quiet, observer("v1"))(JSON.stringify({ dispositions: [] }));
+    const result = await createAdvisoryDispositionOperation(quiescentActivity, observer("v1"))(JSON.stringify({ dispositions: [] }));
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("dispositions must be a non-empty array") });
   });
 
@@ -128,7 +127,7 @@ describe("disposition shell", () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
     const stdin = JSON.stringify({ dispositions: [{ finding: "T2:code-reviewer-1", decision: "fixed", reason: "done" }] });
-    const result = await createAdvisoryDispositionOperation(quiet, observer("v1"))(stdin);
+    const result = await createAdvisoryDispositionOperation(quiescentActivity, observer("v1"))(stdin);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("is not an advisory of a Task in the active Wave 1") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
@@ -137,7 +136,7 @@ describe("disposition shell", () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
     const failing: ReviewedWorkspaceObserver = () => { throw new Error("git is unavailable"); };
-    expect(await createAdvisoryDispositionOperation(quiet, failing)(STDIN)).toMatchObject({
+    expect(await createAdvisoryDispositionOperation(quiescentActivity, failing)(STDIN)).toMatchObject({
       kind: "error", message: expect.stringContaining("git is unavailable"),
     });
     expect(readFileSync(statePath, "utf8")).toBe(before);
@@ -146,7 +145,7 @@ describe("disposition shell", () => {
   it("refuses without writing while a subagent is active, before or under the lock", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    expect(await createAdvisoryDispositionOperation(() => true, observer("v1"))(STDIN)).toMatchObject({
+    expect(await createAdvisoryDispositionOperation(heldActivity, observer("v1"))(STDIN)).toMatchObject({
       kind: "error", message: expect.stringContaining("refused while a subagent is active"),
     });
     expect(await createAdvisoryDispositionOperation(appearsUnderTheLock().probe, observer("v1"))(STDIN)).toMatchObject({ kind: "error" });

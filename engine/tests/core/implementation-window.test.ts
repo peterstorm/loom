@@ -7,21 +7,23 @@ import { describe, expect, it } from "vitest";
 import {
   classifyImplementationWindow,
   remediateEscalationCommand,
-  type ImplementationReservationStatusObservation,
 } from "../../src/core/implementation-window";
 import { deriveLoomStatusFromParsedGraph } from "../../src/core/loom-status";
 import { implementationEscalatedLineage } from "../fixtures/implementation-escalation";
 import { parseNewTestEvidence, type Task, type TaskGraph } from "../../src/types";
 import { evaluateTaskProof } from "../../src/core/proof-obligations";
 import { activeWaveGateFixture, completedWaveGateFixture, graphFixture, taskFixture, trustedPassEvidence } from "../fixtures/task-lifecycle";
+import { graphObservedAt, heldReservation, LIVE_UNBOUND_IMPLEMENTER } from "../fixtures/graph-agents";
+import { type GraphAgentsObservation } from "../../src/core/reservation-liveness";
 
 const abandoned = (supersededBy: string | null) => ({ kind: "terminal-abandoned", reason: "exhausted", supersededBy });
 const gate = (terminalOutcome: unknown) =>
   activeWaveGateFixture({ runId: "run.old", wave: 1, authorityDigest: "d".repeat(64), terminalOutcome });
 
 const NOW = Date.parse("2026-10-07T12:00:00.000Z");
-const observed = (anyActiveForGraph: boolean): ImplementationReservationStatusObservation =>
-  ({ kind: "observed", observedAtMs: NOW, anyActiveForGraph });
+/** The graph's agents at NOW: none, or one live implementer whose binding is pending. */
+const observed = (unboundImplementer: boolean): GraphAgentsObservation =>
+  graphObservedAt(NOW, unboundImplementer ? LIVE_UNBOUND_IMPLEMENTER : undefined);
 
 const task = (id: string, overrides: Partial<Parameters<typeof taskFixture>[0]> = {}): Task => taskFixture({
   id, description: id, agent: "code-implementer-agent", wave: 1, depends_on: [], file_list: [`src/${id}.ts`], ...overrides,
@@ -79,7 +81,7 @@ describe("classifyImplementationWindow", () => {
   });
 
   it("awaits a live reservation and never dispatches it", () => {
-    const graph = executing(graphFixture([task("T1", { reserved_at: new Date(NOW).toISOString() })]), ["T1"]);
+    const graph = executing(graphFixture([task("T1", heldReservation("T1", new Date(NOW).toISOString()))]), ["T1"]);
     expect(classifyImplementationWindow(graph, observed(true), [])).toMatchObject({
       kind: "window", activeTaskIds: ["T1"],
       recovery: { kind: "await-wave-implementation", wave: 1, activeTaskIds: ["T1"] },
@@ -87,7 +89,7 @@ describe("classifyImplementationWindow", () => {
   });
 
   it("reclaims a policy-expired reservation and dispatches it again", () => {
-    const graph = executing(graphFixture([task("T1", { reserved_at: "2000-01-01T00:00:00.000Z" })]), ["T1"]);
+    const graph = executing(graphFixture([task("T1", heldReservation("T1", "2000-01-01T00:00:00.000Z"))]), ["T1"]);
     expect(classifyImplementationWindow(graph, observed(false), [])).toMatchObject({
       kind: "window", activeTaskIds: [],
       recovery: { kind: "spawn-wave-implementation", dispatches: [{ taskId: "T1" }] },
@@ -95,14 +97,14 @@ describe("classifyImplementationWindow", () => {
   });
 
   it("keeps a reservation active, fail-closed, when liveness was never observed", () => {
-    const graph = executing(graphFixture([task("T1", { reserved_at: "2000-01-01T00:00:00.000Z" })]), ["T1"]);
+    const graph = executing(graphFixture([task("T1", heldReservation("T1", "2000-01-01T00:00:00.000Z"))]), ["T1"]);
     expect(classifyImplementationWindow(graph, undefined, [])).toMatchObject({
       kind: "window", recovery: { kind: "await-wave-implementation" },
     });
   });
 
   it("is unavailable when a reservation exists but liveness is unavailable", () => {
-    const graph = executing(graphFixture([task("T1", { reserved_at: new Date(NOW).toISOString() })]), ["T1"]);
+    const graph = executing(graphFixture([task("T1", heldReservation("T1", new Date(NOW).toISOString()))]), ["T1"]);
     expect(classifyImplementationWindow(graph, { kind: "unavailable", reason: "registry unreadable" }, [])).toEqual({
       kind: "unavailable",
       message: "cannot determine implementation reservation liveness: registry unreadable",

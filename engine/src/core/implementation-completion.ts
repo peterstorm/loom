@@ -36,6 +36,7 @@ import {
   type ReviewPath,
 } from "./review-packet";
 import { sha256Hex } from "./digest";
+import { reclaimFailureKinds, type ReclaimReason } from "./reclaim-reason";
 import {
   UNKNOWN_SCHEME_BASELINE,
   type ArtifactBaseline,
@@ -884,14 +885,16 @@ function makeReceipt<Kind extends ImplementationSettlementKind>(
 }
 
 /**
- * Archive a reservation the bounded shell policy selected for reclamation. Reclamation is an
- * infrastructure settlement: it releases no semantic retry budget and carries
- * the exact authority it retired, so a late result cannot collide with its
- * replacement by Task id alone.
+ * Archive a reservation released without its agent's settled SubagentStop
+ * (ADR-0123). Reclamation is an infrastructure settlement: it releases no
+ * semantic retry budget and carries the exact authority it retired, so a late
+ * result cannot collide with its replacement by Task id alone, and its
+ * failure kinds carry the typed Reclaim Reason beside `reservation-reclaimed`.
  */
 export function createReclaimedImplementationAttemptReceipt(
   rawAuthority: unknown,
   rawReclaimedAt: unknown,
+  reason: ReclaimReason,
 ): Parsed<ImplementationAttemptSettlementReceipt> {
   return total(() => {
     const authority = parseImplementationAttemptAuthority(rawAuthority);
@@ -902,7 +905,7 @@ export function createReclaimedImplementationAttemptReceipt(
           authority.value,
           reclaimedAt.value,
           "infrastructure-blocked",
-          ["reservation-reclaimed"],
+          reclaimFailureKinds(reason),
         ))
       : failure(errors);
   });

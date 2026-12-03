@@ -21,7 +21,8 @@ bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" helper retro-facts [--wave <N>]
 ```
 
 It prints, per Wave, the gate runs, reopenings, plan edits (added and withdrawn Tasks included), legacy Forward Fixes, retries, escalations, remediations,
-Finding counts and the Tasks with friction and their failure kinds, plus which Waves crossed a retro threshold.
+Finding counts and the Tasks with friction and their failure kinds, the reservation reclaims with the reason each
+recorded (ADR-0123), plus which Waves crossed a retro threshold.
 After `complete-orchestration` the live graph is gone; pass `--graph <archived completed_task_graph-*.json>`.
 
 Then read the **why** behind each fact, and only then:

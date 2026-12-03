@@ -11,6 +11,10 @@ import { parseTaskId } from "../../src/core/task-id";
 import { reopenedTaskIds } from "../../src/core/task-revalidation";
 import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy } from "../../src/core/verification-policy";
 import { value } from "../fixtures/parse-result";
+import { createReclaimedImplementationAttemptReceipt, parseIsoInstant } from "../../src/core/implementation-completion";
+import { heldAuthority } from "../fixtures/graph-agents";
+import { canonicalJson } from "../../src/core/review-packet";
+import { sha256Hex } from "../../src/core/digest";
 import { renderRetroStatus, renderWaveDigest, retroStatusReport } from "../../src/core/retro-status";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import type { Task, TaskGraph } from "../../src/types";
@@ -46,7 +50,7 @@ function graph(overrides: Readonly<Record<string, unknown>> = {}, tasks?: readon
 const quiet = (wave: number, progress: WaveFriction["progress"] = "active"): WaveFriction => ({
   wave, progress, gateRuns: { completed: 0, retired: 0, abandoned: 0 },
   waveReopenings: 0, taskReopenings: 0, testsOnlyReopenings: 0, forwardFixes: 0, forwardFixWithdrawals: 0, planEdits: 0, specTraceAmendments: 0,
-  retries: 0, escalations: 0, remediations: 0, infrastructureBlocks: 0, findings: { critical: 0, advisory: 0, refuted: 0 },
+  retries: 0, escalations: 0, remediations: 0, infrastructureBlocks: 0, reclaimReasons: {}, findings: { critical: 0, advisory: 0, refuted: 0 },
   advisoryDispositions: { fixed: 0, deferred: 0, dismissed: 0 }, tasks: [],
 });
 
@@ -126,6 +130,29 @@ describe("retroFacts", () => {
     expect(facts.waves[0]!.advisoryDispositions).toEqual({ fixed: 0, deferred: 1, dismissed: 0 });
     expect(renderWaveDigest(facts.waves[1]!)).toContain("1 advisory fixed, 1 advisory dismissed");
     expect(retroFacts(graph()).waves[1]!.advisoryDispositions).toEqual({ fixed: 0, deferred: 0, dismissed: 0 });
+  });
+
+  it("shows each reservation reclaim with its recorded reason, per Task and counted per Wave (ADR-0123)", () => {
+    const at = (minute: number) => value(parseIsoInstant(`2026-11-30T08:${String(minute).padStart(2, "0")}:00.000Z`));
+    const authority = (reservationId: string) => heldAuthority("T2", at(0), { wave: 2, reservationId });
+    const aborted = value(createReclaimedImplementationAttemptReceipt(authority("r-aborted"), at(10), "agent-aborted"));
+    const unclaimed = value(createReclaimedImplementationAttemptReceipt(authority("r-unclaimed"), at(20), "unclaimed"));
+    // A receipt written before ADR-0123 named no reason.
+    const { receiptId: _unusedId, ...legacyBody } = {
+      ...value(createReclaimedImplementationAttemptReceipt(authority("r-legacy"), at(30), "unclaimed")),
+      failureKinds: ["reservation-reclaimed"],
+    };
+    const legacy = { ...legacyBody, receiptId: sha256Hex(canonicalJson(legacyBody)) };
+    const t2 = { ...i6PlanTask("T2", 2, ["src/t2.ts", "src/t2.test.ts"]), implementation_attempt_history: [aborted, unclaimed, legacy], implementation_retry_protocol: 2, implementation_retry_history_start: 0 } as Task;
+    const state = graph({}, [i6PlanTask("T3", 1, ["src/t3.ts", "src/t3.test.ts"], { status: "completed", review_status: "passed" }), t2]);
+    const digest = waveFriction(state, 2);
+    expect(digest.tasks.map(({ taskId, reclaims }) => [taskId, reclaims])).toEqual([["T2", [
+      { observedAt: "2026-11-30T08:10:00.000Z", reason: "agent-aborted" },
+      { observedAt: "2026-11-30T08:20:00.000Z", reason: "unclaimed" },
+      { observedAt: "2026-11-30T08:30:00.000Z", reason: "unrecorded" },
+    ]]]);
+    expect(digest.reclaimReasons).toEqual({ "agent-aborted": 1, unclaimed: 1, unrecorded: 1 });
+    expect(renderWaveDigest(digest)).toContain("3 reservation reclaims (agent-aborted 1, unclaimed 1, unrecorded 1)");
   });
 
   it("sums every Wave's escalations to the run's escalation receipts (property)", () => {

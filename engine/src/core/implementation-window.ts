@@ -30,15 +30,24 @@ import { dispatchHoldOf, escalatedBlockers, stuckDispatchHoldMessage, type Dispa
 import { canonicalRecord, nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { quoteShellArgument } from "./shell-quoting";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
-import { staleReservationsForRosterObservation } from "./validate-task-execution";
+import {
+  describeReservationLiveness,
+  reclaimableFrom,
+  reservationLivenessByTask,
+  type GraphAgentsObservation,
+  type ReservationLiveness,
+} from "./reservation-liveness";
 import { deriveWaveStartReadiness } from "./wave-gate-checks";
 import { statusReason } from "./wave-status-facts";
 
-/** Shell observation used only to make policy-expired reservations
- * dispatchable again. Absence or unavailability keeps them active, fail-closed. */
-export type ImplementationReservationStatusObservation =
-  | Readonly<{ kind: "observed"; observedAtMs: number; anyActiveForGraph: boolean }>
-  | Readonly<{ kind: "unavailable"; reason: string }>;
+/** `: T1 is held because ...; T2 ...`, for each awaited Task whose reservation was judged. */
+function heldReasons(taskIds: readonly string[], reservations: ReadonlyMap<string, ReservationLiveness>): string {
+  const reasons = taskIds.flatMap((taskId) => {
+    const held = reservations.get(taskId);
+    return held === undefined ? [] : [`${taskId} is held because ${describeReservationLiveness(held)}`];
+  });
+  return reasons.length === 0 ? "" : `: ${reasons.join("; ")}`;
+}
 
 /** One Task that reached a terminal implementation failure. */
 export type EscalatedImplementation = Readonly<{
@@ -131,7 +140,7 @@ function blockedBehind(withheld: readonly WithheldTask[]): string {
  */
 export function classifyImplementationWindow(
   graph: TaskGraph,
-  observation: ImplementationReservationStatusObservation | undefined,
+  observation: GraphAgentsObservation | undefined,
   unresolvedSkeletonBindings: readonly string[],
 ): ImplementationWindow {
   if (graph.current_wave === undefined) return notInWindow;
@@ -179,13 +188,12 @@ export function classifyImplementationWindow(
       message: `cannot determine implementation reservation liveness: ${observation.reason}`,
     });
   }
-  const reclaimable = observation?.kind === "observed"
-    ? staleReservationsForRosterObservation(
-        graph,
-        { kind: "at-registration", anyActiveForGraph: observation.anyActiveForGraph },
-        observation.observedAtMs,
-      )
-    : new Set<string>();
+  // Only a reservation whose agent is proven gone is dispatchable again
+  // (ADR-0123); without an observation every reservation stays active.
+  const reservations: ReadonlyMap<string, ReservationLiveness> = observation === undefined
+    ? new Map()
+    : reservationLivenessByTask(graph, observation);
+  const reclaimable = reclaimableFrom(graph, reservations);
   const active = outstanding.filter((task) => !reclaimable.has(task.id) && holdsReservation(task));
   const activeIds = Object.freeze(active.map((task) => task.id));
   const activeTaskIds = new Set(activeIds);
@@ -292,7 +300,8 @@ export function classifyImplementationWindow(
         wave,
         activeTaskIds: awaitedTaskIds,
       }),
-      `Wave ${wave} implementation is in progress; wait for ${active.length} active task(s)`,
+      `Wave ${wave} implementation is in progress; wait for ${active.length} active task(s)` +
+        heldReasons(active.map((task) => task.id), reservations),
     );
   }
   // Every blocker of a withheld Task is itself outstanding, so a legal graph

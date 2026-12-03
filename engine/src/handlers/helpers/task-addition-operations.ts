@@ -23,10 +23,9 @@ import {
   type WithdrawTaskRequest,
 } from "../../core/task-addition";
 import type { DomainResult } from "../../core/orchestration-contract";
-import { anyActiveSubagent } from "../../machine/ledger";
 import { StateManager } from "../../state-manager";
 import type { HookResult, TaskGraph } from "../../types";
-import { subagentActiveRefusal, type QuiescentOperation, type SubagentActivity } from "./subagent-quiescence";
+import { subagentActiveRefusal, type QuiescentOperation, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 /** A refusal decided under the lock: the update aborts and nothing is written. */
 class PlanChangeRefused extends Error {
@@ -66,8 +65,12 @@ function rosterOperation<Request, Outcome>(
       const outcome = await manager.updateAndReturn((locked) => {
         // An observed active subagent is a refusal; a probe that cannot answer
         // propagates as a failure, not as a refusal.
-        if (subagentActive(statePath)) {
-          throw new PlanChangeRefused({ kind: "subagent-active", message: `A subagent became active before ${spec.operation} could commit` });
+        const activity = subagentActive(statePath);
+        if (activity.kind === "held") {
+          throw new PlanChangeRefused({
+            kind: "subagent-active",
+            message: `A subagent became active before ${spec.operation} could commit (${activity.holders})`,
+          });
         }
         const decided = spec.decide(locked, request.value);
         if (!decided.ok) throw new PlanChangeRefused(decided.error);
@@ -119,11 +122,11 @@ const WITHDRAW_TASK: RosterCommand<WithdrawTaskRequest, WithdrawTask> = {
 };
 
 /** `add-task` over an injected subagent probe; production uses the evidence ledger. */
-export const createAddTaskOperation = (subagentActive: SubagentActivity = anyActiveSubagent) =>
+export const createAddTaskOperation = (subagentActive: SubagentActivity = graphSubagentActivity) =>
   rosterOperation(ADD_TASK, subagentActive);
 
 /** `withdraw-task` over an injected subagent probe: withdraw an added Task that was never dispatched. */
-export const createWithdrawTaskOperation = (subagentActive: SubagentActivity = anyActiveSubagent) =>
+export const createWithdrawTaskOperation = (subagentActive: SubagentActivity = graphSubagentActivity) =>
   rosterOperation(WITHDRAW_TASK, subagentActive);
 
 export const addTaskOperation = createAddTaskOperation();

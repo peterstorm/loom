@@ -44,6 +44,7 @@ import { git, gitResult, write } from "../fixtures/git-repository";
 import { slot } from "../fixtures/pi-reserved-slot";
 import { applyImplementationPiResult } from "../../../pi/subagent-result";
 import { graphFixture, protectedGraphFixture, siblingTaskFixture, taskFixture } from "../fixtures/task-lifecycle";
+import { noAgentsNow } from "../fixtures/graph-agents";
 
 const roots: string[] = [];
 const ENVIRONMENT = ["LOOM_STATE_PATH", "CLAUDE_PROJECT_DIR", "LOOM_SUBAGENT_DIR"] as const;
@@ -60,7 +61,7 @@ afterEach(() => {
 
 const SCOPE = ["src/a.ts", "src/b.ts"] as const;
 const STATE = ".loom-state/active_task_graph.json";
-const NOT_STALE = { kind: "at-registration", anyActiveForGraph: false } as const;
+const NOT_STALE = noAgentsNow();
 
 type Repo = Readonly<{ root: ResolvedBaseDirectory; statePath: string }>;
 
