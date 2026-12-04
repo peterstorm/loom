@@ -34,7 +34,7 @@
 
 import { match } from "ts-pattern";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
-import { judgeAffectedRun, renderFailingAffectedTestcase } from "./affected-stop-check";
+import { judgeAffectedRun, renderBlockingAffectedFinding } from "./affected-stop-check";
 import type { AffectedRunVerdict } from "./affected-stop-check-types";
 import { taskRolePolicy } from "./distill-task";
 import { DECISION_RECORD_AGENT } from "./model-profiles";
@@ -273,7 +273,7 @@ export function classifyTaskBaseline(run: MatrixTestRun, expectation: Acceptance
     case "excused":
       return GREEN;
     case "failing":
-      return Object.freeze({ kind: "red", failures: mapNonEmpty(verdict.testcases, (testcase) => renderFailingAffectedTestcase(testcase)) });
+      return Object.freeze({ kind: "red", failures: mapNonEmpty(verdict.testcases, (finding) => renderBlockingAffectedFinding(finding)) });
     default: {
       const unreachable: never = verdict;
       return unreachable;

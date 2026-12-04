@@ -1,9 +1,9 @@
 /**
  * The affected-test stop check's pure core (I7, AD-10).
  * - `judgeAffectedRun` turns one affected run's parsed JUnit report into a
- *   verdict. Each failure is classified by the Wave Gate's own
- *   `classifyFailedTestcase`, so one it would excuse as expected RED never
- *   blocks.
+ *   verdict. Each testcase is classified by the Wave Gate's own
+ *   `classifyReportTestcase`, so the stop excuses and refuses exactly what
+ *   the gate would.
  * - `stopCheckBlockDecision` is the whole block-counter transition rule for
  *   every stop check (the two runner checks, the Task mutation check and
  *   the Task owner check),
@@ -34,13 +34,14 @@ import {
   type TASK_MUTATION_STOP_CHECK_MAX_BLOCKS,
   type TASK_OWNER_STOP_CHECK_MAX_BLOCKS,
   type AffectedRunVerdict,
+  type BlockingAffectedFinding,
   type ExcusedAcceptanceTestcase,
-  type FailingAffectedTestcase,
   type JudgeAffectedRunFn,
   type StopCheckBlockCount,
   type StopCheckName,
 } from "./affected-stop-check-types";
-import { classifyFailedTestcase, isFailedReportTestcase } from "./acceptance-contract/gate";
+import { ANCHOR_FORM, unanchoredReason } from "./acceptance-contract/anchor-rule";
+import { classifyReportTestcase, type ReportTestcaseClass } from "./acceptance-contract/gate";
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { attributeReportedFile } from "./report-file-attribution";
@@ -50,39 +51,52 @@ import { blocksRemainingLine } from "./task-record";
 // --- Judging an affected run ---
 
 /**
- * Judge one affected run. Each failed testcase goes through the Wave Gate's
- * own classification (`classifyFailedTestcase`): an expected-RED failure is
- * excused, and anything else blocks, including a collection error in an
- * acceptance file. Both lists name a testcase by the same file identity. A
- * Surefire class-level error blocks naming its class and exception. A
- * zero-test entry (a class Surefire ran and found no test in) is no test: a
- * report of only those ran zero tests.
+ * Judge one affected run: a fold over the Wave Gate's own per-testcase
+ * classifier (`classifyReportTestcase`). An expected-RED failure is excused;
+ * an unanchored testcase and every other failure block, including a
+ * collection error in an acceptance file. Both lists name a testcase by the
+ * same file identity. A Surefire class-level error blocks naming its class
+ * and exception. A zero-test entry (a class Surefire ran and found no test
+ * in) is no test: a report of only those ran zero tests.
  */
 export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation): AffectedRunVerdict => {
   if (!projection.ok) return freeze({ kind: "unobservable", reason: `the affected runner's report could not be read: ${projection.error.message}` });
   if (projection.value.every(({ kind }) => kind === "zero-test")) return freeze({ kind: "passed", observed: "zero-tests" });
-  const blocking: FailingAffectedTestcase[] = [];
-  const excused: ExcusedAcceptanceTestcase[] = [];
-  for (const testcase of projection.value.filter(isFailedReportTestcase)) {
-    const judged = classifyFailedTestcase(expectation, testcase);
-    if (judged.kind === "expected-red") excused.push(freeze({ file: judged.file, name: judged.name }));
-    else blocking.push(failingAffectedTestcase(judged.file, testcase));
-  }
-  const failing = nonEmpty(blocking);
+  const judged = projection.value.map((testcase) => classifyReportTestcase(expectation, testcase));
+  const excused = judged.flatMap((testcase) =>
+    testcase.kind === "expected-red" ? [freeze({ file: testcase.file, name: testcase.name })] : []);
+  const failing = nonEmpty(judged.flatMap(blockingFinding));
   if (failing !== null) return freeze({ kind: "failing", testcases: failing, excused: freeze(excused) });
   const allExcused = nonEmpty(excused);
   return allExcused === null ? freeze({ kind: "passed", observed: "some-tests" }) : freeze({ kind: "excused", excused: allExcused });
 };
 
+/** The finding one classified testcase blocks the stop for, if any. */
+function blockingFinding(judged: ReportTestcaseClass): readonly BlockingAffectedFinding[] {
+  switch (judged.kind) {
+    case "unanchored":
+      return [freeze({ kind: "unanchored", file: judged.file, name: judged.name, outcome: judged.outcome, anchors: judged.anchors })];
+    case "blocking":
+      return [failingFinding(judged.file, judged.failed)];
+    case "expected-red":
+    case "clear":
+      return [];
+    default: {
+      const unreachable: never = judged;
+      return unreachable;
+    }
+  }
+}
+
 /** One blocking failed entry, named by `file` (the gate's file identity for it). */
-function failingAffectedTestcase(file: string, testcase: FailedReportTestcase): FailingAffectedTestcase {
+function failingFinding(file: string, testcase: FailedReportTestcase): BlockingAffectedFinding {
   switch (testcase.kind) {
     case "test":
-      return freeze({ file, name: testcase.name, outcome: "failed" });
+      return freeze({ kind: "failing", file, name: testcase.name, outcome: "failed" });
     case "collection-error":
-      return freeze({ file, name: testcase.name, outcome: "collection-error" });
+      return freeze({ kind: "failing", file, name: testcase.name, outcome: "collection-error" });
     case "class-level-error":
-      return freeze({ file, exception: classLevelErrorOf(testcase).exception, outcome: "class-level-error" });
+      return freeze({ kind: "failing", file, exception: classLevelErrorOf(testcase).exception, outcome: "class-level-error" });
     default: {
       const unreachable: never = testcase;
       return unreachable;
@@ -271,42 +285,50 @@ export type AffectedFileAttribution = Readonly<{ declared: readonly string[]; re
 export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanceTestcase): string => `'${name}' (${file})`;
 
 /**
- * One blocking affected testcase as every diagnostic names it, its file shown
- * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`, or, for a
+ * One blocking affected finding as every diagnostic names it, its file shown
+ * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`,
+ * `… — names none of its file's declared anchors (…)` (`unanchoredReason`), or, for a
  * class-level error, which has no name, the one sentence every reader names it
  * by (`describeClassLevelError`): `<class> failed outside any one test (a
  * class-level error): <exception>`.
  */
-export function renderFailingAffectedTestcase(testcase: FailingAffectedTestcase, shown: string = testcase.file): string {
-  switch (testcase.outcome) {
+export function renderBlockingAffectedFinding(finding: BlockingAffectedFinding, shown: string = finding.file): string {
+  if (finding.kind === "unanchored") return `'${finding.name}' (${shown}) — ${unanchoredReason(finding.anchors)}`;
+  switch (finding.outcome) {
     case "failed":
-      return `'${testcase.name}' (${shown}) — failed`;
+      return `'${finding.name}' (${shown}) — failed`;
     case "collection-error":
-      return `'${testcase.name}' (${shown}) — failed to collect`;
+      return `'${finding.name}' (${shown}) — failed to collect`;
     case "class-level-error":
-      return describeClassLevelError({ file: shown, exception: testcase.exception });
+      return describeClassLevelError({ file: shown, exception: finding.exception });
     default: {
-      const unreachable: never = testcase;
+      const unreachable: never = finding;
       return unreachable;
     }
   }
 }
 
+/** What an agent does about an unanchored acceptance testcase: rename it, whatever its outcome. */
+const UNANCHORED_GUIDANCE =
+  `Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails: ` +
+  `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon.`;
+
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
 export function renderAffectedBlock(
-  testcases: NonEmpty<FailingAffectedTestcase>,
+  testcases: NonEmpty<BlockingAffectedFinding>,
   excused: readonly ExcusedAcceptanceTestcase[],
   attribution: AffectedFileAttribution,
   runnerOutput: string,
   blocksRemaining: number,
 ): string {
   const lines = testcases.map((testcase) =>
-    `- ${renderFailingAffectedTestcase(testcase, attributeReportedFile(attribution.declared, testcase.file, attribution.repositoryRoot) ?? testcase.file)}`);
+    `- ${renderBlockingAffectedFinding(testcase, attributeReportedFile(attribution.declared, testcase.file, attribution.repositoryRoot) ?? testcase.file)}`);
   return [
     "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed are failing.",
     "Keep working until they pass:",
     ...lines,
+    ...(testcases.some(({ kind }) => kind === "unanchored") ? ["", UNANCHORED_GUIDANCE] : []),
     ...(excused.length === 0 ? [] : ["", AFFECTED_EXCUSED_HEADING, ...excused.map((testcase) => `- ${renderExcusedAcceptanceTestcase(testcase)}`)]),
     "",
     "Failures can also come from a sibling Task editing concurrently; if your own code is correct, say that and stop.",

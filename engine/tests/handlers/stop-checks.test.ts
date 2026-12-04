@@ -360,6 +360,25 @@ describe("runStopChecks: expected-RED acceptance failures do not block (the Wave
     expect(fake.counters.affected.get("session.agent")).toBe(1);
   });
 
+  it("loom#320: the contract Task's stop blocks for acceptance testcases its Wave Gate would refuse as unanchored, naming each, its file and the file's anchors", async () => {
+    const root = repositoryRoot();
+    const mislabelled = ["FR-052, SC-010: one valid call wins", "FR-046: a Requirement this file does not declare"];
+    const fake = fakePorts(root, {
+      affected: { kind: "report", cases: [failing(SURFACE.acceptance, OWED), ...mislabelled.map((name) => failing(SURFACE.acceptance, name))] },
+    });
+
+    const outcome = await runStopChecks(input(manifest({ affected: true }), "T1", observed(changed(root, SURFACE.acceptance)), undefined, wave1Graph), fake.ports);
+
+    expect(outcome.kind).toBe("block");
+    const message = textOf(outcome);
+    for (const name of mislabelled) {
+      expect(message).toContain(`- '${name}' (${SURFACE.acceptance}) — names none of its file's declared anchors (AS-001): `);
+    }
+    expect(message).toContain("'<ANCHOR>: …' (e.g. 'AS-001: …')");
+    expect(message).toContain(`${AFFECTED_EXCUSED_HEADING}\n- '${OWED}' (${SURFACE.acceptance})`);
+    expect(fake.counters.affected.get("session.agent")).toBe(1);
+  });
+
   it("a Wave 2 claimant whose due acceptance testcase fails is still blocked", async () => {
     const root = repositoryRoot();
     const fake = fakePorts(root, { affected: { kind: "report", cases: [failing(SURFACE.acceptance, OWED)] } });

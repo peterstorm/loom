@@ -135,8 +135,10 @@ export type ContractTaskView = Readonly<{
 
 /** The Requirement ids a contract may cover — only a functional Requirement or
  *  an Acceptance Scenario can be decided by a test, never an Out-of-Scope
- *  entry. The one grammar the plan parser and the persisted parser both read. */
-export const COVERABLE_ANCHOR = /^(?:FR|AS)-\d+$/;
+ *  entry. The one grammar the plan parser, the persisted parser and the
+ *  anchor rule (`anchor-rule.ts`, an id inside a testcase name) all read. */
+export const COVERABLE_ANCHOR_ID = String.raw`(?:FR|AS)-\d+`;
+export const COVERABLE_ANCHOR = new RegExp(`^${COVERABLE_ANCHOR_ID}$`);
 
 /** The id grammar of a plan contract. */
 export const CONTRACT_ID = /^CT-\d+$/;

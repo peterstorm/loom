@@ -3,7 +3,7 @@ import fc from "fast-check";
 import {
   acceptanceContractsFromPlan,
   acceptanceExpectation,
-  classifyFailedTestcase,
+  classifyReportTestcase,
   contractBindingErrors,
   contractClaimants,
   contractRole,
@@ -20,6 +20,7 @@ import {
   parseAcceptanceExpectation,
   parseAcceptanceReportFacts,
   redWindowTaskIds,
+  renderAcceptanceFailure,
   stampAcceptanceFreezes,
   testcaseAcceptanceFile,
   type AcceptanceContract,
@@ -282,9 +283,34 @@ describe("judgeAcceptance — RED in the contract Wave", () => {
   it("refuses an unanchored testcase and an anchor no testcase decides", () => {
     const judged = judgeAcceptance(expectation, [facts(expectation, [RED_REPORT[1]!, testcase("payload > refuses garbage", "failed")])]);
     expect(judged.failures).toEqual([
-      { kind: "acceptance-testcase-unanchored", contract: "CT-1", file: ACCEPTANCE, name: "payload > refuses garbage" },
+      { kind: "acceptance-testcase-unanchored", contract: "CT-1", file: ACCEPTANCE, name: "payload > refuses garbage", anchors: ["AS-003", "AS-004"] },
       { kind: "acceptance-anchor-untested", contract: "CT-1", file: ACCEPTANCE, anchor: "AS-004" },
     ]);
+  });
+
+  it("loom#320: refuses the alert-bridge labels — a non-coverable id, an id with no colon after it, and another file's Requirement", () => {
+    const labels = ["payload > SC-010: one valid call wins", "payload > FR-052, SC-010: one valid call wins", "payload > FR-046: one valid call wins"];
+    const judged = judgeAcceptance(expectation, [facts(expectation, [...RED_REPORT, ...labels.map((name) => testcase(name, "failed"))])]);
+    expect(judged.failures).toEqual(labels.map((name) =>
+      ({ kind: "acceptance-testcase-unanchored", contract: "CT-1", file: ACCEPTANCE, name, anchors: ["AS-003", "AS-004"] })));
+  });
+
+  it("loom#320: the unanchored diagnostic names the file's declared anchors and the required form", () => {
+    const [failure] = judgeAcceptance(expectation, [facts(expectation, [...RED_REPORT, testcase("payload > SC-010: wins", "failed")])]).failures;
+    expect(failure && renderAcceptanceFailure(failure)).toBe(
+      `CT-1: testcase 'payload > SC-010: wins' in ${ACCEPTANCE} names none of its file's declared anchors (AS-003, AS-004): ` +
+      "the name must hold one of them immediately followed by a colon, '<ANCHOR>: …' (e.g. 'AS-003: …')");
+  });
+
+  it("loom#320: the per-testcase classifier refuses exactly the testcases the gate refuses as unanchored, with their observed outcome", () => {
+    const report = [...RED_REPORT, testcase("payload > FR-052, SC-010: wins", "failed"), testcase("payload > NFR-024: fast", "passed")];
+    const gate = judgeAcceptance(expectation, [facts(expectation, report)]).failures
+      .filter((failure) => failure.kind === "acceptance-testcase-unanchored")
+      .map(({ kind: _kind, ...unanchored }) => unanchored);
+    const classified = report.map((reported) => classifyReportTestcase(expectation, reported));
+    expect(classified.flatMap((judged) => judged.kind === "unanchored" ? [judged] : [])).toEqual(
+      gate.map((unanchored, index) => ({ kind: "unanchored", outcome: index === 0 ? "failed" : "passed", ...unanchored })));
+    expect(gate).toHaveLength(2);
   });
 
   it("never excuses a failure outside the acceptance files", () => {
@@ -391,7 +417,7 @@ describe("isExpectedRedAcceptanceFailure — the one expected-RED rule the gate 
     expect(isExpectedRedAcceptanceFailure(unobservable, observed(ROSTER[1].name, "failed"))).toBe(false);
   });
 
-  it("property: the gate excuses a check exactly when its report fails only testcases the rule holds for", () => {
+  it("property: the gate excuses a check exactly when its report fails only testcases the classifier calls expected RED", () => {
     fc.assert(fc.property(
       fc.integer({ min: 1, max: 4 }),
       fc.boolean(),
@@ -404,42 +430,64 @@ describe("isExpectedRedAcceptanceFailure — the one expected-RED rule the gate 
         const expectation = acceptanceExpectation([contract(frozen ? FROZEN : { state: "awaiting-red" })], TASKS, wave);
         const report = cases.map(({ name, outcome, outside }) =>
           testcase(name, outcome, undefined, outside ? "tests/core/other.test.ts" : undefined));
-        const fact = facts(expectation, report);
         const failing = report.filter(({ outcome }) => outcome === "failed");
-        const ruleHolds = fact.kind === "projected" && fact.otherFailures === 0 && failing.length > 0 &&
-          fact.testcases.filter(({ outcome }) => outcome === "failed").every((observedCase) => isExpectedRedAcceptanceFailure(expectation, observedCase));
-        expect(judgeAcceptance(expectation, [fact]).excusedCheckIds).toEqual(ruleHolds ? ["verify"] : []);
+        const ruleHolds = failing.length > 0 &&
+          failing.every((failed) => classifyReportTestcase(expectation, failed).kind === "expected-red");
+        expect(judgeAcceptance(expectation, [facts(expectation, report)]).excusedCheckIds).toEqual(ruleHolds ? ["verify"] : []);
       },
     ));
   });
+
+  it("an unanchored failure outranks expected RED: the contract Wave's exit is not excused for it", () => {
+    const red = acceptanceExpectation([contract()], TASKS, 1);
+    const judged = judgeAcceptance(red, [facts(red, [...RED_REPORT, testcase("payload > refuses garbage", "failed")])]);
+    expect(judged.excusedCheckIds).toEqual([]);
+    expect(judged.failures.map(({ kind }) => kind)).toEqual(["acceptance-testcase-unanchored"]);
+  });
 });
 
-describe("classifyFailedTestcase — the one classification the gate and I7 share", () => {
+describe("classifyReportTestcase — the one per-testcase classification the gate and I7 share", () => {
   const failed = (name: string, classname?: string): FailedReportTestcase => {
     const report = testcase(name, "failed", undefined, classname);
     if (!isFailedReportTestcase(report)) throw new Error("fixture is not failed");
     return report;
   };
 
-  it("names an attributed testcase by its declared acceptance path, whether excused or blocking", () => {
+  it("names an attributed failure by its declared acceptance path, whether excused or blocking", () => {
     const red = acceptanceExpectation([contract()], TASKS, 1);
-    expect(classifyFailedTestcase(red, failed(ROSTER[0].name)))
+    expect(classifyReportTestcase(red, failed(ROSTER[0].name)))
       .toEqual({ kind: "expected-red", file: ACCEPTANCE, name: ROSTER[0].name });
     const wave2 = acceptanceExpectation([contract(FROZEN)], TASKS, 2);
-    expect(classifyFailedTestcase(wave2, failed(ROSTER[0].name)))
-      .toEqual({ kind: "blocking", file: ACCEPTANCE, name: ROSTER[0].name, collectionError: false });
-    expect(classifyFailedTestcase(red, failed("tests/acceptance/payload.acceptance.test.ts")))
-      .toEqual({ kind: "blocking", file: ACCEPTANCE, name: "tests/acceptance/payload.acceptance.test.ts", collectionError: true });
+    const due = failed(ROSTER[0].name);
+    expect(classifyReportTestcase(wave2, due)).toEqual({ kind: "blocking", file: ACCEPTANCE, failed: due });
+    const uncollected = failed("tests/acceptance/payload.acceptance.test.ts");
+    expect(classifyReportTestcase(red, uncollected)).toEqual({ kind: "blocking", file: ACCEPTANCE, failed: uncollected });
   });
 
-  it("names an unattributed testcase by its reported classname, and it always blocks", () => {
+  it("names an unattributed failure by its reported classname, and it always blocks", () => {
     const red = acceptanceExpectation([contract()], TASKS, 1);
-    expect(classifyFailedTestcase(red, failed("plain", "tests/core/other.test.ts")))
-      .toEqual({ kind: "blocking", file: "tests/core/other.test.ts", name: "plain", collectionError: false });
-    expect(classifyFailedTestcase(red, failed("tests/core/other.test.ts", "tests/core/other.test.ts")))
-      .toEqual({ kind: "blocking", file: "tests/core/other.test.ts", name: "tests/core/other.test.ts", collectionError: true });
-    expect(classifyFailedTestcase(red, failed("", "com.acme.ReaderIT")))
-      .toEqual({ kind: "blocking", file: "com.acme.ReaderIT", name: "", collectionError: true });
+    for (const report of [failed("plain", "tests/core/other.test.ts"), failed("tests/core/other.test.ts", "tests/core/other.test.ts"), failed("", "com.acme.ReaderIT")]) {
+      expect(classifyReportTestcase(red, report)).toEqual({ kind: "blocking", file: report.classname, failed: report });
+    }
+  });
+
+  it("refuses an unanchored testcase whatever its outcome while the gate records the roster, and never a collection error", () => {
+    const red = acceptanceExpectation([contract()], TASKS, 1);
+    for (const outcome of ["passed", "failed", "skipped"] as const) {
+      expect(classifyReportTestcase(red, testcase("payload > SC-010: wins", outcome))).toEqual({
+        kind: "unanchored", outcome, contract: "CT-1", file: ACCEPTANCE, name: "payload > SC-010: wins", anchors: ["AS-003", "AS-004"],
+      });
+    }
+    expect(classifyReportTestcase(red, failed("tests/acceptance/payload.acceptance.test.ts")).kind).toBe("blocking");
+    // A frozen roster is the authority after its own gate: the name is no longer judged.
+    expect(classifyReportTestcase(acceptanceExpectation([contract(FROZEN)], TASKS, 2), testcase("payload > SC-010: wins", "passed")))
+      .toEqual({ kind: "clear" });
+  });
+
+  it("is clear for anything that did not fail and is not refused", () => {
+    const red = acceptanceExpectation([contract()], TASKS, 1);
+    expect(classifyReportTestcase(red, testcase(ROSTER[0].name, "passed"))).toEqual({ kind: "clear" });
+    expect(classifyReportTestcase(red, testcase("plain", "skipped", null, "tests/core/other.test.ts"))).toEqual({ kind: "clear" });
   });
 
   it("narrows only failed testcases", () => {
@@ -447,21 +495,25 @@ describe("classifyFailedTestcase — the one classification the gate and I7 shar
     expect(isFailedReportTestcase(testcase(ROSTER[0].name, "skipped"))).toBe(false);
   });
 
-  it("property: it agrees with the gate's facts and excuse for a check failing that testcase alone", () => {
+  it("property: it agrees with the gate's facts, its unanchored refusal and its excuse for a check running that testcase alone", () => {
     fc.assert(fc.property(
       fc.integer({ min: 1, max: 4 }),
       fc.boolean(),
       fc.constantFrom(ROSTER[0].name, ROSTER[1].name, "payload > unanchored", "tests/acceptance/payload.acceptance.test.ts"),
+      fc.constantFrom("passed", "failed", "skipped") as fc.Arbitrary<ReportTestcase["outcome"]>,
       fc.boolean(),
-      (wave, frozen, name, outside) => {
+      (wave, frozen, name, outcome, outside) => {
         const expectation = acceptanceExpectation([contract(frozen ? FROZEN : { state: "awaiting-red" })], TASKS, wave);
-        const classname = outside ? "tests/core/other.test.ts" : undefined;
-        const report = failed(name, classname);
+        const report = testcase(name, outcome, undefined, outside ? "tests/core/other.test.ts" : undefined);
         const fact = facts(expectation, [report]);
+        const judged = judgeAcceptance(expectation, [fact]);
         const observed = fact.kind === "projected" ? fact.testcases[0] : undefined;
-        const classified = classifyFailedTestcase(expectation, report);
-        expect(classified.file).toBe(observed?.file ?? report.classname);
-        expect(classified.kind === "expected-red").toBe(judgeAcceptance(expectation, [fact]).excusedCheckIds.length > 0);
+        const classified = classifyReportTestcase(expectation, report);
+        if (classified.kind !== "clear") expect(classified.file).toBe(observed?.file ?? report.classname);
+        expect(classified.kind === "unanchored")
+          .toBe(judged.failures.some(({ kind }) => kind === "acceptance-testcase-unanchored"));
+        expect(classified.kind === "expected-red").toBe(judged.excusedCheckIds.length > 0);
+        expect(classified.kind === "clear").toBe(outcome !== "failed" && classified.kind !== "unanchored");
       },
     ));
   });
@@ -472,25 +524,21 @@ describe("Bun-shaped testcases — the gate attributes by file, never by the des
   // test file as `file`; reading classname would attribute nothing.
   const bun = (name: string, classname: string, file = "tests/acceptance/payload.acceptance.test.ts"): ReportTestcase =>
     classifyTestcase({ file, classname, name, skipped: false, failure: { type: "AssertionError", message: null } });
-  const failedOf = (testcase: ReportTestcase): FailedReportTestcase => {
-    if (!isFailedReportTestcase(testcase)) throw new Error("fixture is not failed");
-    return testcase;
-  };
-
   it("observes, judges and classifies a describe-titled and a top-level testcase by their file", () => {
     const expectation = acceptanceExpectation([contract()], TASKS, 1);
     const cases = [bun(ROSTER[0].name, "payload"), bun(ROSTER[1].name, "")];
     const fact = facts(expectation, cases);
     expect(fact.kind === "projected" ? fact.testcases.map(({ file }) => file) : []).toEqual([ACCEPTANCE, ACCEPTANCE]);
     expect(judgeAcceptance(expectation, [fact])).toEqual({ failures: [], excusedCheckIds: ["verify"] });
-    expect(classifyFailedTestcase(expectation, failedOf(cases[1]!)))
+    expect(classifyReportTestcase(expectation, cases[1]!))
       .toEqual({ kind: "expected-red", file: ACCEPTANCE, name: ROSTER[1].name });
   });
 
   it("renders an unattributed Bun testcase by its reported file, not its describe title", () => {
     const expectation = acceptanceExpectation([contract()], TASKS, 1);
-    expect(classifyFailedTestcase(expectation, failedOf(bun("breaks", "other", "tests/core/other.test.ts"))))
-      .toEqual({ kind: "blocking", file: "tests/core/other.test.ts", name: "breaks", collectionError: false });
+    const unattributed = bun("breaks", "other", "tests/core/other.test.ts");
+    expect(classifyReportTestcase(expectation, unattributed))
+      .toEqual({ kind: "blocking", file: "tests/core/other.test.ts", failed: unattributed });
   });
 });
 

@@ -41,7 +41,7 @@ import { match } from "ts-pattern";
 import { invariantRoles, type OwnedInvariant } from "./plan-paths";
 import { contractTaskIdsOf, duePaths, owesInWave, type TaskOwnerDuty } from "./owner-verification/obligations";
 import type { OwnerObligation } from "./owner-verification/types";
-import { contractRole, coveredAnchors, frozenPaths, type AcceptanceContract } from "./acceptance-contract";
+import { ANCHOR_RULE_BRIEF, contractRole, coveredAnchors, frozenPaths, type AcceptanceContract } from "./acceptance-contract";
 import { redThenGreenDuty } from "./implementation-application";
 import { deriveImplementationRetryDisposition } from "./implementation-retry";
 import { testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
@@ -585,7 +585,10 @@ function contractTaskBlock(contract: AcceptanceContract, stubs: ContractStubAuth
     contract.types.kind === "file"
       ? `- Types file \`${contract.types.path}\` — declarations only: the types, interfaces, sealed ADTs and function signatures consumers import. No logic: its bytes freeze.`
       : `- No shared types file: ${contract.types.reason}`,
-    "- Acceptance tests — dedicated files. Name every testcase after the Requirement it decides (`AS-003: …`), and give every listed Requirement at least one:",
+    "- Acceptance tests — dedicated files. Name every testcase after the Requirement it decides, and give every declared anchor of a file at least one testcase.",
+    `  ${ANCHOR_RULE_BRIEF}`,
+    "  When the project declares an affected runner, the engine applies this rule to your acceptance testcases when you stop and keeps you working while one breaks it.",
+    "  Each file and its declared anchors, the only ids its testcases may anchor:",
     ...contract.acceptance.map(({ path, anchors }) => `  - \`${path}\` — ${anchors.join(", ")}`),
     ...(contract.supportedDomain === null
       ? []

@@ -136,7 +136,9 @@ keeps an independent block counter per check. Every decision it acts on is a pur
   *(Amended 2026-10-25, CT-2 amendment A1.)* `judgeAffectedRun(projection, expectation)` now also takes
   the `AcceptanceExpectation` the Task's own Wave Gate will owe (`graphAcceptanceExpectation(graph,
   task.wave)`, wired by the stop shell; no new port). Each failed testcase is classified by
-  `classifyFailedTestcase` (`acceptance-contract/gate.ts`), the gate's own observation step: attribution
+  classifyFailedTestcase (`acceptance-contract/gate.ts`; since loom#320 every report testcase goes through
+  the gate's one per-testcase classifier, `classifyReportTestcase`, which also refuses an unanchored
+  testcase and ranks that above expected RED), the gate's own observation step: attribution
   to an owed acceptance file, collection-error detection, and the one expected-RED rule
   `isExpectedRedAcceptanceFailure` (the contract's RED Wave, or a pending anchor after it). A testcase the
   rule excuses no longer blocks. The gate's report facts are built by that same observation step, and its

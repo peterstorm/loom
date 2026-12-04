@@ -9,8 +9,11 @@
  * every fault fails open with a note naming its cause. A failing testcase of a
  * frozen acceptance file that the Task's Wave expects RED never blocks: the
  * Wave Gate's own rule (`isExpectedRedAcceptanceFailure`) excuses it, and the
- * stop reports it instead (CT-2 amendment A1). The acceptance check and
- * the affected check run in sequence under one runner lock and inside one hook
+ * stop reports it instead (CT-2 amendment A1). A collected testcase that
+ * anchors none of its acceptance file's declared anchors (the Acceptance
+ * Anchor Rule) blocks whatever its outcome, but only while the Task's Wave
+ * Gate records that contract's roster, since the gate itself refuses it then.
+ * The acceptance check and the affected check run in sequence under one runner lock and inside one hook
  * budget, and they produce one combined block message. The Task mutation
  * check (ADR-0071) and the Task owner check (ADR-0092) are a third and fourth
  * arm of the same stop that run no runner; their names, caps and headings are
@@ -40,7 +43,7 @@ import type { AuthorizedWaveCompletionCheck } from "./completion-suite";
 import type { DomainResult, NonEmpty } from "./orchestration-contract";
 import type { ReviewPath } from "./review-packet";
 import type { StopCheckOffReason, StopCheckPlanRendering, StopCheckPlanView, StopCheckRunnerCommand } from "./stop-check-plan-types";
-import type { ClassLevelError, JunitTestcasesResult } from "./structured-test-report";
+import type { ClassLevelError, JunitTestcasesResult, ReportTestcaseOutcome } from "./structured-test-report";
 import type { FrozenTestFiles } from "./test-file-classification";
 import type { SupportFileReach, TestSupportReach } from "./test-support-reach";
 import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
@@ -219,14 +222,19 @@ export type PlanStopChecksFn = (graph: TaskGraph, taskId: string, changed: Chang
 
 // --- Judging an affected run ---
 
-/** One affected testcase the report shows not passing. `file` is the declared
- *  acceptance path when the Wave Gate's attribution places the testcase in an
- *  owed acceptance file, otherwise the file as reported (CT-2 amendment A1).
- *  A Surefire class-level error has no test name: it is the `ClassLevelError`
- *  the report wrote, its class shown by that same file identity. */
-export type FailingAffectedTestcase =
-  | Readonly<{ file: string; name: string; outcome: "failed" | "collection-error" }>
-  | (ClassLevelError & Readonly<{ outcome: "class-level-error" }>);
+/** One affected testcase the stop blocks for. `kind` is the rule it breaks,
+ *  `outcome` what the report observed. `file` is the declared acceptance path
+ *  when the Wave Gate's attribution places the testcase in an owed acceptance
+ *  file, otherwise the file as reported (CT-2 amendment A1).
+ *  - `failing`: a test that failed or failed to collect. A Surefire
+ *    class-level error has no test name: it is the `ClassLevelError` the
+ *    report wrote, its class shown by that same file identity.
+ *  - `unanchored`: refused by the anchor rule (`anchor-rule.ts`) whatever its
+ *    outcome; `anchors` are its file's declared anchors. */
+export type BlockingAffectedFinding =
+  | Readonly<{ kind: "failing"; file: string; name: string; outcome: "failed" | "collection-error" }>
+  | (ClassLevelError & Readonly<{ kind: "failing"; outcome: "class-level-error" }>)
+  | Readonly<{ kind: "unanchored"; file: string; name: string; outcome: ReportTestcaseOutcome; anchors: NonEmpty<string> }>;
 
 /** One failing testcase of a frozen acceptance file that the Task's Wave
  *  expects RED, by the Wave Gate's rule (`isExpectedRedAcceptanceFailure`):
@@ -237,11 +245,12 @@ export type ExcusedAcceptanceTestcase = Readonly<{ file: string; name: string }>
  *  testcases is `passed` with `zero-tests`, and the stop notes it (AS-023).
  *  A run whose every failure is expected RED is `excused`, and the stop notes
  *  them; a `failing` run blocks for its other failures and still names the
- *  excused ones (CT-2 amendment A1). */
+ *  excused ones (CT-2 amendment A1). An unanchored testcase is never excused
+ *  (`anchor-rule.ts`). */
 export type AffectedRunVerdict =
   | Readonly<{ kind: "passed"; observed: "some-tests" | "zero-tests" }>
   | Readonly<{ kind: "excused"; excused: NonEmpty<ExcusedAcceptanceTestcase> }>
-  | Readonly<{ kind: "failing"; testcases: NonEmpty<FailingAffectedTestcase>; excused: readonly ExcusedAcceptanceTestcase[] }>
+  | Readonly<{ kind: "failing"; testcases: NonEmpty<BlockingAffectedFinding>; excused: readonly ExcusedAcceptanceTestcase[] }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
 /** `judgeAffectedRun`: pure and total over the parsed report and what the
@@ -423,7 +432,9 @@ export const ACCEPTANCE_BLOCK_HEADING = "## Acceptance stop check";
 
 /** The heading of the affected check's part of a block message. It is present
  *  exactly when that check contributes failures. Each failing affected test
- *  under it reads `- '<name>' (<file>) — failed` or `— failed to collect`;
+ *  under it reads `- '<name>' (<file>) — failed`, `— failed to collect` or,
+ *  for an unanchored acceptance testcase, `— names none of its file's
+ *  declared anchors (…)` with the form its name must take;
  *  the run's expected-RED acceptance failures follow under
  *  `AFFECTED_EXCUSED_HEADING`, each reading `- '<name>' (<file>)`. */
 export const AFFECTED_BLOCK_HEADING = "## Affected-test stop check";
