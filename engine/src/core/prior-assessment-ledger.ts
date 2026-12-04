@@ -7,12 +7,14 @@
  * every judged assessment exactly, puts them in issued order, and records each
  * omitted ID as `not_assessed`. That record says the vote was defaulted, not
  * judged, and it weighs as a `still_present` with no counter-evidence, so an
- * omission can never retire a Finding. Because an omission is recorded rather
- * than refused, it never costs the payload its new findings.
+ * omission can never retire a Finding.
  *
- * Only an assessment the engine cannot bind still refuses: an ID that was not
- * issued (the reviewer may have meant a real one) or a second assessment of
- * one ID (which verdict it meant is not the engine's to choose).
+ * Only an assessment the engine cannot bind refuses the ledger: an ID that was
+ * not issued (the reviewer may have meant a real one) or a second assessment
+ * of one ID (which verdict it meant is not the engine's to choose). Whether a
+ * completed ledger with omissions is admitted depends on the attempt
+ * (`decidePriorCoverage`, ADR-0126): attempt 1 is refused and retried naming
+ * the omitted IDs, and only the final attempt's omissions stand.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -24,8 +26,9 @@ import {
   type PriorFindingAssessment,
 } from "./findings-shape";
 import { REVIEWER_PAYLOAD_LIMITS, boundedText, priorFindingAssessmentSchema } from "./reviewer-contract";
-import { failure, success, type DomainResult } from "./orchestration-contract/identity";
+import { failure, nonEmpty, success, type DomainResult, type NonEmpty, type SemanticAttempt } from "./orchestration-contract/identity";
 import { hasExactKeys, isRecord } from "./plain-record";
+import { escapedByteLength } from "./json-escaped-bytes";
 
 /** Why a payload's prior assessments cannot be bound to the issued IDs. */
 export type PriorLedgerDefect = Readonly<{ kind: "unissued" | "duplicate"; index: number; findingId: string }>;
@@ -59,12 +62,110 @@ export function notAssessedFindingIds(ledger: readonly PriorFindingAssessment[])
   return Object.freeze(ledger.flatMap((entry) => entry.verdict === "not_assessed" ? [entry.finding_id] : []));
 }
 
+/**
+ * What admission does with a completed ledger on the attempt that sent it
+ * (ADR-0126, loom#299). The ledger itself is total, but an omitted issued prior
+ * is still a malformed payload while a retry remains: only an owner's vote
+ * retires a Finding, so an accepted omission leaves a Finding the rest of the
+ * roster resolved open until the next advisory pause.
+ *
+ * - `admit`: every issued ID was judged, or this is the final attempt and the
+ *   omitted IDs stand as `not_assessed` (so a gate never deadlocks on them;
+ *   the ledger itself names them, `notAssessedFindingIds`).
+ * - `refuse`: attempt 1 omitted these IDs, in issued order; its retry is told
+ *   exactly which.
+ */
+export type PriorCoverageDecision =
+  | Readonly<{ kind: "admit" }>
+  | Readonly<{ kind: "refuse"; omitted: NonEmpty<string> }>;
+
+/** An attempt-1 refusal for omitted issued priors: the only input {@link priorOmissionMessage} accepts. */
+export type PriorOmissionRefusal = Extract<PriorCoverageDecision, { kind: "refuse" }>;
+
+const ADMIT: PriorCoverageDecision = Object.freeze({ kind: "admit" });
+
+/** The one rule both deciders share: omitted IDs refuse attempt 1 and only attempt 1. */
+function coverageOf(omittedIds: readonly string[], attempt: SemanticAttempt): PriorCoverageDecision {
+  const omitted = nonEmpty(omittedIds);
+  return omitted !== null && attempt === 1 ? Object.freeze({ kind: "refuse", omitted: Object.freeze(omitted) }) : ADMIT;
+}
+
+/** Pure and total over any completed ledger and either attempt. */
+export function decidePriorCoverage(
+  ledger: readonly PriorFindingAssessment[],
+  attempt: SemanticAttempt,
+): PriorCoverageDecision {
+  return coverageOf(notAssessedFindingIds(ledger), attempt);
+}
+
+/**
+ * The prior Finding IDs a payload admission refused for another defect still
+ * assessed, read leniently from its decoded JSON (each `prior_findings` entry's
+ * string `finding_id`), or null when it decoded to no JSON object, so what it
+ * assessed cannot be told. Lenient as the Rejected-Attempt Findings read is:
+ * the retry wants to know what to add, not an admissible ledger.
+ */
+export function refusedPayloadAssessedPriorIds(decoded: unknown): ReadonlySet<string> | null {
+  if (!isRecord(decoded)) return null;
+  const entries: unknown[] = Array.isArray(decoded.prior_findings) ? decoded.prior_findings : [];
+  return new Set(entries.flatMap((entry) => isRecord(entry) && typeof entry.finding_id === "string" ? [entry.finding_id] : []));
+}
+
+/**
+ * The coverage decision for a payload admission refused for another defect
+ * (ADR-0126): its issued IDs it did not assess, under the same attempt rule,
+ * so an attempt 1 refused for anything is still told which priors to add.
+ */
+export function decideRefusedPayloadPriorCoverage(
+  issued: readonly string[],
+  assessed: ReadonlySet<string>,
+  attempt: SemanticAttempt,
+): PriorCoverageDecision {
+  return coverageOf(issued.filter((id) => !assessed.has(id)), attempt);
+}
+
+/**
+ * How many escaped bytes the omitted ID list may take. With the fixed
+ * sentences the whole message stays far under the refusal diagnostic's budget
+ * (`REFUSAL_DIAGNOSTIC_BYTES`), even behind a payload diagnostic, so no bound
+ * ever cuts its guidance.
+ */
+export const PRIOR_OMISSION_ID_LIST_BYTES = 1024;
+
+/** The omitted IDs, in order, while they fit {@link PRIOR_OMISSION_ID_LIST_BYTES}; the rest counted as "(and N more)". */
+function omittedIdList(omitted: NonEmpty<string>): string {
+  const listed: string[] = [];
+  let used = 0;
+  for (const [index, id] of omitted.entries()) {
+    const remaining = omitted.length - index - 1;
+    const tail = remaining === 0 ? "" : ` (and ${remaining} more)`;
+    const cost = escapedByteLength(index === 0 ? id : `, ${id}`);
+    if (used + cost + escapedByteLength(tail) > PRIOR_OMISSION_ID_LIST_BYTES) break;
+    listed.push(id);
+    used += cost;
+  }
+  const unlisted = omitted.length - listed.length;
+  return `${listed.join(", ")}${unlisted === 0 ? "" : ` (and ${unlisted} more)`}`;
+}
+
+/**
+ * The refusal sentence for an attempt 1 that omitted issued priors: what to
+ * do and what the final attempt records first, then the IDs, capped, so a
+ * byte bound can only ever cut the end of the list.
+ */
+export function priorOmissionMessage(refusal: PriorOmissionRefusal): string {
+  return `prior_findings omits ${refusal.omitted.length} issued prior Finding ID(s); ` +
+    "assess each one as resolved_by_remediation or still_present with a reason. " +
+    "This retry is the final attempt: an ID it omits again is recorded as not_assessed, which never retires its Finding. " +
+    `Omitted: ${omittedIdList(refusal.omitted)}`;
+}
+
 /** The refusal sentence for a ledger defect: where, which ID, and what to do instead. */
 export function priorLedgerDefectMessage(defect: PriorLedgerDefect, issued: readonly string[]): string {
   const at = `prior_findings[${defect.index}].finding_id ${JSON.stringify(defect.findingId)}`;
   return defect.kind === "unissued"
     ? `${at} was not issued to this review (issued: ${issued.length === 0 ? "none" : issued.join(", ")}); ` +
-      "omit an ID you did not assess rather than guess one — the engine records it as not_assessed"
+      "assess each issued ID by its exact finding_id rather than guess one"
     : `${at} is assessed more than once; assess each issued ID at most once`;
 }
 

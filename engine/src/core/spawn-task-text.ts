@@ -265,13 +265,13 @@ function readObligationDelivery(diff: FrozenDiff): string {
 }
 
 /**
- * What a Wave reviewer owes the prior roster (ADR-0110): the engine completes
- * the Prior Assessment Ledger, so an omission is admitted and recorded as not
- * assessed rather than refusing the payload and its findings with it.
+ * What a Wave reviewer owes the prior roster (ADR-0110, ADR-0126): an omission
+ * refuses the first attempt, whose retry names the omitted IDs; only the
+ * final attempt's omission is admitted, recorded as not assessed.
  */
 const WAVE_PRIOR_ROSTER_SENTENCE =
-  "Assess every issued prior Finding in \"prior_findings\", each at most once; " +
-  "one you omit is recorded as not assessed, and your vote never retires it.";
+  "Assess every issued prior Finding in \"prior_findings\", each exactly once; " +
+  "a first attempt that omits one is refused and retried naming it, and one the retry omits is recorded as not assessed, so your vote never retires it.";
 
 /**
  * The payload a Wave v4 reviewer must emit (ADR-0084): the engine binds the
