@@ -248,7 +248,37 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     expect(judgeAffectedRun(junit([acceptanceCase(AS_002, "failed")]), before).kind).toBe("failing");
   });
 
-  it("property: a failure is excused exactly when the Wave Gate would excuse a check failing it alone, and nothing is dropped", () => {
+  it("loom#320: at the contract Task's stop, blocks every testcase that anchors none of its file's anchors, passing or failing, and excuses only the anchored ones", () => {
+    const wrongForm = "payload > FR-052, AS-001 : the id is not followed by its colon";
+    const otherId = "payload > SC-010: a success criterion is no anchor";
+    const undeclared = "payload > AS-007: a Requirement this file does not declare";
+    expect(judgeAffectedRun(junit([
+      acceptanceCase(AS_001, "failed"),
+      acceptanceCase(wrongForm, "failed"),
+      acceptanceCase(otherId, "passed"),
+      acceptanceCase(undeclared, "skipped"),
+    ]), red(1))).toEqual({
+      kind: "failing",
+      testcases: [wrongForm, otherId, undeclared].map((name) =>
+        ({ file: SURFACE.acceptance, name, outcome: "unanchored", anchors: ["AS-001", "AS-002"] })),
+      excused: [{ file: SURFACE.acceptance, name: AS_001 }],
+    });
+  });
+
+  it("loom#320: a testcase naming several anchors, one of them its file's, is anchored", () => {
+    expect(judgeAffectedRun(junit([acceptanceCase("payload > FR-009: AS-002: both", "failed")]), red(1)).kind).toBe("excused");
+  });
+
+  it("loom#320: once the roster is frozen the anchor check is the roster's, not the stop's", () => {
+    // A frozen roster's own gate reports a vanished or renamed testcase; the frozen files cannot change.
+    expect(judgeAffectedRun(junit([acceptanceCase("payload > renamed", "failed")]), green(2))).toEqual({
+      kind: "failing",
+      testcases: [{ file: SURFACE.acceptance, name: "payload > renamed", outcome: "failed" }],
+      excused: [],
+    });
+  });
+
+  it("property: a failure is excused exactly when the Wave Gate would excuse a check failing it alone, a testcase the gate refuses as unanchored blocks once as that, and nothing is dropped", () => {
     const anyCase = fc.record({
       file: fc.constantFrom(SURFACE.acceptance, "src/ledger.test.ts"),
       name: fc.constantFrom(AS_001, AS_002, "payload > unanchored", SURFACE.acceptance, "src/ledger.test.ts"),
@@ -261,13 +291,19 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
       (frozen, wave, cases) => {
         const expectation = graphExpectation(frozen, wave);
         const verdict = judgeAffectedRun(junit(cases), expectation);
-        const gateExcuses = (testcase: Case): boolean =>
-          judgeAcceptance(expectation, [observeAcceptanceFacts(expectation, "verify", REPORT, junit([testcase]))]).excusedCheckIds.length > 0;
-        const failed = cases.filter(({ outcome }) => outcome === "failed");
+        const gateJudges = (testcase: Case) =>
+          judgeAcceptance(expectation, [observeAcceptanceFacts(expectation, "verify", REPORT, junit([testcase]))]);
+        const gateExcuses = (testcase: Case): boolean => gateJudges(testcase).excusedCheckIds.length > 0;
+        const gateRefusesUnanchored = (testcase: Case): boolean =>
+          gateJudges(testcase).failures.some(({ kind }) => kind === "acceptance-testcase-unanchored");
+        const anchoredFailed = cases.filter((testcase) => testcase.outcome === "failed" && !gateRefusesUnanchored(testcase));
         const excused = verdict.kind === "excused" || verdict.kind === "failing" ? verdict.excused : [];
         const blocking = verdict.kind === "failing" ? verdict.testcases : [];
-        expect(blocking.length + excused.length).toBe(failed.length);
-        expect(excused.map(({ name }) => name)).toEqual(failed.filter(gateExcuses).map(({ name }) => name));
+        const unanchored = blocking.filter(({ outcome }) => outcome === "unanchored");
+        expect(unanchored.map((testcase) => "name" in testcase ? testcase.name : null))
+          .toEqual(cases.filter(gateRefusesUnanchored).map(({ name }) => name));
+        expect(blocking.length - unanchored.length + excused.length).toBe(anchoredFailed.length);
+        expect(excused.map(({ name }) => name)).toEqual(anchoredFailed.filter(gateExcuses).map(({ name }) => name));
       },
     ));
   });
@@ -572,6 +608,22 @@ describe("renderAffectedBlock", () => {
     expect(message.indexOf(AFFECTED_EXCUSED_HEADING)).toBeGreaterThan(message.indexOf("ledger > balances"));
     expect(message).toContain(`${AFFECTED_EXCUSED_HEADING}\n- '${AS_002}' (${SURFACE.acceptance})`);
     expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain(AFFECTED_EXCUSED_HEADING);
+  });
+
+  it("loom#320: names an unanchored acceptance testcase with its file, its file's declared anchors and the form its name must take", () => {
+    const message = renderAffectedBlock(
+      [{ file: SURFACE.acceptance, name: "payload > FR-052, SC-010: one call wins", outcome: "unanchored", anchors: ["AS-001", "AS-002"] }],
+      [],
+      { declared: [], repositoryRoot: null },
+      "",
+      1,
+    );
+
+    expect(message).toContain(
+      `- 'payload > FR-052, SC-010: one call wins' (${SURFACE.acceptance}) — names none of its file's declared anchors (AS-001, AS-002): ` +
+      "the name must hold one of them immediately followed by a colon, '<ANCHOR>: …' (e.g. 'AS-001: …')");
+    expect(message).toContain("Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails");
+    expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("Your Wave Gate refuses");
   });
 
   it("appends the runner output tail when there is one", () => {

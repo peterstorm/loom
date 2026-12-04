@@ -40,7 +40,13 @@ import {
   type StopCheckBlockCount,
   type StopCheckName,
 } from "./affected-stop-check-types";
-import { classifyFailedTestcase, isFailedReportTestcase } from "./acceptance-contract/gate";
+import { ANCHOR_FORM, unanchoredReason } from "./acceptance-contract/anchor-rule";
+import {
+  classifyFailedTestcase,
+  isFailedReportTestcase,
+  unanchoredReportTestcases,
+  type FailedTestcaseClass,
+} from "./acceptance-contract/gate";
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { attributeReportedFile } from "./report-file-attribution";
@@ -56,18 +62,27 @@ import { blocksRemainingLine } from "./task-record";
  * acceptance file. Both lists name a testcase by the same file identity. A
  * Surefire class-level error blocks naming its class and exception. A
  * zero-test entry (a class Surefire ran and found no test in) is no test: a
- * report of only those ran zero tests.
+ * report of only those ran zero tests. The Wave Gate's anchor check
+ * (`unanchoredReportTestcases`) runs over the same report: a testcase it
+ * refuses blocks once, as `unanchored`, passing or failing, and is neither
+ * excused nor listed again as a failure (loom#320).
  */
 export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation): AffectedRunVerdict => {
   if (!projection.ok) return freeze({ kind: "unobservable", reason: `the affected runner's report could not be read: ${projection.error.message}` });
   if (projection.value.every(({ kind }) => kind === "zero-test")) return freeze({ kind: "passed", observed: "zero-tests" });
+  const unanchored = unanchoredReportTestcases(expectation, projection.value);
+  const reportedUnanchored = (judged: FailedTestcaseClass): boolean =>
+    !(judged.kind === "blocking" && judged.collectionError) &&
+    unanchored.some(({ file, name }) => file === judged.file && name === judged.name);
   const blocking: FailingAffectedTestcase[] = [];
   const excused: ExcusedAcceptanceTestcase[] = [];
   for (const testcase of projection.value.filter(isFailedReportTestcase)) {
     const judged = classifyFailedTestcase(expectation, testcase);
+    if (reportedUnanchored(judged)) continue;
     if (judged.kind === "expected-red") excused.push(freeze({ file: judged.file, name: judged.name }));
     else blocking.push(failingAffectedTestcase(judged.file, testcase));
   }
+  blocking.push(...unanchored.map(({ file, name, anchors }) => freeze({ file, name, outcome: "unanchored" as const, anchors })));
   const failing = nonEmpty(blocking);
   if (failing !== null) return freeze({ kind: "failing", testcases: failing, excused: freeze(excused) });
   const allExcused = nonEmpty(excused);
@@ -272,7 +287,8 @@ export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanc
 
 /**
  * One blocking affected testcase as every diagnostic names it, its file shown
- * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`, or, for a
+ * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`,
+ * `… — names none of its file's declared anchors (…)` (`unanchoredReason`), or, for a
  * class-level error, which has no name, the one sentence every reader names it
  * by (`describeClassLevelError`): `<class> failed outside any one test (a
  * class-level error): <exception>`.
@@ -283,6 +299,8 @@ export function renderFailingAffectedTestcase(testcase: FailingAffectedTestcase,
       return `'${testcase.name}' (${shown}) — failed`;
     case "collection-error":
       return `'${testcase.name}' (${shown}) — failed to collect`;
+    case "unanchored":
+      return `'${testcase.name}' (${shown}) — ${unanchoredReason(testcase.anchors)}`;
     case "class-level-error":
       return describeClassLevelError({ file: shown, exception: testcase.exception });
     default: {
@@ -291,6 +309,11 @@ export function renderFailingAffectedTestcase(testcase: FailingAffectedTestcase,
     }
   }
 }
+
+/** What an agent does about an unanchored acceptance testcase: rename it, whatever its outcome. */
+const UNANCHORED_GUIDANCE =
+  `Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails: ` +
+  `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon.`;
 
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
@@ -307,6 +330,7 @@ export function renderAffectedBlock(
     "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed are failing.",
     "Keep working until they pass:",
     ...lines,
+    ...(testcases.some(({ outcome }) => outcome === "unanchored") ? ["", UNANCHORED_GUIDANCE] : []),
     ...(excused.length === 0 ? [] : ["", AFFECTED_EXCUSED_HEADING, ...excused.map((testcase) => `- ${renderExcusedAcceptanceTestcase(testcase)}`)]),
     "",
     "Failures can also come from a sibling Task editing concurrently; if your own code is correct, say that and stop.",

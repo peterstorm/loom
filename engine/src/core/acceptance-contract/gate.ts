@@ -17,6 +17,7 @@ import {
   type ReportTestcaseOutcome,
   type TestcaseName,
 } from "../structured-test-report";
+import { testcaseAnchors, unanchoredReason } from "./anchor-rule";
 import { freeze, nonEmpty } from "./kernel";
 import type { AcceptanceContract, AcceptanceTestcase, ContractAcceptanceFile, ContractTaskView } from "./model";
 import { contractWave, dueWaves } from "./tasks";
@@ -33,14 +34,6 @@ import { contractWave, dueWaves } from "./tasks";
  */
 export const testcaseAcceptanceFile = (files: readonly string[], reportedFile: string): string | null =>
   attributeReportedFile(files, reportedFile, null);
-
-const ANCHOR_MENTION = /\b((?:FR|AS)-\d+):/g;
-
-/** The declared anchors a testcase name decides (`AS-003: …`), in name order. */
-function testcaseAnchors(name: string, fileAnchors: readonly string[]): readonly string[] {
-  return [...new Set([...name.matchAll(ANCHOR_MENTION)].map((match) => match[1]))]
-    .filter((anchor) => fileAnchors.includes(anchor));
-}
 
 type GateExpectationBase = Readonly<{
   contract: string;
@@ -171,7 +164,8 @@ const owedAcceptancePaths = (expectation: AcceptanceExpectation): readonly strin
  * class Surefire ran with zero tests): that is neither a test nor a collection
  * error, so the gate has nothing to judge in it. This is the one place a
  * testcase is attributed and its collection error detected. The Wave Gate's
- * facts and I7's `classifyFailedTestcase` are both built here.
+ * facts, I7's `classifyFailedTestcase` and its `unanchoredReportTestcases` are
+ * all built here.
  */
 function observeTestcase(files: readonly string[], testcase: ReportTestcase): ObservedAcceptanceTestcase | null {
   const file = testcaseAcceptanceFile(files, testcase.file);
@@ -212,7 +206,7 @@ export type AcceptanceFailure =
   | Readonly<{ kind: "acceptance-unobservable"; contract: string; reason: string }>
   | Readonly<{ kind: "acceptance-not-observed"; contract: string; reasons: readonly string[] }>
   | Readonly<{ kind: "acceptance-file-not-collected"; contract: string; file: string }>
-  | Readonly<{ kind: "acceptance-testcase-unanchored"; contract: string; file: string; name: string }>
+  | (Readonly<{ kind: "acceptance-testcase-unanchored" }> & UnanchoredAcceptanceTestcase)
   | Readonly<{ kind: "acceptance-anchor-untested"; contract: string; file: string; anchor: string }>
   | Readonly<{ kind: "acceptance-not-red"; contract: string; testcases: NonEmpty<TestcaseRef> }>
   | Readonly<{ kind: "acceptance-not-green"; contract: string; testcases: NonEmpty<TestcaseRef> }>
@@ -243,6 +237,47 @@ export function observedRoster(expected: ContractGateExpectation, observed: read
   return roster;
 }
 
+/** The collected (real) testcases of one acceptance file. */
+const collectedIn = (file: ContractAcceptanceFile, observed: readonly ObservedAcceptanceTestcase[]): readonly ObservedAcceptanceTestcase[] =>
+  observed.filter((testcase) => testcase.file === file.path && !testcase.collectionError);
+
+/**
+ * One collected testcase of an acceptance file that decides none of the
+ * anchors its file declares (`anchor-rule.ts`). `anchors` are that file's
+ * declared anchors: the list its name must draw from.
+ */
+export type UnanchoredAcceptanceTestcase = Readonly<{ contract: string; file: string; name: string; anchors: NonEmpty<string> }>;
+
+/** The anchor rule over one file's collected testcases, in report order. */
+const unanchoredIn = (
+  contract: string,
+  file: ContractAcceptanceFile,
+  collected: readonly ObservedAcceptanceTestcase[],
+): readonly UnanchoredAcceptanceTestcase[] =>
+  collected
+    .filter(({ name }) => testcaseAnchors(name, file.anchors).length === 0)
+    .map(({ name }) => freeze({ contract, file: file.path, name, anchors: file.anchors }));
+
+/**
+ * The Wave Gate's anchor check over one report's testcases, for a check that
+ * is not the gate: every collected testcase of an owed acceptance file that
+ * anchors nothing, in a contract whose roster this expectation records
+ * (`recordsRoster`: the contract Wave, or the first gate after a Contract
+ * Revision). It observes the testcases and applies the rule as
+ * `judgeAcceptance` does, so a stop that runs it refuses exactly the
+ * testcases the gate would.
+ */
+export function unanchoredReportTestcases(
+  expectation: AcceptanceExpectation,
+  testcases: readonly ReportTestcase[],
+): readonly UnanchoredAcceptanceTestcase[] {
+  const paths = owedAcceptancePaths(expectation);
+  const observed = testcases.flatMap((testcase) => observeTestcase(paths, testcase) ?? []);
+  return expectation.contracts.flatMap((expected) => recordsRoster(expected)
+    ? expected.files.flatMap((file) => unanchoredIn(expected.contract, file, collectedIn(file, observed)))
+    : []);
+}
+
 const isDue = (expected: ContractGateExpectation, anchors: readonly string[], wave: number): boolean =>
   anchors.every((anchor) => (expected.dueWave[anchor] ?? Number.POSITIVE_INFINITY) <= wave);
 
@@ -267,12 +302,10 @@ function contractFailures(
   // frozen, the roster is the authority and a vanished testcase is reported
   // against it below.
   for (const file of recordsRoster(expected) ? expected.files : []) {
-    const real = observed.filter((testcase) => testcase.file === file.path && !testcase.collectionError);
+    const real = collectedIn(file, observed);
     if (real.length === 0) failures.push(freeze({ kind: "acceptance-file-not-collected", contract, file: file.path }));
-    for (const testcase of real) {
-      if (testcaseAnchors(testcase.name, file.anchors).length === 0) {
-        failures.push(freeze({ kind: "acceptance-testcase-unanchored", contract, file: file.path, name: testcase.name }));
-      }
+    for (const unanchored of unanchoredIn(contract, file, real)) {
+      failures.push(freeze({ kind: "acceptance-testcase-unanchored", ...unanchored }));
     }
     for (const anchor of file.anchors) {
       if (real.length > 0 && !real.some((testcase) => testcaseAnchors(testcase.name, [anchor]).length > 0)) {
@@ -424,8 +457,8 @@ export function renderAcceptanceFailure(failure: AcceptanceFailure): string {
       `${contract}: no report ran an acceptance testcase${reasons.length === 0 ? "" : ` (${reasons.join("; ")})`}`)
     .with({ kind: "acceptance-file-not-collected" }, ({ contract, file }) =>
       `${contract}: ${file} yielded no collected testcase — a file that never loads is not a behavioral RED`)
-    .with({ kind: "acceptance-testcase-unanchored" }, ({ contract, file, name }) =>
-      `${contract}: testcase '${name}' in ${file} names none of the file's Requirements ('AS-003: …')`)
+    .with({ kind: "acceptance-testcase-unanchored" }, ({ contract, file, name, anchors }) =>
+      `${contract}: testcase '${name}' in ${file} ${unanchoredReason(anchors)}`)
     .with({ kind: "acceptance-anchor-untested" }, ({ contract, file, anchor }) =>
       `${contract}: ${anchor} is declared for ${file} but no testcase there names it`)
     .with({ kind: "acceptance-not-red" }, ({ contract, testcases }) =>

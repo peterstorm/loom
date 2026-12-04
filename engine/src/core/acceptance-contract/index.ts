@@ -7,7 +7,9 @@
  * never loads is not a behavioral RED. That gate then stamps the **Acceptance
  * Freeze**: the frozen paths' bytes and the roster of testcases observed red.
  *
- * Each testcase names the Requirements it decides (`AS-003: …`), and each
+ * Each testcase names the Requirements it decides (`AS-003: …`, by the one
+ * rule in `anchor-rule.ts`: one of its file's declared ids immediately
+ * followed by a colon), and each
  * Requirement has exactly one completion Wave, so a testcase is **due** once
  * the Wave completing all its anchors gates: from then on every Wave Gate needs
  * it present and passing (GREEN). Before that it is **pending**, and its
@@ -72,6 +74,7 @@ export {
   recordedAcceptanceVerdict,
   renderAcceptanceFailure,
   testcaseAcceptanceFile,
+  unanchoredReportTestcases,
   unprojectableFacts,
   type AcceptanceExpectation,
   type AcceptanceFailure,
@@ -79,6 +82,7 @@ export {
   type AcceptanceReportFacts,
   type FailedReportTestcase,
 } from "./gate";
+export { ANCHOR_FORM, ANCHOR_MENTION, ANCHOR_RULE_BRIEF, testcaseAnchors, unanchoredReason } from "./anchor-rule";
 export {
   frozenPathDigests,
   frozenPathDrift,

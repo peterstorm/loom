@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 677 src files / ~185.5k lines TS; `engine/tests/` holds 1056 TS files / ~291.0k lines (fixtures and helpers included), of which 917 test files are executed (893 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 678 src files / ~185.6k lines TS; `engine/tests/` holds 1057 TS files / ~291.1k lines (fixtures and helpers included), of which 918 test files are executed (894 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -754,7 +754,10 @@ A plan's `CT-N` declaration becomes **executable before implementation**:
   acceptance test files, written by the contract's Task, **frozen once observed
   failing** (red);
 - each testcase named after the Requirement it decides; the name prefix is the only
-  attribution;
+  attribution: one of its file's declared ids immediately followed by a colon
+  (`anchor-rule.ts`, one rule). The contract Task's brief states it with each file's
+  anchors, its stop blocks on a testcase that breaks it (affected stop check), and the
+  gate's `acceptance-testcase-unanchored` diagnostic names the anchors and the form (loom#320);
 - claimant Tasks must turn the frozen tests green; claimants may not write the frozen
   paths (the freeze is checked, with advisories pre-freeze via `freeze-notice.ts`);
 - **Skeletons**: engine-written files at not-yet-existing paths a plan binds to a
@@ -1096,8 +1099,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **917 executed test files / ~291.0k lines** — 893 under `engine/tests/` (1056 TS files there
-  including fixtures and helpers; core 358 test files, handlers 204, pi 57,
+- **918 executed test files / ~291.1k lines** — 894 under `engine/tests/` (1057 TS files there
+  including fixtures and helpers; core 359 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1511,7 +1514,7 @@ wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* (9 modules) — the shared bash grammar (see §4.4) ·
 owner-verification/* (21 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), mutation plan, outcome, verdict, integrity ·
-acceptance-contract/* (12 modules) — model, tasks, binding, gate, freeze, wire, stop checks ·
+acceptance-contract/* (13 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks ·
 orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions
 
 **Added between a28b6d6a and deb8c369** (read from their own source headers, not the

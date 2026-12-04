@@ -49,7 +49,7 @@ import { stubbedContracts } from "../../src/orchestration/contract-stub-material
 import { unobservedSkeletons } from "../fixtures/frozen-signatures";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { admittedNote } from "../fixtures/operator-note";
-import type { AcceptanceContract } from "../../src/core/acceptance-contract";
+import { ANCHOR_MENTION, ANCHOR_RULE_BRIEF, type AcceptanceContract } from "../../src/core/acceptance-contract";
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 
@@ -417,6 +417,21 @@ describe("renderImplementationBrief", () => {
       expect(section).toContain("The engine writes the stubs, not you");
       expect(section).not.toContain("Stub every function the acceptance tests import");
       expect(section).toContain("every acceptance testcase is collected and fails");
+    });
+
+    it("loom#320: states the anchor rule — the form, the gate's exact pattern — and each file's declared anchors", () => {
+      const section = render(contractWriter(), [CONTRACT], []);
+      expect(section).toContain(`  ${ANCHOR_RULE_BRIEF}`);
+      expect(section).toContain(`\`/${ANCHOR_MENTION.source}/\``);
+      expect(section).toContain("`<ANCHOR>: …`");
+      expect(section).toContain("the engine applies this rule to your acceptance testcases when you stop");
+      expect(section).toContain("Each file and its declared anchors, the only ids its testcases may anchor:\n  - `engine/tests/acceptance/brief.acceptance.test.ts` — FR-001, AS-001");
+    });
+
+    it("loom#320: a claimant's brief does not carry the writer's anchor rule", () => {
+      const section = render(task({ spec_anchors: ["AS-001"], spec_contributions: [] }), [FROZEN_CONTRACT]);
+      expect(section).toContain("you complete AS-001");
+      expect(section).not.toContain(ANCHOR_RULE_BRIEF);
     });
 
     it("FR-041, AS-045: tells the contract Task the engine writes the bound stubs at its stop, and it no longer does", () => {

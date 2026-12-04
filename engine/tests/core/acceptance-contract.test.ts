@@ -20,8 +20,10 @@ import {
   parseAcceptanceExpectation,
   parseAcceptanceReportFacts,
   redWindowTaskIds,
+  renderAcceptanceFailure,
   stampAcceptanceFreezes,
   testcaseAcceptanceFile,
+  unanchoredReportTestcases,
   type AcceptanceContract,
   type AcceptanceExpectation,
   type AcceptanceReportFacts,
@@ -282,9 +284,32 @@ describe("judgeAcceptance — RED in the contract Wave", () => {
   it("refuses an unanchored testcase and an anchor no testcase decides", () => {
     const judged = judgeAcceptance(expectation, [facts(expectation, [RED_REPORT[1]!, testcase("payload > refuses garbage", "failed")])]);
     expect(judged.failures).toEqual([
-      { kind: "acceptance-testcase-unanchored", contract: "CT-1", file: ACCEPTANCE, name: "payload > refuses garbage" },
+      { kind: "acceptance-testcase-unanchored", contract: "CT-1", file: ACCEPTANCE, name: "payload > refuses garbage", anchors: ["AS-003", "AS-004"] },
       { kind: "acceptance-anchor-untested", contract: "CT-1", file: ACCEPTANCE, anchor: "AS-004" },
     ]);
+  });
+
+  it("loom#320: refuses the alert-bridge labels — a non-coverable id, an id with no colon after it, and another file's Requirement", () => {
+    const labels = ["payload > SC-010: one valid call wins", "payload > FR-052, SC-010: one valid call wins", "payload > FR-046: one valid call wins"];
+    const judged = judgeAcceptance(expectation, [facts(expectation, [...RED_REPORT, ...labels.map((name) => testcase(name, "failed"))])]);
+    expect(judged.failures).toEqual(labels.map((name) =>
+      ({ kind: "acceptance-testcase-unanchored", contract: "CT-1", file: ACCEPTANCE, name, anchors: ["AS-003", "AS-004"] })));
+  });
+
+  it("loom#320: the unanchored diagnostic names the file's declared anchors and the required form", () => {
+    const [failure] = judgeAcceptance(expectation, [facts(expectation, [...RED_REPORT, testcase("payload > SC-010: wins", "failed")])]).failures;
+    expect(failure && renderAcceptanceFailure(failure)).toBe(
+      `CT-1: testcase 'payload > SC-010: wins' in ${ACCEPTANCE} names none of its file's declared anchors (AS-003, AS-004): ` +
+      "the name must hold one of them immediately followed by a colon, '<ANCHOR>: …' (e.g. 'AS-003: …')");
+  });
+
+  it("loom#320: the report-level anchor check refuses exactly the testcases the gate refuses as unanchored", () => {
+    const report = [...RED_REPORT, testcase("payload > FR-052, SC-010: wins", "failed"), testcase("payload > NFR-024: fast", "passed")];
+    const gate = judgeAcceptance(expectation, [facts(expectation, report)]).failures
+      .filter((failure) => failure.kind === "acceptance-testcase-unanchored")
+      .map(({ kind: _kind, ...unanchored }) => unanchored);
+    expect(unanchoredReportTestcases(expectation, report)).toEqual(gate);
+    expect(gate).toHaveLength(2);
   });
 
   it("never excuses a failure outside the acceptance files", () => {
