@@ -2,6 +2,9 @@
 
 ## Status
 Accepted (2026-12-01). Amends ADR-0009 and ADR-0084 (the prior roster rule and the Wave retry reason bound).
+Amended by
+[ADR-0126](ADR-0126-an-omitted-issued-prior-refuses-attempt-one-and-only-the-final-attempt-records-it-not-assessed.md):
+an omitted issued prior refuses attempt 1, and is recorded as `not_assessed` only on the final attempt.
 
 ## Context
 A Wave reviewer's payload assesses the Task's prior Findings in `prior_findings` and reports new ones in

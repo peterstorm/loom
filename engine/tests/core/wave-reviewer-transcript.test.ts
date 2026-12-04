@@ -25,6 +25,7 @@ import { attributeFindings } from "../../src/core/findings";
 import { rejectedAttemptFindingsNote } from "../../src/core/rejected-attempt-findings";
 import { acceptedNotAssessedPriorFindings, resolveWaveReviewerTranscript, reviewerRejectionReason } from "../../src/core/wave-reviewer-transcript";
 import { renderReviewerPayloadDiagnostic } from "../../src/core/reviewer-protocol";
+import { priorOmissionMessage } from "../../src/core/prior-assessment-ledger";
 import type { Finding, ReviewRun, Task } from "../../src/types";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
@@ -346,15 +347,38 @@ describe("reviewerRejectionReason", () => {
   });
 });
 
-describe("an omitted prior assessment is observable at admission (ADR-0110)", () => {
+describe("an omitted issued prior refuses attempt 1 and retries naming it (ADR-0126)", () => {
   const omitting = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [critical] });
+  const refusal = `${priorOmissionMessage([PRIOR_ID])} at /prior_findings` +
+    rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0 });
+
+  it("refuses attempt 1 as evidence-failed, naming the omitted ID and the attempt's findings for the retry", () => {
+    const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
+    expect(resolveWaveReviewerTranscript(task, ROLE, omitting, v2)).toEqual({ kind: "evidence-failed", agent: ROLE, message: refusal });
+    expect(reviewerRejectionReason(task, ROLE, omitting, v2)).toBe(refusal);
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, v2);
+    const applied = applyReviewResolution(task, resolution);
+    expect(applied.review_run?.evidence).toEqual([]);
+    expect(acceptedNotAssessedPriorFindings(task, ROLE, resolution, applied)).toEqual([]);
+  });
+
+  it("admits attempt 1 that assessed every issued prior", () => {
+    const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
+    expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2)).toBeNull();
+  });
+});
+
+describe("a final attempt's omitted prior assessment is admitted and observable (ADR-0110, ADR-0126)", () => {
+  const omitting = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [critical] });
+  const final = issuedWaveProtocol(2, 2);
 
   it("names the defaulted prior Finding IDs of an accepted payload, and the operator line says so", () => {
     const task = reviewTask(currentRun([ROLE, "silent-failure-hunter"], [
-      currentSlot(v2),
+      currentSlot(final),
       { ...currentSlot(v2), agent: "silent-failure-hunter", slot_id: "slot:silent-failure-hunter", request_id: "request:silent-failure-hunter:1" },
     ]));
-    const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, v2);
+    expect(reviewerRejectionReason(task, ROLE, omitting, final)).toBeNull();
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, final);
     const applied = applyReviewResolution(task, resolution);
     expect(acceptedNotAssessedPriorFindings(task, ROLE, resolution, applied)).toEqual([PRIOR_ID]);
     expect(reviewResolutionLog("T1", resolution, applied, true))
@@ -365,8 +389,8 @@ describe("an omitted prior assessment is observable at admission (ADR-0110)", ()
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
     const assessed = resolveWaveReviewerTranscript(task, ROLE, currentPayload([critical]), v2);
     expect(acceptedNotAssessedPriorFindings(task, ROLE, assessed, applyReviewResolution(task, assessed))).toEqual([]);
-    const unbound = reviewTask(currentRun([ROLE], [currentSlot(v2, { request_id: "request:code-reviewer:2" })]));
-    const refused = resolveWaveReviewerTranscript(unbound, ROLE, omitting, v2);
+    const unbound = reviewTask(currentRun([ROLE], [currentSlot(final, { request_id: "request:code-reviewer:1" })]));
+    const refused = resolveWaveReviewerTranscript(unbound, ROLE, omitting, final);
     expect(acceptedNotAssessedPriorFindings(unbound, ROLE, refused, applyReviewResolution(unbound, refused))).toEqual([]);
   });
 });

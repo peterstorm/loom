@@ -86,8 +86,9 @@ export const priorFindingAssessmentSchema = z.strictObject({
 }).readonly();
 /*
  * Frozen wording: since ADR-0110 the engine owns the Prior Assessment Ledger and
- * admits a partial, empty or reordered `prior_findings` (an omitted ID is
- * recorded as `not_assessed`; only an unissued or repeated ID refuses), so the
+ * admits a partial, empty or reordered `prior_findings` (an omitted ID refuses
+ * attempt 1 and is recorded as `not_assessed` on the final attempt, ADR-0126;
+ * an unissued or repeated ID always refuses), so the
  * "exactly once in packet order" below over-states what ingress requires. It
  * stays because this text is part of the issued schema bytes: their SHA-256 is
  * the `schemaDigest` of REVIEWER_PROTOCOL_V2 and WAVE_REVIEWER_PROTOCOL_V4, and

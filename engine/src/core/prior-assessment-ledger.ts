@@ -7,12 +7,14 @@
  * every judged assessment exactly, puts them in issued order, and records each
  * omitted ID as `not_assessed`. That record says the vote was defaulted, not
  * judged, and it weighs as a `still_present` with no counter-evidence, so an
- * omission can never retire a Finding. Because an omission is recorded rather
- * than refused, it never costs the payload its new findings.
+ * omission can never retire a Finding.
  *
- * Only an assessment the engine cannot bind still refuses: an ID that was not
- * issued (the reviewer may have meant a real one) or a second assessment of
- * one ID (which verdict it meant is not the engine's to choose).
+ * Only an assessment the engine cannot bind refuses the ledger: an ID that was
+ * not issued (the reviewer may have meant a real one) or a second assessment
+ * of one ID (which verdict it meant is not the engine's to choose). Whether a
+ * completed ledger with omissions is admitted depends on the attempt
+ * (`decidePriorCoverage`, ADR-0126): attempt 1 is refused and retried naming
+ * the omitted IDs, and only the final attempt's omissions stand.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -24,7 +26,7 @@ import {
   type PriorFindingAssessment,
 } from "./findings-shape";
 import { REVIEWER_PAYLOAD_LIMITS, boundedText, priorFindingAssessmentSchema } from "./reviewer-contract";
-import { failure, success, type DomainResult } from "./orchestration-contract/identity";
+import { failure, nonEmpty, success, type DomainResult, type NonEmpty, type SemanticAttempt } from "./orchestration-contract/identity";
 import { hasExactKeys, isRecord } from "./plain-record";
 
 /** Why a payload's prior assessments cannot be bound to the issued IDs. */
@@ -59,12 +61,47 @@ export function notAssessedFindingIds(ledger: readonly PriorFindingAssessment[])
   return Object.freeze(ledger.flatMap((entry) => entry.verdict === "not_assessed" ? [entry.finding_id] : []));
 }
 
+/**
+ * What admission does with a completed ledger on the attempt that sent it
+ * (ADR-0126, loom#299). The ledger itself is total, but an omitted issued prior
+ * is still a malformed payload while a retry remains: only an owner's vote
+ * retires a Finding, so an accepted omission leaves a Finding the rest of the
+ * roster resolved open until the next advisory pause.
+ *
+ * - `admit`: every issued ID was judged, or this is the final attempt and the
+ *   omitted IDs stand as `not_assessed` (so a gate never deadlocks on them).
+ * - `refuse`: attempt 1 omitted these IDs, in issued order; its retry is told
+ *   exactly which.
+ */
+export type PriorCoverageDecision =
+  | Readonly<{ kind: "admit"; notAssessed: readonly string[] }>
+  | Readonly<{ kind: "refuse"; omitted: NonEmpty<string> }>;
+
+/** Pure and total over any completed ledger and either attempt. */
+export function decidePriorCoverage(
+  ledger: readonly PriorFindingAssessment[],
+  attempt: SemanticAttempt,
+): PriorCoverageDecision {
+  const ids = notAssessedFindingIds(ledger);
+  const omitted = nonEmpty(ids);
+  return omitted !== null && attempt === 1
+    ? Object.freeze({ kind: "refuse", omitted })
+    : Object.freeze({ kind: "admit", notAssessed: ids });
+}
+
+/** The refusal sentence for an attempt that omitted issued priors: which IDs, what to do, and what the final attempt records. */
+export function priorOmissionMessage(omitted: NonEmpty<string>): string {
+  return `prior_findings omits ${omitted.length} issued prior Finding ID(s): ${omitted.join(", ")}; ` +
+    "assess each one as resolved_by_remediation or still_present with a reason. " +
+    "This retry is the final attempt: an ID it omits again is recorded as not_assessed, which never retires its Finding";
+}
+
 /** The refusal sentence for a ledger defect: where, which ID, and what to do instead. */
 export function priorLedgerDefectMessage(defect: PriorLedgerDefect, issued: readonly string[]): string {
   const at = `prior_findings[${defect.index}].finding_id ${JSON.stringify(defect.findingId)}`;
   return defect.kind === "unissued"
     ? `${at} was not issued to this review (issued: ${issued.length === 0 ? "none" : issued.join(", ")}); ` +
-      "omit an ID you did not assess rather than guess one — the engine records it as not_assessed"
+      "assess each issued ID by its exact finding_id rather than guess one"
     : `${at} is assessed more than once; assess each issued ID at most once`;
 }
 

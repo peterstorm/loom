@@ -22,6 +22,7 @@ import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_IMPACT_RUBR
   WAVE_REVIEWER_PROTOCOL_V4, type ReviewerDraftV2, type ReviewerProtocolDescriptor } from "../../../../src/core/reviewer-contract";
 import { WAVE_V4_ENVELOPE_HINT } from "../../../../src/core/reviewer-protocol";
 import { parseReviewerEvidence } from "../../../../src/core/review-output";
+import { priorOmissionMessage } from "../../../../src/core/prior-assessment-ledger";
 import { WAVE_V4_PAYLOAD_LINE, reviewerPayloadKindLine } from "../../../../src/core/spawn-task-text";
 import {
   issuedWavePacketIdentity, issuedWaveReviewerPayload, waveReviewerPayload, waveReviewerPayloadV4WithIdentity,
@@ -626,24 +627,66 @@ describe("registered Wave reviewer protocol", () => {
       restart: { previousRunId: handle.runId, exhaustedSlots: BASE_WAVE_REVIEW_AGENTS.map((agent) => `T1/${agent}`) } });
   }, 30_000);
 
-  it("ADR-0110: admits a payload that omits a prior assessment, records it not_assessed, and reports the default on stderr", async () => {
+  it("ADR-0126: refuses attempt 1 that omits a prior, retries naming it, and admits the final attempt's omission as not_assessed on stderr", async () => {
+    const p = project(mixedPriors());
+    const { handle, action } = await start(p);
+    const [specCheck, first, ...siblings] = action.requests!;
+    await capture(handle, specCheck!.authority, specPass);
+    // Every sibling judges both priors resolved, so only the first reviewer's own votes decide them.
+    for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
+    const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
+    expect(priorIds).toHaveLength(2);
+    const [kept, omitted] = priorIds as readonly [string, string];
+    const body = { prior_findings: [{ finding_id: kept, verdict: "resolved_by_remediation", reason: "the issued bytes fix it" }], findings: [advisory] };
+    const omitting = waveReviewerPayload({ version: 4, body });
+    const notAssessedLines = (stderr: string) => stderr.split("\n")
+      .flatMap((line) => { try { return [JSON.parse(line) as unknown]; } catch { return []; } })
+      .filter((line) => typeof line === "object" && line !== null && (line as { kind?: unknown }).kind === "wave-review-prior-not-assessed");
+
+    // Attempt 1: refused as malformed. Nothing is recorded, and the retry names the omitted ID and the attempt's finding.
+    const retried = await submit(p, handle, first!.authority, omitting);
+    expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
+    expect(retried.requests).toHaveLength(1);
+    const retry = retried.requests![0]!;
+    expect(retry.authority).toMatchObject({ slotId: first!.authority.slotId, attempt: 2 });
+    expect(retry.task).toContain("Parser rejection reason: ");
+    expect(retry.task).toContain(`prior_findings omits 1 issued prior Finding ID(s): ${omitted};`);
+    expect(retry.task).not.toContain(`Finding ID(s): ${kept}`);
+    expect(retry.task).toContain("The refused attempt also reported 1 finding(s) (1 advisory)");
+    const afterRefusal = graph(p).tasks[0]!;
+    expect(afterRefusal.review_run!.evidence.some(({ agent }) => agent === first!.authority.role)).toBe(false);
+    expect(afterRefusal.review_status).toBe("evidence_capture_failed");
+    expect(afterRefusal.review_error).toContain(priorOmissionMessage([omitted]));
+
+    // Attempt 2 omits it again: admitted with the omission recorded not_assessed, reported on stderr, and the
+    // omitted prior stays active while the one the whole roster resolved retires.
+    const admitted = await cliResult(p, ["submit", "--runs-root", p.runsRoot, "--run", handle.runId, "--request", retry.authority.requestId,
+      "--slot", retry.authority.slotId, "--attempt", String(retry.authority.attempt)], omitting);
+    expect(admitted.status, admitted.stderr).toBe(0);
+    expect(notAssessedLines(admitted.stderr)).toEqual([{ kind: "wave-review-prior-not-assessed", runId: handle.runId, taskId: "T1",
+      agent: first!.authority.role, findingIds: [omitted] }]);
+    const settled = graph(p).tasks[0]!;
+    expect(settled.review_run).toBeUndefined();
+    const resolved = settled.resolved_findings?.find(({ finding }) => finding.id === kept);
+    expect(resolved?.resolution.assessments.find(({ agent }) => agent === first!.authority.role)?.verdict).toBe("resolved_by_remediation");
+    expect(settled.resolved_findings?.some(({ finding }) => finding.id === omitted)).toBe(false);
+    expect(settled.findings?.some(({ id }) => id === omitted)).toBe(true);
+  }, 60_000);
+
+  it("ADR-0126: admits attempt 1 that assesses every issued prior, with no retry and no not-assessed report", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first] = action.requests!;
     await capture(handle, specCheck!.authority, specPass);
-    const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
-    expect(priorIds).toHaveLength(2);
-    const [kept, omitted] = priorIds as readonly [string, string];
-    const body = { prior_findings: [{ finding_id: kept, verdict: "still_present", reason: "still present" }], findings: [] };
-    const submitted = await cliResult(p, ["submit", "--runs-root", p.runsRoot, "--run", handle.runId, "--request", first!.authority.requestId,
-      "--slot", first!.authority.slotId, "--attempt", String(first!.authority.attempt)], waveReviewerPayload({ version: 4, body }));
+    const request = first!.authority;
+    const submitted = await cliResult(p, ["submit", "--runs-root", p.runsRoot, "--run", handle.runId, "--request", request.requestId,
+      "--slot", request.slotId, "--attempt", String(request.attempt)], payload(handle, request, [], "still_present"));
     expect(submitted.status, submitted.stderr).toBe(0);
-    const reported = submitted.stderr.split("\n").flatMap((line) => { try { return [JSON.parse(line) as unknown]; } catch { return []; } });
-    expect(reported).toContainEqual({ kind: "wave-review-prior-not-assessed", runId: handle.runId, taskId: "T1",
-      agent: first!.authority.role, findingIds: [omitted] });
-    const evidence = graph(p).tasks[0]!.review_run!.evidence.find(({ agent }) => agent === first!.authority.role);
-    expect(evidence?.prior_assessments.map(({ finding_id, verdict }) => [finding_id, verdict]))
-      .toEqual([[kept, "still_present"], [omitted, "not_assessed"]]);
+    expect(submitted.stderr).not.toContain("wave-review-prior-not-assessed");
+    const task = graph(p).tasks[0]!;
+    const evidence = task.review_run!.evidence.find(({ agent }) => agent === request.role);
+    expect(evidence?.prior_assessments.map(({ verdict }) => verdict)).toEqual(["still_present", "still_present"]);
+    expect(task.review_run!.slot_authority!.find(({ agent }) => agent === request.role)?.attempted).toBe(1);
   }, 60_000);
 
   it("ADR-0084: a v2-registered Wave Gate keeps v2 until it ends: it refuses the v4 payload and admits the v2 one", async () => {

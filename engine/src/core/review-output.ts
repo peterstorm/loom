@@ -74,7 +74,7 @@ import { readWaveReviewContext } from "./wave-review-authority";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { isStandaloneReviewAgent } from "./agent-catalog-projections";
 import { scopeCovers } from "./path-coverage";
-import { completePriorAssessmentLedger, notAssessedFindingIds, parseHistoricalAssessment, priorLedgerDefectMessage } from "./prior-assessment-ledger";
+import { completePriorAssessmentLedger, decidePriorCoverage, notAssessedFindingIds, parseHistoricalAssessment, priorLedgerDefectMessage, priorOmissionMessage } from "./prior-assessment-ledger";
 
 export type ReviewerSubjectBinding =
   | Readonly<{ kind: "standalone-review"; runId: OrchestrationRunId; scope: readonly string[] }>
@@ -355,6 +355,14 @@ export function resolveIssuedTaskReviewFindings(authority: IssuedWaveReviewerPro
       renderReviewerPayloadDiagnostic(admitted.error, rawBytes.byteLength), { kind: "payload-bytes", bytes: rawBytes }) };
   }
   if (admitted.value.kind !== "wave-review") return { kind: "evidence-failed", agent, message: "Task evidence requires issued Wave authority" };
+  // ADR-0126: an issued prior the payload left out refuses attempt 1, which
+  // retries naming the omitted IDs and the attempt's findings; only the final
+  // attempt's omission is admitted as `not_assessed`.
+  const coverage = decidePriorCoverage(admitted.value.bound.priorAssessments, authority.request.attempt);
+  if (coverage.kind === "refuse") {
+    return { kind: "evidence-failed", agent, message: refusalDiagnostic(authority.protocolVersion,
+      `${priorOmissionMessage(coverage.omitted)} at /prior_findings`, { kind: "admitted-drafts", drafts: admitted.value.findings.drafts }) };
+  }
   return admitted.value.protocolVersion === 2
     ? { kind: "bound-findings", agent, findings: admitted.value.findings, bound: admitted.value.bound, issuedSlot: {
         slot_id: authority.request.slotId, attempted: authority.request.attempt,

@@ -4,17 +4,21 @@
  * issued IDs, so it completes the ledger in issued order and records each
  * omitted ID as `not_assessed`, which never retires a Finding. Only an
  * assessment the engine cannot bind (an unissued ID, or a second assessment of
- * one ID) refuses.
+ * one ID) refuses the ledger. Whether a ledger with omissions is admitted is
+ * the attempt's decision (ADR-0126): attempt 1 is refused naming them, the
+ * final attempt admits them.
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   completePriorAssessmentLedger,
+  decidePriorCoverage,
   notAssessed,
   notAssessedFindingIds,
   parseHistoricalAssessment,
   parseStoredPriorAssessments,
   priorLedgerDefectMessage,
+  priorOmissionMessage,
 } from "../../src/core/prior-assessment-ledger";
 import type { NotAssessedPriorFinding } from "../../src/types";
 import { priorFindingRetires } from "../../src/core/findings";
@@ -24,6 +28,15 @@ const judged = (finding_id: string, verdict: JudgedPriorFindingAssessment["verdi
   ({ finding_id, verdict, reason });
 
 const ISSUED = ["code-reviewer-1", "pr-test-analyzer-1", "type-design-analyzer-1"] as const;
+
+const issuedIds = fc.uniqueArray(fc.stringMatching(/^[a-z]{1,8}-[1-9]$/), { maxLength: 12 });
+const verdict = fc.constantFrom("resolved_by_remediation" as const, "still_present" as const);
+/** Issued IDs, and a judged subset of them in an arbitrary order. */
+const roster = issuedIds.chain((issued) => fc.tuple(
+  fc.constant(issued),
+  fc.shuffledSubarray(issued).chain((subset) =>
+    fc.tuple(...subset.map((id) => verdict.map((v) => judged(id, v)))).map((entries) => entries as JudgedPriorFindingAssessment[])),
+));
 
 describe("completePriorAssessmentLedger", () => {
   it("records every issued ID as not assessed when the payload assessed none (the empty echo that cost seven retries)", () => {
@@ -49,7 +62,7 @@ describe("completePriorAssessmentLedger", () => {
       expect(priorLedgerDefectMessage(result.error, ISSUED)).toBe(
         'prior_findings[1].finding_id "T52:code-reviewer-9" was not issued to this review ' +
         "(issued: code-reviewer-1, pr-test-analyzer-1, type-design-analyzer-1); " +
-        "omit an ID you did not assess rather than guess one — the engine records it as not_assessed",
+        "assess each issued ID by its exact finding_id rather than guess one",
       );
     }
   });
@@ -65,15 +78,6 @@ describe("completePriorAssessmentLedger", () => {
       );
     }
   });
-
-  const issuedIds = fc.uniqueArray(fc.stringMatching(/^[a-z]{1,8}-[1-9]$/), { maxLength: 12 });
-  const verdict = fc.constantFrom("resolved_by_remediation" as const, "still_present" as const);
-  /** Issued IDs, and a judged subset of them in an arbitrary order. */
-  const roster = issuedIds.chain((issued) => fc.tuple(
-    fc.constant(issued),
-    fc.shuffledSubarray(issued).chain((subset) =>
-      fc.tuple(...subset.map((id) => verdict.map((v) => judged(id, v)))).map((entries) => entries as JudgedPriorFindingAssessment[])),
-  ));
 
   it("property: the ledger covers exactly the issued IDs, in issued order", () => {
     fc.assert(fc.property(roster, ([issued, assessed]) => {
@@ -107,6 +111,59 @@ describe("completePriorAssessmentLedger", () => {
       if (!once.ok) throw new Error("ledger expected");
       const judgedOnly = once.value.filter((entry): entry is JudgedPriorFindingAssessment => entry.verdict !== "not_assessed");
       expect(completePriorAssessmentLedger(issued, judgedOnly)).toEqual(once);
+    }));
+  });
+});
+
+describe("decidePriorCoverage (ADR-0126)", () => {
+  const completed = (assessed: readonly JudgedPriorFindingAssessment[]) => {
+    const ledger = completePriorAssessmentLedger(ISSUED, assessed);
+    if (!ledger.ok) throw new Error("ledger expected");
+    return ledger.value;
+  };
+
+  it("refuses attempt 1 that omitted issued priors, naming them in issued order (the empty echo of loom#299)", () => {
+    expect(decidePriorCoverage(completed([]), 1)).toEqual({ kind: "refuse", omitted: [...ISSUED] });
+    expect(decidePriorCoverage(completed([judged("pr-test-analyzer-1")]), 1))
+      .toEqual({ kind: "refuse", omitted: ["code-reviewer-1", "type-design-analyzer-1"] });
+  });
+
+  it("admits the final attempt's omissions as not_assessed, so a gate never deadlocks on them", () => {
+    expect(decidePriorCoverage(completed([judged("pr-test-analyzer-1")]), 2))
+      .toEqual({ kind: "admit", notAssessed: ["code-reviewer-1", "type-design-analyzer-1"] });
+  });
+
+  it("admits a complete ledger on either attempt, and an empty roster trivially", () => {
+    const complete = completed(ISSUED.map((id) => judged(id)));
+    expect(decidePriorCoverage(complete, 1)).toEqual({ kind: "admit", notAssessed: [] });
+    expect(decidePriorCoverage(complete, 2)).toEqual({ kind: "admit", notAssessed: [] });
+    expect(decidePriorCoverage([], 1)).toEqual({ kind: "admit", notAssessed: [] });
+  });
+
+  it("names every omitted ID, what to do, and what the final attempt records", () => {
+    expect(priorOmissionMessage(["code-reviewer-1", "type-design-analyzer-1"])).toBe(
+      "prior_findings omits 2 issued prior Finding ID(s): code-reviewer-1, type-design-analyzer-1; " +
+      "assess each one as resolved_by_remediation or still_present with a reason. " +
+      "This retry is the final attempt: an ID it omits again is recorded as not_assessed, which never retires its Finding");
+  });
+
+  it("property: attempt 1 refuses exactly when an issued ID was omitted, and names exactly those IDs in issued order", () => {
+    fc.assert(fc.property(roster, ([issued, assessed]) => {
+      const ledger = completePriorAssessmentLedger(issued, assessed);
+      if (!ledger.ok) throw new Error("a subset of issued IDs always completes");
+      const judgedIds = new Set(assessed.map(({ finding_id }) => finding_id));
+      const omitted = issued.filter((id) => !judgedIds.has(id));
+      expect(decidePriorCoverage(ledger.value, 1)).toEqual(omitted.length === 0
+        ? { kind: "admit", notAssessed: [] }
+        : { kind: "refuse", omitted });
+    }));
+  });
+
+  it("property: the final attempt always admits, with exactly the ledger's not_assessed IDs", () => {
+    fc.assert(fc.property(roster, ([issued, assessed]) => {
+      const ledger = completePriorAssessmentLedger(issued, assessed);
+      if (!ledger.ok) throw new Error("a subset of issued IDs always completes");
+      expect(decidePriorCoverage(ledger.value, 2)).toEqual({ kind: "admit", notAssessed: notAssessedFindingIds(ledger.value) });
     }));
   });
 });

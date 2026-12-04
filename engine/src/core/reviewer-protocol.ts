@@ -412,7 +412,7 @@ export function renderReviewerWireContract(): string {
 const WAVE_V4_WIRE_SECTION = [
   "## Wave review v4 (wave-review, schemaVersion 4)",
   "Only when your task says the Wave payload is schemaVersion 4. Then copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.",
-  "- `\"schemaVersion\": 4` and `\"kind\": \"wave-review\"`.\n- `prior_findings` assesses every issued prior Finding ID once, in packet order; an empty roster takes an empty array. An ID you omit is recorded as not assessed, which never retires it; an unissued or repeated ID is refused.\n- `findings` holds only new Findings, each one v2 `findings` entry.",
+  "- `\"schemaVersion\": 4` and `\"kind\": \"wave-review\"`.\n- `prior_findings` assesses every issued prior Finding ID once, in packet order; an empty roster takes an empty array. A first attempt that omits an issued ID is refused and retried naming it; an ID the retry omits is recorded as not assessed, which never retires it; an unissued or repeated ID is refused.\n- `findings` holds only new Findings, each one v2 `findings` entry.",
   `\`\`\`json\n${JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, null, 2)}\n\`\`\``,
 ].join("\n\n");
 
