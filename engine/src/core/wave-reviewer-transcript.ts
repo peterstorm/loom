@@ -62,7 +62,8 @@ export function reviewerRejectionReason(
 /**
  * The prior Finding IDs an accepted Wave reviewer payload left unassessed, which
  * the engine recorded as `not_assessed` (ADR-0110); empty when the evidence
- * was not accepted or assessed every issued ID. What admission defaulted, so
+ * was not accepted or assessed every issued ID. Only a final attempt can be
+ * accepted with an omission (ADR-0126). What admission defaulted, so
  * the shell can report it the moment it happens.
  */
 export function acceptedNotAssessedPriorFindings(task: Task, agent: string, resolution: ReviewResolution, applied: Task): readonly string[] {
