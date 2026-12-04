@@ -7,16 +7,15 @@
  * never loads is not a behavioral RED. That gate then stamps the **Acceptance
  * Freeze**: the frozen paths' bytes and the roster of testcases observed red.
  *
- * Each testcase names the Requirements it decides (`AS-003: …`, by the one
- * rule in `anchor-rule.ts`: one of its file's declared ids immediately
- * followed by a colon), and each
+ * Each testcase names the Requirements it decides (`AS-003: …`; the rule is
+ * `anchor-rule.ts`), and each
  * Requirement has exactly one completion Wave, so a testcase is **due** once
  * the Wave completing all its anchors gates: from then on every Wave Gate needs
  * it present and passing (GREEN). Before that it is **pending**, and its
  * failure is excused — nothing else is. A gate whose report fails outside the
  * acceptance files, or fails a due testcase, is never excused. The I7
- * affected stop check excuses exactly the same testcases, by the same rule
- * (`isExpectedRedAcceptanceFailure`).
+ * affected stop check excuses and refuses exactly the same testcases, through
+ * the gate's one per-testcase classifier (`classifyReportTestcase`).
  *
  * Tasks run between the contract Wave and the last Wave completing one of its
  * anchors see pending testcases fail in any full-suite run, so their
@@ -63,7 +62,7 @@ export {
 export {
   acceptanceExpectation,
   acceptanceObservation,
-  classifyFailedTestcase,
+  classifyReportTestcase,
   emptyAcceptanceExpectation,
   graphAcceptanceExpectation,
   isExpectedRedAcceptanceFailure,
@@ -74,15 +73,23 @@ export {
   recordedAcceptanceVerdict,
   renderAcceptanceFailure,
   testcaseAcceptanceFile,
-  unanchoredReportTestcases,
   unprojectableFacts,
   type AcceptanceExpectation,
   type AcceptanceFailure,
   type AcceptanceObservation,
   type AcceptanceReportFacts,
   type FailedReportTestcase,
+  type ReportTestcaseClass,
 } from "./gate";
-export { ANCHOR_FORM, ANCHOR_MENTION, ANCHOR_RULE_BRIEF, testcaseAnchors, unanchoredReason } from "./anchor-rule";
+export {
+  ANCHOR_FORM,
+  ANCHOR_MENTION_SOURCE,
+  ANCHOR_RULE_BRIEF,
+  decidesAnchor,
+  isUnanchored,
+  testcaseAnchors,
+  unanchoredReason,
+} from "./anchor-rule";
 export {
   frozenPathDigests,
   frozenPathDrift,

@@ -117,7 +117,7 @@ function judgeRedStep(reported: string): string {
 /** The file the I7 block message shows for one failing reported testcase. */
 function renderedFile(reported: string, repositoryRoot: string | null): string {
   const block = renderAffectedBlock(
-    [{ file: reported, name: "AS-001: decides", outcome: "failed" }],
+    [{ kind: "failing", file: reported, name: "AS-001: decides", outcome: "failed" }],
     [],
     { declared: DECLARED, repositoryRoot },
     "",

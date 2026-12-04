@@ -46,7 +46,7 @@ failure plus one file that never loaded).
 
 **Identity.** `ReportTestcase` gains `file`: the testcase's own `file` attribute when it writes a non-blank
 one, else its `classname`. Per-file results group by it, and the Wave Gate (`observeTestcase`,
-`classifyFailedTestcase`) and owner verification attribute by it. A testcase that names no file through
+classifyFailedTestcase, now `classifyReportTestcase`) and owner verification attribute by it. A testcase that names no file through
 either attribute is refused, as before. Vitest and Surefire write no `file` attribute, so their identity is
 unchanged.
 

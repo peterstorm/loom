@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 678 src files / ~185.6k lines TS; `engine/tests/` holds 1057 TS files / ~291.1k lines (fixtures and helpers included), of which 918 test files are executed (894 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 678 src files / ~185.6k lines TS; `engine/tests/` holds 1057 TS files / ~291.2k lines (fixtures and helpers included), of which 918 test files are executed (894 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -753,8 +753,8 @@ A plan's `CT-N` declaration becomes **executable before implementation**:
 - a declarations-only types file (or none, with a typed reason) and dedicated
   acceptance test files, written by the contract's Task, **frozen once observed
   failing** (red);
-- each testcase named after the Requirement it decides; the name prefix is the only
-  attribution: one of its file's declared ids immediately followed by a colon
+- each testcase named after the Requirement it decides; the only attribution is
+  a declared id of its file immediately followed by a colon, anywhere in the name
   (`anchor-rule.ts`, one rule). The contract Task's brief states it with each file's
   anchors, its stop blocks on a testcase that breaks it (affected stop check), and the
   gate's `acceptance-testcase-unanchored` diagnostic names the anchors and the form (loom#320);
@@ -1099,7 +1099,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **918 executed test files / ~291.1k lines** — 894 under `engine/tests/` (1057 TS files there
+- **918 executed test files / ~291.2k lines** — 894 under `engine/tests/` (1057 TS files there
   including fixtures and helpers; core 359 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds

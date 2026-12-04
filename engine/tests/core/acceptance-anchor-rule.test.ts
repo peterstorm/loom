@@ -8,9 +8,11 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   ANCHOR_FORM,
-  ANCHOR_MENTION,
+  ANCHOR_MENTION_SOURCE,
   ANCHOR_RULE_BRIEF,
   COVERABLE_ANCHOR,
+  decidesAnchor,
+  isUnanchored,
   testcaseAnchors,
   unanchoredReason,
 } from "../../src/core/acceptance-contract";
@@ -39,6 +41,23 @@ describe("testcaseAnchors", () => {
     expect(testcaseAnchors("XAS-003: glued", FILE_ANCHORS)).toEqual([]);
   });
 
+  it("matches the declared id exactly: a longer or shorter digit run is another id", () => {
+    expect(testcaseAnchors("AS-0031: x", ["AS-003"])).toEqual([]);
+    expect(testcaseAnchors("AS-03: x", ["AS-003"])).toEqual([]);
+  });
+
+  it("gives the same answer on every call: no global RegExp state carries between names", () => {
+    const name = "payload > AS-003: one call wins";
+    expect([1, 2, 3].map(() => testcaseAnchors(name, FILE_ANCHORS))).toEqual([["AS-003"], ["AS-003"], ["AS-003"]]);
+  });
+
+  it("isUnanchored and decidesAnchor are the rule's two predicates over a name", () => {
+    expect(isUnanchored("payload > AS-003: wins", FILE_ANCHORS)).toBe(false);
+    expect(isUnanchored("payload > SC-010: wins", FILE_ANCHORS)).toBe(true);
+    expect(decidesAnchor("payload > AS-003: FR-003: wins", "FR-003")).toBe(true);
+    expect(decidesAnchor("payload > FR-003, AS-003: wins", "FR-003")).toBe(false);
+  });
+
   it("decides every declared anchor a name holds, in name order, each once", () => {
     expect(testcaseAnchors("AS-003: FR-003: AS-003: both", FILE_ANCHORS)).toEqual(["AS-003", "FR-003"]);
     expect(testcaseAnchors("FR-046: AS-003: one known, one foreign", FILE_ANCHORS)).toEqual(["AS-003"]);
@@ -58,8 +77,8 @@ describe("testcaseAnchors", () => {
 describe("the rule's text", () => {
   it("states the form, the exact pattern the gate matches, and the alert-bridge mislabels", () => {
     expect(ANCHOR_RULE_BRIEF).toContain(`\`${ANCHOR_FORM}\``);
-    expect(ANCHOR_RULE_BRIEF).toContain(`\`/${ANCHOR_MENTION.source}/\``);
-    expect(ANCHOR_MENTION.source).toBe("\\b((?:FR|AS)-\\d+):");
+    expect(ANCHOR_RULE_BRIEF).toContain(`\`/${ANCHOR_MENTION_SOURCE}/\``);
+    expect(ANCHOR_MENTION_SOURCE).toBe("\\b((?:FR|AS)-\\d+):");
     expect(ANCHOR_RULE_BRIEF).toContain("`FR-052, SC-010: …` anchors nothing");
   });
 
