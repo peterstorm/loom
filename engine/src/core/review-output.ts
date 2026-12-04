@@ -66,7 +66,7 @@ import {
 } from "./findings";
 import { parseReviewPath } from "./review-packet";
 import { parseContextPacket, type ContextPacket, type LegacyContextPacket, type ReviewerContextPacketV2 } from "./context-packets";
-import { parseReviewerPayloadV2, parseWaveReviewerPayloadV4, renderReviewerPayloadDiagnostic } from "./reviewer-protocol";
+import { parseBoundedReviewerJson, parseReviewerPayloadV2, parseWaveReviewerPayloadV4, renderReviewerPayloadDiagnostic } from "./reviewer-protocol";
 import { refusalDiagnostic } from "./rejected-attempt-findings";
 import { parseReviewerProtocolDescriptorFor, REVIEWER_PAYLOAD_LIMITS, type ReviewerDraftV2, type ReviewerProtocolDescriptor, type ReviewerProtocolFailure, type WaveReviewerPayloadV4 } from "./reviewer-contract";
 import { acceptedAgentResult, boundedThrownCause, canonicalStructuralEquals, type AgentRequestAuthority, type DomainResult, type OrchestrationRunId, type SpawnRequest } from "./orchestration-contract";
@@ -74,7 +74,16 @@ import { readWaveReviewContext } from "./wave-review-authority";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { isStandaloneReviewAgent } from "./agent-catalog-projections";
 import { scopeCovers } from "./path-coverage";
-import { completePriorAssessmentLedger, decidePriorCoverage, notAssessedFindingIds, parseHistoricalAssessment, priorLedgerDefectMessage, priorOmissionMessage } from "./prior-assessment-ledger";
+import {
+  completePriorAssessmentLedger,
+  decidePriorCoverage,
+  decideRefusedPayloadPriorCoverage,
+  notAssessedFindingIds,
+  parseHistoricalAssessment,
+  priorLedgerDefectMessage,
+  priorOmissionMessage,
+  refusedPayloadAssessedPriorIds,
+} from "./prior-assessment-ledger";
 
 export type ReviewerSubjectBinding =
   | Readonly<{ kind: "standalone-review"; runId: OrchestrationRunId; scope: readonly string[] }>
@@ -302,8 +311,10 @@ function parseCurrentReviewerEvidence(
       return protocolFailure("binding-mismatch", "/packetId", "payload packet and generation must match issuance");
     }
     // The engine owns the Prior Assessment Ledger (ADR-0110): an omitted or
-    // reordered prior ID never refuses the payload, and so never discards its
-    // new findings. Only an assessment that cannot be bound refuses.
+    // reordered prior ID never fails this parse, which completes the ledger.
+    // Only an assessment that cannot be bound refuses here; whether an
+    // omission is admitted depends on the attempt (`decidePriorCoverage`,
+    // ADR-0126).
     const ledger = completePriorAssessmentLedger(subject.priorFindingIds, payload.prior_findings);
     if (!ledger.ok) {
       return protocolFailure("invalid-prior-assessments", `/prior_findings/${ledger.error.index}/finding_id`,
@@ -346,13 +357,29 @@ export function parseReviewerEvidence(authority: IssuedReviewerProtocol, rawByte
   }
 }
 
+/**
+ * What a current attempt 1 refused for another defect also omitted (ADR-0126):
+ * "" unless the payload decodes to a JSON object whose `prior_findings` leave
+ * an issued ID out, so the retry is told to add it instead of omitting it
+ * again into the admitted final attempt. Archived v1 keeps its exact wording.
+ */
+function refusedPayloadOmissionNote(authority: IssuedWaveReviewerProtocol, rawBytes: Uint8Array): string {
+  if (authority.protocolVersion === 1) return "";
+  const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
+  const assessed = decoded.ok ? refusedPayloadAssessedPriorIds(decoded.value) : null;
+  if (assessed === null) return "";
+  const coverage = decideRefusedPayloadPriorCoverage(authority.subject.priorFindingIds, assessed, authority.request.attempt);
+  return coverage.kind === "refuse" ? `; ${priorOmissionMessage(coverage)}` : "";
+}
+
 export function resolveIssuedTaskReviewFindings(authority: IssuedWaveReviewerProtocol, rawBytes: Uint8Array): ReviewResolution {
   const admitted = parseReviewerEvidence(authority, rawBytes);
   if (!issuedReviewerProtocols.has(authority)) return { kind: "evidence-failed", agent: "unissued-reviewer", message: "reviewer evidence requires minted authority" };
   const agent = authority.request.role;
   if (!admitted.ok) {
     return { kind: "evidence-failed", agent, message: refusalDiagnostic(authority.protocolVersion,
-      renderReviewerPayloadDiagnostic(admitted.error, rawBytes.byteLength), { kind: "payload-bytes", bytes: rawBytes }) };
+      renderReviewerPayloadDiagnostic(admitted.error, rawBytes.byteLength) + refusedPayloadOmissionNote(authority, rawBytes),
+      { kind: "payload-bytes", bytes: rawBytes }) };
   }
   if (admitted.value.kind !== "wave-review") return { kind: "evidence-failed", agent, message: "Task evidence requires issued Wave authority" };
   // ADR-0126: an issued prior the payload left out refuses attempt 1, which
@@ -361,7 +388,7 @@ export function resolveIssuedTaskReviewFindings(authority: IssuedWaveReviewerPro
   const coverage = decidePriorCoverage(admitted.value.bound.priorAssessments, authority.request.attempt);
   if (coverage.kind === "refuse") {
     return { kind: "evidence-failed", agent, message: refusalDiagnostic(authority.protocolVersion,
-      `${priorOmissionMessage(coverage.omitted)} at /prior_findings`, { kind: "admitted-drafts", drafts: admitted.value.findings.drafts }) };
+      `${priorOmissionMessage(coverage)} at /prior_findings`, { kind: "admitted-drafts", drafts: admitted.value.findings.drafts }) };
   }
   return admitted.value.protocolVersion === 2
     ? { kind: "bound-findings", agent, findings: admitted.value.findings, bound: admitted.value.bound, issuedSlot: {

@@ -18,8 +18,13 @@ import {
   parseHistoricalAssessment,
   parseStoredPriorAssessments,
   priorLedgerDefectMessage,
+  PRIOR_OMISSION_ID_LIST_BYTES,
   priorOmissionMessage,
+  decideRefusedPayloadPriorCoverage,
+  refusedPayloadAssessedPriorIds,
 } from "../../src/core/prior-assessment-ledger";
+import { escapedByteLength, escapedPrefix } from "../../src/core/json-escaped-bytes";
+import { REFUSAL_DIAGNOSTIC_BYTES, refusalDiagnostic } from "../../src/core/rejected-attempt-findings";
 import type { NotAssessedPriorFinding } from "../../src/types";
 import { priorFindingRetires } from "../../src/core/findings";
 import { NOT_ASSESSED_REASON, type JudgedPriorFindingAssessment } from "../../src/types";
@@ -128,23 +133,41 @@ describe("decidePriorCoverage (ADR-0126)", () => {
       .toEqual({ kind: "refuse", omitted: ["code-reviewer-1", "type-design-analyzer-1"] });
   });
 
-  it("admits the final attempt's omissions as not_assessed, so a gate never deadlocks on them", () => {
-    expect(decidePriorCoverage(completed([judged("pr-test-analyzer-1")]), 2))
-      .toEqual({ kind: "admit", notAssessed: ["code-reviewer-1", "type-design-analyzer-1"] });
+  it("admits the final attempt's omissions, which the ledger records as not_assessed, so a gate never deadlocks on them", () => {
+    expect(decidePriorCoverage(completed([judged("pr-test-analyzer-1")]), 2)).toEqual({ kind: "admit" });
   });
 
   it("admits a complete ledger on either attempt, and an empty roster trivially", () => {
     const complete = completed(ISSUED.map((id) => judged(id)));
-    expect(decidePriorCoverage(complete, 1)).toEqual({ kind: "admit", notAssessed: [] });
-    expect(decidePriorCoverage(complete, 2)).toEqual({ kind: "admit", notAssessed: [] });
-    expect(decidePriorCoverage([], 1)).toEqual({ kind: "admit", notAssessed: [] });
+    expect(decidePriorCoverage(complete, 1)).toEqual({ kind: "admit" });
+    expect(decidePriorCoverage(complete, 2)).toEqual({ kind: "admit" });
+    expect(decidePriorCoverage([], 1)).toEqual({ kind: "admit" });
   });
 
-  it("names every omitted ID, what to do, and what the final attempt records", () => {
-    expect(priorOmissionMessage(["code-reviewer-1", "type-design-analyzer-1"])).toBe(
-      "prior_findings omits 2 issued prior Finding ID(s): code-reviewer-1, type-design-analyzer-1; " +
+  it("states what to do and what the final attempt records before the omitted IDs", () => {
+    expect(priorOmissionMessage({ kind: "refuse", omitted: ["code-reviewer-1", "type-design-analyzer-1"] })).toBe(
+      "prior_findings omits 2 issued prior Finding ID(s); " +
       "assess each one as resolved_by_remediation or still_present with a reason. " +
-      "This retry is the final attempt: an ID it omits again is recorded as not_assessed, which never retires its Finding");
+      "This retry is the final attempt: an ID it omits again is recorded as not_assessed, which never retires its Finding. " +
+      "Omitted: code-reviewer-1, type-design-analyzer-1");
+  });
+
+  it("caps a large omitted list with an (and N more) tail, so the guidance and the first IDs survive the refusal's 4 KiB bound", () => {
+    const issued = Array.from({ length: 400 }, (_, index) => `T6:type-design-analyzer-${index + 1}`);
+    const refusal = decidePriorCoverage(issued.map(notAssessed), 1);
+    if (refusal.kind !== "refuse") throw new Error("an omitted roster refuses attempt 1");
+    const message = priorOmissionMessage(refusal);
+    const listed = message.slice(message.indexOf("Omitted: ") + "Omitted: ".length).split(" (and ")[0]!.split(", ");
+    expect(listed.length).toBeGreaterThan(10);
+    expect(listed).toEqual(issued.slice(0, listed.length));
+    expect(message.endsWith(`(and ${issued.length - listed.length} more)`)).toBe(true);
+    expect(escapedByteLength(message)).toBeLessThanOrEqual(PRIOR_OMISSION_ID_LIST_BYTES + 512);
+    const refused = refusalDiagnostic(2, `${message} at /prior_findings`,
+      { kind: "admitted-drafts", drafts: [{ severity: "advisory", file: "src/a.ts", line: 1, claim: "c", reason: "r" }] });
+    const firstBound = escapedPrefix(refused, REFUSAL_DIAGNOSTIC_BYTES);
+    expect(firstBound).toContain("This retry is the final attempt");
+    expect(firstBound).toContain(`Omitted: ${issued[0]}, ${issued[1]}, ${issued[2]}`);
+    expect(firstBound).toContain(`(and ${issued.length - listed.length} more) at /prior_findings`);
   });
 
   it("property: attempt 1 refuses exactly when an issued ID was omitted, and names exactly those IDs in issued order", () => {
@@ -153,18 +176,33 @@ describe("decidePriorCoverage (ADR-0126)", () => {
       if (!ledger.ok) throw new Error("a subset of issued IDs always completes");
       const judgedIds = new Set(assessed.map(({ finding_id }) => finding_id));
       const omitted = issued.filter((id) => !judgedIds.has(id));
-      expect(decidePriorCoverage(ledger.value, 1)).toEqual(omitted.length === 0
-        ? { kind: "admit", notAssessed: [] }
-        : { kind: "refuse", omitted });
+      expect(decidePriorCoverage(ledger.value, 1)).toEqual(omitted.length === 0 ? { kind: "admit" } : { kind: "refuse", omitted });
+      // A refused payload's lenient read decides by the same rule.
+      expect(decideRefusedPayloadPriorCoverage(issued, judgedIds, 1)).toEqual(decidePriorCoverage(ledger.value, 1));
     }));
   });
 
-  it("property: the final attempt always admits, with exactly the ledger's not_assessed IDs", () => {
+  it("property: the final attempt always admits, whatever was omitted", () => {
     fc.assert(fc.property(roster, ([issued, assessed]) => {
       const ledger = completePriorAssessmentLedger(issued, assessed);
       if (!ledger.ok) throw new Error("a subset of issued IDs always completes");
-      expect(decidePriorCoverage(ledger.value, 2)).toEqual({ kind: "admit", notAssessed: notAssessedFindingIds(ledger.value) });
+      expect(decidePriorCoverage(ledger.value, 2)).toEqual({ kind: "admit" });
+      expect(decideRefusedPayloadPriorCoverage(issued, new Set(), 2)).toEqual({ kind: "admit" });
     }));
+  });
+});
+
+describe("refusedPayloadAssessedPriorIds (ADR-0126)", () => {
+  it("reads each prior_findings entry's string finding_id leniently, whatever else the entry carries", () => {
+    expect(refusedPayloadAssessedPriorIds({ prior_findings: [{ finding_id: "a-1", verdict: "bogus" }, { finding_id: 7 }, "x"], findings: null }))
+      .toEqual(new Set(["a-1"]));
+  });
+
+  it("reads a missing or non-array roster as nothing assessed, and a payload that is no JSON object as unknown", () => {
+    expect(refusedPayloadAssessedPriorIds({ findings: [] })).toEqual(new Set());
+    expect(refusedPayloadAssessedPriorIds({ prior_findings: "all" })).toEqual(new Set());
+    expect(refusedPayloadAssessedPriorIds([])).toBeNull();
+    expect(refusedPayloadAssessedPriorIds("text")).toBeNull();
   });
 });
 

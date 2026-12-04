@@ -650,13 +650,14 @@ describe("registered Wave reviewer protocol", () => {
     const retry = retried.requests![0]!;
     expect(retry.authority).toMatchObject({ slotId: first!.authority.slotId, attempt: 2 });
     expect(retry.task).toContain("Parser rejection reason: ");
-    expect(retry.task).toContain(`prior_findings omits 1 issued prior Finding ID(s): ${omitted};`);
-    expect(retry.task).not.toContain(`Finding ID(s): ${kept}`);
+    expect(retry.task).toContain("prior_findings omits 1 issued prior Finding ID(s);");
+    expect(retry.task).toContain(`Omitted: ${omitted} at /prior_findings`);
+    expect(retry.task).not.toContain(`Omitted: ${kept}`);
     expect(retry.task).toContain("The refused attempt also reported 1 finding(s) (1 advisory)");
     const afterRefusal = graph(p).tasks[0]!;
     expect(afterRefusal.review_run!.evidence.some(({ agent }) => agent === first!.authority.role)).toBe(false);
     expect(afterRefusal.review_status).toBe("evidence_capture_failed");
-    expect(afterRefusal.review_error).toContain(priorOmissionMessage([omitted]));
+    expect(afterRefusal.review_error).toContain(priorOmissionMessage({ kind: "refuse", omitted: [omitted] }));
 
     // Attempt 2 omits it again: admitted with the omission recorded not_assessed, reported on stderr, and the
     // omitted prior stays active while the one the whole roster resolved retires.
@@ -671,6 +672,26 @@ describe("registered Wave reviewer protocol", () => {
     expect(resolved?.resolution.assessments.find(({ agent }) => agent === first!.authority.role)?.verdict).toBe("resolved_by_remediation");
     expect(settled.resolved_findings?.some(({ finding }) => finding.id === omitted)).toBe(false);
     expect(settled.findings?.some(({ id }) => id === omitted)).toBe(true);
+  }, 60_000);
+
+  it("ADR-0126: an attempt 1 refused for a malformed finding that also omits a prior retries naming both defects", async () => {
+    const p = project(mixedPriors());
+    const { handle, action } = await start(p);
+    const [specCheck, first, ...siblings] = action.requests!;
+    await capture(handle, specCheck!.authority, specPass);
+    for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
+    const [kept, omitted] = graph(p).tasks[0]!.review_run!.prior_finding_ids as readonly [string, string];
+    const { basis: _basis, ...unsupported } = criticalDraft;
+    const body = { prior_findings: [{ finding_id: kept, verdict: "still_present", reason: "still present" }], findings: [unsupported] };
+    const retried = await submit(p, handle, first!.authority, waveReviewerPayload({ version: 4, body }));
+    expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
+    const retry = retried.requests![0]!;
+    expect(retry.authority).toMatchObject({ slotId: first!.authority.slotId, attempt: 2 });
+    expect(retry.task).toContain("/findings/0");
+    expect(retry.task).toContain("prior_findings omits 1 issued prior Finding ID(s);");
+    expect(retry.task).toContain(`Omitted: ${omitted}`);
+    expect(retry.task).not.toContain(`Omitted: ${kept}`);
+    expect(retry.task).toContain("1. [critical] src/x.ts:1 — exact current claim with detail");
   }, 60_000);
 
   it("ADR-0126: admits attempt 1 that assesses every issued prior, with no retry and no not-assessed report", async () => {

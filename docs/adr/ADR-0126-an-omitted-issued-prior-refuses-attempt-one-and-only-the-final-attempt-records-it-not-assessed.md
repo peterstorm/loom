@@ -45,15 +45,22 @@ ADR-0110 rejected refusing an omission, for two reasons that no longer hold:
 
 - One pure decision, `decidePriorCoverage` in `engine/src/core/prior-assessment-ledger.ts`, takes the completed
   ledger and the issued request's attempt and returns:
-  - `admit` with the `not_assessed` IDs (none when every issued ID was judged), when the ledger is complete or the
-    attempt is 2;
+  - `admit`, when the ledger is complete or the attempt is 2. The decision carries no IDs: the ledger's own
+    `not_assessed` entries (`notAssessedFindingIds`) are the one source of the defaulted IDs;
   - `refuse` with the omitted IDs, in issued order, when attempt 1 omitted any.
 - `resolveIssuedTaskReviewFindings` applies it after admission parses and binds the payload. A `refuse` returns
   `evidence-failed`, the same resolution every other malformed current payload returns. Its diagnostic is
-  `priorOmissionMessage` at `/prior_findings`: the count, the omitted IDs, the two judged verdicts, and that the retry
-  is the final attempt, where an ID omitted again is recorded as `not_assessed`. The Rejected-Attempt Findings note
-  (`refusalDiagnostic`, over the admitted drafts) follows it, so the retry and `review_error` name every finding the
-  refused attempt reported.
+  `priorOmissionMessage` at `/prior_findings`, which takes only the `refuse` variant (`PriorOmissionRefusal`), so the
+  final-attempt sentence cannot be built for any other case. It states the count, the two judged verdicts and that
+  the retry is the final attempt, where an ID omitted again is recorded as `not_assessed`, and only then lists the
+  omitted IDs, capped at `PRIOR_OMISSION_ID_LIST_BYTES` with an "(and N more)" tail. A byte bound can therefore only
+  cut the end of the list, never the guidance. The Rejected-Attempt Findings note (`refusalDiagnostic`, over the
+  admitted drafts) follows it, so the retry and `review_error` name every finding the refused attempt reported.
+- An attempt 1 refused for another defect (a schema, scope or ledger refusal, before the ledger is bound) is also told
+  what it omitted. `refusedPayloadAssessedPriorIds` reads each `prior_findings` entry's `finding_id` leniently from
+  the decoded payload, `decideRefusedPayloadPriorCoverage` applies the same attempt rule to the issued IDs it left
+  out, and the omission sentence follows the payload's own diagnostic. A payload that does not decode to a JSON
+  object adds nothing, because what it assessed cannot be told. Archived v1 refusals keep their exact wording.
 - The retry needs no new path. The slot stays outstanding, `currentWaveTaskReviewRetries` reads the reason through
   `reviewerRejectionReason`, and `deriveWaveAttemptTwo` writes it into the attempt-2 packet's rejection section and
   appendix, exactly as for any other refusal.
@@ -67,15 +74,22 @@ ADR-0110 rejected refusing an omission, for two reasons that no longer hold:
 
 ## Tests
 
-- `engine/tests/core/prior-assessment-ledger.test.ts`: `decidePriorCoverage` on examples and as properties over
-  arbitrary issued rosters and judged subsets: attempt 1 refuses exactly the omitted IDs in issued order, attempt 2
-  always admits with them as `not_assessed`, and a complete ledger is admitted on either attempt.
+- `engine/tests/core/prior-assessment-ledger.test.ts`:
+  - `decidePriorCoverage` and `decideRefusedPayloadPriorCoverage` on examples, and as properties over arbitrary issued
+    rosters and judged subsets: attempt 1 refuses exactly the omitted IDs in issued order, both deciders agree, attempt
+    2 always admits, and a complete ledger is admitted on either attempt;
+  - a 400-ID omission keeps the guidance and the first IDs within the refusal's first 4 KiB, with an "(and N more)"
+    tail;
+  - the lenient `refusedPayloadAssessedPriorIds` read.
 - `engine/tests/core/wave-reviewer-transcript.test.ts`: an attempt-1 omission is `evidence-failed` naming the IDs and
-  the attempt's findings, `reviewerRejectionReason` returns that reason, and the attempt-2 omission is admitted with
-  the IDs reported.
+  the attempt's findings, and `reviewerRejectionReason` returns that reason. An attempt 1 refused for a malformed
+  finding also names its omitted prior, and its final attempt does not. The attempt-2 omission is admitted with the
+  IDs reported.
 - `engine/tests/handlers/helpers/programs/reviewer-protocol-wave.integration.test.ts`, through the real façade:
-  attempt 1 omitting a prior is refused and its retry's task names the omitted ID; attempt 2 omitting it again is
-  admitted as `not_assessed` and reported on stderr; a complete payload is admitted on attempt 1.
+  - attempt 1 omitting a prior is refused and its retry's task names the omitted ID;
+  - an attempt 1 with a malformed finding and an omitted prior retries naming both;
+  - attempt 2 omitting it again is admitted as `not_assessed` and reported on stderr;
+  - a complete payload is admitted on attempt 1.
 
 ## Consequences
 

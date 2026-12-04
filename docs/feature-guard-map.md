@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 677 src files / ~185.5k lines TS; `engine/tests/` holds 1056 TS files / ~291.1k lines (fixtures and helpers included), of which 917 test files are executed (893 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 677 src files / ~185.6k lines TS; `engine/tests/` holds 1056 TS files / ~291.2k lines (fixtures and helpers included), of which 917 test files are executed (893 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -601,8 +601,9 @@ security-hunter). Key mechanics:
   beside the attempt's findings (ADR-0126, #299); only the final attempt's omission
   is admitted, so an owner's skipped echo no longer strands a Finding the rest of
   the roster resolved, and a gate never deadlocks on one. *Why:* the "clean
-  rerun erases the old blocker by omission" failure stays structurally impossible
-  without making a reviewer's forgotten echo cost its real findings.
+  rerun erases the old blocker by omission" failure stays structurally impossible,
+  and a reviewer's forgotten echo costs one retry, which names the attempt's
+  findings, rather than the findings themselves.
 - **Rejected-Attempt Findings** (ADR-0110, #247, #276 item 4): a current refusal
   names every finding the refused attempt reported, in the one diagnostic both the
   attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially
@@ -1099,7 +1100,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **917 executed test files / ~291.1k lines** — 893 under `engine/tests/` (1056 TS files there
+- **917 executed test files / ~291.2k lines** — 893 under `engine/tests/` (1056 TS files there
   including fixtures and helpers; core 358 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds

@@ -121,10 +121,11 @@ export async function applyWaveFacadeSubmission(
       };
     }).then((submitted): WaveFacadeSubmissionResult => {
       if (!submitted.ok) return submitted;
-      // ADR-0110, ADR-0126: attempt 1 that omits a prior was refused and
-      // retried during resolution; a final attempt's omission is admitted and
-      // recorded as not_assessed, which keeps its Finding active. Say so as it
-      // happens, so the default is observable without reading stored evidence.
+      // ADR-0110, ADR-0126: an attempt 1 that omits a prior is refused during
+      // resolution and re-issued as attempt 2, so only a final attempt's
+      // omission reaches this point, admitted and recorded as not_assessed,
+      // which keeps its Finding active. Say so as it happens, so the default
+      // is observable without reading stored evidence.
       if (submitted.notAssessed !== undefined && submitted.notAssessed.length > 0) {
         process.stderr.write(`${JSON.stringify({ kind: "wave-review-prior-not-assessed", runId: authority.runId, taskId,
           agent: authority.role, findingIds: submitted.notAssessed })}\n`);
