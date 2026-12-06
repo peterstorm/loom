@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import {
+  ATTESTATION_BRIEF_PARAGRAPH,
   NO_EXPORT_BINDING_STAMP,
   contractStubAuthor,
   PLAN_BINDINGS_AGREE,
@@ -52,6 +53,10 @@ import { admittedNote } from "../fixtures/operator-note";
 import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } from "../../src/core/acceptance-contract";
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+
+/** The body of one `## heading` section of a rendered brief. */
+const section = (prompt: string, heading: string): string =>
+  prompt.split(`## ${heading}\n\n`)[1]?.split(/\n\n## /)[0] ?? "";
 
 const TEMPLATE = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
 const RULES: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
@@ -281,6 +286,23 @@ describe("renderImplementationBrief", () => {
     // The old hand rule ("attempt 1 → None — semantic attempt 1.") is refused.
     const handAssembled = rendered.value.prompt.replace(dispatch.promptAppendix ?? "", NO_RETRY_CONTEXT);
     expect(authorizeImplementationSpawn(value, handAssembled, undefined).ok).toBe(false);
+
+    // loom#323: the brief says, under the policy, that no red is owed and the files stay as they are,
+    // and the retry paragraph exempts the attestation appendix from "address every failure kind".
+    const policySection = section(rendered.value.prompt, "Verification Policy");
+    expect(policySection).toContain(ATTESTATION_BRIEF_PARAGRAPH);
+    expect(ATTESTATION_BRIEF_PARAGRAPH).toMatch(/No red run and no red-then-green order is owed/);
+    expect(ATTESTATION_BRIEF_PARAGRAPH).toMatch(/never edit, move, delete, copy over or restore one, even for a moment/);
+    expect(ATTESTATION_BRIEF_PARAGRAPH).toMatch(/refused as evidence/);
+    expect(section(rendered.value.prompt, "Engine-Issued Implementation Retry Context"))
+      .toContain("When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT` appendix");
+  });
+
+  it("states the attestation paragraph only for an attestation Task", () => {
+    const rendered = renderImplementationBrief(input(task()));
+    expect(rendered.ok).toBe(true);
+    if (!rendered.ok) return;
+    expect(rendered.value.prompt).not.toContain(ATTESTATION_BRIEF_PARAGRAPH);
   });
 
   it("inlines no rules for a documentation-only Task", () => {

@@ -3,12 +3,10 @@ import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { sha256Hex } from "./digest";
 import { artifactCovers } from "./path-coverage";
+import { parseArtifactSnapshot, snapshotEquals, type ArtifactSnapshot } from "./artifact-snapshot";
 
-/** A directory artifact snapshots as `sha256` over its tree digest, so the
- *  persisted shape is the same for file and directory artifacts. */
-export type ArtifactSnapshot =
-  | Readonly<{ kind: "missing" }>
-  | Readonly<{ kind: "sha256"; digest: string }>;
+// The snapshot rule is a Node-free leaf, so the evidence ledger's closure reads a Run Scope by it too (ADR-0127).
+export { snapshotEquals, type ArtifactSnapshot } from "./artifact-snapshot";
 
 /** One leaf of a directory artifact. `path` is relative to the declared
  *  directory; `contentSha256` hashes a file's bytes or a symlink's target text —
@@ -61,17 +59,6 @@ declare const PARSED_BASELINE: unique symbol;
  */
 export type ArtifactBaseline<Scheme extends SnapshotScheme = SnapshotScheme> =
   readonly ArtifactBaselineEntry[] & { readonly [PARSED_BASELINE]: Scheme };
-
-const SHA256 = /^[a-f0-9]{64}$/;
-
-function parseArtifactSnapshot(raw: unknown, path: string): ParseResult<ArtifactSnapshot> {
-  if (!isRecord(raw)) return fail([`${path} must be an object`]);
-  if (raw.kind === "missing") return ok(Object.freeze({ kind: "missing" as const }));
-  if (raw.kind === "sha256" && typeof raw.digest === "string" && SHA256.test(raw.digest)) {
-    return ok(Object.freeze({ kind: "sha256" as const, digest: raw.digest }));
-  }
-  return fail([`${path} must be {kind:"missing"} or {kind:"sha256", digest:<64 lowercase hex chars>}`]);
-}
 
 /** Smart constructor over already-typed entries: the set invariant (one entry
  *  per artifact) is the only thing left to prove. Entry order is preserved.
@@ -249,11 +236,6 @@ export function parseDeclaredArtifactBaseline(
 ): ParseResult<readonly DeclaredArtifactBaseline[]> {
   return UNKNOWN_SCHEME_BASELINE.parse(raw, path);
 }
-
-/** Whether two snapshots record the same bytes. Meaningful only for two
- *  snapshots hashed under one digest scheme. */
-export const snapshotEquals = (left: ArtifactSnapshot, right: ArtifactSnapshot): boolean =>
-  left.kind === right.kind && (left.kind === "missing" || (right.kind === "sha256" && left.digest === right.digest));
 
 /**
  * A declared artifact is attributable to one task only when both independent

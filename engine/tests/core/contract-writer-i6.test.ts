@@ -267,6 +267,12 @@ describe("the brief states no I6 duty to a contract writer", () => {
   it("still binds a non-writer new-tests Task to I6 (control)", () => {
     expect(brief("T3")).toContain(I6_SECTION);
   });
+
+  it("says the red counts only over implementation bytes not yet changed (ADR-0127)", () => {
+    expect(brief("T3")).toContain(
+      "A red over an implementation file you changed, moved or deleted first is no red (ADR-0127).",
+    );
+  });
 });
 
 describe("settlement implements a test-only contract writer with no implementation write", () => {

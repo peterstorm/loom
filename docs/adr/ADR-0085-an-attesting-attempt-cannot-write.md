@@ -2,6 +2,8 @@
 
 ## Status
 Accepted (2026-11-18). Implements loom#199, Cause 6.
+Amended by [ADR-0127](ADR-0127-a-test-run-is-evidence-only-for-the-bytes-it-ran-over.md): an attesting attempt's
+Bash writes to its scope are refused too, and its test runs count only over its attempt baseline.
 
 ## Context
 `helper orchestration attest` arms a Task whose implementation is already judged: its next attempt verifies and

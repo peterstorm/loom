@@ -123,7 +123,9 @@ export type RedThenGreenObservation =
  *   between them it proves nothing.
  * - `order-broken`: the first implementation write preceded every qualifying
  *   red. No later fact repairs the epoch; `laterRed` is the first red after
- *   the write, if one came.
+ *   the write, if one came, whatever bytes it ran over: only the qualifying
+ *   red, which comes before the write, is bound to the pre-implementation
+ *   bytes (ADR-0127).
  * - `green-owed`: the red, then the first implementation write, and no
  *   qualifying green after it yet.
  * - `shown`: the three facts in order, as the stop verdict shows them.
@@ -136,8 +138,9 @@ export type RedThenGreenProgress =
   | Readonly<{ kind: "green-owed"; red: RunRef; implementationWrite: string }>
   | Readonly<{ kind: "shown"; red: RunRef; implementationWrite: string; green: RunRef }>;
 
-/** One epoch's progress, and whether it holds a TestRun that did not qualify
- *  (the source of a gap's `untrustedOnly`). */
+/** One epoch's progress, and whether it holds a TestRun that did not qualify,
+ *  or a red before the first implementation write that ran over other bytes
+ *  than the pre-implementation ones (the source of a gap's `untrustedOnly`). */
 export type RedThenGreenReading = Readonly<{ progress: RedThenGreenProgress; holdsUntrustedRun: boolean }>;
 
 /** The settlement receipt failure kind an I6 gap mints. */

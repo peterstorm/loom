@@ -99,7 +99,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0082](ADR-0082-a-package-manifest-and-its-lockfile-belong-to-one-task.md) | A package manifest and its lockfile belong to one Task | Accepted (2026-11-17) | — |
 | [ADR-0083](ADR-0083-a-run-records-its-friction-and-a-retro-reads-it-first.md) | A run records its friction, and a retro reads it first | Accepted (2026-11-17) | — |
 | [ADR-0084](ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md) | Wave reviewer payloads carry no packet identity; the issued subject binds it | Accepted (2026-11-17) | partly supersedes ADR-0009; restart reissue bullet superseded by ADR-0089; prior roster bullet amended by ADR-0110 |
-| [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | — |
+| [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | amended by ADR-0127 |
 | [ADR-0086](ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md) | A Task joins the active Wave through a plan edit | Accepted (2026-11-18) | supersedes the Forward Fix fallback of ADR-0077 |
 | [ADR-0087](ADR-0087-the-spec-is-amended-by-an-audited-operation.md) | The spec is amended by an audited operation | Accepted (2026-11-18) | — |
 | [ADR-0088](ADR-0088-acceptance-tests-run-through-declared-runtime-seams.md) | Acceptance tests run through declared runtime seams | Accepted (2026-11-18) | amended by ADR-0109 |
@@ -137,7 +137,8 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0121](ADR-0121-a-pi-batch-dispatches-only-at-its-admission-revision.md) | A Pi batch dispatches only at its Admission Revision | Accepted (2026-12-02) | amends ADR-0115; amended by ADR-0123 |
 | [ADR-0122](ADR-0122-a-machine-global-scan-places-each-entry-by-its-own-taskgraph-first.md) | A machine-global scan places each entry by its own TaskGraph first | Accepted (2026-12-02) | amends ADR-0024 |
 | [ADR-0123](ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md) | A reservation is reclaimed only when its agent is proven gone | Accepted (2026-12-03) | closes loom#301, loom#227; amends ADR-0115, ADR-0121 |
-| [ADR-0124](ADR-0124-the-red-then-green-order-is-held-at-the-write-that-would-break-it.md) | The red-then-green order is held at the write that would break it | Accepted (2026-12-03) | extends ADR-0024, ADR-0027 |
+| [ADR-0124](ADR-0124-the-red-then-green-order-is-held-at-the-write-that-would-break-it.md) | The red-then-green order is held at the write that would break it | Accepted (2026-12-03) | extends ADR-0024, ADR-0027; amended by ADR-0127 |
 | [ADR-0125](ADR-0125-word-tags-are-reserved-code-units-no-outside-text-can-spell.md) | Word tags are reserved code units no outside text can spell | Accepted (2026-12-03) | closes loom#314; amends ADR-0117, ADR-0120 |
 | [ADR-0126](ADR-0126-an-omitted-issued-prior-refuses-attempt-one-and-only-the-final-attempt-records-it-not-assessed.md) | An omitted issued prior refuses attempt 1, and only the final attempt records it not assessed | Accepted (2026-12-04) | closes loom#299; amends ADR-0110; superseded by ADR-0128 |
+| [ADR-0127](ADR-0127-a-test-run-is-evidence-only-for-the-bytes-it-ran-over.md) | A test run is evidence only for the bytes it ran over | Accepted (2026-12-05) | closes loom#323; amends ADR-0085, ADR-0124 |
 | [ADR-0128](ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md) | An issued prior closes only on an admitted answer, and exhaustion blocks | Accepted (2026-12-05) | supersedes ADR-0126 and ADR-0110's prior roster decision; refines loom#299 |

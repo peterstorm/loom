@@ -33,12 +33,9 @@ import { isRecord } from "./plain-record";
 
 const { basename, join, normalize } = posix;
 
-export type ParseResult<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly errors: readonly string[] };
-
-export const ok = <T>(value: T): ParseResult<T> => ({ ok: true, value });
-export const fail = <T>(errors: readonly string[]): ParseResult<T> => ({ ok: false, errors });
+// The parse result is a Node-free leaf, so the evidence ledger's closure can share it (ADR-0127).
+import { fail, ok, type ParseResult } from "./parse-result";
+export { fail, ok, type ParseResult };
 
 // The lax shape guard lives in the shared exact-parse kernel; re-exported for
 // the panel parsers that import it from here.

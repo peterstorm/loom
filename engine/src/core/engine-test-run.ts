@@ -33,20 +33,29 @@ import {
 } from "./structured-test-report";
 import { nonEmpty } from "./orchestration-contract/identity";
 import { parseTestcaseComparisons, type TestcaseComparisons } from "./testcase-comparison";
+import { decodeRunScope, runScopeWire, unobserved, type RunScope } from "./run-scope";
 
 /** The receipt line's fixed prefix; the JSON receipt follows it on the same line. */
 export const ENGINE_TEST_RUN_RECEIPT_PREFIX = "LOOM_TEST_RUN_RECEIPT " as const;
 
 const RECEIPT_KIND = "loom-engine-test-run" as const;
 /**
- * Schema 2 adds `testcases` (ADR-0118). A schema 1 receipt, printed by the
- * helper of an earlier engine, still parses, comparing nothing.
+ * Schema 2 adds `testcases` (ADR-0118); schema 3 adds `scope`, the Run Scope
+ * (ADR-0127). A schema 1 or 2 receipt, printed by the helper of an earlier
+ * engine, still parses: comparing nothing where it carries no comparisons,
+ * and with its scope `unobserved`, so it shows no bytes.
  */
-const RECEIPT_SCHEMA_VERSION = 2 as const;
+const RECEIPT_SCHEMA_VERSION = 3 as const;
 const SCHEMA_1_KEYS: readonly string[] = Object.freeze(
   ["schemaVersion", "kind", "repositoryRoot", "manifestDigest", "files", "exit", "report"],
 );
-const RECEIPT_KEYS: readonly string[] = Object.freeze([...SCHEMA_1_KEYS, "testcases"]);
+const SCHEMA_2_KEYS: readonly string[] = Object.freeze([...SCHEMA_1_KEYS, "testcases"]);
+const RECEIPT_KEYS: readonly string[] = Object.freeze([...SCHEMA_2_KEYS, "scope"]);
+const KEYS_BY_SCHEMA: ReadonlyMap<unknown, readonly string[]> = new Map<unknown, readonly string[]>([
+  [1, SCHEMA_1_KEYS],
+  [2, SCHEMA_2_KEYS],
+  [RECEIPT_SCHEMA_VERSION, RECEIPT_KEYS],
+]);
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /** What an engine run is bound to: the canonical repository root it ran in and the frozen manifest it ran under. */
@@ -76,13 +85,16 @@ export function parseEngineRunBinding(record: Readonly<UnknownRecord>): Parsed<E
  * exited non-zero without one, or null when no trusted summary exists (a
  * zero exit without a report). `testcases` holds the baseline comparison of
  * each named file that got one (ADR-0118), and is absent when none did: the
- * wire writes that as `[]`, and the parse reads `[]` back as absent.
+ * wire writes that as `[]`, and the parse reads `[]` back as absent. `scope`
+ * is what the helper observed of every live attempt's scope bytes around the
+ * run (ADR-0127): `unobserved` on a receipt of an earlier schema.
  */
 export type EngineTestRunReceipt = EngineRunBinding & Readonly<{
   files: readonly string[];
   exit: number;
   report: TestReportSummary | null;
   testcases?: TestcaseComparisons;
+  scope: RunScope;
 }>;
 
 export type EngineTestRunReceiptParse = Parsed<EngineTestRunReceipt>;
@@ -100,7 +112,15 @@ export function formatEngineTestRunReceipt(receipt: EngineTestRunReceipt): strin
     exit: receipt.exit,
     report: receipt.report,
     testcases: receipt.testcases ?? [],
+    scope: runScopeWire(receipt.scope),
   })}`;
+}
+
+/** The Run Scope of a receipt: re-minted strictly on schema 3, `unobserved` on an earlier schema, which carries none. */
+function parseReceiptScope(raw: Readonly<Record<string, unknown>>): Parsed<RunScope> {
+  return raw.schemaVersion === RECEIPT_SCHEMA_VERSION
+    ? decodeRunScope(raw.scope)
+    : { ok: true, value: unobserved(`a schema ${String(raw.schemaVersion)} receipt carries no run scope`) };
 }
 
 /**
@@ -153,11 +173,9 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
     return refused("the receipt is not JSON");
   }
   if (!isRecord(raw)) return refused("the receipt must be an object");
-  const keys = raw.schemaVersion === 1 ? SCHEMA_1_KEYS : RECEIPT_KEYS;
+  const keys = KEYS_BY_SCHEMA.get(raw.schemaVersion);
+  if (keys === undefined || raw.kind !== RECEIPT_KIND) return refused("the receipt tag is not recognized");
   if (!hasExactKeys(raw, keys)) return refused(`the receipt must carry exactly ${keys.join(", ")}`);
-  if ((raw.schemaVersion !== 1 && raw.schemaVersion !== RECEIPT_SCHEMA_VERSION) || raw.kind !== RECEIPT_KIND) {
-    return refused("the receipt tag is not recognized");
-  }
   const binding = parseEngineRunBinding(raw);
   if (!binding.ok) return refused(binding.error);
   const { files, exit } = raw;
@@ -171,6 +189,8 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
   const named = Object.freeze([...(files as string[])]);
   const testcases = parseReceiptTestcases(raw, named);
   if (!testcases.ok) return refused(testcases.error);
+  const scope = parseReceiptScope(raw);
+  if (!scope.ok) return refused(scope.error);
   return Object.freeze({
     ok: true,
     value: Object.freeze({
@@ -179,6 +199,7 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
       exit,
       report: report.value,
       ...testcases.value,
+      scope: scope.value,
     }),
   });
 }

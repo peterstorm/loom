@@ -4,9 +4,12 @@
  * the architecture panel journal speak it; `machine/types` re-exports it so
  * the machine's public surface keeps it.
  *
- * It is named `LineParseResult`, not `ParseResult`: `panel-kernel`'s
- * `ParseResult` carries a list of diagnostics (`errors`), and one name for two
+ * It is named `LineParseResult`, not `ParseResult`: `ParseResult` below
+ * carries a list of diagnostics (`errors`), and one name for two
  * incompatible shapes let a wrong import compile until a field was read.
+ * `ParseResult` lives here, beside it, so a parser inside the Guarded Skill
+ * Machine's Node-free closure (the evidence ledger's Run Scope, ADR-0127)
+ * can speak it; `panel-kernel` re-exports it for every other caller.
  *
  * The engine's other parsers keep richer failures: a list of diagnostics
  * (`errors`), or a domain error record carrying a `message` or its own
@@ -21,6 +24,14 @@ export type LineParseResult<T> =
 
 export const parseOk = <T>(value: T): LineParseResult<T> => ({ ok: true, value });
 export const parseErr = <T>(error: string): LineParseResult<T> => ({ ok: false, error });
+
+/** A parse result carrying every diagnostic of a refusal. */
+export type ParseResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly errors: readonly string[] };
+
+export const ok = <T>(value: T): ParseResult<T> => ({ ok: true, value });
+export const fail = <T>(errors: readonly string[]): ParseResult<T> => ({ ok: false, errors });
 
 /** A failure record's diagnostics: exactly one of a message or a list, so the rendering is never ambiguous. */
 type FailureDiagnostics =

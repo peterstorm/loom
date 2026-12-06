@@ -249,6 +249,15 @@ function isSoleEngineRunInvocation(command: string, isEngineCli: IsEngineCli, sh
 }
 
 /**
+ * Whether `command` is the bare engine test run the recorder mints an
+ * engine-run TestRun from (`isSoleEngineRunInvocation`, over the command's
+ * own shell write targets). The attesting Bash guard (ADR-0127) admits exactly
+ * this form, so the run it lets through is the run that counts.
+ */
+export const isEngineTestRunCommand = (command: string, isEngineCli: IsEngineCli): boolean =>
+  isSoleEngineRunInvocation(command, isEngineCli, extractShellWriteTargets(command));
+
+/**
  * The engine-run TestRun one `helper run-tests` call minted, or null: the call
  * must be a sole bare invocation of the engine's own CLI that finished, and
  * its receipt must be the last line of its output.
@@ -257,10 +266,10 @@ function engineRunTestRun(command: string, run: BashRun, isEngineCli: IsEngineCl
   if (run.interrupted || !isSoleEngineRunInvocation(command, isEngineCli, shellWrites)) return null;
   const receipt = parseEngineTestRunReceipt(run.stdout);
   if (!receipt.ok) return null;
-  const { repositoryRoot, manifestDigest, exit, report, testcases } = receipt.value;
+  const { repositoryRoot, manifestDigest, exit, report, testcases, scope } = receipt.value;
   return {
     kind: "TestRun",
-    origin: Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest }),
+    origin: Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest, scope }),
     command,
     exit,
     report,

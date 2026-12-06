@@ -9,49 +9,161 @@
  * implementation Agent's Task may write, and refuses the write of an attesting
  * Task. Drift detection stays as the backstop.
  *
+ * Its Bash calls are held by the same decision (ADR-0127, loom#323): an
+ * attesting attempt's command that may write, move, delete or restore a file
+ * of its scope is refused (`attestedBashRefusal`). The scope is
+ * `attemptScope`, the one set the Run Scope capture observes too. Which paths
+ * a command may write is the subagent authority guard's own protected-path
+ * judgment (`decideProtectedPathWrite`), so there is one shell classifier,
+ * not two. The guard is fast feedback; the Run Scope a test run records
+ * (`run-scope.ts`) is the authority, since a guard cannot see every write
+ * (an interpreter, a script).
+ *
  * Pure.
  */
 
 import type { Task } from "../types";
+import { attemptScope } from "./attempt-bytes";
+import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
+import { decideProtectedPathWrite, type ProtectedPathContext } from "./subagent-authority";
 
-/** What the rule reads of a Task. */
-export type AttestationTask = Pick<Task, "id" | "implementation_attestation">;
+/** What the rule reads of a Task: its mode, and the paths its attempt is judged on. */
+export type AttestationTask = Pick<Task, "id" | "implementation_attestation" | "file_list" | "files_modified" | "attempt_artifact_baseline">;
 
-/** The TaskGraph's Tasks as the shell observed them, or why it could not. */
+/** The TaskGraph's Tasks as the shell observed them, with where it read them, or why it could not. */
 export type ObservedTasks =
-  | Readonly<{ ok: true; tasks: readonly AttestationTask[] }>
+  | Readonly<{ ok: true; tasks: readonly AttestationTask[]; graphPath: string }>
   | Readonly<{ ok: false; reason: string }>;
+
+/**
+ * The paths an attesting attempt holds still, repository-relative: `held`,
+ * never empty, or `empty`, its own state, for a Task that holds no file. The
+ * Bash guard refuses every command of an empty scope but the bare engine
+ * test run, so an attesting attempt is never silently unguarded.
+ */
+export type AttestedScope =
+  | Readonly<{ kind: "held"; paths: NonEmpty<string> }>
+  | Readonly<{ kind: "empty" }>;
+
+declare const ABSOLUTE_SCOPE_PATH: unique symbol;
+/** A scope path placed under the project root: absolute. Minted only by `placeAttestedScope`. */
+export type AbsoluteScopePath = string & { readonly [ABSOLUTE_SCOPE_PATH]: true };
+
+/** An attested scope by absolute path, in every spelling the shell might use. */
+export type PlacedAttestedScope =
+  | Readonly<{ kind: "held"; paths: NonEmpty<AbsoluteScopePath> }>
+  | Readonly<{ kind: "empty" }>;
+
+const EMPTY_SCOPE = Object.freeze({ kind: "empty" as const });
 
 /**
  * Whether the implementation attempt of one Task may write:
  * - `implementing`: an ordinary attempt;
- * - `attesting`: armed for attestation, so it may not;
+ * - `attesting`: armed for attestation, so it may not. It carries the
+ *   attempt's scope (`attestedScopeOf`) and the TaskGraph it was read from,
+ *   whose project root places that scope for the Bash guard;
  * - `unobservable`: the TaskGraph could not be read or does not hold the Task,
  *   with the cause. The guard fails closed on this.
  */
 export type TaskWriteMode =
   | Readonly<{ kind: "implementing" }>
-  | Readonly<{ kind: "attesting" }>
+  | Readonly<{ kind: "attesting"; scope: AttestedScope; taskGraphPath: string }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
 const IMPLEMENTING: TaskWriteMode = Object.freeze({ kind: "implementing" });
-const ATTESTING: TaskWriteMode = Object.freeze({ kind: "attesting" });
+
+/** The paths an attesting attempt holds still: its `attemptScope`, the one set the Run Scope capture observes too. */
+export function attestedScopeOf(task: AttestationTask): AttestedScope {
+  const paths = nonEmpty(attemptScope(task));
+  return paths === null ? EMPTY_SCOPE : Object.freeze({ kind: "held", paths });
+}
+
+/**
+ * `scope` placed under the project root `root`: each path joined to it, then
+ * every spelling `spellings` gives of that, each once, absolute ones only.
+ * Refused when `root` is not absolute, since a relative path protects nothing.
+ */
+export function placeAttestedScope(
+  scope: AttestedScope,
+  root: string,
+  spellings: (path: string) => readonly string[],
+): DomainResult<PlacedAttestedScope, string> {
+  if (!isAbsoluteScopePath(root)) return failure(`the project root ${root} is not an absolute path`);
+  if (scope.kind === "empty") return success(EMPTY_SCOPE);
+  const base = root.endsWith("/") ? root.slice(0, -1) : root;
+  const spelled = scope.paths
+    .map((path) => `${base}/${path}`)
+    .flatMap((path) => [path, ...spellings(path)])
+    .filter(isAbsoluteScopePath);
+  const paths = nonEmpty([...new Set(spelled)]);
+  // Every scope path joined to an absolute root is absolute, so a held scope places at least one path.
+  return paths === null
+    ? failure(`no absolute path places the scope under ${root}`)
+    : success(Object.freeze({ kind: "held", paths }));
+}
+
+const isAbsoluteScopePath = (path: string): path is AbsoluteScopePath => path.startsWith("/");
+
+/** An attesting attempt's Bash command: the bare engine test run (`isEngineTestRunCommand`), or any other shell text. */
+export type AttestedBashCommand =
+  | Readonly<{ kind: "engine-test-run" }>
+  | Readonly<{ kind: "shell"; text: string }>;
 
 /** The write mode of Task `taskId` in the observed TaskGraph. */
 export function taskWriteMode(observed: ObservedTasks, taskId: string): TaskWriteMode {
   if (!observed.ok) return Object.freeze({ kind: "unobservable", reason: observed.reason });
   const task = observed.tasks.find(({ id }) => id === taskId);
   if (task === undefined) return Object.freeze({ kind: "unobservable", reason: `the TaskGraph holds no Task ${taskId}` });
-  return task.implementation_attestation === true ? ATTESTING : IMPLEMENTING;
+  return task.implementation_attestation === true
+    ? Object.freeze({ kind: "attesting", scope: attestedScopeOf(task), taskGraphPath: observed.graphPath })
+    : IMPLEMENTING;
 }
+
+/** What every attestation refusal tells the Agent to do instead. */
+const ATTESTATION_REMEDY =
+  "No red run is owed, and the previous attempt's failure kinds are not this attempt's to satisfy: leave every file of " +
+  "the Task as it was when this attempt began, run its tests over those bytes, and report what you find. If the code " +
+  "is wrong, say so in your result instead of editing; the orchestrator reopens the Task for a real attempt.";
 
 /** The refusal an attesting attempt's write meets, naming its Task. */
 export const attestationWriteRefusal = (taskId: string): string =>
   `BLOCKED: ${taskId} is in attestation mode. Its implementation is already judged, so this attempt verifies and ` +
-  "changes nothing: run its tests and report what you find. If the code is wrong, say so in your result instead of " +
-  "editing; the orchestrator reopens the Task for a real attempt.";
+  `changes nothing, by a file tool or a shell command. ${ATTESTATION_REMEDY}`;
 
-/** The refusal when the calling attempt's Task cannot be observed, with the cause. */
-export const unobservableWriteModeRefusal = (taskId: string, reason: string): string =>
-  `BLOCKED: cannot check whether ${taskId} is in attestation mode (${reason}); refusing the edit. ` +
+/**
+ * The refusal of an attesting attempt's Bash command that may write, move,
+ * delete or restore a file of its scope, or null when it may run.
+ *
+ * The bare engine test run names the Task's test files and reads them; it
+ * passes. Any other command over a held scope is judged by the subagent
+ * authority guard's protected-path judgment (`decideProtectedPathWrite`),
+ * which fails closed on a command it cannot read as leaving the scope alone.
+ * An empty scope holds no file to judge a command against, so every other
+ * command is refused, saying so. The authority guard's own rules are the
+ * authority pass's to apply, before this one.
+ */
+export function attestedBashRefusal(
+  taskId: string,
+  command: AttestedBashCommand,
+  context: ProtectedPathContext,
+  scope: PlacedAttestedScope,
+): string | null {
+  if (command.kind === "engine-test-run") return null;
+  if (scope.kind === "empty") {
+    return `BLOCKED: ${taskId} is in attestation mode, but its attempt holds no file (no declared file, no earlier ` +
+      "modified file and no attempt-baseline artifact), so no command can be judged against its bytes: only the bare " +
+      "engine test run (`helper run-tests`) runs. Report this to the orchestrator: an attesting Task with no file has " +
+      "nothing to attest.";
+  }
+  const write = decideProtectedPathWrite(command.text, context, scope.paths);
+  if (write === null) return null;
+  const named = write.path === null ? "" : ` (${write.path})`;
+  return `BLOCKED: ${taskId} is in attestation mode, and \`${write.segment}\` may write, move, delete or restore ` +
+    `a file of its scope${named}. An attesting attempt changes nothing, through Bash as through Edit and Write, not even ` +
+    `for a moment: a test run over bytes this attempt put there is refused as evidence. ${ATTESTATION_REMEDY}`;
+}
+
+/** The refusal when the calling attempt's Task cannot be observed, with the cause, naming what is refused. */
+export const unobservableWriteModeRefusal = (taskId: string, reason: string, refused = "the edit"): string =>
+  `BLOCKED: cannot check whether ${taskId} is in attestation mode (${reason}); refusing ${refused}. ` +
   "Report this to the orchestrator: a corrupt or missing TaskGraph does not fix itself by retrying.";

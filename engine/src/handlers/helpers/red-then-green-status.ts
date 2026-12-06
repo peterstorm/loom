@@ -70,20 +70,22 @@ function liveInput(
   statePath: string,
   liveAttemptEvidence: LiveAttemptEvidenceFn,
   ports: RedThenGreenStatusPorts,
-  testEvidence: TaskGraph["test_evidence"],
+  graph: TaskGraph,
 ): RedThenGreenLiveInput {
   if (harness === "pi") return NOT_OBSERVABLE;
   const live = liveAttemptEvidence(taskId, statePath);
   if (live.kind !== "live") return live;
   if (live.ledger.kind === "unreadable") return Object.freeze({ kind: "unreadable", reason: live.ledger.reason });
   const root = ports.repositoryRoot(statePath);
+  // A live attempt's Task is in its graph; were it not, its bytes are unbound and no red counts.
+  const task = graph.tasks.find((candidate) => candidate.id === taskId) ?? {};
   return root.ok
     ? Object.freeze({
       kind: "live",
       events: live.ledger.events,
       repositoryRoot: root.root,
       // The admission policy settlement would apply, built by the one real-path constructor.
-      policy: testEvidencePolicyAt(testEvidence, root.root),
+      policy: testEvidencePolicyAt(graph.test_evidence, root.root, task),
     })
     : Object.freeze({ kind: "unreadable", reason: root.reason });
 }
@@ -122,7 +124,7 @@ export function createRedThenGreenStatusHandler(
       return { kind: "error", message: describe(error) };
     }
     // An unknown id has no live attempt, so the renderer refuses it naming the id.
-    const live = liveInput(harness, parsed.taskId, manager.getPath(), liveAttemptEvidence, ports, graph.test_evidence);
+    const live = liveInput(harness, parsed.taskId, manager.getPath(), liveAttemptEvidence, ports, graph);
     return renderedResult(write, renderRedThenGreenStatus({ graph, taskId: parsed.taskId, live }));
   };
 }

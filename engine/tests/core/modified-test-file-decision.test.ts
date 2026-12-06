@@ -20,6 +20,7 @@ import {
   comparedRun,
   comparison,
   ENGINE,
+  ENGINE_POLICY,
   EXISTING_TEST,
   JUPITER_ROUTER_XML,
   ROOT,
@@ -34,7 +35,7 @@ import {
 const files = modifiedDiffFiles(modifiedPatch(EXISTING_TEST, "  void x() {}"));
 const grown = arm("routesByTenant", "retries()[1]", "retries()[2]", "escalates");
 const GROWN_XML = routerXml(["escalates", "passed"]);
-const ledger = (events: readonly Evidence[]) => ({ events, repositoryRoot: ROOT, policy: ENGINE });
+const ledger = (events: readonly Evidence[]) => ({ events, repositoryRoot: ROOT, policy: ENGINE_POLICY });
 const OTHER_SHA = gitSha("6".repeat(40));
 
 describe("decideModifiedTestFiles: each modified file's decision and its typed fallback (ADR-0118)", () => {

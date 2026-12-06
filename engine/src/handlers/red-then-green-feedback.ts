@@ -186,7 +186,7 @@ export function observeRedThenGreenContext(
     context: Object.freeze({
       classification,
       repositoryRoot: root.root,
-      trustedRun: trustedRunOf(testEvidencePolicyAt(graph.test_evidence, root.root), ports.commands.runTests, classification.testFiles),
+      trustedRun: trustedRunOf(testEvidencePolicyAt(graph.test_evidence, root.root, task), ports.commands.runTests, classification.testFiles),
     }),
   });
 }
