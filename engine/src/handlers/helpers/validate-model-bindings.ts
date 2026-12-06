@@ -24,7 +24,15 @@
 import { match } from "ts-pattern";
 
 import { readFileSync } from "node:fs";
-import { parsePlanModels, parsePlanExportBindings, hasModels, renderStray, type PlanModels } from "../../core/parse-plan-models";
+import {
+  parsePlanDecisions,
+  parsePlanModels,
+  parsePlanExportBindings,
+  hasModels,
+  renderStray,
+  type PlanDecision,
+  type PlanModels,
+} from "../../core/parse-plan-models";
 import { contractBindingErrors, contractWriter, frozenPaths, type ContractBindingTask } from "../../core/acceptance-contract";
 import { firstOwingWave, type ScheduledTask } from "../../core/owner-verification/obligations";
 import { dependsOnAny } from "../../core/task-dependencies";
@@ -456,6 +464,8 @@ export type ParsedPlan = Readonly<{
   sha256: ArtifactDigest;
   models: PlanModels;
   exportBindings: ExportBindingsDeclaration;
+  /** The plan's `### AD-N:` decisions, each owing its ADR Task (`planObligationProblems`). */
+  decisions: readonly PlanDecision[];
 }>;
 
 /**
@@ -505,7 +515,13 @@ export function checkPlanModelBindings(
   const text = Buffer.from(read.bytes).toString("utf-8");
   const models = parsePlanModels(text);
   const exportBindings = parsePlanExportBindings(text);
-  const plan: ParsedPlan = { path: planFile, sha256: artifactDigestOfBytes(read.bytes), models, exportBindings };
+  const plan: ParsedPlan = {
+    path: planFile,
+    sha256: artifactDigestOfBytes(read.bytes),
+    models,
+    exportBindings,
+    decisions: parsePlanDecisions(text),
+  };
   // A model-free plan still validates: a Task may not claim the contract
   // new-test waiver when no contract exists to stand in for its tests.
   const result = validateModelBindings(models, tasks, deps, exportBindings);

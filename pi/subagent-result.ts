@@ -46,7 +46,15 @@ import {
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
 import { canonicalRepositoryPaths } from "../engine/src/utils/repository-path";
 import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
-import { parsePiMessages, piTranscriptToolCalls, piUnprovableWriteCalls, piWriteTargets } from "./transcript-adapter";
+import {
+  parsePiMessages,
+  piResultFinalPayloadCandidates,
+  piTranscriptToolCalls,
+  piUnprovableWriteCalls,
+  piWriteTargets,
+} from "./transcript-adapter";
+import { captureDecomposeStop, decomposeAnswerOf, type DecomposeAnswer } from "../engine/src/handlers/subagent-stop/decompose-capture-stop";
+import type { DecomposeAgentId } from "../engine/src/core/decompose-capture";
 import { piSubagentFailureSignals, type PiSubagentResult } from "./subagent-result-batch";
 import { describeCause } from "./cleanup-actions";
 import {
@@ -340,6 +348,32 @@ export async function applyPhaseAgentPiResult(args: PhaseAgentPiResultArgs): Pro
   const unprovable = unprovableWriteCallLog(args.agentType, piUnprovableWriteCalls(calls), "the phase artifacts");
   const settled = await settlePiPhaseResult(args, piWriteTargets(calls));
   return outcome([...unprovable, ...settled.log], settled.processingErrors);
+}
+
+/**
+ * The decompose agent's result: captured and admitted as Claude's
+ * SubagentStop does (ADR-0129). A Pi result has already ended, so a refused
+ * answer is never held open: it is recorded with every defect, and the
+ * re-spawn must carry them. A result for a run no longer in decompose (the
+ * capture's `not-in-decompose`) takes the phase applier's stale-result path.
+ */
+export async function applyDecomposePiResult(
+  args: PhaseAgentPiResultArgs & Readonly<{ agentId: DecomposeAgentId; statePath: string }>,
+): Promise<PiResultOutcome> {
+  const candidates = piResultFinalPayloadCandidates(args.result.messages);
+  const answer: DecomposeAnswer = candidates.ok
+    ? decomposeAnswerOf(candidates.value)
+    : { ok: false, defect: `the final message cannot be read: ${candidates.errors.join("; ")}` };
+  const captured = await captureDecomposeStop({
+    store: args.store,
+    statePath: args.statePath,
+    agentId: args.agentId,
+    answer,
+    liveness: { kind: "handed-back" },
+    now: args.now,
+  });
+  if (captured.kind === "not-in-decompose") return applyPhaseAgentPiResult(args);
+  return outcome([`loom(pi): ${captured.message}`], captured.kind === "admitted" ? [] : [captured.message]);
 }
 
 type PhaseAgentPiResultArgs = Readonly<{

@@ -24,7 +24,7 @@ import {
   type FrozenVerificationManifest,
 } from "../../src/core/verification-manifest";
 import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy } from "../../src/core/verification-policy";
-import { validateFull } from "../../src/handlers/helpers/validate-task-graph";
+import { parsedDecomposition } from "../fixtures/decompose-capture";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { PlanContract, Task, TaskGraph } from "../../src/types";
 
@@ -281,25 +281,25 @@ describe("an authored Task naming the distill agent is refused", () => {
   });
 
   it("by decompose-payload validation, before population is reached", () => {
-    const validation = validateFull({
+    const validation = parsedDecomposition({
       spec_trace_version: 2,
       plan_title: "Distill plan",
       plan_file: "plan.md",
       spec_file: "spec.md",
       tasks: authored,
-    }, "decompose-payload");
+    });
     expect(validation.ok).toBe(false);
     if (!validation.ok) expect(validation.errors.some((error) => REFUSAL.test(error))).toBe(true);
   });
 
   it("and an authored policy cannot claim the distill-pass waiver either", () => {
-    const validation = validateFull({
+    const validation = parsedDecomposition({
       spec_trace_version: 2,
       plan_title: "Distill plan",
       plan_file: "plan.md",
       spec_file: "spec.md",
       tasks: [{ ...authoredTask("T1", 1, ["src/a.ts"]), verification_policy: serializeVerificationPolicy(DISTILL_VERIFICATION_POLICY) }],
-    }, "decompose-payload");
+    });
     expect(validation.ok).toBe(false);
     if (!validation.ok) expect(validation.errors.join("\n")).toMatch(/verification_policy\.regression\.reason must be one of/);
   });

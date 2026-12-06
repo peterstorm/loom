@@ -25,6 +25,7 @@
  */
 
 import { match } from "ts-pattern";
+import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 import { parseReviewPath } from "./review-packet";
 
 /** What the rule reads of one authored Task. */
@@ -49,28 +50,36 @@ export type JudgedPathProblem =
 
 export type JudgedPathsParse =
   | Readonly<{ ok: true; value: readonly string[] }>
-  | Readonly<{ ok: false; errors: readonly string[] }>;
+  | Readonly<{ ok: false; errors: NonEmpty<string> }>;
 
 /**
- * Parse a Task's raw `judged_paths`: absent is none; otherwise an array of
- * distinct repository-relative paths. Each error names the Task.
+ * Parse a Task's raw `judged_paths`: required, an array of distinct
+ * repository-relative paths. An omission is refused, never read as "judges
+ * nothing": `[]` is that answer (loom#328 B1). Each error names the Task.
  */
 export function parseJudgedPaths(raw: unknown, taskId: string): JudgedPathsParse {
-  if (raw === undefined) return Object.freeze({ ok: true as const, value: Object.freeze([]) });
+  if (raw === undefined) {
+    return Object.freeze({
+      ok: false as const,
+      errors: nonEmptyOf(`Task ${taskId}: missing required 'judged_paths' (use [] when the Task judges no other Task's path)`),
+    });
+  }
   if (!Array.isArray(raw)) {
-    return Object.freeze({ ok: false as const, errors: Object.freeze([`Task ${taskId}: 'judged_paths' must be an array of paths`]) });
+    return Object.freeze({ ok: false as const, errors: nonEmptyOf(`Task ${taskId}: 'judged_paths' must be an array of paths`) });
   }
   const errors: string[] = [];
   const paths: string[] = [];
   for (const [index, entry] of (raw as readonly unknown[]).entries()) {
-    const parsed = parseReviewPath(entry, `Task ${taskId}: judged_paths[${index}]`);
-    if (!parsed.ok) errors.push(...parsed.errors);
+    const at = `Task ${taskId}: judged_paths[${index}]`;
+    const parsed = parseReviewPath(entry, at);
+    if (!parsed.ok) errors.push(...(nonEmpty(parsed.errors) ?? [`${at} is not a repository path`]));
     else if (paths.includes(parsed.value)) errors.push(`Task ${taskId}: judged_paths repeats '${parsed.value}'`);
     else paths.push(parsed.value);
   }
-  return errors.length > 0
-    ? Object.freeze({ ok: false as const, errors: Object.freeze(errors) })
-    : Object.freeze({ ok: true as const, value: Object.freeze(paths) });
+  const defects = nonEmpty(errors);
+  return defects === null
+    ? Object.freeze({ ok: true as const, value: Object.freeze(paths) })
+    : Object.freeze({ ok: false as const, errors: defects });
 }
 
 /** The problems of one judged path; an earlier writer is reported once per writer, in roster order. */

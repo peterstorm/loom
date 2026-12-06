@@ -23,6 +23,8 @@ import {
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract/identity";
 import { value } from "../fixtures/parse-result";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import { decomposeReplyOf, renderDecomposeRetryBlock, type DecomposeCapture } from "../../src/core/decompose-capture";
+import { decomposeAgentId } from "../fixtures/decompose-capture";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -610,6 +612,69 @@ describe("checkArtifacts — plan design review", () => {
   it("does not gate execute: a plan may be amended once Tasks exist", () => {
     expect(gate("execute", PLAN_DESIGN_REVIEW_REQUIRED)).toBeNull();
     expect(gate("execute", accepted(REVIEWED), "amended during execution")).toBeNull();
+  });
+});
+
+describe("a refused decomposition reaches the re-spawn as data (ADR-0129, loom#328)", () => {
+  const SPEC_DIR = "/fixtures/specs";
+  const defects = ["Task T1: missing required 'depends_on' (use [] when the Task depends on none)"] as const;
+  const block = renderDecomposeRetryBlock(defects);
+  const PLAN = "/fixtures/plan.md";
+  const PLAN_TEXT = "plan";
+  const A1 = decomposeAgentId("a1");
+  const refusedOf = (planText: string | null): DecomposeCapture => ({
+    kind: "refused", agentId: A1, attempt: 3, defects,
+    planSha256: planText === null ? null : value(parseArtifactDigest(sha256Hex(planText))),
+  });
+  const spawn = (
+    prompt: string,
+    capture: TaskGraph["decompose_capture"],
+    options: Readonly<{ planFile?: string | null; artifacts?: ArtifactProbe }> = {},
+  ) => validatePhaseOrder({ agentType: "loom:decompose-agent", prompt }, {
+    loadState: () => ({
+      current_phase: "decompose", verification_manifest: preI6DefaultVerificationManifest(), phase_artifacts: {}, skipped_phases: [],
+      spec_dir: SPEC_DIR, spec_file: null, plan_file: options.planFile === undefined ? PLAN : options.planFile, tasks: [], wave_gates: {},
+      ...(capture === undefined ? {} : { decompose_capture: capture }),
+    }),
+    artifacts: options.artifacts ?? memoryProbe({ [PLAN]: PLAN_TEXT, [`${SPEC_DIR}/plan-alignment.md`]: "alignment" }),
+  });
+  const BLOCKED_WITHOUT_BLOCK = {
+    kind: "block",
+    message: "BLOCKED: The previous decomposition of this plan was refused. Append this block to the decompose-agent prompt " +
+      `verbatim, so the retry answers every defect (or change the plan, when a defect is the plan's):\n\n${block}`,
+  } as const;
+
+  it("blocks a re-spawn over the refused plan whose prompt does not carry the retry block, naming the block to append", () => {
+    expect(spawn("Decompose the plan.", refusedOf(PLAN_TEXT))).toEqual(BLOCKED_WITHOUT_BLOCK);
+    expect(spawn(`Decompose the plan.\n\n${block}`, refusedOf(PLAN_TEXT))).toEqual({ kind: "allow" });
+  });
+
+  it("binds nothing once the plan has changed: the refusal's defects describe a plan that is gone", () => {
+    expect(spawn("Decompose the plan.", refusedOf("the plan before its amendment"))).toEqual({ kind: "allow" });
+  });
+
+  it("binds a refusal of no recorded plan only while the run still records none", () => {
+    expect(spawn("Decompose the plan.", refusedOf(null), { planFile: null })).toMatchObject({ kind: "block" });
+  });
+
+  it("blocks when the recorded plan cannot be read, since whether the refusal binds cannot be known", () => {
+    const unreadable: ArtifactProbe = {
+      ...memoryProbe({ [PLAN]: PLAN_TEXT, [`${SPEC_DIR}/plan-alignment.md`]: "alignment" }),
+      sha256: () => { throw new Error("EACCES: permission denied"); },
+    };
+    const result = spawn("Decompose the plan.", refusedOf(PLAN_TEXT), { artifacts: unreadable });
+    expect(result).toEqual({
+      kind: "block",
+      message: `BLOCKED: The run's plan '${PLAN}' is unreadable (EACCES: permission denied), so whether the refused decomposition ` +
+        "still binds this spawn cannot be known; restore the plan, then re-spawn",
+    });
+  });
+
+  it("asks nothing of a first spawn, or of one after an admitted capture", () => {
+    expect(spawn("Decompose the plan.", undefined)).toEqual({ kind: "allow" });
+    expect(spawn("Decompose the plan.", {
+      kind: "admitted", payloadSha256: decomposeReplyOf({ tasks: [] }).digest, agentId: A1, attempt: 1,
+    })).toEqual({ kind: "allow" });
   });
 });
 

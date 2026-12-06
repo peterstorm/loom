@@ -64,6 +64,7 @@ import { renderStopCheckNotes, type StopCheckNote } from "../engine/src/core/sto
 import {
   applyFailedPiResult,
   applyImplementationPiResult,
+  applyDecomposePiResult,
   applyPhaseAgentPiResult,
   applyReviewPiResult,
   applySpecCheckPiResult,
@@ -127,6 +128,7 @@ import {
   dispatchRefusedSlotNotice,
   missingResultMarkersProblem,
   missingTaskGraphNotice,
+  piDecomposeAgentId,
   reservedAgentMismatch,
   resultAuthorityRejection,
   routeCapturedPiResult,
@@ -1016,6 +1018,22 @@ async function processPiResult(
         // TaskGraph Project Boundary observed above.
         phaseArtifactBaseDir: projectBoundary.root,
       }));
+    case "decompose": {
+      // The decompose agent's answer is captured and admitted where it is
+      // produced (ADR-0129), under the spawning call's id and its place in the batch.
+      const agentId = piDecomposeAgentId(toolCallId, resultIndex);
+      if (!agentId.ok) return record({ stderr: `loom(pi): ${agentId.error}`, processingError: agentId.error });
+      return emit(await applyDecomposePiResult({
+        store,
+        agentType,
+        completedPhase: "decompose",
+        result,
+        now: new Date().toISOString(),
+        phaseArtifactBaseDir: projectBoundary.root,
+        agentId: agentId.value,
+        statePath: mgr.getPath(),
+      }));
+    }
     case "implementation": {
       // One read of the child's epoch, shared by the report-only stop checks (I7) and settlement (I6).
       const ledger = piImplementationLedger(batch.resultSessionId, batch.grantTokens.get(resultIndex) ?? null, agentType, fsSessionRegistry);

@@ -17,7 +17,7 @@ import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy } from "../../
 import { implementationEscalatedTaskFields } from "../fixtures/implementation-escalation";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { parseTaskGraph } from "../../src/state-file-wire";
-import { validateFull } from "../../src/handlers/helpers/validate-task-graph";
+import { NO_OBLIGATIONS, parsedDecomposition } from "../fixtures/decompose-capture";
 import type { Task, TaskGraph, WaveGate } from "../../src/types";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
@@ -170,17 +170,23 @@ describe("the State File and population hold same-Wave edges to their audit", ()
   });
 
   it("refuses an authored payload that splits a coupled file set across Tasks (ADR-0082)", () => {
+    // Each Task answers every field, so the coupled-set rule is the only defect.
     const authored = (id: string, wave: number, file_list: readonly string[]) => ({
-      id, description: `implement ${id}`, agent: "code-implementer-agent", wave, depends_on: [], spec_anchors: [], spec_contributions: [], file_list,
+      id, description: `implement ${id}`, agent: "code-implementer-agent", wave, depends_on: [], spec_anchors: [], spec_contributions: [],
+      verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
+      plan_context: "", file_list, ...NO_OBLIGATIONS,
     });
-    const validation = validateFull({
+    const validation = parsedDecomposition({
       spec_trace_version: 2, plan_title: "Bump", plan_file: "plan.md", spec_file: "spec.md",
       tasks: [authored("T1", 1, ["package.json", "src/a.ts"]), authored("T2", 1, ["bun.lock", "src/b.ts"])],
-    }, "decompose-payload");
-    expect(validation.ok).toBe(false);
-    if (!validation.ok) expect(validation.errors).toContain(
-      "Task T1: T1 lists package.json but not bun.lock, which changes with it (a package manifest and its lockfile are one coupled file set); one Task takes the whole set",
-    );
+    });
+    expect(validation).toEqual({
+      ok: false,
+      errors: [
+        "Task T1: T1 lists package.json but not bun.lock, which changes with it (a package manifest and its lockfile are one coupled file set); one Task takes the whole set",
+        "Task T2: T2 lists bun.lock but not package.json, which changes with it (a package manifest and its lockfile are one coupled file set); one Task takes the whole set",
+      ],
+    });
   });
 });
 

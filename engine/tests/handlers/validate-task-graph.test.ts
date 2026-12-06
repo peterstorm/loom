@@ -4,8 +4,8 @@ import {
   validateFull as validateFullImplementation,
   fixFull,
   type ValidationResult,
-  type ValidationScope,
 } from "../../src/handlers/helpers/validate-task-graph";
+import { parsedDecomposition } from "../fixtures/decompose-capture";
 import { parseTaskGraph } from "../../src/state-manager";
 import { authoredDistillTaskRefusal } from "../../src/core/distill-task";
 import { DISTILL_AGENT } from "../../src/core/model-profiles";
@@ -25,33 +25,55 @@ const REQUIRED_VERIFICATION = {
   new_tests: { kind: "required" },
 } as const;
 
-/** Most tests focus on task validation; supply the persisted lifecycle invariant explicitly. */
-function validateFull(
-  json: Record<string, unknown>,
-  scope: ValidationScope = "state-file",
-): ValidationResult {
-  const input = scope === "state-file"
-    ? { ...PERSISTED_LIFECYCLE, ...json }
-    : {
-        ...json,
-        spec_trace_version: json.spec_trace_version ?? 2,
-        tasks: Array.isArray(json.tasks)
-          ? json.tasks.map((task) => typeof task === "object" && task !== null && !Array.isArray(task)
-            ? {
-                spec_anchors: [],
-                spec_contributions: [],
-                verification_policy: REQUIRED_VERIFICATION,
-                file_list: [],
-                ...task as Record<string, unknown>,
-              }
-            : task)
-          : json.tasks,
-      };
-  return validateFullImplementation(input, scope);
+/** Every answer an authored Task must state (ADR-0129), each the explicit "none". */
+const AUTHORED_ANSWERS = {
+  spec_anchors: [],
+  spec_contributions: [],
+  verification_policy: REQUIRED_VERIFICATION,
+  plan_context: "",
+  file_list: [],
+  judged_paths: [],
+  plan_obligations: [],
+  pinning_waivers: [],
+} as const;
+
+/** Execution state a stored Task carries and an authored one never does. */
+const STORED_ONLY_FIELDS = new Set(["status", "review_status"]);
+
+/** The shared stored Task as an authored one: every answer stated, no execution state, no field set to undefined. */
+function authored(task: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries({ ...AUTHORED_ANSWERS, ...task })
+    .filter(([key, value]) => value !== undefined && !STORED_ONLY_FIELDS.has(key)));
+}
+
+/**
+ * What a test judges: a stored graph (`validateFull`) or an authored decompose
+ * payload (decompose admission's parse, its one judge).
+ */
+type Scope = "state-file" | "decompose-payload";
+
+type Verdict = Readonly<{ ok: true }> | Readonly<{ ok: false; errors: readonly string[] }>;
+
+/** A decompose payload as decompose admission parses it, with every authored answer stated unless the test overrides it. */
+function parseAuthored(json: Record<string, unknown>): Verdict {
+  return parsedDecomposition({
+    ...json,
+    spec_trace_version: json.spec_trace_version ?? 2,
+    tasks: Array.isArray(json.tasks)
+      ? json.tasks.map((task) => typeof task === "object" && task !== null && !Array.isArray(task)
+        ? authored(task as Record<string, unknown>)
+        : task)
+      : json.tasks,
+  });
+}
+
+/** Most tests focus on task validation; a stored graph gets the persisted lifecycle invariant explicitly. */
+function validateFull(json: Record<string, unknown>, scope: Scope = "state-file"): Verdict {
+  return scope === "state-file" ? validateFullImplementation({ ...PERSISTED_LIFECYCLE, ...json }) : parseAuthored(json);
 }
 
 /** Narrowing helper: errors of a failed validation, [] when ok */
-function errorsOf(r: import("../../src/handlers/helpers/validate-task-graph").ValidationResult): readonly string[] {
+function errorsOf(r: Verdict | ValidationResult): readonly string[] {
   return r.ok ? [] : r.errors;
 }
 
@@ -152,7 +174,7 @@ describe("validateFull (pure)", () => {
       spec_file: ".claude/specs/spec.md",
       tasks: [validTask],
     };
-    const result = validateFullImplementation(graph, "state-file");
+    const result = validateFullImplementation(graph);
     expect(errorsOf(result)).toContain("missing current_phase");
     expect(errorsOf(result)).toContain("missing phase_artifacts");
     expect(parseTaskGraph(graph).ok).toBe(false);
@@ -231,17 +253,16 @@ describe("validateFull (pure)", () => {
   });
 
   it("requires authored decompose tasks to state file ownership explicitly", () => {
-    const result = validateFullImplementation({
+    const result = parsedDecomposition({
       spec_trace_version: 2,
       plan_title: "x", plan_file: "x", spec_file: "x",
       tasks: [{
-        ...validTask,
-        status: undefined,
+        ...Object.fromEntries(Object.entries(validTask).filter(([key]) => key !== "status")),
         spec_anchors: [],
         spec_contributions: [],
         verification_policy: REQUIRED_VERIFICATION,
       }],
-    }, "decompose-payload");
+    });
 
     expect(errorsOf(result)).toContain(
       "Task T1: missing required 'file_list' (use [] for an explicit no-artifact task)",
@@ -470,15 +491,17 @@ describe("validateFull (pure)", () => {
     stderr.mockRestore();
   });
 
-  it("warns when new_tests_required=false and description has no exempt keyword", () => {
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    validateFull({
+  it("refuses an omitted answer and an unknown field of an authored Task, naming each (loom#328 B1, B2)", () => {
+    const { depends_on: _omitted, ...withoutDependencies } = authored(validTask);
+    const result = parsedDecomposition({
+      spec_trace_version: 2,
       plan_title: "x", plan_file: "x", spec_file: "x",
-      tasks: [{ ...validTask, description: "Implement core auth logic", new_tests_required: false }],
+      tasks: [{ ...withoutDependencies, dependson: ["T2"] }],
     });
-    const warned = stderr.mock.calls.some(([msg]) => String(msg).includes("doesn't match no-test patterns"));
-    expect(warned).toBe(true);
-    stderr.mockRestore();
+    expect(errorsOf(result)).toEqual(expect.arrayContaining([
+      "Task T1: missing required 'depends_on' (use [] when the Task depends on none)",
+      expect.stringContaining('Task T1: unknown field "dependson"'),
+    ]));
   });
 
   it("refuses a decompose payload that authors a Distill Task", () => {
@@ -497,21 +520,17 @@ describe("validateFull (pure)", () => {
     );
   });
 
-  it.each([
-    { agent: DISTILL_AGENT, warned: false },
-    { agent: "code-implementer-agent", warned: true },
-  ])("total test waiver warning for a stored $agent Task: $warned", ({ agent, warned }) => {
+  it("never warns on stderr about a total test waiver: the authored parse judges it by its paths' classes (loom#328 C1)", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const distill = distillTaskFixture({ id: "T2", wave: 1, scope: ["src/t1.ts"], description: "Second pass over the Wave" });
     expect(distill.verification_policy).toEqual({
       regression: DISTILL_VERIFICATION_POLICY.regression,
       new_tests: DISTILL_VERIFICATION_POLICY.newTests,
     });
-
-    validateFull({ plan_title: "x", plan_file: "x", spec_file: "x", tasks: [{ ...distill, agent }] });
-
-    expect(stderr.mock.calls.some(([msg]) => String(msg).includes("Task T2 waives regression and new-test verification")))
-      .toBe(warned);
+    for (const agent of [DISTILL_AGENT, "code-implementer-agent"]) {
+      validateFull({ plan_title: "x", plan_file: "x", spec_file: "x", tasks: [{ ...distill, agent }] });
+    }
+    expect(stderr).not.toHaveBeenCalled();
     stderr.mockRestore();
   });
 
@@ -693,11 +712,13 @@ describe("fixFull repairs findings WITH their derived views", () => {
     claim: "unchecked cast",
   };
 
+  // The execution fields --fix would otherwise default (and say so) are stated,
+  // so these cases see only the findings repair they pin.
   const graphOf = (task: Record<string, unknown>) => ({
     current_phase: "execute",
     verification_manifest: preI6DefaultVerificationManifest(),
     phase_artifacts: {},
-    tasks: [task],
+    tasks: [{ depends_on: [], status: "pending", review_status: "pending", ...task }],
   });
   const fix = (task: Record<string, unknown>) => JSON.parse(fixFull(graphOf(task)).json).tasks[0];
 
@@ -1102,13 +1123,15 @@ describe("validateFull agrees with the load boundary about the findings aggregat
     expect(parseTaskGraph(inStep).ok).toBe(true);
   });
 
-  it("does NOT apply the findings rules to the agent-controlled decompose payload", () => {
-    // populate-task-graph validates the payload BEFORE TaskGraph Population's
-    // populatedTask strips execution state a planner must never mint. Holding it to the
-    // findings invariants would reject exactly the forged input that
-    // sanitization exists to clean, turning a successful strip into a hard fail.
+  it("refuses execution state an agent-authored decompose payload pre-stamps, naming each field (loom#328 B2)", () => {
+    // A planner must never mint execution state. The authored Task carries
+    // exactly its decompose fields, so planted findings are refused by name
+    // rather than stripped in silence at population.
     const forged = graph({ findings: [], critical_findings: ["planted"], advisory_findings: [] });
-    expect(validateFull({ ...forged, spec_trace_version: 2 }, "decompose-payload").ok).toBe(true);
+    const errors = errorsOf(validateFull({ ...forged, spec_trace_version: 2 }, "decompose-payload"));
+    for (const field of ["findings", "critical_findings", "advisory_findings"]) {
+      expect(errors).toContainEqual(expect.stringContaining(`unknown field ${JSON.stringify(field)}`));
+    }
     expect(validateFull(forged, "state-file").ok).toBe(false);
   });
 
@@ -1169,5 +1192,55 @@ describe("validateFull agrees with the load boundary about the findings aggregat
     expect(repaired.tasks[0].review_status).toBe("evidence_capture_failed");
     expect(repaired.tasks[0].review_error).toBe("CRITICAL_COUNT marker not found");
     expect(repaired.tasks[0].review_evidence_failures).toEqual(["code-reviewer"]);
+  });
+});
+
+describe("--fix never repairs in silence, and never repairs an authored payload (loom#328 B3)", () => {
+  const stored = (task: Record<string, unknown>) => ({
+    ...PERSISTED_LIFECYCLE,
+    plan_title: "x", plan_file: "x", spec_file: "x",
+    tasks: [{ id: "T1", description: "d", agent: "code-implementer-agent", wave: 1, ...task }],
+  });
+  const malformed = { depends_on: "T0", status: "pending", review_status: "pending" };
+  const loss = "T1: DISCARDED malformed depends_on \"T0\" and set it to [] — the Task's ordering is lost; restore it by hand";
+
+  it("says every default it writes into a stored Task", () => {
+    const { json, notes, dataLoss } = fixFull(stored({}));
+    expect(JSON.parse(json).tasks[0]).toMatchObject({ depends_on: [], status: "pending", review_status: "pending" });
+    expect(notes).toEqual([
+      "T1: depends_on was absent; set to [] (no dependency)",
+      "T1: status was absent; set to pending",
+      "T1: review_status was absent; set to pending",
+    ]);
+    expect(dataLoss).toEqual([]);
+  });
+
+  it("treats discarding a malformed depends_on as data loss the operator must accept", async () => {
+    const { notes, dataLoss } = fixFull(stored(malformed));
+    expect(dataLoss).toEqual([loss]);
+    expect(notes).toEqual([loss]);
+    const handler = (await import("../../src/handlers/helpers/validate-task-graph")).default;
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const refused = await handler(JSON.stringify(stored(malformed)), ["--fix"]);
+      expect(refused.kind).toBe("error");
+      expect(refused.kind === "error" ? refused.message : "").toContain(loss);
+      expect(stdout).not.toHaveBeenCalled();
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it("refuses --fix with --decompose-payload, writing nothing", async () => {
+    const handler = (await import("../../src/handlers/helpers/validate-task-graph")).default;
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const result = await handler(JSON.stringify({ plan_title: "x", tasks: [{ id: "T1" }] }), ["--decompose-payload", "--fix"]);
+      expect(result.kind).toBe("error");
+      expect(result.kind === "error" ? result.message : "").toContain("--fix is refused with --decompose-payload");
+      expect(stdout).not.toHaveBeenCalled();
+    } finally {
+      stdout.mockRestore();
+    }
   });
 });

@@ -22,6 +22,7 @@ import {
 import { extractNamespace, stripNamespace } from "../utils/strip-namespace";
 import { hasStandaloneReviewContext } from "./review-output";
 import { parseArtifactDigest } from "./orchestration-contract/identity";
+import { decomposeRespawnRequirement, recordedPlanPath } from "./decompose-capture";
 import {
   planDesignRequirement,
   planDesignReviewOf,
@@ -78,7 +79,7 @@ function resolveArtifact(
 export interface ValidatePhaseOrderInput {
   /** The agent type as the harness names it: namespaced on Claude Code (`loom:code-reviewer`), bare on Pi. */
   agentType: string;
-  /** The task prompt: read only for the standalone review marker. */
+  /** The task prompt: read for the standalone review marker, and for a refused decomposition's retry block. */
   prompt: string;
 }
 
@@ -204,6 +205,30 @@ function checkPlanDesignGate(state: ArtifactState, plan: string, probe: Artifact
   return currentSha256.ok
     ? planDesignRequirement(review, currentSha256.value, plan)
     : `architecture (plan digest unreadable: ${currentSha256.error.message})`;
+}
+
+/**
+ * What a decompose spawn must carry after a refused decomposition: the retry
+ * block, while the plan the run records is the plan the refusal judged. The
+ * current plan's digest is read here; an unreadable plan blocks, because
+ * whether the refusal still binds cannot then be known.
+ */
+function decomposeRetryRequirement(state: TaskGraph, prompt: string, probe: ArtifactProbe): string | null {
+  const capture = state.decompose_capture;
+  if (capture?.kind !== "refused") return null;
+  const path = recordedPlanPath(state);
+  if (path === null) return decomposeRespawnRequirement(capture, prompt, null);
+  let observed: string;
+  try {
+    observed = probe.sha256(path);
+  } catch (e) {
+    return `The run's plan '${path}' is unreadable (${(e as Error).message}), so whether the refused decomposition ` +
+      "still binds this spawn cannot be known; restore the plan, then re-spawn";
+  }
+  const current = parseArtifactDigest(observed);
+  return current.ok
+    ? decomposeRespawnRequirement(capture, prompt, current.value)
+    : `The run's plan digest is unreadable (${current.error.message}); restore the plan, then re-spawn`;
 }
 
 /** The plan this graph names, then `gates` over it; NO_PLAN when there is none. */
@@ -409,6 +434,11 @@ export function validatePhaseOrder(
       ].join("\n"),
     };
   }
+
+  // A refused decomposition reaches its retry as data (ADR-0129): the
+  // re-spawn carries every defect, verbatim, while the plan is unchanged.
+  const retry = targetPhase === "decompose" ? decomposeRetryRequirement(state, input.prompt, deps.artifacts) : null;
+  if (retry !== null) return { kind: "block", message: `BLOCKED: ${retry}` };
 
   return { kind: "allow" };
 }

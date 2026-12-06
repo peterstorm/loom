@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 683 src files / ~187.3k lines TS; `engine/tests/` holds 1063 TS files / ~293.6k lines (fixtures and helpers included), of which 922 test files are executed (898 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
+| `engine/` | The engine: 693 src files / ~189.1k lines TS; `engine/tests/` holds 1074 TS files / ~295.8k lines (fixtures and helpers included), of which 932 test files are executed (908 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 43 modules / 14.7k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 156 docs incl. **127 ADRs** (index test-enforced) | — |
+| `docs/` | 157 docs incl. **128 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -181,7 +181,7 @@ standalone review spawns its review requests with no State File at all.
 
 | Gate | Mechanism | Why it exists |
 |---|---|---|
-| `validate-phase-order` | Phase sequencing: refuses a phase agent whose prerequisite phase is incomplete; refuses decompose until the plan design review is accepted for the **plan's current bytes** (digest via the `ArtifactProbe.sha256` port) or skipped | Order is authority: a phase completed out of order forges every later artifact's premise |
+| `validate-phase-order` | Phase sequencing: refuses a phase agent whose prerequisite phase is incomplete; refuses decompose until the plan design review is accepted for the **plan's current bytes** (digest via the `ArtifactProbe.sha256` port) or skipped; while the **Decompose Capture** is refused, refuses a decompose-agent spawn whose prompt lacks its retry block verbatim (ADR-0129) | Order is authority: a phase completed out of order forges every later artifact's premise |
 | `validate-task-execution` | Expands every spawn marker (a review request, then an implementation brief) and rewrites the call to carry the expanded text, refuses a duplicate spawn of an issued request, checks Wave order + dependency order + path ownership, reclaims a reservation only when its agent is proven gone and records why (ADR-0123), writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
 | `validate-template-substitution` | Refuses a parent-assembled prompt still holding an unfilled **Loom template variable**: a `{name}` whose name one of `commands/templates/*.md` declares (`LOOM_TEMPLATE_VARIABLES` in `engine/src/core/validate-template-substitution.ts`, pinned to that corpus by a test). Any other `{word}` (a key pattern `ab:outcome:{incidentId}`, a URL or path template, JSX) is the prompt's own text. On Claude Code a spawn marker is judged as the request: the marker must expand, and the text it expands to is not re-judged. A brief is exempt because its renderer proved its template filled before splicing in protected Task, plan, Spec and rule text; a review request because its text is the extraction-only render of the issued request, composed by the engine with no parent-filled variable. In `validate-task-execution`'s veto composition this gate therefore receives the request, not the expanded prompt. On Pi the admission is told which tasks are briefs it just rendered; an expanded review request is judged as text, and its render holds no Loom template variable. Operator notes, the parent's only text in a brief, are checked at parse | An unsubstituted variable means the parent skipped protocol assembly — the child would act on a half-specified prompt. Protected text the engine rendered is not a variable anyone forgot to fill, and refusing it made the Task undispatchable, since protected plan context has no operator edit path |
 | `validate-agent-model` | Model must match the Agent's LLM Profile | Model choice is policy, not improvisation; also blocks silently inheriting the (expensive) orchestrator model |
@@ -1002,6 +1002,22 @@ lifecycles, pipelines, invariants **with ownership**, contracts), and specs
 parsers. `plain-record.ts` is the shared exact-parse kernel for untrusted JSON wire
 input. Proven non-empty lists (`nonEmptyOf`) replace every `as NonEmpty` cast.
 
+**Decompose Admission (ADR-0129, loom#328, loom#300).** The decompose payload is admitted
+where it is produced: the decompose agent's stop (Claude `advance-phase` → `decompose-capture-stop`;
+Pi `applyDecomposePiResult`) runs `admitDecomposition` and records the outcome as the TaskGraph's
+`decompose_capture`. Admission parses the reply once, observes the run's recorded plan and the
+pinning scan in the shell, and decides in the pure `decompose-admission.ts`. Every field of every
+Task is required and no other is admitted (`DECOMPOSE_TASK_FIELDS`); a verification waiver must
+agree with each path's class; every plan `AD-N` needs its ADR Task and every pipeline node its Task
+(`plan-obligations.ts`); each declared file a test references travels with one of those tests or a
+typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). A refused reply blocks a
+live Claude agent with every defect (dispatch returns the block before cleanup); a settled refusal,
+bound to the digest of the plan it judged, must reach the re-spawn verbatim while that plan stands.
+`populate-task-graph` installs only a payload whose digest is the admitted capture, re-checks it
+under the lock, and refuses `--fix`; `validate-task-graph --decompose-payload` runs the same
+admission read-only and prints the capture digest. *Why:* the engine never answers for the agent:
+no default, no stripped key, no repair, no stderr-only warning.
+
 ### 4.17 Active-run mutation surfaces (the #212–#222 campaign)
 
 A live TaskGraph used to be frozen against repair: a wrong file list, a missing dependency,
@@ -1151,9 +1167,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **922 executed test files / ~293.6k lines** — 898 under `engine/tests/` (1063 TS files there
-  including fixtures and helpers; core 362 test files, handlers 205, pi 57,
-  linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
+- **932 executed test files / ~295.8k lines** — 908 under `engine/tests/` (1074 TS files there
+  including fixtures and helpers; core 366 test files, handlers 209, pi 57,
+  linter 47, orchestration 41, utils 35, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1161,7 +1177,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (127 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (128 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1465,7 +1481,9 @@ context-packets.ts — immutable, byte-aware context packets ·
 contract-revision.ts — the one operator path that changes a frozen contract ·
 contract-status.ts/-types.ts — CT-1 status view of contracts in a TaskGraph ·
 contract-surface-section.ts — contract-surface lens of a Contract Task's wave review (ADR-0069) ·
-decompose-payload.ts — the agent-authored JSON populate-task-graph reads ·
+decompose-admission.ts — the pure decision of decompose admission over the shell's observations (ADR-0129) ·
+decompose-capture.ts — the decompose stop's decision, the capture record, its digest and plan binding (ADR-0129) ·
+decompose-payload.ts — the agent-authored JSON populate-task-graph reads: exact Task fields, every one answered ·
 defect-family-accounting.ts — pure defect-family accounting kernel ·
 digest.ts — SHA-256 over bytes as the branded ArtifactDigest ·
 dispatch-holds.ts — the one hold rule shared by status, registration, and the brief ·
@@ -1506,8 +1524,10 @@ path-coverage.ts — the one "is this path inside that scope" rule ·
 persistent-panel*.ts — the durable, re-proved refutation panel program ·
 phase-* (artifact-paths/policy/phases) — phase vocabulary and policy constants ·
 pi-agent-directory/-config-value/-spawn-input/-write-grant-plan.ts — Pi-side resolution and parsing ·
+pinning-tests.ts — a declared file travels with the test that pins it, or a typed waiver (loom#300) ·
 plain-record.ts — the shared exact-parse kernel for untrusted JSON ·
 plan-design-review.ts — ADR-0070 record + gate decision ·
+plan-obligations.ts — every plan AD-N and pipeline node has its Task (ADR-0129) ·
 plan-path-match.ts/plan-paths.ts — plan-declared path roles and matching ·
 predecessor-archive/-output.ts — retained predecessor records ·
 proof-boundary-observation.ts — compact record of TaskGraph proof state ·
@@ -1530,6 +1550,7 @@ review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/
 review-request-marker.ts — `LOOM_REVIEW_REQUEST: <request-id>`: its one writer and reader (lint rule inv-12), its licence and the emission projection (ADR-0119) ·
 review-subject.ts — the Subject Digest of a Wave review and its seal on an acceptance (ADR-0091) ·
 reviewer-contract.ts — reviewer wire definitions only: no issuance, Findings behavior, or shell authority ·
+roster-waves.ts — the Wave rules a stored graph and a decompose roster share: no Wave gap, ADR Tasks last ·
 rules-gate.ts — the shared rules-gate decision core ·
 route-reachability.ts — the fail-closed gate before a Pi parent spawns children on a route ·
 run-inspection.ts — what a run's own files say about it ·
@@ -1552,6 +1573,7 @@ structured-test-report.ts — one test file as its structured report lists it ·
 subagent-authority.ts — which Bash a subagent may not run (ADR-0067 D6) ·
 task-* (artifact-expectation/attribution/dependencies/graph-population/id/implementation-dispatch/mutation-check/reopening/revalidation) — task lifecycle machinery ·
 test-evidence.ts/test-file-classification.ts — evidence precedence; the one test-file classifier (INV-2) ·
+test-reference.ts — the lexical rule for whether a test file references a path (imports, paths, Java/Rust module names) ·
 test-support-reach.ts — Test Support Files and the tests that reach them (#264, ADR-0111) ·
 tool-vocabulary.ts — tool and test-runner vocabulary (TEST_COMMAND_PATTERNS, FILE_MODIFYING_TOOLS, SUBAGENT_SPAWN_TOOLS) ·
 type-diagnostics.ts — compiler-in-the-loop advisory diagnostics ·
@@ -1600,7 +1622,7 @@ spawn-marker expansion (`spawn-markers`: the review request marker, then the bri
 marker), spawn vetoes, transcript events, subagent-authority operations;
 **post-tool-use/** — lint-file, record-evidence, record-orchestration-spawn,
 surface-stop-check-notes, type-diagnostics;
-**subagent-stop/** — dispatch, capture-orchestration-result, advance-phase,
+**subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
 (one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
 **session-start/** — cleanup-stale-subagents, lint-coverage, resume-after-clear;
@@ -1646,14 +1668,14 @@ claude-config-dir, emission-environment, find-file, frontmatter, hook-diagnostic
 loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,
 secret-json-file, served-model-probe, strip-namespace, describe-cause, extract-task-id,
-file-absence, runtime-baseline-restore.
+file-absence, runtime-baseline-restore, pinning-test-scan (the repository's tests that reference each declared file).
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
 rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests), programs/ (37
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 complete-orchestration, accept-plan-design-review, mutation-check,
-store-*-findings, validate-task-graph, write-verification-manifest, run-tests,
+store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests,
 amend-spec, suggest-affected-runner, retro-facts, record-retro,
 task-addition-operations, and the rest of the whitelisted-helper surface
 (handlers/ also gained attestation-mode.ts for the enforced-attestation read).

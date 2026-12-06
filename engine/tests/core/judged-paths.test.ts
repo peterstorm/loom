@@ -11,8 +11,12 @@ const view = (id: string, wave: number, fileList: readonly string[], judgedPaths
   ({ id, wave, fileList, judgedPaths });
 
 describe("parseJudgedPaths", () => {
-  it("reads an absent field as no judged paths", () => {
-    expect(parseJudgedPaths(undefined, "T1")).toEqual({ ok: true, value: [] });
+  it("refuses an omitted field and admits an explicit [] as no judged paths (loom#328 B1)", () => {
+    expect(parseJudgedPaths(undefined, "T1")).toEqual({
+      ok: false,
+      errors: ["Task T1: missing required 'judged_paths' (use [] when the Task judges no other Task's path)"],
+    });
+    expect(parseJudgedPaths([], "T1")).toEqual({ ok: true, value: [] });
   });
 
   it("admits distinct repository-relative paths", () => {

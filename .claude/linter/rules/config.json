@@ -171,6 +171,12 @@
           ],
           "reason": "pure path math: the project root and runs root beside a canonical State File"
         },
+        "engine/src/core/test-reference.ts": {
+          "allow": [
+            "node:path"
+          ],
+          "reason": "resolves a test's import specifiers and relative path spellings with pure posix path math (dirname/join/normalize/relative over repository-relative strings); it reads no file"
+        },
         "engine/src/core/implementation-sidecar-scope.ts": {
           "allow": [
             "node:path"

@@ -1,0 +1,213 @@
+/**
+ * Decompose admission (ADR-0129): one judgement that names every defect of a
+ * decompose answer together, and tells the engine's own failure (a recorded
+ * plan it cannot read, a repository it cannot scan) apart from the agent's.
+ */
+
+import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  admitDecomposition,
+  observeRecordedPlan,
+  renderAdmissionFailure,
+  type AdmissionAuthority,
+  type PlanObservation,
+} from "../../../src/handlers/helpers/decompose-admission";
+import { productionModelBindingDeps } from "../../../src/handlers/helpers/validate-model-bindings";
+import { decomposeReplyOf } from "../../../src/core/decompose-capture";
+import type { JsonValue } from "../../../src/core/review-packet";
+import { DEFAULT_TEST_FILE_SUFFIXES } from "../../../src/core/test-file-classification";
+import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { MISSING_DEPENDS_ON, NO_OBLIGATIONS, singleTaskPayload } from "../../fixtures/decompose-capture";
+
+let dirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  dirs = [];
+});
+
+/** The run's recorded plan, read as admission's callers read it; throws when it cannot be. */
+function recorded(plan: string): PlanObservation {
+  const observed = observeRecordedPlan({ plan_file: plan, phase_artifacts: {} }, productionModelBindingDeps.readPlan);
+  if (observed.kind === "unavailable") throw new Error(observed.cause);
+  return observed;
+}
+
+/** A Git repository holding `files`, its plan reading `planText`; the admission authority over it. */
+function repository(planText: string, files: Readonly<Record<string, string>> = {}) {
+  const root = canonicalTempDir("loom-admission-unit-");
+  dirs.push(root);
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const plan = join(root, "plan.md");
+  writeFileSync(plan, planText);
+  const authority: AdmissionAuthority = {
+    plan: recorded(plan),
+    testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES,
+    projectRoot: root,
+    bindingDeps: productionModelBindingDeps,
+  };
+  return { root, plan, authority };
+}
+
+const MODEL_FREE = "# Plan\n\nNo models.\n";
+
+const admit = (payload: JsonValue, authority: AdmissionAuthority) => admitDecomposition(decomposeReplyOf(payload), authority);
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+describe("admitDecomposition", () => {
+  it("admits a payload meeting every obligation, carrying the reply it admitted", () => {
+    const { plan, authority } = repository(MODEL_FREE);
+    const payload = singleTaskPayload(plan);
+    const admission = admit(payload, authority);
+    expect(admission.kind).toBe("admitted");
+    if (admission.kind === "admitted") {
+      expect(admission.reply.digest).toBe(decomposeReplyOf(payload).digest);
+      expect(admission.decompose.tasks.map(({ id }) => id)).toEqual(["T1"]);
+    }
+  });
+
+  it("names the shape defects alone when the roster cannot be parsed, as one refusal", () => {
+    const { plan, authority } = repository(MODEL_FREE);
+    expect(admit(singleTaskPayload(plan, {}), authority)).toEqual({ kind: "refused", defects: [MISSING_DEPENDS_ON] });
+    expect(admit([], authority)).toEqual({ kind: "refused", defects: ["Decompose JSON must be an object"] });
+  });
+
+  it("names a binding, a plan obligation and a pinning defect together", () => {
+    const { plan, authority } = repository(
+      "# Plan\n\n## Architectural Decisions\n\n### AD-1: One parser\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** `src/order-machine.ts`\n",
+      { "src/t1.ts": "export {};\n", "tests/t1.test.ts": "import \"../src/t1\";\n" },
+    );
+    const admission = admit(singleTaskPayload(plan), authority);
+    expect(admission.kind).toBe("refused");
+    const text = admission.kind === "refused" ? renderAdmissionFailure(admission) : "";
+    expect(text).toMatch(/^Decompose admission refused \(3 defects\):\n/u);
+    expect(text).toContain("  - Executable-model binding: ");
+    expect(text).toContain("LC-1");
+    expect(text).toContain("  - Plan obligation unanswered: decision AD-1 (\"One parser\") has no ADR Task");
+    expect(text).toContain("  - Task T1 declares 'src/t1.ts', which tests/t1.test.ts references");
+  });
+
+  it("binds to the run's recorded plan, not the payload's, so a payload cannot re-point it", () => {
+    const { plan, authority } = repository("# Plan\n\n## Architectural Decisions\n\n### AD-1: One parser\n");
+    const decoy = join(dirname(plan), "decoy.md");
+    writeFileSync(decoy, MODEL_FREE);
+    const admission = admit({ ...singleTaskPayload(plan), plan_file: decoy }, authority);
+    expect(admission).toMatchObject({ kind: "refused", defects: [expect.stringContaining("decision AD-1")] });
+  });
+
+  it("reads the payload's own plan_file only when the run records none", () => {
+    const { plan, authority } = repository(MODEL_FREE);
+    writeFileSync(plan, "# Plan\n\n## Architectural Decisions\n\n### AD-1: One parser\n");
+    const admission = admit(singleTaskPayload(plan), { ...authority, plan: { kind: "unrecorded" } });
+    expect(admission).toMatchObject({ kind: "refused", defects: [expect.stringContaining("decision AD-1")] });
+  });
+
+  it("refuses a payload plan_file it cannot read when the run records no plan: the agent's defect, named", () => {
+    const { root, authority } = repository(MODEL_FREE);
+    const missing = join(root, "no-such-plan.md");
+    const admission = admit(singleTaskPayload(missing), { ...authority, plan: { kind: "unrecorded" } });
+    expect(admission).toEqual({
+      kind: "refused",
+      defects: [expect.stringMatching(new RegExp(
+        `^plan_file '${escapeRegExp(missing)}' cannot be read \\(cannot read plan_file .*ENOENT.*\\); ` +
+        "the run records no plan, so the payload's plan_file must name the readable plan this decomposition answers$",
+        "u",
+      ))],
+    });
+  });
+
+  it("reports a repository it cannot scan as unavailable", () => {
+    const { plan, authority } = repository(MODEL_FREE, { "tests/huge.test.ts": "x".repeat(4 * 1024 * 1024 + 1) });
+    expect(admit(singleTaskPayload(plan), authority)).toEqual({
+      kind: "unavailable",
+      cause: "pinning-test scan failed: test file tests/huge.test.ts is larger than 4194304 bytes and cannot be scanned",
+    });
+  });
+});
+
+describe("observeRecordedPlan", () => {
+  it("reads the recorded plan once, with the digest of its bytes", () => {
+    const { plan } = repository(MODEL_FREE);
+    expect(observeRecordedPlan({ plan_file: plan, phase_artifacts: {} }, productionModelBindingDeps.readPlan))
+      .toMatchObject({ kind: "recorded", path: plan, sha256: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+  });
+
+  it("falls back to the recorded architecture artifact, and says when the run records no plan", () => {
+    const { plan } = repository(MODEL_FREE);
+    expect(observeRecordedPlan({ plan_file: null, phase_artifacts: { architecture: plan } }, productionModelBindingDeps.readPlan))
+      .toMatchObject({ kind: "recorded", path: plan });
+    expect(observeRecordedPlan({ plan_file: null, phase_artifacts: {} }, productionModelBindingDeps.readPlan)).toEqual({ kind: "unrecorded" });
+  });
+
+  it("reports a recorded plan it cannot read as unavailable: the engine's failure, never a defect the agent could fix", () => {
+    expect(observeRecordedPlan({ plan_file: "plan.md", phase_artifacts: {} }, () => ({ ok: false, error: "EACCES" })))
+      .toEqual({ kind: "unavailable", cause: "cannot read the run's plan 'plan.md': EACCES" });
+  });
+});
+
+describe("a plan with a ## Pipeline issues its codegen and node obligations (loom#328 B9)", () => {
+  /** A plan whose Pipeline declares one node, with its authored DAG beside it. */
+  function pipelineRepository() {
+    const root = canonicalTempDir("loom-admission-pipeline-");
+    dirs.push(root);
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    const dag = join(root, "orders.dag.authored.json");
+    writeFileSync(dag, JSON.stringify({ nodes: [{ id: "fetch-order" }] }));
+    const plan = join(root, "plan.md");
+    writeFileSync(plan, [
+      "# Plan", "", "## Pipeline", "", `**AuthoredDag:** \`${dag}\``, "",
+      "| Node | Kind | Purpose |", "|---|---|---|", "| fetch-order | fetch | load order |", "",
+    ].join("\n"));
+    const authority: AdmissionAuthority = {
+      plan: recorded(plan),
+      testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES,
+      projectRoot: root,
+      bindingDeps: productionModelBindingDeps,
+    };
+    return { plan, authority };
+  }
+
+  const task = (id: string, fields: Readonly<Record<string, JsonValue>>): JsonValue => ({
+    id, description: `implement ${id}`, agent: "code-implementer-agent", wave: 1, depends_on: [],
+    spec_anchors: [], spec_contributions: [],
+    verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
+    plan_context: "", file_list: [`src/${id.toLowerCase()}.ts`], ...NO_OBLIGATIONS, ...fields,
+  });
+
+  /** `singleTaskPayload`'s T1 (it completes every Requirement), plus `tasks`. */
+  const withTasks = (plan: string, tasks: readonly JsonValue[]): JsonValue => {
+    const base = singleTaskPayload(plan);
+    return { ...base, tasks: [...base.tasks, ...tasks] };
+  };
+
+  it("refuses a roster with no codegen Task and no node Task, naming both", () => {
+    const { plan, authority } = pipelineRepository();
+    expect(admit(withTasks(plan, []), authority)).toEqual({
+      kind: "refused",
+      defects: [
+        "Plan obligation unanswered: the pipeline codegen has no Task; add the wave-1 codegen Task (decompose rule 8) " +
+          "with plan_obligations [{\"kind\":\"pipeline-codegen\"}]",
+        "Plan obligation unanswered: pipeline node 'fetch-order' has no Task; add the Task that fills its body " +
+          "(decompose rule 8) with plan_obligations [{\"kind\":\"pipeline-node\",\"node\":\"fetch-order\"}]",
+      ],
+    });
+  });
+
+  it("admits a codegen Task and a node Task that depends on it", () => {
+    const { plan, authority } = pipelineRepository();
+    const admission = admit(withTasks(plan, [
+      task("T2", { plan_obligations: [{ kind: "pipeline-codegen" }] }),
+      task("T3", { wave: 2, depends_on: ["T2"], plan_obligations: [{ kind: "pipeline-node", node: "fetch-order" }] }),
+    ]), authority);
+    expect(admission.kind === "refused" ? admission.defects : []).toEqual([]);
+    expect(admission.kind).toBe("admitted");
+  });
+});

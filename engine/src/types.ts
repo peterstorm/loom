@@ -31,6 +31,7 @@ import type { Phase } from "./core/phases";
 import type { SettledFloor, SpecIndexObservation } from "./core/requirement-coverage";
 import type { ProofBoundaryObservation } from "./core/proof-boundary-observation";
 import type { RecordedPlanDesignReview } from "./core/plan-design-review";
+import type { DecomposeCapture } from "./core/decompose-capture";
 import type { AcceptanceContract, PlanContract } from "./core/acceptance-contract";
 import type { MutationPolicy, OwnerObligation } from "./core/owner-verification/types";
 import type { SiblingEntryPoint } from "./core/sibling-entry-point";
@@ -1575,6 +1576,11 @@ export interface TaskGraph {
    * Absent on a graph initialized before the review existed, which the gate
    * reads as not required (`planDesignReviewOf`). */
   readonly plan_design_review?: RecordedPlanDesignReview;
+  /** The engine's record of the decompose agent's last answer, captured and
+   * admitted at its SubagentStop (ADR-0129): the admitted payload's digest,
+   * the only payload population installs, or every defect of a refused one.
+   * Absent until a decompose agent has answered. */
+  readonly decompose_capture?: DecomposeCapture;
   readonly plan_title?: string;
   /** `readonly` for the same reason `Task.findings` is: every producer already
    *  returns a fresh array, and an in-place `push`/`sort` on the task list is a

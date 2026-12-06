@@ -129,7 +129,6 @@ describe("a Distill Task at the State File load boundary", () => {
   it("is refused by the operator validator with the same sentence", () => {
     const validation = validateFull(
       { ...(graphOf(sibling("T1"), distill({ depends_on: ["T1"], wave: 2 })) as Record<string, unknown>), plan_title: "p", spec_file: "spec.md" },
-      "state-file",
     );
     expect(validation.ok).toBe(false);
     if (!validation.ok) expect(validation.errors).toContain('tasks[1] ("T2"): a Distill Task must have empty depends_on');

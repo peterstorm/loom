@@ -30,6 +30,9 @@ import {
 } from "../../fixtures/claude-implementation-attempt";
 import type { TaskGraph } from "../../../src/types";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { finalAssistantText, singleTaskPayload } from "../../fixtures/decompose-capture";
+import type { JsonValue } from "../../../src/core/review-packet";
 
 const run = `dispatch-resilience-${process.pid}-${Date.now()}`;
 const sid = (name: string) => `${run}-${name}`;
@@ -862,5 +865,36 @@ describe("an INVALID session id is a typed snapshot failure, never an empty snap
     // downstream would label the verdict snapshot-read-failed, never "degraded".
     expect(text).toContain("evidence snapshot failed");
     expect(text).toContain("invalid session id");
+  });
+});
+
+describe("a blocked decompose stop keeps the same agent working (ADR-0129)", () => {
+  /** A decompose-phase graph over a model-free plan in the test's Git repository; the stop's stdin. */
+  function decomposeStop(session: string, taskFields: Readonly<Record<string, JsonValue>>): string {
+    const dir = tempDir();
+    vi.stubEnv("CLAUDE_PROJECT_DIR", dir);
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const plan = join(dir, "plan.md");
+    writeFileSync(plan, "# Plan\n\nNo models.\n");
+    const statePath = join(dir, "active_task_graph.json");
+    writeFileSync(statePath, JSON.stringify({
+      ...graphFixture([]), current_phase: "decompose", current_wave: undefined, plan_file: plan,
+    }));
+    pointSessionAt(session, statePath);
+    const transcript = join(dir, "decompose.jsonl");
+    writeFileSync(transcript, finalAssistantText(JSON.stringify(singleTaskPayload(plan, taskFields))));
+    return JSON.stringify({ session_id: session, agent_id: "a-decompose", agent_type: "loom:decompose-agent", agent_transcript_path: transcript });
+  }
+
+  it("returns the refusal as a block without cleaning up, and cleans up once the answer is admitted", async () => {
+    const cleanup = vi.fn(async () => ({ kind: "passthrough" as const }));
+
+    const blocked = await runDispatch(decomposeStop(sid("decompose-block"), {}), [], cleanup);
+    expect(blocked).toMatchObject({ kind: "block", message: expect.stringContaining("## Refused decomposition") });
+    expect(cleanup).not.toHaveBeenCalled();
+
+    const admitted = await runDispatch(decomposeStop(sid("decompose-admit"), { depends_on: [] }), [], cleanup);
+    expect(admitted.kind).toBe("passthrough");
+    expect(cleanup).toHaveBeenCalledTimes(1);
   });
 });

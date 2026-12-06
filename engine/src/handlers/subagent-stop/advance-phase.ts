@@ -9,7 +9,7 @@
 
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { HookHandler, HookResult, Phase, TaskGraph } from "../../types";
 import { PHASE_ORDER, observeTaskGraphProjectBoundary } from "../../config";
 import { CLARIFY_THRESHOLD } from "../../core/phase-policy";
@@ -31,6 +31,10 @@ import {
 } from "../../core/phase-artifact-paths";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
+import { readSettledJsonl } from "../../utils/read-settled-jsonl";
+import { claudeFinalTurnHandedBack, claudeTranscriptCandidates, parseClaudeTranscript } from "../../core/claude-transcript-projection";
+import { captureDecomposeStop, decomposeAnswerOf, type DecomposeAnswer, type DecomposeStopOutcome } from "./decompose-capture-stop";
+import { parseDecomposeAgentId, type AgentLiveness } from "../../core/decompose-capture";
 
 // Re-exported because this module's own containment rule moved to the pure core
 // so the Pi shell could share it verbatim; the name stays importable from here.
@@ -171,7 +175,8 @@ function slugPlanPath(specDir: string | null | undefined): string | null {
 /** Why a finished decompose agent never moves the phase. populate-task-graph
  *  is the only writer of decompose → execute, and it refuses an empty Task
  *  list in that same write, so an execute graph always holds Tasks and a
- *  decompose agent that produced nothing can simply be re-spawned. */
+ *  decompose agent that produced nothing can simply be re-spawned. The stop
+ *  captures and admits the agent's answer instead (`captureDecomposeStop`). */
 export const DECOMPOSE_AWAITS_POPULATION =
   "decompose completed; the phase stays decompose until populate-task-graph installs the approved task graph";
 
@@ -370,6 +375,57 @@ export function observePhaseTransition(
   return Object.freeze({ authority: transitionAuthority(state), resolution });
 }
 
+/** The decompose agent's final message from its Claude transcript, and whether it is still live or handed back. */
+async function readDecomposeAnswer(
+  input: Parameters<typeof resolveAgentTranscriptPath>[0],
+): Promise<Readonly<{ answer: DecomposeAnswer; liveness: AgentLiveness }> | Readonly<{ error: string }>> {
+  const path = resolveAgentTranscriptPath(input);
+  if (path === null) return { error: "the decompose agent's transcript is unavailable, so its answer cannot be captured" };
+  let raw: string;
+  try {
+    raw = await readSettledJsonl(() => readFileSync(path, "utf-8"));
+  } catch (error) {
+    return { error: `cannot read the decompose agent's transcript at ${path}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const transcript = parseClaudeTranscript(raw.split("\n"));
+  const candidates = claudeTranscriptCandidates(transcript);
+  if (!candidates.ok) return { error: `the decompose agent's final turn is malformed: ${candidates.error}` };
+  return {
+    answer: decomposeAnswerOf(candidates.value),
+    liveness: claudeFinalTurnHandedBack(transcript) ? { kind: "handed-back" } : { kind: "live" },
+  };
+}
+
+/** What the decompose stop returns: a held-open agent is a block, a refusal or failure an error. */
+const decomposeStopResult = (outcome: DecomposeStopOutcome): HookResult =>
+  match(outcome)
+    .with({ kind: "admitted" }, ({ message }) => passthroughDiagnostic(message))
+    .with({ kind: "hold-open" }, ({ message }): HookResult => ({ kind: "block", message }))
+    .with({ kind: "not-in-decompose" }, ({ phase }) =>
+      passthroughDiagnostic(`advance-phase: the run left decompose (now ${phase}) before this decompose stop; nothing was captured`))
+    .with({ kind: P.union("refused", "failed") }, ({ message }): HookResult => ({ kind: "error", message: `advance-phase: ${message}` }))
+    .exhaustive();
+
+async function claudeDecomposeStop(mgr: StateManager, input: Parameters<typeof resolveAgentTranscriptPath>[0] & Readonly<{ agent_id?: string }>): Promise<HookResult> {
+  const agentId = parseDecomposeAgentId(input.agent_id);
+  if (!agentId.ok) {
+    return {
+      kind: "error",
+      message: `advance-phase: the decompose stop carries no usable agent_id (${agentId.error}), so its answer cannot be captured`,
+    };
+  }
+  const read = await readDecomposeAnswer(input);
+  if ("error" in read) return { kind: "error", message: `advance-phase: decompose capture failed: ${read.error}` };
+  return decomposeStopResult(await captureDecomposeStop({
+    store: mgr,
+    statePath: mgr.getPath(),
+    agentId: agentId.value,
+    answer: read.answer,
+    liveness: read.liveness,
+    now: new Date().toISOString(),
+  }));
+}
+
 const handler: HookHandler = async (stdin) => {
   const parsedInput = parseSubagentLifecycleStdin("SubagentStop", stdin);
   if (!parsedInput.ok) {
@@ -412,6 +468,9 @@ const handler: HookHandler = async (stdin) => {
   }
   const initialPhaseRefusal = phaseAuthorityRefusal(currentState.current_phase, completedPhase);
   if (initialPhaseRefusal !== null) return initialPhaseRefusal;
+  // The decompose agent moves no phase: its stop captures and admits its
+  // answer where it was produced (ADR-0129).
+  if (completedPhase === "decompose") return claudeDecomposeStop(mgr, input);
   // Every relative artifact path is probed against the project root that owns
   // this TaskGraph, not process.cwd(): the runtime's cwd may be a different
   // checkout (a parent session in the main checkout advancing a worktree run).

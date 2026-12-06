@@ -107,16 +107,20 @@ It is a gate, not a phase: `current_phase` does not change. Skip it with `--skip
 
 ### Phase 4: decompose
 
-`decompose-agent` emits JSON. Before state changes, the engine validates:
+`decompose-agent` emits JSON. When the agent stops, the engine admits its reply (the Decompose Admission, [ADR-0129](adr/ADR-0129-a-decomposition-is-admitted-only-when-every-obligation-is-answered.md)) and names every defect at once:
 
-- known implementation Agents;
-- unique Task ids and valid dependencies;
+- every field of every Task answered (`[]` or `""` for none), and no unknown field;
+- known implementation Agents, unique Task ids and valid dependencies;
 - Wave order and bounded parallelism;
-- declared files and test policy;
+- declared files, and test policy waivers that agree with each path's class (a `documentation-only` waiver covers only documents);
 - spec anchors;
-- executable lifecycle/pipeline/invariant bindings from the plan.
+- executable lifecycle/pipeline/invariant bindings from the plan;
+- one ADR Task per plan `AD-N`, the pipeline codegen Task and one Task per pipeline node;
+- for each declared file a test references, one of those tests in the same Task or an earlier Wave, or a typed `pinning_waivers` pair.
 
-The user approves the Tasks and Waves. Loom opens a GitHub Issue and `populate-task-graph` installs the graph and moves the phase to `execute` in one write. Nothing else can enter `execute`. A decompose agent with no usable output, or a plan rejected at approval, leaves the run in `decompose`, ready for a re-spawn.
+An admitted reply is recorded by digest as the TaskGraph's `decompose_capture`. A refused one is sent back to the agent with every defect; once the agent cannot answer again, the re-spawn must carry that list verbatim, for as long as the run's plan is the one the refusal judged. Nothing is defaulted or repaired: `--fix` is refused for a decompose payload. `validate-task-graph --decompose-payload` runs the same admission read-only and prints the digest the stop captures.
+
+The user approves the Tasks and Waves. Loom opens a GitHub Issue and `populate-task-graph` installs the graph and moves the phase to `execute` in one write. It installs only the captured reply, and runs the same admission again first. Nothing else can enter `execute`. A decompose agent with no usable output, or a plan rejected at approval, leaves the run in `decompose`, ready for a re-spawn.
 
 Typical guidance is 8–12 Tasks, 4–5 Waves, and 4–6 parallel Tasks per Wave. These are planning bounds, not a license to force a small feature into needless Tasks.
 

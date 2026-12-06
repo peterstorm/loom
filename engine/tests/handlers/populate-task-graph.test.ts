@@ -11,7 +11,12 @@ import {
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
-import populate, { createPopulateTaskGraphHandler, observeEngineRevision, resolvedSpecFile } from "../../src/handlers/helpers/populate-task-graph";
+import populateHandler, {
+  createPopulateTaskGraphHandler as createUncapturedHandler,
+  observeEngineRevision,
+  resolvedSpecFile,
+} from "../../src/handlers/helpers/populate-task-graph";
+import { captureDecomposition, capturing, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
 import type { Task, TaskGraph } from "../../src/types";
 import { isDistillTask } from "../../src/core/distill-task";
 import { deriveWaveCompletionSuiteReadiness } from "../../src/core/wave-completion-suite-readiness";
@@ -24,7 +29,6 @@ import {
 import { capturedSpecCheck } from "../../src/core/spec-check";
 import { CANONICAL_SPEC, canonicalSpecBeside, ownerOfRemaining } from "../fixtures/spec-index-fixture";
 import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
-import { parseDecomposeEnvelope } from "../../src/core/decompose-payload";
 import { artifactDigestOfBytes, sha256Hex } from "../../src/core/digest";
 import { parseArtifactDigest, parseOrchestrationRunId, type ArtifactDigest } from "../../src/core/orchestration-contract/identity";
 import {
@@ -32,9 +36,24 @@ import {
   PLAN_DESIGN_REVIEW_SKIPPED,
   type RecordedPlanDesignReview,
 } from "../../src/core/plan-design-review";
-import { fixFull, validateFull } from "../../src/handlers/helpers/validate-task-graph";
 import { value } from "../fixtures/parse-result";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+
+/**
+ * The handler as these tests drive it: each payload is first recorded as the
+ * decompose agent's admitted capture (ADR-0129), so population still runs the
+ * real admission and digest binding on it. The capture binding itself is
+ * pinned in populate-task-graph-admission.test.ts ("populate-task-graph
+ * installs only the captured decomposition"). Recording the capture needs a
+ * readable TaskGraph, so a test of a graph that cannot be read drives
+ * `populateHandler` itself. A test that snapshots the graph's bytes before
+ * population calls `captureDecomposition` first, only so the snapshot already
+ * holds the capture this wrapper would otherwise write; the binding under
+ * test is the same either way.
+ */
+const populate = capturing(populateHandler);
+const createPopulateTaskGraphHandler = (...args: Parameters<typeof createUncapturedHandler>) =>
+  capturing(createUncapturedHandler(...args));
 
 /** The authored roster as population wrote it, without the Distill Tasks it appends (ADR-0068). */
 const authoredTasksOf = (state: TaskGraph) => state.tasks.filter((task) => !isDistillTask(task));
@@ -100,6 +119,10 @@ function writeState(
   };
   mkdirSync(dirname(statePath), { recursive: true });
   writeFileSync(statePath, JSON.stringify(state));
+  // The default payload's capture, recorded without writing its spec, so a test's "before" bytes already hold it.
+  if (overrides.decompose_capture === undefined) {
+    captureDecomposition(decomposePayloadText(planFile, join(dirname(planFile), "spec.md")), statePath);
+  }
   process.env.LOOM_STATE_PATH = statePath;
   if (setClaudeProjectDir) process.env.CLAUDE_PROJECT_DIR = dir;
   else delete process.env.CLAUDE_PROJECT_DIR;
@@ -164,13 +187,17 @@ function runnerManifestDocument() {
 /** A decompose payload whose spec is a canonical specification beside the
  *  plan, so population proves its (empty) trace and reaches the guard under test. */
 function decomposeJson(planFile: string): string {
-  const specFile = canonicalSpecBeside(planFile);
+  return decomposePayloadText(planFile, canonicalSpecBeside(planFile));
+}
+
+/** The text of `decomposeJson`'s payload for a spec at `specFile`, with no file written. */
+function decomposePayloadText(planFile: string, specFile: string): string {
   return JSON.stringify({
     spec_trace_version: 2,
     plan_title: "t",
     spec_file: specFile,
     plan_file: planFile,
-    tasks: [{ id: "T9", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", file_list: ["src/other.ts"] }],
+    tasks: [{ id: "T9", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", file_list: ["src/other.ts"], ...NO_OBLIGATIONS, }],
   });
 }
 
@@ -180,7 +207,7 @@ describe("populate-task-graph — state authority diagnostics", () => {
     const plan = modelFreePlan(dir);
     process.env.LOOM_STATE_PATH = dir;
 
-    const result = await populate(decomposeJson(plan), []);
+    const result = await populateHandler(decomposeJson(plan), []);
 
     expect(result.kind).toBe("error");
     if (result.kind === "error") {
@@ -248,9 +275,10 @@ describe("populate-task-graph — owns decompose → execute (issue #50 Gap 1)",
     const dir = tempDir();
     const plan = modelFreePlan(dir);
     const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
-    const before = stateBytes(statePath);
     const invalid = JSON.parse(decomposeJson(plan)) as { tasks: Array<Record<string, unknown>> };
     invalid.tasks[0]!.agent = "no-such-agent";
+    captureDecomposition(JSON.stringify(invalid));
+    const before = stateBytes(statePath);
 
     const result = await populate(JSON.stringify(invalid), []);
 
@@ -604,9 +632,10 @@ describe("populate-task-graph — protected verification manifest authority", ()
     const dir = tempDir();
     const plan = modelFreePlan(dir);
     const statePath = writeState(dir, plan, []);
-    const before = stateBytes(statePath);
     const injected = JSON.parse(decomposeJson(plan)) as Record<string, unknown>;
     injected.verification_manifest = defaultVerificationManifest();
+    captureDecomposition(JSON.stringify(injected));
+    const before = stateBytes(statePath);
 
     const result = await populate(JSON.stringify(injected), []);
 
@@ -638,7 +667,7 @@ describe("populate-task-graph — argument parsing", () => {
 });
 
 describe("populate-task-graph — decompose stdin cannot mint execution state", () => {
-  it("strips pre-stamped verdicts/statuses from the agent-controlled payload", async () => {
+  it("refuses pre-stamped verdicts/statuses in the agent-controlled payload by name, writing nothing (loom#328 B2)", async () => {
     const dir = tempDir();
     const plan = modelFreePlan(dir);
     const statePath = writeState(dir, plan, []);
@@ -650,7 +679,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
       plan_file: plan,
       tasks: [{
         id: "T9", description: "impl", agent: "code-implementer-agent", wave: 1,
-        depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: REQUIRED_VERIFICATION, plan_context: "", file_list: ["src/other.ts", "src/other.test.ts"],
+        depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: REQUIRED_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/other.ts", "src/other.test.ts"],
         // Forged execution state — must never reach the persisted graph.
         status: "completed",
         review_status: "passed",
@@ -669,48 +698,16 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
       }],
     });
     const result = await populate(forged, []);
-    expect(result.kind).toBe("passthrough");
-    const after = JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph;
-    const t9 = after.tasks[0];
-    expect(t9.id).toBe("T9");
-    expect(t9.status).toBe("pending");
-    expect(t9.review_status).toBe("pending");
-    expect(t9.test_result).toBeUndefined();
-    expect(t9.test_evidence).toBeUndefined();
-    expect(t9.new_test_observation).toBeUndefined();
-    expect(t9.critical_findings).toEqual([]);
-    expect(t9.advisory_findings).toEqual([]);
-    // The authoritative array and the refutation audit trail are execution
-    // state too — a decomposer that planted either would seed a wave gate with
-    // findings nobody reviewed, or an audit record of a panel that never ran.
-    expect(t9.findings).toEqual([]);
-    expect(t9.refuted_findings).toEqual([]);
-    expect(t9.files_modified).toBeUndefined();
-    expect(t9.start_sha).toBeUndefined();
-    expect(t9.failure_reason).toBeUndefined();
-    expect(t9.retry_count).toBeUndefined();
-    // Authored decompose policy is parsed and persisted in the explicit form.
-    expect(t9.new_tests_required).toBeUndefined();
-    expect(t9.verification_policy).toEqual({
-      regression: { kind: "required" },
-      new_tests: { kind: "required" },
-    });
-    expect(t9.plan_context).toBe("");
-    expect(t9.file_list).toEqual(["src/other.ts", "src/other.test.ts"]);
-    expect(t9.proof?.state).toBe("pending");
-    expect(t9.proof?.obligations).toEqual([
-      { kind: "task-completed" },
-      { kind: "regression-test-pass" },
-      { kind: "new-tests" },
-      // Population freezes a post-feature manifest, so this non-claimant Task
-      // with new tests required owes red-then-green (FR-005, INV-6).
-      { kind: "red-then-green" },
-      { kind: "declared-artifact-changed", artifact: "src/other.ts" },
-      { kind: "declared-artifact-changed", artifact: "src/other.test.ts" },
-    ]);
-    expect(t9.spec_anchors).toEqual([...CANONICAL_CLAIMS]);
-    expect(t9.spec_contributions).toEqual([]);
-    expect(after.spec_trace_version).toBe(2);
+    expect(result.kind).toBe("error");
+    const message = result.kind === "error" ? result.message : "";
+    for (const field of [
+      "status", "review_status", "test_result", "test_evidence", "new_tests_written", "new_test_evidence",
+      "critical_findings", "findings", "refuted_findings", "advisory_findings", "files_modified", "start_sha",
+      "failure_reason", "retry_count",
+    ]) {
+      expect(message).toContain(`Task T9: unknown field ${JSON.stringify(field)}`);
+    }
+    expect((JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph).tasks).toEqual([]);
   });
 
   it("rejects legacy boolean policy in an authored decompose payload", async () => {
@@ -732,7 +729,10 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
     const result = await populate(legacy, []);
 
     expect(result.kind).toBe("error");
-    if (result.kind === "error") expect(result.message).toContain("verification_policy is required");
+    if (result.kind === "error") {
+      expect(result.message).toContain("Task T9: missing required 'verification_policy'");
+      expect(result.message).toContain('Task T9: unknown field "new_tests_required"');
+    }
     expect((JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph).tasks).toEqual([]);
   });
 
@@ -814,7 +814,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
     expect((JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph).tasks).toEqual([]);
   });
 
-  it("sanitizes and persists arbitrary valid v2 Contribution/Completion ownership", async () => {
+  it("persists arbitrary valid v2 Contribution/Completion ownership, every Task pending", async () => {
     await fc.assert(fc.asyncProperty(
       fc.constantFrom("FR-001", "FR-002", "AS-001", "AS-002"),
       async (anchor) => {
@@ -830,12 +830,12 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
             {
               id: "T1", description: "partial", agent: "code-implementer-agent", wave: 1,
               depends_on: [], spec_anchors: [], spec_contributions: [anchor], verification_policy: NO_I6_VERIFICATION,
-              plan_context: "", file_list: ["src/partial.ts"], status: "completed",
+              plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/partial.ts"],
             },
             {
               id: "T2", description: "complete", agent: "code-implementer-agent", wave: 1,
               depends_on: [], spec_anchors: [anchor], spec_contributions: [], verification_policy: NO_I6_VERIFICATION,
-              plan_context: "", file_list: ["src/complete.ts"], review_status: "passed",
+              plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/complete.ts"],
             },
             ...ownerOfRemaining(CANONICAL_SPEC, [anchor]),
           ],
@@ -853,81 +853,36 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
     ), { numRuns: 30 });
   });
 
-  it("--fix re-validates: unfixable structural errors fail loudly instead of persisting", async () => {
+  it("refuses --fix: a decompose payload is never repaired, and nothing is written (loom#328 B3)", async () => {
     const dir = tempDir();
     const plan = modelFreePlan(dir);
-    const statePath = writeState(dir, plan, []);
-    const badAgent = JSON.stringify({
-      spec_trace_version: 2,
-      plan_title: "t",
-      spec_file: "spec.md",
-      plan_file: plan,
-      tasks: [{ id: "T9", description: "impl", agent: "no-such-agent", wave: 1, depends_on: [], spec_anchors: [], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, file_list: ["src/x.ts"] }],
-    });
-    const result = await populate(badAgent, ["--fix"]);
+    const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
+    const before = stateBytes(statePath);
+    const result = await populate(decomposeJson(plan), ["--fix"]);
     expect(result.kind).toBe("error");
-    if (result.kind === "error") expect(result.message).toContain("--fix could not repair");
-    const after = JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph;
-    expect(after.tasks).toEqual([]);
+    if (result.kind === "error") expect(result.message).toContain("--fix is refused: a decompose payload is never repaired");
+    expect(stateBytes(statePath)).toBe(before);
   });
 });
 
-describe("populate-task-graph — the validator and the typed parser cannot disagree silently", () => {
-  /** A payload the graph validator admits but whose Task carries a mistyped plan_context only the typed parser reads. */
-  const mistypedPlanContext = (plan: string, task: Readonly<Record<string, unknown>> = {}): string => {
+describe("populate-task-graph — one parse names every defect of an authored Task (loom#328 B1)", () => {
+  it("refuses a mistyped plan_context and an omitted depends_on together, and writes nothing", async () => {
+    const dir = tempDir();
+    const plan = modelFreePlan(dir);
+    const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
     const payload = JSON.parse(decomposeJson(plan)) as { tasks: Array<Record<string, unknown>> };
-    payload.tasks[0] = { ...payload.tasks[0], plan_context: 42, ...task };
-    return JSON.stringify(payload);
-  };
-
-  it("refuses a payload validateFull accepts when parseDecomposeInput does not, and writes nothing", async () => {
-    const dir = tempDir();
-    const plan = modelFreePlan(dir);
-    const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
+    const { depends_on: _omitted, ...task } = payload.tasks[0]!;
+    payload.tasks[0] = { ...task, plan_context: 42 };
+    captureDecomposition(JSON.stringify(payload));
     const before = stateBytes(statePath);
-    const payload = mistypedPlanContext(plan);
-    const envelope = parseDecomposeEnvelope(JSON.parse(payload));
-    expect(envelope.ok && validateFull(envelope.value, "decompose-payload").ok).toBe(true);
 
-    expect(await populate(payload, [])).toEqual({
+    expect(await populate(JSON.stringify(payload), [])).toEqual({
       kind: "error",
-      message: "Decompose validation failed:\n  - Task T9: 'plan_context' must be a string when present",
+      message: "Decompose admission refused (2 defects):\n" +
+        "  - Task T9: missing required 'depends_on' (use [] when the Task depends on none)\n" +
+        "  - Task T9: 'plan_context' must be a string",
     });
     expect(stateBytes(statePath)).toBe(before);
-  });
-
-  it("refuses with the typed parser's reason after --fix repaired everything the validator saw", async () => {
-    const dir = tempDir();
-    const plan = modelFreePlan(dir);
-    const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
-    const before = stateBytes(statePath);
-    // depends_on is the validator's (repairable) complaint; plan_context is the parser's.
-    const result = await populate(mistypedPlanContext(plan, { depends_on: "T1" }), ["--fix"]);
-    expect(result).toEqual({
-      kind: "error",
-      message: "Decompose validation failed:\n  - Task T9: 'plan_context' must be a string when present",
-    });
-    expect(stateBytes(statePath)).toBe(before);
-  });
-
-  it("re-admits every --fix repair of an admitted payload, so a repaired payload is never refused as an envelope", () => {
-    // populate-task-graph re-parses the --fix output as a decompose envelope and
-    // refuses with "--fix could not repair all issues" if it fails. fixFull keeps
-    // the payload an object with the same fields and the same number of Tasks,
-    // so that refusal guards a repair contract no admitted JSON payload breaks.
-    const field = fc.constantFrom("spec_trace_version", "plan_title", "plan_file", "spec_file");
-    const payloadArb = fc.record({
-      fields: fc.dictionary(field, fc.jsonValue()),
-      tasks: fc.array(fc.jsonValue(), { minLength: 1, maxLength: 4 }),
-    }).map(({ fields, tasks }) => ({ ...fields, tasks }));
-    fc.assert(fc.property(payloadArb, (raw) => {
-      const envelope = parseDecomposeEnvelope(raw);
-      expect(envelope.ok).toBe(true);
-      if (!envelope.ok) return;
-      const repaired = parseDecomposeEnvelope(JSON.parse(fixFull(envelope.value).json));
-      expect(repaired.ok).toBe(true);
-      expect(repaired.ok && repaired.value.tasks.length).toBe(envelope.value.tasks.length);
-    }));
   });
 });
 
@@ -1041,13 +996,14 @@ describe("populate-task-graph — asks the plan design gate on first population 
 
       const result = await servingPlan(unboundInvariant, reads)(decomposeJson(plan), []);
 
-      expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("Executable-model binding validation FAILED") });
+      expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("Decompose admission refused") });
+      expect(result).toMatchObject({ message: expect.stringContaining("Executable-model binding: ") });
       expect(result).toMatchObject({ message: expect.stringContaining("no '**Rule file:**' declared") });
       expect(reads).toEqual([plan]);
       expect(stateBytes(statePath)).toBe(before);
     });
 
-    it("reports a plan the read could not return, as the binding check names it", async () => {
+    it("reports a recorded plan the read could not return as the engine's failure, naming the plan", async () => {
       const dir = tempDir();
       const plan = modelFreePlan(dir);
       writeState(dir, plan, [], { current_phase: "decompose" });
@@ -1055,8 +1011,7 @@ describe("populate-task-graph — asks the plan design gate on first population 
 
       expect(await unreadable(decomposeJson(plan), [])).toEqual({
         kind: "error",
-        message: "Executable-model binding validation FAILED (1 errors) — task graph not populated:\n" +
-          `  - cannot read plan_file '${plan}': EACCES: permission denied — executable-model bindings cannot be verified (fix the path or run from the repo root)`,
+        message: `Decompose admission unavailable: cannot read the run's plan '${plan}': EACCES: permission denied`,
       });
     });
   });
@@ -1104,7 +1059,7 @@ describe("populate-task-graph — engine-derived Requirement content hashes", ()
       tasks: [{
         id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [],
         spec_anchors: [...anchors], spec_contributions: [],
-        verification_policy: NO_I6_VERIFICATION, plan_context: "", file_list: ["src/a.ts"],
+        verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/a.ts"],
       }, ...(spec === null ? [] : ownerOfRemaining(spec, anchors))],
     });
     return { result: await populate(decompose, []), statePath };
@@ -1157,10 +1112,10 @@ describe("populate-task-graph — engine-derived Requirement content hashes", ()
     expect(message).not.toContain("is not a canonical specification");
   });
 
-  it("cannot be pre-stamped by the decompose payload", async () => {
+  it("cannot be pre-stamped by the decompose payload: an authored hash is refused by name (loom#328 B2)", async () => {
     // Decompose says WHICH Requirements a Task completes; the specification's
-    // own bytes say what they SAID. An authored hash is dropped like every
-    // other field core `populatedTask` does not pick.
+    // own bytes say what they SAID. A Task carries exactly its decompose
+    // fields, so an authored hash is refused rather than dropped.
     const dir = tempDir();
     const plan = modelFreePlan(dir);
     writeManifest(dir);
@@ -1176,12 +1131,12 @@ describe("populate-task-graph — engine-derived Requirement content hashes", ()
       tasks: [{
         id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [],
         spec_anchors: ["FR-001"], spec_contributions: [], spec_anchor_hashes: { "FR-001": forged },
-        verification_policy: NO_I6_VERIFICATION, plan_context: "", file_list: ["src/a.ts"],
+        verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/a.ts"],
       }, ...ownerOfRemaining(canonicalSpec, ["FR-001"])],
     }), []);
-    expect(result.kind).toBe("passthrough");
-    const graph = JSON.parse(stateBytes(statePath)) as TaskGraph;
-    expect(graph.tasks[0]?.spec_anchor_hashes?.["FR-001"]).not.toBe(forged);
+    expect(result.kind).toBe("error");
+    if (result.kind === "error") expect(result.message).toContain('Task T1: unknown field "spec_anchor_hashes"');
+    expect((JSON.parse(stateBytes(statePath)) as TaskGraph).tasks).toEqual([]);
   });
 });
 
@@ -1237,7 +1192,7 @@ describe("populate-task-graph — one spec_file precedence", () => {
       tasks: [{
         id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [],
         spec_anchors: ["FR-001", "AS-001"], spec_contributions: [],
-        verification_policy: NO_I6_VERIFICATION, plan_context: "", file_list: ["src/a.ts"],
+        verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/a.ts"],
       }],
     });
 
@@ -1293,12 +1248,12 @@ describe("populate-task-graph — Acceptance Contracts", () => {
     tasks: [
       {
         id: "T1", description: "contract", agent: "code-implementer-agent", wave: 1, depends_on: [],
-        spec_anchors: [], spec_contributions: ["AS-001"], verification_policy: NO_I6_VERIFICATION, plan_context: "",
+        spec_anchors: [], spec_contributions: ["AS-001"], verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS,
         file_list: ["src/payload-contract.ts", "tests/payload.acceptance.test.ts", "src/payload.ts"],
       },
       {
         id: "T2", description: "turn it green", agent: "code-implementer-agent", wave: 2, depends_on: ["T1"],
-        spec_anchors: ["AS-001"], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "",
+        spec_anchors: ["AS-001"], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS,
         file_list: ["src/payload-impl.ts"],
       },
       ...ownerOfRemaining(CANONICAL_SPEC, ["AS-001"]).map((owner) => ({ ...owner, wave: 2 })),
@@ -1318,9 +1273,11 @@ describe("populate-task-graph — Acceptance Contracts", () => {
     const plan = contractPlan(dir);
     const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
     writeManifest(dir);
+    const payload = contractDecompose(plan);
+    captureDecomposition(payload);
     const before = stateBytes(statePath);
 
-    const result = await populate(contractDecompose(plan), []);
+    const result = await populate(payload, []);
 
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("The plan declares Contracts (CT-1)") });
     expect(stateBytes(statePath)).toBe(before);
@@ -1392,9 +1349,11 @@ describe("populate-task-graph — Acceptance Contracts", () => {
     const plan = boundPlan(dir, "- `src/nowhere.ts` — CT-1: handlePayload: PayloadFn");
     const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
     writeManifest(dir, reportingManifest());
+    const payload = contractDecompose(plan);
+    captureDecomposition(payload);
     const before = stateBytes(statePath);
 
-    const result = await populate(contractDecompose(plan), []);
+    const result = await populate(payload, []);
 
     expect(result.kind).toBe("error");
     expect(result.kind === "error" ? result.message : "").toContain("src/nowhere.ts");
@@ -1427,7 +1386,7 @@ describe("populate-task-graph — owned Invariants reach population", () => {
     plan_file: planFile,
     tasks: [{
       id: "T1", description: "fees", agent: "code-implementer-agent", wave: 1, depends_on: [],
-      spec_anchors: [], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "",
+      spec_anchors: [], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS,
       file_list: ["src/fees.ts", "tests/fees.matrix.test.ts"],
     }, ...ownerOfRemaining(CANONICAL_SPEC, [])],
   });
@@ -1437,9 +1396,11 @@ describe("populate-task-graph — owned Invariants reach population", () => {
     const plan = ownedPlan(dir);
     const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
     writeManifest(dir);
+    const payload = ownedDecompose(plan);
+    captureDecomposition(payload);
     const before = stateBytes(statePath);
 
-    const result = await populate(ownedDecompose(plan), []);
+    const result = await populate(payload, []);
 
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("owned Invariant(s) INV-1 owe mutation verification") });
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("affectedRunner") });
@@ -1478,7 +1439,7 @@ describe("population refusal carries the runner to declare (loom#198, Cause 3)",
   });
   const implTask = (overrides: Readonly<Record<string, unknown>>) => ({
     id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [],
-    spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: REQUIRED_VERIFICATION, plan_context: "",
+    spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: REQUIRED_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS,
     file_list: ["src/a.ts", "src/a.test.ts"], ...overrides,
   });
   function repository(packageJson: unknown): string {
@@ -1494,9 +1455,11 @@ describe("population refusal carries the runner to declare (loom#198, Cause 3)",
     const plan = modelFreePlan(dir);
     const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
     writeManifest(dir);
+    const payload = hintDecompose(plan, implTask({}));
+    captureDecomposition(payload);
     const before = stateBytes(statePath);
 
-    const result = await populate(hintDecompose(plan, implTask({})), []);
+    const result = await populate(payload, []);
 
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("declares no affectedRunner") });
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("Suggested runner: mocha (package.json depends on mocha)") });

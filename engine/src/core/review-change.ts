@@ -81,8 +81,8 @@ export type ReviewChange =
   | Readonly<{ kind: "context-changed" }>
   | Readonly<{ kind: "changed"; classes: NonEmpty<ChangeClass> }>;
 
-/** Documentation files: a change to one is a doc change. */
-const DOC_SUFFIXES = Object.freeze([".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"]);
+/** Documentation files: a change to one is a doc change, and only they may carry a documentation-only waiver. */
+export const DOC_SUFFIXES: readonly string[] = Object.freeze([".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"]);
 
 /**
  * Sources whose comments `commentStrippedSource` (core/comment-lexer.ts) reads: C-family comment

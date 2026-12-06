@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { parseSpec } from "../../src/core/parse-spec";
 import { parseArtifactDigest } from "../../src/core/orchestration-contract";
 import type { SpecIndexAvailability } from "../../src/core/requirement-coverage";
+import { NO_OBLIGATIONS } from "./decompose-capture";
 
 /** Defines FR-001, FR-002, AS-001, AS-002 and OOS-001. */
 export const CANONICAL_SPEC = `# Feature: Fixture
@@ -87,5 +88,6 @@ export function ownerOfRemaining(specSource: string, claimed: readonly string[],
     depends_on: [], spec_anchors: remaining, spec_contributions: [],
     verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
     plan_context: "", file_list: [`src/${id.toLowerCase()}-owner.ts`],
+    ...NO_OBLIGATIONS,
   })];
 }

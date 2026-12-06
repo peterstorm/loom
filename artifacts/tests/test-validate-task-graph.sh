@@ -221,9 +221,14 @@ GOOD_DECOMPOSE='{
   "plan_file": ".claude/plans/test.md",
   "spec_file": ".claude/specs/test/spec.md",
   "tasks": [
-    {"id": "T1", "description": "Impl", "agent": "code-implementer-agent", "wave": 1, "depends_on": [], "spec_anchors": ["FR-001", "AS-001"], "spec_contributions": [], "verification_policy": {"regression": {"kind": "required"}, "new_tests": {"kind": "waived", "reason": "existing-tests-sufficient"}}, "file_list": []}
+    {"id": "T1", "description": "Impl", "agent": "code-implementer-agent", "wave": 1, "depends_on": [], "spec_anchors": ["FR-001", "AS-001"], "spec_contributions": [], "verification_policy": {"regression": {"kind": "required"}, "new_tests": {"kind": "waived", "reason": "existing-tests-sufficient"}}, "plan_context": "", "file_list": [], "judged_paths": [], "plan_obligations": [], "pinning_waivers": []}
   ]
 }'
+# populate-task-graph installs only the decompose agent's admitted capture
+# (ADR-0129). The State Files below record GOOD_DECOMPOSE's digest as its
+# decompose agent's stop would have; `validate-task-graph --decompose-payload`
+# admits the payload against the decompose-phase graph and prints that digest,
+# so this script never computes it itself.
 # Population refuses an unprovable roster (loom#198, Cause 3): T1 completes
 # every Requirement the spec below defines, and waives new tests, so these
 # layout cases need no engine runner and no test file.
@@ -264,15 +269,24 @@ SPEC
 # Reset state (may be chmod 444 after previous write)
 chmod 644 "$PTEST_DIR/.claude/state/active_task_graph.json" 2>/dev/null || true
 rm -rf "$PTEST_DIR/.claude/state/.task_graph.lock" 2>/dev/null || true
-cat > "$PTEST_DIR/.claude/state/active_task_graph.json" << 'EOF'
-{
+DECOMPOSE_STATE='{
   "current_phase": "decompose",
   "phase_artifacts": {},
   "skipped_phases": [],
   "spec_file": null,
   "plan_file": null
-}
-EOF
+}'
+printf '%s\n' "$DECOMPOSE_STATE" > "$PTEST_DIR/.claude/state/active_task_graph.json"
+
+GOOD_DECOMPOSE_DIGEST=$(cd "$PTEST_DIR" && echo "$GOOD_DECOMPOSE" | env -u PI_CODING_AGENT -u PI_CODING_AGENT_DIR -u CLAUDE_PROJECT_DIR bun "$CLI" helper validate-task-graph --decompose-payload 2>/dev/null)
+if [[ "$GOOD_DECOMPOSE_DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
+  pass "validate-task-graph --decompose-payload admits the payload and prints its capture digest"
+else
+  fail "validate-task-graph --decompose-payload admits the payload and prints its capture digest" "64 hex digits" "$GOOD_DECOMPOSE_DIGEST"
+fi
+GOOD_CAPTURE="{\"kind\": \"admitted\", \"payloadSha256\": \"$GOOD_DECOMPOSE_DIGEST\", \"agentId\": \"smoke-decompose\", \"attempt\": 1}"
+printf '%s\n' "$DECOMPOSE_STATE" | jq --argjson capture "$GOOD_CAPTURE" '. + {decompose_capture: $capture}' \
+  > "$PTEST_DIR/.claude/state/active_task_graph.json"
 
 if (cd "$PTEST_DIR" && echo "$GOOD_DECOMPOSE" | env -u PI_CODING_AGENT -u PI_CODING_AGENT_DIR -u CLAUDE_PROJECT_DIR bun "$CLI" helper populate-task-graph >/dev/null 2>&1); then
   pass "populate accepts valid decompose JSON in a non-Git Claude canonical layout"
@@ -287,13 +301,14 @@ mkdir -p "$PPI_DIR/.pi/state" "$PPI_DIR/.claude/plans"
 cp "$PTEST_DIR/.claude/plans/test.md" "$PPI_DIR/.claude/plans/test.md"
 mkdir -p "$PPI_DIR/.claude/specs/test"
 cp "$PTEST_DIR/.claude/specs/test/spec.md" "$PPI_DIR/.claude/specs/test/spec.md"
-cat > "$PPI_DIR/.pi/state/active_task_graph.json" << 'EOF'
+cat > "$PPI_DIR/.pi/state/active_task_graph.json" << EOF
 {
   "current_phase": "decompose",
   "phase_artifacts": {},
   "skipped_phases": [],
   "spec_file": null,
-  "plan_file": null
+  "plan_file": null,
+  "decompose_capture": $GOOD_CAPTURE
 }
 EOF
 
