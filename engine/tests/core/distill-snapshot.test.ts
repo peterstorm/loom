@@ -21,10 +21,17 @@ import {
 } from "../../src/core/distill-snapshot";
 import { DISTILL_AGENT } from "../../src/core/model-profiles";
 
-const implemented: DistillTrialSettlement = { kind: "applied", transition: { kind: "implemented" } };
+const implemented: DistillTrialSettlement = { kind: "applied", transition: { kind: "implemented", receipt: { failureKinds: [] } } };
 const failing = (kind: "retry-required" | "escalation-required", failureKinds: readonly string[]): DistillTrialSettlement =>
   ({ kind: "applied", transition: { kind, receipt: { failureKinds } } });
-const blocked: DistillTrialSettlement = { kind: "applied", transition: { kind: "infrastructure-blocked" } };
+const blocked: DistillTrialSettlement = {
+  kind: "applied",
+  transition: {
+    kind: "infrastructure-blocked",
+    receipt: { failureKinds: ["implementation-observation-unavailable", "environment-fault:transcript-unavailable"] },
+  },
+};
+const AGENT_FAULT = "agent-fault:unsafe-write-path: files_modified[0]: ../outside.ts leaves the repository";
 const ignored: DistillTrialSettlement = { kind: "ignored" };
 const errored: DistillTrialSettlement = { kind: "error" };
 
@@ -51,6 +58,12 @@ describe("distillSettlementOutcome", () => {
 
   it("keeps a changed scope whose semantic failure names no failure kind: a restore needs a reason", () => {
     expect(distillSettlementOutcome(CHANGED, failing("retry-required", []))).toEqual({ restore: KEEP, retention: "discard" });
+  });
+
+  it("neither restores nor lets the snapshot go for an agent fault: its attempt ended before its bytes were read (ADR-0130)", () => {
+    for (const kind of ["retry-required", "escalation-required"] as const) {
+      expect(distillSettlementOutcome(CHANGED, failing(kind, [AGENT_FAULT]))).toEqual({ restore: KEEP, retention: "keep" });
+    }
   });
 
   it("neither restores nor lets the snapshot go for an infrastructure-blocked, ignored or error settlement: none judged the bytes", () => {
@@ -101,7 +114,9 @@ describe("distillSettlementOutcome", () => {
     const applied = fc.constantFrom(implemented, blocked, failing("retry-required", ["proof:regression-tests-failed"]), failing("escalation-required", ["task-byte-scope-violation"]));
     fc.assert(fc.property(fc.array(applied, { maxLength: 6 }), (settlements) => {
       const history = settlements.flatMap((settlement, index) =>
-        settlement.kind === "applied" ? [{ authorityDigest: `digest-${index}`, transition: settlement.transition.kind }] : []);
+        settlement.kind === "applied"
+          ? [{ authorityDigest: `digest-${index}`, transition: settlement.transition.kind, failureKinds: settlement.transition.receipt.failureKinds }]
+          : []);
       const released = history
         .filter((_, index) => distillSettlementOutcome([], settlements[index]!).retention === "discard")
         .map(({ authorityDigest }) => authorityDigest);
@@ -112,14 +127,15 @@ describe("distillSettlementOutcome", () => {
 
 describe("settledDistillSnapshotDigests", () => {
   const history: DistillSnapshotHistory["implementation_attempt_history"] = [
-    { authorityDigest: "a1", transition: "infrastructure-blocked" },
-    { authorityDigest: "b2", transition: "retry-required" },
-    { authorityDigest: "c3", transition: "escalation-required" },
-    { authorityDigest: "c3", transition: "escalation-remediated" },
-    { authorityDigest: "d4", transition: "implemented" },
+    { authorityDigest: "a1", transition: "infrastructure-blocked", failureKinds: ["environment-fault:transcript-unavailable"] },
+    { authorityDigest: "b2", transition: "retry-required", failureKinds: ["proof:regression-tests-failed"] },
+    { authorityDigest: "c3", transition: "escalation-required", failureKinds: ["task-byte-scope-violation"] },
+    { authorityDigest: "c3", transition: "escalation-remediated", failureKinds: ["task-byte-scope-violation"] },
+    { authorityDigest: "d4", transition: "implemented", failureKinds: [] },
+    { authorityDigest: "e5", transition: "retry-required", failureKinds: [AGENT_FAULT] },
   ];
 
-  it("lists each semantically settled attempt once and never an infrastructure-blocked one", () => {
+  it("lists each semantically settled attempt once and never an infrastructure-blocked or agent-fault one", () => {
     expect(settledDistillSnapshotDigests({ agent: DISTILL_AGENT, implementation_attempt_history: history }))
       .toEqual(["b2", "c3", "d4"]);
   });

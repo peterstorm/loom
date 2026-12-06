@@ -9,8 +9,8 @@ import {
   NAMED_SCOPE_VIOLATION_PATHS,
   NO_ENGINE_SKELETONS,
   normalizeImplementationEvidence,
+  settleAttemptFault,
   settleObservedImplementation,
-  settleUnavailableImplementation,
   type EngineSkeletonObservation,
   type TaskLocalByteObservation,
 } from "../../src/core/implementation-application";
@@ -32,6 +32,16 @@ import { authorizeImplementationSpawn, deriveImplementationRetryDisposition } fr
 import type { Task, TaskGraph } from "../../src/types";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence } from "../../src/types";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import { agentFault, environmentFault } from "../../src/core/attempt-fault";
+
+/** An environment fault's settlement with `detail`, as every shell that cannot observe an attempt settles one. */
+const settleEnvironmentFault = (
+  state: TaskGraph,
+  attempt: ImplementationAttemptAuthority,
+  observedAt: Parameters<typeof settleAttemptFault>[2],
+  detail: string,
+  bytes?: TaskLocalByteObservation,
+) => settleAttemptFault(state, attempt, observedAt, environmentFault("transcript-unavailable", detail), bytes);
 
 const digest = (value: string) => value.repeat(64).slice(0, 64);
 const baseline = (path: string, value: string | null) => [{
@@ -609,7 +619,7 @@ describe("exact transition application", () => {
       repositoryChangedPaths: ["foreign.ts", "sibling.ts"],
       siblingOwnedPaths: ["sibling.ts"],
     });
-    const result = settleUnavailableImplementation(
+    const result = settleEnvironmentFault(
       graph(pendingTask(attempt)),
       attempt,
       "2026-08-24T00:03:30.000Z" as never,
@@ -634,7 +644,7 @@ describe("exact transition application", () => {
       test_evidence: "historical pass",
       files_modified: ["src/a.ts"],
     }));
-    const result = settleUnavailableImplementation(
+    const result = settleEnvironmentFault(
       initial,
       attempt,
       "2026-08-24T00:04:00.000Z" as never,
@@ -686,7 +696,7 @@ describe("exact transition application", () => {
     const old = authority(1, "old-result");
     const replacement = authority(1, "new-reservation");
     const initial = graph(pendingTask(replacement));
-    const result = settleUnavailableImplementation(
+    const result = settleEnvironmentFault(
       initial,
       old,
       "2026-08-24T00:05:00.000Z" as never,
@@ -761,7 +771,7 @@ describe("exact transition application", () => {
 
   it("names each infrastructure failure's own reason, so a blocked settlement explains itself", () => {
     const attempt = authority(1, "infrastructure-distinct-reasons");
-    const result = expectApplied(settleUnavailableImplementation(
+    const result = expectApplied(settleEnvironmentFault(
       graph(pendingTask(attempt)),
       attempt,
       "2026-08-24T00:03:59.000Z" as never,
@@ -770,7 +780,7 @@ describe("exact transition application", () => {
     ));
     const description = describeSettlement(result.transition);
     expect(description).toMatch(
-      /^infrastructure-blocked: implementation-observation-unavailable \(Claude JSONL transcript record 16\.message\.role must be user or assistant\), task-byte-scope-unavailable \(.+\)$/,
+      /^infrastructure-blocked: implementation-observation-unavailable \(transcript-unavailable: Claude JSONL transcript record 16\.message\.role must be user or assistant\), task-byte-scope-unavailable \(.+\); environment block 1 of 3 on semantic attempt 1$/,
     );
     expect(result.state.tasks[0]?.failure_reason).toBe(description);
   });
@@ -778,7 +788,7 @@ describe("exact transition application", () => {
   it("property: an infrastructure description bounds every reason it names", () => {
     fc.assert(fc.property(fc.string({ minLength: 1, maxLength: 5_000 }).filter((reason) => reason.trim() !== ""), (reason) => {
       const attempt = authority(1, "infrastructure-bounded-reason");
-      const result = expectApplied(settleUnavailableImplementation(
+      const result = expectApplied(settleEnvironmentFault(
         graph(pendingTask(attempt)),
         attempt,
         "2026-08-24T00:03:59.500Z" as never,
@@ -787,7 +797,7 @@ describe("exact transition application", () => {
       const description = describeSettlement(result.transition);
       expect(description.startsWith("infrastructure-blocked: implementation-observation-unavailable (")).toBe(true);
       expect(description.length).toBeLessThanOrEqual(
-        "infrastructure-blocked: ".length + 2 * (INFRASTRUCTURE_REASON_LIMIT + 64),
+        "infrastructure-blocked: ".length + 2 * (INFRASTRUCTURE_REASON_LIMIT + 64) + "; environment block 1 of 3 on semantic attempt 1".length,
       );
     }), { numRuns: 50 });
   });
@@ -805,22 +815,24 @@ describe("exact transition application", () => {
     expect(describeSettlement(implemented.transition)).toBe("implemented");
 
     const blocked = authority(1, "infrastructure-description");
-    const infrastructure = expectApplied(settleUnavailableImplementation(
+    const infrastructure = expectApplied(settleEnvironmentFault(
       graph(pendingTask(blocked)),
       blocked,
       "2026-08-24T00:03:58.000Z" as never,
       "transcript unreadable",
     ));
-    // The default byte-scope reason repeats the observation's, so it is named once.
-    expect(describeSettlement(infrastructure.transition))
-      .toBe("infrastructure-blocked: implementation-observation-unavailable (transcript unreadable), task-byte-scope-unavailable");
+    // The default byte-scope fault repeats the observation's, so it is named once.
+    expect(describeSettlement(infrastructure.transition)).toBe(
+      "infrastructure-blocked: implementation-observation-unavailable (transcript-unavailable: transcript unreadable), " +
+      "task-byte-scope-unavailable; environment block 1 of 3 on semantic attempt 1",
+    );
     expect(infrastructure.state.tasks[0]?.failure_reason).toBe(describeSettlement(infrastructure.transition));
   });
 
   it("property: infrastructure receipts never consume a semantic attempt", () => {
     fc.assert(fc.property(fc.constantFrom(1 as const, 2 as const), (semanticAttempt) => {
       const attempt = authority(semanticAttempt, `infra-property-${semanticAttempt}`);
-      const result = settleUnavailableImplementation(
+      const result = settleEnvironmentFault(
         graph(pendingTask(attempt)),
         attempt,
         `2026-08-24T00:07:0${semanticAttempt}.000Z` as never,
@@ -832,6 +844,82 @@ describe("exact transition application", () => {
         expect(result.transition.receipt.consumesSemanticAttempt).toBe(false);
       }
     }));
+  });
+});
+
+describe("attempt faults (ADR-0130)", () => {
+  const PROTOCOL_2 = { implementation_retry_protocol: 2, implementation_retry_history_start: 0 } as const;
+
+  it("an agent fault consumes semantic attempt 1, keeps the stored Proof and evidence, and owes revalidation", () => {
+    const attempt = authority(1, "agent-fault-attempt-1");
+    const initial = graph(pendingTask(attempt, {
+      test_result: { verdict: "trusted-pass" },
+      test_evidence: "historical pass",
+      files_modified: ["src/a.ts"],
+    }));
+    const fault = agentFault("unsafe-write-path", "transcript files_modified[0]: ../outside.ts leaves the repository");
+    const result = expectApplied(settleAttemptFault(initial, attempt, "2026-08-24T00:08:00.000Z" as never, fault));
+    expect(result.transition).toMatchObject({ kind: "retry-required", basis: "agent-fault", fault });
+    expect(result.transition.receipt).toMatchObject({
+      transition: "retry-required",
+      consumesSemanticAttempt: true,
+      failureKinds: [`agent-fault:unsafe-write-path: ${fault.detail}`],
+    });
+    expect(describeSettlement(result.transition))
+      .toBe(`retry-required: agent-fault (unsafe-write-path: ${fault.detail})`);
+    expect(result.state.tasks[0]).toMatchObject({
+      status: "pending",
+      proof: initial.tasks[0]!.proof,
+      revalidation_required: true,
+      retry_count: 1,
+      test_result: { verdict: "trusted-pass" },
+      test_evidence: "historical pass",
+      files_modified: ["src/a.ts"],
+      failure_reason: describeSettlement(result.transition),
+    });
+    expect(result.state.executing_tasks).toEqual([]);
+  });
+
+  it("an agent fault on semantic attempt 2 escalates on the lineage machine", () => {
+    const first = authority(1, "agent-fault-lineage-1");
+    const fault = agentFault("malformed-tool-call", "messages[3].content[0].arguments must be an object");
+    const retried = expectApplied(settleAttemptFault(graph(pendingTask(first, PROTOCOL_2)), first, "2026-08-24T00:09:00.000Z" as never, fault));
+    const second = authority(2, "agent-fault-lineage-2");
+    const reserved: TaskGraph = {
+      ...retried.state,
+      executing_tasks: ["T1"],
+      tasks: retried.state.tasks.map((task) => ({ ...task, active_implementation_attempt: second, reserved_at: second.reservedAt })),
+    };
+    const escalated = expectApplied(settleAttemptFault(reserved, second, "2026-08-24T00:10:00.000Z" as never, fault));
+    expect(escalated.transition).toMatchObject({ kind: "escalation-required", basis: "agent-fault" });
+    expect(deriveImplementationRetryDisposition(escalated.state.tasks[0]!, undefined))
+      .toMatchObject({ kind: "escalated", cause: "semantic-attempts-exhausted" });
+  });
+
+  it("an environment fault's third consecutive block reaches the cap and the description says the Task escalated", () => {
+    let state = graph(pendingTask(authority(1, "cap-0"), PROTOCOL_2));
+    const fault = environmentFault("evidence-ledger-unreadable", "ledger line 4 is corrupt");
+    const descriptions: string[] = [];
+    for (const index of [0, 1, 2]) {
+      const attempt = authority(1, `cap-${index}`);
+      const reserved: TaskGraph = {
+        ...state,
+        executing_tasks: ["T1"],
+        tasks: state.tasks.map((task) => ({ ...task, active_implementation_attempt: attempt, reserved_at: attempt.reservedAt })),
+      };
+      const applied = expectApplied(settleAttemptFault(reserved, attempt, `2026-08-24T00:1${index}:30.000Z` as never, fault));
+      descriptions.push(describeSettlement(applied.transition));
+      state = applied.state;
+    }
+    expect(descriptions[0]).toContain("environment block 1 of 3 on semantic attempt 1");
+    expect(descriptions[1]).toContain("environment block 2 of 3 on semantic attempt 1");
+    expect(descriptions[2]).toMatch(/environment block 3 of 3 on semantic attempt 1: the Environment Block Cap is reached and the Task is escalated at terminal receipt /);
+    const disposition = deriveImplementationRetryDisposition(state.tasks[0]!, undefined);
+    expect(disposition).toMatchObject({ kind: "escalated", cause: "environment-blocks-exhausted" });
+    expect(authorizeImplementationSpawn(state.tasks[0]!, "implement T1", undefined)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("reached the Environment Block Cap (3 consecutive environment blocks on one semantic attempt)"),
+    });
   });
 });
 

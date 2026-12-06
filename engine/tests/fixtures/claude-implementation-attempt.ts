@@ -142,6 +142,23 @@ async function registerArmedT1(
   return authority;
 }
 
+/**
+ * Registers T1 again in an armed repository whose last attempt settled, as
+ * the next PreToolUse dispatch does, returning the new authority and the
+ * sidecar observation its SubagentStop carries.
+ */
+export async function rearmClaudeImplementation(
+  armed: ArmedClaudeImplementation,
+): Promise<Readonly<{ authority: ImplementationAttemptAuthority; observation: ImplementationAuthorityObservation }>> {
+  const registered = await registerTaskExecutionBatch([{
+    kind: "implementation", prompt: "Task ID: T1", description: "change the artifact",
+  }], "parallel", noAgentsNow(), armed.root);
+  if (registered.kind !== "registered") throw new Error(registered.message);
+  const [authority] = registered.authorities;
+  if (authority === undefined) throw new Error("registration minted no implementation attempt authority");
+  return { authority, observation: sidecarObservation(armed.sessionId, armed.agentId, armed.statePath, authority) };
+}
+
 /** Runs `dispose` after a failed setup step and rethrows the step's error;
  *  a cleanup that fails too is reported beside it, never instead of it. */
 function disposeAndRethrow(error: unknown, dispose: () => void): never {

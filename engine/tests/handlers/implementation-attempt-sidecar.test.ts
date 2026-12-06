@@ -497,7 +497,7 @@ describe("Claude implementation authority sidecar", () => {
       message: expect.stringContaining("no resolvable transcript path"),
     });
     expect(result).toMatchObject({
-      message: expect.stringContaining("exact non-consuming infrastructure Oracle receipt"),
+      message: expect.stringContaining("environment block 1 of 3 on semantic attempt 1. T1 may be dispatched again"),
     });
     const stored = fixture.read();
     expect(stored.executing_tasks).toEqual([]);
@@ -561,7 +561,7 @@ describe("Claude implementation authority sidecar", () => {
 
     expect(result).toMatchObject({
       kind: "error",
-      message: expect.stringContaining("exact non-consuming infrastructure Oracle receipt"),
+      message: expect.stringContaining("environment block 1 of 3 on semantic attempt 1. T1 may be dispatched again"),
     });
     const stored = JSON.parse(readFileSync(statePath, "utf8")) as TaskGraph;
     expect(stored.executing_tasks).toEqual([]);
@@ -594,7 +594,7 @@ describe("Claude implementation authority sidecar", () => {
     );
     expect(result).toMatchObject({
       kind: "error",
-      message: expect.stringContaining("exact non-consuming infrastructure Oracle receipt"),
+      message: expect.stringContaining("environment block 1 of 3 on semantic attempt 1. T1 may be dispatched again"),
     });
     expect(stored.tasks[0]).toMatchObject({
       status: "pending",

@@ -38,6 +38,14 @@ import {
 import { sha256Hex } from "./digest";
 import { reclaimFailureKinds, type ReclaimReason } from "./reclaim-reason";
 import {
+  agentFaultFailureKind,
+  environmentFaultFailureKind,
+  parseAttemptFault,
+  type AgentFault,
+  type EnvironmentFault,
+} from "./attempt-fault";
+import { environmentBlockStanding, type EnvironmentBlockStanding } from "./environment-block-cap";
+import {
   UNKNOWN_SCHEME_BASELINE,
   type ArtifactBaseline,
   type ArtifactBaselineEntry,
@@ -390,13 +398,13 @@ type MintedByteScope = Readonly<{ [TASK_BYTE_SCOPE_OUTCOME]: true }>;
  * What the engine observed of one attempt's bytes against the Task's allowed
  * scope (the current `attempt_artifact_baseline`, declared plus previously
  * attributed): every changed path inside it, the paths written outside it, or
- * no trustworthy observation at all. It is never persisted: the shell mints it
- * in process from the attempt's byte observation, through `observedByteScope`
- * or `unavailableByteScope` alone, and the oracle settles it as given. The
- * brand carries what those constructors hold: out-of-scope paths sorted and
- * each named once, and an unavailable reason non-blank and at most
- * `MAX_REASON_LENGTH` characters, so the receipt and the failure message
- * cannot differ by call site.
+ * no trustworthy observation at all, with the environment fault that prevented
+ * it (ADR-0130). It is never persisted: the shell mints it in process from the
+ * attempt's byte observation, through `observedByteScope` or
+ * `unavailableByteScope` alone, and the oracle settles it as given. The brand
+ * carries what those constructors hold: out-of-scope paths sorted and each
+ * named once, so the receipt and the failure message cannot differ by call
+ * site.
  */
 export type TaskByteScopeOutcome = AcceptedByteScope | OutOfScopeByteScope | UnavailableByteScope;
 
@@ -406,10 +414,8 @@ type AcceptedByteScope = Readonly<{ kind: "accepted" }> & MintedByteScope;
 /** The byte-scope outcome of an attempt that wrote outside its scope: those paths, sorted, each once. */
 type OutOfScopeByteScope = Readonly<{ kind: "out-of-scope-writes"; paths: readonly [ReviewPath, ...ReviewPath[]] }> & MintedByteScope;
 
-/** The byte-scope outcome of an attempt whose bytes could not be observed. */
-export type UnavailableByteScope = Readonly<{ kind: "observation-unavailable"; reason: string }> & MintedByteScope;
-
-const DEFAULT_UNAVAILABLE_REASON = "Task-local byte observation is unavailable";
+/** The byte-scope outcome of an attempt whose bytes could not be observed, and the environment fault why. */
+export type UnavailableByteScope = Readonly<{ kind: "observation-unavailable"; fault: EnvironmentFault }> & MintedByteScope;
 
 /**
  * The byte-scope outcome of an observed attempt: `accepted` when nothing was
@@ -425,18 +431,10 @@ export function observedByteScope(outside: readonly ReviewPath[]): TaskByteScope
   ) as AcceptedByteScope | OutOfScopeByteScope;
 }
 
-/**
- * The byte-scope outcome of an attempt whose bytes could not be observed. The
- * reason is the text trimmed, or a default when it is blank, cut to at most
- * `MAX_REASON_LENGTH` characters.
- */
-export function unavailableByteScope(reason: string): UnavailableByteScope {
-  const trimmed = reason.trim();
-  // The brand's minting point: the reason is non-blank and bounded by construction.
-  return freeze({
-    kind: "observation-unavailable",
-    reason: (trimmed === "" ? DEFAULT_UNAVAILABLE_REASON : trimmed).slice(0, MAX_REASON_LENGTH),
-  }) as UnavailableByteScope;
+/** The byte-scope outcome of an attempt whose bytes the environment `fault` kept from being observed. */
+export function unavailableByteScope(fault: EnvironmentFault): UnavailableByteScope {
+  // The brand's minting point: the fault's detail is non-blank and bounded by its constructor.
+  return freeze({ kind: "observation-unavailable", fault }) as UnavailableByteScope;
 }
 
 /** A semantic failure: the attempt wrote outside the Task's allowed scope. */
@@ -445,10 +443,10 @@ export type TaskByteScopeViolation = Readonly<{
   paths: readonly [ReviewPath, ...ReviewPath[]];
 }>;
 
-/** An infrastructure failure: the attempt's bytes could not be observed. */
+/** An infrastructure failure: the attempt's bytes could not be observed, and the environment fault why. */
 export type TaskByteScopeUnavailable = Readonly<{
   kind: "task-byte-scope-unavailable";
-  reason: string;
+  fault: EnvironmentFault;
 }>;
 
 function nonEmptyValues<T>(values: readonly T[]): readonly [T, ...T[]] | null {
@@ -468,7 +466,14 @@ export type ImplementationObservation =
       schemaVersion: 1;
       kind: "implementation-observation-unavailable";
       observedAt: IsoInstant;
-      failure: Readonly<{ kind: "observation-unavailable"; message: string }>;
+      failure: Readonly<{ kind: "observation-unavailable"; fault: EnvironmentFault }>;
+    }>
+  /** The agent's own fault ended the attempt before any evidence was observed (ADR-0130). */
+  | Readonly<{
+      schemaVersion: 1;
+      kind: "implementation-agent-fault";
+      observedAt: IsoInstant;
+      fault: AgentFault;
     }>;
 
 function parseObservedImplementation(raw: UnknownRecord): Parsed<ImplementationObservation> {
@@ -500,14 +505,14 @@ function parseUnavailableImplementation(raw: UnknownRecord): Parsed<Implementati
   const record = exactRecord(raw, ["schemaVersion", "kind", "observedAt", "failure"], "implementationObservation");
   if (!record.ok) return record;
   const observedAt = parseIsoInstant(record.value.observedAt, "implementationObservation.observedAt");
-  const failureRecord = exactRecord(record.value.failure, ["kind", "message"], "implementationObservation.failure");
-  const reason = failureRecord.ok
-    ? parseBoundedReason(failureRecord.value.message, "implementationObservation.failure.message")
-    : failureRecord;
+  const failureRecord = exactRecord(record.value.failure, ["kind", "fault"], "implementationObservation.failure");
+  const fault = failureRecord.ok
+    ? parseAttemptFault(failureRecord.value.fault, "implementationObservation.failure.fault")
+    : null;
   const errors = [
     ...(observedAt.ok ? [] : observedAt.error.errors),
     ...(failureRecord.ok ? [] : failureRecord.error.errors),
-    ...(reason.ok ? [] : reason.error.errors),
+    ...(fault === null || fault.ok ? [] : fault.errors),
   ];
   if (record.value.schemaVersion !== 1 || record.value.kind !== "implementation-observation-unavailable") {
     errors.push("implementationObservation must have schemaVersion 1 and a recognized kind");
@@ -515,13 +520,36 @@ function parseUnavailableImplementation(raw: UnknownRecord): Parsed<Implementati
   if (failureRecord.ok && failureRecord.value.kind !== "observation-unavailable") {
     errors.push("implementationObservation.failure.kind must equal observation-unavailable");
   }
-  return errors.length === 0 && observedAt.ok && failureRecord.ok && reason.ok
+  const environment = fault?.ok === true && fault.value.party === "environment" ? fault.value : null;
+  if (fault?.ok === true && environment === null) {
+    errors.push("implementationObservation.failure.fault must be an environment fault; an agent fault is its own observation");
+  }
+  return errors.length === 0 && observedAt.ok && environment !== null
     ? success(freeze({
         schemaVersion: 1,
         kind: "implementation-observation-unavailable",
         observedAt: observedAt.value,
-        failure: freeze({ kind: "observation-unavailable", message: reason.value }),
+        failure: freeze({ kind: "observation-unavailable", fault: environment }),
       }))
+    : failure(errors);
+}
+
+function parseAgentFaultImplementation(raw: UnknownRecord): Parsed<ImplementationObservation> {
+  const record = exactRecord(raw, ["schemaVersion", "kind", "observedAt", "fault"], "implementationObservation");
+  if (!record.ok) return record;
+  const observedAt = parseIsoInstant(record.value.observedAt, "implementationObservation.observedAt");
+  const fault = parseAttemptFault(record.value.fault, "implementationObservation.fault");
+  const errors = [
+    ...(observedAt.ok ? [] : observedAt.error.errors),
+    ...(fault.ok ? [] : fault.errors),
+  ];
+  if (record.value.schemaVersion !== 1) errors.push("implementationObservation.schemaVersion must equal 1");
+  const agent = fault.ok && fault.value.party === "agent" ? fault.value : null;
+  if (fault.ok && agent === null) {
+    errors.push("implementationObservation.fault must be an agent fault; an environment fault is an unavailable observation");
+  }
+  return errors.length === 0 && observedAt.ok && agent !== null
+    ? success(freeze({ schemaVersion: 1, kind: "implementation-agent-fault", observedAt: observedAt.value, fault: agent }))
     : failure(errors);
 }
 
@@ -529,8 +557,9 @@ function parseUnavailableImplementation(raw: UnknownRecord): Parsed<Implementati
 export function parseImplementationObservation(raw: unknown): Parsed<ImplementationObservation> {
   return total(() => {
     if (!isPlainRecord(raw)) return failure(["implementationObservation must be a plain object"]);
-    return raw.kind === "implementation-observed"
-      ? parseObservedImplementation(raw)
+    if (raw.kind === "implementation-observed") return parseObservedImplementation(raw);
+    return raw.kind === "implementation-agent-fault"
+      ? parseAgentFaultImplementation(raw)
       : parseUnavailableImplementation(raw);
   });
 }
@@ -795,7 +824,18 @@ export type ImplementationCompletionFailure =
 
 export type ImplementationInfrastructureFailure =
   | TaskByteScopeUnavailable
-  | Readonly<{ kind: "implementation-observation-unavailable"; message: string }>;
+  | Readonly<{ kind: "implementation-observation-unavailable"; fault: EnvironmentFault }>;
+
+type JudgedFailures = readonly [ImplementationCompletionFailure, ...ImplementationCompletionFailure[]];
+
+/**
+ * A semantic settlement on what it judged (`basis`): the Proof over observed
+ * evidence with the failures it found, or the agent's own fault (ADR-0130),
+ * which ended the attempt before any evidence existed to judge.
+ */
+type SemanticSettlement<Kind extends "retry-required" | "escalation-required", Receipt, Extra> =
+  | (Readonly<{ kind: Kind; basis: "judged"; proof: FailedTaskProof | SatisfiedTaskProof; failures: JudgedFailures; receipt: Receipt }> & Extra)
+  | (Readonly<{ kind: Kind; basis: "agent-fault"; fault: AgentFault; receipt: Receipt }> & Extra);
 
 export type ImplementationCompletionTransition =
   | Readonly<{
@@ -803,23 +843,14 @@ export type ImplementationCompletionTransition =
       proof: SatisfiedTaskProof;
       receipt: ImplementedSettlementReceipt;
     }>
-  | Readonly<{
-      kind: "retry-required";
-      attempt: 2;
-      proof: FailedTaskProof | SatisfiedTaskProof;
-      failures: readonly [ImplementationCompletionFailure, ...ImplementationCompletionFailure[]];
-      receipt: RetryRequiredSettlementReceipt;
-    }>
-  | Readonly<{
-      kind: "escalation-required";
-      proof: FailedTaskProof | SatisfiedTaskProof;
-      failures: readonly [ImplementationCompletionFailure, ...ImplementationCompletionFailure[]];
-      receipt: EscalationRequiredSettlementReceipt;
-    }>
+  | SemanticSettlement<"retry-required", RetryRequiredSettlementReceipt, Readonly<{ attempt: 2 }>>
+  | SemanticSettlement<"escalation-required", EscalationRequiredSettlementReceipt, unknown>
   | Readonly<{
       kind: "infrastructure-blocked";
       failures: readonly [ImplementationInfrastructureFailure, ...ImplementationInfrastructureFailure[]];
       receipt: InfrastructureBlockedSettlementReceipt;
+      /** The semantic attempt's standing against the Environment Block Cap once this block is counted (ADR-0130). */
+      environmentBlocks: EnvironmentBlockStanding;
     }>
   | Readonly<{ kind: "ignored"; reason: "stale" | "duplicate" | "already-completed" }>;
 
@@ -996,30 +1027,35 @@ export function proofFailureKind(failure: ProofFailure): string {
     .exhaustive();
 }
 
+/** What a semantic settlement judged, before the attempt ordinal picks retry or escalation. */
+type SemanticBasis =
+  | Readonly<{ basis: "judged"; proof: FailedTaskProof | SatisfiedTaskProof; failures: JudgedFailures }>
+  | Readonly<{ basis: "agent-fault"; fault: AgentFault }>;
+
+function semanticFailureKinds(judged: SemanticBasis): readonly string[] {
+  return judged.basis === "agent-fault"
+    ? [agentFaultFailureKind(judged.fault)]
+    : judged.failures.map((failure) =>
+      failure.kind === "proof-obligation-failure" ? proofFailureKind(failure.failure) : failure.kind);
+}
+
+/** One semantic settlement: attempt 1 is owed a retry, attempt 2 escalates. Both consume the attempt. */
 function semanticTransition(
   authority: ImplementationAttemptAuthority,
   observedAt: IsoInstant,
-  proof: FailedTaskProof | SatisfiedTaskProof,
-  failures: readonly [ImplementationCompletionFailure, ...ImplementationCompletionFailure[]],
+  judged: SemanticBasis,
 ): ImplementationCompletionTransition {
-  const failureKinds = failures.map((failure) =>
-    failure.kind === "proof-obligation-failure" ? proofFailureKind(failure.failure) : failure.kind);
-  if (authority.semanticAttempt === 1) {
-    return freeze({
-      kind: "retry-required",
-      attempt: 2,
-      proof,
-      failures,
-      receipt: makeReceipt(authority, observedAt, "retry-required", failureKinds),
-    });
-  }
-  return freeze({
-    kind: "escalation-required",
-    proof,
-    failures,
-    receipt: makeReceipt(authority, observedAt, "escalation-required", failureKinds),
-  });
+  const failureKinds = semanticFailureKinds(judged);
+  return authority.semanticAttempt === 1
+    ? freeze({ kind: "retry-required", attempt: 2, ...judged,
+        receipt: makeReceipt(authority, observedAt, "retry-required", failureKinds) })
+    : freeze({ kind: "escalation-required", ...judged,
+        receipt: makeReceipt(authority, observedAt, "escalation-required", failureKinds) });
 }
+
+/** The receipt failure kinds of an infrastructure block: each failure's kind and the environment fault behind it. */
+const infrastructureFailureKinds = (failures: readonly ImplementationInfrastructureFailure[]): readonly string[] =>
+  failures.flatMap((failure) => [failure.kind, environmentFaultFailureKind(failure.fault.kind)]);
 
 /**
  * Pure Implementation Completion Oracle. The current authority comes from the
@@ -1067,24 +1103,33 @@ export function settleImplementationAttempt(
     return completionOk(freeze({ kind: "ignored", reason: "stale" }));
   }
 
+  // The agent's own fault decides the attempt first (ADR-0130): it ended the
+  // attempt before any evidence existed, so the bytes were never observed and
+  // their unavailability is its consequence, not an environment block.
+  if (observation.value.kind === "implementation-agent-fault") {
+    return completionOk(semanticTransition(current.value, observation.value.observedAt,
+      freeze({ basis: "agent-fault", fault: observation.value.fault })));
+  }
   const infrastructureFailures: ImplementationInfrastructureFailure[] = [
     ...(observation.value.kind === "implementation-observation-unavailable"
       ? [freeze({
           kind: "implementation-observation-unavailable" as const,
-          message: observation.value.failure.message,
+          fault: observation.value.failure.fault,
         })]
       : []),
     ...(byteScope.kind === "observation-unavailable"
-      ? [freeze({ kind: "task-byte-scope-unavailable" as const, reason: byteScope.reason })]
+      ? [freeze({ kind: "task-byte-scope-unavailable" as const, fault: byteScope.fault })]
       : []),
   ];
   const nonEmptyInfrastructure = nonEmptyValues(infrastructureFailures);
   if (nonEmptyInfrastructure !== null) {
-    const failureKinds = nonEmptyInfrastructure.map((failure) => failure.kind);
+    const receipt = makeReceipt(current.value, observation.value.observedAt, "infrastructure-blocked",
+      infrastructureFailureKinds(nonEmptyInfrastructure));
     return completionOk(freeze({
       kind: "infrastructure-blocked",
       failures: nonEmptyInfrastructure,
-      receipt: makeReceipt(current.value, observation.value.observedAt, "infrastructure-blocked", failureKinds),
+      receipt,
+      environmentBlocks: environmentBlockStanding([...history.value, receipt]),
     }));
   }
 
@@ -1106,7 +1151,8 @@ export function settleImplementationAttempt(
   ];
   const nonEmptySemantic = nonEmptyValues(semanticFailures);
   if (nonEmptySemantic !== null) {
-    return completionOk(semanticTransition(current.value, observation.value.observedAt, proof, nonEmptySemantic));
+    return completionOk(semanticTransition(current.value, observation.value.observedAt,
+      freeze({ basis: "judged", proof, failures: nonEmptySemantic })));
   }
   if (proof.state !== "satisfied") {
     return completionError({ kind: "invalid-task", errors: ["implementation success lacked a satisfied Proof"] });

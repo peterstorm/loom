@@ -2,7 +2,9 @@
 
 ## Status
 Accepted (2026-12-03). Closes loom#301 and loom#227. Amends ADR-0115 and ADR-0121: it replaces the reclaim rule
-their recovery steps relied on, and they now point here.
+their recovery steps relied on, and they now point here. Amended by ADR-0130: a reclaim receipt also records
+`environment-fault:reservation-reclaimed` and counts toward the Environment Block Cap, and a reclaim that reaches
+the cap escalates its Task instead of installing a replacement attempt.
 
 ## Context
 An implementation reservation is committed at spawn admission, before its agent exists, and released by that

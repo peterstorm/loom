@@ -26,6 +26,7 @@ import {
   derivePendingTaskProof,
 } from "../../src/core/proof-obligations";
 import { compareStrings } from "../../src/core/ordering";
+import { ENVIRONMENT_BLOCK_CAP } from "../../src/core/environment-block-cap";
 import type { ExportBinding } from "../../src/core/skeleton/types";
 import { value } from "../fixtures/parse-result";
 import { binding } from "../fixtures/skeleton-builders";
@@ -76,7 +77,10 @@ function unavailable(observedAt: string) {
     schemaVersion: 1,
     kind: "implementation-observation-unavailable",
     observedAt,
-    failure: { kind: "observation-unavailable", message: "temporary transport failure" },
+    failure: {
+      kind: "observation-unavailable",
+      fault: { party: "environment", kind: "agent-process-failed", detail: "temporary transport failure" },
+    },
   };
 }
 
@@ -480,9 +484,9 @@ describe("bounded implementation retry admission", () => {
       .toMatchObject({ kind: "escalated", receiptId: escalation.receiptId });
   });
 
-  it("infrastructure receipts never consume the semantic attempt budget", () => {
+  it("infrastructure receipts below the Environment Block Cap never consume the semantic attempt budget", () => {
     fc.assert(fc.property(
-      fc.uniqueArray(fc.uuid(), { maxLength: 20 }),
+      fc.uniqueArray(fc.uuid(), { maxLength: ENVIRONMENT_BLOCK_CAP - 1 }),
       (reservationIds) => {
         const infrastructure = reservationIds.map((reservationId, index) => {
           const attempt = authority(1, reservationId, 10 + index);
@@ -501,9 +505,29 @@ describe("bounded implementation retry admission", () => {
     ));
   });
 
-  it("preserves semantic attempt 2 across one or many infrastructure failures", () => {
+  it("escalates the consecutive environment block that reaches the cap, on either semantic attempt (ADR-0130)", () => {
+    for (const semanticAttempt of [1, 2] as const) {
+      const retry = retryReceipt();
+      const prefix = semanticAttempt === 1 ? [] : [retry];
+      const blocks = Array.from({ length: ENVIRONMENT_BLOCK_CAP }, (_, index) => settle(
+        authority(semanticAttempt, `cap-${semanticAttempt}-${index}`, 30 + index),
+        prefix,
+        unavailable(`2026-09-01T00:06:${String(index).padStart(2, "0")}.000Z`),
+      ));
+      const capping = blocks[ENVIRONMENT_BLOCK_CAP - 1]!;
+      expect(deriveImplementationRetryDisposition(retryTask([...prefix, ...blocks]), undefined)).toMatchObject({
+        kind: "escalated",
+        cause: "environment-blocks-exhausted",
+        receiptId: capping.receiptId,
+      });
+      expect(deriveImplementationRetryDisposition(retryTask([...prefix, ...blocks.slice(0, -1)]), undefined))
+        .toMatchObject({ kind: semanticAttempt === 1 ? "initial" : "retry", semanticAttempt });
+    }
+  });
+
+  it("preserves semantic attempt 2 across infrastructure failures below the Environment Block Cap", () => {
     fc.assert(fc.property(
-      fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: 20 }),
+      fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: ENVIRONMENT_BLOCK_CAP - 1 }),
       (reservationIds) => {
         const retry = retryReceipt();
         const infrastructure = reservationIds.map((reservationId, index) => settle(

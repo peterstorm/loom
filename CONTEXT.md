@@ -102,6 +102,14 @@ _Avoid_: Agent run, retry (that is a transition between attempts), subagent resu
 The engine's single decision on one piece of submitted work (an Implementation Attempt, a spec-check, a captured review), recording exactly one outcome in one atomic transition. Late or duplicate evidence settles nothing.
 _Avoid_: Completion (alone), result handling, post-processing
 
+**Attempt Fault**:
+Why an **Implementation Attempt** could not be settled on observed evidence, typed by who caused it (ADR-0130). An agent fault (an unsafe write path, a malformed tool call) is the agent's own defect: it consumes the semantic attempt, and the retry names it. An environment fault (an unreadable transcript, a Git failure, a reclaimed reservation) settles `infrastructure-blocked` and counts toward the **Environment Block Cap**. One table classifies every kind; there is no default.
+_Avoid_: Infrastructure failure (for an agent's own defect), error, unavailable reason
+
+**Environment Block Cap**:
+The number of consecutive environment-fault blocks one semantic attempt may take before its Task escalates: 3 (ADR-0130). The count is derived from the receipts, never stored; a success, a semantic failure or a remediation starts it again, and a block minted before ADR-0130 counts nothing. The block that reaches the cap is the terminal escalation's receipt, retired only by `helper orchestration remediate`.
+_Avoid_: Retry limit, infrastructure budget, block counter
+
 **Evidence Ledger**:
 A session's append-only record of facts the engine minted from observed tool calls: file writes, test runs with their parsed reports, sandbox runs. An Agent's own account of what it did is never a ledger fact.
 _Avoid_: Log, transcript, audit trail

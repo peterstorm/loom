@@ -24,6 +24,7 @@ import type { TaskGraph, TaskTestResult } from "../../../src/types";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
+import { environmentFault } from "../../../src/core/attempt-fault";
 
 // The settlement root the fake repository ports answer; nothing reads it.
 const ROOT = fakeResolvedBase("/fixture");
@@ -259,12 +260,18 @@ describe("shared exact implementation settlement shell", () => {
       repository: {
         root: ROOT,
         authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
-        observeTaskLocal: () => unavailableTaskLocalByteObservation("HEAD drift"),
+        observeTaskLocal: () => unavailableTaskLocalByteObservation(environmentFault("byte-observation-unavailable", "HEAD drift")),
       },
     };
     const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), unavailablePorts);
-    expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
+    expect(settled.application).toMatchObject({
+      kind: "applied",
+      transition: { kind: "infrastructure-blocked", environmentBlocks: { kind: "below-cap", blocks: 1 } },
+    });
     expect(settled.infrastructureReason).toContain("HEAD drift");
+    if (settled.application.kind === "applied") {
+      expect(settled.application.transition.receipt.failureKinds).toContain("environment-fault:byte-observation-unavailable");
+    }
   });
 
   it.each(TRANSPORTS)("archives thrown %s task-local observation failures as infrastructure", (transport) => {

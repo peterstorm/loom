@@ -11,8 +11,8 @@ import {
 import { isDistillTask } from "../../core/distill-task";
 import {
   redThenGreenDuty,
+  settleAttemptFault,
   settleObservedImplementation,
-  settleUnavailableImplementation,
   type ImplementationSettlementApplicationResult,
   type IncomingImplementationEvidence,
   type NewTestEvidence,
@@ -24,6 +24,7 @@ import type {
   IsoInstant,
 } from "../../core/implementation-completion";
 import type { NonEmpty } from "../../core/orchestration-contract";
+import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
 import { owedTestFilesPass, type ProofEvaluationPolicy } from "../../core/proof-obligations";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestration/distill-snapshot";
 import type { NewTestRunEvidence } from "../../core/new-test-observation";
@@ -144,34 +145,32 @@ function currentWaveSiblingOwnedPaths(
   );
 }
 
+/** The `infrastructure-blocked` settlement of an observation the environment `fault` withheld (ADR-0130). */
 function unavailable(
   state: TaskGraph,
   facts: ExactImplementationTransportFacts,
-  reason: string,
+  fault: EnvironmentFault,
   bytes?: TaskLocalByteObservation,
 ): ExactImplementationSettlement {
   return Object.freeze({
-    application: settleUnavailableImplementation(
-      state,
-      facts.authority,
-      facts.observedAt,
-      reason,
-      bytes,
-    ),
-    infrastructureReason: reason,
+    application: settleAttemptFault(state, facts.authority, facts.observedAt, fault, bytes),
+    infrastructureReason: fault.detail,
   });
 }
 
 /** One ledger judgment for one settlement (I6, or test-files-pass): nothing
- *  owed, the judge's verdict, or why the ledger could not be judged (an
- *  infrastructure reason). */
+ *  owed, the judge's verdict, or the environment fault that kept the ledger
+ *  from being judged. */
 type LedgerJudgment<Observation> =
   | Readonly<{ kind: "not-owed" }>
   | Readonly<{ kind: "judged"; observation: Observation }>
-  | Readonly<{ kind: "unavailable"; reason: string }>;
+  | Readonly<{ kind: "unavailable"; fault: EnvironmentFault }>;
 
 const unreadableLedger = (task: Task, facts: ExactImplementationTransportFacts, reason: string): LedgerJudgment<never> =>
-  ({ kind: "unavailable", reason: `${facts.transport} evidence ledger unreadable for ${task.id}: ${reason}` });
+  ({
+    kind: "unavailable",
+    fault: environmentFault("evidence-ledger-unreadable", `${facts.transport} evidence ledger unreadable for ${task.id}: ${reason}`),
+  });
 
 /** Whether the transport's test result is a Pi-structured verdict: tests ran, but no ledger run backs them. */
 const piStructuredTestResult = (facts: ExactImplementationTransportFacts): boolean => {
@@ -198,7 +197,7 @@ function judgeAttemptRedThenGreen(
     case "not-owed":
       return { kind: "not-owed" };
     case "classification-unfrozen":
-      return { kind: "unavailable", reason: duty.reason };
+      return { kind: "unavailable", fault: environmentFault("red-then-green-classification-unfrozen", duty.reason) };
     case "owed": {
       const { ledger } = facts;
       if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
@@ -251,14 +250,20 @@ type Observed<T> =
 const observed = <T>(value: T): Observed<T> => ({ ok: true, value });
 const withheld = (settlement: ExactImplementationSettlement): Observed<never> => ({ ok: false, settlement });
 
-/** An observation that could not be made: the infrastructure settlement naming it and its cause. */
+/** An observation that could not be made: the infrastructure settlement naming its fault, it and its cause. */
 const withheldBecause = (
   { state, facts }: SettlementContext,
+  kind: EnvironmentFaultKind,
   observation: string,
   cause: unknown,
   bytes?: TaskLocalByteObservation,
 ): Observed<never> =>
-  withheld(unavailable(state, facts, `${facts.transport} ${observation} unavailable: ${describeCause(cause)}`, bytes));
+  withheld(unavailable(
+    state,
+    facts,
+    environmentFault(kind, `${facts.transport} ${observation} unavailable: ${describeCause(cause)}`),
+    bytes,
+  ));
 
 /** The attempt's bytes against its baselines, under locked Wave ownership. */
 function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByteObservation> {
@@ -267,7 +272,7 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
   try {
     siblingOwnedPaths = currentWaveSiblingOwnedPaths(state, task, ports.repository.root);
   } catch (error) {
-    return withheldBecause(context, "sibling ownership observation", error);
+    return withheldBecause(context, "sibling-ownership-unavailable", "sibling ownership observation", error);
   }
   let bytes: TaskLocalByteObservation;
   try {
@@ -285,10 +290,10 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
       engineSkeletons: state.skeletons ?? [],
     });
   } catch (error) {
-    return withheldBecause(context, "task-local observation", error);
+    return withheldBecause(context, "byte-observation-unavailable", "task-local observation", error);
   }
   return bytes.byteScope.kind === "observation-unavailable"
-    ? withheld(unavailable(state, facts, bytes.byteScope.reason, bytes))
+    ? withheld(unavailable(state, facts, bytes.byteScope.fault, bytes))
     : observed(bytes);
 }
 
@@ -316,19 +321,23 @@ function observeAttemptEvidence(
         : null,
     });
   } catch (error) {
-    return withheldBecause(context, "new-test observation", error, bytes);
+    return withheldBecause(context, "new-test-observation-unavailable", "new-test observation", error, bytes);
   }
   if (!newTests.ok) {
-    return withheldBecause(context, "new-test observation", describeNewTestObservationError(newTests.error), bytes);
+    return withheldBecause(context, "new-test-observation-unavailable", "new-test observation",
+      describeNewTestObservationError(newTests.error), bytes);
   }
   const redThenGreen = judgeAttemptRedThenGreen(task, duty, facts, ports.repository.root, state.test_evidence);
-  if (redThenGreen.kind === "unavailable") return withheld(unavailable(state, facts, redThenGreen.reason, bytes));
+  if (redThenGreen.kind === "unavailable") return withheld(unavailable(state, facts, redThenGreen.fault, bytes));
   const testFilesPass = judgeAttemptTestFilesPass(task, facts, ports.repository.root, state.test_evidence);
-  if (testFilesPass.kind === "unavailable") return withheld(unavailable(state, facts, testFilesPass.reason, bytes));
+  if (testFilesPass.kind === "unavailable") return withheld(unavailable(state, facts, testFilesPass.fault, bytes));
   // Conformance against the frozen contracts (AD-5, INV-5) and the frozen
   // paths a contract writer holds (ADR-0104), in one read; a read failure is infrastructure.
   const contractTask = observeContractTask(ports.repository.root, state, task);
-  if (!contractTask.ok) return withheldBecause(context, "contract conformance and freeze-hold observation", contractTask.error, bytes);
+  if (!contractTask.ok) {
+    return withheldBecause(context, "contract-observation-unavailable", "contract conformance and freeze-hold observation",
+      contractTask.error, bytes);
+  }
   return observed({
     newTests: newTests.value,
     ...(redThenGreen.kind === "judged" ? { redThenGreen: redThenGreen.observation } : {}),
@@ -400,8 +409,11 @@ function restoreUnavailable(
   return unavailable(
     state,
     facts,
-    `${facts.transport} distill restore of ${facts.authority.taskId} ${problem}${kept} ` +
-      `(restoring after ${after.join(", ").slice(0, NAMED_RESTORE_REASON_LIMIT)})`,
+    environmentFault(
+      "distill-restore-failed",
+      `${facts.transport} distill restore of ${facts.authority.taskId} ${problem}${kept} ` +
+        `(restoring after ${after.join(", ").slice(0, NAMED_RESTORE_REASON_LIMIT)})`,
+    ),
   );
 }
 
@@ -473,10 +485,10 @@ export function settleExactImplementation(
   if (task?.implementation_attempt_history?.some(
     (receipt) => receipt.authorityDigest === facts.authority.authorityDigest,
   )) {
-    return unavailable(state, facts, `duplicate ${facts.transport} result delivery`);
+    return unavailable(state, facts, environmentFault("delivery-superseded", `duplicate ${facts.transport} result delivery`));
   }
   if (task?.active_implementation_attempt?.authorityDigest !== facts.authority.authorityDigest) {
-    return unavailable(state, facts, `late ${facts.transport} result delivery`);
+    return unavailable(state, facts, environmentFault("delivery-superseded", `late ${facts.transport} result delivery`));
   }
   // One answer to "does this Task owe I6" (the frozen Proof, INV-6).
   const duty = redThenGreenDuty(task, state.verification_manifest);

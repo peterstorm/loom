@@ -23,9 +23,11 @@ import {
 import {
   authorizeImplementationSpawn,
   createImplementationAttemptContext,
+  deriveImplementationRetryDisposition,
   implementationAttemptContextMatchesAuthority,
   type ImplementationAttemptContext,
 } from "./implementation-retry";
+import type { EscalatedImplementation } from "./implementation-window";
 import { installSkeletonRecords } from "./skeleton/records";
 import { describeReservationLiveness, reclaimableFrom, type ReservationLiveness } from "./reservation-liveness";
 import type { ReclaimReason } from "./reclaim-reason";
@@ -460,6 +462,37 @@ function reclaimTaskAttempt(
     implementation_attempt_history: archived,
   };
   return invalidateEvidence ? invalidateReclaimedEvidence(reclaimed, proof.reason) : reclaimed;
+}
+
+/**
+ * The planned Tasks whose stale reservation's reclaim escalates their lineage
+ * (ADR-0130). A reclaim receipt is an environment block, and the block that
+ * reaches the Environment Block Cap is a terminal escalation, so registration
+ * must not install a replacement attempt beside it: the reclaim stands and
+ * the spawn is refused with the escalation's remedy. Admission was judged on
+ * the history before the reclaim, so this is judged on the history after it.
+ */
+export function reclaimEscalations(
+  state: TaskGraph,
+  plans: readonly TaskExecutionAuthorityPlan[],
+  stale: readonly ProvenStaleReservation[],
+  reclaimedAt: IsoInstant,
+): readonly EscalatedImplementation[] {
+  return Object.freeze(plans.flatMap(({ authority }): readonly EscalatedImplementation[] => {
+    const task = state.tasks.find((candidate) => candidate.id === authority.taskId);
+    if (task === undefined) return [];
+    const reclaimed = reclaimTaskAttempt(task, stale, reclaimedAt);
+    if (reclaimed === task) return [];
+    const disposition = deriveImplementationRetryDisposition(reclaimed, state.export_bindings);
+    return disposition.kind === "escalated"
+      ? [Object.freeze({
+          taskId: task.id,
+          cause: disposition.cause,
+          receiptId: disposition.receiptId,
+          failureKinds: disposition.failureKinds,
+        })]
+      : [];
+  }));
 }
 
 /** Install a prevalidated batch and retire only exact stale identities. The

@@ -9,6 +9,7 @@ import {
   describeMarkerAnchorRefusal,
   describePrefixProbeFailure,
   inspectRepositoryPath,
+  parseRepositoryPathsOnBase,
   partitionWriteEvidence,
   respellOntoResolvedBase,
 } from "../../src/utils/repository-path";
@@ -187,6 +188,52 @@ describe("canonicalRepositoryPaths", () => {
     const loop = symlinkLoop(aliasParent);
     expect(() => canonicalRepositoryPaths(base, ["src/a.ts", join(loop, "a.ts")], "files"))
       .toThrow(new RegExp(`^files\\[1\\]: cannot tell whether ${loop} names the resolved base: ELOOP`));
+  });
+});
+
+/**
+ * `parseRepositoryPathsOnBase` says which kind each refusal is (ADR-0130):
+ * a path the agent named outside the repository, malformed or unresolvable
+ * is `unsafe` (the agent's fault); a prefix the filesystem would not let the
+ * engine inspect is `unprobeable` (the environment's).
+ */
+describe("parseRepositoryPathsOnBase", () => {
+  it("parses paths on the base into canonical relative paths", () => {
+    const { base, alias } = aliasedBase();
+    expect(parseRepositoryPathsOnBase(base, ["src/b.ts", join(alias, "src", "a.ts"), "src/b.ts"], "files"))
+      .toEqual({ ok: true, value: ["src/a.ts", "src/b.ts"] });
+  });
+
+  it.each([
+    ["a '..' that leaves the repository", "../outside.ts"],
+    ["an absolute path outside the repository", "/etc/passwd"],
+    ["a malformed spelling", "src/a.ts "],
+  ])("refuses %s as unsafe", (_label, path) => {
+    const { base } = aliasedBase();
+    expect(parseRepositoryPathsOnBase(base, [path], "files"))
+      .toMatchObject({ ok: false, error: { kind: "unsafe", errors: [expect.stringMatching(/^files\[0\]/u)] } });
+  });
+
+  it("refuses a prefix no resolution can reach (a symlink loop) as unsafe", () => {
+    const { base, aliasParent } = aliasedBase();
+    const loop = symlinkLoop(aliasParent);
+    expect(parseRepositoryPathsOnBase(base, [join(loop, "a.ts")], "files"))
+      .toMatchObject({ ok: false, error: { kind: "unsafe", errors: [expect.stringMatching(/ELOOP/u)] } });
+  });
+
+  it("refuses a prefix below a directory the engine cannot search as unprobeable, even beside an unsafe path", () => {
+    if (process.getuid?.() === 0) return; // root searches any directory
+    const { base, aliasParent } = aliasedBase();
+    const loop = symlinkLoop(aliasParent);
+    const sealed = join(aliasParent, "sealed");
+    mkdirSync(join(sealed, "inner"), { recursive: true });
+    chmodSync(sealed, 0o000);
+    try {
+      expect(parseRepositoryPathsOnBase(base, [join(loop, "a.ts"), join(sealed, "inner", "a.ts")], "files"))
+        .toMatchObject({ ok: false, error: { kind: "unprobeable", errors: [expect.stringMatching(/ELOOP/u), expect.stringMatching(/EACCES/u)] } });
+    } finally {
+      chmodSync(sealed, 0o700);
+    }
   });
 });
 

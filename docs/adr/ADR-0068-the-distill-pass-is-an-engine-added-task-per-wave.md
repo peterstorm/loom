@@ -1,7 +1,8 @@
 # ADR-0068: The distill pass is an engine-added Task per Wave
 
 ## Status
-Accepted (2026-11-11). Implements Q1 of the deterministic-implementation plan's Q-track.
+Accepted (2026-11-11). Implements Q1 of the deterministic-implementation plan's Q-track. Amended by ADR-0130: a
+semantic receipt an agent's own fault caused judged no bytes, so it neither restores the snapshot nor lets it go.
 
 ## Context
 Across 1,247 labelled review findings, the simplification lens (`code-simplifier`, which runs the `distill`

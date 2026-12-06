@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 693 src files / ~189.1k lines TS; `engine/tests/` holds 1074 TS files / ~295.8k lines (fixtures and helpers included), of which 932 test files are executed (908 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 43 modules / 14.7k lines | — |
+| `engine/` | The engine: 696 src files / ~189.9k lines TS; `engine/tests/` holds 1077 TS files / ~296.9k lines (fixtures and helpers included), of which 935 test files are executed (911 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 157 docs incl. **128 ADRs** (index test-enforced) | — |
+| `docs/` | 158 docs incl. **129 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -465,6 +465,21 @@ security-hunter). Key mechanics:
 - **Attempt lifecycle**: attempt 1 fails ⇒ exactly one attempt-2 retry is issued
   (typed admission, prompt/context authority in `implementation-retry.ts`); attempt 2
   fails ⇒ terminal escalation, published in status. There is no attempt 3.
+- **Attempt Faults and the Environment Block Cap (ADR-0130)**: an attempt that cannot be
+  settled on observed evidence settles a typed fault, classified once in
+  `ATTEMPT_FAULT_TABLE` (`attempt-fault.ts`) as the agent's or the environment's, with no
+  default arm. An agent fault (`unsafe-write-path`; on Pi `malformed-tool-call`) is a
+  semantic failure on the attempt machine: it consumes the attempt and the retry appendix
+  names it. An environment fault settles `infrastructure-blocked` and records
+  `environment-fault:<kind>`; the third consecutive one on a semantic attempt
+  (`ENVIRONMENT_BLOCK_CAP`, `environment-block-cap.ts`) is a terminal escalation
+  (`environment-blocks-exhausted`) that only `helper orchestration remediate` retires. The
+  count is a pure fold over the receipts shared by the projection, the Oracle and the retro
+  facts; a reclaim that reaches the cap at registration installs no replacement attempt.
+  `settlement-remedy.ts` renders what follows every settlement, with the exact remediate
+  command. *Why:* an agent's own defect cost nothing and could repeat for ever, and a broken
+  environment re-dispatched without end. *Residual:* blocks minted before ADR-0130 count
+  nothing, so an in-flight history may escalate up to three blocks late.
 - **Proof obligations** (`proof-obligations.ts`): completion, required regression pass,
   required new tests, **test-first evidence where owed (I6)**, declared artifacts
   changed (engine-written skeleton bytes subtracted), completion conformance where the
@@ -1088,7 +1103,7 @@ per-mechanism *why it works* and *what remains*.
 | 5 | Agent authors its own test report | Self-author veto + artifact freshness window | A report the agent wrote this epoch cannot vouch for itself | Same-call forgery residuals documented; sandbox receipts bind artifact, don't authenticate author (§8.6) |
 | 6 | Review rerun omits the old blocker | Review Generation + packet + mandatory prior-id assessments | Omission is structurally impossible: every reviewer must assess every prior id | — |
 | 7 | Caller swaps/skips panel verdicts | Exact slots + complete-roster parser | A partial or foreign roster has no representation | — |
-| 8 | Parent improvises retries | Typed attempt-1/attempt-2 lifecycle, terminal escalation | The reducer owns transitions; no attempt 3 exists | — |
+| 8 | Parent improvises retries | Typed attempt-1/attempt-2 lifecycle, terminal escalation; typed Attempt Faults and the Environment Block Cap (ADR-0130) | The reducer owns transitions; no attempt 3 exists; an agent's own fault consumes its attempt, and the third consecutive environment block escalates with a named remedy | A Pi child process that fails counts as an environment block, not a semantic failure (the cap bounds it) |
 | 9 | Markdown "sequence" drifts | Reducer state/event algebras (LC-1, LC-2, remediation, disposition) | Illegal transitions unrepresentable; terminal states explicit | — |
 | 10 | Parent copies output into "transcripts" | Harness captures exact bytes into fixed slots | Capture is the harness's, request-bound, attested | Parent session is trusted (§8.5) |
 | 11 | Agent edits the state JSON | 0444 + Bash guard + StateManager lock/rename + narrow writer ownership | Four independent layers; guard fails closed on unparseable input | Text-level judgment (§8.3); coordinated machine+pin rewrite (§8.4) |
@@ -1167,8 +1182,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **932 executed test files / ~295.8k lines** — 908 under `engine/tests/` (1074 TS files there
-  including fixtures and helpers; core 366 test files, handlers 209, pi 57,
+- **935 executed test files / ~296.9k lines** — 911 under `engine/tests/` (1077 TS files there
+  including fixtures and helpers; core 369 test files, handlers 209, pi 57,
   linter 47, orchestration 41, utils 35, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1177,7 +1192,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (128 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (129 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1595,9 +1610,11 @@ orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, 
 original sweep):
 
 attestation-writes.ts — attestation enforced, not instructed (ADR-0085) ·
+attempt-fault.ts — the Attempt Fault table: every fault kind's party, guidance or fix (ADR-0130) ·
 coupled-file-sets.ts — manifest+lockfile belong to one Task (ADR-0082) ·
 engine-owned-paths.ts — every engine path class in one place (#204) ·
 engine-revision-pin.ts — the TaskGraph's engine-revision pin and adoption (#205) ·
+environment-block-cap.ts — the Environment Block Cap: the consecutive-block fold over receipts (ADR-0130) ·
 option-words.ts — shared option-word reading for the read-only classifiers ·
 read-only-filters.ts / read-only-gh.ts — audited read-only classifiers for sort/uniq/find and gh (#206) ·
 read-only-awk.ts — audited read-only classifier for awk programs and options (ADR-0113) ·
@@ -1606,6 +1623,7 @@ retro-facts/-record/-status/-triggers.ts — friction facts, audit, report, trig
 roster-liveness.ts — Agent Liveness: live, gone or unknown from each harness's evidence (#211, ADR-0123) ·
 reservation-liveness.ts / reclaim-reason.ts — a reservation follows its agent; typed Reclaim Reasons (ADR-0123) ·
 runner-presets.ts — known runners as affectedRunner presets (#202) ·
+settlement-remedy.ts — what follows each settlement, rendered on both harnesses (ADR-0130) ·
 spec-amendment.ts / spec-rejudgement.ts — audited spec amendment and claim re-judgement (ADR-0087) ·
 task-addition.ts — add/withdraw a Task through an audited plan edit (ADR-0086) ·
 task-dependency-edit.ts / task-rescope.ts / task-scope-rules.ts — the audited active-Wave mutation cores (ADR-0081/#202/#203) ·

@@ -212,9 +212,39 @@ describe("observeImplementationTranscript", () => {
   ];
   const BUN_PASS = "bun test v1.3.0\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file.\n";
 
-  it("names a transcript that is not a Pi message array as malformed, and carries nothing else", () => {
+  it("names a transcript that is not a Pi message array as the harness's malformed transcript, and carries nothing else", () => {
     const observed = observeImplementationTranscript("not messages", "T1", "/repo");
-    expect(observed).toEqual({ kind: "malformed", failureReason: expect.stringMatching(/^Pi transcript evidence capture failed: \S/) });
+    expect(observed).toEqual({
+      kind: "malformed",
+      fault: {
+        party: "environment",
+        kind: "transcript-malformed",
+        detail: expect.stringMatching(/^Pi transcript evidence capture failed: \S/),
+      },
+    });
+  });
+
+  it("names a message array whose only defects are tool-call fields as the agent's malformed tool call (ADR-0130)", () => {
+    const messages = [{ role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "write", arguments: "not an object" }] }];
+    expect(observeImplementationTranscript(messages, "T1", "/repo")).toEqual({
+      kind: "malformed",
+      fault: {
+        party: "agent",
+        kind: "malformed-tool-call",
+        detail: expect.stringMatching(/^Pi transcript evidence capture failed: .*arguments/),
+      },
+    });
+  });
+
+  it("names a mixed defect, a tool call and the envelope, as the harness's malformed transcript", () => {
+    const messages = [
+      { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "write", arguments: "not an object" }] },
+      42,
+    ];
+    expect(observeImplementationTranscript(messages, "T1", "/repo")).toMatchObject({
+      kind: "malformed",
+      fault: { party: "environment", kind: "transcript-malformed" },
+    });
   });
 
   it("accepts structured test evidence from a classified test run, with no missing-evidence log", () => {

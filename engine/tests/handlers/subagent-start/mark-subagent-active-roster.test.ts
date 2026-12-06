@@ -329,7 +329,7 @@ describe("mark-subagent-active — roster failure is contained, never silent", (
     expect(rolledBack.tasks[0]?.active_implementation_attempt).toBeUndefined();
     expect(rolledBack.tasks[0]?.implementation_attempt_history?.[0]).toMatchObject({
       transition: "infrastructure-blocked",
-      failureKinds: ["reclaim-reason:spawn-withdrawn", "reservation-reclaimed"],
+      failureKinds: ["environment-fault:reservation-reclaimed", "reclaim-reason:spawn-withdrawn", "reservation-reclaimed"],
     });
   });
 

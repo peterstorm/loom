@@ -38,6 +38,7 @@ import {
   evaluateProofObligations,
 } from "../../src/core/proof-obligations";
 import { value } from "../fixtures/parse-result";
+import { environmentFault, MAX_FAULT_DETAIL_LENGTH } from "../../src/core/attempt-fault";
 import { observedEvidence, trustedPassEvidence } from "../fixtures/task-lifecycle";
 
 const baseline = (entries: readonly [string, string | null][]) => entries.map(([artifact, digest]) => ({
@@ -72,7 +73,9 @@ function authority(
 
 const ACCEPTED_BYTE_SCOPE: TaskByteScopeOutcome = observedByteScope([]);
 const OUT_OF_SCOPE_WRITES: TaskByteScopeOutcome = observedByteScope([value(parseReviewPath("foreign.ts"))]);
-const UNAVAILABLE_BYTE_SCOPE: TaskByteScopeOutcome = unavailableByteScope("baseline missing");
+const UNAVAILABLE_BYTE_SCOPE: TaskByteScopeOutcome = unavailableByteScope(
+  environmentFault("byte-observation-unavailable", "baseline missing"),
+);
 
 const authoredProof = () => derivePendingTaskProof({
   declaredArtifactExpectation: "changed",
@@ -356,7 +359,11 @@ describe("implementation completion exact parsers", () => {
         schemaVersion: 1,
         kind: "implementation-observation-unavailable",
         observedAt: "2026-08-23T00:01:00.000Z",
-        failure: { kind: "observation-unavailable", message: "read failed", surplus: true },
+        failure: {
+          kind: "observation-unavailable",
+          fault: { party: "environment", kind: "transcript-unavailable", detail: "read failed" },
+          surplus: true,
+        },
       }),
       parseImplementationAttemptSettlementReceipt({ ...transition.receipt, surplus: true }),
       parseCanonicalArtifactBaseline([{
@@ -512,21 +519,27 @@ describe("Implementation Completion Oracle", () => {
 
   it("does not consume a semantic attempt for observation or byte-scope infrastructure uncertainty", () => {
     const attempt = authority();
+    const transcriptFault = environmentFault("transcript-unavailable", "harness evidence missing");
     const unavailableObservation = {
       schemaVersion: 1,
       kind: "implementation-observation-unavailable",
       observedAt: "2026-08-23T00:01:00.000Z",
-      failure: { kind: "observation-unavailable", message: "harness evidence missing" },
+      failure: { kind: "observation-unavailable", fault: transcriptFault },
     };
-    for (const [observed, byteScope, failure] of [
-      [unavailableObservation, ACCEPTED_BYTE_SCOPE, { kind: "implementation-observation-unavailable", message: "harness evidence missing" }],
-      [observation(), UNAVAILABLE_BYTE_SCOPE, { kind: "task-byte-scope-unavailable", reason: "baseline missing" }],
+    for (const [observed, byteScope, failure, recorded] of [
+      [unavailableObservation, ACCEPTED_BYTE_SCOPE, { kind: "implementation-observation-unavailable", fault: transcriptFault },
+        "environment-fault:transcript-unavailable"],
+      [observation(), UNAVAILABLE_BYTE_SCOPE, {
+        kind: "task-byte-scope-unavailable",
+        fault: environmentFault("byte-observation-unavailable", "baseline missing"),
+      }, "environment-fault:byte-observation-unavailable"],
     ] as const) {
       const transition = settledValue(settleImplementationAttempt(task(attempt), attempt, attempt, observed, byteScope));
       expect(transition.kind).toBe("infrastructure-blocked");
       if (transition.kind === "infrastructure-blocked") {
         expect(transition.failures).toEqual([failure]);
-        expect(transition.receipt.failureKinds).toEqual([failure.kind]);
+        // Receipt failure kinds are sorted, so the recorded fault precedes its failure.
+        expect(transition.receipt.failureKinds).toEqual([recorded, failure.kind]);
         expect(transition.receipt.consumesSemanticAttempt).toBe(false);
       }
     }
@@ -571,8 +584,8 @@ describe("Implementation Completion Oracle", () => {
       observation(),
       OUT_OF_SCOPE_WRITES,
     ));
-    expect(transition.kind).toBe("retry-required");
-    if (transition.kind === "retry-required") {
+    expect(transition).toMatchObject({ kind: "retry-required", basis: "judged" });
+    if (transition.kind === "retry-required" && transition.basis === "judged") {
       expect(transition.proof.state).toBe("satisfied");
       expect(transition.failures).toEqual([{ kind: "task-byte-scope-violation", paths: ["foreign.ts"] }]);
       expect(transition.receipt.failureKinds).toEqual(["task-byte-scope-violation"]);
@@ -597,22 +610,25 @@ describe("Implementation Completion Oracle", () => {
     const transition = settledValue(settleImplementationAttempt(
       task(attempt), attempt, attempt, observation(), observedByteScope(outside),
     ));
-    expect(transition.kind).toBe("retry-required");
-    if (transition.kind === "retry-required") {
+    expect(transition).toMatchObject({ kind: "retry-required", basis: "judged" });
+    if (transition.kind === "retry-required" && transition.basis === "judged") {
       expect(transition.failures).toEqual([{ kind: "task-byte-scope-violation", paths: ["a.ts", "z.ts"] }]);
     }
   });
 
-  it("settles a blank unavailable reason as the default reason, exactly as minted", () => {
+  it("settles a blank unavailable detail as the default detail, exactly as minted, and records its environment fault", () => {
     const attempt = authority();
+    const fault = environmentFault("byte-observation-unavailable", "");
     const transition = settledValue(settleImplementationAttempt(
-      task(attempt), attempt, attempt, observation(), unavailableByteScope(""),
+      task(attempt), attempt, attempt, observation(), unavailableByteScope(fault),
     ));
     expect(transition.kind).toBe("infrastructure-blocked");
     if (transition.kind === "infrastructure-blocked") {
       expect(transition.failures).toEqual([
-        { kind: "task-byte-scope-unavailable", reason: "Task-local byte observation is unavailable" },
+        { kind: "task-byte-scope-unavailable", fault: { party: "environment", kind: "byte-observation-unavailable", detail: "no detail was recorded" } },
       ]);
+      expect(transition.receipt.failureKinds).toContain("environment-fault:byte-observation-unavailable");
+      expect(transition.environmentBlocks).toEqual({ kind: "below-cap", blocks: 1 });
     }
   });
 
@@ -688,14 +704,16 @@ describe("the byte-scope outcome's constructors — the only way to mint one", (
     }));
   });
 
-  it("bounds an unavailable reason: never blank, at most MAX_REASON_LENGTH characters, a prefix of the trimmed text", () => {
+  it("bounds an environment fault's detail: one non-blank line, at most MAX_FAULT_DETAIL_LENGTH characters", () => {
     fc.assert(fc.property(fc.oneof(fc.string(), fc.string({ minLength: 4_000, maxLength: 5_000 }), fc.constantFrom("", "  \n\t")), (text) => {
-      const { reason } = unavailableByteScope(text);
-      expect(reason.trim()).not.toBe("");
-      expect(reason.length).toBeLessThanOrEqual(4_096);
-      if (text.trim() !== "") expect(text.trim().startsWith(reason)).toBe(true);
+      const { fault } = unavailableByteScope(environmentFault("byte-observation-unavailable", text));
+      expect(fault.detail.trim()).not.toBe("");
+      expect(fault.detail).not.toMatch(/[\r\n]/u);
+      expect(fault.detail.length).toBeLessThanOrEqual(MAX_FAULT_DETAIL_LENGTH);
+      const line = text.replace(/[\r\n]+/gu, " ").trim();
+      if (line !== "") expect(line.startsWith(fault.detail)).toBe(true);
     }));
-    expect(unavailableByteScope("   ").reason).toBe("Task-local byte observation is unavailable");
+    expect(unavailableByteScope(environmentFault("byte-observation-unavailable", "   ")).fault.detail).toBe("no detail was recorded");
   });
 
   it("refuses an unminted outcome at compile time", () => {

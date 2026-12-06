@@ -27,7 +27,7 @@
  */
 import type { StatusReason, TaskGraph, WaveImplementationDispatch, WaveImplementationRecovery } from "../types";
 import { dispatchHoldOf, escalatedBlockers, stuckDispatchHoldMessage, type DispatchHold } from "./dispatch-holds";
-import { canonicalRecord, nonEmpty, type NonEmpty } from "./orchestration-contract";
+import { canonicalRecord, mapNonEmpty, nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { quoteShellArgument } from "./shell-quoting";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
 import {
@@ -38,6 +38,8 @@ import {
   type ReservationLiveness,
 } from "./reservation-liveness";
 import { deriveWaveStartReadiness } from "./wave-gate-checks";
+import { describeEnvironmentFixes } from "./attempt-fault";
+import type { ImplementationEscalationCause } from "./implementation-retry";
 import { statusReason } from "./wave-status-facts";
 
 /** `: T1 is held because ...; T2 ...`, for each awaited Task whose reservation was judged. */
@@ -49,9 +51,10 @@ function heldReasons(taskIds: readonly string[], reservations: ReadonlyMap<strin
   return reasons.length === 0 ? "" : `: ${reasons.join("; ")}`;
 }
 
-/** One Task that reached a terminal implementation failure. */
+/** One Task that reached a terminal implementation failure, and why it escalated. */
 export type EscalatedImplementation = Readonly<{
   taskId: string;
+  cause: ImplementationEscalationCause;
   receiptId: string;
   failureKinds: NonEmpty<string>;
 }>;
@@ -64,10 +67,25 @@ const REMEDIATE_REASON_PLACEHOLDER = "'<why a fresh attempt is now sanctioned>'"
  * exact terminal receipt filled in. Operands are shell-quoted, so pasting it
  * passes them unchanged; only the reason is the operator's to write.
  */
-export function remediateEscalationCommand(task: EscalatedImplementation): string {
+export function remediateEscalationCommand(task: Pick<EscalatedImplementation, "taskId" | "receiptId">): string {
   return `helper orchestration remediate --task ${quoteShellArgument(task.taskId)} ` +
     `--receipt ${quoteShellArgument(task.receiptId)} --reason ${REMEDIATE_REASON_PLACEHOLDER}`;
 }
+
+/**
+ * What the operator does about one escalation: fix each environment fault its
+ * terminal receipt records (ADR-0130), or the cause its failure kinds name,
+ * then run the remediation command. Both harnesses and status render it.
+ */
+export function escalationRemedy(task: Pick<EscalatedImplementation, "taskId" | "receiptId" | "failureKinds">): string {
+  const fixes = describeEnvironmentFixes(task.failureKinds);
+  const fix = fixes === "" ? "after fixing the cause" : `after fixing each environment fault (${fixes})`;
+  return `${fix}, remediate it: ${remediateEscalationCommand(task)}`;
+}
+
+/** The wire shape of an escalated Task in the `escalate-wave-implementation` recovery: the cause stays in the reason. */
+const recoveryTask = ({ taskId, receiptId, failureKinds }: EscalatedImplementation) =>
+  canonicalRecord({ taskId, receiptId, failureKinds });
 
 export type ImplementationWindow =
   /** The graph is not in the implementation window; status takes another branch. */
@@ -214,7 +232,12 @@ export function classifyImplementationWindow(
   // (a fix it depends on answers it); once that settles the escalation returns.
   const escalated = derivations.flatMap(({ task, derivation }): readonly EscalatedImplementation[] =>
     derivation.kind === "escalated" && !isWithheld(task.id)
-      ? [canonicalRecord({ taskId: task.id, receiptId: derivation.receiptId, failureKinds: derivation.failureKinds })]
+      ? [canonicalRecord({
+          taskId: task.id,
+          cause: derivation.cause,
+          receiptId: derivation.receiptId,
+          failureKinds: derivation.failureKinds,
+        })]
       : []);
   const invalidAttestation = derivations.flatMap(({ task, derivation }) =>
     derivation.kind === "invalid-attestation" ? [{ task, derivation }] : []).at(0);
@@ -263,7 +286,7 @@ export function classifyImplementationWindow(
       canonicalRecord({
         kind: "escalate-wave-implementation",
         wave,
-        tasks: escalatedTasks,
+        tasks: mapNonEmpty(escalatedTasks, recoveryTask),
       }),
       `Wave ${wave} requires implementation escalation; ${escalated.length} task(s) reached a terminal implementation failure. ` +
         "Fix the cause, then remediate each Task with the helper orchestration remediate command on its status reason" +

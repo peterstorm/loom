@@ -136,9 +136,9 @@ describe("classifyImplementationWindow", () => {
       `--reason '<why a fresh attempt is now sanctioned>'`;
 
     it("renders the exact remediate command, quoting every operand", () => {
-      expect(remediateEscalationCommand({ taskId: "T1", receiptId: escalation.receiptId, failureKinds: ["x"] }))
+      expect(remediateEscalationCommand({ taskId: "T1", receiptId: escalation.receiptId }))
         .toBe(command);
-      expect(remediateEscalationCommand({ taskId: "T1", receiptId: "it's", failureKinds: ["x"] }))
+      expect(remediateEscalationCommand({ taskId: "T1", receiptId: "it's" }))
         .toContain(`--receipt 'it'\\''s'`);
     });
 
@@ -161,7 +161,7 @@ describe("classifyImplementationWindow", () => {
       const reason = status.next.reasons.find(({ kind }) => kind === "implementation-escalation-required");
       expect(reason?.taskId).toBe("T1");
       expect(reason?.message).toBe(
-        `T1 reached terminal implementation failure: ${escalation.failureKinds.join(", ")}; ` +
+        `T1 exhausted semantic attempt 2, a terminal implementation failure: ${escalation.failureKinds.join(", ")}; ` +
         `after fixing the cause, remediate it: ${command}`,
       );
     });

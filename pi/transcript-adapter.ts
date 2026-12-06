@@ -63,6 +63,23 @@ export type PiTranscriptResult<T> =
   | Readonly<{ ok: true; value: T }>
   | Readonly<{ ok: false; errors: readonly string[] }>;
 
+/**
+ * Where a malformed message list's defects lie (ADR-0130): only in tool-call
+ * blocks the agent emitted (no id or name, arguments not an object, a Bash
+ * command not a string), or anywhere in the harness envelope around them.
+ * The envelope wins a mix: once it is malformed, the tool calls inside it
+ * cannot be trusted to be the agent's either.
+ */
+export type PiTranscriptDefect = "tool-calls" | "envelope";
+
+/** A message-list parse: the messages, or every defect and where they lie. */
+export type PiMessagesResult<T> =
+  | Readonly<{ ok: true; value: T }>
+  | Readonly<{ ok: false; errors: readonly string[]; defect: PiTranscriptDefect }>;
+
+/** The defects of one message-list parse in transcript order, and how many lie in tool-call blocks. */
+type PiMessageDefects = { readonly errors: string[]; toolCalls: number };
+
 /** A tool identity field (call id or tool name) as the non-blank string it must be, or `null`. */
 const toolIdentity = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value : null;
@@ -70,29 +87,33 @@ const toolIdentity = (value: unknown): string | null =>
 function parsePiContentBlock(
   block: unknown,
   label: string,
-  errors: string[],
+  defects: PiMessageDefects,
 ): PiContentBlock | null {
   if (!isRecord(block) || typeof block.type !== "string" || block.type.trim() === "") {
-    errors.push(`${label} must be a typed content block`);
+    defects.errors.push(`${label} must be a typed content block`);
     return null;
   }
   if (block.type === "text") {
     if (typeof block.text !== "string") {
-      errors.push(`${label}.text must be a string`);
+      defects.errors.push(`${label}.text must be a string`);
       return null;
     }
     return Object.freeze({ type: "text", text: block.text });
   }
   if (block.type === "toolCall") {
+    const toolCallDefect = (message: string): void => {
+      defects.errors.push(message);
+      defects.toolCalls += 1;
+    };
     const id = toolIdentity(block.id);
     const name = toolIdentity(block.name);
     const argumentsValue = isRecord(block.arguments) ? block.arguments : null;
-    if (id === null) errors.push(`${label}.id must be non-empty`);
-    if (name === null) errors.push(`${label}.name must be non-empty`);
-    if (argumentsValue === null) errors.push(`${label}.arguments must be an object`);
+    if (id === null) toolCallDefect(`${label}.id must be non-empty`);
+    if (name === null) toolCallDefect(`${label}.name must be non-empty`);
+    if (argumentsValue === null) toolCallDefect(`${label}.arguments must be an object`);
     if (name?.toLowerCase() === "bash" &&
         (argumentsValue === null || typeof argumentsValue.command !== "string")) {
-      errors.push(`${label}.arguments.command must be a string for Bash`);
+      toolCallDefect(`${label}.arguments.command must be a string for Bash`);
     }
     if (id === null || name === null || argumentsValue === null) return null;
     return Object.freeze({
@@ -198,9 +219,10 @@ function piMessageOf(role: string, content: readonly PiContentBlock[], tool: PiT
 
 /** Parse the untrusted harness payload once so every consumer receives fresh,
  * immutable messages whose complete trusted shape has already been proven. */
-export function parsePiMessages(messages: unknown): PiTranscriptResult<readonly PiMessage[]> {
-  if (!Array.isArray(messages)) return { ok: false, errors: ["messages must be an array"] };
-  const errors: string[] = [];
+export function parsePiMessages(messages: unknown): PiMessagesResult<readonly PiMessage[]> {
+  if (!Array.isArray(messages)) return { ok: false, errors: ["messages must be an array"], defect: "envelope" };
+  const defects: PiMessageDefects = { errors: [], toolCalls: 0 };
+  const { errors } = defects;
   const parsedMessages: PiMessage[] = [];
   messages.forEach((message, messageIndex) => {
     const messageLabel = `messages[${messageIndex}]`;
@@ -221,7 +243,7 @@ export function parsePiMessages(messages: unknown): PiTranscriptResult<readonly 
       : [];
     if (classified.kind === "typed-blocks") {
       for (const [block, label] of classified.blocks) {
-        const parsedBlock = parsePiContentBlock(block, label, errors);
+        const parsedBlock = parsePiContentBlock(block, label, defects);
         if (parsedBlock !== null) content.push(parsedBlock);
       }
     }
@@ -232,9 +254,12 @@ export function parsePiMessages(messages: unknown): PiTranscriptResult<readonly 
       : null;
     if (parsed !== null) parsedMessages.push(parsed);
   });
-  return errors.length > 0
-    ? { ok: false, errors: Object.freeze(errors) }
-    : { ok: true, value: Object.freeze(parsedMessages) };
+  if (errors.length === 0) return { ok: true, value: Object.freeze(parsedMessages) };
+  return {
+    ok: false,
+    errors: Object.freeze([...errors]),
+    defect: defects.toolCalls === errors.length ? "tool-calls" : "envelope",
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -580,7 +605,7 @@ export type PiTranscriptEvidence = Readonly<{
  * projection. Settlement and the evidence-classification tests both cross
  * this seam, so the order cannot drift between them.
  */
-export function piTranscriptEvidence(messages: unknown, cwd: string): PiTranscriptResult<PiTranscriptEvidence> {
+export function piTranscriptEvidence(messages: unknown, cwd: string): PiMessagesResult<PiTranscriptEvidence> {
   const parsed = parsePiMessages(messages);
   if (!parsed.ok) return parsed;
   const calls = piTranscriptToolCalls(parsed.value, cwd);

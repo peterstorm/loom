@@ -39,6 +39,8 @@ export function renderWaveDigest(digest: WaveFriction): string {
     ["escalation", "escalations", digest.escalations],
     ["remediation", "remediations", digest.remediations],
     ["infrastructure block", "infrastructure blocks", digest.infrastructureBlocks],
+    ["agent fault", "agent faults", digest.agentFaults],
+    ["Environment Block Cap escalation", "Environment Block Cap escalations", digest.environmentEscalations],
     ["Wave Gate run", "Wave Gate runs", gateRunCount(digest)],
     ["Task reopening", "Task reopenings", digest.taskReopenings],
     ["tests-only reopening", "tests-only reopenings", digest.testsOnlyReopenings],

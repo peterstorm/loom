@@ -9,6 +9,7 @@
  */
 
 import { GONE_REASONS, type GoneReason } from "./roster-liveness";
+import { environmentFaultFailureKind } from "./attempt-fault";
 
 /**
  * Why Reservation Liveness judged a reservation reclaimable: nobody claimed it
@@ -39,9 +40,13 @@ export const RESERVATION_RECLAIMED = "reservation-reclaimed";
 
 const REASON_PREFIX = "reclaim-reason:";
 
-/** The sorted, distinct failure kinds of a reclaim receipt: its reason and the reclaim itself. */
-export const reclaimFailureKinds = (reason: ReclaimReason): readonly [string, string] =>
-  Object.freeze([`${REASON_PREFIX}${reason}`, RESERVATION_RECLAIMED] as const);
+/**
+ * The sorted, distinct failure kinds of a reclaim receipt: the environment
+ * fault it is (ADR-0130), so it counts toward the Environment Block Cap; its
+ * reason; and the reclaim itself.
+ */
+export const reclaimFailureKinds = (reason: ReclaimReason): readonly [string, string, string] =>
+  Object.freeze([environmentFaultFailureKind("reservation-reclaimed"), `${REASON_PREFIX}${reason}`, RESERVATION_RECLAIMED] as const);
 
 /** A reclaim as a receipt recorded it; receipts from before ADR-0123 recorded no reason. */
 export type RecordedReclaim = ReclaimReason | "unrecorded";

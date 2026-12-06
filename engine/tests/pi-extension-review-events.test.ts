@@ -6771,14 +6771,19 @@ describe("Pi extension review tool_result integration", () => {
       ["a traversal path", "../outside-the-repo.ts"],
       ["a deep traversal path", "engine/../../outside-the-repo.ts"],
       ["an absolute path outside the repository", "/etc/passwd"],
-    ])("leaves the task pending and audits %s", async (label, path) => {
+    ])("leaves the task pending, audits %s, and charges it to the agent's semantic attempt (ADR-0130)", async (label, path) => {
       const { state, audit } = await runImplementerWith(path, `call-unsafe-${label.replace(/\s+/g, "-")}`);
 
       expect(state.tasks[0].status).toBe("pending");
       // The task must also leave the executing set, or the wave stalls on a
       // task nothing will ever complete.
       expect(state.executing_tasks).toEqual([]);
-      expect(audit).toContain("unsafe modified-file evidence for T1");
+      expect(audit).toContain("T1 settlement: retry-required: agent-fault (unsafe-write-path: modified-file evidence for T1");
+      expect(audit).toContain("the agent's own fault consumed semantic attempt 1 of T1");
+      expect(state.tasks[0].implementation_attempt_history).toEqual([expect.objectContaining({
+        transition: "retry-required",
+        consumesSemanticAttempt: true,
+      })]);
       // Nothing from the refused transcript was persisted as evidence.
       expect(state.tasks[0].files_modified ?? []).not.toContain(path);
     });

@@ -306,7 +306,7 @@ describe("the exact settlement when a contract writer's frozen path cannot be re
     expect(settled.application.transition.receipt).toMatchObject({
       transition: "infrastructure-blocked",
       consumesSemanticAttempt: false,
-      failureKinds: ["implementation-observation-unavailable"],
+      failureKinds: ["environment-fault:contract-observation-unavailable", "implementation-observation-unavailable"],
     });
     const stored = storedTask(repo.rawState(), "T1");
     expect(stored.status).toBe("pending");

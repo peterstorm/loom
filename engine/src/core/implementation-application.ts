@@ -32,6 +32,8 @@ import {
 } from "./implementation-completion";
 import { compareStrings } from "./ordering";
 import { samePlanPath } from "./plan-path-match";
+import { environmentFault, type AttemptFault, type EnvironmentFault } from "./attempt-fault";
+import { ENVIRONMENT_BLOCK_CAP, type EnvironmentBlockStanding } from "./environment-block-cap";
 import {
   derivePendingTaskProof,
   frozenRedThenGreenEra,
@@ -251,7 +253,7 @@ export function buildTaskLocalByteObservation(
   if (errors.length > 0 || !attempt.ok || !proof.ok || !reopen.ok || !parserPaths.ok || !priorPaths.ok ||
       !repositoryPaths.ok || !siblingPaths.ok) {
     return unavailableTaskLocalByteObservation(
-      errors.join("; "),
+      environmentFault("byte-observation-unavailable", errors.join("; ")),
       priorPaths.ok ? priorPaths.value : frozenArray([]),
     );
   }
@@ -314,12 +316,13 @@ const mintTaskLocalByteObservation = (fields: TaskLocalByteObservationFields): T
 /** The comparison of a Task with no tests-only scope: nothing changed since a reopening it never had. */
 const NO_REOPEN_SCOPE: Readonly<{ ok: true; changed: readonly ReviewPath[] }> = freeze({ ok: true, changed: frozenArray([]) });
 
+/** The byte observation of an attempt the environment `fault` kept from being observed. */
 export function unavailableTaskLocalByteObservation(
-  reason: string,
+  fault: EnvironmentFault,
   cumulativeModifiedPaths: readonly ReviewPath[] = frozenArray([]),
 ): TaskLocalByteObservation {
   return mintTaskLocalByteObservation({
-    byteScope: unavailableByteScope(reason),
+    byteScope: unavailableByteScope(fault),
     attributedAttemptChangedPaths: frozenArray([]),
     attemptScopeChangedPaths: frozenArray([]),
     cumulativeModifiedPaths: frozenArray(cumulativeModifiedPaths),
@@ -491,39 +494,58 @@ function describeCompletionFailure(failure: ImplementationCompletionFailure): st
 /** How many characters of one infrastructure failure's reason a description names. */
 export const INFRASTRUCTURE_REASON_LIMIT = 1_000;
 
-const infrastructureReasonOf = (failure: ImplementationInfrastructureFailure): string =>
-  match(failure)
-    .with({ kind: "implementation-observation-unavailable" }, ({ message }) => message)
-    .with({ kind: "task-byte-scope-unavailable" }, ({ reason }) => reason)
-    .exhaustive();
-
 const boundedReason = (reason: string): string =>
   reason.length <= INFRASTRUCTURE_REASON_LIMIT ? reason : `${reason.slice(0, INFRASTRUCTURE_REASON_LIMIT)}…`;
 
-/** Infrastructure failures as an operator reads them: each kind with its own
- *  reason, so a blocked settlement says why without a debugger. A reason that
- *  repeats an earlier one (the default byte-scope observation restates the
- *  observation failure) is named once. */
+/** One fault as an operator reads it: its kind and its own detail. */
+const describeFault = (fault: AttemptFault): string => `${fault.kind}: ${boundedReason(fault.detail)}`;
+
+/** Infrastructure failures as an operator reads them: each kind with the
+ *  environment fault behind it, so a blocked settlement says why without a
+ *  debugger. A fault that repeats an earlier one (the default byte-scope
+ *  observation restates the observation's fault) is named once. */
 function describeInfrastructureFailures(failures: readonly ImplementationInfrastructureFailure[]): string {
   const named = new Set<string>();
   return failures.map((failure) => {
-    const reason = infrastructureReasonOf(failure).trim();
-    if (reason === "" || named.has(reason)) return failure.kind;
-    named.add(reason);
-    return `${failure.kind} (${boundedReason(reason)})`;
+    const fault = describeFault(failure.fault);
+    if (named.has(fault)) return failure.kind;
+    named.add(fault);
+    return `${failure.kind} (${fault})`;
   }).join(", ");
+}
+
+/**
+ * Where an environment block leaves its semantic attempt against the
+ * Environment Block Cap (ADR-0130): how many blocks are counted, or that the
+ * cap is reached and the lineage escalated at this receipt.
+ */
+export function describeEnvironmentBlocks(
+  standing: EnvironmentBlockStanding,
+  semanticAttempt: 1 | 2,
+  receiptId: string,
+): string {
+  return match(standing)
+    .with({ kind: "below-cap" }, ({ blocks }) =>
+      `environment block ${blocks} of ${ENVIRONMENT_BLOCK_CAP} on semantic attempt ${semanticAttempt}`)
+    .with({ kind: "cap-reached" }, () =>
+      `environment block ${ENVIRONMENT_BLOCK_CAP} of ${ENVIRONMENT_BLOCK_CAP} on semantic attempt ${semanticAttempt}: ` +
+      `the Environment Block Cap is reached and the Task is escalated at terminal receipt ${receiptId}`)
+    .exhaustive();
 }
 
 /** A settled transition as an operator reads it: its kind and, for a failed
  *  or blocked attempt, each failure; a byte-scope violation names the
- *  offending paths and an infrastructure failure its reason. Both harnesses
- *  print it and the Task's `failure_reason` stores it. */
+ *  offending paths, an agent fault its detail, and an infrastructure failure
+ *  its environment fault and where the attempt stands against the cap. Both
+ *  harnesses print it and the Task's `failure_reason` stores it. */
 export function describeSettlement(transition: Exclude<ImplementationCompletionTransition, { kind: "ignored" }>): string {
   return match(transition)
     .with({ kind: "implemented" }, ({ kind }) => kind)
-    .with({ kind: "infrastructure-blocked" }, ({ kind, failures }) => `${kind}: ${describeInfrastructureFailures(failures)}`)
-    .with({ kind: "retry-required" }, { kind: "escalation-required" }, ({ kind, failures }) =>
-      `${kind}: ${failures.map(describeCompletionFailure).join(", ")}`)
+    .with({ kind: "infrastructure-blocked" }, ({ kind, failures, environmentBlocks, receipt }) =>
+      `${kind}: ${describeInfrastructureFailures(failures)}; ` +
+      describeEnvironmentBlocks(environmentBlocks, receipt.semanticAttempt, receipt.receiptId))
+    .with({ basis: "judged" }, ({ kind, failures }) => `${kind}: ${failures.map(describeCompletionFailure).join(", ")}`)
+    .with({ basis: "agent-fault" }, ({ kind, fault }) => `${kind}: agent-fault (${describeFault(fault)})`)
     .exhaustive();
 }
 
@@ -626,14 +648,17 @@ function settledTask(
     };
   }
   if (transition.kind === "retry-required" || transition.kind === "escalation-required") {
-    if (facts.normalizedEvidence === undefined) throw new Error(`${transition.kind} transition requires normalized evidence`);
-    const pending = {
+    const consumed = {
       ...common,
       status: "pending" as const,
       failure_reason: describeSettlement(transition),
       retry_count: transition.kind === "retry-required" ? 1 : 2,
-      ...evidenceFields(facts.normalizedEvidence),
     };
+    // An agent fault judged nothing (ADR-0130): the stored Proof and evidence
+    // stand, and the unobserved bytes owe revalidation, as after a block.
+    if (transition.basis === "agent-fault") return { ...consumed, proof: task.proof, revalidation_required: true };
+    if (facts.normalizedEvidence === undefined) throw new Error(`${transition.kind} transition requires normalized evidence`);
+    const pending = { ...consumed, ...evidenceFields(facts.normalizedEvidence) };
     return transition.proof.state === "satisfied"
       ? { ...pending, proof: transition.proof, revalidation_required: true }
       : { ...pending, proof: transition.proof, revalidation_required: undefined };
@@ -783,22 +808,35 @@ export function settleObservedImplementation(
     : invalidObservationResult(state, observation.error.errors);
 }
 
-/** Pure shared infrastructure settlement. The execution reservation is
- * released and receipted, while semantic retry budget is not consumed. */
-export function settleUnavailableImplementation(
+/** An agent fault ended the attempt before its bytes were read: they owe revalidation, unobserved. */
+const BYTES_UNREAD_AFTER_AGENT_FAULT = environmentFault(
+  "byte-observation-unavailable",
+  "not observed: the agent's own fault ended the attempt first",
+);
+
+/**
+ * Pure shared settlement of an attempt that cannot be settled on observed
+ * evidence (ADR-0130), by who caused it. An environment fault releases and
+ * receipts the reservation as `infrastructure-blocked`, consumes no semantic
+ * attempt, and counts toward the Environment Block Cap; `bytes` defaults to
+ * the same fault's unavailable observation. An agent fault is a semantic
+ * failure that consumes the attempt; its bytes are never read.
+ */
+export function settleAttemptFault(
   state: TaskGraph,
   authority: ImplementationAttemptAuthority,
   observedAt: IsoInstant,
-  reason: string,
-  bytes: TaskLocalByteObservation = unavailableTaskLocalByteObservation(reason),
+  fault: AttemptFault,
+  bytes?: TaskLocalByteObservation,
 ): ImplementationSettlementApplicationResult {
-  const observation = parseImplementationObservation({
-    schemaVersion: 1,
-    kind: "implementation-observation-unavailable",
-    observedAt,
-    failure: { kind: "observation-unavailable", message: unavailableByteScope(reason).reason },
-  });
+  const observation = parseImplementationObservation(fault.party === "agent"
+    ? { schemaVersion: 1, kind: "implementation-agent-fault", observedAt, fault }
+    : { schemaVersion: 1, kind: "implementation-observation-unavailable", observedAt,
+        failure: { kind: "observation-unavailable", fault } });
+  const observedBytes = bytes ?? unavailableTaskLocalByteObservation(
+    fault.party === "agent" ? BYTES_UNREAD_AFTER_AGENT_FAULT : fault,
+  );
   return observation.ok
-    ? settleAndApply(state, authority, observation.value, bytes)
+    ? settleAndApply(state, authority, observation.value, observedBytes)
     : invalidObservationResult(state, observation.error.errors);
 }

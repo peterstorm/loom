@@ -41,6 +41,8 @@ import {
   describeSettlement,
   type ImplementationSettlementApplicationResult,
 } from "../engine/src/core/implementation-application";
+import { agentFault, environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
+import { settlementRemedy } from "../engine/src/core/settlement-remedy";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import { parseAgentType, type SessionId, type SessionRegistry } from "../engine/src/machine";
 import { piChildEvidence } from "./evidence-recorder";
@@ -315,7 +317,7 @@ export type ImplementationTestObservation =
   | Readonly<{ kind: "missing" }>;
 
 export type ImplementationTranscriptObservation =
-  | Readonly<{ kind: "malformed"; failureReason: string }>
+  | Readonly<{ kind: "malformed"; fault: AttemptFault }>
   | Readonly<{
       kind: "accepted";
       /** Every path the transcript's file-tool calls targeted (`piWriteTargets`). */
@@ -335,8 +337,10 @@ function missingStructuredEvidenceLog(taskId: string, trace: PiStructuredTestDia
 /**
  * Read an implementation transcript through `piTranscriptEvidence` (parse
  * once, project, fold) into the write targets and test evidence settlement
- * reads, or name why it is malformed. `cwd` is the directory its relative
- * paths are read against.
+ * reads, or name the fault that makes it malformed (ADR-0130): the agent's
+ * own when only its tool calls are malformed, the environment's when the
+ * harness envelope is. `cwd` is the directory its relative paths are read
+ * against.
  */
 export function observeImplementationTranscript(
   messages: unknown,
@@ -345,7 +349,13 @@ export function observeImplementationTranscript(
 ): ImplementationTranscriptObservation {
   const evidence = piTranscriptEvidence(messages, cwd);
   if (!evidence.ok) {
-    return { kind: "malformed", failureReason: `Pi transcript evidence capture failed: ${evidence.errors.join("; ")}` };
+    const detail = `Pi transcript evidence capture failed: ${evidence.errors.join("; ")}`;
+    return {
+      kind: "malformed",
+      fault: evidence.defect === "tool-calls"
+        ? agentFault("malformed-tool-call", detail)
+        : environmentFault("transcript-malformed", detail),
+    };
   }
   const { writeTargets, unprovableWriteCalls, testResult, testDiagnostics } = evidence.value;
   return {
@@ -447,6 +457,10 @@ export function renderExactPiSettlement(
   if (applied.transition.kind === "infrastructure-blocked" && reason !== undefined) {
     log.push(`loom(pi): ${reason}`);
   }
+  // Running out of attempts names its remedy (ADR-0130): how many more
+  // blocks escalate, or the fix and the exact remediation command.
+  const remedy = settlementRemedy(taskId, applied.transition);
+  if (remedy !== null) log.push(`loom(pi): ${remedy}`);
   return outcome(log, applied.transition.kind === "infrastructure-blocked" ? [reason ?? "infrastructure unavailable"] : []);
 }
 

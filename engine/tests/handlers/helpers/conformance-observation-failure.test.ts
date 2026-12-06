@@ -101,7 +101,7 @@ describe("settleExactImplementation when contract conformance cannot be observed
       transition: "infrastructure-blocked",
       consumesSemanticAttempt: false,
       semanticAttempt: 1,
-      failureKinds: ["implementation-observation-unavailable"],
+      failureKinds: ["environment-fault:contract-observation-unavailable", "implementation-observation-unavailable"],
     });
 
     const stored = storedTask(repo.rawState(), "T4");

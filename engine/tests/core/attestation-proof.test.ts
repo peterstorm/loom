@@ -279,7 +279,7 @@ describe("attestation settlement through the Implementation Completion Oracle", 
       settleableTask, authority, authority, drifted, acceptedByteScope,
     );
     expect(result).toMatchObject({ ok: true });
-    if (!result.ok || result.value.kind !== "retry-required") throw new Error(JSON.stringify(result));
+    if (!result.ok || result.value.kind !== "retry-required" || result.value.basis !== "judged") throw new Error(JSON.stringify(result));
     expect(result.value.receipt).toMatchObject({ transition: "retry-required", semanticAttempt: 1 });
     expect(result.value.failures).toEqual(expect.arrayContaining([
       { kind: "proof-obligation-failure", failure: { kind: "attempt-scope-drifted" } },
@@ -296,7 +296,7 @@ describe("attestation settlement through the Implementation Completion Oracle", 
       settleableTask, authority, authority, noTests, acceptedByteScope,
     );
     expect(result).toMatchObject({ ok: true });
-    if (!result.ok || result.value.kind !== "retry-required") throw new Error(JSON.stringify(result));
+    if (!result.ok || result.value.kind !== "retry-required" || result.value.basis !== "judged") throw new Error(JSON.stringify(result));
     expect(result.value.failures).toContainEqual({
       kind: "proof-obligation-failure",
       failure: { kind: "test-result-missing" },

@@ -17,7 +17,7 @@ import { IMPL_AGENTS } from "../../core/agent-catalog-projections";
 import { StateManager } from "../../state-manager";
 import { stripNamespace } from "../../utils/strip-namespace";
 import { resolveAgentTranscriptPath, resolveAgentType } from "../../utils/agent-transcript-path";
-import { canonicalRepositoryPaths, partitionWriteEvidence } from "../../utils/repository-path";
+import { parseRepositoryPathsOnBase, partitionWriteEvidence, writePathRefusalFault } from "../../utils/repository-path";
 import { readSettledJsonl } from "../../utils/read-settled-jsonl";
 import { parseFilesModified } from "../../parsers/parse-files-modified";
 import { parseBashTestOutput } from "../../parsers/parse-bash-test-output";
@@ -49,11 +49,9 @@ import {
   capVerdictForMachineCompletion,
   resolveTestEvidence,
 } from "../../core/implementation-evidence";
-import {
-  describeSettlement,
-  isWaveComplete,
-  settleUnavailableImplementation,
-} from "../../core/implementation-application";
+import { isWaveComplete, settleAttemptFault } from "../../core/implementation-application";
+import { environmentFault, type AttemptFault } from "../../core/attempt-fault";
+import { reportSettlement } from "../../core/settlement-remedy";
 import {
   productionExactSettlementPorts,
   settleAndPersistExactImplementation,
@@ -121,42 +119,45 @@ export function claudeEpochLedger(
 }
 
 /**
- * Settle the attempt `authority` names with an exact non-consuming
- * infrastructure Oracle receipt under the State File lock: the one shell for
- * every observation this stop cannot make (transcript, project boundary,
- * modified-file evidence). A stale or duplicate delivery is ignored and named,
- * never reported as settled.
+ * Settle the attempt `authority` names on the fault that kept this stop from
+ * observing it, under the State File lock (ADR-0130): the one shell for every
+ * observation this stop cannot make (transcript, project boundary,
+ * modified-file evidence). An environment fault settles a non-consuming
+ * `infrastructure-blocked` receipt that counts toward the Environment Block
+ * Cap; an agent fault consumes the attempt. Either way the message names the
+ * settlement and its remedy. A stale or duplicate delivery is ignored and
+ * named, never reported as settled.
  */
-async function settleInfrastructureUnavailable(
+async function settleFault(
   manager: StateManager,
   authority: ImplementationAttemptAuthority,
-  reason: string,
+  fault: AttemptFault,
 ): Promise<HookResult> {
-  const observedAt = parseIsoInstant(new Date().toISOString(), "Claude infrastructure failure instant");
+  const observedAt = parseIsoInstant(new Date().toISOString(), "Claude attempt fault instant");
   if (!observedAt.ok) {
     return { kind: "error", message: `update-task-status: ${observedAt.error.errors.join("; ")}` };
   }
   const settlement = await manager.updateAndReturn((state) => {
-    const applied = settleUnavailableImplementation(state, authority, observedAt.value, reason);
+    const applied = settleAttemptFault(state, authority, observedAt.value, fault);
     return { state: applied.kind === "applied" ? applied.state : state, value: applied };
   });
   if (settlement.kind === "error") {
     return {
       kind: "error",
-      message: `update-task-status: Oracle infrastructure settlement failed: ${JSON.stringify(settlement.error)}`,
+      message: `update-task-status: Oracle ${fault.party} fault settlement failed: ${JSON.stringify(settlement.error)}`,
     };
   }
   if (settlement.kind === "ignored") {
     return {
       kind: "error",
-      message: `update-task-status: ${reason}; the unavailable Claude delivery was ignored as ${settlement.reason}; current authority was preserved`,
+      message: `update-task-status: ${fault.detail}; the unobservable Claude delivery was ignored as ${settlement.reason}; current authority was preserved`,
     };
   }
   return {
     kind: "error",
     message:
-      `update-task-status: ${reason}; ${authority.taskId} received an exact non-consuming ` +
-      "infrastructure Oracle receipt and cannot become implemented",
+      `update-task-status: ${authority.taskId} cannot become implemented: ` +
+      reportSettlement(authority.taskId, settlement.transition),
   };
 }
 
@@ -295,32 +296,35 @@ export const runUpdateTaskStatus = async (
   // unlocatable or unreadable one becomes an infrastructure receipt.
   const transcriptPath = resolveAgentTranscriptPath(input);
   if (transcriptPath === null) {
-    return settleInfrastructureUnavailable(
-      mgr,
-      authority,
+    return settleFault(mgr, authority, environmentFault(
+      "transcript-unavailable",
       "Claude transcript unavailable: no resolvable transcript path",
-    );
+    ));
   }
   let rawTranscript: string;
   try {
     rawTranscript = await readSettledJsonl(() => readFileSync(transcriptPath, "utf-8"));
   } catch (error) {
     const cause = error instanceof Error ? error.message : String(error);
-    return settleInfrastructureUnavailable(mgr, authority, `Claude transcript unreadable: ${cause}`);
+    return settleFault(mgr, authority, environmentFault("transcript-unavailable", `Claude transcript unreadable: ${cause}`));
   }
   // Exact settlement cannot consume partial JSONL. Parse the complete
   // transcript before any file or test evidence extractor runs; a
   // malformed/truncated tail invalidates otherwise-valid earlier records.
+  // The harness writes the JSONL, so a malformed one is the environment's.
   const integrity = parseCompleteClaudeJsonl(rawTranscript);
   if (integrity.kind === "malformed") {
-    return settleInfrastructureUnavailable(mgr, authority, integrity.reason);
+    return settleFault(mgr, authority, environmentFault("transcript-malformed", integrity.reason));
   }
   const transcriptContent = integrity.transcript;
   // A Pi session handed to this Claude reader is refused, not read as an
   // empty write set: a shrunken files_modified shrinks the Wave Gate lint set.
   const writeEvidence = parseFilesModified(transcriptContent);
   if (!writeEvidence.ok) {
-    return settleInfrastructureUnavailable(mgr, authority, `Claude transcript unusable: ${writeEvidence.error}`);
+    return settleFault(mgr, authority, environmentFault(
+      "transcript-malformed",
+      `Claude transcript unusable: ${writeEvidence.error}`,
+    ));
   }
   const rawFilesModified = writeEvidence.value;
   const bashTestOutput = parseBashTestOutput(transcriptContent, readPersistedOutput);
@@ -345,25 +349,34 @@ export const runUpdateTaskStatus = async (
   // credited as the repository's own.
   const boundary = observeResolvedTaskGraphProjectBoundary(mgr.getPath());
   if (!boundary.ok) {
-    return settleInfrastructureUnavailable(mgr, authority, `Claude TaskGraph project boundary unavailable: ${boundary.error}`);
+    return settleFault(mgr, authority, environmentFault(
+      "project-boundary-unavailable",
+      `Claude TaskGraph project boundary unavailable: ${boundary.error}`,
+    ));
   }
   const repositoryRoot = boundary.value.root;
 
-  let filesModified: string[];
+  // Invalid path evidence makes the attempt's byte effects unobservable, so
+  // it settles under the lock and conservatively invalidates changed-byte
+  // authority; clearing only executing_tasks could leave a re-executed
+  // implemented Task green on evidence from before this attempt. Whose fault
+  // it is decides how (ADR-0130): a path the agent wrote unsafely consumes the
+  // attempt; a filesystem that withheld the answer is an environment block.
+  let repositoryWrites: readonly string[];
   try {
-    filesModified = [...canonicalRepositoryPaths(
-      repositoryRoot,
-      partitionWriteEvidence(repositoryRoot, rawFilesModified).repository,
-      "transcript files_modified",
-    )];
+    repositoryWrites = partitionWriteEvidence(repositoryRoot, rawFilesModified).repository;
   } catch (error) {
-    // Invalid path evidence makes the attempt's byte effects unobservable.
-    // Settle under the lock and conservatively invalidate changed-byte
-    // authority; clearing only executing_tasks could leave a re-executed
-    // implemented Task green on evidence from before this attempt.
-    const cause = error instanceof Error ? error.message : String(error);
-    return settleInfrastructureUnavailable(mgr, authority, `unsafe modified-file evidence for ${taskId}: ${cause}`);
+    return settleFault(mgr, authority, environmentFault(
+      "write-path-unprobeable",
+      `modified-file evidence for ${taskId} could not be located: ${error instanceof Error ? error.message : String(error)}`,
+    ));
   }
+  const writes = parseRepositoryPathsOnBase(repositoryRoot, repositoryWrites, "transcript files_modified");
+  if (!writes.ok) {
+    const detail = `modified-file evidence for ${taskId}: ${writes.error.errors.join("; ")}`;
+    return settleFault(mgr, authority, writePathRefusalFault(writes.error, detail));
+  }
+  const filesModified = [...writes.value];
 
   // Section 1: Test evidence — the agent's OWN epoch in the ledger first
   // (execution-time ground truth, attribution via agent_id), transcript
@@ -489,7 +502,8 @@ export const runUpdateTaskStatus = async (
       `update-task-status: ${authority.taskId} result ignored (${settlement.reason}); current authority preserved\n`,
     );
   }
-  process.stderr.write(`Task ${authority.taskId} settlement: ${describeSettlement(settlement.transition)}.\n`);
+  const reported = reportSettlement(authority.taskId, settlement.transition);
+  process.stderr.write(`Task ${authority.taskId} settlement: ${reported}.\n`);
   const updated = settlement.state;
   const currentWave = updated.current_wave ?? 1;
   if (isWaveComplete(updated, currentWave)) {
@@ -498,7 +512,7 @@ export const runUpdateTaskStatus = async (
   return settlement.transition.kind === "infrastructure-blocked"
     ? {
         kind: "error",
-        message: `update-task-status: ${authority.taskId} completion infrastructure unavailable; exact attempt was released with an Oracle receipt`,
+        message: `update-task-status: ${authority.taskId} completion infrastructure unavailable; exact attempt was released with an Oracle receipt: ${reported}`,
       }
     : { kind: "passthrough" };
 };

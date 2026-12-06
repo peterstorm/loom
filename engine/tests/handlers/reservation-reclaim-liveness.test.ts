@@ -16,7 +16,14 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync }
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
-import type { ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
+import {
+  observedByteScope,
+  settleImplementationAttempt,
+  type ImplementationAttemptAuthority,
+} from "../../src/core/implementation-completion";
+import { environmentFault, environmentFaultFix } from "../../src/core/attempt-fault";
+import { derivePendingTaskProof } from "../../src/core/proof-obligations";
+import { authorizeImplementationSpawn, createImplementationAttemptContext } from "../../src/core/implementation-retry";
 import {
   SILENCE_HORIZON_MS,
   describeAgentLiveness,
@@ -33,7 +40,7 @@ import { parseTaskGraph } from "../../src/state-manager";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
-import { FIXTURE_AGENT, FIXTURE_SESSION, SIBLING_AGENT, heldReservation } from "../fixtures/graph-agents";
+import { FIXTURE_AGENT, FIXTURE_SESSION, SIBLING_AGENT, heldAuthority, heldReservation } from "../fixtures/graph-agents";
 import type { Task, TaskGraph } from "../../src/types";
 
 const SESSION = FIXTURE_SESSION;
@@ -89,11 +96,14 @@ const backdate = (path: string, ageMs: number): void => {
 const T1_BASELINE = [{ artifact: "src/a.ts", snapshot: { kind: "missing" as const } }];
 
 /** T1, executing under an attempt reserved `ageMs` ago, and an idle T2. */
-function writeHeldGraph(ageMs: number): ImplementationAttemptAuthority {
+function writeHeldGraph(
+  ageMs: number,
+  t1Fields: (authority: ImplementationAttemptAuthority) => Partial<Task> = () => ({}),
+): ImplementationAttemptAuthority {
   const held = heldReservation("T1", new Date(Date.now() - ageMs).toISOString(), { headSha, taskScopeBaseline: T1_BASELINE });
   const t1 = taskFixture({
     id: "T1", description: "one", agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [],
-    file_list: ["src/a.ts"], ...held,
+    file_list: ["src/a.ts"], ...(held.active_implementation_attempt === undefined ? {} : t1Fields(held.active_implementation_attempt)), ...held,
   });
   const t2 = taskFixture({ id: "T2", description: "two", agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [], file_list: ["src/b.ts"] });
   writeFileSync(statePath, JSON.stringify({ ...graphFixture([t1, t2]), executing_tasks: ["T1"] }, null, 2));
@@ -215,7 +225,7 @@ describe("a gone agent's reservation is reclaimed with its reason", () => {
     expect(storedT1().implementation_attempt_history).toEqual([expect.objectContaining({
       authorityDigest: authority.authorityDigest,
       transition: "infrastructure-blocked",
-      failureKinds: ["reclaim-reason:agent-aborted", "reservation-reclaimed"],
+      failureKinds: ["environment-fault:reservation-reclaimed", "reclaim-reason:agent-aborted", "reservation-reclaimed"],
     })]);
     const digest = retroFacts(storedGraph()).waves[0];
     expect(digest?.reclaimReasons).toEqual({ "agent-aborted": 1 });
@@ -232,7 +242,7 @@ describe("a gone agent's reservation is reclaimed with its reason", () => {
     expect(await respawnT1()).toMatchObject({ kind: "registered" });
     expect(storedT1().implementation_attempt_history).toEqual([expect.objectContaining({
       authorityDigest: authority.authorityDigest,
-      failureKinds: ["reclaim-reason:agent-silent", "reservation-reclaimed"],
+      failureKinds: ["environment-fault:reservation-reclaimed", "reclaim-reason:agent-silent", "reservation-reclaimed"],
     })]);
   });
 
@@ -244,8 +254,58 @@ describe("a gone agent's reservation is reclaimed with its reason", () => {
     expect(await respawnT1()).toMatchObject({ kind: "registered" });
     expect(storedT1().implementation_attempt_history).toEqual([expect.objectContaining({
       authorityDigest: authority.authorityDigest,
-      failureKinds: ["reclaim-reason:unclaimed", "reservation-reclaimed"],
+      failureKinds: ["environment-fault:reservation-reclaimed", "reclaim-reason:unclaimed", "reservation-reclaimed"],
     })]);
+  });
+
+  it("keeps the reclaim but installs no replacement when the reclaim reaches the Environment Block Cap (ADR-0130)", async () => {
+    // Two environment blocks already stand on semantic attempt 1; the reclaim is the third.
+    const prior = [1, 2].map((index) => {
+      const attempt = heldAuthority("T1", new Date(Date.now() - (60 - index) * MINUTE).toISOString(), {
+        headSha, taskScopeBaseline: T1_BASELINE, reservationId: `blocked-T1-${index}`,
+      });
+      const settled = settleImplementationAttempt({
+        id: "T1", status: "pending", proof: derivePendingTaskProof({
+          declaredArtifactExpectation: "changed", newTestsRequired: false, declaredArtifacts: ["src/a.ts"],
+        }),
+        active_implementation_attempt: attempt,
+        implementation_attempt_history: [],
+      }, attempt, attempt, {
+        schemaVersion: 1,
+        kind: "implementation-observation-unavailable",
+        observedAt: new Date(Date.now() - (50 - index) * MINUTE).toISOString(),
+        failure: { kind: "observation-unavailable", fault: environmentFault("transcript-unavailable", "no resolvable transcript path") },
+      }, observedByteScope([]));
+      if (!settled.ok || settled.value.kind === "ignored") throw new Error("prior block fixture failed");
+      return settled.value.receipt;
+    });
+    const authority = writeHeldGraph(11 * MINUTE, (held) => {
+      const lineage = { id: "T1", implementation_attempt_history: prior, implementation_retry_protocol: 2 as const, implementation_retry_history_start: 0 };
+      const admission = authorizeImplementationSpawn(lineage, "Task ID: T1", undefined);
+      if (!admission.ok) throw new Error(admission.error);
+      return {
+        ...lineage,
+        active_implementation_context: createImplementationAttemptContext({ authority: held, prompt: "Task ID: T1", admission }),
+      };
+    });
+
+    const outcome = await respawnT1();
+
+    const history = storedT1().implementation_attempt_history ?? [];
+    expect(history).toHaveLength(3);
+    const reclaim = history[2]!;
+    expect(reclaim).toMatchObject({ authorityDigest: authority.authorityDigest, transition: "infrastructure-blocked" });
+    expect(outcome).toEqual({
+      kind: "block",
+      message: "BLOCKED: Task T1 reached the Environment Block Cap (3 consecutive environment blocks on one semantic attempt) " +
+        `when its stale reservation was reclaimed (${reclaim.failureKinds.join(", ")}); after fixing each environment fault ` +
+        `(reservation-reclaimed: ${environmentFaultFix("reservation-reclaimed")}), remediate it: ` +
+        `helper orchestration remediate --task 'T1' --receipt '${reclaim.receiptId}' --reason '<why a fresh attempt is now sanctioned>'`,
+    });
+    // The reclaim stands; nothing replaced the attempt it released.
+    expect(storedT1().active_implementation_attempt).toBeUndefined();
+    expect(storedGraph().executing_tasks).toEqual([]);
+    expect(retroFacts(storedGraph()).waves[0]?.environmentEscalations).toBe(1);
   });
 });
 
@@ -308,7 +368,7 @@ describe("a Pi entry is judged by its host process (loom#227)", () => {
     });
     expect((await respawnT1()).kind).toBe("registered");
     expect(storedT1().implementation_attempt_history?.[0]?.failureKinds)
-      .toEqual(["reclaim-reason:unclaimed", "reservation-reclaimed"]);
+      .toEqual(["environment-fault:reservation-reclaimed", "reclaim-reason:unclaimed", "reservation-reclaimed"]);
   });
 });
 

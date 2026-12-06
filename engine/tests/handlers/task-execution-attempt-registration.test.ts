@@ -16,7 +16,8 @@ import {
   taskExecutionRegistrationError,
 } from "../../src/core/validate-task-execution";
 import { derivePendingTaskProof, evaluateTaskProof, TRUSTED_LEDGER_ONLY_POLICY } from "../../src/core/proof-obligations";
-import { settleUnavailableImplementation } from "../../src/core/implementation-application";
+import { settleAttemptFault } from "../../src/core/implementation-application";
+import { environmentFault } from "../../src/core/attempt-fault";
 import {
   productionExactSettlementPorts,
   settleExactImplementation,
@@ -280,11 +281,11 @@ describe("modern implementation attempt registration", () => {
     const infrastructureAt = parseIsoInstant("2026-08-25T00:02:00.000Z");
     if (!infrastructureAt.ok) throw new Error("infrastructure instant fixture failed");
     await manager.update((state) => {
-      const applied = settleUnavailableImplementation(
+      const applied = settleAttemptFault(
         state,
         second.authorities[0]!,
         infrastructureAt.value,
-        "temporary model transport failure",
+        environmentFault("agent-process-failed", "temporary model transport failure"),
       );
       if (applied.kind === "error") throw new Error(JSON.stringify(applied.error));
       return applied.state;
@@ -438,7 +439,7 @@ describe("modern implementation attempt registration", () => {
         reservationId: old.value.reservationId,
         transition: "infrastructure-blocked",
         consumesSemanticAttempt: false,
-        failureKinds: ["reclaim-reason:unclaimed", "reservation-reclaimed"],
+        failureKinds: ["environment-fault:reservation-reclaimed", "reclaim-reason:unclaimed", "reservation-reclaimed"],
       }),
     ]);
   });
@@ -537,7 +538,7 @@ describe("modern implementation attempt registration", () => {
     });
     expect(stored.tasks[0]?.implementation_attempt_history).toContainEqual(expect.objectContaining({
       authorityDigest: old.value.authorityDigest,
-      failureKinds: ["reclaim-reason:unclaimed", "reservation-reclaimed"],
+      failureKinds: ["environment-fault:reservation-reclaimed", "reclaim-reason:unclaimed", "reservation-reclaimed"],
     }));
   });
 

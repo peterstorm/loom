@@ -2,6 +2,7 @@ import type { Task, WaveImplementationDispatch } from "../types";
 import {
   deriveImplementationAttestationContext,
   deriveImplementationRetryDisposition,
+  type ImplementationEscalationCause,
   type RetryAppendixBindings,
 } from "./implementation-retry";
 import { distillPromptAppendix, taskRolePolicy } from "./distill-task";
@@ -12,7 +13,7 @@ import { taskVerificationPolicy } from "./verification-policy";
 
 export type TaskImplementationDispatchDerivation =
   | Readonly<{ kind: "dispatch"; dispatch: WaveImplementationDispatch }>
-  | Readonly<{ kind: "escalated"; receiptId: string; failureKinds: NonEmpty<string> }>
+  | Readonly<{ kind: "escalated"; cause: ImplementationEscalationCause; receiptId: string; failureKinds: NonEmpty<string> }>
   | Readonly<{ kind: "invalid-retry"; errors: NonEmpty<string> }>
   | Readonly<{ kind: "invalid-attestation"; error: string }>;
 
@@ -49,6 +50,7 @@ export function deriveTaskImplementationDispatch(
   if (disposition.kind === "escalated") {
     return canonicalRecord({
       kind: "escalated" as const,
+      cause: disposition.cause,
       receiptId: disposition.receiptId,
       failureKinds: disposition.failureKinds,
     });

@@ -5,9 +5,12 @@
  *   trusted-pass at untrusted, labeled "machine-incomplete: <reqs>"
  * - a stop that carries no sidecar while attempts execute cannot name the
  *   attempt it settles: it preserves every reservation and touches no Task
- * - an observation the locked settlement cannot make (unsafe modified paths,
- *   new-test collection) settles a non-consuming infrastructure receipt,
- *   releases the reservation and resets review
+ * - an observation the locked settlement cannot make (new-test collection)
+ *   settles a non-consuming infrastructure receipt, releases the reservation
+ *   and resets review; the third consecutive one escalates at the Environment
+ *   Block Cap (ADR-0130)
+ * - an unsafe write path the agent named is its own fault: it consumes the
+ *   semantic attempt (ADR-0130)
  */
 
 import { describe, it, expect, afterEach, vi } from "vitest";
@@ -25,8 +28,12 @@ import {
   ARMED_EPOCH,
   REGRESSION_ONLY,
   armedClaudeImplementation,
+  rearmClaudeImplementation,
   writesTranscript,
 } from "../../fixtures/claude-implementation-attempt";
+import { ENVIRONMENT_BLOCK_CAP } from "../../../src/core/environment-block-cap";
+import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
+import { remediateOperation } from "../../../src/handlers/helpers/remediate-implementation-escalation";
 import { AGENT_COMMAND_ORIGIN } from "../../../src/machine/types";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
@@ -219,7 +226,7 @@ describe("settlement of a write evidenced through a symlinked alias of the repos
 });
 
 describe("locked implementation settlement failures", () => {
-  it("settles an infrastructure receipt and releases execution when modified-path evidence is unsafe", async () => {
+  it("settles the agent's unsafe write path as an agent fault that consumes semantic attempt 1 (ADR-0130)", async () => {
     const armed = await armedClaudeImplementation({ label: "unsafe-path", verificationPolicy: REGRESSION_ONLY });
     disposals.push(armed.dispose);
     writeFileSync(armed.transcript, writesTranscript("Retry finished.", ["../outside.ts"]));
@@ -228,21 +235,76 @@ describe("locked implementation settlement failures", () => {
 
     expect(result).toMatchObject({
       kind: "error",
-      message: expect.stringContaining("unsafe modified-file evidence for T1"),
+      message: expect.stringContaining("retry-required: agent-fault (unsafe-write-path: modified-file evidence for T1"),
     });
     if (result.kind === "error") {
-      expect(result.message).toContain("T1 received an exact non-consuming infrastructure Oracle receipt");
+      expect(result.message).toContain("the agent's own fault consumed semantic attempt 1 of T1");
     }
     const persisted = JSON.parse(readFileSync(armed.statePath, "utf-8"));
-    expect(persisted.tasks[0]).toMatchObject({ status: "pending", revalidation_required: true });
-    expect(persisted.tasks[0].failure_reason).toContain("unsafe modified-file evidence for T1");
+    expect(persisted.tasks[0]).toMatchObject({ status: "pending", revalidation_required: true, retry_count: 1 });
+    expect(persisted.tasks[0].failure_reason).toContain("agent-fault (unsafe-write-path: modified-file evidence for T1");
     expect(persisted.tasks[0].active_implementation_attempt).toBeUndefined();
-    expect(persisted.tasks[0].implementation_attempt_history).toContainEqual(expect.objectContaining({
-      transition: "infrastructure-blocked",
-      consumesSemanticAttempt: false,
-    }));
+    expect(persisted.tasks[0].implementation_attempt_history).toEqual([expect.objectContaining({
+      transition: "retry-required",
+      semanticAttempt: 1,
+      consumesSemanticAttempt: true,
+      failureKinds: [expect.stringMatching(/^agent-fault:unsafe-write-path: modified-file evidence for T1: .*\.\.\/outside\.ts/u)],
+    })]);
     expect(persisted.executing_tasks).toEqual([]);
   }, 30000);
+
+  it("escalates at the Environment Block Cap naming the remedy, refuses the next spawn, and reopens on remediation (ADR-0130)", async () => {
+    const armed = await armedClaudeImplementation({ label: "environment-cap", verificationPolicy: REGRESSION_ONLY });
+    disposals.push(armed.dispose);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    // The transcript is never written, so every stop finds it unreadable: an environment fault.
+    const messages: string[] = [];
+    let observation = armed.observation;
+    for (let block = 1; block <= ENVIRONMENT_BLOCK_CAP; block += 1) {
+      if (block > 1) ({ observation } = await rearmClaudeImplementation(armed));
+      const result = await runUpdateTaskStatus(armed.stopInput, [], { kind: "snapshot", events: [] }, observation);
+      if (result.kind !== "error") throw new Error(`block ${block} did not refuse: ${JSON.stringify(result)}`);
+      messages.push(result.message);
+    }
+
+    const persisted = JSON.parse(readFileSync(armed.statePath, "utf-8"));
+    const history = persisted.tasks[0].implementation_attempt_history;
+    expect(history).toHaveLength(ENVIRONMENT_BLOCK_CAP);
+    for (const receipt of history) {
+      expect(receipt).toMatchObject({ transition: "infrastructure-blocked", semanticAttempt: 1, consumesSemanticAttempt: false });
+      expect(receipt.failureKinds).toContain("environment-fault:transcript-unavailable");
+    }
+    const terminal = history[ENVIRONMENT_BLOCK_CAP - 1].receiptId;
+    const command = `helper orchestration remediate --task 'T1' --receipt '${terminal}' --reason '<why a fresh attempt is now sanctioned>'`;
+    expect(messages[0]).toContain(
+      "environment block 1 of 3 on semantic attempt 1. T1 may be dispatched again; 2 more consecutive environment block(s) escalate it. " +
+      "If the block persists, fix transcript-unavailable: the harness transcript could not be located or read",
+    );
+    expect(messages[1]).toContain("environment block 2 of 3 on semantic attempt 1. T1 may be dispatched again; 1 more");
+    expect(messages[2]).toContain(
+      `environment block 3 of 3 on semantic attempt 1: the Environment Block Cap is reached and the Task is escalated at terminal receipt ${terminal}. ` +
+      "T1 is escalated: after fixing each environment fault (transcript-unavailable: the harness transcript could not be located or read",
+    );
+    expect(messages[2]).toContain(`remediate it: ${command}`);
+    expect(persisted.executing_tasks).toEqual([]);
+    expect(deriveImplementationRetryDisposition(persisted.tasks[0], undefined))
+      .toMatchObject({ kind: "escalated", cause: "environment-blocks-exhausted", receiptId: terminal });
+
+    // A fourth dispatch is refused with the cause, never re-dispatched.
+    await expect(rearmClaudeImplementation(armed)).rejects.toThrow(/reached the Environment Block Cap/u);
+
+    // Remediation closes the escalation; the next dispatch is a fresh attempt 1 whose count starts at zero.
+    // The operator's helper names the State File as the CLI does; the armed fixture's dispose restores the env.
+    process.env.LOOM_STATE_PATH = armed.statePath;
+    const remediated = await remediateOperation(["--task", "T1", "--receipt", terminal, "--reason", "transcript store repaired"]);
+    expect(remediated).toEqual({ kind: "allow" });
+    const fresh = await rearmClaudeImplementation(armed);
+    expect(fresh.authority.semanticAttempt).toBe(1);
+    const reopened = JSON.parse(readFileSync(armed.statePath, "utf-8"));
+    expect(deriveImplementationRetryDisposition({ ...reopened.tasks[0], active_implementation_attempt: undefined }, undefined))
+      .toMatchObject({ kind: "initial", semanticAttempt: 1 });
+  }, 60000);
 
   it("settles an infrastructure receipt, releases execution and resets review when new-test collection fails", async () => {
     const armed = await armedClaudeImplementation({

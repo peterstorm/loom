@@ -9,6 +9,7 @@ import {
   type RepositoryPath,
   type SameSpellingPath,
 } from "../core/repository-path";
+import { agentFault, environmentFault, type AttemptFault } from "../core/attempt-fault";
 import { describeCause } from "./describe-cause";
 import type { ResolvedBaseDirectory } from "./no-follow-fs";
 
@@ -156,6 +157,30 @@ export function anchorMarkerPathOnBase(
 }
 
 /**
+ * Why supplied repository paths were refused, by what the refusal proves
+ * (ADR-0130): `unsafe` when every refused path is unsafe as spelled (outside
+ * the base, malformed, or through a prefix no resolution can pass: a symlink
+ * loop, a name too long), which the supplier caused; `unprobeable` when some
+ * prefix could not be inspected at all (permission denied, an I/O error), so
+ * the filesystem, not the spelling, withheld the answer. Each error names one
+ * refused path.
+ */
+export type RepositoryPathsRefusal = Readonly<{
+  kind: "unsafe" | "unprobeable";
+  errors: readonly [string, ...string[]];
+}>;
+
+/**
+ * Whose fault a refused write path is (ADR-0130): a path the agent spelled
+ * unsafely is its own; a filesystem that could not be inspected is the
+ * environment's. Both harnesses settle a refused transcript write set on it.
+ */
+export const writePathRefusalFault = (refusal: RepositoryPathsRefusal, detail: string): AttemptFault =>
+  refusal.kind === "unsafe"
+    ? agentFault("unsafe-write-path", detail)
+    : environmentFault("write-path-unprobeable", detail);
+
+/**
  * The one entry point for repository paths compared with a resolved base
  * (ADR-0116, "Comparing supplied paths"): a Task's declared or modified
  * files, an Agent's transcript write evidence, and Git's own answers alike.
@@ -166,24 +191,55 @@ export function anchorMarkerPathOnBase(
  * A path already in the base's spelling is never probed, so engine-issued
  * paths cost nothing here and need no second, lexical-only entry point. A
  * prefix that cannot be probed, a path outside the base and a malformed
- * spelling all throw, naming each refused path.
+ * spelling are each refused by name; the refusal says which kind it is.
+ */
+export function parseRepositoryPathsOnBase(
+  base: ResolvedBaseDirectory,
+  raw: readonly string[],
+  label = "repository paths",
+): DomainResult<readonly string[], RepositoryPathsRefusal> {
+  const spelled: string[] = [];
+  const unprobeable: PrefixProbeFailure[] = [];
+  const unprobeableErrors: string[] = [];
+  raw.forEach((path, index) => {
+    const spelling = spellSuppliedOnBase(base, path);
+    if (spelling.ok) {
+      spelled.push(spelling.value);
+      return;
+    }
+    unprobeable.push(spelling.error);
+    unprobeableErrors.push(`${label}[${index}]: ${describePrefixProbeFailure(spelling.error)}`);
+  });
+  if (unprobeable.length > 0) {
+    return failure({
+      kind: unprobeable.some((probe) => probe.reaches === "unknown") ? "unprobeable" : "unsafe",
+      errors: refusedPaths(unprobeableErrors, label),
+    });
+  }
+  const parsed = parseRepositoryPathSet(base, spelled, label);
+  if (!parsed.ok) return failure({ kind: "unsafe", errors: refusedPaths(parsed.errors, label) });
+  return success(Object.freeze(parsed.value.map(({ relative }) => relative)));
+}
+
+/** A refusal's errors, never empty: a refusal that named nothing still names its label. */
+const refusedPaths = (errors: readonly string[], label: string): readonly [string, ...string[]] => {
+  const [first, ...rest] = errors;
+  return first === undefined ? [`${label}: refused`] : [first, ...rest];
+};
+
+/**
+ * `parseRepositoryPathsOnBase` for a caller whose paths the engine itself
+ * issued or already admitted, so any refusal is a fault to throw, naming each
+ * refused path.
  */
 export function canonicalRepositoryPaths(
   base: ResolvedBaseDirectory,
   raw: readonly string[],
   label = "repository paths",
 ): readonly string[] {
-  const spelled: string[] = [];
-  const unprobeable: string[] = [];
-  raw.forEach((path, index) => {
-    const spelling = spellSuppliedOnBase(base, path);
-    if (spelling.ok) spelled.push(spelling.value);
-    else unprobeable.push(`${label}[${index}]: ${describePrefixProbeFailure(spelling.error)}`);
-  });
-  if (unprobeable.length > 0) throw resultError(unprobeable);
-  const parsed = parseRepositoryPathSet(base, spelled, label);
-  if (!parsed.ok) throw resultError(parsed.errors);
-  return Object.freeze(parsed.value.map(({ relative }) => relative));
+  const parsed = parseRepositoryPathsOnBase(base, raw, label);
+  if (!parsed.ok) throw resultError(parsed.error.errors);
+  return parsed.value;
 }
 
 export interface InspectedRepositoryPath extends RepositoryPath {

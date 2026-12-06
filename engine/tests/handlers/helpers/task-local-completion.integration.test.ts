@@ -270,7 +270,7 @@ describe("Task-local completion observation shell", () => {
 
     expect(observed.byteScope).toMatchObject({
       kind: "observation-unavailable",
-      reason: expect.stringContaining("does not equal attempt authority"),
+      fault: { party: "environment", kind: "byte-observation-unavailable", detail: expect.stringContaining("does not equal attempt authority") },
     });
     expect(observed.cumulativeProofArtifactChanges).toEqual([]);
     expect(observed.taskBytesChangedOrUnobservable).toBe(true);
@@ -297,7 +297,7 @@ describe("Task-local completion observation shell", () => {
     });
     expect(observed.byteScope).toMatchObject({
       kind: "observation-unavailable",
-      reason: expect.stringContaining("after Task-local observation"),
+      fault: { party: "environment", kind: "byte-observation-unavailable", detail: expect.stringContaining("after Task-local observation") },
     });
   });
 
@@ -314,7 +314,7 @@ describe("Task-local completion observation shell", () => {
     }, { ...REAL_TASK_LOCAL_PORTS, observeHead: () => ({ ok: false, error: "git object database unreadable" }) });
     expect(observed.byteScope).toMatchObject({
       kind: "observation-unavailable",
-      reason: expect.stringContaining("git object database unreadable"),
+      fault: { party: "environment", kind: "byte-observation-unavailable", detail: expect.stringContaining("git object database unreadable") },
     });
   });
 
@@ -509,7 +509,7 @@ describe("engine skeleton observation at the Task-local observation seam (FR-012
     expect(readPaths).toEqual([STUB]);
     expect(observed.byteScope).toMatchObject({
       kind: "observation-unavailable",
-      reason: expect.stringContaining(`engine skeleton ${STUB}: ${error}`),
+      fault: { party: "environment", kind: "byte-observation-unavailable", detail: expect.stringContaining(`engine skeleton ${STUB}: ${error}`) },
     });
     expect(observed.taskBytesChangedOrUnobservable).toBe(true);
   });

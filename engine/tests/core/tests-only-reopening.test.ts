@@ -729,7 +729,7 @@ describe("a tests-only attempt settled against a repository", () => {
     const bytes = observe(root, uncaptured, attempt, [TEST]);
     expect(bytes.byteScope).toMatchObject({
       kind: "observation-unavailable",
-      reason: expect.stringContaining("without capturing its reopen baseline"),
+      fault: { party: "environment", kind: "byte-observation-unavailable", detail: expect.stringContaining("without capturing its reopen baseline") },
     });
   });
 });
