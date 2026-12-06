@@ -383,6 +383,20 @@ export const claudeCallerWriteMode = (
   return callerWriteModeOf(binding.authority.taskId, graphOf(sessionId), `session ${sessionId}`);
 };
 
+/**
+ * The write mode of the Claude Code caller of one hook call, read exactly as
+ * this handler reads it for an edit: the caller's binding attempted here (the
+ * idempotent `ensureRosteredImplementationBinding`, since sibling hooks run in
+ * parallel), then its Task's mode. The attesting Bash guard (ADR-0127) asks
+ * this, so a Bash call and an edit of one attempt meet one decision.
+ * `undefined` when the call has no parseable session or no bound attempt.
+ */
+export function claudeHookCallerWriteMode(input: PreToolUseInput): CallerWriteMode | undefined {
+  const sessionId = parseSessionId(input.session_id);
+  if (sessionId === null) return undefined;
+  return claudeCallerWriteMode(sessionId, callerBinding(input, sessionId, activeRosterProbe(sessionId)))();
+}
+
 // Malformed hook input on a guard route fails CLOSED: a crash would exit 1 —
 // NON-blocking for PreToolUse — silently waving the edit past the guard.
 const handler: HookHandler = failClosedGuard("block-direct-edits", (parsed) => {

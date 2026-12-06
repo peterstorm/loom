@@ -38,6 +38,7 @@ import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy, taskVerificat
 import { parseWaveGateAbandonment, type WaveGateAbandonment } from "../../src/core/wave-gate-registration";
 import { parseManifestedTaskGraph, type ManifestedTaskGraph } from "../../src/core/manifested-task-graph";
 import { isRecord } from "../../src/core/plain-record";
+import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
 
 /*
  * Protected-state builders. Each mints its value through the production
@@ -404,17 +405,21 @@ export function i6SatisfiedTaskFixture(input: TaskFixtureInput & Readonly<{ stat
  * attempt authority (the only executing shape the State File loads), proven
  * by the State File wire parser. `reservedAt` defaults to a fixed instant long
  * past, so a fixture attempt is aged unless a test reserves it now.
+ * `baselineOf` captures the attempt baseline over the registration scope; by
+ * default every path is missing, as in a workspace no test wrote.
  */
 export function executingGraphFixture(
   graph: TaskGraph,
   taskIds: readonly string[],
   reservedAt = "2026-08-24T00:00:00.000Z",
+  baselineOf: (scope: readonly string[]) => readonly DeclaredArtifactBaseline[] =
+    (scope) => scope.map((artifact) => ({ artifact, snapshot: { kind: "missing" as const } })),
 ): TaskGraph {
   const tasks = graph.tasks.map((task) => {
     if (!taskIds.includes(task.id)) return task;
     // The registration scope: every declared and already-modified path, once.
     const scope = [...new Set([...(task.file_list ?? []), ...(task.files_modified ?? [])])];
-    const baseline = scope.map((artifact) => ({ artifact, snapshot: { kind: "missing" as const } }));
+    const baseline = [...baselineOf(scope)];
     const authority = createImplementationAttemptAuthority({
       taskId: task.id, wave: task.wave, semanticAttempt: 1, reservationId: `fixture-${task.id}`,
       headSha: "1".repeat(40), reservedAt,

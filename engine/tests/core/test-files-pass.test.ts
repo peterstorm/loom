@@ -43,6 +43,7 @@ import {
   type VerificationPolicy,
 } from "../../src/core/verification-policy";
 import { AGENT_COMMAND_ORIGIN, type Evidence, type TestRunOrigin } from "../../src/machine/types";
+import { engineRunPolicy } from "../fixtures/engine-run-policy";
 
 const ROOT = "/repo";
 const IMPL = "src/order.ts";
@@ -52,7 +53,7 @@ const OTHER = "src/unrelated.test.ts";
 const SCOPE_FILES = [TEST_A, TEST_B] as const;
 
 const ENGINE_ORIGIN: TestRunOrigin = Object.freeze({ kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "d".repeat(64) });
-const ENGINE_POLICY: TestEvidencePolicy = Object.freeze({ kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "d".repeat(64) });
+const ENGINE_POLICY: TestEvidencePolicy = engineRunPolicy(ROOT, "d".repeat(64), [IMPL]);
 
 // --- Ledger facts ---
 

@@ -50,6 +50,7 @@ import { KNOWN_HANDLERS, PI_RUNTIME_HANDSHAKE_ROUTES, piRuntimeHandshakeRequired
 import { isPureModule } from "../../../src/linter/programmatic/no-io-in-pure-modules";
 import { LOOM_PURITY_SCOPE } from "../../linter/loom-project-config";
 import type { Evidence } from "../../../src/machine/types";
+import { parseRunScope, type RunScope } from "../../../src/core/run-scope";
 import { StateManager } from "../../../src/state-manager";
 import type { HookResult, Task, TaskGraph } from "../../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../../src/utils/workspace-digest";
@@ -566,13 +567,19 @@ describe("red-then-green-status through the real CLI", () => {
 
 describe("red-then-green-status helper in an engine-run graph", () => {
   const manifest = mutationManifest();
+  /** T1 as an attempt spawns it: its attempt baseline records IMPL not yet created, every other file present (ADR-0127). */
+  const attempt_artifact_baseline = FILES.map((artifact) => ({
+    artifact,
+    snapshot: artifact === IMPL ? { kind: "missing" as const } : { kind: "sha256" as const, digest: "e".repeat(64) },
+  }));
   const engineJson = (): string => JSON.stringify({
-    ...JSON.parse(graphJson([requiredTask("T1", OWED_ERA)], manifest)),
+    ...JSON.parse(graphJson([{ ...requiredTask("T1", OWED_ERA), attempt_artifact_baseline }], manifest)),
     test_evidence: { kind: "engine-run", manifestDigest: manifest.manifestDigest, adoptedBy: "population" },
   });
   const ENGINE_ORIGIN = { kind: "engine-run" as const, repositoryRoot: ROOT, manifestDigest: manifest.manifestDigest };
-  const asEngineRuns = (events: readonly Evidence[]): readonly Evidence[] =>
-    events.map((event) => (event.kind === "TestRun" ? { ...event, origin: ENGINE_ORIGIN } : event));
+  /** The events as engine runs, each over T1's attempt-baseline bytes unless `scope` says otherwise. */
+  const asEngineRuns = (events: readonly Evidence[], scope: RunScope = parseRunScope({ kind: "steady", artifacts: attempt_artifact_baseline })): readonly Evidence[] =>
+    events.map((event) => (event.kind === "TestRun" ? { ...event, origin: ENGINE_ORIGIN, scope } : event));
 
   it("judges the live epoch under the graph's policy: an agent's own runs never show the order", async () => {
     stateFileText(engineJson());
@@ -588,5 +595,15 @@ describe("red-then-green-status helper in an engine-run graph", () => {
       live: recordingLive({ kind: "live", ledger: { kind: "read", events: asEngineRuns(SHOWN_EVENTS) } }).port,
     });
     expect(writtenLines(sink)).toContain(`${LIVE_PREFIX} ${SHOWN}`);
+  });
+
+  it("an engine red over an implementation file put there first shows no order (ADR-0127)", async () => {
+    stateFileText(engineJson());
+    const sink = captured();
+    const planted = parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: { kind: "sha256", digest: "e".repeat(64) } }] });
+    await run(sink, ["--task", "T1"], {
+      live: recordingLive({ kind: "live", ledger: { kind: "read", events: asEngineRuns(SHOWN_EVENTS, planted) } }).port,
+    });
+    expect(writtenLines(sink)).not.toContain(`${LIVE_PREFIX} ${SHOWN}`);
   });
 });

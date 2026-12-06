@@ -37,6 +37,8 @@ import { parseEvidenceLine } from "../../src/machine/evidence";
 import { mutationRunFiles } from "../../src/core/task-mutation-check";
 import { parseTestcaseIdentity, type TestcaseComparison } from "../../src/core/testcase-comparison";
 import { gitSha } from "../fixtures/git-sha";
+import { parseRunScope, type RunScope } from "../../src/core/run-scope";
+import { preImplementationScope } from "../fixtures/engine-run-policy";
 
 const ROOT = "/repo";
 const MANIFEST = mutationManifest();
@@ -45,7 +47,10 @@ const ENGINE_CLI = "/loom/engine/src/cli.ts";
 const isEngineCli = (word: string): boolean => word === ENGINE_CLI;
 const POPULATED = engineRunTestEvidence(MANIFEST, POPULATION_ADOPTION);
 if (!POPULATED.ok) throw new Error(`fixture manifest cannot run engine tests: ${POPULATED.error}`);
-const ENGINE_POLICY: TestEvidencePolicy = testEvidencePolicyOf(POPULATED.value, ROOT);
+/** An implementing attempt whose implementation file did not exist when it began. */
+const ENGINE_POLICY: TestEvidencePolicy = testEvidencePolicyOf(POPULATED.value, ROOT, { attempt_artifact_baseline: [{ artifact: IMPL, snapshot: { kind: "missing" } }] });
+
+const STEADY: RunScope = parseRunScope({ kind: "steady", artifacts: [] });
 
 const receipt = (overrides: Partial<EngineTestRunReceipt> = {}): EngineTestRunReceipt => ({
   repositoryRoot: ROOT,
@@ -53,6 +58,7 @@ const receipt = (overrides: Partial<EngineTestRunReceipt> = {}): EngineTestRunRe
   files: [TEST_A],
   exit: 1,
   report: report([failing(TEST_A)]),
+  scope: STEADY,
   ...overrides,
 });
 
@@ -90,7 +96,11 @@ describe("the engine test-run receipt", () => {
       { files: [] },
       { exit: 0.5 },
       { kind: "other" },
-      { schemaVersion: 3 },
+      { schemaVersion: 4 },
+      // Schema 2 carries no run scope.
+      { schemaVersion: 2 },
+      { scope: { kind: "steady" } },
+      { scope: null },
       // Schema 1 carries no comparisons.
       { schemaVersion: 1 },
     ]) {
@@ -138,7 +148,7 @@ describe("the receipt's baseline comparisons (ADR-0118)", () => {
   });
 
   it("still parses a schema 1 receipt, printed by an earlier engine's helper, comparing nothing", () => {
-    const { testcases: _none, ...schema1 } = body();
+    const { testcases: _none, scope: _scope, ...schema1 } = body();
     const parsed = parseEngineTestRunReceipt(wire({ ...schema1, schemaVersion: 1 }));
     expect(parsed.ok).toBe(true);
     expect(parsed.ok && parsed.value).not.toHaveProperty("testcases");
@@ -148,6 +158,62 @@ describe("the receipt's baseline comparisons (ADR-0118)", () => {
     expect(parseEngineTestRunReceipt(wire({ ...body(), testcases: [{ ...COMPARED, file: "src/other.test.ts" }] })).ok).toBe(false);
     expect(parseEngineTestRunReceipt(wire({ ...body(), testcases: [{ ...COMPARED, credited: 1 }] })).ok).toBe(false);
     expect(parseEngineTestRunReceipt(wire({ ...body(), testcases: null })).ok).toBe(false);
+  });
+});
+
+describe("the receipt's Run Scope (ADR-0127)", () => {
+  const SCOPE = parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: { kind: "sha256", digest: "a".repeat(64) } }] });
+  const MOVED = parseRunScope({ kind: "moved", artifacts: [IMPL], held: [{ artifact: TEST_A, snapshot: { kind: "missing" } }] });
+  if (SCOPE.kind !== "steady" || MOVED.kind !== "moved") throw new Error("fixture scopes must parse");
+  const body = (): Record<string, unknown> =>
+    JSON.parse(formatEngineTestRunReceipt(receipt()).slice(ENGINE_TEST_RUN_RECEIPT_PREFIX.length)) as Record<string, unknown>;
+  const wire = (raw: Record<string, unknown>): string => `${ENGINE_TEST_RUN_RECEIPT_PREFIX}${JSON.stringify(raw)}`;
+
+  it("round-trips a steady and a moved scope, and mints each onto the engine-run TestRun", () => {
+    for (const scope of [SCOPE, MOVED]) {
+      const line = formatEngineTestRunReceipt(receipt({ scope }));
+      expect(parseEngineTestRunReceipt(line)).toMatchObject({ ok: true, value: { scope } });
+      expect(engineRuns(mint(RUN_TESTS, `${line}\n`))).toEqual([expect.objectContaining({ scope })]);
+    }
+  });
+
+  it("reads a schema 2 or schema 1 receipt, printed by an earlier engine, as a run whose scope was not observed", () => {
+    const { scope: _none, ...schema2 } = body();
+    const { testcases: _comparisons, ...schema1 } = schema2;
+    for (const raw of [{ ...schema2, schemaVersion: 2 }, { ...schema1, schemaVersion: 1 }]) {
+      expect(parseEngineTestRunReceipt(wire(raw))).toMatchObject({ ok: true, value: { scope: { kind: "unobserved" } } });
+    }
+  });
+
+  it("refuses a schema 3 receipt with a malformed scope whole", () => {
+    expect(parseEngineTestRunReceipt(wire({ ...body(), scope: { kind: "moved", artifacts: [], held: [] } })).ok).toBe(false);
+    expect(parseEngineTestRunReceipt(wire({ ...body(), scope: { kind: "moved", artifacts: [IMPL] } })).ok).toBe(false);
+    expect(parseEngineTestRunReceipt(wire({ ...body(), scope: { kind: "steady", artifacts: [{ artifact: "/abs", snapshot: { kind: "missing" } }] } })).ok).toBe(false);
+  });
+});
+
+describe("the ledger's TestRun scope, read back (ADR-0127)", () => {
+  const line = (event: Record<string, unknown>): string =>
+    JSON.stringify({ epoch: "agent-1:code-implementer-agent", event: { kind: "TestRun", command: "run", exit: 1, report: null, ...event } });
+  const ENGINE_RUN = { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST };
+  const read = (event: Record<string, unknown>) => {
+    const parsed = parseEvidenceLine(line(event));
+    if (!parsed.ok || parsed.value.event.kind !== "TestRun") throw new Error("expected a TestRun line");
+    return parsed.value.event;
+  };
+  const STEADY_WIRE = { kind: "steady", artifacts: [{ artifact: IMPL, snapshot: { kind: "missing" } }] };
+
+  it("re-mints an engine run's scope, and records none where the line carries none", () => {
+    expect(read({ origin: ENGINE_RUN, scope: STEADY_WIRE }).scope).toEqual(STEADY_WIRE);
+    expect(read({ origin: ENGINE_RUN })).not.toHaveProperty("scope");
+  });
+
+  it.each<[string, unknown, unknown]>([
+    ["a malformed scope", ENGINE_RUN, { kind: "steady" }],
+    ["a truncated field", ENGINE_RUN, null],
+    ["any scope on an agent's own command, whose receipt cannot carry one", undefined, STEADY_WIRE],
+  ])("reads %s back as unobserved, never as steady", (_label, origin, scope) => {
+    expect(read({ origin, scope }).scope).toMatchObject({ kind: "unobserved" });
   });
 });
 
@@ -264,10 +330,84 @@ describe("admission: the one rule", () => {
   });
 });
 
+describe("loom#323: an attesting attempt's runs count only over its attempt baseline (ADR-0127)", () => {
+  const SHA_ORIGINAL = { kind: "sha256", digest: "1".repeat(64) } as const;
+  const BASELINE = [{ artifact: IMPL, snapshot: SHA_ORIGINAL }, { artifact: TEST_A, snapshot: { kind: "sha256", digest: "2".repeat(64) } as const }];
+  const ATTESTING = { implementation_attestation: true as const, attempt_artifact_baseline: BASELINE };
+  const POLICY = testEvidencePolicyOf(POPULATED.value, ROOT, ATTESTING);
+  /** The receipt `helper run-tests` prints over the scope as it stood around the runner. */
+  const runOver = (impl: { kind: "missing" } | typeof SHA_ORIGINAL, exit: number, red: boolean): Evidence => {
+    const scope = parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: impl }, BASELINE[1]] });
+    const stdout = `${formatEngineTestRunReceipt(receipt({ exit, report: report([red ? failing(TEST_A) : passing(TEST_A)]), scope }))}\n`;
+    const [run] = engineRuns(mint(RUN_TESTS, stdout));
+    if (run === undefined) throw new Error("the receipt must mint an engine run");
+    return run;
+  };
+
+  it("refuses the red run over a deleted scope file and admits the green run over the restored bytes", () => {
+    // The exact sequence: copy the implementation away, delete it, run-tests (red),
+    // restore it cmp-identical, run-tests again (green). No FileWrite is minted:
+    // the moves were Bash with no write target the recorder sees.
+    const red = runOver({ kind: "missing" }, 1, true);
+    const green = runOver(SHA_ORIGINAL, 0, false);
+    if (red.kind !== "TestRun" || green.kind !== "TestRun") throw new Error("expected TestRuns");
+    expect(admitsTestRun(POLICY, red)).toBe(false);
+    expect(admitsTestRun(POLICY, green)).toBe(true);
+    expect(resolveTestEvidence([red, green], POLICY, "", false).result).toEqual({ verdict: "trusted-pass" });
+    expect(resolveTestEvidence([green, red], POLICY, "", false).result).toEqual({ verdict: "trusted-pass" });
+  });
+
+  it("refuses a run whose scope moved while the runner ran, and a run whose receipt carried no scope", () => {
+    const moved = engineRuns(mint(RUN_TESTS, `${formatEngineTestRunReceipt(receipt({ exit: 0, report: report([passing(TEST_A)]), scope: parseRunScope({ kind: "moved", artifacts: [IMPL], held: [] }) }))}\n`))[0];
+    if (moved?.kind !== "TestRun") throw new Error("expected a TestRun");
+    expect(admitsTestRun(POLICY, moved)).toBe(false);
+    const { scope: _scope, ...unscoped } = moved;
+    expect(admitsTestRun(POLICY, unscoped)).toBe(false);
+  });
+
+  it("leaves an implementing attempt's runs admitted whatever their scope: only its red is bound", () => {
+    const implementing = testEvidencePolicyOf(POPULATED.value, ROOT, { attempt_artifact_baseline: BASELINE });
+    const red = runOver({ kind: "missing" }, 1, true);
+    if (red.kind !== "TestRun") throw new Error("expected a TestRun");
+    expect(admitsTestRun(implementing, red)).toBe(true);
+  });
+
+  it("binds nothing under a graph that never adopted engine-run evidence", () => {
+    expect(testEvidencePolicyOf(undefined, ROOT, ATTESTING)).toEqual(AGENT_COMMAND_EVIDENCE);
+  });
+});
+
+describe("the I6 red is bound to the code before the Task's implementation (ADR-0127)", () => {
+  const CLASSIFIED: TestFileClassification = { testFiles: [TEST_A], implementationFiles: [IMPL], createdImplementationFiles: [] };
+  const ORIGINAL = { kind: "sha256", digest: "1".repeat(64) } as const;
+  const IMPLEMENTED = { kind: "sha256", digest: "3".repeat(64) } as const;
+  const POLICY = testEvidencePolicyOf(POPULATED.value, ROOT, { attempt_artifact_baseline: [{ artifact: IMPL, snapshot: ORIGINAL }] });
+  const run = (impl: { kind: "missing" } | typeof ORIGINAL | typeof IMPLEMENTED, exit: number, red: boolean): Evidence => {
+    const scope = parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: impl }] });
+    const [minted] = engineRuns(mint(RUN_TESTS, `${formatEngineTestRunReceipt(receipt({ exit, report: report([red ? failing(TEST_A) : passing(TEST_A)]), scope }))}\n`));
+    if (minted === undefined) throw new Error("expected an engine run");
+    return minted;
+  };
+  const write: Evidence = { kind: "FileWrite", path: IMPL, via: "tool" };
+
+  it("shows red-then-green when the red ran over the implementation as the attempt began", () => {
+    expect(judgeRedThenGreen([run(ORIGINAL, 1, true), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, false, POLICY))
+      .toMatchObject({ kind: "shown" });
+  });
+
+  it("refuses a red that ran after the implementation was moved away and restored: the red is missing", () => {
+    expect(judgeRedThenGreen([run({ kind: "missing" }, 1, true), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, false, POLICY))
+      .toEqual({ kind: "unproven", gap: { kind: "red-missing", untrustedOnly: true } });
+  });
+});
+
 describe("the I6 judge and the test verdict under an engine-run graph", () => {
   const CLASSIFIED: TestFileClassification = { testFiles: [TEST_A], implementationFiles: [IMPL], createdImplementationFiles: [] };
   const run = (origin: Extract<Evidence, { kind: "TestRun" }>["origin"], exit: number, red: boolean): Evidence =>
-    ({ kind: "TestRun", origin, command: "run", exit, report: report([red ? failing(TEST_A) : passing(TEST_A)]) });
+    ({
+      kind: "TestRun", origin, command: "run", exit, report: report([red ? failing(TEST_A) : passing(TEST_A)]),
+      ...(origin.kind === "engine-run" ? { scope: preImplementationScope([IMPL]) } : {}),
+    });
   const ENGINE = { kind: "engine-run" as const, repositoryRoot: ROOT, manifestDigest: DIGEST };
   const AGENT = AGENT_COMMAND_ORIGIN;
   const epoch = (origin: typeof ENGINE | typeof AGENT): readonly Evidence[] => [

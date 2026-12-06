@@ -69,6 +69,8 @@ Regression execution and new-test creation are separate obligations. Follow each
 
 When this is an exact `LOOM_IMPLEMENTATION_RETRY_CONTEXT` appendix, this is attempt 2 and the failure kinds are the previous attempt's diagnostics: address every one. If it carries a "Declared-artifact contract violations" section, fix each listed violation by its stated remedy; a line "and N more violations not shown" means the list was cut short, so re-check that whole file against the Frozen Signatures section below.
 
+When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT` appendix, this attempt is an attestation, and the attestation paragraph under Verification Policy governs it instead of the paragraph above: it addresses no failure kind of an earlier attempt, owes no red run, and changes no file, not even for a moment. Run the tests over the files as they are and report.
+
 When it carries a `LOOM_DISTILL_PASS: 1` appendix, this Task is its Wave's distill pass. The appendix then replaces "Required Workflow" below: you implement nothing, write no test and create no file. Where another section of this brief reads as an instruction to implement, the appendix wins.
 
 ## Operator Note

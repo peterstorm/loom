@@ -10,6 +10,7 @@ import { compareStrings } from "./ordering";
 import { sha256Bytes, sha256Hex } from "./digest";
 import { isExactGitSha } from "./git-sha";
 import { artifactCovers } from "./path-coverage";
+import { parseReviewPath, type ReviewPath } from "./review-path";
 
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonObject | readonly JsonValue[];
@@ -29,9 +30,8 @@ export const REVIEW_PACKET_SCHEMA_VERSION = 2 as const;
 export const REVIEW_POSTIMAGE_ENCODINGS = ["utf8", "base64"] as const;
 export type ReviewPostimageEncoding = (typeof REVIEW_POSTIMAGE_ENCODINGS)[number];
 
-declare const REVIEW_PATH: unique symbol;
-/** Canonical repository-relative POSIX path produced only by parseReviewPath. */
-export type ReviewPath = string & { readonly [REVIEW_PATH]: true };
+// The path rule is a Node-free leaf, so the evidence ledger's closure can parse by it too (ADR-0127).
+export { parseReviewPath, type ReviewPath } from "./review-path";
 
 declare const BASE_SHA: unique symbol;
 declare const HEAD_SHA: unique symbol;
@@ -149,7 +149,6 @@ export interface VerifiedReviewPacketRecovery {
 }
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
-const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /**
@@ -210,26 +209,6 @@ function parseJsonObject(raw: unknown, label: string): ParseResult<JsonObject> {
   return isRecord(parsed.value)
     ? ok(parsed.value as JsonObject)
     : fail([`${label} must be a JSON object`]);
-}
-
-/**
- * A packet path is already canonical repo-relative POSIX syntax. We reject
- * aliases instead of normalizing them: otherwise two spellings could name the
- * same file while producing different packet identities.
- */
-export function parseReviewPath(raw: unknown, label = "path"): ParseResult<ReviewPath> {
-  if (typeof raw !== "string" || raw.length === 0) return fail([`${label} must be non-empty`]);
-  if (raw.trim() !== raw) return fail([`${label} must not have surrounding whitespace`]);
-  if (/[\r\n\0]/.test(raw)) return fail([`${label} must be a single line without NUL`]);
-  if (raw.startsWith("/") || WINDOWS_ABSOLUTE.test(raw)) {
-    return fail([`${label} must be repository-relative, not absolute`]);
-  }
-  if (raw.includes("\\")) return fail([`${label} must use POSIX '/' separators`]);
-  const segments = raw.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    return fail([`${label} must be canonical and must not contain traversal segments`]);
-  }
-  return ok(raw as ReviewPath);
 }
 
 /** Parse and validate the stored issued-packet registration record. */

@@ -31,6 +31,7 @@
 import { isAbsolute } from "node:path";
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import {
+  attestedBashPorts,
   observeSubagentAuthorityContext,
   subagentAuthorityBlock,
 } from "../engine/src/handlers/pre-tool-use/guard-subagent-authority";
@@ -41,6 +42,8 @@ import { proveVerificationSource, readVerificationSource } from "../engine/src/h
 import { parseRunDirectoryReference } from "../engine/src/orchestration/run-directory-handle";
 import { registeredSecurityAuditRuns } from "../engine/src/orchestration/security-audit-run-registry";
 import { currentPiProcessRole, type PiProcessRole } from "./subagent-process";
+import type { CallerWriteMode } from "../engine/src/core/block-direct-edits";
+import { attestedBashBlock, type AttestedBashPorts } from "../engine/src/handlers/attested-bash-guard";
 import { piBashCommand } from "./tool-input";
 
 type PiGateContext = Pick<ExtensionContext, "cwd">;
@@ -152,5 +155,28 @@ export async function piBashAuthorityDecision(
       return unreachable;
     }
   }
+}
+
+/**
+ * The attestation pass over one Pi bash call (ADR-0127, loom#323), the twin
+ * of the Claude Code hook's: an attesting attempt's command may not write,
+ * move, delete or restore a file of its scope. `caller` answers the calling
+ * child's write mode, as its edit guard reads it (`grantCallerWriteMode`
+ * over its write grant), asked only for a bash call. Undefined when the call
+ * passes; a malformed command from a bound attempt fails closed.
+ */
+export function piAttestedBashDecision(
+  event: PiBashEvent,
+  ctx: PiGateContext,
+  caller: () => CallerWriteMode | undefined,
+  ports: AttestedBashPorts = attestedBashPorts(registeredSecurityAuditRuns),
+): PiBlock | undefined {
+  if (event.toolName !== "bash") return undefined;
+  const mode = caller();
+  if (mode === undefined) return undefined;
+  const command = piBashCommand(event.input);
+  if (command === null) return block("attested bash guard: malformed Pi bash input — failing closed");
+  const refusal = attestedBashBlock(command, ctx.cwd, mode, ports);
+  return refusal === null ? undefined : block(refusal);
 }
 

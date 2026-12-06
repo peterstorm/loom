@@ -24,6 +24,7 @@ import { hasExactKeys, isRecord, type UnknownRecord } from "./plain-record";
 import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 import { AGENT_COMMAND_EVIDENCE } from "./test-evidence-policy";
+import { attemptBytesOf, type AttemptBytesSource } from "./attempt-bytes";
 import type { EngineRunTestEvidence, TestEvidenceAdoption } from "./test-evidence-mode";
 
 export type { EngineRunTestEvidence, TestEvidenceAdoption } from "./test-evidence-mode";
@@ -169,16 +170,18 @@ export function adoptEngineRunTestEvidence(graph: TaskGraph, rawReason: string):
 }
 
 /**
- * The admission policy a graph's test-evidence mode yields at `repositoryRoot`.
- * The pure constructor: the receipt binds a real-path root, so production
- * callers go through the shell's `testEvidencePolicyAt`
+ * The admission policy a graph's test-evidence mode yields at `repositoryRoot`
+ * for the attempt of `task`, whose bytes its runs are judged against
+ * (ADR-0127). The pure constructor: the receipt binds a real-path root, so
+ * production callers go through the shell's `testEvidencePolicyAt`
  * (`utils/test-evidence-policy-at.ts`), which resolves the root first.
  */
 export function testEvidencePolicyOf(
   testEvidence: EngineRunTestEvidence | undefined,
   repositoryRoot: string,
+  task: AttemptBytesSource,
 ): TestEvidencePolicy {
   return testEvidence === undefined
     ? AGENT_COMMAND_EVIDENCE
-    : Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest: testEvidence.manifestDigest });
+    : Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest: testEvidence.manifestDigest, attempt: attemptBytesOf(task) });
 }

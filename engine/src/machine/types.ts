@@ -15,6 +15,7 @@ import type { TestReportSummary } from "../core/structured-test-report";
 export type { TestReportSummary } from "../core/structured-test-report";
 import type { SandboxReceipt } from "../core/security-sandbox";
 import type { RecordedComparisons } from "../core/testcase-comparison";
+import type { RunScope } from "../core/run-scope";
 
 /**
  * Provenance of a FileWrite: "tool" = the harness's own file-modifying tools
@@ -78,6 +79,14 @@ export type Evidence =
        * absent, so damaged evidence stays distinct from none.
        */
       readonly testcases?: RecordedComparisons;
+      /**
+       * What the engine run observed of every live attempt's scope bytes
+       * around the runner (ADR-0127): present on an `engine-run` fact,
+       * absent on an agent's own command and on a line recorded before Run
+       * Scopes. A field its parse refused, or any field on another origin,
+       * reads back `unobserved`. A run with no steady scope shows no bytes.
+       */
+      readonly scope?: RunScope;
     }
   /**
    * One bounded local execution, minted by parsing the receipt line

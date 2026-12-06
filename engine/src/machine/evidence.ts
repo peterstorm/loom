@@ -15,6 +15,7 @@ import { parseSandboxReceiptValue } from "../core/security-sandbox";
 import { parseEngineRunBinding } from "../core/engine-test-run";
 import { parseRecordedComparisons, UNREADABLE_COMPARISONS, type RecordedComparisons } from "../core/testcase-comparison";
 import { hasExactKeys, isRecord } from "../core/plain-record";
+import { parseRunScope, type RunScope } from "../core/run-scope";
 import type { HostIdentity } from "../core/roster-liveness";
 export { judgeTestRun, type TrustedTestVerdict } from "./test-report";
 
@@ -441,6 +442,22 @@ function testcasesForOrigin(raw: unknown, origin: TestRunOrigin): Readonly<{ tes
   return { testcases: origin.kind === "engine-run" ? parseRecordedComparisons(raw) : UNREADABLE_COMPARISONS };
 }
 
+/**
+ * A ledger TestRun's Run Scope (ADR-0127), as the spread its fact carries:
+ * absent when the line carries none, else re-minted by `parseRunScope`, which
+ * reads a damaged field as `unobserved`. Only an engine run's receipt carries
+ * one, so a field on any other origin reads `unobserved` too: it never shows
+ * bytes.
+ */
+function scopeForOrigin(raw: unknown, origin: TestRunOrigin): Readonly<{ scope?: RunScope }> {
+  if (raw === undefined) return {};
+  return {
+    scope: origin.kind === "engine-run"
+      ? parseRunScope(raw)
+      : Object.freeze({ kind: "unobserved", reason: "only an engine run's receipt carries a run scope" }),
+  };
+}
+
 function parseEvent(raw: unknown): Evidence | null {
   if (typeof raw !== "object" || raw === null) return null;
   const o = raw as Record<string, unknown>;
@@ -474,6 +491,7 @@ function parseEvent(raw: unknown): Evidence | null {
         exit,
         report: reportForOrigin(parseReportField(o.report), origin),
         ...testcasesForOrigin(o.testcases, origin),
+        ...scopeForOrigin(o.scope, origin),
       };
     })
     .with("SandboxRun", () => {

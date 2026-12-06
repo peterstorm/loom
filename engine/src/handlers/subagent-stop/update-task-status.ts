@@ -436,7 +436,7 @@ export const runUpdateTaskStatus = async (
   const scope = regressionScope(state.tasks, task, repositoryRoot);
   let testEvidence = resolveTestEvidence(
     epochEvents,
-    testEvidencePolicyAt(state.test_evidence, repositoryRoot),
+    testEvidencePolicyAt(state.test_evidence, repositoryRoot, task),
     bashTestOutput,
     machineBound,
     snapshotFailed,

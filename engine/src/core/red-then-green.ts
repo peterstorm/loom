@@ -29,7 +29,7 @@ import type {
   TestFileResult,
 } from "./red-then-green-types";
 import type { Evidence } from "../machine/types";
-import { admitsTestRun, type TestEvidencePolicy } from "./test-evidence-policy";
+import { admitsTestRun, redShowsPreImplementationBytes, type TestEvidencePolicy } from "./test-evidence-policy";
 
 /** The one spelling of the receipt failure-kind prefix every I6 gap mints. */
 const RED_THEN_GREEN_FAILURE_PREFIX = "proof:red-then-green-unproven:";
@@ -93,6 +93,7 @@ function readEpoch(
     classification.implementationFiles.map((file) => [normalizePlanPath(file), file] as const),
   );
   const qualifyingRuns: QualifyingRun[] = [];
+  const createsImplementationFile = classification.createdImplementationFiles.length > 0;
   let firstImplementationWrite: EpochReading["firstImplementationWrite"] = null;
   let holdsUntrustedRun = false;
   // Local accumulation over one ordered pass; nothing escapes but the frozen reading.
@@ -108,7 +109,15 @@ function readEpoch(
       holdsUntrustedRun = true;
       continue;
     }
-    qualifyingRuns.push({ ref: Object.freeze({ index, command: event.command }), exit: event.exit, results });
+    const run: QualifyingRun = { ref: Object.freeze({ index, command: event.command }), exit: event.exit, results };
+    // A red claims the code before this Task's implementation, so it counts only
+    // over those bytes (ADR-0127): a red run over a moved-away or rewritten
+    // implementation file is neither a red nor, failing, a green.
+    if (isRed(run, createsImplementationFile) && !redShowsPreImplementationBytes(policy, event, classification.implementationFiles)) {
+      holdsUntrustedRun = true;
+      continue;
+    }
+    qualifyingRuns.push(run);
   }
   return Object.freeze({ qualifyingRuns: Object.freeze(qualifyingRuns), firstImplementationWrite, holdsUntrustedRun });
 }

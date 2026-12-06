@@ -13,12 +13,14 @@ import { createdDiffFiles, modifiedDiffFiles, type CreatedFile } from "../../src
 import { AGENT_COMMAND_EVIDENCE, type TestEvidencePolicy } from "../../src/core/test-evidence-policy";
 import type { Evidence } from "../../src/machine/types";
 import { createdPatch, modifiedPatch } from "../fixtures/git-patch";
+import { engineRunPolicy } from "../fixtures/engine-run-policy";
 import {
   arm,
   BASELINE_ROUTER,
   comparedRun,
   comparison,
   ENGINE,
+  ENGINE_POLICY,
   EXISTING_TEST,
   JUPITER_ROUTER_XML,
   ROOT,
@@ -125,7 +127,7 @@ ${JUPITER_ROUTER_XML.replace(/<\?xml[^>]*>\n/, "")}
   });
 
   it("admits only the runs the graph's test-evidence policy admits", () => {
-    const engineRun: TestEvidencePolicy = { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "d".repeat(64) };
+    const engineRun: TestEvidencePolicy = engineRunPolicy(ROOT, "d".repeat(64));
     expect(runObservedNewTestFiles([run(JQWIK_EXAMPLES_XML)], created(NEW_TEST), ROOT, engineRun)).toEqual([]);
     const admitted = run(JQWIK_EXAMPLES_XML, 0, { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "d".repeat(64) });
     expect(runObservedNewTestFiles([admitted], created(NEW_TEST), ROOT, engineRun)).toHaveLength(1);
@@ -303,7 +305,7 @@ const decide = (diff: string, events: readonly Evidence[], baselineRevision: Git
       createdFiles: createdDiffFiles(diff),
       modifiedFiles: modifiedDiffFiles(diff),
       baselineRevision,
-      runs: { events, repositoryRoot: ROOT, policy: ENGINE },
+      runs: { events, repositoryRoot: ROOT, policy: ENGINE_POLICY },
     },
     countingSupplier(NO_DECLARATIONS).supply,
   );

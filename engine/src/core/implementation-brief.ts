@@ -280,14 +280,36 @@ function testsOnlyReopeningLine(passProof: TestsOnlyPassProof): string {
     "Implementation Retry Context lists both sets of files.";
 }
 
-/** The Verification Policy section: each arm, then what an engine-only waiver or a tests-only reopening means for this Task. */
-function verificationPolicyLines(policy: VerificationPolicy, testsOnly: boolean): readonly string[] {
+/**
+ * What attestation (ADR-0085) means for the attempt, stated under the policy
+ * lines (ADR-0127, loom#323): it owes no red and no failure kind of the
+ * attempt before it, and it changes no byte of its files, by any tool, even
+ * for a moment, because a run over changed bytes is refused as evidence. An
+ * Agent that read "address every failure kind" as owing a fresh red once
+ * moved its scope away to stage one; this paragraph and the retry paragraph's
+ * exception say otherwise, and the guards and the Run Scope enforce it.
+ */
+export const ATTESTATION_BRIEF_PARAGRAPH =
+  "**Attestation — BINDING (ADR-0085, ADR-0127).** This attempt verifies and changes nothing. No red run and no " +
+  "red-then-green order is owed: `new_tests` is waived, and the failure kinds of an attempt before this one are not this " +
+  "attempt's to satisfy. Leave every file of this Task byte for byte as it was when the attempt began: never edit, move, " +
+  "delete, copy over or restore one, even for a moment, by a file tool or a shell command. The guards refuse such a write, " +
+  "and a test run over any other bytes than the attempt began with is refused as evidence. Run the tests over the files as " +
+  "they are, then report what you find. If the code is wrong, say so in your result; the orchestrator reopens the Task " +
+  "for a real attempt.";
+
+/**
+ * The Verification Policy section: each arm, then what an engine-only waiver,
+ * a tests-only reopening or attestation means for this Task.
+ */
+function verificationPolicyLines(policy: VerificationPolicy, testsOnly: boolean, attesting: boolean): readonly string[] {
   const distillPass = policy.regression.kind === "waived" && policy.regression.reason === DISTILL_PASS;
   return [
     `- regression: ${requirementRendering(policy.regression)}`,
     `- new_tests: ${requirementRendering(policy.newTests)}`,
     ...(distillPass ? ["", DISTILL_PASS_WAIVER] : []),
     ...(testsOnly ? ["", testsOnlyReopeningLine(testsOnlyPassProof(policy))] : []),
+    ...(attesting ? ["", ATTESTATION_BRIEF_PARAGRAPH] : []),
   ];
 }
 
@@ -950,6 +972,7 @@ function redThenGreenSection(
       "**I6 red-then-green — BINDING for this Task.** Settlement proves this Task test-first from your attempt's evidence ledger, and only from it, in this order:",
       `1. **Red.** A trusted test run in which ${TESTCASE_RED}` +
         (created.length === 0 ? " A collection or import error with no failing testcase is not red." : createdFilesRed(created)),
+      "   The red counts only over implementation bytes you have not yet changed: every implementation file below must hold the bytes it held when this attempt began, or the bytes the Task's proof baseline records (what the I6 repair restores). A red over an implementation file you changed, moved or deleted first is no red (ADR-0127).",
       "2. **First implementation write.** Your first write to any implementation file below, by a file tool or a shell command (a baseline restore of your own files via `git restore` mints no FileWrite and is exempt). Fixtures, helpers and type files count; writing a test file never does.",
       "3. **Green.** A later trusted run that exits 0 in which every one of your test files runs at least one testcase and none fails or fails to collect.",
       "",
@@ -1173,7 +1196,7 @@ export function renderImplementationBrief(
     dependencies: task.depends_on.length === 0 ? "none" : task.depends_on.join(", "),
     predecessor_outputs: renderPredecessorOutputs(predecessors.value),
     verification_policy: [
-      ...verificationPolicyLines(policy, task.reopen_scope !== undefined),
+      ...verificationPolicyLines(policy, task.reopen_scope !== undefined, task.implementation_attestation === true),
       ...(redThenGreen.value === null ? [] : ["", redThenGreen.value]),
       ...(mutationCheck === null ? [] : ["", mutationCheck]),
       ...(ownerCheck === null ? [] : ["", ownerCheck]),
