@@ -120,21 +120,27 @@ export type ImplementationBindingProbe = (agentId: AgentId) => ImplementationBin
 const isImplementationRole = (entry: ActiveRosterEntry): boolean =>
   entry.agentType !== null && IMPL_AGENTS.has(entry.agentType);
 
+/** A binding that names no attempt yet, or never will: what an implementation caller holds before it is bound. */
+export type UnboundImplementationBinding = Exclude<ImplementationBinding, Readonly<{ kind: "bound" }>>;
+
+/**
+ * The refusal of a call by an implementation Agent whose binding is not
+ * bound: retriable while `pending`, final once `refused`. `blocked` names
+ * what stays blocked (its writes, or its commands).
+ */
+export const unboundBindingRefusal = (binding: UnboundImplementationBinding, blocked: "Writes" | "Commands"): string =>
+  match(binding)
+    .with({ kind: "pending" }, ({ reason }) =>
+      `BLOCKED: implementation authority binding not yet available for this agent — ${reason}. ` +
+      `This is retriable: retry the same call. ${PENDING_BINDING_ESCALATION}`)
+    .with({ kind: "refused" }, ({ reason }) =>
+      `BLOCKED: implementation authority binding refused for this agent — ${reason}. ` +
+      `${blocked} stay blocked; report this to the orchestrator.`)
+    .exhaustive();
+
 /** Write admission for an implementation Agent by its own binding state. */
 export const implementationWriteVerdict = (binding: ImplementationBinding): HookResult =>
-  match(binding)
-    .with({ kind: "bound" }, (): HookResult => ({ kind: "allow" }))
-    .with({ kind: "pending" }, ({ reason }): HookResult => ({
-      kind: "block",
-      message: `BLOCKED: implementation authority binding not yet available for this agent — ${reason}. ` +
-        `This is retriable: retry the same call. ${PENDING_BINDING_ESCALATION}`,
-    }))
-    .with({ kind: "refused" }, ({ reason }): HookResult => ({
-      kind: "block",
-      message: `BLOCKED: implementation authority binding refused for this agent — ${reason}. ` +
-        "Writes stay blocked; report this to the orchestrator.",
-    }))
-    .exhaustive();
+  binding.kind === "bound" ? { kind: "allow" } : { kind: "block", message: unboundBindingRefusal(binding, "Writes") };
 
 /**
  * Who is writing what, for the artifact-writer admission. Supplied only by a
@@ -352,6 +358,17 @@ export type DirectEditPorts = Readonly<{
 
 /** The calling implementation Agent's Task, and whether its attempt may write. */
 export type CallerWriteMode = Readonly<{ taskId: string; mode: TaskWriteMode }>;
+
+/**
+ * The attempt a rostered implementation caller holds, for the attesting Bash
+ * guard (ADR-0127): `bound` to a Task, with its write mode, or `unbound`
+ * while its binding is pending or refused. An unbound caller's Task is
+ * unknown, so it may be attesting: the guard fails closed on it, as the edit
+ * guard does on its writes.
+ */
+export type CallerAttempt =
+  | Readonly<{ kind: "bound"; caller: CallerWriteMode }>
+  | Readonly<{ kind: "unbound"; binding: UnboundImplementationBinding }>;
 
 /** The write an admitted implementation caller may make: an attesting or unobservable Task's is refused. */
 export function callerWriteModeVerdict(caller: CallerWriteMode | undefined): HookResult {

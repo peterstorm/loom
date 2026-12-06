@@ -16,7 +16,9 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { piBashAuthorityDecision } from "../../../pi/subagent-authority-gate";
+import { piAttestedBashDecision, piBashAuthorityDecision } from "../../../pi/subagent-authority-gate";
+import type { CallerWriteMode } from "../../src/core/block-direct-edits";
+import type { AttestedBashPorts } from "../../src/handlers/attested-bash-guard";
 import {
   PI_PARENT_PID_ENV,
   PI_PARENT_SESSION_ENV,
@@ -32,7 +34,7 @@ import {
   unmarkedSubagentLaunchNotice,
   type PiProcessRole,
 } from "../../../pi/subagent-process";
-import { runGuardSubagentAuthority } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
+import { attestedBashPorts, runGuardSubagentAuthority } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
 import { registerSecurityAuditRun } from "../../src/orchestration/security-audit-run-registry";
 
 const AS_SUBAGENT: PiProcessRole = { kind: "subagent", parentSession: "parent-session" };
@@ -379,5 +381,43 @@ describe("parity with the Claude Code adapter", () => {
       if (pi === undefined) expect(claude, command).toEqual({ kind: "passthrough" });
       else expect(claude, command).toEqual({ kind: "block", message: pi.reason });
     }
+  });
+});
+
+describe("piAttestedBashDecision: an attesting child changes nothing through bash (ADR-0127, loom#323)", () => {
+  const GRAPH = "/state/active_task_graph.json";
+  const attesting = (): CallerWriteMode => ({
+    taskId: "T3",
+    mode: { kind: "attesting", scope: { kind: "held", paths: ["src/ledger.ts"] }, taskGraphPath: GRAPH },
+  });
+  const ports = (): AttestedBashPorts => ({
+    ...attestedBashPorts(() => []),
+    projectRoot: () => ({ ok: true, root: "/repo" }),
+  });
+
+  it("refuses the attesting child's write of a scope file, exactly as the Claude Code hook does", async () => {
+    for (const command of ["rm src/ledger.ts", "mv src/ledger.ts /tmp/aside.ts", "git checkout -- src/ledger.ts"]) {
+      const pi = piAttestedBashDecision(bash(command), SUBAGENT(), attesting, ports());
+      const claude = await runGuardSubagentAuthority(JSON.stringify({
+        session_id: "s", tool_name: "Bash", tool_input: { command }, cwd: "/repo", agent_id: "a",
+      }), () => [], () => ({ kind: "bound", caller: attesting() }), ports());
+      expect(pi?.reason, command).toContain("T3 is in attestation mode");
+      expect(claude, command).toEqual({ kind: "block", message: pi?.reason });
+    }
+  });
+
+  it("admits a read, an implementing child and a child with no implementation grant, asking the mode only for bash", () => {
+    let asked = 0;
+    const count = (mode: CallerWriteMode | undefined) => () => { asked += 1; return mode; };
+    expect(piAttestedBashDecision(bash("cat src/ledger.ts"), SUBAGENT(), attesting, ports())).toBeUndefined();
+    expect(piAttestedBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count({ taskId: "T3", mode: { kind: "implementing" } }), ports()))
+      .toBeUndefined();
+    expect(piAttestedBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count(undefined), ports())).toBeUndefined();
+    expect(piAttestedBashDecision({ toolName: "edit", input: {} } as never, SUBAGENT(), count(attesting()), ports())).toBeUndefined();
+    expect(asked).toBe(2);
+  });
+
+  it("fails closed on a malformed command from a bound attempt", () => {
+    expect(piAttestedBashDecision(bash(42), SUBAGENT(), attesting, ports())?.reason).toContain("malformed Pi bash input");
   });
 });

@@ -27,6 +27,7 @@ import { renderImplementationWriteRefusal, renderRedThenGreenNotice } from "../.
 import type { RedThenGreenObservation, TestFileClassification } from "../../src/core/red-then-green-types";
 import { AGENT_COMMAND_EVIDENCE, type TestEvidencePolicy } from "../../src/core/test-evidence-policy";
 import type { Evidence } from "../../src/machine/types";
+import { engineRunOrigin, engineRunPolicy } from "../fixtures/engine-run-policy";
 import {
   CLASSIFIED,
   IMPL,
@@ -53,7 +54,7 @@ const RUN_TESTS = "bun '/loom/engine/src/cli.ts' helper run-tests --files 'engin
 
 const AGENT_RUN: RedThenGreenTrustedRun = trustedRunOf(AGENT_COMMAND_EVIDENCE, () => RUN_TESTS, CLASSIFIED.testFiles);
 const DIGEST = "e".repeat(64);
-const ENGINE_POLICY: TestEvidencePolicy = Object.freeze({ kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST });
+const ENGINE_POLICY: TestEvidencePolicy = engineRunPolicy(ROOT, DIGEST, CLASSIFIED.implementationFiles);
 const ENGINE_RUN: RedThenGreenTrustedRun = trustedRunOf(ENGINE_POLICY, () => RUN_TESTS, CLASSIFIED.testFiles);
 
 const contextFor = (classification: TestFileClassification, trustedRun: RedThenGreenTrustedRun = AGENT_RUN): RedThenGreenFeedbackContext =>
@@ -66,7 +67,9 @@ const ENGINE_CONTEXT = contextFor(CLASSIFIED, ENGINE_RUN);
 
 /** The same fact as the engine test run ENGINE_POLICY counts would record it. */
 const asEngineRun = (event: Evidence): Evidence =>
-  event.kind === "TestRun" ? { ...event, origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST } } : event;
+  event.kind === "TestRun"
+    ? { ...event, origin: engineRunOrigin(ROOT, DIGEST, CLASSIFIED.implementationFiles) }
+    : event;
 
 /** The facts of `steps`, numbered from `offset`, as a call appended after `offset` earlier facts mints them. */
 const renderFrom = (steps: readonly Step[], offset: number): readonly Evidence[] =>

@@ -35,6 +35,7 @@ import { claudeCall } from "../../fixtures/claude-tool-call";
 import { task, writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { executingGraphFixture, graphFixture, pendingTaskProof, taskFixture } from "../../fixtures/task-lifecycle";
 import { mutationManifest } from "../../fixtures/task-mutation";
+import { engineRunPolicy } from "../../fixtures/engine-run-policy";
 
 const IMPL = "src/ledger.js";
 const TEST = "src/ledger.test.js";
@@ -161,7 +162,7 @@ const settle = (at: Repository, events: readonly Evidence[]) => collectNewTestEv
   { kind: "required" },
   at.base,
   realDiffDepsAt(at.root),
-  { events, repositoryRoot: at.root, policy: { kind: "engine-run", repositoryRoot: at.root, manifestDigest: at.manifestDigest } },
+  { events, repositoryRoot: at.root, policy: engineRunPolicy(at.root, at.manifestDigest) },
 );
 
 describe("the baseline arm over a real repository (ADR-0118, loom#297)", () => {

@@ -54,15 +54,21 @@ describe("testEvidencePolicyAt: the settlement root by real path", () => {
     const real = tempDir();
     const link = join(tempDir(), "checkout");
     symlinkSync(real, link);
-    expect(testEvidencePolicyAt(MODE, link)).toEqual({ kind: "engine-run", repositoryRoot: real, manifestDigest: MODE.manifestDigest });
+    expect(testEvidencePolicyAt(MODE, link, {}))
+      .toMatchObject({ kind: "engine-run", repositoryRoot: real, manifestDigest: MODE.manifestDigest });
   });
 
   it("keeps an unresolvable root as given, so no canonical receipt matches it", () => {
     const missing = join(tempDir(), "gone");
-    expect(testEvidencePolicyAt(MODE, missing)).toMatchObject({ repositoryRoot: missing });
+    expect(testEvidencePolicyAt(MODE, missing, {})).toMatchObject({ repositoryRoot: missing });
+  });
+
+  it("binds the policy to the attempt bytes of the Task it judges (ADR-0127)", () => {
+    expect(testEvidencePolicyAt(MODE, tempDir(), { implementation_attestation: true, attempt_artifact_baseline: [] }))
+      .toMatchObject({ attempt: { kind: "attesting" } });
   });
 
   it("admits every run in a graph without the mode, whatever the root", () => {
-    expect(testEvidencePolicyAt(undefined, "/anywhere")).toEqual({ kind: "agent-command" });
+    expect(testEvidencePolicyAt(undefined, "/anywhere", {})).toEqual({ kind: "agent-command" });
   });
 });

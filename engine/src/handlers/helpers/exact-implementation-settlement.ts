@@ -203,7 +203,7 @@ function judgeAttemptRedThenGreen(
       const { ledger } = facts;
       if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
       const classification = classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline);
-      return { kind: "judged", observation: judgeRedThenGreen(ledger.events, classification, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot)) };
+      return { kind: "judged", observation: judgeRedThenGreen(ledger.events, classification, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot, task)) };
     }
     default: {
       const unreachable: never = duty;
@@ -230,7 +230,7 @@ function judgeAttemptTestFilesPass(
   if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
   return {
     kind: "judged",
-    observation: judgeTestFilesPass(ledger.events, owed.testFiles, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot)),
+    observation: judgeTestFilesPass(ledger.events, owed.testFiles, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot, task)),
   };
 }
 
@@ -311,7 +311,7 @@ function observeAttemptEvidence(
         ? {
             events: facts.ledger.events,
             repositoryRoot: ports.repository.root,
-            policy: testEvidencePolicyAt(state.test_evidence, ports.repository.root),
+            policy: testEvidencePolicyAt(state.test_evidence, ports.repository.root, task),
           }
         : null,
     });

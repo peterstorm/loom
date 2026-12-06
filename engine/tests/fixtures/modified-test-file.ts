@@ -18,6 +18,7 @@ import {
 } from "../../src/core/testcase-comparison";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
 import { gitSha } from "./git-sha";
+import { engineRunOrigin, engineRunPolicy } from "./engine-run-policy";
 
 export const ROOT = "/work/alert-bridge";
 export const EXISTING_TEST = "src/test/java/dk/acme/alert/AlertRouterTest.java";
@@ -67,7 +68,10 @@ export const routerXml = (...added: readonly (readonly [string, "passed" | "skip
   .replace("</testsuite>", `${added.map(([name, outcome]) =>
     `  <testcase name="${name}" classname="${ROUTER}" time="0.001">${outcome === "skipped" ? '<skipped message="@Disabled"/>' : ""}</testcase>\n`).join("")}</testsuite>`);
 
-export const ENGINE = { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "e".repeat(64) } as const;
+const ENGINE_DIGEST = "e".repeat(64);
+export const ENGINE = engineRunOrigin(ROOT, ENGINE_DIGEST);
+/** The policy that admits `ENGINE` runs: an implementing attempt, whose runs count whatever their scope. */
+export const ENGINE_POLICY = engineRunPolicy(ROOT, ENGINE_DIGEST);
 
 /** An engine run whose fact records `testcases` as given. */
 function engineRunRecording(xml: string, testcases: RecordedComparisons): Evidence {

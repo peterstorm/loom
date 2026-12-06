@@ -36,6 +36,8 @@ import {
   type RuleDocument,
 } from "../../src/core/implementation-brief";
 import { authorizeImplementationSpawn } from "../../src/core/implementation-retry";
+import { parseRunScope, type RunScope } from "../../src/core/run-scope";
+import { engineRunOriginWire, preImplementationScope } from "../fixtures/engine-run-policy";
 import {
   NO_CONTRACT_TASK_OBSERVATION,
   PI_STRUCTURED_EVIDENCE_POLICY,
@@ -1031,9 +1033,15 @@ describe("update-task-status hands settlement the agent's own epoch ledger (clau
 
 describe("I6 settlement in an engine-run graph (loom#198)", () => {
   const manifest = mutationManifest();
-  const engineGraph = (): TaskGraph => populate([authoredTask("T1", [LEDGER_TEST, LEDGER_IMPL])], manifest, "frozen");
-  const engineRun = (event: RawEvent): RawEvent =>
-    ({ ...event, origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: manifest.manifestDigest } });
+  /** T1 as an attempt spawns it: its attempt baseline records LEDGER_IMPL not yet created (ADR-0127). */
+  const engineGraph = (): TaskGraph => {
+    const graph = populate([authoredTask("T1", [LEDGER_TEST, LEDGER_IMPL])], manifest, "frozen");
+    const attempt_artifact_baseline = [{ artifact: LEDGER_IMPL, snapshot: { kind: "missing" as const } }];
+    return withTask(graph, { ...taskOf(graph, "T1"), attempt_artifact_baseline });
+  };
+  /** An engine run, over the code before T1's implementation unless `scope` says otherwise. */
+  const engineRun = (event: RawEvent, scope: RunScope = preImplementationScope([LEDGER_IMPL])): RawEvent =>
+    ({ ...event, origin: engineRunOriginWire(ROOT, manifest.manifestDigest, scope) });
 
   it("population froze the mode the settlement reads", () => {
     expect(engineGraph().test_evidence).toEqual({ kind: "engine-run", manifestDigest: manifest.manifestDigest, adoptedBy: "population" });
@@ -1046,6 +1054,11 @@ describe("I6 settlement in an engine-run graph (loom#198)", () => {
   it("engine runs bound to the graph's root and manifest satisfy I6 on both harnesses", () => {
     expectShownOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), write(LEDGER_IMPL), engineRun(green())],
       { red: 1, implementationWrite: LEDGER_IMPL, green: 3 });
+  });
+
+  it("an engine red over an implementation file put there first is no red, on both harnesses (ADR-0127)", () => {
+    const planted = parseRunScope({ kind: "steady", artifacts: [{ artifact: LEDGER_IMPL, snapshot: { kind: "sha256", digest: "e".repeat(64) } }] });
+    expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red(), planted), write(LEDGER_IMPL), engineRun(green())], { kind: "red-missing", untrustedOnly: true });
   });
 
   it("an engine run bound to another manifest is not admitted", () => {

@@ -27,11 +27,13 @@ import type { StateManager } from "../../src/state-manager";
 const SESSION = "attestation-guard-session";
 const PROJECT = "/project";
 const IMPLEMENTING: TaskWriteMode = { kind: "implementing" };
-const ATTESTING: TaskWriteMode = { kind: "attesting" };
+const GRAPH_PATH = `${PROJECT}/graph/active_task_graph.json`;
+/** An attesting Task that declares no file: its scope is empty. */
+const ATTESTING: TaskWriteMode = { kind: "attesting", scope: { kind: "empty" }, taskGraphPath: GRAPH_PATH };
 const entry = (agentId: string, agentType: string | null): ActiveRosterEntry => ({ agentId, agentType } as ActiveRosterEntry);
 const bound = { kind: "bound", authority: { taskId: "T7" } } as unknown as ImplementationBinding;
 /** A TaskGraph manager whose `load` answers `load`. */
-const managerOf = (load: () => unknown) => ({ load }) as unknown as StateManager;
+const managerOf = (load: () => unknown) => ({ load, getPath: () => GRAPH_PATH }) as unknown as StateManager;
 const graphHolding = (tasks: readonly AttestationTask[]) => () => managerOf(() => ({ tasks }));
 
 /** One implementation caller `a-1`, bound to T7, writing inside the project, with `mode` as T7's write mode. */
@@ -46,7 +48,7 @@ const callerEdit = (mode: CallerWriteMode | undefined) => shouldBlockDirectEdit(
 );
 
 describe("taskWriteMode", () => {
-  const observed = { ok: true as const, tasks: [{ id: "T1", implementation_attestation: true as const }, { id: "T2" }] };
+  const observed = { ok: true as const, tasks: [{ id: "T1", implementation_attestation: true as const }, { id: "T2" }], graphPath: GRAPH_PATH };
 
   it("is attesting only for a Task armed for attestation, and unobservable, with the cause, otherwise", () => {
     expect(taskWriteMode(observed, "T1")).toEqual(ATTESTING);
@@ -125,7 +127,7 @@ describe("callerWriteModeVerdict (property)", () => {
 
 describe("the shared shell read (handlers/attestation-mode)", () => {
   it("reads the resolved TaskGraph's Tasks, and names why when none resolves or it cannot be read", () => {
-    expect(readAttestationTasks(graphHolding([{ id: "T1" }]), "test")).toEqual({ ok: true, tasks: [{ id: "T1" }] });
+    expect(readAttestationTasks(graphHolding([{ id: "T1" }]), "test")).toEqual({ ok: true, tasks: [{ id: "T1" }], graphPath: GRAPH_PATH });
     expect(readAttestationTasks(() => null, "session s")).toEqual({ ok: false, reason: "no TaskGraph resolves for session s" });
     expect(readAttestationTasks(() => managerOf(() => { throw new Error("corrupt"); }), "session s"))
       .toEqual({ ok: false, reason: "the TaskGraph of session s cannot be read: corrupt" });

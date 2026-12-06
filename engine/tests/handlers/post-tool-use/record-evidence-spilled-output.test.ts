@@ -21,6 +21,7 @@ import { formatEngineTestRunReceipt } from "../../../src/core/engine-test-run";
 import { parseReportSummary } from "../../../src/core/structured-test-report";
 import { epochOf, eventsForEpoch } from "../../../src/machine";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { preImplementationScope } from "../../fixtures/engine-run-policy";
 import { SPILL_HEAD_CHARACTERS, spilledBashResponse } from "../../fixtures/claude-spilled-payload";
 import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../../fixtures/machine-identities";
 import { inMemorySessionRegistry } from "../../machine/fake-session-registry";
@@ -48,6 +49,7 @@ function wholeOutput(): string {
   if (report === null) throw new Error("fixture report must reconcile");
   const receipt = formatEngineTestRunReceipt({
     repositoryRoot: repo, manifestDigest: "a".repeat(64), files: [TEST_FILE], exit: 1, report,
+    scope: preImplementationScope([]),
   });
   return `--- runner stdout ---\n${"[ERROR] cannot find symbol: class JobName\n".repeat(1_000)}${receipt}\n`;
 }

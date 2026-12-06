@@ -43,6 +43,7 @@ import {
   type VerificationPolicy,
 } from "../../src/core/verification-policy";
 import { AGENT_COMMAND_ORIGIN, type Evidence, type TestRunOrigin } from "../../src/machine/types";
+import { engineRunOrigin, engineRunPolicy } from "../fixtures/engine-run-policy";
 
 const ROOT = "/repo";
 const IMPL = "src/order.ts";
@@ -51,8 +52,8 @@ const TEST_B = "src/order.property.test.ts";
 const OTHER = "src/unrelated.test.ts";
 const SCOPE_FILES = [TEST_A, TEST_B] as const;
 
-const ENGINE_ORIGIN: TestRunOrigin = Object.freeze({ kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "d".repeat(64) });
-const ENGINE_POLICY: TestEvidencePolicy = Object.freeze({ kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "d".repeat(64) });
+const ENGINE_ORIGIN: TestRunOrigin = engineRunOrigin(ROOT, "d".repeat(64), [IMPL]);
+const ENGINE_POLICY: TestEvidencePolicy = engineRunPolicy(ROOT, "d".repeat(64), [IMPL]);
 
 // --- Ledger facts ---
 
@@ -224,7 +225,7 @@ describe("judgeTestFilesPass", () => {
     expect(judge([write(TEST_A), green()], { policy: ENGINE_POLICY })).toEqual(untrustedOnly);
     expect(judge([write(TEST_A), green({ exit: null })])).toEqual(untrustedOnly);
     expect(judge([write(TEST_A), run(null)])).toEqual(untrustedOnly);
-    expect(judge([write(TEST_A), green({ origin: { ...ENGINE_ORIGIN, manifestDigest: "e".repeat(64) } })], { policy: ENGINE_POLICY }))
+    expect(judge([write(TEST_A), green({ origin: engineRunOrigin(ROOT, "e".repeat(64), [IMPL]) })], { policy: ENGINE_POLICY }))
       .toEqual(untrustedOnly);
   });
 

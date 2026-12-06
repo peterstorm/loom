@@ -47,10 +47,14 @@ import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "./subagent-aut
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { describeCause } from "../../utils/describe-cause";
 import { failClosedGuard } from "./pre-tool-use-input";
-
+import type { CallerAttempt } from "../../core/block-direct-edits";
+import type { PreToolUseInput } from "../../types";
+import { attestedBashBlock, taskGraphProjectRoot, type AttestedBashPorts } from "../attested-bash-guard";
+import { claudeHookCallerAttempt } from "./block-direct-edits";
+import { isEngineCliScript } from "../../utils/engine-cli-path";
 
 /** A path and its realpath, when the two differ and the path exists. */
-const spellings = (path: string): readonly string[] => {
+export const pathSpellings = (path: string): readonly string[] => {
   try {
     const real = realpathSync.native(path);
     return real === path ? [path] : [path, real];
@@ -64,7 +68,7 @@ const spellings = (path: string): readonly string[] => {
  *  under `/tmp/…` is also known as `/private/tmp/…` (and the reverse). */
 function observeRegisteredRuns(read: () => readonly string[] = registeredSecurityAuditRuns): RegisteredRuns {
   try {
-    return { kind: "known", directories: [...new Set(read().flatMap(spellings))] };
+    return { kind: "known", directories: [...new Set(read().flatMap(pathSpellings))] };
   } catch (error) {
     return { kind: "unreadable", reason: describeCause(error) };
   }
@@ -118,7 +122,7 @@ export const GUARD_FILESYSTEM: SubagentFilesystemView = Object.freeze({
 /** The canonical cwd the harness reported, or null when it gave none usable. */
 const canonicalCwd = (cwd: unknown): string | null => {
   if (typeof cwd !== "string" || !isAbsolute(cwd)) return null;
-  const forms = spellings(cwd);
+  const forms = pathSpellings(cwd);
   return forms[forms.length - 1];
 };
 
@@ -134,10 +138,10 @@ export function observeSubagentAuthorityContext(
     cwd: canonicalCwd(cwd),
     home: homedir(),
     runs: observeRegisteredRuns(readRuns),
-    protectedDirectories: subagentProtectedDirs().flatMap(spellings),
+    protectedDirectories: subagentProtectedDirs().flatMap(pathSpellings),
     helperOperations: AUTHORITY_HELPER_OPERATIONS,
     hookRoutes: HARNESS_HOOK_ROUTES,
-    readOnlyScripts: LOOM_COMMANDS.readOnlyScripts.flatMap(spellings),
+    readOnlyScripts: LOOM_COMMANDS.readOnlyScripts.flatMap(pathSpellings),
     cdSearchPath: parseCdSearchPath(process.env[CD_SEARCH_VARIABLE]),
     environment: parseInheritedEnvironment(process.env),
     filesystem: GUARD_FILESYSTEM,
@@ -150,9 +154,26 @@ export function subagentAuthorityBlock(command: string, context: SubagentAuthori
   return decision.kind === "allow" ? null : renderSubagentAuthorityRefusal(decision.refusal, context);
 }
 
+/**
+ * The attesting Bash guard's production ports (ADR-0127): the TaskGraph's
+ * project root, and this hook's own authority context and path spellings, so
+ * the attestation pass judges a command in the world the authority pass did.
+ */
+export const attestedBashPorts = (readRuns: () => readonly string[]): AttestedBashPorts => Object.freeze({
+  projectRoot: taskGraphProjectRoot,
+  authorityContext: (cwd: unknown) => observeSubagentAuthorityContext(cwd, readRuns),
+  spellings: pathSpellings,
+  isEngineCli: isEngineCliScript,
+});
+
+/** How the hook reads the calling subagent's attempt: a port, so a test scripts it. */
+export type CallerAttemptProbe = (input: PreToolUseInput) => CallerAttempt | undefined;
+
 export function runGuardSubagentAuthority(
   stdin: string,
   readRuns: () => readonly string[] = registeredSecurityAuditRuns,
+  callerAttempt: CallerAttemptProbe = claudeHookCallerAttempt,
+  ports: AttestedBashPorts = attestedBashPorts(readRuns),
 ): Promise<HookResult> {
   return failClosedGuard("guard-subagent-authority", (input) => {
     // Only Claude Code's own marker identifies a subagent; any value it carries
@@ -163,7 +184,9 @@ export function runGuardSubagentAuthority(
     if (typeof command !== "string") {
       return blockResult(`guard-subagent-authority: non-string Bash command (${typeof command}) — failing closed`);
     }
-    const block = subagentAuthorityBlock(command, observeSubagentAuthorityContext(input.cwd, readRuns));
+    const block = subagentAuthorityBlock(command, observeSubagentAuthorityContext(input.cwd, readRuns))
+      // An attesting attempt changes nothing through Bash either (ADR-0127, loom#323).
+      ?? attestedBashBlock(command, input.cwd, callerAttempt(input), ports);
     return block === null ? passthroughResult() : blockResult(block);
   })(stdin);
 }

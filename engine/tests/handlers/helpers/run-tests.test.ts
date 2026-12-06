@@ -26,7 +26,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseEngineTestRunReceipt } from "../../../src/core/engine-test-run";
 import { isRecord } from "../../../src/core/plain-record";
 import type { StopCheckCommand } from "../../../src/core/affected-stop-check-types";
-import { createRunTestsHandler, RUNNER_LOCK_WAIT_MS, type RunTestsPorts } from "../../../src/handlers/helpers/run-tests";
+import { createRunTestsHandler, PRODUCTION_RUN_TESTS_PORTS, RUNNER_LOCK_WAIT_MS, type RunTestsPorts } from "../../../src/handlers/helpers/run-tests";
 import type { CompletionCheckRunnerResult } from "../../../src/orchestration/completion-check-runner";
 import type { HookResult } from "../../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../../src/utils/workspace-digest";
@@ -38,6 +38,17 @@ import { executingGraphFixture, graphFixture, pendingTaskProof, taskFixture } fr
 import { redThenGreenEra } from "../../../src/core/proof-obligations";
 import type { MatrixTestRun } from "../../../src/core/owner-verification/types";
 import { parseRunRoot } from "../../../src/core/report-run-root";
+import { copyFileSync, readFileSync, unlinkSync } from "node:fs";
+import { armImplementationAttestation } from "../../../src/core/implementation-lifecycle";
+import { captureDeclaredArtifactBaseline } from "../../../src/utils/declared-artifact-snapshot";
+import { engineRunTestEvidence, POPULATION_ADOPTION, testEvidencePolicyOf } from "../../../src/core/test-evidence-authority";
+import { admitsTestRun } from "../../../src/core/test-evidence-policy";
+import { resolveTestEvidence } from "../../../src/core/implementation-evidence";
+import { extractEvidence } from "../../../src/machine/extract-evidence";
+import { claudeCall } from "../../fixtures/claude-tool-call";
+import { StateManager } from "../../../src/state-manager";
+import type { Evidence } from "../../../src/machine/types";
+import type { RunScope } from "../../../src/core/run-scope";
 
 const IMPL = "src/ledger.ts";
 const TEST = "src/ledger.test.ts";
@@ -126,6 +137,8 @@ async function helper(
     fileAtRevision: () => { throw new Error("no baseline arm was planned"); },
     currentText: () => { throw new Error("no baseline arm was planned"); },
     runBaselineArm: async () => { throw new Error("no baseline arm was planned"); },
+    // The workspace is real, so the scope is captured as production captures it.
+    captureScope: PRODUCTION_RUN_TESTS_PORTS.captureScope,
     ...overrides,
   });
   return { result: await handler("", [...args]), stdout: stdout.join(""), stderr: stderr.join(""), launches, released };
@@ -374,5 +387,174 @@ describe("helper run-tests: the baseline arm (ADR-0118)", () => {
     const receipt = parseEngineTestRunReceipt(stdout);
     expect(receipt.ok && receipt.value.testcases?.[0]?.baseline).toEqual({ kind: "unobserved", reason: "run-failed" });
     expect(stderr).toContain("cannot be read: bad object");
+  });
+});
+
+describe("helper run-tests: the Run Scope (ADR-0127, loom#323)", () => {
+  const ORIGINAL = "export const debit = (balance, amount) => balance - amount;\n";
+  const GREEN = junitReport([{ file: TEST, name: "debits", outcome: "passed" }]);
+  const GREEN_RUN: FakeRun = { bytes: GREEN, ending: { ending: { exitCode: 0, timedOut: false, signal: null } } };
+  const RED_RUN: FakeRun = { bytes: RED, ending: { ending: { exitCode: 1, timedOut: false, signal: null } } };
+  const ENGINE_CLI = "/loom/engine/src/cli.ts";
+  const RUN_TESTS = `bun ${ENGINE_CLI} helper run-tests --files ${TEST}`;
+
+  /**
+   * A workspace whose T1 is executing with its attempt baseline captured over
+   * the real bytes of its declared files: armed for attestation when
+   * `attesting`, implementing otherwise.
+   */
+  function liveAttempt(attesting: boolean): Workspace {
+    const directory = canonicalTempDir("loom-run-tests-scope-");
+    temporary.push(directory);
+    const parsed = parseCanonicalRepositoryRoot(directory);
+    if (!parsed.ok) throw new Error(`fixture root is not canonical: ${directory}`);
+    const root = parsed.value;
+    mkdirSync(dirname(join(root, TEST)), { recursive: true });
+    writeFileSync(join(root, IMPL), ORIGINAL);
+    writeFileSync(join(root, TEST), "// the Task's test\n");
+    const frozen = mutationManifest();
+    const declared = taskFixture(task("T1", 1, [IMPL, TEST]));
+    const armed = armImplementationAttestation(declared, { executing: false });
+    if (attesting && !armed.ok) throw new Error(`fixture Task cannot be armed: ${armed.error.kind}`);
+    const subject = attesting && armed.ok ? armed.value.task : declared;
+    const graph = executingGraphFixture(
+      { ...graphFixture([subject]), spec_trace_version: 2 },
+      ["T1"],
+      undefined,
+      (scope) => captureDeclaredArtifactBaseline(root, scope),
+    );
+    const statePath = writeStateFile(root, JSON.stringify({ ...graph, verification_manifest: frozen }));
+    return { root, statePath, manifestDigest: frozen.manifestDigest };
+  }
+
+  /** The engine-run TestRun the recorder mints from one helper call's stdout. */
+  function minted(stdout: string): Extract<Evidence, { kind: "TestRun" }> {
+    const run = extractEvidence(claudeCall("Bash", { command: RUN_TESTS }, { exit_code: 0, stdout }), () => null, (word) => word === ENGINE_CLI)
+      .find((event) => event.kind === "TestRun" && event.origin.kind === "engine-run");
+    if (run?.kind !== "TestRun") throw new Error(`no engine run was minted from:\n${stdout}`);
+    return run;
+  }
+
+  /** The Run Scope an engine run's origin carries. */
+  function scopeOf(run: Extract<Evidence, { kind: "TestRun" }>): RunScope {
+    if (run.origin.kind !== "engine-run") throw new Error("an engine run's origin carries its scope");
+    return run.origin.scope;
+  }
+
+  /** A scope capture that throws on the calls `failing` names (1-based), and captures for real otherwise. */
+  function capturesFailingOn(...failing: readonly number[]): RunTestsPorts["captureScope"] {
+    let calls = 0;
+    return (root, artifacts) => {
+      calls += 1;
+      if (failing.includes(calls)) throw new Error(`EACCES on capture ${calls}`);
+      return PRODUCTION_RUN_TESTS_PORTS.captureScope(root, artifacts);
+    };
+  }
+
+  /** The admission policy settlement applies to T1 of the State File at `at`. */
+  function policyAt(at: Workspace) {
+    const graph = new StateManager(at.statePath).load();
+    const t1 = graph.tasks.find((candidate) => candidate.id === "T1");
+    const mode = engineRunTestEvidence(graph.verification_manifest, POPULATION_ADOPTION);
+    if (t1 === undefined || !mode.ok) throw new Error("fixture graph must hold T1 under an engine runner");
+    return testEvidencePolicyOf(mode.value, at.root, t1);
+  }
+
+  it("records a steady scope over every live attempt's declared bytes when nothing moved", async () => {
+    const at = liveAttempt(true);
+    const { stdout, stderr } = await helper(at, undefined, GREEN_RUN);
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok && receipt.value.scope).toMatchObject({ kind: "steady", artifacts: [{ artifact: IMPL }, { artifact: TEST }] });
+    expect(stderr).not.toContain("is no evidence for");
+  });
+
+  it("loom#323: refuses the red over a deleted scope file and admits the green over its restored bytes", async () => {
+    const at = liveAttempt(true);
+    const aside = join(at.root, "impl.aside");
+    // The exact sequence: copy the file away, delete it, run-tests, restore it, run-tests.
+    copyFileSync(join(at.root, IMPL), aside);
+    unlinkSync(join(at.root, IMPL));
+    const red = await helper(at, undefined, RED_RUN);
+    copyFileSync(aside, join(at.root, IMPL));
+    expect(readFileSync(join(at.root, IMPL), "utf-8")).toBe(ORIGINAL);
+    const green = await helper(at, undefined, GREEN_RUN);
+
+    const policy = policyAt(at);
+    const [redRun, greenRun] = [minted(red.stdout), minted(green.stdout)];
+    expect(scopeOf(redRun)).toMatchObject({ kind: "steady", artifacts: expect.arrayContaining([{ artifact: IMPL, snapshot: { kind: "missing" } }]) });
+    expect(admitsTestRun(policy, redRun)).toBe(false);
+    expect(admitsTestRun(policy, greenRun)).toBe(true);
+    expect(resolveTestEvidence([redRun, greenRun], policy, "", false).result).toEqual({ verdict: "trusted-pass" });
+    // The helper says so at the red, before the Agent reports it.
+    expect(red.stderr).toContain(`this run is no evidence for attesting Task T1: ${IMPL} differs from its attempt baseline`);
+    expect(green.stderr).not.toContain("is no evidence for");
+  });
+
+  it("records a moved scope when a declared file changes while the runner runs, and the run counts for no attesting attempt", async () => {
+    const at = liveAttempt(true);
+    const { stdout, stderr } = await helper(at, undefined, GREEN_RUN, {
+      runCheck: async (command) => {
+        // Something rewrites the file while the runner runs: which bytes the run saw is unknowable.
+        writeFileSync(join(at.root, IMPL), "export const debit = () => 0;\n");
+        return observedRun(command, GREEN, GREEN_RUN.ending);
+      },
+      readReport: () => GREEN,
+    });
+    const run = minted(stdout);
+    const scope = scopeOf(run);
+    expect(scope).toMatchObject({ kind: "moved", artifacts: [IMPL] });
+    // Every other live artifact held still, and is shown at its bytes; the moved one is not.
+    expect(scope.kind === "moved" && scope.held.map(({ artifact }) => artifact)).not.toContain(IMPL);
+    expect(admitsTestRun(policyAt(at), run)).toBe(false);
+    expect(stderr).toContain("is no evidence for attesting Task T1");
+  });
+
+  it("records an unobserved scope, with why, when the scope cannot be captured: the run still prints its receipt", async () => {
+    const at = liveAttempt(true);
+    const { result, stdout } = await helper(at, undefined, GREEN_RUN, {
+      captureScope: () => { throw new Error("EACCES"); },
+    });
+    expect(result).toEqual({ kind: "passthrough" });
+    expect(scopeOf(minted(stdout))).toEqual({ kind: "unobserved", reason: "the attempt scope could not be captured: EACCES" });
+  });
+
+  it.each([
+    ["the capture after the run fails, the one before succeeded", [2], "EACCES on capture 2"],
+    ["the capture before the run fails, the one after succeeds", [1], "EACCES on capture 1"],
+    ["both captures fail: the first failure is named", [1, 2], "EACCES on capture 1"],
+  ])("records an unobserved scope when %s, and the run counts for no attesting Task (pr-test-analyzer-3)", async (_label, failing, cause) => {
+    const at = liveAttempt(true);
+    const { stdout } = await helper(at, undefined, GREEN_RUN, { captureScope: capturesFailingOn(...failing) });
+    const run = minted(stdout);
+    expect(scopeOf(run)).toEqual({ kind: "unobserved", reason: `the attempt scope could not be captured: ${cause}` });
+    expect(admitsTestRun(policyAt(at), run)).toBe(false);
+  });
+
+  it("names an unobserved scope's reason on stderr, with its own notice, never a false list of differing files (silent-failure-hunter-1)", async () => {
+    const at = liveAttempt(true);
+    const { stderr } = await helper(at, undefined, GREEN_RUN, { captureScope: capturesFailingOn(2) });
+    expect(stderr).toContain("run-tests: this run's scope bytes were not observed (the attempt scope could not be captured: EACCES on capture 2)");
+    expect(stderr).toContain("no evidence for attesting Task T1");
+    expect(stderr).not.toContain("differ");
+  });
+
+  it("names an unobserved scope to an implementing Task too: its red cannot count as the I6 red", async () => {
+    const at = liveAttempt(false);
+    const { stderr } = await helper(at, undefined, RED_RUN, { captureScope: capturesFailingOn(1) });
+    expect(stderr).toContain("this run's scope bytes were not observed (the attempt scope could not be captured: EACCES on capture 1)");
+    expect(stderr).toContain("cannot count as an implementing Task's I6 red");
+    expect(stderr).not.toContain("attesting Task");
+  });
+
+  it("binds an implementing attempt's red to its implementation as the attempt began", async () => {
+    const at = liveAttempt(false);
+    unlinkSync(join(at.root, IMPL));
+    const { stdout, stderr } = await helper(at, undefined, RED_RUN);
+    const run = minted(stdout);
+    const policy = policyAt(at);
+    // Admitted (a red over moved code is not a lie about the test result) but never this Task's I6 red.
+    expect(admitsTestRun(policy, run)).toBe(true);
+    expect(policy.kind === "engine-run" && policy.attempt.kind).toBe("implementing");
+    expect(stderr).not.toContain("is no evidence for");
   });
 });

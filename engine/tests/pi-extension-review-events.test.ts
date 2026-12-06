@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 import { withEnvOverlay } from "./fixtures/env-overlay";
 import { recordedSubagentEvent, replayRecordedEvent } from "./fixtures/pi-recorded/recorded-subagent-result";
-import { evaluateTaskProof } from "../src/core/proof-obligations";
+import { derivePendingTaskProof, evaluateTaskProof } from "../src/core/proof-obligations";
 import {
   createImplementationAttemptAuthority,
   type ImplementationAttemptAuthority,
@@ -23,6 +23,7 @@ import { DESKTOP_VLLM_ROUTE, lowerModelProfile, recordedProfileBindings, resolve
 import { fixturePiAgentDirectory } from "./fixtures/fixture-pi-agent-directory";
 import { advertiseInstalledLaunchPort, SynchronousEventBus } from "./fixtures/emission-launch-port";
 import { LOOM_SUBAGENT_LAUNCH_CHANNEL, type PiCheckoutObserver } from "../../pi/emission-launch-bridge";
+import { PI_SUBAGENT_ENV } from "../../pi/subagent-process";
 import { engineRevisionOf } from "../src/core/engine-revision-pin";
 import { parseTaskGraph } from "../src/state-manager";
 import { observeTaskGraphProjectBoundary } from "../src/config";
@@ -3167,6 +3168,60 @@ describe("Pi extension review tool_result integration", () => {
       });
       expect(() => readFileSync(join(subagentDir, `${childSession}.active`), "utf-8")).toThrow();
     }
+  });
+
+  it("runs the attesting bash pass in the child's tool_call, over its grant, after the authority pass (ADR-0127, pr-test-analyzer-1)", async () => {
+    const planPath = join(temp, "attested-bash-plan.md");
+    writeFileSync(planPath, "# Plan\n");
+    writeState({
+      ...initialGraph(),
+      phase_artifacts: { architecture: planPath },
+      skipped_phases: ["plan-alignment"],
+      plan_file: planPath,
+      tasks: [{ id: "T1", description: "one", agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [], file_list: ["README.md"] }],
+    });
+    const pi = await extension();
+    const parentSession = "019fca39-f989-7510-8e62-50dadbcad440";
+    const childSession = "019fca39-f989-7510-8e62-50dadbcad441";
+    const input = { agent: "code-implementer-agent", task: "Task ID: T1\nUse the code-implementer skill. Implement and test." };
+    expect(await pi.emit("tool_call", { toolName: "subagent", toolCallId: "call-attested-bash", input }, {
+      cwd: ROOT, sessionManager: { getSessionId: () => parentSession },
+    })).toEqual([undefined]);
+    await pi.emit("before_agent_start", {
+      prompt: `Task: ${input.task}`,
+      systemPrompt: "<!-- LOOM_PI_AGENT_ID:code-implementer-agent -->",
+    }, { cwd: ROOT, sessionManager: { getSessionId: () => childSession } });
+    const child = { cwd: ROOT, sessionManager: { getSessionId: () => childSession } };
+    const bash = (command: string) => pi.emit("tool_call", { toolName: "bash", input: { command } }, child);
+
+    // Implementing: the grant's Task is not armed, so the child's bash is the authority pass's alone.
+    expect(await bash("rm README.md")).toEqual([undefined]);
+
+    // T1 as an attestation attempt holds it: the same grant now answers an attesting write mode.
+    const attested = {
+      implementation_attestation: true,
+      verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
+      proof: derivePendingTaskProof({
+        verificationPolicy: { regression: { kind: "required" }, newTests: { kind: "waived", reason: "existing-tests-sufficient" } },
+        declaredArtifacts: ["README.md"],
+        declaredArtifactExpectation: "attested",
+      }),
+    };
+    const reserved = JSON.parse(readFileSync(statePath, "utf-8")) as { tasks: Record<string, unknown>[] };
+    writeState({ ...reserved, tasks: reserved.tasks.map((task) => (task.id === "T1" ? { ...task, ...attested } : task)) });
+    expect(await bash("rm README.md")).toContainEqual({ block: true, reason: expect.stringContaining("T1 is in attestation mode") });
+    expect(await bash("cat README.md")).toEqual([undefined]);
+
+    // A command both passes refuse meets the authority refusal: the attesting pass runs after it.
+    const previous = process.env[PI_SUBAGENT_ENV];
+    process.env[PI_SUBAGENT_ENV] = "1";
+    try {
+      expect(await bash("loom helper orchestration submit --run x && rm README.md"))
+        .toContainEqual({ block: true, reason: expect.stringContaining("guard-subagent-authority (ADR-0067 D6)") });
+    } finally {
+      restoreEnv(PI_SUBAGENT_ENV, previous);
+    }
+    await pi.emit("session_shutdown", {}, child);
   });
 
   it("expands an implementation brief marker into the engine-rendered brief before admission and registration", async () => {

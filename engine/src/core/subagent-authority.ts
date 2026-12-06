@@ -165,9 +165,11 @@ import {
   tagMeaning,
   wordParts,
   type DisplayFields,
+  type DisplayText,
   type LiteralFields,
   type LiteralText,
 } from "./shell-word-parts";
+import type { NonEmpty } from "./orchestration-contract/identity";
 
 // ── Inputs and decision ──────────────────────────────────────────────────────
 
@@ -1883,6 +1885,42 @@ function runsReadOnlyScript(
  */
 export const decideSubagentAuthority = (command: string, context: SubagentAuthorityContext): SubagentAuthorityDecision =>
   readAuthorityLine(command, context).decision();
+
+/** What a protected-path judgment reads of the authority context: all of it but the paths it protects and the audit runs, which it supplies. */
+export type ProtectedPathContext = Omit<SubagentAuthorityContext, "protectedDirectories" | "runs">;
+
+/**
+ * A command that may write a protected path, as the subagent is shown it: the
+ * offending segment, and the path the guard judged when its rule names one.
+ */
+export type ProtectedPathWrite = Readonly<{ segment: DisplayText; path: DisplayText | null }>;
+
+const NO_AUDIT_RUNS: RegisteredRuns = Object.freeze({ kind: "known", directories: Object.freeze([]) });
+
+/**
+ * Whether `command` may write, move, delete or restore one of `paths`, or a
+ * directory above one (ADR-0127): this guard's own path judgment with `paths`
+ * (absolute, each in every spelling the shell might use) as the only
+ * protected paths and no audit run. Null when the command leaves them alone.
+ *
+ * It fails closed: any other refusal the guard reaches in that context (an
+ * unparseable command naming a path, a script it cannot read, interpreter
+ * code, a nested harness) is a command it cannot read as leaving the paths
+ * alone, so it counts too, naming the path only where its rule names one.
+ * Callers depend on this answer, never on the guard's rule names.
+ */
+export function decideProtectedPathWrite(command: string, context: ProtectedPathContext, paths: NonEmpty<string>): ProtectedPathWrite | null {
+  const decision = decideSubagentAuthority(command, { ...context, protectedDirectories: paths, runs: NO_AUDIT_RUNS });
+  if (decision.kind === "allow") return null;
+  const path = match(decision.refusal)
+    .with({ rule: P.union("authority-path-write", "unreadable-script") }, (refusal) => refusal.path)
+    .with(
+      { rule: P.union("authority-helper-operation", "unparseable-authority-command", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
+      () => null,
+    )
+    .exhaustive();
+  return Object.freeze({ segment: decision.refusal.segment, path });
+}
 
 /** The path scope a command is judged in: protected directories (everything
  *  beneath them), registered runs (their authority entries), and the inherited

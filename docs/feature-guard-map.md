@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 678 src files / ~185.8k lines TS; `engine/tests/` holds 1057 TS files / ~291.4k lines (fixtures and helpers included), of which 918 test files are executed (894 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 683 src files / ~186.8k lines TS; `engine/tests/` holds 1061 TS files / ~292.9k lines (fixtures and helpers included), of which 921 test files are executed (897 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 154 docs incl. **125 ADRs** (index test-enforced) | — |
+| `docs/` | 155 docs incl. **126 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -243,7 +243,8 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   to). Drift detection remains the backstop. *Why:* an attesting Task's next attempt
   verifies and changes nothing — that used to be a brief instruction, agents edited
   anyway, and each edit surfaced afterwards as terminal drift; now the guard refuses it
-  up front.
+  up front. Since loom#323 (ADR-0127) the same mode also holds the attempt's Bash calls
+  (§4.4), and its test runs count only over its attempt baseline (§4.6, Run Scope).
 - **`enforce-phase-tools`** — the Guarded Skill Machine gate: deny-by-default within
   the machine's declared `enforcedTools`, judged against the **caller's own** machine
   (see 4.5 attribution).
@@ -374,6 +375,33 @@ each helper's operation table `subagent` trait, never a hand-copied list), read-
 harness entrypoints, `.git` mutations restricted through `read-only-git.ts`.
 Explicitly **defence in depth**: a ballot's authority rests on the capture-attestation
 data path, not on this fence (see §8.5).
+
+**The attested-scope pass** (ADR-0127, loom#323; `attestedBashRefusal` in
+`core/attestation-writes.ts`, shell `handlers/attested-bash-guard.ts`). An attesting
+attempt whose Edit and Write were refused once used Bash instead. It copied its scope
+away, reverted it, recorded a red engine run, restored the files `cmp`-identical and
+recorded a green. For a caller whose write mode is attesting, the command is judged
+again through the authority module's own protected-path entry point,
+`decideProtectedPathWrite`: the attempt's scope (`attemptScope`: declared files, files
+modified earlier, attempt-baseline artifacts, placed under the absolute project root
+and in every spelling) is its only protected paths, and no audit run is set. Whatever
+it refuses is blocked, naming the Task and, where the guard names one, the path. That
+covers a write, a move, a deletion, a copy, a `git checkout`/`restore`, a redirect, or
+a command on a directory above a scope file. There is no second classifier, and the
+attestation pass never reads the guard's rule names.
+
+The one exemption is the sole bare `helper run-tests` invocation, recognised by the
+recorder's own minting rule (`isEngineTestRunCommand`). An attesting attempt whose
+scope holds no file runs no other command. The caller's attempt is read as the edit
+gate reads it:
+- Claude Code: `claudeHookCallerAttempt`, in `guard-subagent-authority` after the
+  authority pass; a rostered implementation caller whose binding is pending or refused
+  runs no command, as it makes no edit;
+- Pi: the child's write grant, in `piAttestedBashDecision` after `bash-authority`.
+
+An unobservable mode or an unresolvable project root fails closed. *Why:* a guard
+gives fast feedback but cannot see an interpreter or a script. The authority is the
+Run Scope (§4.6).
 
 ### 4.5 Guarded Skill Machines and the evidence ledger
 
@@ -557,6 +585,27 @@ security-hunter). Key mechanics:
   the agent keeps semantic judgment (which files to test) while every mechanical authority
   (what runs, where, how long, what report, which receipt) is the engine's — closing the
   agent-writable-report residual of §8.6 at its root for engine-run graphs.
+  **Run Scope (ADR-0127, loom#323).** A receipt said what ran, not which bytes it ran
+  over. An attestation child staged a red over reverted scope files and a green over the
+  restored ones, and both counted. The run now snapshots every live attempt's scope
+  (`attemptScope`, the set the Bash guard holds) while it holds the runner lock, just
+  before the runner starts and just after it exits. The receipt (schema 3) and the
+  TestRun's `engine-run` origin carry `steady`, `moved` (with the artifacts that held
+  still) or `unobserved` with why (a failed snapshot, an older receipt, a ledger line
+  from before Run Scopes). A run shows an artifact's bytes only when that artifact held
+  still, so a sibling's write voids nothing of another Task's. Settlement then applies
+  two rules:
+  - an attesting attempt admits only a run that shows every artifact of its attempt
+    baseline at its baseline bytes;
+  - the qualifying I6 red (the first red before the first implementation write) counts
+    only when it shows each implementation file at its attempt-baseline or
+    proof-baseline bytes; a red after that write keeps its own order gap.
+  `helper run-tests` says on stderr why a run counts for nothing: an unobserved scope
+  with its reason, any attesting Task whose files the run did not show, and any Task
+  whose recorded baseline cannot be read.
+  **Residual:** a change made and undone while the runner runs is invisible to
+  before/after snapshots. The Bash guard (§4.4) and the sole-invocation minting rule
+  narrow it.
 - **Reopen scope (ADR-0093, #234, loom#213 Cause 3).** `reopen-task --needs
   implementation|tests` (default `implementation`) records what the Finding needs before the
   re-dispatch. Under `tests`, each named Task carries a protected `reopen_scope`
@@ -1042,7 +1091,7 @@ per-mechanism *why it works* and *what remains*.
 | 26 | Agent runs its own tests, names its own runner | Engine-run test evidence: `helper run-tests` receipt (engine picks runner/report/timeout from the frozen manifest; receipt is the last stdout line, root+manifest-digest bound) (§4.6) | The agent names files; the engine owns execution and the receipt's slot | Legacy `agent-command` graphs keep the §8.6 residuals; engine-run graphs close them |
 | 27 | Roster unprovable at birth surfaces at settlement | Population refuses unprovable rosters (#202) | no-test-files, no-runner and ownerless-requirement graphs are rejected when authored | — |
 | 28 | Guard trusts a rebound head (`cat(){ rm; }; cat <state>`) | Write-based guard; `commandNamesRebound` one rule both Bash guards apply (#219) | Each segment judged by the command the head analyzer resolves; literal eval text followed | — |
-| 29 | "Don't edit while attesting" as brief prose | Attestation enforced by the edit guard (#218, ADR-0085) | Armed Task's writes refused up front; unobservable mode fails closed | — |
+| 29 | "Don't edit while attesting" as brief prose | Attestation enforced by the edit guard (#218, ADR-0085) and by the attested-scope Bash pass (loom#323, ADR-0127) | Armed Task's writes refused up front, by file tool or shell; unobservable mode fails closed | Interpreter and script writes pass the guard; the Run Scope (row 44) refuses their runs |
 | 30 | Sibling's in-flight test file fails my Task | Regression attribution (ADR-0080, #210) | Per-file results + in-flight owner check; the label names each excusal | Pi verdicts stay untrusted by design |
 | 31 | Reviewer payload asserts its own packet identity | Protocol v4: engine binds packet id + generation (#214, ADR-0084) | A mistyped hash can no longer exhaust a final attempt | — |
 | 32 | Restart re-runs reviewers who already passed | Carry plan decided once under the restart lock (ADR-0089, #222) | Accepted slots carry by reference; admissibility pre-checked | — |
@@ -1057,6 +1106,7 @@ per-mechanism *why it works* and *what remains*.
 | 41 | A test-row fix pays for a full re-implementation | Reopen scope: `reopen-task --needs tests` derives a tests-only Proof (ADR-0093, #234) | Implementation files unchanged is proven, not instructed; no cosmetic write can satisfy it | A graph that never names `--needs` is byte-identical |
 | 42 | A one-line comment fix re-issues five reviewers | Roster narrowing against the Review Basis (ADR-0094, #233) | Comment/doc/test classes issued only the roles they need; selection frozen into the registration | Unreadable or missing basis ⇒ full roster; JSX/TSX and non-C-family comments count as code |
 | 43 | A document-only Task is issued `pr-test-analyzer` on its first review | The derived roster follows the review scope's file classes (ADR-0114, #285) | One classifier shared with the Change Class; only `pr-test-analyzer` drops, and only for an all-document scope | Config and unrecognised files count as source; pre-rule acceptances of documents Tasks are re-reviewed once (Subject Digest drift) |
+| 44 | Agent stages a red or green over bytes it puts back (loom#323) | Run Scope on every engine run: live attempts' scope bytes snapshotted before and after the runner (ADR-0127) | An attesting attempt counts only runs over its attempt baseline; an I6 red counts only over pre-implementation bytes | A change made and undone while the runner runs; agent-command graphs record no Run Scope |
 
 ---
 
@@ -1099,8 +1149,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **918 executed test files / ~291.4k lines** — 894 under `engine/tests/` (1057 TS files there
-  including fixtures and helpers; core 359 test files, handlers 204, pi 57,
+- **921 executed test files / ~292.9k lines** — 897 under `engine/tests/` (1061 TS files there
+  including fixtures and helpers; core 361 test files, handlers 205, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1109,7 +1159,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (125 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (126 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1608,7 +1658,7 @@ task-addition-operations, and the rest of the whitelisted-helper surface
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 756 ln); spawn machinery (spawn-{claims,
+extension.ts (registration shell, 762 ln); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

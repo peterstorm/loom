@@ -19,7 +19,7 @@ export function readAttestationTasks(source: TaskGraphSource, label: string): Ob
     const graph = source();
     return graph === null
       ? Object.freeze({ ok: false as const, reason: `no TaskGraph resolves for ${label}` })
-      : Object.freeze({ ok: true as const, tasks: graph.load().tasks });
+      : Object.freeze({ ok: true as const, tasks: graph.load().tasks, graphPath: graph.getPath() });
   } catch (e) {
     return Object.freeze({
       ok: false as const,
