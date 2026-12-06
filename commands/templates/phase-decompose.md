@@ -40,6 +40,10 @@ Use only these agents; validation rejects any other name. Never assign `distill-
    - **generated-artifact** (deterministic generated output): `{"regression":{"kind":"waived","reason":"generated-artifact"},"new_tests":{"kind":"waived","reason":"generated-artifact"}}`
 
    The typed reasons are `existing-tests-sufficient`, `documentation-only`, `generated-artifact` and, for `new_tests` only, `covered-by-acceptance-contract` (rule 12). Never author `legacy-new-tests-required-false` or `acceptance-red-window`; the engine rejects the first and stamps the second itself.
+
+   A waiver must agree with the class of every path in the task's `file_list`; the engine judges the paths, not the description:
+   - **documentation-only** admits only documentation files (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, `.txt`). A task that also touches a source, test or config file needs another policy, or the other path moves to another task.
+   - **generated-artifact** is only for the pipeline codegen task of rule 8 (the task whose `plan_obligations` hold `{"kind":"pipeline-codegen"}`), and its paths must be source paths, not tests or documents. Any other task that changes no behavior waives new tests as `existing-tests-sufficient` instead.
 5. **Wave scheduling.** Wave 1 holds tasks with no dependencies; wave N holds tasks depending on earlier waves. A dependency is always in an earlier wave. Tasks in one wave run in parallel.
 6. **ADR tasks.** For each `### AD-N: <Title>` block in the plan's `## Architectural Decisions` (skip the rule when the section is absent or empty), create exactly one task:
    - `agent`: `adr-writer-agent`
@@ -50,14 +54,17 @@ Use only these agents; validation rejects any other name. Never assign `distill-
    - `file_list`: one path under `docs/adr/` that follows the existing filename convention there. Read the directory (Glob), find the highest number in use, and continue the sequence in plan order with the same prefix, zero-padding and kebab-case slug style as the existing files. If the directory has no ADRs, use `docs/adr/0001-<slug>.md`. The slug comes from the AD title ("Hono framework choice" → `hono-framework-choice`); append `-2`, `-3` on a collision within this run.
    - `description`: `"Write ADR-<number>: <AD title>"`
    - `spec_anchors` and `spec_contributions`: normally `[]`. Claim or contribute only when the spec itself makes the ADR part of a Requirement completed in this final wave.
+   - `plan_obligations`: `[{"kind":"decision","id":"AD-N"}]`, the AD it writes.
+
+   Population refuses a plan decision with no ADR task, a decision answered by two tasks, and a task answering an AD the plan does not declare, naming the AD.
 7. **Lifecycle tasks.** For each `### LC-N:` block in the plan's `## Lifecycles` (skip when absent):
    - Create exactly one task that implements the declared `**Machine file:**` (the statechart or typed reducer, plus its tests): `code-implementer-agent`, policy required / required, in the earliest possible wave (usually 1).
    - `file_list` includes the `**Machine file:**` path exactly as declared, plus its test file. A task path matches a declared path when it equals it or ends with `/<declared path>` (after `./` normalization): a deeper or absolute prefix on the task path is fine; a shallower path or a bare basename never matches a pathed declaration; a declaration with no directory segment matches only exactly.
    - `plan_context`: the full LC-N block verbatim, plus the line `You are implementing this machine. Write property tests proving no undeclared transition is representable or accepted.`
    - Every other task touching the lifecycle depends on the machine task (so it sits in a later wave) and has the LC-N block prepended to its `plan_context` with the line `The lifecycle machine at <machine file path> is the single source of truth — import it; never re-implement transitions or duplicate state literals.`
 8. **Pipeline tasks.** If the plan has a `## Pipeline` section with an `**AuthoredDag:**` path (skip when absent), read the AuthoredDag JSON, then:
-   - Create one wave-1 codegen task: `code-implementer-agent`, policy generated-artifact, description `Pipeline codegen: run 'fugue new --from <dag path>' to generate the graph code`. `file_list` is the generated output paths if the dag declares them, else `[]`. `plan_context` is the AuthoredDag path plus `If 'fugue new --from' fails its validation gauntlet, the authored dag itself is defective — report the failure verbatim and stop. Never hand-patch generated graph code to make it pass.`
-   - Create one task per node that needs a real body (fetch implementations, `buildInput`, prompts), depending on the codegen task, policy required / required. Its `plan_context` includes the node's purpose and its declared input and output schemas from the AuthoredDag, plus `Fill only the node body. Never hand-write or edit defineDag/graph wiring — it is generated. The declared schemas are binding contracts.`
+   - Create one wave-1 codegen task: `code-implementer-agent`, policy generated-artifact, `plan_obligations` `[{"kind":"pipeline-codegen"}]`, description `Pipeline codegen: run 'fugue new --from <dag path>' to generate the graph code`. `file_list` is the generated output paths if the dag declares them, else `[]`. `plan_context` is the AuthoredDag path plus `If 'fugue new --from' fails its validation gauntlet, the authored dag itself is defective — report the failure verbatim and stop. Never hand-patch generated graph code to make it pass.`
+   - Create one task per node of the plan's `## Pipeline` table (fetch implementations, `buildInput`, prompts), depending on the codegen task, policy required / required, `plan_obligations` `[{"kind":"pipeline-node","node":"<the node, spelled as the table spells it>"}]`. Its `plan_context` includes the node's purpose and its declared input and output schemas from the AuthoredDag, plus `Fill only the node body. Never hand-write or edit defineDag/graph wiring — it is generated. The declared schemas are binding contracts.`
 9. **Invariants create no tasks, but an owned family shapes the graph.** Checkable `INV-N` invariants are already lint rules. For each owned invariant (its `**Owner module:**` is a path):
    - Every task whose `file_list` includes a `**Sibling entry points:**` path depends, directly or transitively, on the task whose `file_list` includes the owner, whenever a task builds the owner.
    - Whenever a task's `file_list` includes the owner or a sibling, some task's `file_list` includes the `**Matrix test:**` path. Put that matrix-test change in the same wave as the owner or sibling change it covers: the Wave Gate judges the matrix test as that wave leaves it. Say in that task's description that the matrix test imports every sibling and covers the owner's changed lines.
@@ -94,12 +101,20 @@ Use only these agents; validation rejects any other name. Never assign `distill-
     - A judge in its writer's own Wave runs beside it (a dependency is always on an earlier Wave), so its tests may meet unfinished code. That stays repairable because the Wave is still open, but it costs an attempt; when the judgement gates the Requirement, prefer the earlier-Wave contract shape above.
 
     Validation refuses a judged path written in an earlier Wave than its judge, a judged path no task writes, and a judged path in the judge's own `file_list`.
+14. **The test that pins a file travels with it.** Before you finalize, Grep the repository's test files for every non-test path in a task's `file_list` that already exists: its import specifier, its repository path, its path relative to the test, and for Java or Rust its package, class or module path. Each test that references the file **pins** it: the task cannot change the file without that test noticing.
+    - Put one of the pinning tests in the same task's `file_list`, or in the `file_list` of a task in an earlier Wave.
+    - Only when the change provably leaves every pinning test green (a comment, a rename the test does not see), waive each pair in the task's `pinning_waivers`: `{"path": "<the declared file>", "test": "<the pinning test>", "reason": "<why the test stays green>"}`. Emit `pinning_waivers: []` when the task waives none.
+
+    Population scans the repository and refuses a declared file whose pinning tests are all out of scope, naming them, and refuses a waiver for a file that does not exist, a test that does not reference the file, or a pair already in scope.
+15. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Population refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task; it never fills a default, drops a field or repairs the graph.
 
 ---
 
 ## Required Output
 
 Your entire final message is exactly ONE physical line of pure JSON: no newline characters anywhere inside it, no markdown fences, no prose before or after. A multi-line final message is dropped by the agent transport and the run is lost. Single-line output returns even at about 100KB, so emit a long graph as one line too. The shape example below is pretty-printed only for reading.
+
+The engine admits your final message when you stop. If it refuses it, you receive a `## Refused decomposition` block listing every defect: reply again with the whole corrected graph, fixing each one, in the same one-line form. When this prompt already ends with such a block, the previous decomposition was refused: answer every defect it lists.
 
 In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` with the absolute spec and plan paths given at the top of this prompt.
 
@@ -125,7 +140,9 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
       },
       "plan_context": "Relevant section from plan (paste key points)",
       "file_list": ["src/models/User.ts", "src/models/User.test.ts"],
-      "judged_paths": []
+      "judged_paths": [],
+      "plan_obligations": [],
+      "pinning_waivers": []
     }
   ]
 }
@@ -155,3 +172,7 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
 | `plan_context` | yes | string | Key points from plan for this task (can be empty `""`) |
 | `file_list` | yes | string[] | Files to create/modify (can be empty `[]`) |
 | `judged_paths` | yes | string[] | Paths whose behavior this task's tests judge but another task writes, in this Wave or a later one (rule 13; can be empty `[]`) |
+| `plan_obligations` | yes | object[] | The plan obligations this task answers: `{"kind":"decision","id":"AD-N"}` (rule 6), `{"kind":"pipeline-codegen"}` or `{"kind":"pipeline-node","node":"…"}` (rule 8); can be empty `[]` |
+| `pinning_waivers` | yes | object[] | `{"path","test","reason"}` pairs waiving a pinning test of a declared file (rule 14); can be empty `[]` |
+
+No other field is admitted on a task (rule 15).

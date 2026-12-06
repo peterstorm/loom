@@ -120,6 +120,7 @@ import {
 import { parseStoredSpecCheck } from "./core/spec-check";
 import { parseProofBoundaryObservation } from "./core/proof-boundary-observation";
 import { parsePlanDesignReview } from "./core/plan-design-review";
+import { parseDecomposeCapture } from "./core/decompose-capture";
 import { reconcileWaveBlock, waveHasBlockCause, type WaveGate } from "./core/wave-gate-model";
 import { parseWaveSpecCheckDocumentsAuthority, type WaveSpecCheckDocumentRejection, type WaveSpecCheckDocumentsRejection } from "./core/wave-review-authority";
 import { parseIssuedReviewPacketRegistration, parseReviewPath, type IssuedReviewPacketRegistration } from "./core/review-packet";
@@ -4205,7 +4206,7 @@ export type ParsedTaskGraph = Omit<TaskGraph, "tasks" | "executing_tasks"> & Rea
 
 /** The document fields: lifecycle, document paths and scalars, and the observations of the documents. */
 type TaskGraphDocuments = TaskGraphLifecycle & TaskGraphScalars &
-  Pick<TaskGraph, "spec_index_observation" | "proof_boundary_observation" | "plan_design_review">;
+  Pick<TaskGraph, "spec_index_observation" | "proof_boundary_observation" | "plan_design_review" | "decompose_capture">;
 
 function parseTaskGraphDocumentFields(obj: Record<string, unknown>): ParseResult<TaskGraphDocuments> {
   const lifecycle = parseTaskGraphLifecycle(obj);
@@ -4233,6 +4234,9 @@ function parseTaskGraphDocumentFields(obj: Record<string, unknown>): ParseResult
     ? undefined
     : parsePlanDesignReview(obj.plan_design_review);
   if (planDesignReview !== undefined && !planDesignReview.ok) return parseErr(planDesignReview.error);
+  // Absent until a decompose agent has answered (ADR-0129).
+  const decomposeCapture = obj.decompose_capture === undefined ? undefined : parseDecomposeCapture(obj.decompose_capture);
+  if (decomposeCapture !== undefined && !decomposeCapture.ok) return parseErr(decomposeCapture.error);
   return parseOk({
     // The order a field a raw graph omits takes in the loaded one.
     phase_artifacts: lifecycle.value.phase_artifacts,
@@ -4242,6 +4246,7 @@ function parseTaskGraphDocumentFields(obj: Record<string, unknown>): ParseResult
     ...present("spec_index_observation", specIndexObservation.value),
     ...present("proof_boundary_observation", proofBoundaryObservation?.value),
     ...present("plan_design_review", planDesignReview?.value),
+    ...present("decompose_capture", decomposeCapture?.value),
   });
 }
 
@@ -4300,7 +4305,7 @@ function parseTaskGraphObligationFields(
 const STORED_TASK_GRAPH_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   spec_trace_version: true, current_phase: true, phase_artifacts: true, skipped_phases: true, spec_dir: true,
   spec_file: true, spec_index_observation: true, proof_boundary_observation: true, plan_file: true,
-  plan_design_review: true, plan_title: true, tasks: true, current_wave: true, executing_tasks: true,
+  plan_design_review: true, decompose_capture: true, plan_title: true, tasks: true, current_wave: true, executing_tasks: true,
   wave_gates: true, github_issue: true, github_repo: true, spec_check: true, wave_review_epoch: true,
   verification_manifest: true, test_evidence: true, engine_revision: true, wave_plan_edits: true,
   retro_records: true, advisory_dispositions: true, active_wave_completion_suite: true, active_wave_gate: true,

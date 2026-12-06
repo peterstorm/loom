@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
 import handler from "../../src/handlers/helpers/validate-task-graph";
-import populate from "../../src/handlers/helpers/populate-task-graph";
+import populateHandler from "../../src/handlers/helpers/populate-task-graph";
+import { capturing } from "../fixtures/decompose-capture";
+
+/** Each payload recorded as the decompose agent's admitted capture first (ADR-0129). */
+const populate = capturing(populateHandler);
 import {
   validateModelBindings,
   checkPlanModelBindings,
@@ -806,7 +810,7 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
           regression: { kind: "required" },
           new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
         },
-        plan_context: "", file_list: fileList,
+        plan_context: "", file_list: fileList, judged_paths: [], plan_obligations: [], pinning_waivers: [],
       }],
     });
   }
@@ -831,11 +835,11 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
     const planFile = join(dir, "plan.md");
     writeFileSync(planFile, "# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** `src/order-machine.ts`\n");
     const statePath = writeState(dir, planFile);
-    const populateHandler = pointStateAt(statePath);
-    const result = await populateHandler(decomposeJson(planFile, ["src/other.ts"]), []);
+    const populateWithCapture = pointStateAt(statePath);
+    const result = await populateWithCapture(decomposeJson(planFile, ["src/other.ts"]), []);
     expect(result.kind).toBe("error");
     if (result.kind === "error") {
-      expect(result.message).toContain("task graph not populated");
+      expect(result.message).toContain("Executable-model binding: ");
       expect(result.message).toContain("LC-1");
     }
   });
@@ -847,9 +851,9 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
     const decoyPlan = join(dir, "decoy.md");
     writeFileSync(decoyPlan, "# Plan\n\nNo models.\n");
     const statePath = writeState(dir, realPlan);
-    const populateHandler = pointStateAt(statePath);
+    const populateWithCapture = pointStateAt(statePath);
     // decompose tries to point at a model-free plan; state's plan wins
-    const result = await populateHandler(decomposeJson(decoyPlan, ["src/other.ts"]), []);
+    const result = await populateWithCapture(decomposeJson(decoyPlan, ["src/other.ts"]), []);
     expect(result.kind).toBe("error");
     if (result.kind === "error") expect(result.message).toContain("LC-1");
   });
@@ -859,9 +863,9 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
     const planFile = join(dir, "plan.md");
     writeFileSync(planFile, "# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** `src/order-machine.ts`\n");
     const statePath = writeState(dir, planFile);
-    const populateHandler = pointStateAt(statePath);
-    const result = await populateHandler(decomposeJson(planFile, ["src/order-machine.ts", "src/order-machine.test.ts"]), []);
-    expect(result.kind).toBe("passthrough");
+    const populateWithCapture = pointStateAt(statePath);
+    const result = await populateWithCapture(decomposeJson(planFile, ["src/order-machine.ts", "src/order-machine.test.ts"]), []);
+    expect(result.kind, result.kind === "error" ? result.message : "").toBe("passthrough");
     const written = JSON.parse(readFileSync(statePath, "utf-8"));
     // The authored Task, then its Wave's engine-added Distill Task (ADR-0068).
     expect(written.tasks).toHaveLength(2);
@@ -875,10 +879,10 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
     const decoyPlan = join(dir, "decoy.md");
     writeFileSync(decoyPlan, "# Plan\n\nNo models.\n");
     const statePath = writeState(dir, realPlan);
-    const populateHandler = pointStateAt(statePath);
+    const populateWithCapture = pointStateAt(statePath);
     // bindings PASS (task implements the machine) but payload points at the decoy
-    const result = await populateHandler(decomposeJson(decoyPlan, ["src/order-machine.ts"]), []);
-    expect(result.kind).toBe("passthrough");
+    const result = await populateWithCapture(decomposeJson(decoyPlan, ["src/order-machine.ts"]), []);
+    expect(result.kind, result.kind === "error" ? result.message : "").toBe("passthrough");
     const written = JSON.parse(readFileSync(statePath, "utf-8"));
     expect(written.plan_file).toBe(realPlan); // NOT the decoy
   });
@@ -900,9 +904,9 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
       tasks: [],
       wave_gates: {},
     }));
-    const populateHandler = pointStateAt(statePath);
+    const populateWithCapture = pointStateAt(statePath);
     // payload re-points at the decoy AND omits the machine file — must be blocked
-    const result = await populateHandler(decomposeJson(decoyPlan, ["src/other.ts"]), []);
+    const result = await populateWithCapture(decomposeJson(decoyPlan, ["src/other.ts"]), []);
     expect(result.kind).toBe("error");
     if (result.kind === "error") expect(result.message).toContain("LC-1");
   });

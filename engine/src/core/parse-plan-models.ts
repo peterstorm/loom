@@ -690,6 +690,26 @@ export function parsePlanModels(markdown: string): PlanModels {
   return { lifecycles, pipeline, invariants, contracts, strays };
 }
 
+/** One `### AD-N: <Title>` block of the plan's `## Architectural Decisions`. */
+export type PlanDecision = Readonly<{ id: string; title: string }>;
+
+/**
+ * The plan's Architectural Decisions, in plan order: every `### AD-N:` block
+ * of `## Architectural Decisions`, after the same fence stripping
+ * `parsePlanModels` applies. Each one owes its ADR Task (decompose rule 6).
+ * A repeated id is read once. Pure and total.
+ */
+export function parsePlanDecisions(markdown: string): readonly PlanDecision[] {
+  const decisions = section(stripFences(markdown).text, "Architectural Decisions");
+  if (decisions === null) return Object.freeze([]);
+  const seen = new Set<string>();
+  return Object.freeze(idBlocks(decisions.body, "AD").flatMap(({ id, title }) => {
+    if (seen.has(id)) return [];
+    seen.add(id);
+    return [Object.freeze({ id, title })];
+  }));
+}
+
 /**
  * The plan's `**Export bindings:**` (AD-3), read from `## File Structure`
  * after the same fence stripping `parsePlanModels` applies, so a label quoted

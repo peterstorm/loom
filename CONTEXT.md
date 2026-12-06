@@ -71,8 +71,24 @@ A document a phase agent wrote that the TaskGraph records by path (`spec_file`, 
 _Avoid_: Output file, plan path (bare), deliverable
 
 **TaskGraph Population**:
-The transition that replaces a TaskGraph's Tasks with the roster decompose authored, freezing the **Verification Manifest** and adding each Wave's **Distill Task**.
+The transition that replaces a TaskGraph's Tasks with the roster decompose authored, freezing the **Verification Manifest** and adding each Wave's **Distill Task**. It installs only the **Decompose Capture**'s admitted reply.
 _Avoid_: Populate hook policy, task merge, graph initializer
+
+**Decompose Admission**:
+The one judgement of a decompose agent's reply, run when the agent stops and again at **TaskGraph Population**: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Pinning Test** in scope. It names every defect at once and never fills, strips or repairs (ADR-0129).
+_Avoid_: Validation (bare), fix-up, normalization
+
+**Decompose Capture**:
+The TaskGraph's record of the decompose agent's last stop (`decompose_capture`): an admitted reply's digest, or a refused reply's defects. Population installs only a payload whose digest is the admitted one; while it is refused, a decompose-agent spawn must carry its retry block verbatim.
+_Avoid_: Cached output, saved payload
+
+**Plan Obligation**:
+A Task the plan requires decompose to cut: one ADR Task per `AD-N` decision, the pipeline codegen Task, one Task per pipeline node. A Task answers it in `plan_obligations`; an obligation with no answer, or two, refuses admission.
+_Avoid_: Plan requirement (a Requirement is the spec's), deliverable
+
+**Pinning Test**:
+A test file that references a declared, existing non-test file (by import, path, or Java/Rust module name), so a Task cannot change the file without the test noticing. One of a file's pinning tests is in its Task's `file_list` or an earlier Wave's, or the pair is waived in `pinning_waivers` with a reason (loom#300).
+_Avoid_: Covering test, related test
 
 **Run Directory**:
 The uniquely named directory holding one registered program run (a panel, a Standalone Review Run, a Wave Gate, a remediation, a security audit): its event journal, packets, transcripts and results. Never deleted; a run whose directory is missing is orphaned, not fresh.

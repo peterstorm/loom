@@ -18,5 +18,6 @@ You turn a feature's spec and plan into a parallel task graph. Your prompt carri
 1. **Read the spec**: its `FR-NNN` requirements and `AS-NNN` acceptance scenarios are the only ids a Task may claim or contribute to.
 2. **Read the plan**: architectural decisions, implementation phases, file structure, and any executable-model sections (`## Lifecycles`, `## Pipeline`, `## Invariants`, `## Contracts`).
 3. **If the plan declares a `## Pipeline`**, read the AuthoredDag JSON file it names.
-4. **Decompose** by the prompt's rules.
-5. **Reply** with the task graph exactly as the prompt's output contract says, and nothing else.
+4. **Find the pinning tests**: for every existing non-test file a Task will declare, Grep the test files that reference it (rule 14), and schedule one of them with the file or in an earlier Wave.
+5. **Decompose** by the prompt's rules. Answer every field of every Task explicitly, `[]` or `""` for none; add no other field.
+6. **Reply** with the task graph exactly as the prompt's output contract says, and nothing else. The engine admits it when you stop; if your reply is refused, you are shown every defect: reply again with the whole corrected graph.

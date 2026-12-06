@@ -2,6 +2,10 @@
  * Validate task graph JSON schema.
  * Usage: bun cli.ts helper validate-task-graph [--minimal] [--decompose-payload] [--fix] [--accept-data-loss]
  * Reads JSON from stdin or file arg.
+ *
+ * `--fix` repairs a stored graph and says every change it made; a lossy one
+ * needs `--accept-data-loss`. It never repairs a decompose payload: an
+ * authored answer is admitted or refused, never completed (ADR-0129).
  */
 
 import { readFileSync } from "node:fs";
@@ -35,33 +39,28 @@ import {
   taskIdError,
   storedTaskErrors,
 } from "../../state-manager";
-import { parseReviewPath } from "../../core/review-packet";
 import { type ValidationResult, ok, fail } from "./validation-result";
 import { parseSpecTraceContract, specTraceDiagnosticMessages } from "../../core/spec-trace";
-import {
-  parseTaskVerificationPolicy,
-  requiresNewTests,
-  requiresRegression,
-} from "../../core/verification-policy";
-import { isProtectedVerificationPath } from "../../core/completion-suite";
+import { parseTaskVerificationPolicy } from "../../core/verification-policy";
 import { parseAcceptanceContracts } from "../../core/acceptance-contract";
 import { redThenGreenScope, type RedThenGreenScope } from "../../core/proof-obligations";
 import { parseFrozenVerificationManifest } from "../../core/verification-manifest";
 import { DECISION_RECORD_AGENT } from "../../core/model-profiles";
-import { authoredDistillTaskRefusal, taskRolePolicy } from "../../core/distill-task";
 import { isRecord } from "../../core/plain-record";
 import {
   judgedPathProblems,
-  parseJudgedPaths,
   renderJudgedPathProblem,
   type JudgedPathTaskView,
 } from "../../core/judged-paths";
+import { parseDecomposeTask, type DecomposeParseContext } from "../../core/decompose-payload";
+import { DEFAULT_TEST_FILE_SUFFIXES } from "../../core/test-file-classification";
 import { coupledSetGaps, describeCoupledSetGap } from "../../core/coupled-file-sets";
 export type { ValidationResult } from "./validation-result";
 
 const VALID_PHASES = new Set<string>(PHASE_ORDER);
 
-const NO_TEST_KEYWORDS = /migration|config|schema|rename|bump|version|refactor|cleanup|typo|docs|interface|documentation|changelog|readme|ci|cd|pipeline|deploy|→|->|styling|css|formatting|adr|codegen|generated/i;
+/** The classification a payload is validated under when no verification manifest names other test suffixes. */
+export const ENGINE_DEFAULT_DECOMPOSE_CONTEXT: DecomposeParseContext = Object.freeze({ testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES });
 
 /** Validate phase-tracking fields only; task fields are ignored. */
 export function validateMinimal(json: Record<string, unknown>): ValidationResult {
@@ -125,10 +124,15 @@ function taskGraphRedThenGreenScope(json: Record<string, unknown>): RedThenGreen
   );
 }
 
-/** Validate a full TaskGraph at the stored-state or authored-decompose boundary. */
+/**
+ * Validate a full TaskGraph at the stored-state or authored-decompose
+ * boundary. `context` classifies an authored Task's declared paths for its
+ * waivers; a stored graph never reads it.
+ */
 export function validateFull(
   json: Record<string, unknown>,
   scope: ValidationScope = "state-file",
+  context: DecomposeParseContext = ENGINE_DEFAULT_DECOMPOSE_CONTEXT,
 ): ValidationResult {
   const errors: string[] = [];
   if (scope === "state-file") {
@@ -173,12 +177,27 @@ export function validateFull(
   errors.push(...taskDependencyErrors(validTaskRecords, auditedSameWaveEdges(json.wave_plan_edits)));
 
   const redThenGreen = taskGraphRedThenGreenScope(json);
-  // The authored roster as the Judged Path rule reads it. Only a Task whose
-  // wave, file_list and judged_paths all parsed joins it, so a malformed Task
-  // reports its own error rather than a derived one.
+  // The authored roster as the Judged Path rule reads it. Only a Task that
+  // parsed joins it, so a malformed Task reports its own errors rather than a
+  // derived one.
   const judgedPathRoster: JudgedPathTaskView[] = [];
   for (let i = 0; i < tasks.length; i++) {
     const task = taskRecords[i];
+    if (scope === "decompose-payload") {
+      // One owner of an authored Task's shape (ADR-0129): every field required,
+      // no other key, each waiver agreeing with its paths' classes.
+      const authored = parseDecomposeTask(tasks[i], i, context);
+      if (!authored.ok) errors.push(...authored.errors);
+      else {
+        judgedPathRoster.push({
+          id: authored.value.id,
+          wave: authored.value.wave,
+          fileList: authored.value.file_list,
+          judgedPaths: authored.value.judged_paths,
+        });
+      }
+      continue;
+    }
     if (task === null) {
       errors.push(`Task [${i}]: must be an object`);
       continue;
@@ -193,15 +212,10 @@ export function validateFull(
       errors.push(`Task ${tid}: 'description' must be a non-empty string`);
     }
     const agent = task.agent;
-    const rolePolicy = taskRolePolicy(task);
     if (typeof agent !== "string" || agent.trim() === "") {
       errors.push(`Task ${tid}: 'agent' must be a non-empty string`);
     } else if (!KNOWN_AGENTS.has(agent)) {
       errors.push(`Task ${tid}: unknown agent '${agent}'`);
-    } else if (scope === "decompose-payload" && !rolePolicy.authorable) {
-      // Refused here as population refuses it, so the operator meets it at
-      // decompose validation and not first at populate-task-graph.
-      errors.push(authoredDistillTaskRefusal(tid));
     }
 
     const wave = task.wave as number | undefined;
@@ -217,66 +231,15 @@ export function validateFull(
       errors.push(`Task ${tid}: 'depends_on' entries must be strings`);
     }
 
-    if (scope === "decompose-payload") {
-      if (task.file_list === undefined) {
-        errors.push(`Task ${tid}: missing required 'file_list' (use [] for an explicit no-artifact task)`);
-      } else if (!Array.isArray(task.file_list) || task.file_list.some((file) => typeof file !== "string" || file.trim() === "")) {
-        errors.push(`Task ${tid}: 'file_list' must be an array of non-empty strings`);
-      } else {
-        const seen = new Set<string>();
-        for (const [pathIndex, file] of task.file_list.entries()) {
-          const parsed = parseReviewPath(file, `Task ${tid}: file_list[${pathIndex}]`);
-          if (!parsed.ok) errors.push(...parsed.errors);
-          else if (isProtectedVerificationPath(parsed.value)) {
-            errors.push(
-              `Task ${tid}: file_list path '${parsed.value}' is protected verification infrastructure; ` +
-              `remove it from this Task`,
-            );
-          } else if (seen.has(parsed.value)) errors.push(`Task ${tid}: file_list repeats '${parsed.value}'`);
-          else seen.add(parsed.value);
-        }
-      }
-      const judged = parseJudgedPaths(task.judged_paths, tid);
-      if (!judged.ok) errors.push(...judged.errors);
-      else if (Array.isArray(task.file_list) && wave !== undefined && Number.isSafeInteger(wave) && wave >= 1) {
-        judgedPathRoster.push({
-          id: tid,
-          wave,
-          fileList: (task.file_list as readonly unknown[]).filter((file): file is string => typeof file === "string"),
-          judgedPaths: judged.value,
-        });
-      }
-    }
-
     // Every persisted state Task is judged by the load boundary's own parser,
     // in its all-errors mode: the refusal `StateManager.load()` stops at, and
     // every findings-aggregate rule's. A second rule set here is the drift that
     // once let `helper validate-task-graph` report `{ok: true}` on a graph the
-    // loader refuses to open. Decompose payloads intentionally omit execution
-    // state, so they are not held to it.
-    if (scope === "state-file") errors.push(...storedTaskErrors(task, i, redThenGreen));
+    // loader refuses to open.
+    errors.push(...storedTaskErrors(task, i, redThenGreen));
 
-    const verification = parseTaskVerificationPolicy(
-      task,
-      `Task ${tid}`,
-      scope === "decompose-payload" ? "authored" : "stored",
-    );
-    if (!verification.ok) {
-      errors.push(...verification.errors);
-    }
-
-    // A total test waiver remains suspicious for code work. Independent policy
-    // allows existing-tests-sufficient to waive only new-test creation without
-    // suppressing the regression obligation or triggering this warning. A
-    // Distill Task waives both by construction: its one obligation carries
-    // the test requirement (ADR-0068), so it is never the suspicious case.
-    if (verification.ok && rolePolicy.totalTestWaiver === "suspicious" && !requiresRegression(verification.value.policy) &&
-        !requiresNewTests(verification.value.policy) && task.description &&
-        !NO_TEST_KEYWORDS.test(task.description as string)) {
-      process.stderr.write(
-        `WARNING: Task ${tid} waives regression and new-test verification but description doesn't match no-test patterns\n`,
-      );
-    }
+    const verification = parseTaskVerificationPolicy(task, `Task ${tid}`, "stored");
+    if (!verification.ok) errors.push(...verification.errors);
   }
 
   const trace = parseSpecTraceContract(
@@ -328,7 +291,9 @@ export function validateFull(
     }
   }
 
-  return errors.length === 0 ? ok() : fail(errors);
+  // The authored Task parse and the trace contract word a malformed trace
+  // array alike, so one defect is named once.
+  return errors.length === 0 ? ok() : fail([...new Set(errors)]);
 }
 
 /** What one task's findings repair changed, so the handler can say so. */
@@ -702,6 +667,7 @@ function fixTaskRecord(rawTask: unknown, taskIndex: number, notes: string[], dat
   const repair = fixTaskFindings(rawTask);
   const id = typeof rawTask.id === "string" ? rawTask.id : "<task with no id>";
   appendFindingsRepairNotes(id, repair, notes, dataLoss);
+  appendDefaultNotes(id, rawTask, notes, dataLoss);
   return {
     ...rawTask,
     depends_on: Array.isArray(rawTask.depends_on) ? rawTask.depends_on : [],
@@ -709,6 +675,22 @@ function fixTaskRecord(rawTask: unknown, taskIndex: number, notes: string[], dat
     review_status: rawTask.review_status ?? "pending",
     ...repair.fields,
   };
+}
+
+/**
+ * Every default the repair writes into a stored Task, said (loom#328 B3). An
+ * absent field is defaulted and noted; a present `depends_on` that is not an
+ * array is discarded, which loses the Task's ordering, so it is data loss the
+ * operator must accept explicitly. A decompose payload is never repaired.
+ */
+function appendDefaultNotes(id: string, rawTask: Readonly<Record<string, unknown>>, notes: string[], dataLoss: string[]): void {
+  if (rawTask.depends_on === undefined || rawTask.depends_on === null) {
+    notes.push(`${id}: depends_on was ${rawTask.depends_on === null ? "null" : "absent"}; set to [] (no dependency)`);
+  } else if (!Array.isArray(rawTask.depends_on)) {
+    pushDataLoss(notes, dataLoss, `${id}: DISCARDED malformed depends_on ${JSON.stringify(rawTask.depends_on)} and set it to [] — the Task's ordering is lost; restore it by hand`);
+  }
+  if (rawTask.status === undefined) notes.push(`${id}: status was absent; set to pending`);
+  if (rawTask.review_status === undefined) notes.push(`${id}: review_status was absent; set to pending`);
 }
 
 export function fixFull(json: Record<string, unknown>): FixReport {
@@ -754,6 +736,14 @@ const handler: HookHandler = async (stdin, args) => {
   const scope: ValidationScope = args.includes("--decompose-payload") ? "decompose-payload" : "state-file";
   const isFix = args.includes("--fix");
   const acceptsDataLoss = args.includes("--accept-data-loss");
+  if (isFix && scope === "decompose-payload") {
+    return {
+      kind: "error",
+      message: "validate-task-graph: --fix is refused with --decompose-payload. A decompose payload is never repaired: " +
+        "a default would stand in for an answer the decompose agent never gave (ADR-0129). Re-spawn decompose-agent " +
+        "with the refusal's defects instead",
+    };
+  }
 
   // Read JSON from stdin or file arg
   const fileArg = args.find((a) =>

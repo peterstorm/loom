@@ -29,6 +29,7 @@ import { captureRepositoryChangeBaseline } from "../../src/utils/repository-chan
 import {
   applyFailedPiResult as applyFailedPiResultWithBoundary,
   applyImplementationPiResult as applyImplementationPiResultWithAuthority,
+  applyDecomposePiResult,
   applyPhaseAgentPiResult,
   applyReviewPiResult,
   applySpecCheckPiResult as applySpecCheckPiResultWithBoundary,
@@ -48,6 +49,8 @@ import {
 } from "../../../pi/reserved-slot";
 import { slot } from "../fixtures/pi-reserved-slot";
 import type { LedgerObservation } from "../../src/core/red-then-green-types";
+import { MISSING_DEPENDS_ON, singleTaskPayload } from "../fixtures/decompose-capture";
+import { decompositionDigest, renderDecomposeRetryBlock } from "../../src/core/decompose-capture";
 
 /** A read child epoch with no events: these results exercise settlement paths
  *  that owe no red-then-green, so the epoch's content is never judged. */
@@ -303,6 +306,64 @@ describe("contradictory reserved slots are unrepresentable before any applier ru
     const specCheckAuthority = specCheckAuthorityOf(graphWithSpecCheckAuthority().reservedSlot);
     expect(() => slot({ agentType: "code-reviewer", taskId: "T1", specCheckAuthority }))
       .toThrow("carries spec-check authority, but the agent is not spec-check-invoker");
+  });
+});
+
+describe("applyDecomposePiResult captures the decompose agent's result (ADR-0129, loom#328 B11)", () => {
+  /** A Pi decompose result whose final message carries a Task with `fields`, over a fresh repository. */
+  async function applyDecompose(fields: Readonly<Record<string, unknown>> | string, phase: TaskGraph["current_phase"] = "decompose") {
+    const root = canonicalTempDir("loom-pi-decompose-");
+    const previousProjectDir = process.env.CLAUDE_PROJECT_DIR;
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    process.env.CLAUDE_PROJECT_DIR = root;
+    const plan = join(root, "plan.md");
+    writeFileSync(plan, "# Plan\n\nNo models.\n");
+    const payload = singleTaskPayload(plan, typeof fields === "string" ? {} : fields);
+    try {
+      const store = fakeStore(graph({ current_phase: phase, current_wave: undefined, plan_file: plan, tasks: [] }));
+      const applied = await applyDecomposePiResult({
+        store,
+        agentType: "decompose-agent",
+        completedPhase: "decompose",
+        result: result({ agent: "decompose-agent", messages: assistantText(typeof fields === "string" ? fields : JSON.stringify(payload)) }),
+        now: NOW,
+        phaseArtifactBaseDir: root,
+        agentId: "pi:call-1:0",
+        statePath: join(root, ".claude", "state", "active_task_graph.json"),
+      });
+      return { applied, graph: store.current(), payload };
+    } finally {
+      if (previousProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+      else process.env.CLAUDE_PROJECT_DIR = previousProjectDir;
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("admits and records an answer meeting every obligation", async () => {
+    const { applied, graph: after, payload } = await applyDecompose({ depends_on: [] });
+    expect(applied.processingErrors).toEqual([]);
+    expect(after.current_phase).toBe("decompose");
+    expect(after.decompose_capture).toEqual({
+      kind: "admitted", payloadSha256: decompositionDigest(payload), agentId: "pi:call-1:0", attempt: 1,
+    });
+  });
+
+  it("settles a refused answer at once, as a processing error carrying every defect: a Pi result cannot be held open", async () => {
+    const { applied, graph: after } = await applyDecompose({});
+    const defects = [MISSING_DEPENDS_ON] as const;
+    expect(applied.processingErrors).toEqual([expect.stringContaining(renderDecomposeRetryBlock(defects))]);
+    expect(after.decompose_capture).toEqual({ kind: "refused", agentId: "pi:call-1:0", attempt: 1, defects });
+  });
+
+  it("refuses prose around the graph as the agent's defect", async () => {
+    const { applied, graph: after } = await applyDecompose("Here is the graph: {}");
+    expect(applied.processingErrors).toEqual([expect.stringContaining("the final message is not one JSON value")]);
+    expect(after.decompose_capture).toMatchObject({ kind: "refused", attempt: 1 });
+  });
+
+  it("captures nothing once the run has left decompose", async () => {
+    const { graph: after } = await applyDecompose({ depends_on: [] }, "execute");
+    expect(after.decompose_capture).toBeUndefined();
   });
 });
 

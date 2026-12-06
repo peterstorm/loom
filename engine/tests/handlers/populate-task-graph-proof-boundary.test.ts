@@ -7,6 +7,7 @@ import { git, write } from "../fixtures/git-repository";
 import type { TaskGraph } from "../../src/types";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import { captureDecomposition, capturing } from "../fixtures/decompose-capture";
 
 /**
  * Population's proof boundary: an absent boundary is reported in the
@@ -29,7 +30,9 @@ vi.mock("../../src/utils/declared-artifact-snapshot", async (importOriginal) => 
   };
 });
 
-const { default: populate } = await import("../../src/handlers/helpers/populate-task-graph");
+const { default: populateHandler } = await import("../../src/handlers/helpers/populate-task-graph");
+/** Each payload recorded as the decompose agent's admitted capture first (ADR-0129). */
+const populate = capturing(populateHandler);
 
 let dirs: string[] = [];
 
@@ -84,7 +87,7 @@ const decompose = (planFile: string): string => JSON.stringify({
     // reaches the proof boundary under test (loom#198, Cause 3).
     spec_anchors: ["FR-001", "FR-002", "AS-001", "AS-002"], spec_contributions: [],
     verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
-    plan_context: "", file_list: ["src/other.ts"],
+    plan_context: "", file_list: ["src/other.ts"], judged_paths: [], plan_obligations: [], pinning_waivers: [],
   }],
 });
 
@@ -137,9 +140,11 @@ describe("populate-task-graph proof boundary", () => {
     new RangeError("invalid array length"),
   ])("propagates a capture defect (%s) instead of degrading the boundary", async (defect) => {
     const { planFile, statePath } = project(true);
+    const payload = decompose(planFile);
+    captureDecomposition(payload);
     const before = readFileSync(statePath, "utf-8");
     capture.failure = defect;
-    await expect(populate(decompose(planFile), [])).rejects.toBe(defect);
+    await expect(populate(payload, [])).rejects.toBe(defect);
     expect(readFileSync(statePath, "utf-8")).toBe(before);
   });
 });

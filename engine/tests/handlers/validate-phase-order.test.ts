@@ -23,6 +23,7 @@ import {
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract/identity";
 import { value } from "../fixtures/parse-result";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import { renderDecomposeRetryBlock } from "../../src/core/decompose-capture";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -610,6 +611,37 @@ describe("checkArtifacts — plan design review", () => {
   it("does not gate execute: a plan may be amended once Tasks exist", () => {
     expect(gate("execute", PLAN_DESIGN_REVIEW_REQUIRED)).toBeNull();
     expect(gate("execute", accepted(REVIEWED), "amended during execution")).toBeNull();
+  });
+});
+
+describe("a refused decomposition reaches the re-spawn as data (ADR-0129, loom#328)", () => {
+  const SPEC_DIR = "/fixtures/specs";
+  const defects = ["Task T1: missing required 'depends_on' (use [] when the Task depends on none)"] as const;
+  const block = renderDecomposeRetryBlock(defects);
+  const spawn = (prompt: string, capture: TaskGraph["decompose_capture"]) => validatePhaseOrder({ agentType: "loom:decompose-agent", prompt }, {
+    loadState: () => ({
+      current_phase: "decompose", verification_manifest: preI6DefaultVerificationManifest(), phase_artifacts: {}, skipped_phases: [],
+      spec_dir: SPEC_DIR, spec_file: null, plan_file: "/fixtures/plan.md", tasks: [], wave_gates: {},
+      ...(capture === undefined ? {} : { decompose_capture: capture }),
+    }),
+    artifacts: memoryProbe({ "/fixtures/plan.md": "plan", [`${SPEC_DIR}/plan-alignment.md`]: "alignment" }),
+  });
+
+  it("blocks a re-spawn whose prompt does not carry the refusal's retry block, naming the block to append", () => {
+    const refused = { kind: "refused", agentId: "a1", attempt: 3, defects } as const;
+    expect(spawn("Decompose the plan.", refused)).toEqual({
+      kind: "block",
+      message: "BLOCKED: The previous decomposition was refused. Append this block to the decompose-agent prompt verbatim, " +
+        `so the retry answers every defect:\n\n${block}`,
+    });
+    expect(spawn(`Decompose the plan.\n\n${block}`, refused)).toEqual({ kind: "allow" });
+  });
+
+  it("asks nothing of a first spawn, or of one after an admitted capture", () => {
+    expect(spawn("Decompose the plan.", undefined)).toEqual({ kind: "allow" });
+    expect(spawn("Decompose the plan.", {
+      kind: "admitted", payloadSha256: value(parseArtifactDigest("b".repeat(64))), agentId: "a1", attempt: 1,
+    })).toEqual({ kind: "allow" });
   });
 });
 

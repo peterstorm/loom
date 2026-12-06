@@ -22,6 +22,7 @@ import {
 import { extractNamespace, stripNamespace } from "../utils/strip-namespace";
 import { hasStandaloneReviewContext } from "./review-output";
 import { parseArtifactDigest } from "./orchestration-contract/identity";
+import { decomposeRespawnRequirement } from "./decompose-capture";
 import {
   planDesignRequirement,
   planDesignReviewOf,
@@ -78,7 +79,7 @@ function resolveArtifact(
 export interface ValidatePhaseOrderInput {
   /** The agent type as the harness names it: namespaced on Claude Code (`loom:code-reviewer`), bare on Pi. */
   agentType: string;
-  /** The task prompt: read only for the standalone review marker. */
+  /** The task prompt: read for the standalone review marker, and for a refused decomposition's retry block. */
   prompt: string;
 }
 
@@ -409,6 +410,11 @@ export function validatePhaseOrder(
       ].join("\n"),
     };
   }
+
+  // A refused decomposition reaches its retry as data (ADR-0129): the
+  // re-spawn carries every defect, verbatim, or it does not go.
+  const retry = targetPhase === "decompose" ? decomposeRespawnRequirement(state.decompose_capture, input.prompt) : null;
+  if (retry !== null) return { kind: "block", message: `BLOCKED: ${retry}` };
 
   return { kind: "allow" };
 }

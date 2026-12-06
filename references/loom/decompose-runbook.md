@@ -6,6 +6,21 @@ Read by the `/loom` orchestrator when it reaches Phase 4, before it spawns the d
 
 Fill `{LOOM_DIR}/commands/templates/phase-decompose.md` with `{feature_description}`, and with `{spec_file_path}` and `{plan_file_path}` as absolute paths (the agent copies them into its output). Replace every occurrence, including those inside examples. Spawn `decompose-agent` with the result. Its reply is a single line of pure JSON: the task graph. Keep it verbatim as `$DECOMPOSE_OUTPUT`.
 
+**The engine admits the reply when the agent stops** ([ADR-0129](../../docs/adr/ADR-0129-a-decomposition-is-admitted-only-when-every-obligation-is-answered.md)). The stop runs one admission over the reply and the repository, and names every defect at once:
+
+- every field of every Task answered (`[]` or `""` for none) and no other field;
+- each verification waiver agreeing with its paths' classes;
+- the executable-model bindings;
+- one ADR Task per plan `AD-N`, and the pipeline's codegen and node Tasks;
+- the test that pins each declared file scheduled with it, or waived as a typed pair.
+
+What happens next depends on the outcome:
+
+- **Admitted:** the TaskGraph records the reply's digest as `decompose_capture`. Only that reply can be populated (4d); a hand-edited or hand-written graph is refused. You need no fix-up step.
+- **Refused while the agent can still answer** (Claude Code, before its third attempt): the stop is blocked with a `## Refused decomposition` block and the same agent replies again. Keep its last reply.
+- **Refused for good** (a Pi result, a handed-back agent, or the third attempt): the stop reports the block. Re-spawn `decompose-agent` with that block appended to the filled template **verbatim**; the spawn is refused without it. When a defect is the plan's (see 4a's routing), loop back to Phase 3 instead.
+- **Capture failed** (the plan or the repository could not be read): nothing is recorded. Fix the cause and re-spawn.
+
 The decompose agent's completion does not advance the phase. `current_phase` stays `decompose` until `populate-task-graph` (4d) installs the Tasks and moves it to `execute` in one write. If the agent returns no usable output, or the user rejects the plan at 4c, re-spawn it. If `/loom --status` reports `execute` with no Tasks, follow the recovery it prints.
 
 ## 4a. Validate the output
@@ -14,11 +29,11 @@ The decompose agent's completion does not advance the phase. `current_phase` sta
 echo "$DECOMPOSE_OUTPUT" | bun {LOOM_DIR}/engine/src/cli.ts helper validate-task-graph --decompose-payload -
 ```
 
-The validator checks the graph's schema and, when the plan declares executable models (`## Lifecycles`, `## Pipeline`, `## Invariants`, `## Contracts`, `**Export bindings:**`), their bindings against the graph. `populate-task-graph` (4d) runs the same checks again and refuses on failure, so they cannot be skipped. A plan with contracts also needs `.loom/verification-manifest.json` to carry a project check that writes a JUnit report before population.
+The validator checks the graph's shape: every field answered, no unknown field, the waiver classes, the trace, Judged Paths and Wave rules. It does not read the plan or scan the repository; the stop's admission did both, and `populate-task-graph` (4d) runs the whole admission again and refuses on failure, so nothing can be skipped. `--fix` is refused with `--decompose-payload`: a decompose payload is never repaired. A plan with contracts also needs `.loom/verification-manifest.json` to carry a project check that writes a JUnit report before population.
 
 **Routing validation failures: read the error text.**
 
-- Errors about the *task graph* (unknown agent, wave ordering, an LC machine file "not in any task's file_list", or a judged path written in an earlier Wave than its judge) → **re-spawn decompose-agent** with the error details. Decompose can fix these. A judged-path refusal that the plan's own phase order forces (the plan builds the judged code in one phase and measures it in a later one) is a plan problem: loop back to Phase 3 as below.
+- Errors about the *task graph* (an omitted or unknown field, unknown agent, wave ordering, a waiver that disagrees with a path's class, an LC machine file "not in any task's file_list", a plan obligation with no Task, a declared file without its pinning test, or a judged path written in an earlier Wave than its judge) → **re-spawn decompose-agent** with the refusal's `## Refused decomposition` block appended verbatim. Decompose can fix these. A judged-path refusal that the plan's own phase order forces (the plan builds the judged code in one phase and measures it in a later one) is a plan problem: loop back to Phase 3 as below.
 - Errors about the *plan or its artifacts* (missing `**Machine file:**` / `**Tier:**` / `**Rule file:**` lines, "Model declaration problem" / near-miss headings, AuthoredDag or rule file missing or malformed, plan_file unreadable) → decompose can never fix these; re-spawning it just loops. **Loop back to Phase 3** with the same mechanics as the plan-alignment loop-back:
   ```bash
   bun {LOOM_DIR}/engine/src/cli.ts helper set-phase --phase architecture --clear-artifact plan-alignment
@@ -85,7 +100,9 @@ gh issue create --title "Plan: {title}" --body "$(cat .claude/plans/{date_slug}.
 echo "$DECOMPOSE_OUTPUT" | bun {LOOM_DIR}/engine/src/cli.ts helper populate-task-graph --issue ISSUE_NUMBER --repo OWNER/REPO
 ```
 
-It validates again, freezes the verification manifest, installs the Tasks and Waves with `github_issue`, `spec_file`, `plan_file` and `current_wave: 1`, and moves `current_phase` from `decompose` to `execute` in the same write. It refuses any phase other than `decompose` (first population) or `execute` (re-population). Relay the Project Verification Coverage it reports: `configured` with its check ids, or `not-configured` (`engine-default` or `empty-operator-manifest`).
+It refuses a payload whose digest is not the admitted `decompose_capture`, refuses `--fix`, runs the stop's admission again, freezes the verification manifest, installs the Tasks and Waves with `github_issue`, `spec_file`, `plan_file` and `current_wave: 1`, and moves `current_phase` from `decompose` to `execute` in the same write. It refuses any phase other than `decompose` (first population) or `execute` (re-population). Relay the Project Verification Coverage it reports: `configured` with its check ids, or `not-configured` (`engine-default` or `empty-operator-manifest`).
+
+Re-population in execute installs only the same captured reply (after a plan edit, say). A different graph needs a new decompose-agent stop, which captures only while the run is in `decompose`.
 
 On first population the helper asks the plan design gate of the plan bytes it read: it refuses while `plan_design_review` is `required` or `accepted` for other bytes, exactly as the decompose spawn does. Re-population in execute is not gated.
 

@@ -52,11 +52,17 @@ export type JudgedPathsParse =
   | Readonly<{ ok: false; errors: readonly string[] }>;
 
 /**
- * Parse a Task's raw `judged_paths`: absent is none; otherwise an array of
- * distinct repository-relative paths. Each error names the Task.
+ * Parse a Task's raw `judged_paths`: required, an array of distinct
+ * repository-relative paths. An omission is refused, never read as "judges
+ * nothing": `[]` is that answer (loom#328 B1). Each error names the Task.
  */
 export function parseJudgedPaths(raw: unknown, taskId: string): JudgedPathsParse {
-  if (raw === undefined) return Object.freeze({ ok: true as const, value: Object.freeze([]) });
+  if (raw === undefined) {
+    return Object.freeze({
+      ok: false as const,
+      errors: Object.freeze([`Task ${taskId}: missing required 'judged_paths' (use [] when the Task judges no other Task's path)`]),
+    });
+  }
   if (!Array.isArray(raw)) {
     return Object.freeze({ ok: false as const, errors: Object.freeze([`Task ${taskId}: 'judged_paths' must be an array of paths`]) });
   }

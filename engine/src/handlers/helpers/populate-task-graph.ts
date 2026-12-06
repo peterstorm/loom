@@ -2,46 +2,40 @@
  * Populate task graph with decompose output.
  * Merges existing phase tracking with new tasks.
  *
- * Usage: bun cli.ts helper populate-task-graph [--issue N] [--repo OWNER/REPO] [--fix] [--force]
- * Reads decompose JSON from stdin. `--force` permits replacing Tasks that have
- * already left pending; without it both the pre-lock and locked guards refuse.
+ * Usage: bun cli.ts helper populate-task-graph [--issue N] [--repo OWNER/REPO] [--force]
+ * Reads decompose JSON from stdin: the decompose agent's reply, unchanged. It
+ * is installed only when its digest is the TaskGraph's admitted
+ * `decompose_capture` and it passes the same admission again (ADR-0129); it is
+ * never repaired. `--force` permits replacing Tasks that have already left
+ * pending; without it both the pre-lock and locked guards refuse.
  */
 
-import { CANONICAL_TASK_GRAPH_LOCATIONS_TEXT, projectRootOfCanonicalStatePath } from "../../core/engine-owned-paths";
-import { lstatSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { sep } from "node:path";
 import { engineRevisionOf, engineRevisionPinAtPopulation, isSelfHosted, type EngineRevisionObservation } from "../../core/engine-revision-pin";
 import type { HookHandler, HookResult, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
-import { validateFull, fixFull } from "./validate-task-graph";
-import {
-  checkPlanModelBindings,
-  productionModelBindingDeps,
-  type ParsedPlan,
-  type PlanBindingDeps,
-} from "./validate-model-bindings";
+import { productionModelBindingDeps, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
+import { admitDecomposition, renderAdmissionFailure } from "./decompose-admission";
+import { observePopulationAuthority, type CanonicalGitRootObservation, type PopulationAuthority } from "./population-authority";
 import { populationPlanDesignRequirement } from "../../core/plan-design-review";
 import { argumentValue, hasFlag } from "./cli-args";
 import {
   VERIFICATION_MANIFEST_SOURCE_PATH,
-  defaultVerificationManifest,
-  freezeVerificationManifest,
   deriveProjectVerificationCoverage,
   renderProjectVerificationCoverage,
   type FrozenVerificationManifest,
 } from "../../core/verification-manifest";
-import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
 import { specIndexUnavailableMessage } from "../../core/requirement-coverage";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
 import { observeExactHead } from "../../utils/git";
-import { runGit } from "../../utils/git-execution-policy";
 import { renderProofBoundaryNotice } from "../../core/proof-boundary-observation";
 import { acceptanceObservationProblem } from "../../core/acceptance-contract";
 import { distillPlanNote, isDistillTask } from "../../core/distill-task";
-import { parseDecomposeEnvelope, parseDecomposeInput, type DecomposeEnvelope, type DecomposeInput } from "../../core/decompose-payload";
-import { isRecord } from "../../core/plain-record";
+import type { DecomposeInput } from "../../core/decompose-payload";
+import { decompositionDigest, populationCaptureRefusal } from "../../core/decompose-capture";
+import type { ArtifactDigest } from "../../core/orchestration-contract/identity";
 import {
   parseAuthoredTaskRoster,
   populateTaskGraph,
@@ -57,152 +51,6 @@ import { observeRunnerFacts } from "../../utils/repository-runner-facts";
 import { materializationNotice, materializeRunningEngine, type MaterializePinnedEngine } from "../../engine-materialization";
 
 export { resolvedSpecFile };
-
-type PreparedManifest =
-  | Readonly<{ ok: true; value: FrozenVerificationManifest }>
-  | Readonly<{ ok: false; error: string }>;
-
-type ResolvedProjectRoot =
-  | Readonly<{ ok: true; value: string }>
-  | Readonly<{ ok: false; error: string }>;
-
-type ManifestFile =
-  | Readonly<{ kind: "bytes"; value: Uint8Array }>
-  | Readonly<{ kind: "default"; value: FrozenVerificationManifest }>
-  | Readonly<{ kind: "error"; error: string }>;
-
-function defaultManifestIfMissing(path: string, error: unknown): ManifestFile {
-  if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-    return { kind: "default", value: defaultVerificationManifest() };
-  }
-  return {
-    kind: "error",
-    error: `cannot inspect ${path}: ${error instanceof Error ? error.message : String(error)}`,
-  };
-}
-
-function inspectManifestDirectory(manifestDirectory: string): ManifestFile | null {
-  try {
-    const directoryStat = lstatSync(manifestDirectory);
-    return directoryStat.isDirectory() && !directoryStat.isSymbolicLink()
-      ? null
-      : { kind: "error", error: `${manifestDirectory} must be a regular non-symlink directory` };
-  } catch (error) {
-    return defaultManifestIfMissing(manifestDirectory, error);
-  }
-}
-
-function readManifestFile(manifestPath: string): ManifestFile {
-  try {
-    const fileStat = lstatSync(manifestPath);
-    if (!fileStat.isFile() || fileStat.isSymbolicLink()) {
-      return { kind: "error", error: `${manifestPath} must be a regular non-symlink file` };
-    }
-  } catch (error) {
-    return defaultManifestIfMissing(manifestPath, error);
-  }
-  try {
-    return { kind: "bytes", value: Uint8Array.from(readRunBytesNoFollow(manifestPath)) };
-  } catch (error) {
-    return {
-      kind: "error",
-      error: `cannot read ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-}
-
-function projectRootFromCanonicalStatePath(statePath: string): ResolvedProjectRoot {
-  const projectRoot = projectRootOfCanonicalStatePath(resolve(statePath));
-  return projectRoot !== null
-    ? { ok: true, value: projectRoot }
-    : {
-        ok: false,
-        error:
-          `cannot derive verification manifest authority from non-canonical State File path ${statePath}; ` +
-          `expected ${CANONICAL_TASK_GRAPH_LOCATIONS_TEXT}`,
-      };
-}
-
-type CanonicalGitRootObservation =
-  | Readonly<{ kind: "repository"; root: ResolvedBaseDirectory }>
-  | Readonly<{ kind: "not-a-repository"; cause: string }>
-  | Readonly<{ kind: "unavailable"; cause: string }>;
-
-function gitFailureCause(error: unknown): string {
-  if (typeof error !== "object" || error === null) return String(error);
-  const detail = error as {
-    code?: unknown;
-    status?: unknown;
-    signal?: unknown;
-    stderr?: unknown;
-    message?: unknown;
-  };
-  const facts = [
-    typeof detail.code === "string" ? detail.code : null,
-    typeof detail.status === "number" ? `exit ${detail.status}` : null,
-    typeof detail.signal === "string" ? `signal ${detail.signal}` : null,
-    detail.stderr === undefined ? null : String(detail.stderr).trim(),
-    typeof detail.message === "string" ? detail.message : null,
-  ].filter((fact): fact is string => fact !== null && fact !== "");
-  return facts.join(": ") || "unknown git failure";
-}
-
-function canonicalGitRoot(): CanonicalGitRootObservation {
-  const candidate = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
-  try {
-    const output = runGit(["rev-parse", "--show-toplevel"], { output: "text", cwd: candidate }).trim();
-    if (output === "" || !isAbsolute(output) || resolve(output) !== output) {
-      return {
-        kind: "unavailable",
-        cause: `git returned an invalid repository root from ${candidate}: ${JSON.stringify(output)}`,
-      };
-    }
-    // Git's answer is parsed through the one resolved-base seam (ADR-0116).
-    const root = resolveNamedBaseDirectory(output, "Git's repository root");
-    return root.ok ? { kind: "repository", root: root.value } : { kind: "unavailable", cause: root.error.reason };
-  } catch (error) {
-    const cause = gitFailureCause(error);
-    const stderr = typeof error === "object" && error !== null && "stderr" in error
-      ? String((error as { stderr?: unknown }).stderr ?? "")
-      : "";
-    return /fatal: not a git repository(?: \([^\n]*\))?/i.test(stderr)
-      ? { kind: "not-a-repository", cause }
-      : { kind: "unavailable", cause };
-  }
-}
-
-function resolveManifestProjectRoot(
-  statePath: string,
-  repositoryRoot: CanonicalGitRootObservation,
-): ResolvedProjectRoot {
-  if (repositoryRoot.kind === "not-a-repository") return projectRootFromCanonicalStatePath(statePath);
-  return repositoryRoot.kind === "repository"
-    ? { ok: true, value: repositoryRoot.root }
-    : {
-        ok: false,
-        error: `cannot resolve Git repository root for verification manifest authority: ${repositoryRoot.cause}`,
-      };
-}
-
-function prepareVerificationManifest(
-  statePath: string,
-  repositoryRoot: CanonicalGitRootObservation,
-): PreparedManifest {
-  const projectRoot = resolveManifestProjectRoot(statePath, repositoryRoot);
-  if (!projectRoot.ok) return projectRoot;
-  const manifestDirectory = join(projectRoot.value, dirname(VERIFICATION_MANIFEST_SOURCE_PATH));
-  const manifestPath = join(projectRoot.value, VERIFICATION_MANIFEST_SOURCE_PATH);
-  const directoryProblem = inspectManifestDirectory(manifestDirectory);
-  if (directoryProblem?.kind === "default") return { ok: true, value: directoryProblem.value };
-  if (directoryProblem?.kind === "error") return { ok: false, error: directoryProblem.error };
-  const file = readManifestFile(manifestPath);
-  if (file.kind === "default") return { ok: true, value: file.value };
-  if (file.kind === "error") return { ok: false, error: file.error };
-  const parsed = freezeVerificationManifest(file.value);
-  return parsed.ok
-    ? { ok: true, value: parsed.value }
-    : { ok: false, error: `${manifestPath} is invalid: ${parsed.error.errors.join("; ")}` };
-}
 
 /** Absent is a distinct fact from captured: the degraded case leaves the first
  *  dispatch stamping its own boundary instead of inventing one here, and the
@@ -253,7 +101,6 @@ function captureProofBoundary(
 type PopulateArgs = Readonly<{
   issue?: number;
   repo?: string;
-  fix: boolean;
   force: boolean;
 }>;
 
@@ -274,13 +121,19 @@ function parseArgs(args: string[]): ParsedPopulateArgs {
   if (issue !== undefined && !Number.isSafeInteger(issue)) {
     return { ok: false, error: `--issue must be a safe positive integer, got '${rawIssue}'` };
   }
+  if (hasFlag(args, "--fix")) {
+    return {
+      ok: false,
+      error: "--fix is refused: a decompose payload is never repaired, because a repair would install answers the " +
+        "decompose agent never gave (ADR-0129). Re-spawn decompose-agent with the refusal's defects instead",
+    };
+  }
   const repo = argumentValue(args, "--repo");
   return {
     ok: true,
     value: {
       ...(issue === undefined ? {} : { issue }),
       ...(repo === null ? {} : { repo }),
-      fix: hasFlag(args, "--fix"),
       force: hasFlag(args, "--force"),
     },
   };
@@ -294,14 +147,6 @@ type LockedPopulation =
 /** Port: the one read population makes of the plan, the binding check's own. */
 type ReadPlan = PlanBindingDeps["readPlan"];
 
-const bindingFailure = (errors: readonly string[]): HookResult => ({
-  kind: "error",
-  message: [
-    `Executable-model binding validation FAILED (${errors.length} errors) — task graph not populated:`,
-    ...errors.map((e) => `  - ${e}`),
-  ].join("\n"),
-});
-
 /** What population wrote: the roster size, the engine-added distill passes among it, and the Waves. */
 function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, { ok: true }>["value"]): string {
   const distill = state.tasks.filter(isDistillTask).map(({ id }) => id);
@@ -310,14 +155,11 @@ function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, 
 }
 
 /**
- * Decompose stdin is agent-controlled text: it may DESCRIBE work (id,
- * description, agent, wave, deps, Requirement Completion Claims,
- * Contributions, test requirements, file list) but must never carry execution state. The decompose-contract fields
- * are picked explicitly (never spread) so a payload that pre-stamps
- * `test_result: {verdict: "trusted-pass"}`, `status: "completed"`, or
- * `review_status: "passed"` cannot reach the persisted graph — trusted
- * verdicts exist only via the evidence ledger, mirroring the refusal in
- * store-test-evidence.
+ * Decompose stdin is agent-controlled text: it may DESCRIBE work (the
+ * decompose Task fields) but never carry execution state. A payload that
+ * pre-stamps `test_result`, `status` or `review_status` is refused by name at
+ * admission (ADR-0129): trusted verdicts exist only via the evidence ledger,
+ * mirroring the refusal in store-test-evidence.
  */
 async function populateFromDecompose(
   readPlan: ReadPlan,
@@ -333,16 +175,31 @@ async function populateFromDecompose(
   const parsedArgs = parseArgs(args);
   if (!parsedArgs.ok) return { kind: "error", message: `populate-task-graph: ${parsedArgs.error}` };
 
-  const admitted = admitDecompose(stdin, parsedArgs.value.fix);
-  if (!admitted.ok) return admitted.result;
-  const { payload, decompose } = admitted.value;
+  const piped = parseStdinJson(stdin);
+  if (!piped.ok) return piped.result;
   const existing = loadExistingState(mgr, statePath);
   if (!existing.ok) return existing.result;
-  const plan = readCheckedPlan(readPlan, existing.value, decompose, payload);
-  if (!plan.ok) return plan.result;
-  const prepared = preparePopulation(statePath, existing.value, decompose, plan.value, parsedArgs.value);
+  // Only the decompose agent's own admitted answer is installed (ADR-0129).
+  // Checked first, so a hand-edited payload is refused as that, not by its defects.
+  const digest = decompositionDigest(piped.value);
+  const captureProblem = populationCaptureRefusal(existing.value.decompose_capture, digest);
+  if (captureProblem !== null) return { kind: "error", message: `populate-task-graph: ${captureProblem}` };
+  const authority = observePopulationAuthority(statePath);
+  if (!authority.ok) return { kind: "error", message: authority.error };
+  // Admitted again here, not trusted from the capture: the plan or the
+  // repository may have moved since the agent answered.
+  const admission = admitDecomposition(piped.value, {
+    state: existing.value,
+    testFileSuffixes: authority.value.manifest.testFiles.suffixes,
+    projectRoot: authority.value.projectRoot,
+    bindingDeps: { ...productionModelBindingDeps, readPlan },
+  });
+  if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
+  const prepared = preparePopulation(authority.value, existing.value, admission.decompose, admission.plan, parsedArgs.value);
   if (!prepared.ok) return prepared.result;
-  const applied = await applyPopulation(mgr, existing.value, prepared.value.command, plan.value, prepared.value.runnerHint);
+  const applied = await applyPopulation(
+    mgr, existing.value, prepared.value.command, admission.plan, digest, prepared.value.runnerHint,
+  );
   if (!applied.ok) return applied.result;
   announcePinnedEngine(applied.value.state, materialize);
   return populatedResult(applied.value, prepared.value.manifest);
@@ -367,58 +224,13 @@ type PopulationStep<T> =
 
 const refusal = (message: string): PopulationStep<never> => ({ ok: false, result: { kind: "error", message } });
 
-const bulleted = (errors: readonly string[]): string => errors.map((e) => `  - ${e}`).join("\n");
-
-type AdmittedDecompose = Readonly<{ payload: DecomposeEnvelope; decompose: DecomposeInput }>;
-
-/** The decompose payload stdin carried, validated (repaired first under `--fix`), and the typed input read from it. */
-function admitDecompose(stdin: string, fix: boolean): PopulationStep<AdmittedDecompose> {
-  let stdinJson: unknown;
+/** The JSON value stdin carried; the parse error is kept, so the operator sees its position. */
+function parseStdinJson(stdin: string): PopulationStep<unknown> {
   try {
-    stdinJson = JSON.parse(stdin);
+    return { ok: true, value: JSON.parse(stdin) as unknown };
   } catch (e) {
-    // Preserve the parse error: "Invalid JSON on stdin" alone left the operator
-    // with no position or malformed token to look for.
     return refusal(`Invalid JSON on stdin: ${e instanceof Error ? e.message : String(e)}`);
   }
-  const authored = parseDecomposeEnvelope(stdinJson);
-  if (!authored.ok) return refusal(authored.error);
-
-  // Validate decompose output before merging. Scoped to the PAYLOAD: the
-  // findings aggregate is agent-forgeable here and core `populatedTask`
-  // strips it during population, so holding this to the load-boundary findings
-  // rules would reject exactly the input that sanitization exists to clean.
-  let payload: DecomposeEnvelope = authored.value;
-  const validation = validateFull(payload, "decompose-payload");
-  if (!validation.ok) {
-    if (!fix) return refusal(`Decompose validation failed:\n${bulleted(validation.errors)}`);
-    const repaired = repairDecompose(payload, validation.errors.length);
-    if (!repaired.ok) return repaired;
-    payload = repaired.value;
-  }
-  // The typed input is read from the validated payload, never asserted of it.
-  const decoded = parseDecomposeInput(payload);
-  return decoded.ok
-    ? { ok: true, value: { payload, decompose: decoded.value } }
-    : refusal(`Decompose validation failed:\n  - ${decoded.error}`);
-}
-
-/** `--fix`: the repaired payload, re-validated, after announcing each repair. */
-function repairDecompose(payload: DecomposeEnvelope, issues: number): PopulationStep<DecomposeEnvelope> {
-  const repair = fixFull(payload);
-  for (const note of repair.notes) process.stderr.write(`  ${note}\n`);
-  const repairedJson: unknown = JSON.parse(repair.json);
-  const repaired = parseDecomposeEnvelope(repairedJson);
-  if (!repaired.ok) return refusal(`--fix could not repair all issues:\n  - ${repaired.error}`);
-  // fixFull normalizes repairable graph/task fields and findings/review
-  // state; structural errors (unknown agent, wave gaps, self-dependency)
-  // remain unfixable. Re-validate
-  // so they fail loudly instead of reaching the persisted graph under a
-  // misleading "Auto-fixed" banner.
-  const revalidation = validateFull(repaired.value, "decompose-payload");
-  if (!revalidation.ok) return refusal(`--fix could not repair all issues:\n${bulleted(revalidation.errors)}`);
-  process.stderr.write(`Auto-fixed ${issues} issues\n`);
-  return { ok: true, value: repaired.value };
 }
 
 function loadExistingState(mgr: StateManager, statePath: string): PopulationStep<TaskGraph> {
@@ -427,41 +239,6 @@ function loadExistingState(mgr: StateManager, statePath: string): PopulationStep
   } catch (error) {
     return refusal(`Cannot read task graph at ${statePath}: ${error instanceof Error ? error.message : String(error)}`);
   }
-}
-
-/**
- * Executable-models policy: bindings are enforced here fail-closed —
- * validate-task-graph's 4a run is advisory to the orchestrator, this is the
- * gate for the populate path. `repair-task-graph` is the ONE other
- * whitelisted helper that writes tasks into active_task_graph.json (it
- * installs through StateManager.replace, bypassing load() by design), and it
- * runs the same `checkPlanModelBindings` for the same reason; neither path
- * may install a graph whose bindings were never checked. The plan path
- * prefers evidence-derived state (plan_file set by advance-phase from
- * transcript-parsed Write tool calls (existence-checked), else the
- * architecture phase artifact recorded from disk) over the decompose
- * payload, so a decompose agent cannot re-point plan_file at a model-free
- * file to disarm the check. The SAME resolved path is persisted —
- * persisting the payload's path would disarm the wave-gate lifecycle check.
- *
- * The plan is read ONCE, through `readPlan`, by the binding check itself: it
- * validates these bytes, and the `ParsedPlan` it returns carries the export
- * bindings population stamps and the digest the plan design gate compares, all
- * from the same bytes, so a plan edited between them can never stamp bindings
- * that were not checked nor pass a review of other bytes.
- */
-function readCheckedPlan(
-  readPlan: ReadPlan,
-  existingState: TaskGraph,
-  decompose: DecomposeInput,
-  payload: DecomposeEnvelope,
-): PopulationStep<ParsedPlan> {
-  const bindings = checkPlanModelBindings(
-    existingState.plan_file ?? existingState.phase_artifacts?.architecture ?? decompose.plan_file,
-    payload.tasks.filter(isRecord),
-    { ...productionModelBindingDeps, readPlan },
-  );
-  return bindings.ok ? { ok: true, value: bindings.plan } : { ok: false, result: bindingFailure(bindings.errors) };
 }
 
 type PreparedPopulation = Readonly<{
@@ -482,16 +259,13 @@ type PreparedPopulation = Readonly<{
  * bytes and never consults decompose input.
  */
 function preparePopulation(
-  statePath: string,
+  { repositoryRoot, manifest }: PopulationAuthority,
   existingState: TaskGraph,
   decompose: DecomposeInput,
   plan: ParsedPlan,
   args: PopulateArgs,
 ): PopulationStep<PreparedPopulation> {
-  const repositoryRoot = canonicalGitRoot();
-  const preparedManifest = prepareVerificationManifest(statePath, repositoryRoot);
-  if (!preparedManifest.ok) return refusal(`Verification manifest authority unavailable: ${preparedManifest.error}`);
-  const observationProblem = acceptanceObservationProblem(plan.models.contracts, preparedManifest.value.projectChecks);
+  const observationProblem = acceptanceObservationProblem(plan.models.contracts, manifest.projectChecks);
   if (observationProblem !== null) return refusal(observationProblem);
 
   const observedSpecFile = resolvedSpecFile(existingState.spec_file, decompose.spec_file);
@@ -504,12 +278,12 @@ function preparePopulation(
   // boundary always predates production.
   const proofBoundary = captureProofBoundary(repositoryRoot, taskRoster.value);
   return { ok: true, value: {
-    manifest: preparedManifest.value,
+    manifest,
     runnerHint: () => repositoryRoot.kind === "repository"
       ? affectedRunnerHintFor(observeRunnerFacts(repositoryRoot.root), VERIFICATION_MANIFEST_SOURCE_PATH)
       : null,
     command: populationCommand(decompose, plan, args, {
-      tasks: taskRoster.value, verificationManifest: preparedManifest.value, specIndex, observedSpecFile, proofBoundary,
+      tasks: taskRoster.value, verificationManifest: manifest, specIndex, observedSpecFile, proofBoundary,
       engineRevision: observeEngineRevision(repositoryRoot),
     }),
   } };
@@ -577,7 +351,7 @@ function populationCommand(
 type PopulatedGraph = Extract<TaskGraphPopulationResult, { ok: true }>["value"];
 
 /**
- * The plan design gate (ADR-0070) is asked here too, not only on the
+ * The capture binding (ADR-0129) and the plan design gate (ADR-0070) are asked here too, not only on the
  * decompose spawn: first population is the transition that cuts Tasks from
  * the plan, whoever wrote the payload. It is asked of the graph as it is
  * before the lock and again of the graph read under it.
@@ -587,9 +361,12 @@ async function applyPopulation(
   existingState: TaskGraph,
   command: TaskGraphPopulationCommand,
   plan: ParsedPlan,
+  digest: ArtifactDigest,
   runnerHint: () => string | null,
 ): Promise<PopulationStep<PopulatedGraph>> {
   const populate = (existing: TaskGraph): LockedPopulation => {
+    const captureProblem = populationCaptureRefusal(existing.decompose_capture, digest);
+    if (captureProblem !== null) return { ok: false, message: `populate-task-graph: ${captureProblem}` };
     const designRequirement = populationPlanDesignRequirement(existing, plan.sha256, plan.path);
     if (designRequirement !== null) {
       return { ok: false, message: `populate-task-graph: TaskGraph population requires ${designRequirement}` };

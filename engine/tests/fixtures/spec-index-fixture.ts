@@ -87,5 +87,6 @@ export function ownerOfRemaining(specSource: string, claimed: readonly string[],
     depends_on: [], spec_anchors: remaining, spec_contributions: [],
     verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
     plan_context: "", file_list: [`src/${id.toLowerCase()}-owner.ts`],
+    judged_paths: [], plan_obligations: [], pinning_waivers: [],
   })];
 }

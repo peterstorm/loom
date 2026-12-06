@@ -14,6 +14,9 @@ const task = (id: string, wave: number, file_list: readonly string[], extra: Rec
   verification_policy: REQUIRED,
   plan_context: "",
   file_list,
+  judged_paths: [],
+  plan_obligations: [],
+  pinning_waivers: [],
   ...extra,
 });
 
@@ -28,8 +31,12 @@ const payload = (tasks: readonly Record<string, unknown>[]) => ({
 const errorsOf = (result: ReturnType<typeof validateFull>): readonly string[] => result.ok ? [] : result.errors;
 
 describe("validate-task-graph --decompose-payload: judged_paths", () => {
-  it("accepts a payload that declares no judged paths (the field is optional)", () => {
+  it("accepts a payload that declares no judged paths as [], and refuses one that omits the field (loom#328 B1)", () => {
     expect(validateFull(payload([task("T1", 1, ["src/a.ts"])]), "decompose-payload").ok).toBe(true);
+    const { judged_paths: _omitted, ...omitting } = task("T1", 1, ["src/a.ts"]);
+    expect(errorsOf(validateFull(payload([omitting]), "decompose-payload"))).toEqual([
+      "Task T1: missing required 'judged_paths' (use [] when the Task judges no other Task's path)",
+    ]);
   });
 
   it("refuses a judge scheduled after the Wave of the code it judges", () => {

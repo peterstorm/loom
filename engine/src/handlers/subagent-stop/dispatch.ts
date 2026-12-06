@@ -478,6 +478,11 @@ export const runDispatch = async (
     })
     .exhaustive();
 
+  // A blocked phase stop (a refused decomposition the decompose agent can
+  // still revise, ADR-0129) keeps the same agent working: nothing is cleaned
+  // up, as for a blocked stop check above.
+  if (category === "phase" && childFailure?.kind === "block") return childFailure;
+
   const cleanupFailure = await runCleanup();
   const noted = stopCheckNote === undefined ? "" : `; stop checks noted: ${stopCheckNote}`;
   if (cleanupFailure !== null) {

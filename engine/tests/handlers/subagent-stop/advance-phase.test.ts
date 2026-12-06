@@ -20,6 +20,10 @@ import type { Phase, TaskGraph } from "../../../src/types";
 import { StateManager } from "../../../src/state-manager";
 import { readFileSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { MISSING_DEPENDS_ON, finalAssistantText, singleTaskPayload } from "../../fixtures/decompose-capture";
+import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
+import { decompositionDigest, renderDecomposeRetryBlock } from "../../../src/core/decompose-capture";
 
 /** Minimal TaskGraph for transition tests */
 function mkState(overrides: Partial<TaskGraph> = {}): TaskGraph {
@@ -870,10 +874,11 @@ describe("panel agents — advance-phase passthrough (never mutates phase)", () 
     });
   });
 
-  it("the REAL handler leaves an empty graph in decompose when the decompose agent stops (issue #50 Gap 1)", async () => {
+  it("the REAL handler leaves the graph untouched in decompose when the decompose agent stops with no transcript (issue #50 Gap 1)", async () => {
     // The observed failure: the agent returned no output and its SubagentStop
     // advanced to execute with tasks: [] and wave_gates: {}. Only population may
-    // leave decompose now, so a re-spawn stays legal and nothing is stranded.
+    // leave decompose, and an answer that cannot be read is never captured
+    // (ADR-0129), so population refuses until a re-spawned agent answers.
     const session = `phase-decompose-${process.pid}-${Date.now()}`;
     const initial = mkState({ current_phase: "decompose" });
     await withPhaseState(session, initial, async () => {
@@ -885,10 +890,64 @@ describe("panel agents — advance-phase passthrough (never mutates phase)", () 
       }), []);
 
       expect(result).toEqual({
-        kind: "passthrough",
-        systemMessage: DECOMPOSE_AWAITS_POPULATION,
+        kind: "error",
+        message: "advance-phase: decompose capture failed: the decompose agent's transcript is unavailable, so its answer cannot be captured",
       });
       expect(JSON.parse(readFileSync(join(tmpDir, `${session}.json`), "utf-8"))).toEqual(initial);
+    });
+  });
+
+  describe("the REAL handler captures the decompose agent's answer (ADR-0129, loom#328 B11)", () => {
+    const originalProjectDir = process.env.CLAUDE_PROJECT_DIR;
+    afterEach(() => {
+      if (originalProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+      else process.env.CLAUDE_PROJECT_DIR = originalProjectDir;
+    });
+
+    /** Stop the decompose agent whose last assistant turn is `answer` (prose, or fields over a Task); the result and the graph after. */
+    const stopWith = async (answer: string | Readonly<Record<string, unknown>>) => {
+      execFileSync("git", ["init", "--quiet"], { cwd: tmpDir });
+      process.env.CLAUDE_PROJECT_DIR = tmpDir;
+      const plan = join(tmpDir, "plan.md");
+      writeFileSync(plan, "# Plan\n\nNo models.\n");
+      const payload = singleTaskPayload(plan, typeof answer === "string" ? {} : answer);
+      const transcript = join(tmpDir, "decompose.jsonl");
+      writeFileSync(transcript, finalAssistantText(typeof answer === "string" ? answer : JSON.stringify(payload)));
+      const session = `phase-decompose-capture-${process.pid}-${Date.now()}`;
+      const holder: { result?: unknown; graph?: TaskGraph } = {};
+      await withPhaseState(session, mkState({
+        current_phase: "decompose", plan_file: plan, verification_manifest: preI6DefaultVerificationManifest(),
+      }), async () => {
+        holder.result = await advancePhaseHandler(JSON.stringify({
+          session_id: session, agent_id: "a-decompose", agent_type: "loom:decompose-agent", agent_transcript_path: transcript,
+        }), []);
+        holder.graph = JSON.parse(readFileSync(join(tmpDir, `${session}.json`), "utf-8")) as TaskGraph;
+      });
+      if (holder.graph === undefined) throw new Error("the stop must leave a graph");
+      return { result: holder.result, graph: holder.graph, payload };
+    };
+
+    it("admits an answer meeting every obligation and records its digest, staying in decompose", async () => {
+      const { result, graph, payload } = await stopWith({ depends_on: [] });
+      expect(result).toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining("is admitted and captured") });
+      expect(graph.current_phase).toBe("decompose");
+      expect(graph.tasks).toEqual([]);
+      expect(graph.decompose_capture).toEqual({
+        kind: "admitted", payloadSha256: decompositionDigest(payload), agentId: "a-decompose", attempt: 1,
+      });
+    });
+
+    it("blocks the stop with every defect, so the same agent answers again", async () => {
+      const { result, graph } = await stopWith({});
+      const defects = [MISSING_DEPENDS_ON] as const;
+      expect(result).toMatchObject({ kind: "block", message: expect.stringContaining(renderDecomposeRetryBlock(defects)) });
+      expect(graph.decompose_capture).toEqual({ kind: "refused", agentId: "a-decompose", attempt: 1, defects });
+    });
+
+    it("blocks prose wrapped around the graph: the final message must be pure JSON", async () => {
+      const { result, graph } = await stopWith("Here is the task graph:\n{}");
+      expect(result).toMatchObject({ kind: "block", message: expect.stringContaining("the final message is not one JSON value") });
+      expect(graph.decompose_capture).toMatchObject({ kind: "refused", attempt: 1 });
     });
   });
 
