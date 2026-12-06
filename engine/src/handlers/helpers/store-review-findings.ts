@@ -142,6 +142,7 @@ export function updateTaskFindings(
     // meaningful only for evidence_capture_failed, which this write leaves.
     review_error: undefined,
     review_evidence_failures: undefined,
+    review_prior_unassessed: undefined,
     findings,
     critical_findings: [...claimsOfSeverity(findings, "critical")],
     advisory_findings: [...claimsOfSeverity(findings, "advisory")],

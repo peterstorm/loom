@@ -3,7 +3,7 @@ import { z } from "zod/v4";
 import { parseReviewPath } from "./review-packet";
 import { sha256Hex } from "./digest";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
-import { canonicalRecord, failure, success, type ArtifactDigest, type DomainResult } from "./orchestration-contract/identity";
+import { canonicalRecord, failure, success, type ArtifactDigest, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 
 export const STANDALONE_REVIEW_SUBJECT = "standalone-review";
 
@@ -17,7 +17,8 @@ export const REVIEWER_PAYLOAD_LIMITS = Object.freeze({
   retryGuidanceBytes: 8_500,
 });
 
-export type ReviewerProtocolFailure = Readonly<{
+/** A refusal located by a pointer and, for a grammar defect, a byte offset. */
+type ReviewerProtocolDefect = Readonly<{
   kind: "reviewer-protocol-failed";
   code: "authority-unavailable" | "authority-mismatch" | "unsupported-protocol" |
     "payload-too-large" | "invalid-utf8" | "invalid-json" | "duplicate-key" |
@@ -26,7 +27,34 @@ export type ReviewerProtocolFailure = Readonly<{
   path: string;
   message: string;
   byteOffset?: number;
+  omitted?: never;
 }>;
+
+/**
+ * The refusal of a prior roster whose only defect is issued prior Finding IDs
+ * left out (ADR-0128). It carries them, in issued order, so admission names
+ * them and decides what the attempt's omission costs by matching on `code`,
+ * never on the wording of `message`. The v5 parse and the v2/v4 ledger binding
+ * both produce it, through {@link priorRosterOmission}.
+ */
+export type PriorRosterOmission = Readonly<{
+  kind: "reviewer-protocol-failed";
+  code: "omitted-prior-findings";
+  path: "/prior_findings";
+  message: string;
+  omitted: NonEmpty<string>;
+  byteOffset?: never;
+}>;
+
+export type ReviewerProtocolFailure = ReviewerProtocolDefect | PriorRosterOmission;
+
+/** The one constructor of {@link PriorRosterOmission}. */
+export function priorRosterOmission(omitted: NonEmpty<string>): PriorRosterOmission {
+  return canonicalRecord({
+    kind: "reviewer-protocol-failed", code: "omitted-prior-findings", path: "/prior_findings",
+    message: `prior_findings leaves out ${omitted.length} issued prior Finding ID(s)`, omitted,
+  });
+}
 
 const encoder = new TextEncoder();
 export function boundedText(maxBytes: number) {
@@ -174,37 +202,6 @@ export function waveReviewerPayloadSchemaV5For(issuedPriorFindingIds: readonly s
   return jsonSchemaBytes(waveReviewerPayloadV5Schema(issuedPriorFindingIds));
 }
 
-const isPlainRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/**
- * The issued roster a v5 request schema names: its `prior_findings` required
- * keys, none when it requires none, or null when the text is no such schema.
- * The rendered schema shares its subschemas through local `#/$defs/` refs,
- * which are followed. Only a reading: a caller proves the bytes by
- * re-rendering them from this roster (`waveReviewerPayloadSchemaV5For`) and
- * comparing them exactly.
- */
-export function rosterNamedByWaveSchemaV5(schemaText: string): readonly string[] | null {
-  let raw: unknown;
-  try { raw = JSON.parse(schemaText); } catch { return null; }
-  if (!isPlainRecord(raw)) return null;
-  const defs = isPlainRecord(raw.$defs) ? raw.$defs : {};
-  const resolved = (node: unknown): Readonly<Record<string, unknown>> | null => {
-    if (!isPlainRecord(node)) return null;
-    const ref = node.$ref;
-    if (typeof ref !== "string") return node;
-    const target = ref.startsWith("#/$defs/") ? defs[ref.slice("#/$defs/".length)] : undefined;
-    return isPlainRecord(target) ? target : null;
-  };
-  const root = resolved(raw);
-  const priorFindings = root !== null && isPlainRecord(root.properties) ? resolved(root.properties.prior_findings) : null;
-  if (priorFindings === null) return null;
-  const required: unknown = priorFindings.required ?? [];
-  return Array.isArray(required) && required.every((id): id is string => typeof id === "string")
-    ? Object.freeze([...required]) : null;
-}
-
 export const REVIEWER_IMPACT_RUBRIC_V1 = `Classify one assertion per finding. Truth confidence concerns whether that assertion holds; it is not an impact score or a severity formula.
 
 Use critical only for a concrete consequence to supported behavior, safety or authority, an explicit acceptance or verification obligation, or safe operator use that must block this delivery. Identify the affected party or system, supported preconditions, violated contract and evidence limits. Explicit non-negotiable project obligations remain binding; cite the actual obligation and consequence.
@@ -305,25 +302,61 @@ export const WAVE_REVIEWER_PROTOCOL_V5: WaveReviewerProtocolDescriptorV5 = canon
 });
 
 /**
- * The fixed packet sections a descriptor issues to one request: its schema and
- * the shared rubric. v2 and v4 issue the same bytes to every request; v5
- * issues the schema over the request's own issued prior Finding IDs
- * (ADR-0128), the only descriptor the roster shapes. A plain switch, not
+ * A v5 Wave request's protocol (ADR-0128): its descriptor and the issued prior
+ * Finding IDs its request schema is built over. The roster is a required part
+ * of a v5 request, so no v5 packet can be built or read without the roster it
+ * binds; v2 and v4 issue one schema to every request and take none.
+ */
+export type WaveRequestProtocolV5 = Readonly<{
+  version: 5;
+  descriptor: WaveReviewerProtocolDescriptorV5;
+  priorRoster: readonly string[];
+}>;
+
+/** What one reviewer request is issued under: a roster-free descriptor, or a v5 descriptor with its roster. */
+export type ReviewerRequestProtocol = ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveRequestProtocolV5;
+
+/**
+ * The one mapping from a Wave registration's descriptor and a request's issued
+ * prior Finding IDs to the protocol the request is issued under: v5 binds the
+ * roster, v2 and v4 ignore it. Issuance and every read of a stored v5 packet
+ * go through it, so the roster has one owner.
+ */
+export function waveRequestProtocol(descriptor: ReviewerProtocolDescriptor, priorRoster: readonly string[]): ReviewerRequestProtocol {
+  return descriptor.version === 5
+    ? Object.freeze({ version: 5, descriptor, priorRoster: Object.freeze([...priorRoster]) })
+    : descriptor;
+}
+
+/**
+ * A stored v5 packet's `priorRoster` field, or null when it is not one: an
+ * array of distinct strings, no more than a request may issue. Whether each ID
+ * can be carried by a payload is the issued subject's question, asked at
+ * admission against the roster this binds.
+ */
+export function parseWavePriorRoster(raw: unknown): readonly string[] | null {
+  if (!Array.isArray(raw) || raw.length > REVIEWER_PAYLOAD_LIMITS.priorFindings) return null;
+  const entries: readonly unknown[] = raw;
+  const roster = entries.flatMap((id) => typeof id === "string" ? [id] : []);
+  return roster.length === entries.length && new Set(roster).size === roster.length ? Object.freeze(roster) : null;
+}
+
+/**
+ * The fixed packet sections a request protocol issues: its schema and the
+ * shared rubric. v2 and v4 issue the same bytes to every request; v5 issues the
+ * schema over the request's own roster (ADR-0128). A plain switch, not
  * ts-pattern: this contract leaf is audited to import nothing beyond zod and
  * its sibling modules.
  */
-export function reviewerFixedSections(
-  descriptor: ReviewerProtocolDescriptor,
-  issuedPriorFindingIds: readonly string[],
-): typeof REVIEWER_FIXED_SECTIONS {
-  switch (descriptor.version) {
+export function reviewerFixedSections(protocol: ReviewerRequestProtocol): typeof REVIEWER_FIXED_SECTIONS {
+  switch (protocol.version) {
     case 2: return REVIEWER_FIXED_SECTIONS;
     case 4: return WAVE_REVIEWER_FIXED_SECTIONS_V4;
     case 5: return Object.freeze([
-      Object.freeze({ label: "reviewer-payload-schema", text: waveReviewerPayloadSchemaV5For(issuedPriorFindingIds) }),
+      Object.freeze({ label: "reviewer-payload-schema", text: waveReviewerPayloadSchemaV5For(protocol.priorRoster) }),
       Object.freeze({ label: "reviewer-impact-rubric", text: REVIEWER_IMPACT_RUBRIC_V1 }),
     ]);
-    default: return unsupportedVersion(descriptor);
+    default: return unsupportedVersion(protocol);
   }
 }
 

@@ -340,7 +340,7 @@ export async function recoverOrPublishStandaloneRetry(
     const packetInput = { requestId: retryAuthority.requestId, role: retryAuthority.role,
       requiredSkill: attemptOne.value.requiredSkill,
       fixedContext: Object.freeze([authoritySection.value, frozenSource]), variableContext: Object.freeze([]) };
-    const rebuilt = authority.schemaVersion === 2 ? buildReviewerContextPacket(packetInput, authority.reviewerProtocol, [])
+    const rebuilt = authority.schemaVersion === 2 ? buildReviewerContextPacket(packetInput, authority.reviewerProtocol)
       : buildContextPacket({ ...packetInput, outputContract: attemptOne.value.outputContract });
     if (!rebuilt.ok) return { ok: false, message: rebuilt.error.message };
     if (rebuilt.value.digest !== retryAuthority.contextDigest) {

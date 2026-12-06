@@ -20,6 +20,7 @@ import type {
 } from "../types";
 import { newTestsSatisfied, testEvidenceSatisfied, type GateDecision } from "./wave-gate-checks";
 import { canonicalRecord, type NonEmpty, nonEmpty, nonEmptyOf } from "./orchestration-contract";
+import { registeredWaveGateRun, storedPriorUnassessedRestart } from "./prior-assessment-ledger";
 
 export const statusReason = (kind: StatusReason["kind"], message: string, taskId: string | null = null): StatusReason =>
   canonicalRecord({ kind, message, taskId });
@@ -87,13 +88,18 @@ export function reviewFacts(graph: TaskGraph): Readonly<{
         }));
       }
     }
+    // A slot failed prior-unassessed is followed by the exact restart of the
+    // Wave Gate run the State File registers for the Task's Wave (ADR-0128).
+    const run = registeredWaveGateRun(graph.active_wave_gate, task.wave);
     for (const agent of task.review_evidence_failures ?? []) {
+      const error = task.review_error ?? "review evidence capture failed";
+      const restart = storedPriorUnassessedRestart(task.id, task.review_prior_unassessed, agent, run);
       evidenceFailures.push(canonicalRecord({
         taskId: task.id,
         generation: task.review_run?.generation ?? task.review_generation ?? null,
         packetId: task.review_run?.packet_id ?? null,
         agent,
-        error: task.review_error ?? "review evidence capture failed",
+        error: restart === null ? error : `${error}; ${restart}`,
       }));
     }
   }

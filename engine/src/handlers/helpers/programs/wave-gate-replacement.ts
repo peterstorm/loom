@@ -123,7 +123,7 @@ async function exhaustedWaveReviewerAttempts(
       if (captured.value.has(key)) {
         const transcript = handle.readTranscriptBytes(authority);
         if (!transcript.ok) return { ok: false, message: transcript.error.message };
-        const rejection = reviewerRejectionReason(task, slot.agent, transcript.value, issuedWaveProtocol(handle, registration, authority), handle.identity.runsRoot);
+        const rejection = reviewerRejectionReason(task, slot.agent, transcript.value, issuedWaveProtocol(handle, registration, authority));
         if (rejection === null) {
           return {
             ok: false,

@@ -35,30 +35,50 @@ export type WaveReviewerPayloadInput =
 /**
  * A body's array roster as the v5 keyed roster: each entry's `finding_id` keys
  * its verdict and reason. An entry with no string `finding_id` has no v5
- * spelling, so the fixture refuses it rather than drop it.
+ * spelling, and a repeated one would collapse to its last entry, so the
+ * fixture refuses both rather than emit a payload other than the one asked
+ * for. A repeated key is spelled as raw bytes by the test that needs it.
  */
 export function keyedPriorFindings(entries: readonly unknown[]): Record<string, unknown> {
-  return Object.fromEntries(entries.map((entry) => {
+  const keyed = new Map<string, unknown>();
+  for (const entry of entries) {
     if (typeof entry !== "object" || entry === null || typeof (entry as { finding_id?: unknown }).finding_id !== "string") {
       throw new Error(`a v5 prior_findings entry needs a string finding_id: ${JSON.stringify(entry)}`);
     }
     const { finding_id, ...verdict } = entry as { finding_id: string };
-    return [finding_id, verdict];
-  }));
+    if (keyed.has(finding_id)) throw new Error(`a v5 prior_findings roster cannot key ${JSON.stringify(finding_id)} twice`);
+    keyed.set(finding_id, verdict);
+  }
+  return Object.fromEntries(keyed);
+}
+
+type WaveEnvelopeVersion = WaveReviewerPayloadInput["version"];
+
+/** How each Wave envelope spells the body's prior roster: an array before v5, keyed by Finding ID from it. */
+const PRIOR_ROSTER_ENCODERS: Readonly<Record<WaveEnvelopeVersion, (entries: readonly unknown[]) => unknown>> = {
+  2: (entries) => entries,
+  4: (entries) => entries,
+  5: keyedPriorFindings,
+};
+
+/**
+ * The one Wave envelope builder: `schemaVersion`, the packet identity when one
+ * is given, and the body with its roster spelled by the version's encoder.
+ */
+function waveEnvelope(version: WaveEnvelopeVersion, identity: WavePacketIdentity | null, body: WaveReviewerPayloadBody): string {
+  return JSON.stringify({ schemaVersion: version, kind: "wave-review",
+    ...(identity === null ? {} : { packetId: identity.packetId, generation: identity.generation }),
+    prior_findings: PRIOR_ROSTER_ENCODERS[version](body.prior_findings), findings: body.findings });
 }
 
 /** The exact Wave payload `input.version` admits. */
 export function waveReviewerPayload(input: WaveReviewerPayloadInput): string {
   switch (input.version) {
     case 5:
-      return JSON.stringify({ schemaVersion: 5, kind: "wave-review",
-        prior_findings: keyedPriorFindings(input.body.prior_findings), findings: input.body.findings });
     case 4:
-      return JSON.stringify({ schemaVersion: 4, kind: "wave-review",
-        prior_findings: input.body.prior_findings, findings: input.body.findings });
+      return waveEnvelope(input.version, null, input.body);
     case 2:
-      return JSON.stringify({ schemaVersion: 2, kind: "wave-review", packetId: input.identity.packetId,
-        generation: input.identity.generation, prior_findings: input.body.prior_findings, findings: input.body.findings });
+      return waveEnvelope(2, input.identity, input.body);
     default:
       return assertNever(input);
   }
@@ -87,19 +107,12 @@ export function issuedDescriptorWavePayload(
 }
 
 /**
- * The v4 envelope that still copies the issued packet identity — the shape a
- * v4 Wave Gate must refuse (ADR-0084), and the one a v2 reviewer would emit
- * with the v4 `schemaVersion`.
+ * A v4 or v5 envelope that still copies the issued packet identity: the shape
+ * those Wave Gates refuse (ADR-0084, ADR-0128), and the one a v2 reviewer
+ * would emit with the later `schemaVersion`.
  */
-export function waveReviewerPayloadV4WithIdentity(identity: WavePacketIdentity, body: WaveReviewerPayloadBody): string {
-  return JSON.stringify({ schemaVersion: 4, kind: "wave-review", packetId: identity.packetId,
-    generation: identity.generation, prior_findings: body.prior_findings, findings: body.findings });
-}
-
-/** The v5 envelope that still copies the issued packet identity, which a v5 Wave Gate must refuse (ADR-0128). */
-export function waveReviewerPayloadV5WithIdentity(identity: WavePacketIdentity, body: WaveReviewerPayloadBody): string {
-  return JSON.stringify({ schemaVersion: 5, kind: "wave-review", packetId: identity.packetId,
-    generation: identity.generation, prior_findings: keyedPriorFindings(body.prior_findings), findings: body.findings });
+export function waveReviewerPayloadWithIdentity(version: 4 | 5, identity: WavePacketIdentity, body: WaveReviewerPayloadBody): string {
+  return waveEnvelope(version, identity, body);
 }
 
 /** The issued Review Packet identity of a Task review packet. */

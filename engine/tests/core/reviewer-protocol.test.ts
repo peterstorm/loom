@@ -413,9 +413,10 @@ describe("authoritative generated wire contract", () => {
 });
 
 describe("reviewer payload rejection diagnostics", () => {
+  type Defect = Exclude<ReviewerProtocolFailure, { code: "omitted-prior-findings" }>;
   const failure = (
-    partial: Pick<ReviewerProtocolFailure, "message"> & Partial<ReviewerProtocolFailure>,
-  ): ReviewerProtocolFailure => ({
+    partial: Pick<Defect, "message"> & Partial<Defect>,
+  ): Defect => ({
     kind: "reviewer-protocol-failed",
     code: "invalid-json",
     path: "",

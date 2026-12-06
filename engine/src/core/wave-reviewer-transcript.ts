@@ -15,11 +15,12 @@ import {
 } from "./review-output";
 
 /**
- * `runsRoot` is where the Wave Gate run lives: a final attempt that leaves an
- * issued prior unassessed fails its slot naming the exact restart (ADR-0128).
+ * A final attempt that leaves an issued prior unassessed resolves
+ * `prior-unassessed`, carrying the typed failure (ADR-0128); the shell renders
+ * its restart where the run's location is known.
  */
 export function resolveWaveReviewerTranscript(
-  task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol, runsRoot: string,
+  task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol,
 ) {
   if (protocol.subject.taskId !== task.id || protocol.request.role !== agent ||
       task.review_run?.packet_id !== protocol.subject.packetId ||
@@ -36,7 +37,7 @@ export function resolveWaveReviewerTranscript(
       ), protocol.subject.scope);
     }
   }
-  return resolveIssuedTaskReviewFindings(protocol, bytes, runsRoot);
+  return resolveIssuedTaskReviewFindings(protocol, bytes);
 }
 
 /** Whether applying an agent's resolution to `task` recorded its packet evidence, including as the final valid slot that closes the roster. */
@@ -51,9 +52,9 @@ function evidenceAccepted(task: Task, applied: Task, agent: string): boolean {
 /** Why a captured attempt did NOT produce accepted packet evidence, or `null`
  *  when it did (including the final valid slot that closes the roster). */
 export function reviewerRejectionReason(
-  task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol, runsRoot: string,
+  task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol,
 ): string | null {
-  const resolution = resolveWaveReviewerTranscript(task, agent, bytes, protocol, runsRoot);
+  const resolution = resolveWaveReviewerTranscript(task, agent, bytes, protocol);
   if (resolution.kind === "evidence-failed" || resolution.kind === "prior-unassessed" || resolution.kind === "ignored-stale") {
     return resolution.message;
   }

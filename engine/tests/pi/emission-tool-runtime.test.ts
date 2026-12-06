@@ -125,15 +125,19 @@ const malformedArguments = (cell: RegistryCell): unknown => {
  *  command registers, with the observation record around its execute). */
 const SHELL_REQUEST_ID = "req-emission-tool-t5-shell";
 
+/** The Wave cells' own wire examples (ADR-0084, ADR-0128): each Wave version
+ *  has an envelope the shared v2 fixture does not carry. */
+const WAVE_EXAMPLES = { v4: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, v5: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5 } as const;
+
 /** The AD-5 whitespace-only prose for one cell. The shared fixture carries the
- *  v2 reviewer envelope; the Wave v4 cell (ADR-0084) needs its own envelope,
- *  so its finding's claim is blanked inside the v4 example instead. */
-const whitespaceOnlyWave = (example: typeof WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 | typeof WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5): unknown =>
-  ({ ...example, findings: example.findings.map((finding) => ({ ...finding, claim: "   " })) });
-const whitespaceOnlyArgumentsFor = (cell: RegistryCell): unknown =>
-  cell.kind !== "reviewer-payload" || (cell.version !== "v4" && cell.version !== "v5")
+ *  v2 reviewer envelope; a Wave cell (v4 or v5) needs its own envelope, so its
+ *  finding's claim is blanked inside that version's example instead. */
+const whitespaceOnlyArgumentsFor = (cell: RegistryCell): unknown => {
+  const example = cell.kind === "reviewer-payload" && (cell.version === "v4" || cell.version === "v5") ? WAVE_EXAMPLES[cell.version] : null;
+  return example === null
     ? whitespaceOnlyArguments(cell.kind)
-    : whitespaceOnlyWave(cell.version === "v4" ? WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 : WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5);
+    : { ...example, findings: example.findings.map((finding) => ({ ...finding, claim: "   " })) };
+};
 
 /** The AD-10 always-accept control: a shell execute that SKIPS the engine's
  *  admission gate acknowledges whatever arguments it receives — exactly the

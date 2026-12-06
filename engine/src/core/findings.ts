@@ -63,7 +63,7 @@ import { reviewerDraftV2Schema, reviewerPayloadV2Schema, parseWaveReviewerProtoc
 import { acceptedSubjectDigest, parseSubjectDigest } from "./review-subject";
 import { narrowingOf, narrowsRoster, parseReviewNarrowing, parseRoles } from "./review-narrowing";
 import {
-  parseCompletedLedgerEntry, parseHistoricalAssessment, parseStoredPriorAssessments, parseWireAssessment,
+  parseCompletedLedgerEntry, parseHistoricalAssessment, parseStoredPriorAssessments, parseStoredPriorUnassessed, parseWireAssessment, settlePriorUnassessed,
 } from "./prior-assessment-ledger";
 
 // The Finding/ReviewRun/Refutation SHAPES live in ./findings-shape — a leaf
@@ -1225,6 +1225,26 @@ export function evidenceFailureError(
 }
 
 /**
+ * Load-boundary proof of a Task's typed prior-unassessed slots (ADR-0128):
+ * absent, or exactly the records the engine writes, each describing a reviewer
+ * whose evidence capture failed. A record beside a cleared failure would block
+ * nothing and name a restart for a slot that no longer stands.
+ */
+export function priorUnassessedError(t: Record<string, unknown>, label: string): string | null {
+  if (t.review_prior_unassessed === undefined) return null;
+  const records = parseStoredPriorUnassessed(t.review_prior_unassessed);
+  if (records === null) {
+    return `${label}: review_prior_unassessed must be a non-empty array of exact schemaVersion 1 prior-unassessed records, ` +
+      "one per reviewer, each with a slot_id and distinct omitted Finding IDs";
+  }
+  const failures: readonly unknown[] = Array.isArray(t.review_evidence_failures) ? t.review_evidence_failures : [];
+  const stray = records.find(({ agent }) => !failures.includes(agent));
+  return stray === undefined
+    ? null
+    : `${label}: review_prior_unassessed names reviewer '${stray.agent}' whose evidence capture has not failed (${REPAIR_HINT})`;
+}
+
+/**
  * Load-boundary check that no id is live and refuted at the same time.
  *
  * `findingsUnionError` proves uniqueness within `findings` and
@@ -1524,6 +1544,7 @@ export function startReviewRun(task: Task, binding: ReviewRunBinding): ReviewRun
       review_generation: binding.generation,
       review_error: undefined,
       review_evidence_failures: undefined,
+      review_prior_unassessed: undefined,
       ...activeFindingAggregate(findings),
       review_run: {
         generation: binding.generation,
@@ -1781,6 +1802,7 @@ function finalizeReviewRun(task: Task, run: ReviewRun): Task {
     review_status: active.some((finding) => finding.severity === "critical") ? "blocked" : "passed",
     review_error: undefined,
     review_evidence_failures: undefined,
+    review_prior_unassessed: undefined,
     review_run: undefined,
     ...(run.workspace_scope === undefined ? {} : {
       accepted_review_authority: {
@@ -1802,16 +1824,17 @@ function finalizeReviewRun(task: Task, run: ReviewRun): Task {
 
 type ReviewEvidenceClearance = Readonly<{
   outstanding: readonly string[];
-  taskPatch: Pick<Task, "review_error" | "review_evidence_failures">;
+  taskPatch: Pick<Task, "review_error" | "review_evidence_failures" | "review_prior_unassessed">;
 }>;
 
+/** The reviewer's failed slot, and the prior-unassessed record describing it, cleared. */
 function clearReviewEvidenceFailure(task: Task, agent: string): ReviewEvidenceClearance {
   const outstanding = (task.review_evidence_failures ?? []).filter((failed) => failed !== agent);
   return {
     outstanding,
     taskPatch: outstanding.length > 0
-      ? { review_evidence_failures: outstanding }
-      : { review_error: undefined, review_evidence_failures: undefined },
+      ? { review_evidence_failures: outstanding, review_prior_unassessed: settlePriorUnassessed(task.review_prior_unassessed, agent, null) }
+      : { review_error: undefined, review_evidence_failures: undefined, review_prior_unassessed: undefined },
   };
 }
 

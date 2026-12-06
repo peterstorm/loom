@@ -108,7 +108,7 @@ export async function applyWaveFacadeSubmission(
           },
         };
       }
-      const resolution = resolveWaveReviewerTranscript(target, authority.role, bytes, protocol, handle.identity.runsRoot);
+      const resolution = resolveWaveReviewerTranscript(target, authority.role, bytes, protocol);
       const applied = applyReviewResolution(target, resolution, slot);
       const tasks = locked.tasks.map((task) => task.id === taskId ? applied : task);
       return {

@@ -20,6 +20,7 @@ import {
 } from '../../../core/wave-gate-membership';
 import { match } from 'ts-pattern';
 import { reviewerRejectionReason } from '../../../core/wave-reviewer-transcript';
+import { storedPriorUnassessedRestart } from '../../../core/prior-assessment-ledger';
 import { markWaveSpecCheckRetryIssuedTransition, markWaveTaskReviewRetriesIssuedTransition, type WaveTaskReviewRetry } from '../../../core/wave-review-issuance';
 import { epochSettledFloor, waveRunRosterProblem } from '../../../core/wave-review-authority';
 import { registeredIssuance } from '../../../core/wave-review-carry-plan';
@@ -165,7 +166,7 @@ export async function currentWaveTaskReviewRetries(
         }
         const captured = handle.readTranscriptBytes(attemptOne);
         const retryReason = captured.ok
-          ? reviewerRejectionReason(task, agent, captured.value, issuedWaveProtocol(handle, registration, attemptOne), handle.identity.runsRoot) ??
+          ? reviewerRejectionReason(task, agent, captured.value, issuedWaveProtocol(handle, registration, attemptOne)) ??
             "attempt 1 was accepted but did not close this outstanding slot"
           : rejectionReason(attemptOne) ?? task.review_error ?? captured.error.message;
         const protocol = issuedWaveProtocol(handle, registration, attemptOne);
@@ -296,13 +297,17 @@ export async function driveWaveReviewRetries(
       return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted after capture rejection: ${captureRejected[0].rejection}`));
     }
     if (packetRejected.length > 0) {
-      // Each exhausted slot's own failure follows its role: a slot whose final
-      // attempt left an issued prior unassessed names the Findings and the
-      // exact restart that re-issues it (ADR-0128).
+      // Each exhausted slot's own failure follows its role. A slot whose final
+      // attempt left an issued prior unassessed is followed by the exact
+      // restart of this run, rendered here from its Task's typed record and
+      // the run directory this shell holds (ADR-0128).
+      const run = { runsRoot: handle.identity.runsRoot, runId: handle.runId };
       const exhaustedSlots = packetRejected.map(({ authority }) => {
         const retry = retries.find(({ slotId }) => slotId === authority.slotId);
-        const failure = retry === undefined ? undefined : afterReplay.tasks.find(({ id }) => id === retry.taskId)?.review_error;
-        return failure === undefined ? authority.role : `${authority.role} (${failure})`;
+        const task = retry === undefined ? undefined : afterReplay.tasks.find(({ id }) => id === retry.taskId);
+        if (task?.review_error === undefined) return authority.role;
+        const restart = storedPriorUnassessedRestart(task.id, task.review_prior_unassessed, authority.role, run);
+        return `${authority.role} (${task.review_error}${restart === null ? "" : `; ${restart}`})`;
       });
       return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted without accepted packet evidence: ${exhaustedSlots.join(", ")}`));
     }

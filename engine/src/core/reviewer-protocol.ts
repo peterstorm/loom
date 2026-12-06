@@ -5,22 +5,21 @@ import {
   REVIEWER_OUTPUT_CONTRACT, REVIEWER_WIRE_CONTRACT_EXAMPLE_V2, reviewerPayloadV2Schema,
   reviewerEmissionToolContract, REVIEWER_EMISSION_TOOL_CONTRACT_PLACEHOLDER, REVIEWER_EMISSION_TOOL_CONTRACT_TEMPLATE,
   WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, waveReviewerPayloadV4Schema,
-  WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, waveReviewerPayloadV5Schema, waveReviewerPayloadV5TemplateSchema,
-  type ReviewerPayloadV2, type ReviewerProtocolFailure, type WaveReviewerPayloadV4, type WaveReviewerPayloadV5,
+  WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, waveReviewerPayloadV5Schema, waveReviewerPayloadV5TemplateSchema, priorRosterOmission,
+  type PriorRosterOmission, type ReviewerPayloadV2, type ReviewerProtocolFailure, type WaveReviewerPayloadV4, type WaveReviewerPayloadV5,
 } from "./reviewer-contract";
 import {
   REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, STANDALONE_SUCCESSOR_ROSTER_RULE, standaloneReviewerPayloadV3Schema,
   type StandaloneReviewerPayloadV3,
 } from "./standalone-lineage-contract";
-import { canonicalRecord, failure, success, type DomainResult } from "./orchestration-contract/identity";
+import { canonicalRecord, failure, nonEmpty, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
-import { PRIOR_ROSTER_OMISSION } from "./prior-assessment-ledger";
 
 const encoder = new TextEncoder();
 const pointer = (path: readonly PropertyKey[]): string =>
   path.map((key) => `/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`).join("");
 const rejected = (
-  code: ReviewerProtocolFailure["code"], message: string, path = "", byteOffset?: number,
+  code: Exclude<ReviewerProtocolFailure["code"], PriorRosterOmission["code"]>, message: string, path = "", byteOffset?: number,
 ): DomainResult<never, ReviewerProtocolFailure> => failure(canonicalRecord({
   kind: "reviewer-protocol-failed", code, path, message,
   ...(byteOffset === undefined ? {} : { byteOffset }),
@@ -386,15 +385,13 @@ export function parseWaveReviewerPayloadV4(rawBytes: Uint8Array): DomainResult<W
 }
 
 /**
- * Whether a schema issue is only an issued prior Finding ID the payload left
- * out: a missing required key directly under `prior_findings`. Every such
- * issue is one omission, which admission names in full with the attempt's
- * consequence; any other issue is a defect of its own.
+ * Whether a schema issue is only an issued prior Finding ID the payload's
+ * keyed `roster` left out: a missing required key directly under
+ * `prior_findings`. Any other issue is a defect of its own.
  */
-function isIssuedKeyOmission(decoded: unknown, issued: ReadonlySet<string>, issue: Readonly<{ path: readonly PropertyKey[] }>): boolean {
+function isIssuedKeyOmission(roster: unknown, issued: ReadonlySet<string>, issue: Readonly<{ path: readonly PropertyKey[] }>): boolean {
   const [field, key] = issue.path;
   if (issue.path.length !== 2 || field !== "prior_findings" || typeof key !== "string" || !issued.has(key)) return false;
-  const roster = isRecord(decoded) ? decoded.prior_findings : undefined;
   return isRecord(roster) && !Object.hasOwn(roster, key);
 }
 
@@ -403,8 +400,8 @@ function isIssuedKeyOmission(decoded: unknown, issued: ReadonlySet<string>, issu
  * schema over its issued prior Finding IDs, so a payload missing an issued
  * key, or carrying an unissued one, does not parse. A duplicate key never
  * reaches the schema: the byte parse refuses it. When the only defect is
- * omission, the refusal is `invalid-prior-assessments` at `/prior_findings`
- * and admission names the omitted IDs; any other defect is refused as itself.
+ * omission, the refusal is the typed {@link PriorRosterOmission} naming the
+ * omitted IDs in issued order; any other defect is refused as itself, first.
  */
 export function parseWaveReviewerPayloadV5(
   rawBytes: Uint8Array,
@@ -417,10 +414,15 @@ export function parseWaveReviewerPayloadV5(
     const parsed = waveReviewerPayloadV5Schema(issuedPriorFindingIds).safeParse(payload);
     if (parsed.success) return success(parsed.data);
     const issued = new Set(issuedPriorFindingIds);
-    const defect = parsed.error.issues.find((issue) => !isIssuedKeyOmission(payload, issued, issue));
-    return defect === undefined
-      ? rejected("invalid-prior-assessments", PRIOR_ROSTER_OMISSION, "/prior_findings")
-      : schemaRefusal("Wave v5", defect);
+    const roster = isRecord(payload) ? payload.prior_findings : undefined;
+    const defect = parsed.error.issues.find((issue) => !isIssuedKeyOmission(roster, issued, issue));
+    // Every issue is an omission, so the roster is an object missing at least one issued key.
+    const omitted = defect === undefined && isRecord(roster)
+      ? nonEmpty(issuedPriorFindingIds.filter((id) => !Object.hasOwn(roster, id)))
+      : null;
+    return omitted === null
+      ? schemaRefusal("Wave v5", defect ?? parsed.error.issues[0])
+      : failure(priorRosterOmission(omitted));
   } catch {
     // Never expose a dependency exception: it can contain the complete input.
     return rejected("invalid-payload", "Reviewer payload could not be inspected safely.");

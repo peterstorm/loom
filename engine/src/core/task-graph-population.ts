@@ -565,6 +565,7 @@ export const JOINED_TASK_FIELDS = Object.freeze({
   review_basis: "absent",
   review_error: "absent",
   review_evidence_failures: "empty",
+  review_prior_unassessed: "absent",
   findings: "empty",
   critical_findings: "empty",
   advisory_findings: "empty",

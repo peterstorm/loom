@@ -225,26 +225,37 @@ function observeReviewerDelivery(
   return Object.freeze({ descriptor: projected.descriptor, instruction: projected.instruction, delivery, route: projected.decision });
 }
 
-/** Verify the per-version delivery inputs of the parsed durable program and return them as data. */
-function observeDeliveryInputs(
+/**
+ * Verify the request's issued authority, and return the Wave prior roster it
+ * issues: what a v5 delivery prints as the payload skeleton (ADR-0128). A
+ * standalone request issues none.
+ */
+function verifiedIssuedPriorRoster(
   handle: RunDirHandle,
   request: AgentRequestAuthority,
   program: RegisteredReviewProgram,
-): ReviewerDelivery {
-  // The issued Wave prior roster, which a v5 delivery prints as the payload skeleton (ADR-0128).
-  let issuedPriorFindingIds: readonly string[] = [];
+): readonly string[] {
   if (program.schemaVersion === 3) {
     const published = publishedReviewerRequest(handle, request, RUN_RECORD_MAX_BYTES);
     const packet = handle.readStandaloneSuccessorContext(request.contextDigest);
     if (!published.ok || !packet.ok || packet.value.requestId !== request.requestId || packet.value.role !== request.role) {
       throw new Error("successor delivery requires exact published request and Context Packet");
     }
-  } else {
-    const protocol = reviewerProtocolResolver(handle, program)(request);
-    if (!protocol.ok) throw new Error(protocol.error.message);
-    const subject = protocol.value.subject;
-    if (subject.kind === "wave-review") issuedPriorFindingIds = subject.priorFindingIds;
+    return [];
   }
+  const protocol = reviewerProtocolResolver(handle, program)(request);
+  if (!protocol.ok) throw new Error(protocol.error.message);
+  const subject = protocol.value.subject;
+  return subject.kind === "wave-review" ? subject.priorFindingIds : [];
+}
+
+/** Verify the per-version delivery inputs of the parsed durable program and return them as data. */
+function observeDeliveryInputs(
+  handle: RunDirHandle,
+  request: AgentRequestAuthority,
+  program: RegisteredReviewProgram,
+): ReviewerDelivery {
+  const issuedPriorFindingIds = verifiedIssuedPriorRoster(handle, request, program);
   if (readRunBytesNoFollow(contextPacketReaderPath(LOOM_PACKAGE_ROOT), 64 * 1024).length === 0) {
     throw new Error("Context Packet reader is unavailable");
   }

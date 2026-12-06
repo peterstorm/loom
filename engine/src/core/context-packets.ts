@@ -21,8 +21,9 @@ import { isStandaloneReviewAgent } from "./agent-catalog-projections";
 import { isRecord } from "./plain-record";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import {
-  REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT, reviewerFixedSections, rosterNamedByWaveSchemaV5,
-  parseWaveReviewerProtocolDescriptor, type ReviewerProtocolDescriptor, type ReviewerProtocolDescriptorV2, type WaveReviewerProtocolDescriptorV4,
+  REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT, parseWavePriorRoster, parseWaveReviewerProtocolDescriptor,
+  reviewerFixedSections, waveRequestProtocol, type ReviewerProtocolDescriptorV2,
+  type ReviewerRequestProtocol, type WaveReviewerProtocolDescriptorV4, type WaveReviewerProtocolDescriptorV5,
 } from "./reviewer-contract";
 import {
   boundedThrownCause,
@@ -92,10 +93,19 @@ export type LegacyContextPacket = Readonly<{
   variableContext: readonly ByteSection[];
 }>;
 
+/**
+ * The protocol a schema-2 reviewer packet was issued under. A v5 packet also
+ * carries the issued prior Finding IDs its request schema is built over
+ * (ADR-0128): the roster is part of its digested identity, and its schema
+ * section must be exactly the schema over it. v2 and v4 packets carry none.
+ */
+type ReviewerPacketProtocol =
+  | Readonly<{ reviewerProtocol: ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4; priorRoster?: never }>
+  | Readonly<{ reviewerProtocol: WaveReviewerProtocolDescriptorV5; priorRoster: readonly string[] }>;
+
 export type ReviewerContextPacketV2 = Readonly<Omit<LegacyContextPacket, "schemaVersion"> & {
   schemaVersion: typeof REVIEWER_CONTEXT_PACKET_SCHEMA_VERSION;
-  reviewerProtocol: ReviewerProtocolDescriptor;
-}>;
+}> & ReviewerPacketProtocol;
 export type StandaloneReviewerContextPacketV3 = Readonly<Omit<LegacyContextPacket, "schemaVersion"> & {
   schemaVersion: 3;
   reviewerProtocol: typeof STANDALONE_REVIEWER_PROTOCOL_V3;
@@ -265,7 +275,10 @@ function packetIdentity(packet: ContextPacketIdentity): string {
     outputContract: packet.outputContract,
     ...match(packet)
       .with({ schemaVersion: 1 }, () => ({}))
-      .with({ schemaVersion: 2 }, { schemaVersion: 3 }, ({ reviewerProtocol }) => ({ reviewerProtocol }))
+      .with({ schemaVersion: 2 }, (packet) => ({ reviewerProtocol: packet.reviewerProtocol,
+        // Only a v5 packet carries a roster, so v2 and v4 identities are unchanged.
+        ...(packet.priorRoster === undefined ? {} : { priorRoster: packet.priorRoster }) }))
+      .with({ schemaVersion: 3 }, ({ reviewerProtocol }) => ({ reviewerProtocol }))
       .exhaustive(),
     fixedContext: packet.fixedContext.map(section),
     variableContext: packet.variableContext.map(section),
@@ -375,39 +388,29 @@ function validateReviewerContract(base: LegacyContextPacket,
   return success(base);
 }
 
-/**
- * The prior Finding roster a packet's v5 request schema was built for, read
- * from the schema section it carries (ADR-0128). The packet proves itself by
- * re-rendering: the section must then equal the v5 schema for exactly this
- * roster, byte for byte, so a schema that is not one the engine issues fails.
- * v2 and v4 issue one schema to every request and need no roster.
- */
-function packetPriorRoster(base: LegacyContextPacket, descriptor: ReviewerProtocolDescriptor): readonly string[] | null {
-  if (descriptor.version !== 5) return [];
-  const section = base.fixedContext.find(({ label }) => label === "reviewer-payload-schema");
-  return section === undefined ? null : rosterNamedByWaveSchemaV5(new TextDecoder().decode(Uint8Array.from(section.bytes)));
-}
-
-/** The schema-2 reviewer packet for one issued descriptor: its fixed sections
- *  must be exactly the descriptor's schema and rubric bytes. Which program may
- *  hold which descriptor is decided at registration, not here. */
-function reviewerPacket(base: LegacyContextPacket, descriptor: ReviewerProtocolDescriptor): DomainResult<ReviewerContextPacketV2, ContextPacketError> {
-  const roster = packetPriorRoster(base, descriptor);
-  if (roster === null) return failure("fixedContext", "reviewer section reviewer-payload-schema must be a supported v5 request schema");
+/** The schema-2 reviewer packet for one request protocol: its fixed sections
+ *  must be exactly the protocol's schema and rubric bytes, which for v5 are
+ *  the schema over the roster the packet carries. Which program may hold which
+ *  descriptor is decided at registration, not here. */
+function reviewerPacket(base: LegacyContextPacket, protocol: ReviewerRequestProtocol): DomainResult<ReviewerContextPacketV2, ContextPacketError> {
   let identityProblem: ReviewerContractProblem = null;
   if (!isStandaloneReviewAgent(base.role)) {
     identityProblem = { field: "role", message: "only reviewer roles may receive a reviewer v2 packet" };
   } else if (base.outputContract !== REVIEWER_OUTPUT_CONTRACT) {
     identityProblem = { field: "outputContract", message: "reviewer output contract must match the supported contract exactly" };
   }
-  const validated = validateReviewerContract(base, reviewerFixedSections(descriptor, roster), identityProblem, "reviewer section");
+  const validated = validateReviewerContract(base, reviewerFixedSections(protocol), identityProblem, "reviewer section");
   if (!validated.ok) return validated;
-  const identity = {
+  const common = {
     schemaVersion: REVIEWER_CONTEXT_PACKET_SCHEMA_VERSION,
     requestId: base.requestId, role: base.role, requiredSkill: base.requiredSkill,
-    outputContract: base.outputContract, reviewerProtocol: descriptor,
-    fixedContext: base.fixedContext, variableContext: base.variableContext,
+    outputContract: base.outputContract, fixedContext: base.fixedContext, variableContext: base.variableContext,
   } as const;
+  if (protocol.version === 5) {
+    const identity = { ...common, reviewerProtocol: protocol.descriptor, priorRoster: protocol.priorRoster };
+    return success(canonicalRecord({ ...identity, digest: contextPacketDigest(identity) }));
+  }
+  const identity = { ...common, reviewerProtocol: protocol };
   return success(canonicalRecord({ ...identity, digest: contextPacketDigest(identity) }));
 }
 
@@ -428,28 +431,35 @@ function buildReviewerContractBase(input: Omit<ContextPacketInput, "outputContra
 }
 
 /**
- * Independent standalone (v2) and Wave (v2, v4 or v5) issuance: the registered
- * descriptor selects the fixed sections. A v5 request schema is built from the
- * prior Finding IDs the request issues (ADR-0128), so a v5 descriptor, or any
- * descriptor not known to be v2 or v4, must be given them; v2 and v4 issue one
- * schema to every request.
+ * Independent standalone (v2) and Wave (v2, v4 or v5) issuance: the request
+ * protocol selects the fixed sections. A v5 request is issued with the prior
+ * Finding IDs its schema is built over (`waveRequestProtocol`, ADR-0128); v2
+ * and v4 issue one schema to every request and take no roster.
  */
 export function buildReviewerContextPacket(
   input: Omit<ContextPacketInput, "outputContract">,
-  descriptor: ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4,
-): DomainResult<ReviewerContextPacketV2, ContextPacketError>;
-export function buildReviewerContextPacket(
-  input: Omit<ContextPacketInput, "outputContract">,
-  descriptor: ReviewerProtocolDescriptor,
-  issuedPriorFindingIds: readonly string[],
-): DomainResult<ReviewerContextPacketV2, ContextPacketError>;
-export function buildReviewerContextPacket(
-  input: Omit<ContextPacketInput, "outputContract">,
-  descriptor: ReviewerProtocolDescriptor,
-  issuedPriorFindingIds: readonly string[] = [],
+  protocol: ReviewerRequestProtocol,
 ): DomainResult<ReviewerContextPacketV2, ContextPacketError> {
-  const base = buildReviewerContractBase(input, reviewerFixedSections(descriptor, issuedPriorFindingIds));
-  return base.ok ? reviewerPacket(base.value, descriptor) : base;
+  const base = buildReviewerContractBase(input, reviewerFixedSections(protocol));
+  return base.ok ? reviewerPacket(base.value, protocol) : base;
+}
+
+/**
+ * A stored schema-2 packet's request protocol: its descriptor, and for v5 the
+ * roster it must carry. A v2 or v4 packet carrying a roster is refused, as is
+ * a v5 packet without a well-formed one.
+ */
+function storedRequestProtocol(record: Readonly<Record<string, unknown>>): DomainResult<ReviewerRequestProtocol, ContextPacketError> {
+  const descriptor = parseWaveReviewerProtocolDescriptor(record["reviewerProtocol"]);
+  if (!descriptor.ok) return failure("reviewerProtocol", descriptor.error.message);
+  const carried = Object.hasOwn(record, "priorRoster");
+  if (descriptor.value.version !== 5) {
+    return carried ? failure("priorRoster", "only a v5 reviewer packet carries a prior roster") : success(descriptor.value);
+  }
+  const roster = carried ? parseWavePriorRoster(record["priorRoster"]) : null;
+  return roster === null
+    ? failure("priorRoster", "a v5 reviewer packet must carry its issued prior roster: distinct Finding IDs, within the issued bound")
+    : success(waveRequestProtocol(descriptor.value, roster));
 }
 
 function standaloneSuccessorPacket(base: LegacyContextPacket): DomainResult<StandaloneReviewerContextPacketV3, ContextPacketError> {
@@ -692,11 +702,12 @@ function parseContextPacketHeader(raw: unknown): DomainResult<Record<string, unk
   const successor = record["schemaVersion"] === 3;
   const current = record["schemaVersion"] === REVIEWER_CONTEXT_PACKET_SCHEMA_VERSION || successor;
   if (current) {
-    const inspected = readExactDataRecord(raw, [...CONTEXT_PACKET_FIELDS, "reviewerProtocol"], "reviewer context packet");
+    const inspected = readExactDataRecord(raw, [...CONTEXT_PACKET_FIELDS, "reviewerProtocol", ...(successor ? [] : ["priorRoster"])], "reviewer context packet");
     if (!inspected.ok) return failure("packet", "reviewer context packet must contain only own data fields");
     record = inspected.value;
   }
-  const undeclaredField = Object.keys(record).find((field) => !CONTEXT_PACKET_FIELDS.has(field) && !(current && field === "reviewerProtocol"));
+  const undeclaredField = Object.keys(record).find((field) => !CONTEXT_PACKET_FIELDS.has(field) &&
+    !(current && field === "reviewerProtocol") && !(current && !successor && field === "priorRoster"));
   if (undeclaredField !== undefined) {
     return failure(`packet.${undeclaredField}`, `a context packet must not contain undeclared field ${undeclaredField}`);
   }
@@ -740,8 +751,8 @@ function parseContextPacketRecord(raw: unknown): DomainResult<ContextPacket | St
   const packet = match(record["schemaVersion"])
     .with(3, () => standaloneSuccessorPacket(built.value))
     .with(2, () => {
-      const descriptor = parseWaveReviewerProtocolDescriptor(record["reviewerProtocol"]);
-      return descriptor.ok ? reviewerPacket(built.value, descriptor.value) : failure<ReviewerContextPacketV2>("reviewerProtocol", descriptor.error.message);
+      const protocol = storedRequestProtocol(record);
+      return protocol.ok ? reviewerPacket(built.value, protocol.value) : protocol;
     })
     .otherwise(() => built);
   if (!packet.ok) return packet;

@@ -88,10 +88,10 @@ export async function piDispatchedSpawnBatch(session: PiSession, stdout: string)
 }
 
 /** The façade commands that print an action. */
-const ACTION_COMMANDS: ReadonlySet<string> = new Set(["start", "resume", "submit"]);
+const ACTION_COMMANDS: ReadonlySet<string> = new Set(["start", "resume", "submit", "restart"]);
 
 /** What a Pi-parented façade CLI child run with `args` printed: an action
- *  (`start`, `resume`, `submit`) as `piDispatchedAction` reads it, any other
+ *  (`start`, `resume`, `submit`, `restart`) as `piDispatchedAction` reads it, any other
  *  command's output parsed unchanged. */
 export function piDispatchedCliOutput(session: PiSession, args: readonly string[], stdout: string): Promise<unknown> {
   return ACTION_COMMANDS.has(args[0] ?? "") ? piDispatchedAction(session, stdout) : Promise.resolve(JSON.parse(stdout));

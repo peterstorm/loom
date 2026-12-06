@@ -104,6 +104,23 @@ export type NotAssessedPriorFinding = Readonly<{
 export type PriorFindingAssessment = JudgedPriorFindingAssessment | NotAssessedPriorFinding;
 
 /**
+ * A Wave reviewer slot whose final attempt left issued prior Findings without a
+ * verdict (ADR-0128), as its Task stores it (`Task.review_prior_unassessed`):
+ * the reviewer, its slot and the omitted Finding IDs in issued order. It sits
+ * beside the slot's evidence-capture failure (the agent is one of
+ * `review_evidence_failures`) and leaves with it, so the Gate, its retries and
+ * status read the failure as this value, never from `review_error` prose.
+ * Versioned so the State File can parse a later shape beside this one.
+ */
+export type StoredPriorUnassessed = Readonly<{
+  schemaVersion: 1;
+  kind: "prior-unassessed";
+  agent: string;
+  slot_id: string;
+  omitted: readonly [string, ...string[]];
+}>;
+
+/**
  * A reviewer's ledger as its Review Run evidence keeps it. A historical (v1)
  * run never had its ledger completed, so its entries are judged only; a current
  * run's ledger is engine-completed and may hold `not_assessed` records.

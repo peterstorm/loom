@@ -15,7 +15,10 @@ import {
   REVIEWER_RESULT_INSTRUCTION,
   type LicensedAppendixTail,
   type SpawnTaskFacts,
+  waveV5PayloadLines,
+  wavePriorFindingsSkeleton,
 } from "../../src/core/spawn-task-text";
+import { parseWaveReviewerPayloadV5, WAVE_PRIOR_OMISSION_RULE } from "../../src/core/reviewer-protocol";
 import type { DiagnosticFrame } from "../../src/core/reviewer-retry";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import { FROZEN_DIFF_PAGE_UNITS, freezeDiff } from "../../src/core/standalone-read-coverage";
@@ -221,5 +224,38 @@ describe("issuedTaskForDispatch", () => {
     if (dispatch.kind !== "refused") return;
     expect(dispatch.reason).toContain("does not begin with the fresh render");
     expect(dispatch.reason).toContain(`line 4: fresh ${JSON.stringify(REVIEWER_RESULT_INSTRUCTION)}`);
+  });
+});
+
+describe("the Wave v5 payload skeleton (ADR-0128)", () => {
+  const ids = ["code-reviewer-1", "type-design-analyzer-2", "x:y \"quoted\""] as const;
+  const skeletonOf = (lines: string): unknown => {
+    const start = lines.indexOf("{");
+    return JSON.parse(lines.slice(start, lines.lastIndexOf("}") + 1));
+  };
+
+  it("prints a skeleton that parses as JSON and keys every issued ID, in issued order", () => {
+    const skeleton = JSON.parse(wavePriorFindingsSkeleton(ids)) as { schemaVersion: number; kind: string; prior_findings: object; findings: unknown[] };
+    expect(skeleton).toMatchObject({ schemaVersion: 5, kind: "wave-review", findings: [] });
+    expect(Object.keys(skeleton.prior_findings)).toEqual([...ids]);
+    expect(skeletonOf(waveV5PayloadLines(ids))).toEqual(skeleton);
+    expect(waveV5PayloadLines(ids)).toContain(`This request issues ${ids.length} prior Finding(s).`);
+  });
+
+  it("says an empty roster is {} rather than printing a skeleton", () => {
+    const lines = waveV5PayloadLines([]);
+    expect(lines).toContain("This request issues no prior Finding: \"prior_findings\" is {}.");
+    expect(lines).not.toContain("Start from this skeleton");
+  });
+
+  it("states the omission rule the request is admitted under", () => {
+    expect(waveV5PayloadLines(ids)).toContain(WAVE_PRIOR_OMISSION_RULE);
+    expect(waveV5PayloadLines([])).toContain(WAVE_PRIOR_OMISSION_RULE);
+  });
+
+  it("an unfilled skeleton is refused by the request's own schema: every placeholder must be replaced", () => {
+    const unfilled = parseWaveReviewerPayloadV5(new TextEncoder().encode(wavePriorFindingsSkeleton(ids)), ids);
+    expect(unfilled.ok).toBe(false);
+    if (!unfilled.ok) expect(unfilled.error.path).toBe(`/prior_findings/${ids[0]}/verdict`);
   });
 });

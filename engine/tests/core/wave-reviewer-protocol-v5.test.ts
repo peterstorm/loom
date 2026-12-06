@@ -17,13 +17,14 @@ import { describe, expect, it } from "vitest";
 import { buildReviewerContextPacket, encodeByteSection, parseContextPacket, type ContextPacket } from "../../src/core/context-packets";
 import {
   REVIEWER_IMPACT_RUBRIC_V1,
+  REVIEWER_PAYLOAD_LIMITS,
   REVIEWER_PROTOCOL_V2,
   WAVE_REVIEWER_PAYLOAD_SCHEMA_V5,
   WAVE_REVIEWER_PROTOCOL_V4,
   WAVE_REVIEWER_PROTOCOL_V5,
   parseReviewerProtocolDescriptorFor,
   parseWaveReviewerProtocolDescriptor,
-  rosterNamedByWaveSchemaV5,
+  waveRequestProtocol,
   waveReviewerPayloadSchemaV5For,
   type ReviewerProtocolDescriptor,
 } from "../../src/core/reviewer-contract";
@@ -37,11 +38,12 @@ import {
   type IssuedWaveReviewerProtocol,
   type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
-import { attributeFindings } from "../../src/core/findings";
+import { attributeFindings, parseFindingId } from "../../src/core/findings";
 import { parseWaveReviewerPayloadV5, parseWaveReviewerPayloadV5Template } from "../../src/core/reviewer-protocol";
 import { parseStoredPriorAssessments } from "../../src/core/prior-assessment-ledger";
 import { NOT_ASSESSED_REASON, type Finding } from "../../src/types";
 import { value } from "../fixtures/parse-result";
+import { waveReviewerPayload } from "../fixtures/wave-reviewer-payload";
 
 const runId = value(parseOrchestrationRunId("run.wave-reviewer-v5"));
 const PACKET = "a".repeat(64);
@@ -49,7 +51,6 @@ const HEAD = "c".repeat(64);
 const GENERATION = 2;
 const ROLE = "code-reviewer";
 const SCOPE = ["src/a.ts"] as const;
-const RUNS_ROOT = "/project/.claude/reviews/wave-gate-runs";
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const json = (raw: unknown) => encode(JSON.stringify(raw));
@@ -64,6 +65,11 @@ const publish = (packet: ContextPacket, attempt: 1 | 2): SpawnRequest =>
 
 /** The issued packet of one Wave review request over `priors`, under `descriptor`. */
 function wavePacket(priors: readonly Finding[], descriptor: ReviewerProtocolDescriptor, attempt: 1 | 2): ContextPacket {
+  return value<ContextPacket>(buildReviewerContextPacket(wavePacketInput(priors, attempt), waveRequestProtocol(descriptor, priors.map(({ id }) => id))));
+}
+
+/** The caller sections of one Wave review request over `priors`: what issuance wraps in the reviewer contract. */
+function wavePacketInput(priors: readonly Finding[], attempt: 1 | 2) {
   const section = { runId, wave: 1, authorityDigest: "b".repeat(64), batchEpoch: HEAD, subject: { role: ROLE, taskId: "T1" },
     taskRun: { taskId: "T1", generation: GENERATION, packetId: PACKET, headSha: HEAD },
     task: { id: "T1", description: "review", agent: "code-implementer-agent", reviewGeneration: GENERATION, planContext: null,
@@ -71,20 +77,32 @@ function wavePacket(priors: readonly Finding[], descriptor: ReviewerProtocolDesc
     specCheckScope: null, packetId: PACKET, specFile: null, planFile: null };
   const input = { requestId: value(parseRequestId(`request:${ROLE}:${attempt}`)), role: ROLE, requiredSkill: "none",
     fixedContext: [value(encodeByteSection("wave-review-authority", JSON.stringify(section)))], variableContext: [] };
-  return value<ContextPacket>(buildReviewerContextPacket(input, descriptor, priors.map(({ id }) => id)));
+  return input;
 }
 
-function issued(priors: readonly Finding[], attempt: 1 | 2, descriptor: ReviewerProtocolDescriptor = WAVE_REVIEWER_PROTOCOL_V5): IssuedWaveReviewerProtocol {
+/** The issued-authority join for one Wave review request over `priors`, its packet and subject built from them. */
+function issuedJoin(priors: readonly Finding[], attempt: 1 | 2, descriptor: ReviewerProtocolDescriptor = WAVE_REVIEWER_PROTOCOL_V5) {
   const packet = wavePacket(priors, descriptor, attempt);
   const subject: ReviewerSubjectBinding = {
     kind: "wave-review", runId, scope: [...SCOPE], taskId: "T1", packetId: PACKET, generation: GENERATION,
     priorFindingIds: priors.map(({ id }) => id),
   };
-  const protocol = value(parseIssuedReviewerProtocol({ request: publish(packet, attempt), packet,
-    registration: { schemaVersion: 2, runId, program: "wave-gate", reviewerProtocol: descriptor }, subject }));
+  return parseIssuedReviewerProtocol({ request: publish(packet, attempt), packet,
+    registration: { schemaVersion: 2, runId, program: "wave-gate", reviewerProtocol: descriptor }, subject });
+}
+
+function issued(priors: readonly Finding[], attempt: 1 | 2, descriptor: ReviewerProtocolDescriptor = WAVE_REVIEWER_PROTOCOL_V5): IssuedWaveReviewerProtocol {
+  const protocol = value(issuedJoin(priors, attempt, descriptor));
   if (protocol.subject.kind !== "wave-review") throw new Error("Wave authority expected");
   return protocol as IssuedWaveReviewerProtocol;
 }
+
+/** A prior Finding carrying exactly `id`: a roster ID `attributeFindings` would never mint, as a forged or hostile one would be. */
+const priorWithId = (id: string): Finding => {
+  const parsed = parseFindingId(id);
+  if (parsed === null) throw new Error(`not a Finding ID: ${id}`);
+  return { ...priorsOf(1)[0]!, id: parsed };
+};
 
 const verdictFor = (id: string) => ({ verdict: "still_present" as const, reason: `checked ${id}` });
 const keyed = (ids: readonly string[]) => Object.fromEntries(ids.map((id) => [id, verdictFor(id)]));
@@ -109,14 +127,24 @@ describe("the v5 request schema (ADR-0128)", () => {
     expect(Object.keys(roster.properties!)).toEqual(["code-reviewer-1", "pr-test-analyzer-2"]);
   });
 
-  it("property: the roster a request schema names re-renders to exactly its bytes", () => {
-    fc.assert(fc.property(rosterAndSubset, ([ids]) => {
-      const bytes = waveReviewerPayloadSchemaV5For(ids);
-      const roster = rosterNamedByWaveSchemaV5(bytes);
-      expect(roster).not.toBeNull();
-      expect(waveReviewerPayloadSchemaV5For(roster!)).toBe(bytes);
-      expect(new Set(roster)).toEqual(new Set(ids));
-    }));
+  it("property: a v5 packet carries its roster typed, its schema section is the schema over exactly that roster, and it round-trips", () => {
+    fc.assert(fc.property(fc.integer({ min: 0, max: 8 }), (count) => {
+      const priors = priorsOf(count);
+      const packet = wavePacket(priors, WAVE_REVIEWER_PROTOCOL_V5, 1);
+      if (packet.schemaVersion !== 2) throw new Error("a schema-2 reviewer packet expected");
+      expect(packet.priorRoster).toEqual(priors.map(({ id }) => id));
+      const section = packet.fixedContext.find(({ label }) => label === "reviewer-payload-schema")!;
+      expect(new TextDecoder().decode(Uint8Array.from(section.bytes))).toBe(waveReviewerPayloadSchemaV5For(priors.map(({ id }) => id)));
+      expect(value(parseContextPacket(JSON.parse(JSON.stringify(packet))))).toEqual(packet);
+    }), { numRuns: 12 });
+  });
+
+  it("a v2 or v4 packet carries no roster, so its identity is what it always was", () => {
+    for (const descriptor of [REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V4]) {
+      const packet = wavePacket(priorsOf(2), descriptor, 1);
+      expect(Object.hasOwn(packet, "priorRoster")).toBe(false);
+      expect(value(buildReviewerContextPacket(wavePacketInput(priorsOf(2), 1), descriptor)).digest).toBe(packet.digest);
+    }
   });
 
   it("the descriptor binds the generic v5 family, distinct from v4", () => {
@@ -130,12 +158,36 @@ describe("the v5 request schema (ADR-0128)", () => {
 });
 
 describe("the keyed v5 parse decides completeness", () => {
-  it("property: for every subset of the issued IDs, the parse admits exactly the complete payloads", () => {
+  it("property: for every subset of the issued IDs, the parse admits exactly the complete payloads, and refuses the rest as a typed omission naming the omitted IDs in issued order", () => {
     fc.assert(fc.property(rosterAndSubset, ([ids, subset]) => {
       const parsed = parseWaveReviewerPayloadV5(v5Payload(subset), ids);
       expect(parsed.ok).toBe(subset.length === ids.length);
       if (parsed.ok) expect(new Set(Object.keys(parsed.value.prior_findings))).toEqual(new Set(ids));
+      else expect(parsed.error).toMatchObject({ code: "omitted-prior-findings", path: "/prior_findings",
+        omitted: ids.filter((id) => !subset.includes(id)) });
     }));
+  });
+
+  it("a real defect beside an omission is refused as itself, never as the omission", () => {
+    const ids: readonly string[] = priorsOf(2).map(({ id }) => id);
+    const answered = ids[0]!;
+    // The answered key carries a verdict outside the vocabulary; the other issued key is missing.
+    const parsed = parseWaveReviewerPayloadV5(json({ schemaVersion: 5, kind: "wave-review",
+      prior_findings: { [answered]: { verdict: "probably_fixed", reason: "unsure" } }, findings: [] }), ids);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) throw new Error("unreachable");
+    expect(parsed.error.code).toBe("invalid-payload");
+    expect(parsed.error.path).toBe(`/prior_findings/${answered}/verdict`);
+    expect(parsed.error).not.toHaveProperty("omitted");
+  });
+
+  it.each([["an array", []], ["null", null], ["a string", "all of them"]])("a roster that is %s is a shape defect, not an omission", (_, roster) => {
+    const ids = priorsOf(2).map(({ id }) => id);
+    const parsed = parseWaveReviewerPayloadV5(json({ schemaVersion: 5, kind: "wave-review", prior_findings: roster, findings: [] }), ids);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) throw new Error("unreachable");
+    expect(parsed.error.code).toBe("invalid-payload");
+    expect(parsed.error.path).toBe("/prior_findings");
   });
 
   it("property: an unissued key is refused even beside every issued one", () => {
@@ -166,6 +218,12 @@ describe("the keyed v5 parse decides completeness", () => {
     }));
   });
 
+  it("the payload fixture refuses to collapse a repeated finding_id, so a duplicate is only ever spelled as raw bytes", () => {
+    const [id] = priorsOf(1).map(({ id }) => id);
+    const twice = [{ finding_id: id, ...verdictFor(id!) }, { finding_id: id, verdict: "still_present", reason: "a second answer" }];
+    expect(() => waveReviewerPayload({ version: 5, body: { prior_findings: twice, findings: [] } })).toThrow(/twice/);
+  });
+
   it("refuses a v4 array roster and the copied packet identity", () => {
     const ids = priorsOf(1).map(({ id }) => id);
     expect(parseWaveReviewerPayloadV5(json({ schemaVersion: 5, kind: "wave-review",
@@ -183,7 +241,7 @@ describe("admission never accepts an omission (ADR-0128)", () => {
     }), ([priors, subset, attempt]) => {
       const ids = priors.map(({ id }) => id);
       const omitted = ids.filter((id) => !subset.includes(id));
-      const resolution = resolveIssuedTaskReviewFindings(issued(priors, attempt), v5Payload(subset), RUNS_ROOT);
+      const resolution = resolveIssuedTaskReviewFindings(issued(priors, attempt), v5Payload(subset));
       if (omitted.length === 0) {
         expect(resolution.kind).toBe("bound-findings");
         if (resolution.kind === "bound-findings") {
@@ -203,21 +261,23 @@ describe("admission never accepts an omission (ADR-0128)", () => {
     }), { numRuns: 40 });
   });
 
-  it("the final attempt's failure names the slot, the Findings and the exact restart that re-issues it", () => {
+  it("the final attempt's failure names the slot and the Findings, and carries them typed for the shell's restart", () => {
     const priors = priorsOf(2);
     const [kept, omitted] = [priors[0]!.id as string, priors[1]!.id as string];
-    const resolution = resolveIssuedTaskReviewFindings(issued(priors, 2), v5Payload([kept]), RUNS_ROOT);
+    const resolution = resolveIssuedTaskReviewFindings(issued(priors, 2), v5Payload([kept]));
     if (resolution.kind !== "prior-unassessed") throw new Error(`expected prior-unassessed, got ${resolution.kind}`);
     expect(resolution.message).toContain(`prior-unassessed: Wave reviewer slot slot:${ROLE} (Task T1, ${ROLE})`);
     expect(resolution.message).toContain(omitted);
-    expect(resolution.message).toContain(`helper orchestration restart --runs-root '${RUNS_ROOT}' --run '${runId}' --new-run <fresh-run-id>`);
+    expect(resolution.failure).toEqual({ kind: "prior-unassessed", taskId: "T1", agent: ROLE, slotId: `slot:${ROLE}`, omitted: [omitted] });
+    // The location is the shell's to render: the core names no runs root.
+    expect(resolution.message).not.toContain("--runs-root");
   });
 
   it("a final attempt refused for another defect that also omits still fails prior-unassessed, naming both", () => {
     const priors = priorsOf(2);
     const [kept, omitted] = [priors[0]!.id as string, priors[1]!.id as string];
     const malformed = v5Payload([kept], [{ severity: "critical", file: "src/a.ts", line: 1, claim: "no basis" }]);
-    const resolution = resolveIssuedTaskReviewFindings(issued(priors, 2), malformed, RUNS_ROOT);
+    const resolution = resolveIssuedTaskReviewFindings(issued(priors, 2), malformed);
     expect(resolution.kind).toBe("prior-unassessed");
     if (resolution.kind === "prior-unassessed") {
       expect(resolution.failure.omitted).toEqual([omitted]);
@@ -248,7 +308,7 @@ describe("v4 history still loads under its own descriptor", () => {
     }), ([priors, subset, attempt]) => {
       const bytes = json({ schemaVersion: 4, kind: "wave-review",
         prior_findings: subset.map((id) => ({ finding_id: id, ...verdictFor(id) })), findings: [] });
-      const resolution = resolveIssuedTaskReviewFindings(issued(priors, attempt, WAVE_REVIEWER_PROTOCOL_V4), bytes, RUNS_ROOT);
+      const resolution = resolveIssuedTaskReviewFindings(issued(priors, attempt, WAVE_REVIEWER_PROTOCOL_V4), bytes);
       expect(resolution.kind).toBe(attempt === 1 ? "evidence-failed" : "prior-unassessed");
     }), { numRuns: 30 });
   });
@@ -267,6 +327,40 @@ describe("v4 history still loads under its own descriptor", () => {
 });
 
 describe("a v5 packet proves its own request schema", () => {
+  const stored = (packet: ContextPacket): Record<string, unknown> => JSON.parse(JSON.stringify(packet)) as Record<string, unknown>;
+
+  it.each([
+    ["no roster", (raw: Record<string, unknown>) => { delete raw.priorRoster; }],
+    ["a roster that is not an array", (raw: Record<string, unknown>) => { raw.priorRoster = { "old-reviewer-1": true }; }],
+    ["a repeated roster ID", (raw: Record<string, unknown>) => { raw.priorRoster = ["old-reviewer-1", "old-reviewer-1"]; }],
+    ["a roster other than the one its schema is built over", (raw: Record<string, unknown>) => { raw.priorRoster = ["old-reviewer-1"]; }],
+  ])("refuses a stored v5 packet with %s", (_label, forge) => {
+    const raw = stored(wavePacket(priorsOf(2), WAVE_REVIEWER_PROTOCOL_V5, 1));
+    forge(raw);
+    expect(parseContextPacket(raw).ok).toBe(false);
+  });
+
+  it("refuses a stored v4 packet that carries a roster", () => {
+    const raw = stored(wavePacket(priorsOf(2), WAVE_REVIEWER_PROTOCOL_V4, 1));
+    raw.priorRoster = priorsOf(2).map(({ id }) => id);
+    expect(parseContextPacket(raw)).toMatchObject({ ok: false, error: { field: "priorRoster" } });
+  });
+
+  it("refuses issued authority over a roster that holds __proto__, which no JSON object holds as a plain key", () => {
+    expect(issuedJoin([priorsOf(1)[0]!, priorWithId("__proto__")], 1)).toMatchObject({ ok: false, error: { path: "/subject" } });
+    // The same roster without it is issued.
+    expect(issuedJoin([priorsOf(1)[0]!, priorWithId("other-1")], 1).ok).toBe(true);
+  });
+
+  it("refuses issued authority over a roster whose smallest keyed payload exceeds the payload byte bound", () => {
+    const long = (index: number) => `${"p".repeat(REVIEWER_PAYLOAD_LIMITS.reference - 8)}-${index}`;
+    const overBound = Array.from({ length: Math.ceil(REVIEWER_PAYLOAD_LIMITS.bytes / REVIEWER_PAYLOAD_LIMITS.reference) + 1 },
+      (_, index) => priorWithId(long(index + 1)));
+    expect(issuedJoin(overBound, 1)).toMatchObject({ ok: false, error: { path: "/subject" } });
+    // IDs that long are representable while their keyed payload fits.
+    expect(issuedJoin(overBound.slice(0, 2), 1).ok).toBe(true);
+  });
+
   it("refuses a packet whose schema section was swapped for another roster's", () => {
     const packet = wavePacket(priorsOf(2), WAVE_REVIEWER_PROTOCOL_V5, 1);
     const otherSchema = value(encodeByteSection("reviewer-payload-schema", WAVE_REVIEWER_PAYLOAD_SCHEMA_V5));

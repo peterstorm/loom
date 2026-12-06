@@ -244,7 +244,7 @@ export function installWaveReviewRunsTransition(
         continue;
       }
       tasks.push({ ...task, review_status: "pending" as const, review_error: undefined,
-        review_evidence_failures: undefined, review_run: rebound.value });
+        review_evidence_failures: undefined, review_prior_unassessed: undefined, review_run: rebound.value });
       continue;
     }
     if (task.review_run !== undefined) {
@@ -270,6 +270,7 @@ export function installWaveReviewRunsTransition(
       review_status: "pending" as const,
       review_error: undefined,
       review_evidence_failures: undefined,
+      review_prior_unassessed: undefined,
       review_run: {
         generation: taskRun.generation,
         packet_id: taskRun.packetId,

@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 678 src files / ~186.1k lines TS; `engine/tests/` holds 1059 TS files / ~291.8k lines (fixtures and helpers included), of which 919 test files are executed (895 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 678 src files / ~186.3k lines TS; `engine/tests/` holds 1059 TS files / ~292.1k lines (fixtures and helpers included), of which 919 test files are executed (895 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1101,7 +1101,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **919 executed test files / ~291.8k lines** — 895 under `engine/tests/` (1059 TS files there
+- **919 executed test files / ~292.1k lines** — 895 under `engine/tests/` (1059 TS files there
   including fixtures and helpers; core 360 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds

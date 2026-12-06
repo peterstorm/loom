@@ -17,6 +17,8 @@ import type { GateCheck, GateDecision } from "../../src/core/wave-gate-checks";
 import { attributeFindings } from "../../src/core/findings";
 import type { Finding, RefutedFinding, ResolvedFinding, ReviewStatus, Task, TaskGraph } from "../../src/types";
 import { graphFixture, taskFixture, type TaskFixtureInput } from "../fixtures/task-lifecycle";
+import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
+import { value } from "../fixtures/parse-result";
 
 type TaskExtras = Omit<TaskFixtureInput, "id" | "description" | "agent" | "wave" | "depends_on">;
 
@@ -217,6 +219,27 @@ describe("reviewFacts", () => {
         { taskId: "bare", generation: null, packetId: null, agent: "c", error: "boom" },
       ],
     });
+  });
+
+  it("follows a prior-unassessed slot's failure, and only that slot's, with the restart of the run registered for its Wave", () => {
+    const failed = task("T1", {
+      review_status: "evidence_capture_failed", review_evidence_failures: ["code-reviewer", "silent-failure-hunter"],
+      review_error: "prior-unassessed: slot failed",
+      review_prior_unassessed: [{ schemaVersion: 1, kind: "prior-unassessed", agent: "code-reviewer", slot_id: "slot:T1:code-reviewer", omitted: ["F1"] }],
+    });
+    const registered: TaskGraph = { ...graphFixture([failed]), active_wave_gate: {
+      schemaVersion: 1, kind: "active-wave-gate", runId: value(parseOrchestrationRunId("run.abc")), wave: 1,
+      authorityDigest: value(parseArtifactDigest("a".repeat(64))), revision: 1, runsRoot: "/runs", terminalOutcome: null,
+    } };
+    const restart = "re-issue code-reviewer's slot slot:T1:code-reviewer: " +
+      "helper orchestration restart --runs-root '/runs' --run 'run.abc' --new-run <fresh-run-id>";
+    expect(reviewFacts(registered).evidenceFailures.map(({ agent, error }) => ({ agent, error }))).toEqual([
+      { agent: "code-reviewer", error: `prior-unassessed: slot failed; ${restart}` },
+      { agent: "silent-failure-hunter", error: "prior-unassessed: slot failed" },
+    ]);
+    // With no registration for the Wave, the restart names placeholders rather than a guessed run.
+    expect(reviewFacts(graphFixture([failed])).evidenceFailures[0]!.error).toContain(
+      "--runs-root <wave-gate-runs-root> --run <wave-gate-run-id> --new-run <fresh-run-id>");
   });
 });
 

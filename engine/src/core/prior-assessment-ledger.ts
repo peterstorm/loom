@@ -24,25 +24,13 @@ import {
   type JudgedPriorFindingAssessment,
   type NotAssessedPriorFinding,
   type PriorFindingAssessment,
+  type StoredPriorUnassessed,
 } from "./findings-shape";
 import { REVIEWER_PAYLOAD_LIMITS, boundedText, priorFindingAssessmentSchema, type PriorFindingVerdictV5 } from "./reviewer-contract";
 import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { quoteShellArgument } from "./shell-quoting";
 import { hasExactKeys, isRecord } from "./plain-record";
 import { escapedByteLength } from "./json-escaped-bytes";
-
-/**
- * The parse refusal of a roster whose only defect is omission, at
- * `/prior_findings`: the v5 parse and the v4 binding both refuse with it, and
- * admission replaces it with the IDs and what the attempt's omission costs
- * (`isPriorRosterOmission`).
- */
-export const PRIOR_ROSTER_OMISSION = "prior_findings leaves out an issued prior Finding ID";
-
-/** Whether a reviewer protocol refusal is exactly the omission-only roster refusal. */
-export function isPriorRosterOmission(refusal: Readonly<{ code: string; path: string; message: string }>): boolean {
-  return refusal.code === "invalid-prior-assessments" && refusal.path === "/prior_findings" && refusal.message === PRIOR_ROSTER_OMISSION;
-}
 
 /** Why a payload's prior assessments cannot be bound to the issued IDs. */
 export type PriorLedgerDefect =
@@ -67,12 +55,15 @@ export function bindPriorAssessmentLedger(
     if (judged.has(findingId)) return failure({ kind: "duplicate", index, findingId });
     judged.set(findingId, assessment);
   }
-  const omitted = nonEmpty(issued.filter((id) => !judged.has(id)));
-  if (omitted !== null) return failure({ kind: "omitted", omitted: Object.freeze(omitted) });
-  return success(Object.freeze(issued.flatMap((id) => {
+  const bound: JudgedPriorFindingAssessment[] = [];
+  const unanswered: string[] = [];
+  for (const id of issued) {
     const assessment = judged.get(id);
-    return assessment === undefined ? [] : [assessment];
-  })));
+    if (assessment === undefined) unanswered.push(id);
+    else bound.push(assessment);
+  }
+  const omitted = nonEmpty(unanswered);
+  return omitted === null ? success(Object.freeze(bound)) : failure({ kind: "omitted", omitted });
 }
 
 /** A v5 keyed roster as the assessments it holds, each under its key's Finding ID. */
@@ -99,9 +90,11 @@ export function omittedIssuedPriorIds(issued: readonly string[], decoded: unknow
 
 /**
  * A Wave reviewer slot whose final attempt left issued prior Findings without
- * a verdict (ADR-0128): the typed failed state its resolution carries. The
- * slot stays outstanding and failed, so the Wave Gate cannot pass until the
- * exhausted-reviewer restart re-issues it.
+ * a verdict (ADR-0128): the typed failed state its resolution carries and its
+ * Task stores ({@link StoredPriorUnassessed}). The slot stays outstanding and
+ * failed, so the Wave Gate cannot pass until the exhausted-reviewer restart
+ * re-issues it. The Gate, its retries and status match on this value, never
+ * on the prose of `review_error`.
  */
 export type PriorUnassessed = Readonly<{
   kind: "prior-unassessed";
@@ -111,8 +104,70 @@ export type PriorUnassessed = Readonly<{
   omitted: NonEmpty<string>;
 }>;
 
-/** Where the slot's Wave Gate run lives: what its restart names. */
-export type WaveGateRunLocation = Readonly<{ runsRoot: string; runId: string }>;
+/** The record a Task stores for its failed slot: the failure without the Task's own ID. */
+export function storedPriorUnassessed(failed: PriorUnassessed): StoredPriorUnassessed {
+  return Object.freeze({ schemaVersion: 1, kind: "prior-unassessed", agent: failed.agent, slot_id: failed.slotId, omitted: failed.omitted });
+}
+
+/**
+ * A Task's stored `review_prior_unassessed` list, or null when it is not one
+ * the engine writes: a non-empty array of exact v1 records, one per reviewer,
+ * each naming a non-empty slot and a non-empty list of distinct Finding IDs.
+ */
+export function parseStoredPriorUnassessed(raw: unknown): NonEmpty<StoredPriorUnassessed> | null {
+  if (!Array.isArray(raw)) return null;
+  const entries: unknown[] = raw;
+  const parsed = entries.map((entry): StoredPriorUnassessed | null => {
+    if (!isRecord(entry) || !hasExactKeys(entry, ["schemaVersion", "kind", "agent", "slot_id", "omitted"]) ||
+        entry.schemaVersion !== 1 || entry.kind !== "prior-unassessed" || !nonBlank(entry.agent) || !nonBlank(entry.slot_id) ||
+        !Array.isArray(entry.omitted)) return null;
+    const ids: unknown[] = entry.omitted;
+    const omitted = nonEmpty(ids.flatMap((id) => nonBlank(id) ? [id] : []));
+    return omitted === null || omitted.length !== ids.length || new Set(omitted).size !== omitted.length ? null
+      : Object.freeze({ schemaVersion: 1, kind: "prior-unassessed", agent: entry.agent, slot_id: entry.slot_id, omitted });
+  });
+  const records = nonEmpty(parsed.flatMap((record) => record === null ? [] : [record]));
+  return records === null || records.length !== parsed.length || new Set(records.map(({ agent }) => agent)).size !== records.length
+    ? null : records;
+}
+
+const nonBlank = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+
+/**
+ * A Task's prior-unassessed records after reviewer `agent`'s slot settles:
+ * its record replaced by `failed` when the slot failed prior-unassessed, or
+ * dropped when it failed otherwise, or passed. Undefined when none remain, so
+ * the field leaves the Task with the last failure it described.
+ */
+export function settlePriorUnassessed(
+  stored: readonly StoredPriorUnassessed[] | undefined, agent: string, failed: PriorUnassessed | null,
+): NonEmpty<StoredPriorUnassessed> | undefined {
+  const others = (stored ?? []).filter((record) => record.agent !== agent);
+  return nonEmpty(failed === null ? others : [...others, storedPriorUnassessed(failed)]) ?? undefined;
+}
+
+/** The failure Task `taskId`'s stored record describes. */
+export function priorUnassessedOf(taskId: string, stored: StoredPriorUnassessed): PriorUnassessed {
+  return Object.freeze({ kind: "prior-unassessed", taskId, agent: stored.agent, slotId: stored.slot_id, omitted: stored.omitted });
+}
+
+/**
+ * Where a Wave Gate run lives: what its restart names. The shell knows it from
+ * its run directory handle; the Gate and status read it from the State File's
+ * Wave Gate registration ({@link registeredWaveGateRun}), where the runs root
+ * is null for a registration made before it recorded one, and both are null
+ * when no registration covers the Task's Wave.
+ */
+export type WaveGateRunLocation = Readonly<{ runsRoot: string | null; runId: string | null }>;
+
+/** The run the State File's Wave Gate registration records for Wave `wave`, as its restart names it. */
+export function registeredWaveGateRun(
+  registration: Readonly<{ wave: number; runId: string; runsRoot?: string | undefined }> | undefined, wave: number,
+): WaveGateRunLocation {
+  return registration === undefined || registration.wave !== wave
+    ? { runsRoot: null, runId: null }
+    : { runsRoot: registration.runsRoot ?? null, runId: registration.runId };
+}
 
 /**
  * How many escaped bytes the omitted ID list may take. With the fixed
@@ -151,21 +206,44 @@ export function priorOmissionMessage(omitted: NonEmpty<string>): string {
     `Omitted: ${omittedIdList(omitted)}`;
 }
 
-/** The exact command that re-issues an exhausted Wave reviewer slot (ADR-0089), for the run at `run`. */
+/**
+ * The exact command that re-issues an exhausted Wave reviewer slot (ADR-0089),
+ * for the run at `run`. A location the State File never recorded is named as
+ * a placeholder the operator fills, never guessed.
+ */
 export function exhaustedSlotRestartCommand(run: WaveGateRunLocation): string {
-  return `helper orchestration restart --runs-root ${quoteShellArgument(run.runsRoot)} --run ${quoteShellArgument(run.runId)} --new-run <fresh-run-id>`;
+  const runsRoot = run.runsRoot === null ? "<wave-gate-runs-root>" : quoteShellArgument(run.runsRoot);
+  const runId = run.runId === null ? "<wave-gate-run-id>" : quoteShellArgument(run.runId);
+  return `helper orchestration restart --runs-root ${runsRoot} --run ${runId} --new-run <fresh-run-id>`;
 }
 
 /**
- * The failed slot's sentence, which status shows for it: the slot, the
- * Findings left without a verdict, that the gate cannot pass, and the exact
- * restart that re-issues the slot. The IDs are capped as in the retry.
+ * The failed slot's sentence, from the typed failure alone: the slot, the
+ * Findings left without a verdict, and that the gate cannot pass. The IDs are
+ * capped as in the retry. It names no shell location: the restart is rendered
+ * where the run's location is known ({@link priorUnassessedRestart}).
  */
-export function priorUnassessedMessage(failed: PriorUnassessed, run: WaveGateRunLocation): string {
+export function priorUnassessedMessage(failed: PriorUnassessed): string {
   return `prior-unassessed: Wave reviewer slot ${failed.slotId} (Task ${failed.taskId}, ${failed.agent}) ended its final attempt ` +
     `without a verdict for ${failed.omitted.length} issued prior Finding(s): ${omittedIdList(failed.omitted)}. ` +
-    "The engine records no verdict the reviewer did not give, so the Wave Gate cannot pass while this slot stands. " +
-    `Re-issue it: ${exhaustedSlotRestartCommand(run)}`;
+    "The engine records no verdict the reviewer did not give, so the Wave Gate cannot pass while this slot stands.";
+}
+
+/**
+ * What the Gate, its exhausted-attempt diagnostic and status show beside a
+ * failed slot's diagnostic: the exact restart that re-issues it, for the run at
+ * `run`.
+ */
+export function priorUnassessedRestart(failed: PriorUnassessed, run: WaveGateRunLocation): string {
+  return `re-issue ${failed.agent}'s slot ${failed.slotId}: ${exhaustedSlotRestartCommand(run)}`;
+}
+
+/** The restart of reviewer `agent`'s slot on Task `taskId`, when its stored record says it failed prior-unassessed. */
+export function storedPriorUnassessedRestart(
+  taskId: string, stored: readonly StoredPriorUnassessed[] | undefined, agent: string, run: WaveGateRunLocation,
+): string | null {
+  const record = stored?.find((candidate) => candidate.agent === agent);
+  return record === undefined ? null : priorUnassessedRestart(priorUnassessedOf(taskId, record), run);
 }
 
 /** The refusal sentence for a ledger defect: where, which ID, and what to do instead. */

@@ -25,11 +25,11 @@ _Avoid_: Sample payload, snippet, schema example (a hint written as a literal va
 ### Wave review
 
 **Prior Assessment Ledger**:
-One Wave reviewer's verdict on every prior Finding its Review Run issued it, in issued order. It binds only the reviewer's own answers: an omitted, unissued or repeated ID refuses the payload on every attempt, and the engine never fills a gap (ADR-0128). Under v5 the obligation is in the wire shape: `prior_findings` is keyed by the issued IDs and the request's schema requires each one. A `not_assessed` entry exists only in evidence an engine before ADR-0128 stored.
+One Wave reviewer's verdict on every prior Finding its Review Run issued it. The reviewer may answer the IDs in any order; the engine stores the ledger in issued order. It binds only the reviewer's own answers: an omitted, unissued or repeated ID refuses the payload on every attempt, and the engine never fills a gap (ADR-0128). Under v5 the obligation is in the wire shape: `prior_findings` is keyed by the issued IDs and the request's schema requires each one. A `not_assessed` entry exists only in evidence an engine before ADR-0128 stored.
 _Avoid_: Prior echo, completed ledger (nothing completes it now), default verdict
 
 **Prior-Unassessed Slot**:
-A Wave reviewer slot whose final attempt still left an issued prior Finding without a verdict (`prior-unassessed`). It fails through the ordinary failed-slot path, so the Wave Gate cannot pass, and its failure names the slot, the omitted Findings and the exact `orchestration restart` that re-issues it. It never becomes a recorded verdict.
+A Wave reviewer slot whose final attempt still left an issued prior Finding without a verdict (`prior-unassessed`). It fails through the ordinary failed-slot path, so the Wave Gate cannot pass. Its Task keeps the failure typed (slot, reviewer, omitted Findings), and the Gate, status and resume show it with the exact `orchestration restart` that re-issues it. It never becomes a recorded verdict.
 _Avoid_: Not-assessed vote, admitted omission, soft failure
 
 **Wave Review Roster**:

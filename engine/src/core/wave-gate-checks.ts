@@ -35,6 +35,7 @@ import type { ManifestedTaskGraph } from "./manifested-task-graph";
 import { canonicalRecord, type NonEmpty, nonEmptyOf } from "./orchestration-contract";
 import type { FrozenPathObservations } from "./acceptance-contract";
 import { waveReviewStanding, waveReviewView } from "./wave-review-authority";
+import { priorUnassessedOf, priorUnassessedRestart, registeredWaveGateRun, type WaveGateRunLocation } from "./prior-assessment-ledger";
 
 export type GateCheck =
   | Readonly<{ passed: true; summary: string }>
@@ -162,9 +163,11 @@ const reviewEvidenceLine = (task: Task): string => {
 /**
  * Every Task that owes Wave review has passed or blocked. A Task exempt from
  * Wave review (`waveReviewView`) owes none: it is neither counted nor
- * failed, and its line says so instead of showing a review status.
+ * failed, and its line says so instead of showing a review status. `run` is
+ * the Wave Gate run the State File registers for the Wave: a slot failed
+ * prior-unassessed is followed by the exact restart of that run (ADR-0128).
  */
-export function checkReviews(tasks: readonly Task[]): GateCheck {
+export function checkReviews(tasks: readonly Task[], run: WaveGateRunLocation): GateCheck {
   const { reviewed: owed, outstanding } = waveReviewView(tasks);
   if (outstanding.length > 0) {
     const unreviewed = outstanding.filter((task) => !task.review_status || task.review_status === "pending").map((task) => task.id);
@@ -172,9 +175,14 @@ export function checkReviews(tasks: readonly Task[]): GateCheck {
     const failedReview = failedTasks.map((task) => task.id);
     const parts = ["FAILED: Not all tasks have been reviewed."];
     if (failedReview.length > 0) parts.push(`  Evidence capture failed: ${failedReview.join(", ")}`);
-    // Each failure's own sentence: a slot failed prior-unassessed names its
-    // Findings and the exact restart that re-issues it (ADR-0128).
-    for (const task of failedTasks) if (task.review_error !== undefined) parts.push(`    ${task.id}: ${task.review_error}`);
+    // Each failure's own sentence, then the exact restart of each slot its
+    // typed record says failed prior-unassessed (ADR-0128).
+    for (const task of failedTasks) {
+      if (task.review_error !== undefined) parts.push(`    ${task.id}: ${task.review_error}`);
+      for (const record of task.review_prior_unassessed ?? []) {
+        parts.push(`    ${task.id}: ${priorUnassessedRestart(priorUnassessedOf(task.id, record), run)}`);
+      }
+    }
     if (unreviewed.length > 0) parts.push(`  Unreviewed: ${unreviewed.join(", ")}`);
     return fail(parts.join("\n"));
   }
@@ -437,7 +445,7 @@ function waveGateChecks(state: ManifestedTaskGraph, wave: number, waveTasks: rea
       deps.currentWaveWorkspace,
       deps.currentWaveCompletionResult,
     ),
-    checkReviews(waveTasks),
+    checkReviews(waveTasks, registeredWaveGateRun(state.active_wave_gate, wave)),
     checkSpecAlignment(state, wave),
     checkCriticalFindings(waveTasks),
     checkLifecycleArtifacts(deps.loadPlanModels(state.plan_file ?? state.phase_artifacts?.architecture), waveTasks, deps.filePresence),

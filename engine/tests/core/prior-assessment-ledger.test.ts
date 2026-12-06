@@ -11,16 +11,21 @@ import { describe, expect, it } from "vitest";
 import {
   bindPriorAssessmentLedger,
   exhaustedSlotRestartCommand,
-  isPriorRosterOmission,
   keyedPriorAssessments,
   omittedIssuedPriorIds,
   parseHistoricalAssessment,
   parseStoredPriorAssessments,
   PRIOR_OMISSION_ID_LIST_BYTES,
-  PRIOR_ROSTER_OMISSION,
   priorLedgerDefectMessage,
   priorOmissionMessage,
   priorUnassessedMessage,
+  parseStoredPriorUnassessed,
+  priorUnassessedOf,
+  priorUnassessedRestart,
+  registeredWaveGateRun,
+  settlePriorUnassessed,
+  storedPriorUnassessed,
+  storedPriorUnassessedRestart,
   type PriorUnassessed,
 } from "../../src/core/prior-assessment-ledger";
 import { escapedByteLength, escapedPrefix } from "../../src/core/json-escaped-bytes";
@@ -189,12 +194,34 @@ describe("the omission sentences", () => {
   const failed: PriorUnassessed = { kind: "prior-unassessed", taskId: "T3", agent: "code-reviewer",
     slotId: "slot:T3:code-reviewer", omitted: listed(["code-reviewer-1", "type-design-analyzer-1"]) };
 
-  it("names the failed slot, its Findings, that the gate cannot pass, and the exact restart", () => {
-    expect(priorUnassessedMessage(failed, { runsRoot: "/repo/.claude/reviews/wave-gate-runs", runId: "run.abc" })).toBe(
-      "prior-unassessed: Wave reviewer slot slot:T3:code-reviewer (Task T3, code-reviewer) ended its final attempt " +
-      "without a verdict for 2 issued prior Finding(s): code-reviewer-1, type-design-analyzer-1. " +
-      "The engine records no verdict the reviewer did not give, so the Wave Gate cannot pass while this slot stands. " +
-      "Re-issue it: helper orchestration restart --runs-root '/repo/.claude/reviews/wave-gate-runs' --run 'run.abc' --new-run <fresh-run-id>");
+  const FAILED_SLOT_SENTENCE =
+    "prior-unassessed: Wave reviewer slot slot:T3:code-reviewer (Task T3, code-reviewer) ended its final attempt " +
+    "without a verdict for 2 issued prior Finding(s): code-reviewer-1, type-design-analyzer-1. " +
+    "The engine records no verdict the reviewer did not give, so the Wave Gate cannot pass while this slot stands.";
+
+  it("names the failed slot, its Findings and that the gate cannot pass, from the typed failure alone", () => {
+    expect(priorUnassessedMessage(failed)).toBe(FAILED_SLOT_SENTENCE);
+  });
+
+  it("the restart the shell renders names the slot and the exact command for the run that holds it", () => {
+    expect(priorUnassessedRestart(failed, { runsRoot: "/repo/.claude/reviews/wave-gate-runs", runId: "run.abc" })).toBe(
+      "re-issue code-reviewer's slot slot:T3:code-reviewer: " +
+      "helper orchestration restart --runs-root '/repo/.claude/reviews/wave-gate-runs' --run 'run.abc' --new-run <fresh-run-id>");
+  });
+
+  it("renders a stored record's restart for its reviewer only", () => {
+    const run = { runsRoot: "/runs", runId: "run.abc" };
+    const stored = [storedPriorUnassessed(failed)];
+    expect(storedPriorUnassessedRestart("T3", stored, "code-reviewer", run)).toBe(priorUnassessedRestart(failed, run));
+    expect(storedPriorUnassessedRestart("T3", stored, "silent-failure-hunter", run)).toBeNull();
+    expect(storedPriorUnassessedRestart("T3", undefined, "code-reviewer", run)).toBeNull();
+  });
+
+  it("locates the run from the registration that covers the Task's Wave, and only that one", () => {
+    expect(registeredWaveGateRun({ wave: 2, runId: "run.abc", runsRoot: "/runs" }, 2)).toEqual({ runsRoot: "/runs", runId: "run.abc" });
+    expect(registeredWaveGateRun({ wave: 2, runId: "run.abc" }, 2)).toEqual({ runsRoot: null, runId: "run.abc" });
+    expect(registeredWaveGateRun({ wave: 1, runId: "run.abc", runsRoot: "/runs" }, 2)).toEqual({ runsRoot: null, runId: null });
+    expect(registeredWaveGateRun(undefined, 2)).toEqual({ runsRoot: null, runId: null });
   });
 
   it("quotes each argument, so a runs root the shell would split or expand stays one literal argument", () => {
@@ -202,10 +229,41 @@ describe("the omission sentences", () => {
       .toBe("helper orchestration restart --runs-root '/my repo/$HOME'\\''s runs' --run 'run.abc' --new-run <fresh-run-id>");
   });
 
-  it("recognises exactly the omission-only roster refusal", () => {
-    expect(isPriorRosterOmission({ code: "invalid-prior-assessments", path: "/prior_findings", message: PRIOR_ROSTER_OMISSION })).toBe(true);
-    expect(isPriorRosterOmission({ code: "invalid-prior-assessments", path: "/prior_findings/0/finding_id", message: PRIOR_ROSTER_OMISSION })).toBe(false);
-    expect(isPriorRosterOmission({ code: "invalid-shape", path: "/prior_findings", message: PRIOR_ROSTER_OMISSION })).toBe(false);
+  it("names an unrecorded location as a placeholder the operator fills, never a guessed one", () => {
+    expect(exhaustedSlotRestartCommand({ runsRoot: null, runId: "run.abc" }))
+      .toBe("helper orchestration restart --runs-root <wave-gate-runs-root> --run 'run.abc' --new-run <fresh-run-id>");
+    expect(exhaustedSlotRestartCommand({ runsRoot: null, runId: null }))
+      .toBe("helper orchestration restart --runs-root <wave-gate-runs-root> --run <wave-gate-run-id> --new-run <fresh-run-id>");
+  });
+
+  it("round-trips the failure through the record its Task stores, and the record through the State File parse", () => {
+    const stored = storedPriorUnassessed(failed);
+    expect(priorUnassessedOf("T3", stored)).toEqual(failed);
+    expect(stored).toEqual({ schemaVersion: 1, kind: "prior-unassessed", agent: "code-reviewer",
+      slot_id: "slot:T3:code-reviewer", omitted: ["code-reviewer-1", "type-design-analyzer-1"] });
+    expect(parseStoredPriorUnassessed(JSON.parse(JSON.stringify([stored])))).toEqual([stored]);
+  });
+
+  it.each([
+    ["not an array", { agent: "a" }],
+    ["an empty list", []],
+    ["an unknown version", [{ ...storedPriorUnassessed(failed), schemaVersion: 2 }]],
+    ["an extra key", [{ ...storedPriorUnassessed(failed), note: "x" }]],
+    ["a missing slot", [{ schemaVersion: 1, kind: "prior-unassessed", agent: "code-reviewer", omitted: ["x"] }]],
+    ["no omitted IDs", [{ ...storedPriorUnassessed(failed), omitted: [] }]],
+    ["a repeated omitted ID", [{ ...storedPriorUnassessed(failed), omitted: ["x", "x"] }]],
+    ["a blank omitted ID", [{ ...storedPriorUnassessed(failed), omitted: [" "] }]],
+    ["two records for one reviewer", [storedPriorUnassessed(failed), storedPriorUnassessed(failed)]],
+  ])("refuses a stored list that is %s", (_label, raw) => {
+    expect(parseStoredPriorUnassessed(raw)).toBeNull();
+  });
+
+  it("settles one reviewer's record without touching another's", () => {
+    const other: PriorUnassessed = { ...failed, agent: "silent-failure-hunter", slotId: "slot:T3:silent-failure-hunter" };
+    const both = settlePriorUnassessed([storedPriorUnassessed(other)], "code-reviewer", failed);
+    expect(both?.map(({ agent }) => agent)).toEqual(["silent-failure-hunter", "code-reviewer"]);
+    expect(settlePriorUnassessed(both, "code-reviewer", null)).toEqual([storedPriorUnassessed(other)]);
+    expect(settlePriorUnassessed([storedPriorUnassessed(other)], "silent-failure-hunter", null)).toBeUndefined();
   });
 });
 
