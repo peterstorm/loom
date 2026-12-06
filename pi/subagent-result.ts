@@ -54,6 +54,7 @@ import {
   piWriteTargets,
 } from "./transcript-adapter";
 import { captureDecomposeStop, decomposeAnswerOf, type DecomposeAnswer } from "../engine/src/handlers/subagent-stop/decompose-capture-stop";
+import type { DecomposeAgentId } from "../engine/src/core/decompose-capture";
 import { piSubagentFailureSignals, type PiSubagentResult } from "./subagent-result-batch";
 import { describeCause } from "./cleanup-actions";
 import {
@@ -353,20 +354,12 @@ export async function applyPhaseAgentPiResult(args: PhaseAgentPiResultArgs): Pro
  * The decompose agent's result: captured and admitted as Claude's
  * SubagentStop does (ADR-0129). A Pi result has already ended, so a refused
  * answer is never held open: it is recorded with every defect, and the
- * re-spawn must carry them. A result for a run no longer in decompose takes
- * the phase applier's stale-result path.
+ * re-spawn must carry them. A result for a run no longer in decompose (the
+ * capture's `not-in-decompose`) takes the phase applier's stale-result path.
  */
 export async function applyDecomposePiResult(
-  args: PhaseAgentPiResultArgs & Readonly<{ agentId: string; statePath: string }>,
+  args: PhaseAgentPiResultArgs & Readonly<{ agentId: DecomposeAgentId; statePath: string }>,
 ): Promise<PiResultOutcome> {
-  let phase: Phase;
-  try {
-    phase = args.store.load().current_phase;
-  } catch (error) {
-    const diagnostic = `decompose capture failed: cannot read the TaskGraph: ${describeCause(error)}`;
-    return outcome([`loom(pi): ${diagnostic}`], [diagnostic]);
-  }
-  if (phase !== "decompose") return applyPhaseAgentPiResult(args);
   const candidates = piResultFinalPayloadCandidates(args.result.messages);
   const answer: DecomposeAnswer = candidates.ok
     ? decomposeAnswerOf(candidates.value)
@@ -376,12 +369,11 @@ export async function applyDecomposePiResult(
     statePath: args.statePath,
     agentId: args.agentId,
     answer,
-    handedBack: true,
+    liveness: { kind: "handed-back" },
     now: args.now,
   });
-  return captured.kind === "admitted"
-    ? outcome([`loom(pi): ${captured.message}`])
-    : outcome([`loom(pi): ${captured.message}`], [captured.message]);
+  if (captured.kind === "not-in-decompose") return applyPhaseAgentPiResult(args);
+  return outcome([`loom(pi): ${captured.message}`], captured.kind === "admitted" ? [] : [captured.message]);
 }
 
 type PhaseAgentPiResultArgs = Readonly<{

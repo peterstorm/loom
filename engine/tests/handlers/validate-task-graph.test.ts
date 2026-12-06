@@ -4,8 +4,8 @@ import {
   validateFull as validateFullImplementation,
   fixFull,
   type ValidationResult,
-  type ValidationScope,
 } from "../../src/handlers/helpers/validate-task-graph";
+import { parsedDecomposition } from "../fixtures/decompose-capture";
 import { parseTaskGraph } from "../../src/state-manager";
 import { authoredDistillTaskRefusal } from "../../src/core/distill-task";
 import { DISTILL_AGENT } from "../../src/core/model-profiles";
@@ -46,27 +46,34 @@ function authored(task: Record<string, unknown>): Record<string, unknown> {
     .filter(([key, value]) => value !== undefined && !STORED_ONLY_FIELDS.has(key)));
 }
 
-/** Most tests focus on task validation; supply the persisted lifecycle invariant explicitly. */
-function validateFull(
-  json: Record<string, unknown>,
-  scope: ValidationScope = "state-file",
-): ValidationResult {
-  const input = scope === "state-file"
-    ? { ...PERSISTED_LIFECYCLE, ...json }
-    : {
-        ...json,
-        spec_trace_version: json.spec_trace_version ?? 2,
-        tasks: Array.isArray(json.tasks)
-          ? json.tasks.map((task) => typeof task === "object" && task !== null && !Array.isArray(task)
-            ? authored(task as Record<string, unknown>)
-            : task)
-          : json.tasks,
-      };
-  return validateFullImplementation(input, scope);
+/**
+ * What a test judges: a stored graph (`validateFull`) or an authored decompose
+ * payload (decompose admission's parse, its one judge).
+ */
+type Scope = "state-file" | "decompose-payload";
+
+type Verdict = Readonly<{ ok: true }> | Readonly<{ ok: false; errors: readonly string[] }>;
+
+/** A decompose payload as decompose admission parses it, with every authored answer stated unless the test overrides it. */
+function parseAuthored(json: Record<string, unknown>): Verdict {
+  return parsedDecomposition({
+    ...json,
+    spec_trace_version: json.spec_trace_version ?? 2,
+    tasks: Array.isArray(json.tasks)
+      ? json.tasks.map((task) => typeof task === "object" && task !== null && !Array.isArray(task)
+        ? authored(task as Record<string, unknown>)
+        : task)
+      : json.tasks,
+  });
+}
+
+/** Most tests focus on task validation; a stored graph gets the persisted lifecycle invariant explicitly. */
+function validateFull(json: Record<string, unknown>, scope: Scope = "state-file"): Verdict {
+  return scope === "state-file" ? validateFullImplementation({ ...PERSISTED_LIFECYCLE, ...json }) : parseAuthored(json);
 }
 
 /** Narrowing helper: errors of a failed validation, [] when ok */
-function errorsOf(r: import("../../src/handlers/helpers/validate-task-graph").ValidationResult): readonly string[] {
+function errorsOf(r: Verdict | ValidationResult): readonly string[] {
   return r.ok ? [] : r.errors;
 }
 
@@ -167,7 +174,7 @@ describe("validateFull (pure)", () => {
       spec_file: ".claude/specs/spec.md",
       tasks: [validTask],
     };
-    const result = validateFullImplementation(graph, "state-file");
+    const result = validateFullImplementation(graph);
     expect(errorsOf(result)).toContain("missing current_phase");
     expect(errorsOf(result)).toContain("missing phase_artifacts");
     expect(parseTaskGraph(graph).ok).toBe(false);
@@ -246,17 +253,16 @@ describe("validateFull (pure)", () => {
   });
 
   it("requires authored decompose tasks to state file ownership explicitly", () => {
-    const result = validateFullImplementation({
+    const result = parsedDecomposition({
       spec_trace_version: 2,
       plan_title: "x", plan_file: "x", spec_file: "x",
       tasks: [{
-        ...validTask,
-        status: undefined,
+        ...Object.fromEntries(Object.entries(validTask).filter(([key]) => key !== "status")),
         spec_anchors: [],
         spec_contributions: [],
         verification_policy: REQUIRED_VERIFICATION,
       }],
-    }, "decompose-payload");
+    });
 
     expect(errorsOf(result)).toContain(
       "Task T1: missing required 'file_list' (use [] for an explicit no-artifact task)",
@@ -487,11 +493,11 @@ describe("validateFull (pure)", () => {
 
   it("refuses an omitted answer and an unknown field of an authored Task, naming each (loom#328 B1, B2)", () => {
     const { depends_on: _omitted, ...withoutDependencies } = authored(validTask);
-    const result = validateFullImplementation({
+    const result = parsedDecomposition({
       spec_trace_version: 2,
       plan_title: "x", plan_file: "x", spec_file: "x",
       tasks: [{ ...withoutDependencies, dependson: ["T2"] }],
-    }, "decompose-payload");
+    });
     expect(errorsOf(result)).toEqual(expect.arrayContaining([
       "Task T1: missing required 'depends_on' (use [] when the Task depends on none)",
       expect.stringContaining('Task T1: unknown field "dependson"'),

@@ -9,13 +9,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
-import populate from "../../src/handlers/helpers/populate-task-graph";
+import populate, { createPopulateTaskGraphHandler } from "../../src/handlers/helpers/populate-task-graph";
 import type { TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
-import { captureDecomposition } from "../fixtures/decompose-capture";
+import { admittedCaptureOf, captureDecomposition, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { renderDecomposeRetryBlock } from "../../src/core/decompose-capture";
+import { artifactDigestOfBytes } from "../../src/core/digest";
+import type { JsonValue } from "../../src/core/review-packet";
+import { StateManager } from "../../src/state-manager";
 
 let dirs: string[] = [];
 const originalCwd = process.cwd();
@@ -64,7 +67,7 @@ function repository(files: Readonly<Record<string, string>>, planText = "# Plan\
 const task = (id: string, overrides: Readonly<Record<string, unknown>> = {}) => ({
   id, description: `implement ${id}`, agent: "code-implementer-agent", wave: 1, depends_on: [],
   spec_anchors: [], spec_contributions: [], verification_policy: NO_I6, plan_context: "",
-  file_list: [`src/${id.toLowerCase()}.ts`], judged_paths: [], plan_obligations: [], pinning_waivers: [],
+  file_list: [`src/${id.toLowerCase()}.ts`], ...NO_OBLIGATIONS,
   ...overrides,
 });
 
@@ -110,9 +113,49 @@ describe("populate-task-graph installs only the captured decomposition (loom#328
     const { plan, statePath } = repository({});
     const defects = ["Task T1: missing required 'depends_on' (use [] when the Task depends on none)"] as const;
     const state = JSON.parse(readFileSync(statePath, "utf-8")) as Record<string, unknown>;
-    writeFileSync(statePath, JSON.stringify({ ...state, decompose_capture: { kind: "refused", agentId: "a1", attempt: 3, defects } }));
+    writeFileSync(statePath, JSON.stringify({
+      ...state,
+      decompose_capture: { kind: "refused", agentId: "a1", attempt: 3, defects, planSha256: artifactDigestOfBytes(readFileSync(plan)) },
+    }));
     const result = await populate(payload(plan, [task("T1")]), []);
     expect(messageOf(result)).toContain(renderDecomposeRetryBlock(defects));
+    expect(tasksOf(statePath)).toEqual([]);
+  });
+
+  it("re-populates in execute only from the same captured payload; an edited one leaves the Tasks as they are", async () => {
+    const { plan, statePath } = repository({});
+    const captured = payload(plan, [task("T1")]);
+    captureDecomposition(captured);
+    const first = await populate(captured, []);
+    expect(first.kind, messageOf(first)).toBe("passthrough");
+    const graphAfterFirst = JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph;
+    expect(graphAfterFirst.current_phase).toBe("execute");
+
+    const again = await populate(captured, []);
+    expect(again.kind, messageOf(again)).toBe("passthrough");
+    const installed = tasksOf(statePath);
+    expect(installed.map(({ id }) => id)).toContain("T1");
+
+    const edited = JSON.parse(captured) as { tasks: Array<Record<string, unknown>> };
+    edited.tasks[0] = { ...edited.tasks[0], description: "hand-edited in execute" };
+    expect(messageOf(await populate(JSON.stringify(edited), []))).toContain("not the decompose agent's captured output");
+    expect(tasksOf(statePath)).toEqual(installed);
+  });
+
+  it("judges the capture again under the lock, so one replaced between the read and the write is not populated", async () => {
+    const { plan, statePath } = repository({});
+    const captured = payload(plan, [task("T1")]);
+    captureDecomposition(captured);
+    const replaced = admittedCaptureOf(JSON.parse(payload(plan, [task("T2")])) as JsonValue);
+    const racing = createPopulateTaskGraphHandler(undefined, undefined, (path) => {
+      const store = StateManager.fromPath(path);
+      if (store === null) return null;
+      return {
+        load: () => store.load(),
+        updateAndReturn: (mutate) => store.updateAndReturn((locked) => mutate({ ...locked, decompose_capture: replaced })),
+      };
+    });
+    expect(messageOf(await racing(captured, []))).toContain("not the decompose agent's captured output");
     expect(tasksOf(statePath)).toEqual([]);
   });
 });

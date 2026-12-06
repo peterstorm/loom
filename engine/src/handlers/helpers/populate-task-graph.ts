@@ -16,7 +16,7 @@ import type { HookHandler, HookResult, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
 import { productionModelBindingDeps, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
-import { admitDecomposition, renderAdmissionFailure } from "./decompose-admission";
+import { admitDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
 import { observePopulationAuthority, type CanonicalGitRootObservation, type PopulationAuthority } from "./population-authority";
 import { populationPlanDesignRequirement } from "../../core/plan-design-review";
 import { argumentValue, hasFlag } from "./cli-args";
@@ -34,8 +34,7 @@ import { renderProofBoundaryNotice } from "../../core/proof-boundary-observation
 import { acceptanceObservationProblem } from "../../core/acceptance-contract";
 import { distillPlanNote, isDistillTask } from "../../core/distill-task";
 import type { DecomposeInput } from "../../core/decompose-payload";
-import { decompositionDigest, populationCaptureRefusal } from "../../core/decompose-capture";
-import type { ArtifactDigest } from "../../core/orchestration-contract/identity";
+import { decomposeReplyFrom, populationCaptureRefusal, type DecomposeReply, type DecompositionDigest } from "../../core/decompose-capture";
 import {
   parseAuthoredTaskRoster,
   populateTaskGraph,
@@ -164,41 +163,45 @@ function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, 
 async function populateFromDecompose(
   readPlan: ReadPlan,
   materialize: () => MaterializePinnedEngine,
+  openStore: OpenPopulationStore,
   stdin: string,
   args: string[],
 ): Promise<HookResult> {
   // Resolved at call time (not import time) so env re-pointing is honored.
   const statePath = taskGraphPath();
-  const mgr = StateManager.fromPath(statePath);
-  if (!mgr) return { kind: "error", message: `No task graph at ${statePath}` };
+  const store = openStore(statePath);
+  if (!store) return { kind: "error", message: `No task graph at ${statePath}` };
 
   const parsedArgs = parseArgs(args);
   if (!parsedArgs.ok) return { kind: "error", message: `populate-task-graph: ${parsedArgs.error}` };
 
-  const piped = parseStdinJson(stdin);
+  const piped = parseStdinReply(stdin);
   if (!piped.ok) return piped.result;
-  const existing = loadExistingState(mgr, statePath);
+  const reply = piped.value;
+  const existing = loadExistingState(store, statePath);
   if (!existing.ok) return existing.result;
   // Only the decompose agent's own admitted answer is installed (ADR-0129).
   // Checked first, so a hand-edited payload is refused as that, not by its defects.
-  const digest = decompositionDigest(piped.value);
-  const captureProblem = populationCaptureRefusal(existing.value.decompose_capture, digest);
+  const captureProblem = populationCaptureRefusal(existing.value.decompose_capture, reply.digest);
   if (captureProblem !== null) return { kind: "error", message: `populate-task-graph: ${captureProblem}` };
   const authority = observePopulationAuthority(statePath);
   if (!authority.ok) return { kind: "error", message: authority.error };
+  const bindingDeps = { ...productionModelBindingDeps, readPlan };
+  const plan = observeRecordedPlan(existing.value, readPlan);
+  if (plan.kind === "unavailable") return { kind: "error", message: `Decompose admission unavailable: ${plan.cause}` };
   // Admitted again here, not trusted from the capture: the plan or the
   // repository may have moved since the agent answered.
-  const admission = admitDecomposition(piped.value, {
-    state: existing.value,
+  const admission = admitDecomposition(reply, {
+    plan,
     testFileSuffixes: authority.value.manifest.testFiles.suffixes,
     projectRoot: authority.value.projectRoot,
-    bindingDeps: { ...productionModelBindingDeps, readPlan },
+    bindingDeps,
   });
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
   const prepared = preparePopulation(authority.value, existing.value, admission.decompose, admission.plan, parsedArgs.value);
   if (!prepared.ok) return prepared.result;
   const applied = await applyPopulation(
-    mgr, existing.value, prepared.value.command, admission.plan, digest, prepared.value.runnerHint,
+    store, existing.value, prepared.value.command, admission.plan, reply.digest, prepared.value.runnerHint,
   );
   if (!applied.ok) return applied.result;
   announcePinnedEngine(applied.value.state, materialize);
@@ -224,18 +227,21 @@ type PopulationStep<T> =
 
 const refusal = (message: string): PopulationStep<never> => ({ ok: false, result: { kind: "error", message } });
 
-/** The JSON value stdin carried; the parse error is kept, so the operator sees its position. */
-function parseStdinJson(stdin: string): PopulationStep<unknown> {
+/** The decompose reply stdin carried; a JSON parse error is kept, so the operator sees its position. */
+function parseStdinReply(stdin: string): PopulationStep<DecomposeReply> {
+  let raw: unknown;
   try {
-    return { ok: true, value: JSON.parse(stdin) as unknown };
+    raw = JSON.parse(stdin);
   } catch (e) {
     return refusal(`Invalid JSON on stdin: ${e instanceof Error ? e.message : String(e)}`);
   }
+  const reply = decomposeReplyFrom(raw);
+  return reply.ok ? reply : refusal(`stdin is not JSON data: ${reply.error}`);
 }
 
-function loadExistingState(mgr: StateManager, statePath: string): PopulationStep<TaskGraph> {
+function loadExistingState(store: PopulationStore, statePath: string): PopulationStep<TaskGraph> {
   try {
-    return { ok: true, value: mgr.load() };
+    return { ok: true, value: store.load() };
   } catch (error) {
     return refusal(`Cannot read task graph at ${statePath}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -334,7 +340,7 @@ function populationCommand(
     ...observed,
     planTitle: decompose.plan_title,
     validatedPlanFile: plan.path,
-    ...(decompose.spec_file === undefined ? {} : { authoredSpecFile: decompose.spec_file }),
+    authoredSpecFile: decompose.spec_file,
     force,
     ...(issue === undefined ? {} : { issue }),
     ...(repo === undefined ? {} : { repo }),
@@ -357,11 +363,11 @@ type PopulatedGraph = Extract<TaskGraphPopulationResult, { ok: true }>["value"];
  * before the lock and again of the graph read under it.
  */
 async function applyPopulation(
-  mgr: StateManager,
+  store: PopulationStore,
   existingState: TaskGraph,
   command: TaskGraphPopulationCommand,
   plan: ParsedPlan,
-  digest: ArtifactDigest,
+  digest: DecompositionDigest,
   runnerHint: () => string | null,
 ): Promise<PopulationStep<PopulatedGraph>> {
   const populate = (existing: TaskGraph): LockedPopulation => {
@@ -384,7 +390,7 @@ async function applyPopulation(
 
   let applied: LockedPopulation;
   try {
-    applied = await mgr.updateAndReturn<LockedPopulation>((existing) => {
+    applied = await store.updateAndReturn<LockedPopulation>((existing) => {
       const transition = populate(existing);
       return transition.ok
         ? { state: transition.value.state, value: transition }
@@ -421,15 +427,26 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
   };
 }
 
+/** The TaskGraph store population reads before the lock and writes under it. */
+export type PopulationStore = Readonly<{
+  load(): TaskGraph;
+  updateAndReturn<T>(mutate: (state: TaskGraph) => Readonly<{ state: TaskGraph; value: T }>): Promise<T>;
+}>;
+
+/** Opens the store at a TaskGraph path, or null when there is no graph there. */
+export type OpenPopulationStore = (statePath: string) => PopulationStore | null;
+
 /**
- * The populate helper over `readPlan`, the one read it makes of the plan, and
- * `materialize`, the engine store write it makes; production reads the file
- * and materializes the running package.
+ * The populate helper over `readPlan`, the one read it makes of the plan,
+ * `materialize`, the engine store write it makes, and `openStore`, the
+ * TaskGraph it reads and writes under the lock; production reads the file,
+ * materializes the running package and opens the StateManager.
  */
 export const createPopulateTaskGraphHandler = (
   readPlan: ReadPlan = productionModelBindingDeps.readPlan,
   materialize: () => MaterializePinnedEngine = () => materializeRunningEngine(runningEngineIdentity().packageRoot),
+  openStore: OpenPopulationStore = (statePath) => StateManager.fromPath(statePath),
 ): HookHandler =>
-  (stdin, args) => populateFromDecompose(readPlan, materialize, stdin, args);
+  (stdin, args) => populateFromDecompose(readPlan, materialize, openStore, stdin, args);
 
 export default createPopulateTaskGraphHandler();

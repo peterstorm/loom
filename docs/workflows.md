@@ -118,7 +118,7 @@ It is a gate, not a phase: `current_phase` does not change. Skip it with `--skip
 - one ADR Task per plan `AD-N`, the pipeline codegen Task and one Task per pipeline node;
 - for each declared file a test references, one of those tests in the same Task or an earlier Wave, or a typed `pinning_waivers` pair.
 
-An admitted reply is recorded by digest as the TaskGraph's `decompose_capture`. A refused one is sent back to the agent with every defect; once the agent cannot answer again, the re-spawn must carry that list verbatim. Nothing is defaulted or repaired: `--fix` is refused for a decompose payload.
+An admitted reply is recorded by digest as the TaskGraph's `decompose_capture`. A refused one is sent back to the agent with every defect; once the agent cannot answer again, the re-spawn must carry that list verbatim, for as long as the run's plan is the one the refusal judged. Nothing is defaulted or repaired: `--fix` is refused for a decompose payload. `validate-task-graph --decompose-payload` runs the same admission read-only and prints the digest the stop captures.
 
 The user approves the Tasks and Waves. Loom opens a GitHub Issue and `populate-task-graph` installs the graph and moves the phase to `execute` in one write. It installs only the captured reply, and runs the same admission again first. Nothing else can enter `execute`. A decompose agent with no usable output, or a plan rejected at approval, leaves the run in `decompose`, ready for a re-spawn.
 

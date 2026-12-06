@@ -16,7 +16,7 @@ import populateHandler, {
   observeEngineRevision,
   resolvedSpecFile,
 } from "../../src/handlers/helpers/populate-task-graph";
-import { captureDecomposition, capturing } from "../fixtures/decompose-capture";
+import { captureDecomposition, capturing, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
 import type { Task, TaskGraph } from "../../src/types";
 import { isDistillTask } from "../../src/core/distill-task";
 import { deriveWaveCompletionSuiteReadiness } from "../../src/core/wave-completion-suite-readiness";
@@ -43,7 +43,13 @@ import { preI6DefaultVerificationManifest } from "../../src/core/verification-ma
  * The handler as these tests drive it: each payload is first recorded as the
  * decompose agent's admitted capture (ADR-0129), so population still runs the
  * real admission and digest binding on it. The capture binding itself is
- * pinned in "populate-task-graph — installs only the captured decomposition".
+ * pinned in populate-task-graph-admission.test.ts ("populate-task-graph
+ * installs only the captured decomposition"). Recording the capture needs a
+ * readable TaskGraph, so a test of a graph that cannot be read drives
+ * `populateHandler` itself. A test that snapshots the graph's bytes before
+ * population calls `captureDecomposition` first, only so the snapshot already
+ * holds the capture this wrapper would otherwise write; the binding under
+ * test is the same either way.
  */
 const populate = capturing(populateHandler);
 const createPopulateTaskGraphHandler = (...args: Parameters<typeof createUncapturedHandler>) =>
@@ -191,7 +197,7 @@ function decomposePayloadText(planFile: string, specFile: string): string {
     plan_title: "t",
     spec_file: specFile,
     plan_file: planFile,
-    tasks: [{ id: "T9", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", file_list: ["src/other.ts"], judged_paths: [], plan_obligations: [], pinning_waivers: [] }],
+    tasks: [{ id: "T9", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", file_list: ["src/other.ts"], ...NO_OBLIGATIONS, }],
   });
 }
 
@@ -201,7 +207,7 @@ describe("populate-task-graph — state authority diagnostics", () => {
     const plan = modelFreePlan(dir);
     process.env.LOOM_STATE_PATH = dir;
 
-    const result = await populate(decomposeJson(plan), []);
+    const result = await populateHandler(decomposeJson(plan), []);
 
     expect(result.kind).toBe("error");
     if (result.kind === "error") {
@@ -673,7 +679,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
       plan_file: plan,
       tasks: [{
         id: "T9", description: "impl", agent: "code-implementer-agent", wave: 1,
-        depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: REQUIRED_VERIFICATION, plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [], file_list: ["src/other.ts", "src/other.test.ts"],
+        depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: REQUIRED_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/other.ts", "src/other.test.ts"],
         // Forged execution state — must never reach the persisted graph.
         status: "completed",
         review_status: "passed",
@@ -824,12 +830,12 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
             {
               id: "T1", description: "partial", agent: "code-implementer-agent", wave: 1,
               depends_on: [], spec_anchors: [], spec_contributions: [anchor], verification_policy: NO_I6_VERIFICATION,
-              plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [], file_list: ["src/partial.ts"],
+              plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/partial.ts"],
             },
             {
               id: "T2", description: "complete", agent: "code-implementer-agent", wave: 1,
               depends_on: [], spec_anchors: [anchor], spec_contributions: [], verification_policy: NO_I6_VERIFICATION,
-              plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [], file_list: ["src/complete.ts"],
+              plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/complete.ts"],
             },
             ...ownerOfRemaining(CANONICAL_SPEC, [anchor]),
           ],
@@ -997,7 +1003,7 @@ describe("populate-task-graph — asks the plan design gate on first population 
       expect(stateBytes(statePath)).toBe(before);
     });
 
-    it("reports a plan the read could not return, as the binding check names it", async () => {
+    it("reports a recorded plan the read could not return as the engine's failure, naming the plan", async () => {
       const dir = tempDir();
       const plan = modelFreePlan(dir);
       writeState(dir, plan, [], { current_phase: "decompose" });
@@ -1005,8 +1011,7 @@ describe("populate-task-graph — asks the plan design gate on first population 
 
       expect(await unreadable(decomposeJson(plan), [])).toEqual({
         kind: "error",
-        message: "Decompose admission unavailable: " +
-          `cannot read plan_file '${plan}': EACCES: permission denied — executable-model bindings cannot be verified (fix the path or run from the repo root)`,
+        message: `Decompose admission unavailable: cannot read the run's plan '${plan}': EACCES: permission denied`,
       });
     });
   });
@@ -1054,7 +1059,7 @@ describe("populate-task-graph — engine-derived Requirement content hashes", ()
       tasks: [{
         id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [],
         spec_anchors: [...anchors], spec_contributions: [],
-        verification_policy: NO_I6_VERIFICATION, plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [], file_list: ["src/a.ts"],
+        verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/a.ts"],
       }, ...(spec === null ? [] : ownerOfRemaining(spec, anchors))],
     });
     return { result: await populate(decompose, []), statePath };
@@ -1126,7 +1131,7 @@ describe("populate-task-graph — engine-derived Requirement content hashes", ()
       tasks: [{
         id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [],
         spec_anchors: ["FR-001"], spec_contributions: [], spec_anchor_hashes: { "FR-001": forged },
-        verification_policy: NO_I6_VERIFICATION, plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [], file_list: ["src/a.ts"],
+        verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/a.ts"],
       }, ...ownerOfRemaining(canonicalSpec, ["FR-001"])],
     }), []);
     expect(result.kind).toBe("error");
@@ -1187,7 +1192,7 @@ describe("populate-task-graph — one spec_file precedence", () => {
       tasks: [{
         id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [],
         spec_anchors: ["FR-001", "AS-001"], spec_contributions: [],
-        verification_policy: NO_I6_VERIFICATION, plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [], file_list: ["src/a.ts"],
+        verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS, file_list: ["src/a.ts"],
       }],
     });
 
@@ -1243,12 +1248,12 @@ describe("populate-task-graph — Acceptance Contracts", () => {
     tasks: [
       {
         id: "T1", description: "contract", agent: "code-implementer-agent", wave: 1, depends_on: [],
-        spec_anchors: [], spec_contributions: ["AS-001"], verification_policy: NO_I6_VERIFICATION, plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [],
+        spec_anchors: [], spec_contributions: ["AS-001"], verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS,
         file_list: ["src/payload-contract.ts", "tests/payload.acceptance.test.ts", "src/payload.ts"],
       },
       {
         id: "T2", description: "turn it green", agent: "code-implementer-agent", wave: 2, depends_on: ["T1"],
-        spec_anchors: ["AS-001"], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [],
+        spec_anchors: ["AS-001"], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS,
         file_list: ["src/payload-impl.ts"],
       },
       ...ownerOfRemaining(CANONICAL_SPEC, ["AS-001"]).map((owner) => ({ ...owner, wave: 2 })),
@@ -1381,7 +1386,7 @@ describe("populate-task-graph — owned Invariants reach population", () => {
     plan_file: planFile,
     tasks: [{
       id: "T1", description: "fees", agent: "code-implementer-agent", wave: 1, depends_on: [],
-      spec_anchors: [], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [],
+      spec_anchors: [], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS,
       file_list: ["src/fees.ts", "tests/fees.matrix.test.ts"],
     }, ...ownerOfRemaining(CANONICAL_SPEC, [])],
   });
@@ -1434,7 +1439,7 @@ describe("population refusal carries the runner to declare (loom#198, Cause 3)",
   });
   const implTask = (overrides: Readonly<Record<string, unknown>>) => ({
     id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [],
-    spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: REQUIRED_VERIFICATION, plan_context: "", judged_paths: [], plan_obligations: [], pinning_waivers: [],
+    spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: REQUIRED_VERIFICATION, plan_context: "", ...NO_OBLIGATIONS,
     file_list: ["src/a.ts", "src/a.test.ts"], ...overrides,
   });
   function repository(packageJson: unknown): string {

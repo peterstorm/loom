@@ -75,11 +75,11 @@ The transition that replaces a TaskGraph's Tasks with the roster decompose autho
 _Avoid_: Populate hook policy, task merge, graph initializer
 
 **Decompose Admission**:
-The one judgement of a decompose agent's reply, run when the agent stops and again at **TaskGraph Population**: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Pinning Test** in scope. It names every defect at once and never fills, strips or repairs (ADR-0129).
+The one judgement of a decompose agent's reply, run when the agent stops, again at **TaskGraph Population**, and read-only by `validate-task-graph --decompose-payload`: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Pinning Test** in scope. It judges the run's recorded plan, names every defect at once and never fills, strips or repairs. A recorded plan or a repository it cannot read makes it unavailable, the engine's failure rather than a defect (ADR-0129).
 _Avoid_: Validation (bare), fix-up, normalization
 
 **Decompose Capture**:
-The TaskGraph's record of the decompose agent's last stop (`decompose_capture`): an admitted reply's digest, or a refused reply's defects. Population installs only a payload whose digest is the admitted one; while it is refused, a decompose-agent spawn must carry its retry block verbatim.
+The TaskGraph's record of the decompose agent's last stop (`decompose_capture`): an admitted reply's digest, or a refused reply's defects with the digest of the plan they judged. Population installs only a payload whose digest is the admitted one; while it is refused and the run's plan is unchanged, a decompose-agent spawn must carry its retry block verbatim.
 _Avoid_: Cached output, saved payload
 
 **Plan Obligation**:

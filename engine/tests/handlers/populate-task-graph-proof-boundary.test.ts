@@ -7,7 +7,7 @@ import { git, write } from "../fixtures/git-repository";
 import type { TaskGraph } from "../../src/types";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
-import { captureDecomposition, capturing } from "../fixtures/decompose-capture";
+import { captureDecomposition, capturing, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
 
 /**
  * Population's proof boundary: an absent boundary is reported in the
@@ -87,7 +87,7 @@ const decompose = (planFile: string): string => JSON.stringify({
     // reaches the proof boundary under test (loom#198, Cause 3).
     spec_anchors: ["FR-001", "FR-002", "AS-001", "AS-002"], spec_contributions: [],
     verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
-    plan_context: "", file_list: ["src/other.ts"], judged_paths: [], plan_obligations: [], pinning_waivers: [],
+    plan_context: "", file_list: ["src/other.ts"], ...NO_OBLIGATIONS,
   }],
 });
 

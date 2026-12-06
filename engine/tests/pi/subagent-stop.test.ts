@@ -12,8 +12,12 @@ import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { engineRevisionOf } from "../../src/core/engine-revision-pin";
 import { checkoutMoveBetween, type BatchDispatchRefusal, type RefusedSlots } from "../../src/core/checkout-move";
 import { join } from "node:path";
-import { rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { singleTaskPayload } from "../fixtures/decompose-capture";
+import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import type { TaskGraph } from "../../src/types";
 import {
   inertEmissionLaunchBridge,
   parentSessionsHoldingActive,
@@ -27,7 +31,7 @@ import { createTrustedReviewWitnesses } from "../../../pi/trusted-review-witness
 import { piDurableClaimReleasePorts } from "../../../pi/spawn-claim-shell";
 import { agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
 
-const ENV_KEYS = ["LOOM_SUBAGENT_DIR", "LOOM_ORCHESTRATION_RUNS_ROOT", "LOOM_ORCHESTRATION_RUN_DIR"] as const;
+const ENV_KEYS = ["LOOM_SUBAGENT_DIR", "LOOM_ORCHESTRATION_RUNS_ROOT", "LOOM_ORCHESTRATION_RUN_DIR", "LOOM_STATE_PATH", "CLAUDE_PROJECT_DIR"] as const;
 let root: string;
 let previous: ReadonlyArray<readonly [string, string | undefined]>;
 
@@ -221,5 +225,80 @@ describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#22
     // The refused slot is neither reconciled as missing nor rejected.
     expect(text).not.toContain("absent or unusable");
     expect(text).not.toContain("missing or mismatched");
+  });
+});
+
+describe("dispatchPiSubagentStop — the decompose agent's result is captured, under its own agent id (ADR-0129, loom#328 B11)", () => {
+  /**
+   * A Git repository whose local TaskGraph is in `phase` over a model-free
+   * plan; dispatch one `agent` result answering the admissible payload under
+   * `callId`. Returns the response, the stderr and the graph after.
+   */
+  const dispatchOne = async (agent: string, callId: string, phase: TaskGraph["current_phase"] = "decompose") => {
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    process.env.CLAUDE_PROJECT_DIR = root;
+    const plan = join(root, "plan.md");
+    writeFileSync(plan, "# Plan\n\nNo models.\n");
+    const statePath = join(root, ".claude", "state", "active_task_graph.json");
+    mkdirSync(join(root, ".claude", "state"), { recursive: true });
+    const graph: TaskGraph = {
+      current_phase: phase, verification_manifest: preI6DefaultVerificationManifest(), phase_artifacts: {}, skipped_phases: [],
+      spec_file: null, plan_file: plan, tasks: [], wave_gates: {},
+    };
+    writeFileSync(statePath, JSON.stringify(graph));
+    process.env.LOOM_STATE_PATH = statePath;
+    const ports: PiSubagentStopPorts = {
+      parentSessions: createPiParentSessions(),
+      emissionLaunchBridge: inertEmissionLaunchBridge,
+      reviewWitnesses: createTrustedReviewWitnesses(),
+      durableClaimReleases: piDurableClaimReleasePorts,
+    };
+    const answer = JSON.stringify(singleTaskPayload(plan));
+    const stderr: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    try {
+      const response = await dispatchPiSubagentStop(
+        {
+          toolName: "subagent",
+          toolCallId: callId,
+          input: {},
+          content: [],
+          details: {
+            mode: "single",
+            results: [{ agent, task: "Decompose the plan.", exitCode: 0, messages: [{ role: "assistant", content: [{ type: "text", text: answer }] }] }],
+          },
+          isError: false,
+        } as unknown as ToolResultEvent,
+        { sessionManager: { getSessionId: () => owner } },
+        ports,
+      );
+      return { response, stderr: stderr.join(""), after: JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph };
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  it("routes the decompose agent to capture, under the spawning call's id and its place in the batch", async () => {
+    const { response, after } = await dispatchOne("decompose-agent", "call-decompose-7");
+    expect(JSON.stringify(response ?? null)).not.toContain("decompose capture failed");
+    expect(after.current_phase).toBe("decompose");
+    expect(after.decompose_capture).toMatchObject({ kind: "admitted", agentId: "pi:call-decompose-7:0", attempt: 1 });
+    expect(after.decompose_capture?.agentId).toMatch(/^pi:.+:\d+$/u);
+  });
+
+  it("leaves decompose_capture untouched when another phase agent's result settles", async () => {
+    const { after } = await dispatchOne("architecture-agent", "call-architecture-1", "architecture");
+    expect(after.decompose_capture).toBeUndefined();
+  });
+
+  it("refuses by name a decompose result with no tool call id, capturing nothing", async () => {
+    const { response, after } = await dispatchOne("decompose-agent", "  ");
+    expect(JSON.stringify(response)).toContain(
+      "decompose capture failed: Pi result 1 carries no tool call id (\\\"  \\\"), so its answer cannot be attributed to one decompose agent",
+    );
+    expect(after.decompose_capture).toBeUndefined();
   });
 });

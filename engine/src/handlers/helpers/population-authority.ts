@@ -19,7 +19,7 @@ import {
 import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { runGit } from "../../utils/git-execution-policy";
 
-export type PreparedManifest =
+type PreparedManifest =
   | Readonly<{ ok: true; value: I6EraVerificationManifest }>
   | Readonly<{ ok: false; error: string }>;
 
@@ -108,7 +108,7 @@ function gitFailureCause(error: unknown): string {
   return facts.join(": ") || "unknown git failure";
 }
 
-export function canonicalGitRoot(): CanonicalGitRootObservation {
+function canonicalGitRoot(): CanonicalGitRootObservation {
   const candidate = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
   try {
     const output = runGit(["rev-parse", "--show-toplevel"], { output: "text", cwd: candidate }).trim();
@@ -145,14 +145,10 @@ function resolveManifestProjectRoot(
       };
 }
 
-export function prepareVerificationManifest(
-  statePath: string,
-  repositoryRoot: CanonicalGitRootObservation,
-): PreparedManifest {
-  const projectRoot = resolveManifestProjectRoot(statePath, repositoryRoot);
-  if (!projectRoot.ok) return projectRoot;
-  const manifestDirectory = join(projectRoot.value, dirname(VERIFICATION_MANIFEST_SOURCE_PATH));
-  const manifestPath = join(projectRoot.value, VERIFICATION_MANIFEST_SOURCE_PATH);
+/** The frozen verification manifest under the resolved project root, or the engine default when none is installed. */
+function prepareVerificationManifest(projectRoot: string): PreparedManifest {
+  const manifestDirectory = join(projectRoot, dirname(VERIFICATION_MANIFEST_SOURCE_PATH));
+  const manifestPath = join(projectRoot, VERIFICATION_MANIFEST_SOURCE_PATH);
   const directoryProblem = inspectManifestDirectory(manifestDirectory);
   if (directoryProblem?.kind === "default") return { ok: true, value: directoryProblem.value };
   if (directoryProblem?.kind === "error") return { ok: false, error: directoryProblem.error };
@@ -182,7 +178,7 @@ export function observePopulationAuthority(statePath: string): PopulationAuthori
   const repositoryRoot = canonicalGitRoot();
   const projectRoot = resolveManifestProjectRoot(statePath, repositoryRoot);
   if (!projectRoot.ok) return { ok: false, error: `Verification manifest authority unavailable: ${projectRoot.error}` };
-  const manifest = prepareVerificationManifest(statePath, repositoryRoot);
+  const manifest = prepareVerificationManifest(projectRoot.value);
   return manifest.ok
     ? { ok: true, value: Object.freeze({ repositoryRoot, projectRoot: projectRoot.value, manifest: manifest.value }) }
     : { ok: false, error: `Verification manifest authority unavailable: ${manifest.error}` };

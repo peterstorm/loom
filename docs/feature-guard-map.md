@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 691 src files / ~188.7k lines TS; `engine/tests/` holds 1072 TS files / ~295.1k lines (fixtures and helpers included), of which 930 test files are executed (906 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 693 src files / ~189.1k lines TS; `engine/tests/` holds 1074 TS files / ~295.8k lines (fixtures and helpers included), of which 932 test files are executed (908 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.7k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1005,15 +1005,18 @@ input. Proven non-empty lists (`nonEmptyOf`) replace every `as NonEmpty` cast.
 **Decompose Admission (ADR-0129, loom#328, loom#300).** The decompose payload is admitted
 where it is produced: the decompose agent's stop (Claude `advance-phase` → `decompose-capture-stop`;
 Pi `applyDecomposePiResult`) runs `admitDecomposition` and records the outcome as the TaskGraph's
-`decompose_capture`. Every field of every Task is required and no other is admitted
-(`DECOMPOSE_TASK_FIELDS`); a verification waiver must agree with each path's class; every plan
-`AD-N` needs its ADR Task and every pipeline node its Task (`plan-obligations.ts`); each declared
-file a test references travels with one of those tests or a typed waiver (`pinning-tests.ts` over
-the shell's `pinning-test-scan`). A refused reply blocks a live Claude agent with every defect
-(dispatch returns the block before cleanup); a settled refusal must reach the re-spawn verbatim.
+`decompose_capture`. Admission parses the reply once, observes the run's recorded plan and the
+pinning scan in the shell, and decides in the pure `decompose-admission.ts`. Every field of every
+Task is required and no other is admitted (`DECOMPOSE_TASK_FIELDS`); a verification waiver must
+agree with each path's class; every plan `AD-N` needs its ADR Task and every pipeline node its Task
+(`plan-obligations.ts`); each declared file a test references travels with one of those tests or a
+typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). A refused reply blocks a
+live Claude agent with every defect (dispatch returns the block before cleanup); a settled refusal,
+bound to the digest of the plan it judged, must reach the re-spawn verbatim while that plan stands.
 `populate-task-graph` installs only a payload whose digest is the admitted capture, re-checks it
-under the lock, and refuses `--fix`. *Why:* the engine never answers for the agent: no
-default, no stripped key, no repair, no stderr-only warning.
+under the lock, and refuses `--fix`; `validate-task-graph --decompose-payload` runs the same
+admission read-only and prints the capture digest. *Why:* the engine never answers for the agent:
+no default, no stripped key, no repair, no stderr-only warning.
 
 ### 4.17 Active-run mutation surfaces (the #212–#222 campaign)
 
@@ -1164,8 +1167,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **930 executed test files / ~295.1k lines** — 906 under `engine/tests/` (1072 TS files there
-  including fixtures and helpers; core 366 test files, handlers 208, pi 57,
+- **932 executed test files / ~295.8k lines** — 908 under `engine/tests/` (1074 TS files there
+  including fixtures and helpers; core 366 test files, handlers 209, pi 57,
   linter 47, orchestration 41, utils 35, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1478,7 +1481,8 @@ context-packets.ts — immutable, byte-aware context packets ·
 contract-revision.ts — the one operator path that changes a frozen contract ·
 contract-status.ts/-types.ts — CT-1 status view of contracts in a TaskGraph ·
 contract-surface-section.ts — contract-surface lens of a Contract Task's wave review (ADR-0069) ·
-decompose-capture.ts — the decompose stop's decision, the capture record and its digest binding (ADR-0129) ·
+decompose-admission.ts — the pure decision of decompose admission over the shell's observations (ADR-0129) ·
+decompose-capture.ts — the decompose stop's decision, the capture record, its digest and plan binding (ADR-0129) ·
 decompose-payload.ts — the agent-authored JSON populate-task-graph reads: exact Task fields, every one answered ·
 defect-family-accounting.ts — pure defect-family accounting kernel ·
 digest.ts — SHA-256 over bytes as the branded ArtifactDigest ·
@@ -1546,6 +1550,7 @@ review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/
 review-request-marker.ts — `LOOM_REVIEW_REQUEST: <request-id>`: its one writer and reader (lint rule inv-12), its licence and the emission projection (ADR-0119) ·
 review-subject.ts — the Subject Digest of a Wave review and its seal on an acceptance (ADR-0091) ·
 reviewer-contract.ts — reviewer wire definitions only: no issuance, Findings behavior, or shell authority ·
+roster-waves.ts — the Wave rules a stored graph and a decompose roster share: no Wave gap, ADR Tasks last ·
 rules-gate.ts — the shared rules-gate decision core ·
 route-reachability.ts — the fail-closed gate before a Pi parent spawns children on a route ·
 run-inspection.ts — what a run's own files say about it ·

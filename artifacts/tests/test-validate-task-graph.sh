@@ -225,11 +225,10 @@ GOOD_DECOMPOSE='{
   ]
 }'
 # populate-task-graph installs only the decompose agent's admitted capture
-# (ADR-0129): the State Files below record GOOD_DECOMPOSE's digest, the SHA-256
-# of its canonical JSON (keys sorted, no whitespace), as its decompose agent's
-# stop would have.
-GOOD_DECOMPOSE_DIGEST=$(printf '%s' "$GOOD_DECOMPOSE" | jq -S -c . | tr -d '\n' | sha256sum | cut -d' ' -f1)
-GOOD_CAPTURE="{\"kind\": \"admitted\", \"payloadSha256\": \"$GOOD_DECOMPOSE_DIGEST\", \"agentId\": \"smoke-decompose\", \"attempt\": 1}"
+# (ADR-0129). The State Files below record GOOD_DECOMPOSE's digest as its
+# decompose agent's stop would have; `validate-task-graph --decompose-payload`
+# admits the payload against the decompose-phase graph and prints that digest,
+# so this script never computes it itself.
 # Population refuses an unprovable roster (loom#198, Cause 3): T1 completes
 # every Requirement the spec below defines, and waives new tests, so these
 # layout cases need no engine runner and no test file.
@@ -270,16 +269,24 @@ SPEC
 # Reset state (may be chmod 444 after previous write)
 chmod 644 "$PTEST_DIR/.claude/state/active_task_graph.json" 2>/dev/null || true
 rm -rf "$PTEST_DIR/.claude/state/.task_graph.lock" 2>/dev/null || true
-cat > "$PTEST_DIR/.claude/state/active_task_graph.json" << EOF
-{
+DECOMPOSE_STATE='{
   "current_phase": "decompose",
   "phase_artifacts": {},
   "skipped_phases": [],
   "spec_file": null,
-  "plan_file": null,
-  "decompose_capture": $GOOD_CAPTURE
-}
-EOF
+  "plan_file": null
+}'
+printf '%s\n' "$DECOMPOSE_STATE" > "$PTEST_DIR/.claude/state/active_task_graph.json"
+
+GOOD_DECOMPOSE_DIGEST=$(cd "$PTEST_DIR" && echo "$GOOD_DECOMPOSE" | env -u PI_CODING_AGENT -u PI_CODING_AGENT_DIR -u CLAUDE_PROJECT_DIR bun "$CLI" helper validate-task-graph --decompose-payload 2>/dev/null)
+if [[ "$GOOD_DECOMPOSE_DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
+  pass "validate-task-graph --decompose-payload admits the payload and prints its capture digest"
+else
+  fail "validate-task-graph --decompose-payload admits the payload and prints its capture digest" "64 hex digits" "$GOOD_DECOMPOSE_DIGEST"
+fi
+GOOD_CAPTURE="{\"kind\": \"admitted\", \"payloadSha256\": \"$GOOD_DECOMPOSE_DIGEST\", \"agentId\": \"smoke-decompose\", \"attempt\": 1}"
+printf '%s\n' "$DECOMPOSE_STATE" | jq --argjson capture "$GOOD_CAPTURE" '. + {decompose_capture: $capture}' \
+  > "$PTEST_DIR/.claude/state/active_task_graph.json"
 
 if (cd "$PTEST_DIR" && echo "$GOOD_DECOMPOSE" | env -u PI_CODING_AGENT -u PI_CODING_AGENT_DIR -u CLAUDE_PROJECT_DIR bun "$CLI" helper populate-task-graph >/dev/null 2>&1); then
   pass "populate accepts valid decompose JSON in a non-Git Claude canonical layout"

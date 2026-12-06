@@ -1,12 +1,13 @@
 /**
  * The decompose payload: the agent-authored JSON a decomposition answers with,
- * parsed in the two steps its callers need.
+ * parsed once, in the two steps its callers need.
  *
  * `parseDecomposeEnvelope` admits the raw JSON value as a record with only the
  * decompose-contract fields and at least one Task. `parseDecomposeInput` then
- * reads each Task against the exact Task field set (`DECOMPOSE_TASK_FIELDS`)
- * and returns every defect of every Task, so a refusal can name them all to
- * the decompose agent's retry.
+ * reads the top-level fields and each Task against the exact Task field set
+ * (`DECOMPOSE_TASK_FIELDS`), runs the roster rules its caller supplies over
+ * the Tasks that parsed, and returns every defect together, so a refusal can
+ * name them all to the decompose agent's retry.
  *
  * A Task is admitted only when it answers every field (ADR-0129, loom#328):
  *
@@ -22,6 +23,9 @@
  *   of the Task that answers the plan's pipeline codegen; anything else is a
  *   source or test file the waiver would let settle untested.
  *
+ * A failed parse always names at least one defect: its errors are
+ * `NonEmpty`, so no caller handles a refusal that says nothing.
+ *
  * Pure module: no I/O, no clock, no randomness.
  */
 
@@ -29,6 +33,7 @@ import { KNOWN_AGENTS } from "./agent-catalog-projections";
 import { isProtectedVerificationPath } from "./completion-suite";
 import { authoredDistillTaskRefusal, taskRolePolicy } from "./distill-task";
 import { parseJudgedPaths } from "./judged-paths";
+import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 import { answerRoleErrors, parsePlanObligationRefs, type PlanObligationRef } from "./plan-obligations";
 import { parsePinningWaivers, type PinningWaiver } from "./pinning-tests";
 import { isRecord } from "./plain-record";
@@ -44,10 +49,38 @@ import {
 
 export type DecomposeParse<T> =
   | Readonly<{ ok: true; value: T }>
-  | Readonly<{ ok: false; errors: readonly string[] }>;
+  | Readonly<{ ok: false; errors: NonEmpty<string> }>;
 
 const parsed = <T>(value: T): DecomposeParse<T> => ({ ok: true, value });
-const refused = (...errors: readonly string[]): DecomposeParse<never> => ({ ok: false, errors: Object.freeze([...errors]) });
+const refused = (first: string, ...rest: readonly string[]): DecomposeParse<never> => ({ ok: false, errors: nonEmptyOf(first, ...rest) });
+
+/**
+ * A refusal carrying a borrowed parser's errors (one whose failure arm does
+ * not prove it named a defect), or, when it named none, `fieldDefect`: the
+ * field that parser judged invalid, so the refusal is never silent.
+ */
+const refusedWith = (errors: readonly string[], fieldDefect: string): DecomposeParse<never> =>
+  ({ ok: false, errors: nonEmpty(errors) ?? nonEmptyOf(fieldDefect) });
+
+const errorsOf = (result: DecomposeParse<unknown>): readonly string[] => (result.ok ? [] : result.errors);
+
+type ParsedValues<Fields> = { readonly [Field in keyof Fields]: Fields[Field] extends DecomposeParse<infer T> ? T : never };
+
+/**
+ * Every field's value when each one parsed and the cross-field rules name no
+ * defect; otherwise every defect: `before`, then each field's in field order,
+ * then `after`. The one place a parse lists its fields.
+ */
+function allParsed<Fields extends Readonly<Record<string, DecomposeParse<unknown>>>>(
+  fields: Fields,
+  { before = [], after = [] }: Readonly<{ before?: readonly string[]; after?: readonly string[] }> = {},
+): DecomposeParse<ParsedValues<Fields>> {
+  const defects = nonEmpty([...before, ...Object.values(fields).flatMap(errorsOf), ...after]);
+  if (defects !== null) return { ok: false, errors: defects };
+  const values = Object.fromEntries(Object.entries(fields).map(([field, result]) => [field, result.ok ? result.value : undefined]));
+  // Every entry is ok here (none named a defect), so each value is its field's parsed value.
+  return parsed(values as ParsedValues<Fields>);
+}
 
 /** The fields the decompose contract admits at the top level. */
 export const DECOMPOSE_FIELDS: readonly string[] = Object.freeze([
@@ -96,36 +129,48 @@ export type DecomposeTask = AuthoredTask & Readonly<{
 /** The typed decompose input: what TaskGraph Population reads of an admitted payload. */
 export type DecomposeInput = Readonly<{
   plan_title: string;
-  plan_file?: string;
-  spec_file?: string;
+  plan_file: string;
+  spec_file: string;
   tasks: readonly [DecomposeTask, ...DecomposeTask[]];
 }>;
 
 /** What classifying a declared path needs: the test-file suffixes in force. */
 export type DecomposeParseContext = Readonly<{ testFileSuffixes: readonly string[] }>;
 
+/**
+ * The rules over the whole authored roster (duplicate ids, dependencies, the
+ * Spec Trace, Judged Paths, coupled sets, Waves), given the envelope and the
+ * Tasks that parsed, so a defect of one Task never hides a roster defect.
+ */
+export type DecomposeRosterRules = (envelope: DecomposeEnvelope, tasks: readonly DecomposeTask[]) => readonly string[];
+
 const hasTasks = (record: Readonly<Record<string, unknown>>): record is DecomposeEnvelope =>
   Array.isArray(record.tasks) && record.tasks.length > 0;
 
-/** Admit a JSON value as a decompose payload: an object, contract fields only, at least one Task. */
+/**
+ * Admit a JSON value as a decompose payload's envelope: an object holding at
+ * least one Task. Its fields, the top-level ones included, are read by
+ * `parseDecomposeInput`, which names every defect together.
+ */
 export function parseDecomposeEnvelope(raw: unknown): DecomposeParse<DecomposeEnvelope> {
   if (!isRecord(raw)) return refused("Decompose JSON must be an object");
-  const surplusFields = Object.keys(raw).filter((field) => !DECOMPOSE_FIELDS.includes(field)).sort();
-  if (surplusFields.length > 0) {
-    return refused(`Decompose JSON contains unsupported field(s): ${surplusFields.join(", ")}`);
-  }
   return hasTasks(raw) ? parsed(raw) : refused("No tasks in decompose JSON");
 }
 
-const isStringArray = (value: unknown): value is readonly string[] =>
-  Array.isArray(value as unknown) && (value as readonly unknown[]).every((entry) => typeof entry === "string");
+/** The top-level fields the decompose contract does not admit, as one defect, or none. */
+function surplusFieldErrors(envelope: DecomposeEnvelope): readonly string[] {
+  const surplus = Object.keys(envelope).filter((field) => !DECOMPOSE_FIELDS.includes(field)).sort();
+  return surplus.length === 0 ? [] : [`Decompose JSON contains unsupported field(s): ${surplus.join(", ")}`];
+}
 
-/** An optional top-level string field: absent, or the string it is. */
-function optionalString(record: Readonly<Record<string, unknown>>, field: string): DecomposeParse<string | undefined> {
+const isStringArray = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && (value as readonly unknown[]).every((entry) => typeof entry === "string");
+
+/** A required top-level string: a non-empty string, as the stored graph's validator words it. */
+function requiredTopString(record: Readonly<Record<string, unknown>>, field: string): DecomposeParse<string> {
   const value = record[field];
-  return value === undefined || typeof value === "string"
-    ? parsed(value)
-    : refused(`Decompose JSON: '${field}' must be a string when present`);
+  if (value === undefined || value === null || value === "") return refused(`Missing required field: ${field}`);
+  return typeof value === "string" ? parsed(value) : refused(`Field '${field}' must be a string`);
 }
 
 /** The hint each omitted field's refusal carries: the explicit answer for "none". */
@@ -153,17 +198,27 @@ function requiredString(
   return typeof value.value === "string" && admits(value.value) ? parsed(value.value) : refused(`${label}: ${wrong}`);
 }
 
-/** A required array of strings. Spec-trace fields keep the trace parser's own wording, so one defect reads once. */
+/** A required array of strings: present, and every entry a string. */
 function requiredStrings(raw: Readonly<Record<string, unknown>>, field: string, label: string): DecomposeParse<readonly string[]> {
-  if (field === "spec_anchors" || field === "spec_contributions") {
-    const value = raw[field];
-    return isStringArray(value) && value.every((entry) => entry.trim() !== "")
-      ? parsed(value)
-      : refused(`${label}: ${field} must be an array of non-empty strings`);
-  }
   const value = present(raw, field, label);
   if (!value.ok) return value;
   return isStringArray(value.value) ? parsed(value.value) : refused(`${label}: '${field}' must be an array of strings`);
+}
+
+/**
+ * A Spec Trace field: an array of non-empty strings. Its omission and a wrong
+ * value read alike, in the trace contract's own wording, so one defect is
+ * named once whichever rule finds it.
+ */
+function specTraceStrings(
+  raw: Readonly<Record<string, unknown>>,
+  field: "spec_anchors" | "spec_contributions",
+  label: string,
+): DecomposeParse<readonly string[]> {
+  const value = raw[field];
+  return isStringArray(value) && value.every((entry) => entry.trim() !== "")
+    ? parsed(value)
+    : refused(`${label}: ${field} must be an array of non-empty strings`);
 }
 
 function parseId(raw: unknown, label: string): DecomposeParse<string> {
@@ -199,20 +254,22 @@ function parseFileList(raw: Readonly<Record<string, unknown>>, label: string): D
   const errors: string[] = [];
   const paths: string[] = [];
   for (const [index, entry] of (value.value as readonly unknown[]).entries()) {
-    const path = parseReviewPath(entry, `${label}: file_list[${index}]`);
-    if (!path.ok) errors.push(...path.errors);
+    const at = `${label}: file_list[${index}]`;
+    const path = parseReviewPath(entry, at);
+    if (!path.ok) errors.push(...errorsOf(refusedWith(path.errors, `${at} is not a repository path`)));
     else if (isProtectedVerificationPath(path.value)) {
       errors.push(`${label}: file_list path '${path.value}' is protected verification infrastructure; remove it from this Task`);
     } else if (paths.includes(path.value)) errors.push(`${label}: file_list repeats '${path.value}'`);
     else paths.push(path.value);
   }
-  return errors.length > 0 ? refused(...errors) : parsed(Object.freeze(paths));
+  const [first, ...rest] = errors;
+  return first === undefined ? parsed(Object.freeze(paths)) : refused(first, ...rest);
 }
 
 function parsePolicy(raw: Readonly<Record<string, unknown>>, label: string): DecomposeParse<VerificationPolicy> {
   if (raw.verification_policy === undefined) return refused(`${label}: missing required 'verification_policy'`);
   const policy = parseTaskVerificationPolicy({ verification_policy: raw.verification_policy }, label, "authored");
-  return policy.ok ? parsed(policy.value.policy) : refused(...policy.errors);
+  return policy.ok ? parsed(policy.value.policy) : refusedWith(policy.errors, `${label}: verification_policy is invalid`);
 }
 
 type ClassBoundWaiver = "documentation-only" | "generated-artifact";
@@ -270,80 +327,62 @@ function waiverClassErrors(
   });
 }
 
-const errorsOf = (result: DecomposeParse<unknown>): readonly string[] => (result.ok ? [] : result.errors);
-
 /** Every field of one Task, each defect named; the Task only when all of them are answered. */
 export function parseDecomposeTask(raw: unknown, index: number, context: DecomposeParseContext): DecomposeParse<DecomposeTask> {
   if (!isRecord(raw)) return refused(`Task [${index}]: must be an object`);
   const taskId = typeof raw.id === "string" && raw.id !== "" ? raw.id : `[${index}]`;
   const label = `Task ${taskId}`;
-  const unknown = Object.keys(raw)
+  const unknownFields = Object.keys(raw)
     .filter((key) => !(DECOMPOSE_TASK_FIELDS as readonly string[]).includes(key))
     .map((key) => `${label}: unknown field ${JSON.stringify(key)}; a decompose Task carries exactly ${DECOMPOSE_TASK_FIELDS.join(", ")}`);
-  const id = parseId(raw.id, label);
-  const description = requiredString(raw, "description", label, (text) => text.trim() !== "", "'description' must be a non-empty string");
   const agent = parseAgent(raw, label, taskId);
-  const wave = parseWave(raw, label);
-  const dependsOn = requiredStrings(raw, "depends_on", label);
-  const specAnchors = requiredStrings(raw, "spec_anchors", label);
-  const specContributions = requiredStrings(raw, "spec_contributions", label);
-  const policy = parsePolicy(raw, label);
-  const planContext = requiredString(raw, "plan_context", label, () => true, "'plan_context' must be a string");
+  const verificationPolicy = parsePolicy(raw, label);
   const fileList = parseFileList(raw, label);
-  const judgedPaths: DecomposeParse<readonly string[]> = parseJudgedPaths(raw.judged_paths, taskId);
-  const obligations: DecomposeParse<readonly PlanObligationRef[]> = parsePlanObligationRefs(raw.plan_obligations, label);
-  const waivers: DecomposeParse<readonly PinningWaiver[]> =
-    parsePinningWaivers(raw.pinning_waivers, label, fileList.ok ? fileList.value : [], context.testFileSuffixes);
-  const roleErrors = agent.ok && obligations.ok ? answerRoleErrors(agent.value, obligations.value, label) : [];
-  const classErrors = policy.ok && fileList.ok && obligations.ok
-    ? waiverClassErrors(policy.value, fileList.value, obligations.value, context, label)
+  const planObligations = parsePlanObligationRefs(raw.plan_obligations, label);
+  const roleErrors = agent.ok && planObligations.ok ? answerRoleErrors(agent.value, planObligations.value, label) : [];
+  const classErrors = verificationPolicy.ok && fileList.ok && planObligations.ok
+    ? waiverClassErrors(verificationPolicy.value, fileList.value, planObligations.value, context, label)
     : [];
-  const errors = [
-    ...unknown,
-    ...[id, description, agent, wave, dependsOn, specAnchors, specContributions, policy, planContext, fileList, judgedPaths,
-      obligations, waivers].flatMap(errorsOf),
-    ...roleErrors,
-    ...classErrors,
-  ];
-  if (!id.ok || !description.ok || !agent.ok || !wave.ok || !dependsOn.ok || !specAnchors.ok || !specContributions.ok ||
-      !policy.ok || !planContext.ok || !fileList.ok || !judgedPaths.ok || !obligations.ok || !waivers.ok || errors.length > 0) {
-    return refused(...errors);
-  }
-  return parsed(Object.freeze({
-    id: id.value,
-    description: description.value,
-    agent: agent.value,
-    wave: wave.value,
-    depends_on: dependsOn.value,
-    spec_anchors: specAnchors.value,
-    spec_contributions: specContributions.value,
-    verification_policy: serializeVerificationPolicy(policy.value),
-    plan_context: planContext.value,
-    file_list: fileList.value,
-    judged_paths: judgedPaths.value,
-    plan_obligations: obligations.value,
-    pinning_waivers: waivers.value,
-  }));
+  const fields = allParsed({
+    id: parseId(raw.id, label),
+    description: requiredString(raw, "description", label, (text) => text.trim() !== "", "'description' must be a non-empty string"),
+    agent,
+    wave: parseWave(raw, label),
+    depends_on: requiredStrings(raw, "depends_on", label),
+    spec_anchors: specTraceStrings(raw, "spec_anchors", label),
+    spec_contributions: specTraceStrings(raw, "spec_contributions", label),
+    verification_policy: verificationPolicy,
+    plan_context: requiredString(raw, "plan_context", label, () => true, "'plan_context' must be a string"),
+    file_list: fileList,
+    judged_paths: parseJudgedPaths(raw.judged_paths, taskId),
+    plan_obligations: planObligations,
+    pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, fileList.ok ? fileList.value : [], context.testFileSuffixes),
+  }, { before: unknownFields, after: [...roleErrors, ...classErrors] });
+  if (!fields.ok) return fields;
+  return parsed(Object.freeze({ ...fields.value, verification_policy: serializeVerificationPolicy(fields.value.verification_policy) }));
 }
 
 /**
- * Read the typed decompose input from an admitted envelope. Every defect of
- * every Task and of the top-level fields is returned together; a Task carries
- * exactly its decompose fields.
+ * Read the typed decompose input from an admitted envelope, parsing each Task
+ * once. Every defect is returned together: any unsupported top-level field,
+ * then the top-level fields', then each Task's, then the roster rules' over
+ * the Tasks that parsed.
  */
-export function parseDecomposeInput(envelope: DecomposeEnvelope, context: DecomposeParseContext): DecomposeParse<DecomposeInput> {
-  const planTitle = typeof envelope.plan_title === "string" ? parsed(envelope.plan_title) : refused("Field 'plan_title' must be a string");
-  const planFile = optionalString(envelope, "plan_file");
-  const specFile = optionalString(envelope, "spec_file");
-  const tasks = envelope.tasks.map((raw, index) => parseDecomposeTask(raw, index, context));
-  const errors = [planTitle, planFile, specFile, ...tasks].flatMap(errorsOf);
-  const admitted = tasks.flatMap((task) => (task.ok ? [task.value] : []));
+export function parseDecomposeInput(
+  envelope: DecomposeEnvelope,
+  context: DecomposeParseContext,
+  rosterRules: DecomposeRosterRules,
+): DecomposeParse<DecomposeInput> {
+  const results = envelope.tasks.map((raw, index) => parseDecomposeTask(raw, index, context));
+  const admitted = results.flatMap((task) => (task.ok ? [task.value] : []));
+  const top = allParsed({
+    plan_title: requiredTopString(envelope, "plan_title"),
+    plan_file: requiredTopString(envelope, "plan_file"),
+    spec_file: requiredTopString(envelope, "spec_file"),
+  }, { before: surplusFieldErrors(envelope), after: [...results.flatMap(errorsOf), ...rosterRules(envelope, admitted)] });
+  if (!top.ok) return top;
   const [first, ...rest] = admitted;
-  if (!planTitle.ok || !planFile.ok || !specFile.ok || first === undefined || errors.length > 0) return refused(...errors);
-  return parsed({
-    plan_title: planTitle.value,
-    ...(planFile.value === undefined ? {} : { plan_file: planFile.value }),
-    ...(specFile.value === undefined ? {} : { spec_file: specFile.value }),
-    tasks: [first, ...rest],
-  });
+  // Unreachable: no Task named a defect, and the envelope holds at least one.
+  if (first === undefined) return refused("No tasks in decompose JSON");
+  return parsed(Object.freeze({ ...top.value, tasks: Object.freeze([first, ...rest] as const) }));
 }

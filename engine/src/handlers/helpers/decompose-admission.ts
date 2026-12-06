@@ -1,115 +1,176 @@
 /**
  * Decompose admission: the one judgement of a decompose agent's answer, run
- * where the answer is produced (the decompose agent's SubagentStop) and again
- * where it is installed (populate-task-graph), so both read it alike
+ * where the answer is produced (the decompose agent's SubagentStop), where it
+ * is installed (populate-task-graph) and where an operator checks it
+ * (`validate-task-graph --decompose-payload`), so all three read it alike
  * (ADR-0129, loom#328, loom#300).
  *
  * A decomposition is admitted only when every obligation the engine issued is
- * answered, and every defect is named together:
+ * answered, and every defect is named together. The shell here does three
+ * things in order:
  *
- * 1. the payload shape: exact top-level and Task fields, every field answered,
- *    each waiver agreeing with its paths' classes, the trace, Judged Paths,
- *    coupled sets and Wave rules (`validateFull`, decompose scope);
- * 2. the plan's executable-model bindings (`checkPlanModelBindings`);
- * 3. the plan's obligations: one ADR Task per `AD-N`, one codegen Task and one
- *    Task per pipeline node (`planObligationProblems`);
- * 4. the pinning tests: each declared file that a test references travels with
- *    one of those tests, or the pair is waived (`pinningTestProblems`).
+ * 1. parse the reply once (`parseDecomposition`): the exact top-level and
+ *    Task fields, every field answered, then the rules over the roster that
+ *    parsed (ids, dependencies, the Spec Trace, Judged Paths, coupled sets,
+ *    Waves);
+ * 2. observe what the parsed roster is judged against: the run's plan and its
+ *    executable-model bindings, and the repository's pinning tests;
+ * 3. hand both to the pure `decideDecomposition` (core), which names every
+ *    remaining defect.
  *
- * Steps 2 to 4 read the parsed roster, so they run only when step 1 admitted
- * it; a plan that cannot be read, or a repository that cannot be scanned, is
- * the engine's failure, never the agent's, and is reported as unavailable.
+ * A plan the run recorded but cannot read, or a repository that cannot be
+ * scanned, is the engine's failure, never the agent's, and is reported as
+ * unavailable. A plan the agent named itself (the run recorded none) that
+ * cannot be read is the agent's defect, and is refused.
  */
 
 import { match } from "ts-pattern";
-import { parseDecomposeEnvelope, parseDecomposeInput, type DecomposeEnvelope, type DecomposeInput } from "../../core/decompose-payload";
-import { decompositionDigest } from "../../core/decompose-capture";
-import type { ArtifactDigest, NonEmpty } from "../../core/orchestration-contract/identity";
-import { planObligationProblems, renderPlanObligationProblem } from "../../core/plan-obligations";
-import { declaredNonTestPaths, pinningTestProblems, renderPinningProblem } from "../../core/pinning-tests";
+import { decideDecomposition, pinningScanTargets } from "../../core/decompose-admission";
+import {
+  parseDecomposeEnvelope,
+  parseDecomposeInput,
+  type DecomposeEnvelope,
+  type DecomposeInput,
+  type DecomposeParse,
+  type DecomposeParseContext,
+  type DecomposeTask,
+} from "../../core/decompose-payload";
+import { recordedPlanPath, type DecomposeReply, type PlanRecord } from "../../core/decompose-capture";
+import { artifactDigestOfBytes } from "../../core/digest";
+import { coupledSetGaps, describeCoupledSetGap } from "../../core/coupled-file-sets";
+import { judgedPathProblems, renderJudgedPathProblem } from "../../core/judged-paths";
+import { nonEmptyOf, type ArtifactDigest, type NonEmpty } from "../../core/orchestration-contract/identity";
 import { isRecord } from "../../core/plain-record";
-import type { TaskGraph } from "../../types";
+import { adrWaveErrors, waveGapErrors } from "../../core/roster-waves";
+import { parseSpecTraceContract, specTraceDiagnosticMessages } from "../../core/spec-trace";
+import { taskDependencyErrors } from "../../state-manager";
 import { scanPinningTests } from "../../utils/pinning-test-scan";
-import { checkPlanModelBindings, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
-import { validateFull } from "./validate-task-graph";
+import { checkPlanModelBindings, type ParsedPlan, type PlanBindingDeps, type PlanBindingCheck } from "./validate-model-bindings";
 
 export type DecompositionAdmission =
-  | Readonly<{
-      kind: "admitted";
-      envelope: DecomposeEnvelope;
-      decompose: DecomposeInput;
-      plan: ParsedPlan;
-      digest: ArtifactDigest;
-    }>
+  | Readonly<{ kind: "admitted"; reply: DecomposeReply; decompose: DecomposeInput; plan: ParsedPlan }>
   | Readonly<{ kind: "refused"; defects: NonEmpty<string> }>
   | Readonly<{ kind: "unavailable"; cause: string }>;
 
-/** What admission reads besides the payload: the plan, the test-file classification, and the repository to scan. */
+/** The plan the run records, read once: its bytes and their digest. */
+export type RecordedPlan = Readonly<{ kind: "recorded"; path: string; bytes: Uint8Array; sha256: ArtifactDigest }>;
+
+/** What the run says of its plan: one it recorded and that was read, or none recorded. */
+export type PlanObservation = RecordedPlan | Readonly<{ kind: "unrecorded" }>;
+
+export type PlanObservationResult = PlanObservation | Readonly<{ kind: "unavailable"; cause: string }>;
+
+/**
+ * Read the plan the run records (`recordedPlanPath`), once. A recorded plan
+ * that cannot be read is unavailable: the run's own evidence is missing.
+ */
+export function observeRecordedPlan(
+  state: PlanRecord,
+  readPlan: PlanBindingDeps["readPlan"],
+): PlanObservationResult {
+  const path = recordedPlanPath(state);
+  if (path === null) return { kind: "unrecorded" };
+  const read = readPlan(path);
+  return read.ok
+    ? { kind: "recorded", path, bytes: read.bytes, sha256: artifactDigestOfBytes(read.bytes) }
+    : { kind: "unavailable", cause: `cannot read the run's plan '${path}': ${read.error}` };
+}
+
+/** The digest a refusal binds to: the recorded plan's, or null when the run records none. */
+export const observedPlanDigest = (plan: PlanObservation): ArtifactDigest | null =>
+  plan.kind === "recorded" ? plan.sha256 : null;
+
+/** What admission reads besides the reply: the plan, the test-file classification, and the repository to scan. */
 export type AdmissionAuthority = Readonly<{
-  state: Pick<TaskGraph, "plan_file" | "phase_artifacts">;
+  plan: PlanObservation;
   testFileSuffixes: readonly string[];
   projectRoot: string;
   bindingDeps: PlanBindingDeps;
 }>;
 
-const refused = (defects: readonly string[]): DecompositionAdmission | null => {
-  const distinct = [...new Set(defects)];
-  const [first, ...rest] = distinct;
-  return first === undefined ? null : { kind: "refused", defects: [first, ...rest] };
+/** The ids the roster names more than once, in first-repeat order. */
+const duplicateIdErrors = (records: readonly Readonly<Record<string, unknown>>[]): readonly string[] => {
+  const ids = records.flatMap((task) => (typeof task.id === "string" && task.id !== "" ? [task.id] : []));
+  return [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))].map((id) => `Duplicate task id: ${id}`);
 };
 
 /**
- * The plan population binds to: evidence-derived state first (the plan the
- * architecture agent wrote, then the recorded architecture artifact), and the
- * payload's own `plan_file` only when the run recorded none, so an agent
- * cannot re-point the plan at a model-free file.
+ * The rules over the whole authored roster. Identity, dependency and Wave
+ * rules read every Task record, so a Task whose other fields are refused
+ * still counts as the Task its id and Wave name; the Spec Trace, Judged Paths
+ * and coupled sets read the Tasks that parsed, whose fields are proven.
  */
-export const admissionPlanFile = (state: AdmissionAuthority["state"], decompose: Pick<DecomposeInput, "plan_file">): string | undefined =>
-  state.plan_file ?? state.phase_artifacts?.architecture ?? decompose.plan_file;
+export function decomposeRosterErrors(envelope: DecomposeEnvelope, tasks: readonly DecomposeTask[]): readonly string[] {
+  const records = envelope.tasks.filter(isRecord);
+  const files = tasks.map((task) => ({ id: task.id, file_list: task.file_list }));
+  return [
+    ...duplicateIdErrors(records),
+    ...taskDependencyErrors(records),
+    ...specTraceDiagnosticMessages(parseSpecTraceContract(envelope.spec_trace_version, tasks, { requireV2: true })),
+    ...judgedPathProblems(tasks.map((task) => ({
+      id: task.id,
+      wave: task.wave,
+      fileList: task.file_list,
+      judgedPaths: task.judged_paths,
+    }))).map(renderJudgedPathProblem),
+    // A package manifest and its lockfile belong to one Task (ADR-0082).
+    ...files.flatMap((task) => coupledSetGaps(files, task).map((gap) => `Task ${task.id}: ${describeCoupledSetGap(gap)}`)),
+    ...waveGapErrors(records),
+    ...adrWaveErrors(records),
+  ];
+}
 
-/** Admit one decompose answer, given as the JSON value the agent replied with. */
-export function admitDecomposition(raw: unknown, authority: AdmissionAuthority): DecompositionAdmission {
-  const context = { testFileSuffixes: authority.testFileSuffixes };
-  const envelope = parseDecomposeEnvelope(raw);
-  if (!envelope.ok) return refused(envelope.errors) ?? { kind: "unavailable", cause: "invariant: an envelope refusal named no defect" };
-  const shape = validateFull(envelope.value, "decompose-payload", context);
-  const decoded = parseDecomposeInput(envelope.value, context);
-  if (!shape.ok || !decoded.ok) {
-    return refused([...(shape.ok ? [] : shape.errors), ...(decoded.ok ? [] : decoded.errors)])
-      ?? { kind: "unavailable", cause: "invariant: a decompose refusal named no defect" };
-  }
+/** Parse a reply as a decomposition, once: the envelope, every Task, then the roster rules. */
+export function parseDecomposition(reply: DecomposeReply, context: DecomposeParseContext): DecomposeParse<DecomposeInput> {
+  const envelope = parseDecomposeEnvelope(reply.value);
+  return envelope.ok ? parseDecomposeInput(envelope.value, context, decomposeRosterErrors) : envelope;
+}
+
+/**
+ * The binding verdict of the parsed roster against the run's plan. A recorded
+ * plan is checked from the bytes already read; with none recorded, the
+ * payload's own `plan_file` is the plan, and one that cannot be read is the
+ * payload's defect.
+ */
+function bindingCheck(decompose: DecomposeInput, authority: AdmissionAuthority): PlanBindingCheck {
+  const tasks: readonly Readonly<Record<string, unknown>>[] = decompose.tasks;
+  return match(authority.plan)
+    .with({ kind: "recorded" }, ({ path, bytes }) =>
+      checkPlanModelBindings(path, tasks, { ...authority.bindingDeps, readPlan: () => ({ ok: true, bytes }) }))
+    .with({ kind: "unrecorded" }, () => checkPlanModelBindings(decompose.plan_file, tasks, authority.bindingDeps))
+    .exhaustive();
+}
+
+/** Admit one decompose reply against the run's observed authority. */
+export function admitDecomposition(reply: DecomposeReply, authority: AdmissionAuthority): DecompositionAdmission {
+  const decoded = parseDecomposition(reply, { testFileSuffixes: authority.testFileSuffixes });
+  if (!decoded.ok) return { kind: "refused", defects: decoded.errors };
   const decompose = decoded.value;
-  const bindings = checkPlanModelBindings(
-    admissionPlanFile(authority.state, decompose),
-    envelope.value.tasks.filter(isRecord),
-    authority.bindingDeps,
-  );
-  if (bindings.kind === "plan-unavailable") return { kind: "unavailable", cause: bindings.errors.join("; ") };
+  const bindings = bindingCheck(decompose, authority);
+  if (bindings.kind === "plan-unavailable") {
+    return authority.plan.kind === "recorded"
+      ? { kind: "unavailable", cause: bindings.errors.join("; ") }
+      : {
+          kind: "refused",
+          defects: nonEmptyOf(
+            `plan_file '${decompose.plan_file}' cannot be read (${bindings.errors.join("; ")}); the run records no plan, ` +
+              "so the payload's plan_file must name the readable plan this decomposition answers",
+          ),
+        };
+  }
   const plan = bindings.plan;
-  const bindingDefects = bindings.ok ? [] : bindings.errors.map((error) => `Executable-model binding: ${error}`);
-
-  const obligationDefects = planObligationProblems(
-    { decisions: plan.decisions, pipeline: plan.models.pipeline === null ? null : { nodes: plan.models.pipeline.declaredNodes } },
-    decompose.tasks.map((task) => ({ id: task.id, agent: task.agent, dependsOn: task.depends_on, answers: task.plan_obligations })),
-  ).map(renderPlanObligationProblem);
-
-  const pinningRoster = decompose.tasks.map((task) => ({
-    id: task.id,
-    wave: task.wave,
-    fileList: task.file_list,
-    waivers: task.pinning_waivers,
-  }));
-  const scan = scanPinningTests(authority.projectRoot, declaredNonTestPaths(pinningRoster, authority.testFileSuffixes), authority.testFileSuffixes);
+  const scan = scanPinningTests(
+    authority.projectRoot,
+    pinningScanTargets(decompose, authority.testFileSuffixes),
+    authority.testFileSuffixes,
+  );
   if (!scan.ok) return { kind: "unavailable", cause: `pinning-test scan failed: ${scan.error}` };
-  const pinningDefects = pinningTestProblems(pinningRoster, scan.value).map(renderPinningProblem);
-
-  return refused([...bindingDefects, ...obligationDefects, ...pinningDefects]) ?? {
-    kind: "admitted",
-    envelope: envelope.value,
-    decompose,
-    plan,
-    digest: decompositionDigest(raw),
-  };
+  const verdict = decideDecomposition(decompose, {
+    bindingErrors: bindings.ok ? [] : bindings.errors,
+    issued: { decisions: plan.decisions, pipeline: plan.models.pipeline === null ? null : { nodes: plan.models.pipeline.declaredNodes } },
+    pinning: scan.value,
+  });
+  return verdict.ok ? { kind: "admitted", reply, decompose, plan } : { kind: "refused", defects: verdict.defects };
 }
 
 /** The operator-facing text of a refusal or an unavailable admission. */

@@ -9,11 +9,14 @@
  * result is `pinningTestProblems`, in the core.
  *
  * Fail closed: a listing or a test it cannot read is an error the caller
- * refuses on, never a test that silently pins nothing.
+ * refuses on, never a test that silently pins nothing. A symlinked test is
+ * read through its target when that target is a regular file inside the
+ * repository, and refused otherwise; any other non-regular test path is
+ * refused.
  */
 
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from "node:fs";
+import { join, relative, isAbsolute } from "node:path";
 import type { PinningObservation } from "../core/pinning-tests";
 import { isTestFileBySuffixes } from "../core/test-file-classification";
 import { testReferencesPath, type ScannedTest } from "../core/test-reference";
@@ -27,9 +30,22 @@ export type PinningScan =
 const MAX_TEST_BYTES = 4 * 1024 * 1024;
 /** The most files a walk outside Git lists before it refuses. */
 const MAX_WALKED_FILES = 100_000;
-const SKIPPED_DIRECTORIES = new Set(["node_modules", "target", "build", "dist"]);
+
+/**
+ * The directories the walk outside Git never enters, besides every
+ * dot-directory (`.git`, `.cache`, a virtualenv): installed dependencies and
+ * build output, which hold no test the run's Tasks could break. Inside Git
+ * the listing is Git's own (ignored files excluded), and this set is unused.
+ */
+export const WALK_SKIPPED_DIRECTORIES: readonly string[] = Object.freeze(["node_modules", "target", "build", "dist"]);
+
+/** Whether the walk outside Git skips a directory of this name. */
+export const isWalkSkippedDirectory = (name: string): boolean =>
+  name.startsWith(".") || WALK_SKIPPED_DIRECTORIES.includes(name);
 
 type Listing = Readonly<{ ok: true; files: readonly string[] }> | Readonly<{ ok: false; error: string }>;
+
+type TestRead = Readonly<{ ok: true; test: ScannedTest }> | Readonly<{ ok: false; error: string }>;
 
 const causeOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -43,7 +59,11 @@ function gitListing(root: string): Listing | null {
   }
 }
 
-/** Every file below `root`, outside dot-directories and build output, as repository-relative paths. */
+/**
+ * Every non-directory entry below `root`, outside the skipped directories, as
+ * repository-relative paths. Symlinks and special files are listed too, so
+ * a test among them is read or refused like any other, never passed over.
+ */
 function walkedListing(root: string): Listing {
   const files: string[] = [];
   const pending = [""];
@@ -52,11 +72,11 @@ function walkedListing(root: string): Listing {
       for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
         const path = directory === "" ? entry.name : `${directory}/${entry.name}`;
         if (entry.isDirectory()) {
-          if (!entry.name.startsWith(".") && !SKIPPED_DIRECTORIES.has(entry.name)) pending.push(path);
-        } else if (entry.isFile()) {
-          files.push(path);
-          if (files.length > MAX_WALKED_FILES) return { ok: false, error: `more than ${MAX_WALKED_FILES} files below ${root}; run inside a Git repository` };
+          if (!isWalkSkippedDirectory(entry.name)) pending.push(path);
+          continue;
         }
+        files.push(path);
+        if (files.length > MAX_WALKED_FILES) return { ok: false, error: `more than ${MAX_WALKED_FILES} files below ${root}; run inside a Git repository` };
       }
     }
   } catch (error) {
@@ -65,13 +85,60 @@ function walkedListing(root: string): Listing {
   return { ok: true, files };
 }
 
-function readTest(root: string, path: string): Readonly<{ ok: true; test: ScannedTest }> | Readonly<{ ok: false; error: string }> {
+const unscannable = (path: string, why: string): TestRead =>
+  ({ ok: false, error: `test file ${path} ${why}; it cannot be scanned, so whether it pins a declared file is unknown` });
+
+function fileKind(stat: Stats): string {
+  if (stat.isDirectory()) return "a directory";
+  if (stat.isFIFO()) return "a FIFO";
+  if (stat.isSocket()) return "a socket";
+  if (stat.isCharacterDevice() || stat.isBlockDevice()) return "a device";
+  return "not a file";
+}
+
+/** At most `MAX_TEST_BYTES` of a regular file, read through one descriptor; a larger file is refused. */
+function readBounded(path: string, absolute: string): TestRead {
+  // Non-blocking, so a FIFO behind a symlink is refused by fstat instead of waiting for a writer.
+  const fd = openSync(absolute, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return unscannable(path, `is not a regular file (${fileKind(stat)})`);
+    const buffer = Buffer.alloc(MAX_TEST_BYTES + 1);
+    let length = 0;
+    for (let read = -1; read !== 0 && length < buffer.length; length += read) {
+      read = readSync(fd, buffer, length, buffer.length - length, null);
+    }
+    if (length > MAX_TEST_BYTES) return { ok: false, error: `test file ${path} is larger than ${MAX_TEST_BYTES} bytes and cannot be scanned` };
+    return { ok: true, test: { path, text: buffer.subarray(0, length).toString("utf8") } };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The regular file a symlinked test resolves to inside the repository, or why it cannot be scanned. */
+function symlinkTarget(root: string, path: string, absolute: string): Readonly<{ ok: true; target: string }> | TestRead {
+  let target: string;
+  try {
+    target = realpathSync(absolute);
+  } catch (error) {
+    return { ok: false, error: `test file ${path} is a symlink whose target cannot be resolved (${causeOf(error)}); it cannot be scanned, so whether it pins a declared file is unknown` };
+  }
+  const inside = relative(realpathSync(root), target);
+  return inside === "" || inside.startsWith("..") || isAbsolute(inside)
+    ? unscannable(path, `is a symlink to ${target}, outside the repository`)
+    : { ok: true, target };
+}
+
+function readTest(root: string, path: string): TestRead {
   const absolute = join(root, path);
   try {
     const stat = lstatSync(absolute);
-    if (!stat.isFile()) return { ok: true, test: { path, text: "" } };
-    if (stat.size > MAX_TEST_BYTES) return { ok: false, error: `test file ${path} is larger than ${MAX_TEST_BYTES} bytes and cannot be scanned` };
-    return { ok: true, test: { path, text: readFileSync(absolute, "utf8") } };
+    if (stat.isSymbolicLink()) {
+      const resolved = symlinkTarget(root, path, absolute);
+      return "target" in resolved ? readBounded(path, resolved.target) : resolved;
+    }
+    if (!stat.isFile()) return unscannable(path, `is not a regular file (${fileKind(stat)})`);
+    return readBounded(path, absolute);
   } catch (error) {
     // A listed file deleted since the listing pins nothing; anything else is a refusal.
     return (error as NodeJS.ErrnoException).code === "ENOENT"

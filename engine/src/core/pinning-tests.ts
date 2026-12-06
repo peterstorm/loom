@@ -23,13 +23,14 @@ import { match } from "ts-pattern";
 import { isTestFileBySuffixes } from "./test-file-classification";
 import { isRecord } from "./plain-record";
 import { parseReviewPath } from "./review-path";
+import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
 /** One typed waiver: `test` pins `path`, and stays green through this Task's change for `reason`. */
 export type PinningWaiver = Readonly<{ path: string; test: string; reason: string }>;
 
 export type PinningWaiverParse =
   | Readonly<{ ok: true; value: readonly PinningWaiver[] }>
-  | Readonly<{ ok: false; errors: readonly string[] }>;
+  | Readonly<{ ok: false; errors: NonEmpty<string> }>;
 
 const WAIVER_KEYS = ["path", "test", "reason"] as const;
 
@@ -46,9 +47,9 @@ export function parsePinningWaivers(
   testFileSuffixes: readonly string[],
 ): PinningWaiverParse {
   if (raw === undefined) {
-    return { ok: false, errors: [`${label}: missing required 'pinning_waivers' (use [] when the Task waives no pinning test)`] };
+    return { ok: false, errors: nonEmptyOf(`${label}: missing required 'pinning_waivers' (use [] when the Task waives no pinning test)`) };
   }
-  if (!Array.isArray(raw)) return { ok: false, errors: [`${label}: 'pinning_waivers' must be an array of {path, test, reason}`] };
+  if (!Array.isArray(raw)) return { ok: false, errors: nonEmptyOf(`${label}: 'pinning_waivers' must be an array of {path, test, reason}`) };
   const errors: string[] = [];
   const waivers: PinningWaiver[] = [];
   for (const [index, entry] of (raw as readonly unknown[]).entries()) {
@@ -65,8 +66,8 @@ export function parsePinningWaivers(
     const path = parseReviewPath(entry.path, `${at}.path`);
     const test = parseReviewPath(entry.test, `${at}.test`);
     const entryErrors = [
-      ...(path.ok ? [] : path.errors),
-      ...(test.ok ? [] : test.errors),
+      ...(path.ok ? [] : nonEmpty(path.errors) ?? [`${at}.path is not a repository path`]),
+      ...(test.ok ? [] : nonEmpty(test.errors) ?? [`${at}.test is not a repository path`]),
       ...(path.ok && !fileList.includes(path.value)
         ? [`${at}.path '${path.value}' is not in this Task's file_list; a waiver answers only a file the Task declares`]
         : []),
@@ -85,7 +86,8 @@ export function parsePinningWaivers(
     }
     waivers.push(Object.freeze({ path: path.value, test: test.value, reason: entry.reason }));
   }
-  return errors.length > 0 ? { ok: false, errors: Object.freeze(errors) } : { ok: true, value: Object.freeze(waivers) };
+  const defects = nonEmpty(errors);
+  return defects === null ? { ok: true, value: Object.freeze(waivers) } : { ok: false, errors: defects };
 }
 
 /** What the rule reads of one decompose Task. */

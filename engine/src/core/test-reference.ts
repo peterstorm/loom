@@ -31,7 +31,7 @@ const BEFORE_PATH = /[A-Za-z0-9_\-./]/;
 const AFTER_PATH = /[A-Za-z0-9_\-/]/;
 const JS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
 
-/** Every index at which `needle` occurs in `text` as a whole path, not inside a longer one. */
+/** Whether `needle` occurs somewhere in `text` as a whole path, not inside a longer one. */
 function spellsWholePath(text: string, needle: string): boolean {
   if (needle === "") return false;
   for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {

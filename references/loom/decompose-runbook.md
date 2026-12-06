@@ -18,28 +18,30 @@ What happens next depends on the outcome:
 
 - **Admitted:** the TaskGraph records the reply's digest as `decompose_capture`. Only that reply can be populated (4d); a hand-edited or hand-written graph is refused. You need no fix-up step.
 - **Refused while the agent can still answer** (Claude Code, before its third attempt): the stop is blocked with a `## Refused decomposition` block and the same agent replies again. Keep its last reply.
-- **Refused for good** (a Pi result, a handed-back agent, or the third attempt): the stop reports the block. Re-spawn `decompose-agent` with that block appended to the filled template **verbatim**; the spawn is refused without it. When a defect is the plan's (see 4a's routing), loop back to Phase 3 instead.
-- **Capture failed** (the plan or the repository could not be read): nothing is recorded. Fix the cause and re-spawn.
+- **Refused for good** (a Pi result, a handed-back agent, or the third attempt): the stop reports the block. Re-spawn `decompose-agent` with that block appended to the filled template **verbatim**; the spawn is refused without it while the run's plan is the one the refusal judged. When a defect is the plan's (see 4a's routing), loop back to Phase 3 instead: once the plan changes, the old refusal no longer binds the next spawn.
+- **Capture failed** (the run's recorded plan or the repository could not be read, or the stop carried no agent id): nothing is recorded. Fix the cause and re-spawn. When the run records no plan, the payload's `plan_file` must name a readable plan; one that cannot be read is a defect of the reply, refused like any other.
 
 The decompose agent's completion does not advance the phase. `current_phase` stays `decompose` until `populate-task-graph` (4d) installs the Tasks and moves it to `execute` in one write. If the agent returns no usable output, or the user rejects the plan at 4c, re-spawn it. If `/loom --status` reports `execute` with no Tasks, follow the recovery it prints.
 
-## 4a. Validate the output
+## 4a. Check the output (optional)
+
+The stop has already admitted or refused the reply, so this step is needed only to re-check a reply against the run as it is now (after a plan or test edit, say):
 
 ```bash
 echo "$DECOMPOSE_OUTPUT" | bun {LOOM_DIR}/engine/src/cli.ts helper validate-task-graph --decompose-payload -
 ```
 
-The validator checks the graph's shape: every field answered, no unknown field, the waiver classes, the trace, Judged Paths and Wave rules. It does not read the plan or scan the repository; the stop's admission did both, and `populate-task-graph` (4d) runs the whole admission again and refuses on failure, so nothing can be skipped. `--fix` is refused with `--decompose-payload`: a decompose payload is never repaired. A plan with contracts also needs `.loom/verification-manifest.json` to carry a project check that writes a JUnit report before population.
+It runs the stop's own admission, read-only, against the run's TaskGraph: the same shape rules, plan bindings, plan obligations and pinning scan, under the frozen manifest's test-file suffixes. On admission it prints the digest the stop captures (one line, 64 hex digits) and writes nothing; on refusal it names every defect. `populate-task-graph` (4d) runs the same admission again, so nothing can be skipped. `--fix` is refused with `--decompose-payload`: a decompose payload is never repaired. A plan with contracts also needs `.loom/verification-manifest.json` to carry a project check that writes a JUnit report before population.
 
-**Routing validation failures: read the error text.**
+**Routing refusals: read the error text.**
 
 - Errors about the *task graph* (an omitted or unknown field, unknown agent, wave ordering, a waiver that disagrees with a path's class, an LC machine file "not in any task's file_list", a plan obligation with no Task, a declared file without its pinning test, or a judged path written in an earlier Wave than its judge) → **re-spawn decompose-agent** with the refusal's `## Refused decomposition` block appended verbatim. Decompose can fix these. A judged-path refusal that the plan's own phase order forces (the plan builds the judged code in one phase and measures it in a later one) is a plan problem: loop back to Phase 3 as below.
-- Errors about the *plan or its artifacts* (missing `**Machine file:**` / `**Tier:**` / `**Rule file:**` lines, "Model declaration problem" / near-miss headings, AuthoredDag or rule file missing or malformed, plan_file unreadable) → decompose can never fix these; re-spawning it just loops. **Loop back to Phase 3** with the same mechanics as the plan-alignment loop-back:
+- Errors about the *plan or its artifacts* (missing `**Machine file:**` / `**Tier:**` / `**Rule file:**` lines, "Model declaration problem" / near-miss headings, AuthoredDag or rule file missing or malformed, the run's recorded plan unreadable) → decompose can never fix these; re-spawning it just loops. **Loop back to Phase 3** with the same mechanics as the plan-alignment loop-back:
   ```bash
   bun {LOOM_DIR}/engine/src/cli.ts helper set-phase --phase architecture --clear-artifact plan-alignment
   rm -f .claude/specs/{date_slug}/plan-alignment.md
   ```
-  Re-spawn architecture-agent with the validator errors appended as additional context.
+  Re-spawn architecture-agent with the refusal's errors appended as additional context.
 
 ## 4b. Confirm Requirement trace ownership
 

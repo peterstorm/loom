@@ -5,7 +5,7 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
 import handler from "../../src/handlers/helpers/validate-task-graph";
 import populateHandler from "../../src/handlers/helpers/populate-task-graph";
-import { capturing } from "../fixtures/decompose-capture";
+import { capturing, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
 
 /** Each payload recorded as the decompose agent's admitted capture first (ADR-0129). */
 const populate = capturing(populateHandler);
@@ -810,7 +810,7 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
           regression: { kind: "required" },
           new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
         },
-        plan_context: "", file_list: fileList, judged_paths: [], plan_obligations: [], pinning_waivers: [],
+        plan_context: "", file_list: fileList, ...NO_OBLIGATIONS,
       }],
     });
   }

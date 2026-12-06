@@ -7,19 +7,28 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   captureDecomposeStop,
   type DecomposeAnswer,
   type DecomposeCaptureStore,
 } from "../../../src/handlers/subagent-stop/decompose-capture-stop";
-import { DECOMPOSE_CAPTURE_ATTEMPTS, decompositionDigest, renderDecomposeRetryBlock } from "../../../src/core/decompose-capture";
+import {
+  DECOMPOSE_CAPTURE_ATTEMPTS,
+  decomposeReplyOf,
+  renderDecomposeRetryBlock,
+  type AgentLiveness,
+  type DecomposeAgentId,
+  type DecomposeCapture,
+} from "../../../src/core/decompose-capture";
+import { artifactDigestOfBytes } from "../../../src/core/digest";
+import type { JsonValue } from "../../../src/core/review-packet";
 import { productionModelBindingDeps } from "../../../src/handlers/helpers/validate-model-bindings";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import type { TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { MISSING_DEPENDS_ON, singleTaskPayload } from "../../fixtures/decompose-capture";
+import { decomposeAgentId, MISSING_DEPENDS_ON, singleTaskPayload } from "../../fixtures/decompose-capture";
 
 let dirs: string[] = [];
 
@@ -49,17 +58,19 @@ function project() {
     tasks: [],
     wave_gates: {},
   };
-  return { plan, statePath, graph };
+  return { plan, statePath, graph, planDigest: artifactDigestOfBytes(readFileSync(plan)) };
 }
 
-/** An in-memory store; `leaveDecompose` moves the phase on just before the locked write. */
-function memoryStore(initial: TaskGraph, options: Readonly<{ leaveDecompose?: boolean }> = {}) {
+/**
+ * An in-memory store. `underLock` rewrites the graph the locked write reads,
+ * standing in for a concurrent writer between the stop's read and its lock.
+ */
+function memoryStore(initial: TaskGraph, underLock: (state: TaskGraph) => TaskGraph = (state) => state) {
   let state = initial;
   const store: DecomposeCaptureStore = {
     load: () => state,
     updateAndReturn: async (mutate) => {
-      const locked: TaskGraph = options.leaveDecompose === true ? { ...state, current_phase: "execute" } : state;
-      const { state: next, value } = mutate(locked);
+      const { state: next, value } = mutate(underLock(state));
       state = next;
       return value;
     },
@@ -70,10 +81,16 @@ function memoryStore(initial: TaskGraph, options: Readonly<{ leaveDecompose?: bo
 /** The admissible one-Task answer. */
 const payload = (plan: string) => singleTaskPayload(plan);
 
-const text = (value: unknown): DecomposeAnswer => ({ ok: true, text: JSON.stringify(value) });
+const text = (value: JsonValue): DecomposeAnswer => ({ ok: true, text: JSON.stringify(value) });
 
-const stop = (store: DecomposeCaptureStore, statePath: string, answer: DecomposeAnswer, handedBack = false, agentId = "a1") =>
-  captureDecomposeStop({ store, statePath, agentId, answer, handedBack, now: "2026-12-06T00:00:00.000Z" });
+const LIVE: AgentLiveness = { kind: "live" };
+const HANDED_BACK: AgentLiveness = { kind: "handed-back" };
+const A1 = decomposeAgentId("a1");
+
+const stop = (store: DecomposeCaptureStore, statePath: string, answer: DecomposeAnswer, liveness: AgentLiveness = LIVE, agentId: DecomposeAgentId = A1) =>
+  captureDecomposeStop({ store, statePath, agentId, answer, liveness, now: "2026-12-06T00:00:00.000Z" });
+
+const messageOf = (outcome: Awaited<ReturnType<typeof stop>>): string => ("message" in outcome ? outcome.message : "");
 
 describe("captureDecomposeStop", () => {
   it("admits and records an answer that meets every obligation, bound to its digest", async () => {
@@ -83,7 +100,7 @@ describe("captureDecomposeStop", () => {
 
     const outcome = await stop(store, statePath, text(answer));
 
-    const digest = decompositionDigest(answer);
+    const digest = decomposeReplyOf(answer).digest;
     expect(outcome).toEqual({
       kind: "admitted",
       message: `decompose-agent's decomposition is admitted and captured (digest ${digest}). Pipe its reply, unchanged, ` +
@@ -93,8 +110,8 @@ describe("captureDecomposeStop", () => {
     expect(current().tasks).toEqual([]);
   });
 
-  it("holds a live agent open with every defect, then settles refused on the last attempt", async () => {
-    const { plan, statePath, graph } = project();
+  it("holds a live agent open with every defect, then settles refused on the last attempt, bound to the run's plan", async () => {
+    const { plan, statePath, graph, planDigest } = project();
     const { store, current } = memoryStore(graph);
     const defective = singleTaskPayload(plan, { extra: true });
     const defects = [
@@ -106,26 +123,34 @@ describe("captureDecomposeStop", () => {
     for (let attempt = 1; attempt < DECOMPOSE_CAPTURE_ATTEMPTS; attempt += 1) {
       const held = await stop(store, statePath, text(defective));
       expect(held.kind).toBe("hold-open");
-      expect(held.message).toContain(renderDecomposeRetryBlock(defects));
-      expect(held.message).toContain(`This was attempt ${attempt} of ${DECOMPOSE_CAPTURE_ATTEMPTS}`);
-      expect(current().decompose_capture).toEqual({ kind: "refused", agentId: "a1", attempt, defects });
+      expect(messageOf(held)).toContain(renderDecomposeRetryBlock(defects));
+      expect(messageOf(held)).toContain(`This was attempt ${attempt} of ${DECOMPOSE_CAPTURE_ATTEMPTS}`);
+      expect(current().decompose_capture).toEqual({ kind: "refused", agentId: "a1", attempt, defects, planSha256: planDigest });
     }
     const settled = await stop(store, statePath, text(defective));
     expect(settled.kind).toBe("refused");
-    expect(settled.message).toContain("Re-spawn decompose-agent with this block appended to its prompt verbatim");
+    expect(messageOf(settled)).toContain("Re-spawn decompose-agent with this block appended to its prompt verbatim");
     expect(current().decompose_capture).toMatchObject({ kind: "refused", attempt: DECOMPOSE_CAPTURE_ATTEMPTS });
   });
 
   it("settles a handed-back agent's refused answer at once, and a new agent starts at attempt 1", async () => {
-    const { plan, statePath, graph } = project();
+    const { plan, statePath, graph, planDigest } = project();
     const { store, current } = memoryStore(graph);
     const defective = singleTaskPayload(plan, {});
 
-    expect((await stop(store, statePath, text(defective), true)).kind).toBe("refused");
-    expect(current().decompose_capture).toEqual({ kind: "refused", agentId: "a1", attempt: 1, defects: [MISSING_DEPENDS_ON] });
+    expect((await stop(store, statePath, text(defective), HANDED_BACK)).kind).toBe("refused");
+    expect(current().decompose_capture)
+      .toEqual({ kind: "refused", agentId: "a1", attempt: 1, defects: [MISSING_DEPENDS_ON], planSha256: planDigest });
 
-    expect((await stop(store, statePath, text(payload(plan)), false, "a2")).kind).toBe("admitted");
+    expect((await stop(store, statePath, text(payload(plan)), LIVE, decomposeAgentId("a2"))).kind).toBe("admitted");
     expect(current().decompose_capture).toMatchObject({ kind: "admitted", agentId: "a2", attempt: 1 });
+  });
+
+  it("binds a refusal to no plan when the run records none", async () => {
+    const { plan, statePath, graph } = project();
+    const { store, current } = memoryStore({ ...graph, plan_file: null });
+    await stop(store, statePath, text(singleTaskPayload(plan, {})), HANDED_BACK);
+    expect(current().decompose_capture).toMatchObject({ kind: "refused", planSha256: null });
   });
 
   it("refuses prose and a missing final message as defects the agent can fix", async () => {
@@ -134,38 +159,52 @@ describe("captureDecomposeStop", () => {
 
     const prose = await stop(store, statePath, { ok: true, text: "Here is the graph: {}" });
     expect(prose.kind).toBe("hold-open");
-    expect(prose.message).toContain("the final message is not one JSON value");
+    expect(messageOf(prose)).toContain("the final message is not one JSON value");
     expect(current().decompose_capture).toMatchObject({ kind: "refused", attempt: 1 });
 
     const silent = await stop(store, statePath, { ok: false, defect: "no final message" });
-    expect(silent.message).toContain("no final message");
+    expect(messageOf(silent)).toContain("no final message");
     expect(current().decompose_capture).toMatchObject({ kind: "refused", attempt: 2, defects: ["no final message"] });
   });
 
-  it("records nothing when the run is not in decompose, or leaves it before the locked write", async () => {
+  it("says the run is not in decompose, recording nothing, so the harness settles it as a phase result", async () => {
     const { plan, statePath, graph } = project();
     const outside = memoryStore({ ...graph, current_phase: "execute" });
-    expect(await stop(outside.store, statePath, text(payload(plan)))).toEqual({
-      kind: "failed",
-      message: "decompose capture failed: the run is in phase execute, not decompose; nothing was recorded, so populate-task-graph will refuse",
-    });
+    expect(await stop(outside.store, statePath, text(payload(plan)))).toEqual({ kind: "not-in-decompose", phase: "execute" });
     expect(outside.current().decompose_capture).toBeUndefined();
+  });
 
-    const racing = memoryStore(graph, { leaveDecompose: true });
-    expect((await stop(racing.store, statePath, text(payload(plan)))).message)
-      .toContain("the phase left decompose before the capture was recorded");
+  it("records nothing when the run leaves decompose before the locked write", async () => {
+    const { plan, statePath, graph } = project();
+    const racing = memoryStore(graph, (state) => ({ ...state, current_phase: "execute" }));
+    expect(messageOf(await stop(racing.store, statePath, text(payload(plan)))))
+      .toContain("the phase left decompose (now execute) before the capture was recorded");
     expect(racing.current().decompose_capture).toBeUndefined();
+  });
+
+  it("counts the attempt from the record read under the lock, so a concurrent refusal of the same agent is not lost", async () => {
+    const { plan, statePath, graph, planDigest } = project();
+    const concurrent: DecomposeCapture = { kind: "refused", agentId: A1, attempt: 1, defects: [MISSING_DEPENDS_ON], planSha256: planDigest };
+    const { store, current } = memoryStore(graph, (state) => ({ ...state, decompose_capture: concurrent }));
+
+    const outcome = await stop(store, statePath, text(singleTaskPayload(plan, {})));
+
+    expect(outcome.kind).toBe("hold-open");
+    expect(messageOf(outcome)).toContain(`This was attempt 2 of ${DECOMPOSE_CAPTURE_ATTEMPTS}`);
+    expect(current().decompose_capture).toMatchObject({ kind: "refused", attempt: 2 });
   });
 
   it("records nothing when admission cannot observe the plan: unavailability is not the agent's defect", async () => {
     const { plan, statePath, graph } = project();
     const { store, current } = memoryStore(graph);
     const outcome = await captureDecomposeStop({
-      store, statePath, agentId: "a1", answer: text(payload(plan)), handedBack: false, now: "2026-12-06T00:00:00.000Z",
+      store, statePath, agentId: A1, answer: text(payload(plan)), liveness: LIVE, now: "2026-12-06T00:00:00.000Z",
       bindingDeps: { ...productionModelBindingDeps, readPlan: () => ({ ok: false, error: "EACCES" }) },
     });
-    expect(outcome.kind).toBe("failed");
-    expect(outcome.message).toContain("EACCES");
+    expect(outcome).toEqual({
+      kind: "failed",
+      message: `decompose capture failed: cannot read the run's plan '${plan}': EACCES; nothing was recorded, so populate-task-graph will refuse`,
+    });
     expect(current().decompose_capture).toBeUndefined();
   });
 });

@@ -20,6 +20,7 @@ import { DECISION_RECORD_AGENT } from "./model-profiles";
 import type { PlanDecision } from "./parse-plan-models";
 import { dependsOnAny } from "./task-dependencies";
 import { isRecord } from "./plain-record";
+import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
 /** One plan obligation a Task answers, by typed reference. */
 export type PlanObligationRef =
@@ -29,7 +30,7 @@ export type PlanObligationRef =
 
 export type PlanObligationParse =
   | Readonly<{ ok: true; value: readonly PlanObligationRef[] }>
-  | Readonly<{ ok: false; errors: readonly string[] }>;
+  | Readonly<{ ok: false; errors: NonEmpty<string> }>;
 
 const DECISION_ID = /^AD-[1-9]\d*$/;
 
@@ -44,8 +45,20 @@ export const describePlanObligation = (ref: PlanObligationRef): string =>
 /** The reference as the payload spells it, for a remedy the agent can paste. */
 const wireOf = (ref: PlanObligationRef): string => JSON.stringify(ref);
 
+/**
+ * An obligation's identity: its kind and the one field that names it, never
+ * its display wording, so rewording `describePlanObligation` cannot change
+ * which references are the same obligation.
+ */
+const obligationKey = (ref: PlanObligationRef): string =>
+  JSON.stringify(match(ref)
+    .with({ kind: "decision" }, ({ kind, id }) => [kind, id])
+    .with({ kind: "pipeline-codegen" }, ({ kind }) => [kind])
+    .with({ kind: "pipeline-node" }, ({ kind, node }) => [kind, node])
+    .exhaustive());
+
 const sameObligation = (left: PlanObligationRef, right: PlanObligationRef): boolean =>
-  describePlanObligation(left) === describePlanObligation(right);
+  obligationKey(left) === obligationKey(right);
 
 /** Exactly `keys`, or the error naming the first surplus key. */
 function surplusKey(raw: Readonly<Record<string, unknown>>, keys: readonly string[]): string | null {
@@ -89,9 +102,9 @@ function parseRef(raw: unknown, at: string): Readonly<{ ok: true; value: PlanObl
  */
 export function parsePlanObligationRefs(raw: unknown, label: string): PlanObligationParse {
   if (raw === undefined) {
-    return { ok: false, errors: [`${label}: missing required 'plan_obligations' (use [] when the Task answers no plan obligation)`] };
+    return { ok: false, errors: nonEmptyOf(`${label}: missing required 'plan_obligations' (use [] when the Task answers no plan obligation)`) };
   }
-  if (!Array.isArray(raw)) return { ok: false, errors: [`${label}: 'plan_obligations' must be an array of typed references`] };
+  if (!Array.isArray(raw)) return { ok: false, errors: nonEmptyOf(`${label}: 'plan_obligations' must be an array of typed references`) };
   const errors: string[] = [];
   const refs: PlanObligationRef[] = [];
   for (const [index, entry] of (raw as readonly unknown[]).entries()) {
@@ -101,7 +114,8 @@ export function parsePlanObligationRefs(raw: unknown, label: string): PlanObliga
       errors.push(`${label}: plan_obligations repeats ${describePlanObligation(parsed.value)}`);
     } else refs.push(parsed.value);
   }
-  return errors.length > 0 ? { ok: false, errors: Object.freeze(errors) } : { ok: true, value: Object.freeze(refs) };
+  const defects = nonEmpty(errors);
+  return defects === null ? { ok: true, value: Object.freeze(refs) } : { ok: false, errors: defects };
 }
 
 /**

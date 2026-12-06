@@ -44,6 +44,8 @@ Use only these agents; validation rejects any other name. Never assign `distill-
    A waiver must agree with the class of every path in the task's `file_list`; the engine judges the paths, not the description:
    - **documentation-only** admits only documentation files (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, `.txt`). A task that also touches a source, test or config file needs another policy, or the other path moves to another task.
    - **generated-artifact** is only for the pipeline codegen task of rule 8 (the task whose `plan_obligations` hold `{"kind":"pipeline-codegen"}`), and its paths must be source paths, not tests or documents. Any other task that changes no behavior waives new tests as `existing-tests-sufficient` instead.
+
+   Admission (when you stop, and again at population) refuses a waiver that disagrees with a declared path's class, naming the task, the path and its class.
 5. **Wave scheduling.** Wave 1 holds tasks with no dependencies; wave N holds tasks depending on earlier waves. A dependency is always in an earlier wave. Tasks in one wave run in parallel.
 6. **ADR tasks.** For each `### AD-N: <Title>` block in the plan's `## Architectural Decisions` (skip the rule when the section is absent or empty), create exactly one task:
    - `agent`: `adr-writer-agent`
@@ -56,7 +58,7 @@ Use only these agents; validation rejects any other name. Never assign `distill-
    - `spec_anchors` and `spec_contributions`: normally `[]`. Claim or contribute only when the spec itself makes the ADR part of a Requirement completed in this final wave.
    - `plan_obligations`: `[{"kind":"decision","id":"AD-N"}]`, the AD it writes.
 
-   Population refuses a plan decision with no ADR task, a decision answered by two tasks, and a task answering an AD the plan does not declare, naming the AD.
+   Admission (when you stop, and again at population) refuses a plan decision with no ADR task, a decision answered by two tasks, and a task answering an AD the plan does not declare, naming the AD.
 7. **Lifecycle tasks.** For each `### LC-N:` block in the plan's `## Lifecycles` (skip when absent):
    - Create exactly one task that implements the declared `**Machine file:**` (the statechart or typed reducer, plus its tests): `code-implementer-agent`, policy required / required, in the earliest possible wave (usually 1).
    - `file_list` includes the `**Machine file:**` path exactly as declared, plus its test file. A task path matches a declared path when it equals it or ends with `/<declared path>` (after `./` normalization): a deeper or absolute prefix on the task path is fine; a shallower path or a bare basename never matches a pathed declaration; a declaration with no directory segment matches only exactly.
@@ -105,8 +107,8 @@ Use only these agents; validation rejects any other name. Never assign `distill-
     - Put one of the pinning tests in the same task's `file_list`, or in the `file_list` of a task in an earlier Wave.
     - Only when the change provably leaves every pinning test green (a comment, a rename the test does not see), waive each pair in the task's `pinning_waivers`: `{"path": "<the declared file>", "test": "<the pinning test>", "reason": "<why the test stays green>"}`. Emit `pinning_waivers: []` when the task waives none.
 
-    Population scans the repository and refuses a declared file whose pinning tests are all out of scope, naming them, and refuses a waiver for a file that does not exist, a test that does not reference the file, or a pair already in scope.
-15. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Population refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task; it never fills a default, drops a field or repairs the graph.
+    Admission (when you stop, and again at population) scans the repository and refuses a declared file whose pinning tests are all out of scope, naming them, and refuses a waiver for a file that does not exist, a test that does not reference the file, or a pair already in scope.
+15. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
 
 ---
 

@@ -6,9 +6,9 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { scanPinningTests } from "../../src/utils/pinning-test-scan";
+import { isWalkSkippedDirectory, scanPinningTests, WALK_SKIPPED_DIRECTORIES } from "../../src/utils/pinning-test-scan";
 import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
@@ -87,5 +87,83 @@ describe("scanPinningTests", () => {
 
   it("refuses a root it cannot list at all", () => {
     expect(scanPinningTests(join(tree({}, false), "missing"), ["a.ts"], DEFAULT_TEST_FILE_SUFFIXES)).toMatchObject({ ok: false });
+  });
+
+  it.each([true, false])("reads a symlinked test through its target inside the repository, so it pins (git: %s)", (git) => {
+    const root = tree({ ...FILES, "shared/verify-pin.ts": "readFileSync(\"scripts/verify.sh\");\n" }, git);
+    if (git) writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+    symlinkSync("../shared/verify-pin.ts", join(root, "src/linked.test.ts"));
+
+    const scan = scanPinningTests(root, ["scripts/verify.sh"], DEFAULT_TEST_FILE_SUFFIXES);
+
+    expect(scan).toMatchObject({ ok: true });
+    expect(scan.ok && scan.value.pinningTests.get("scripts/verify.sh"))
+      .toEqual(["scripts/__tests__/verify-shell.test.ts", "src/linked.test.ts"]);
+  });
+
+  it.each([true, false])("refuses a symlinked test whose target leaves the repository (git: %s)", (git) => {
+    const outside = tree({ "pin.ts": "readFileSync(\"scripts/verify.sh\");\n" }, false);
+    const root = tree(FILES, git);
+    symlinkSync(join(outside, "pin.ts"), join(root, "src/escape.test.ts"));
+
+    expect(scanPinningTests(root, ["scripts/verify.sh"], DEFAULT_TEST_FILE_SUFFIXES)).toEqual({
+      ok: false,
+      error: `test file src/escape.test.ts is a symlink to ${join(outside, "pin.ts")}, outside the repository; ` +
+        "it cannot be scanned, so whether it pins a declared file is unknown",
+    });
+  });
+
+  it.each([true, false])("refuses a dangling symlinked test (git: %s)", (git) => {
+    const root = tree(FILES, git);
+    symlinkSync("missing-target.ts", join(root, "src/dangling.test.ts"));
+
+    expect(scanPinningTests(root, ["scripts/verify.sh"], DEFAULT_TEST_FILE_SUFFIXES)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("test file src/dangling.test.ts is a symlink whose target cannot be resolved"),
+    });
+  });
+
+  it.each([true, false])("refuses a symlinked test whose target is a FIFO, without waiting on it (git: %s)", (git) => {
+    const root = tree(FILES, git);
+    execFileSync("mkfifo", [join(root, "pipe")]);
+    symlinkSync("../pipe", join(root, "src/piped.test.ts"));
+
+    expect(scanPinningTests(root, ["scripts/verify.sh"], DEFAULT_TEST_FILE_SUFFIXES)).toEqual({
+      ok: false,
+      error: "test file src/piped.test.ts is not a regular file (a FIFO); it cannot be scanned, so whether it pins a declared file is unknown",
+    });
+  });
+
+  // Git lists no special file, so only the walk outside Git can meet one.
+  it("refuses a test path that is not a regular file outside Git", () => {
+    const root = tree(FILES, false);
+    execFileSync("mkfifo", [join(root, "src/pipe.test.ts")]);
+
+    expect(scanPinningTests(root, ["scripts/verify.sh"], DEFAULT_TEST_FILE_SUFFIXES)).toEqual({
+      ok: false,
+      error: "test file src/pipe.test.ts is not a regular file (a FIFO); it cannot be scanned, so whether it pins a declared file is unknown",
+    });
+  });
+});
+
+describe("the walk outside Git", () => {
+  it("skips exactly the documented directories: dot-directories and node_modules, target, build, dist", () => {
+    expect(WALK_SKIPPED_DIRECTORIES).toEqual(["node_modules", "target", "build", "dist"]);
+    for (const name of [...WALK_SKIPPED_DIRECTORIES, ".git", ".cache", ".venv"]) expect(isWalkSkippedDirectory(name)).toBe(true);
+    for (const name of ["src", "tests", "builds", "vendor", "out", "dist-tools"]) expect(isWalkSkippedDirectory(name)).toBe(false);
+  });
+
+  it("finds a pinning test in every directory that is not skipped, and none in a skipped one", () => {
+    const pin = "readFileSync(\"scripts/verify.sh\");\n";
+    const root = tree({
+      "scripts/verify.sh": "",
+      "vendor/a.test.ts": pin,
+      "builds/b.test.ts": pin,
+      ...Object.fromEntries([...WALK_SKIPPED_DIRECTORIES, ".hidden"].map((dir) => [`${dir}/skipped.test.ts`, pin])),
+    }, false);
+
+    const scan = scanPinningTests(root, ["scripts/verify.sh"], DEFAULT_TEST_FILE_SUFFIXES);
+
+    expect(scan.ok && scan.value.pinningTests.get("scripts/verify.sh")).toEqual(["builds/b.test.ts", "vendor/a.test.ts"]);
   });
 });

@@ -32,8 +32,9 @@ import {
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { readSettledJsonl } from "../../utils/read-settled-jsonl";
-import { claudeTranscriptCandidates, parseClaudeTranscript } from "../../core/claude-transcript-projection";
+import { claudeFinalTurnHandedBack, claudeTranscriptCandidates, parseClaudeTranscript } from "../../core/claude-transcript-projection";
 import { captureDecomposeStop, decomposeAnswerOf, type DecomposeAnswer, type DecomposeStopOutcome } from "./decompose-capture-stop";
+import { parseDecomposeAgentId, type AgentLiveness } from "../../core/decompose-capture";
 
 // Re-exported because this module's own containment rule moved to the pure core
 // so the Pi shell could share it verbatim; the name stays importable from here.
@@ -374,10 +375,10 @@ export function observePhaseTransition(
   return Object.freeze({ authority: transitionAuthority(state), resolution });
 }
 
-/** The decompose agent's final message from its Claude transcript, and whether it handed back. */
+/** The decompose agent's final message from its Claude transcript, and whether it is still live or handed back. */
 async function readDecomposeAnswer(
   input: Parameters<typeof resolveAgentTranscriptPath>[0],
-): Promise<Readonly<{ answer: DecomposeAnswer; handedBack: boolean }> | Readonly<{ error: string }>> {
+): Promise<Readonly<{ answer: DecomposeAnswer; liveness: AgentLiveness }> | Readonly<{ error: string }>> {
   const path = resolveAgentTranscriptPath(input);
   if (path === null) return { error: "the decompose agent's transcript is unavailable, so its answer cannot be captured" };
   let raw: string;
@@ -386,11 +387,12 @@ async function readDecomposeAnswer(
   } catch (error) {
     return { error: `cannot read the decompose agent's transcript at ${path}: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const candidates = claudeTranscriptCandidates(parseClaudeTranscript(raw.split("\n")));
+  const transcript = parseClaudeTranscript(raw.split("\n"));
+  const candidates = claudeTranscriptCandidates(transcript);
   if (!candidates.ok) return { error: `the decompose agent's final turn is malformed: ${candidates.error}` };
   return {
     answer: decomposeAnswerOf(candidates.value),
-    handedBack: candidates.value.some(({ origin }) => origin.endsWith(".handback")),
+    liveness: claudeFinalTurnHandedBack(transcript) ? { kind: "handed-back" } : { kind: "live" },
   };
 }
 
@@ -399,20 +401,27 @@ const decomposeStopResult = (outcome: DecomposeStopOutcome): HookResult =>
   match(outcome)
     .with({ kind: "admitted" }, ({ message }) => passthroughDiagnostic(message))
     .with({ kind: "hold-open" }, ({ message }): HookResult => ({ kind: "block", message }))
+    .with({ kind: "not-in-decompose" }, ({ phase }) =>
+      passthroughDiagnostic(`advance-phase: the run left decompose (now ${phase}) before this decompose stop; nothing was captured`))
     .with({ kind: P.union("refused", "failed") }, ({ message }): HookResult => ({ kind: "error", message: `advance-phase: ${message}` }))
     .exhaustive();
 
 async function claudeDecomposeStop(mgr: StateManager, input: Parameters<typeof resolveAgentTranscriptPath>[0] & Readonly<{ agent_id?: string }>): Promise<HookResult> {
-  const agentId = input.agent_id?.trim() ?? "";
-  if (agentId === "") return { kind: "error", message: "advance-phase: the decompose stop carries no agent_id, so its answer cannot be captured" };
+  const agentId = parseDecomposeAgentId(input.agent_id);
+  if (!agentId.ok) {
+    return {
+      kind: "error",
+      message: `advance-phase: the decompose stop carries no usable agent_id (${agentId.error}), so its answer cannot be captured`,
+    };
+  }
   const read = await readDecomposeAnswer(input);
   if ("error" in read) return { kind: "error", message: `advance-phase: decompose capture failed: ${read.error}` };
   return decomposeStopResult(await captureDecomposeStop({
     store: mgr,
     statePath: mgr.getPath(),
-    agentId,
+    agentId: agentId.value,
     answer: read.answer,
-    handedBack: read.handedBack,
+    liveness: read.liveness,
     now: new Date().toISOString(),
   }));
 }

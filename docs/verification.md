@@ -107,6 +107,8 @@ A runner is data, never Loom code: any runner works that writes a JUnit XML or V
 - Tasks that owe red-then-green under a manifest with no `affectedRunner` ([Declaring the affected runner](#declaring-the-affected-runner));
 - a completable Requirement (FR or AS) that no Task names in `spec_anchors`, which every Wave Gate's spec-check would report as having no planned completion owner. A contribution does not own a Requirement.
 
+These run inside the Decompose Admission ([ADR-0129](adr/ADR-0129-a-decomposition-is-admitted-only-when-every-obligation-is-answered.md)), which first judges the reply at the decompose agent's stop and judges it again here. It also refuses a declared file whose pinning tests (the test files that reference it) are all out of scope, unless the Task waives the exact pair with a reason (loom#300): the implementer could not change that file without breaking a test it may not touch. A pinning test the scan cannot read, a symlink outside the repository or to nothing, or a test that is not a regular file makes admission unavailable; it is never taken to pin nothing.
+
 `helper run-tests` likewise refuses a named file the frozen classification does not call a test file.
 
 A pending Task whose list turns out wrong after population is repaired in place with `helper orchestration rescope-task`, which applies the same file-list rules and audits the edit in `wave_plan_edits` ([Re-scoping a pending Task](reference/recovery.md#re-scoping-a-pending-task)). A package manifest and the lockfiles beside it are one coupled file set (ADR-0082): population refuses a payload in which one Task lists part of a set another Task lists, and every plan edit refuses to leave a Task holding part of one.

@@ -39,6 +39,7 @@ import { isReviewAgent, PHASE_AGENT_MAP, IMPL_AGENTS } from "../engine/src/core/
 import type { TaskExecutionSpawn } from "../engine/src/core/validate-task-execution";
 import type { BatchRefusalSummary } from "../engine/src/core/slot-disposition";
 import type { Phase } from "../engine/src/types";
+import { parseDecomposeAgentId, type DecomposeAgentId } from "../engine/src/core/decompose-capture";
 
 /** One operator-visible stderr line (without its newline) and the processing
  *  error it raises, `null` when it is informational only. */
@@ -158,7 +159,10 @@ export const dispatchRefusedSlotNotice = (agentType: string, resultIndex: number
 /** Which named applier in `pi/subagent-result` settles a result. */
 export type PiResultApplier =
   | Readonly<{ kind: "failed" }>
-  | Readonly<{ kind: "phase"; phase: Phase }>
+  /** A phase agent other than decompose: its result may advance the phase. */
+  | Readonly<{ kind: "phase"; phase: Exclude<Phase, "decompose"> }>
+  /** The decompose agent: its answer is captured and admitted (ADR-0129). */
+  | Readonly<{ kind: "decompose" }>
   | Readonly<{ kind: "implementation" }>
   | Readonly<{ kind: "review" }>
   | Readonly<{ kind: "spec-check" }>
@@ -170,11 +174,34 @@ export type PiResultApplier =
 export function piResultApplier(agentType: string, resultFailed: boolean): PiResultApplier {
   if (resultFailed) return Object.freeze({ kind: "failed" as const });
   const phase = PHASE_AGENT_MAP[agentType];
+  if (phase === "decompose") return Object.freeze({ kind: "decompose" as const });
   if (phase) return Object.freeze({ kind: "phase" as const, phase });
   if (IMPL_AGENTS.has(agentType)) return Object.freeze({ kind: "implementation" as const });
   if (isReviewAgent(agentType)) return Object.freeze({ kind: "review" as const });
   if (agentType === "spec-check-invoker") return Object.freeze({ kind: "spec-check" as const });
   return Object.freeze({ kind: "none" as const });
+}
+
+/**
+ * The decompose agent's identity on Pi: the spawning tool call's id with the
+ * result's place in its batch, so a retry under the same call counts against
+ * the same agent. A result with no tool call id cannot be attributed to one
+ * agent, so it is refused by name rather than given a made-up identity.
+ */
+export function piDecomposeAgentId(
+  toolCallId: unknown,
+  resultIndex: number,
+): Readonly<{ ok: true; value: DecomposeAgentId }> | Readonly<{ ok: false; error: string }> {
+  if (typeof toolCallId !== "string" || toolCallId.trim() === "") {
+    return {
+      ok: false,
+      error: `decompose capture failed: Pi result ${resultIndex + 1} carries no tool call id ` +
+        `(${JSON.stringify(toolCallId)}), so its answer cannot be attributed to one decompose agent; nothing was ` +
+        "captured, so populate-task-graph will refuse. Re-spawn decompose-agent",
+    };
+  }
+  const agentId = parseDecomposeAgentId(`pi:${toolCallId.trim()}:${resultIndex}`);
+  return agentId.ok ? agentId : { ok: false, error: `decompose capture failed: ${agentId.error}` };
 }
 
 export type PiCapturedResultFacts = Readonly<{

@@ -35,7 +35,7 @@ import {
   parseStandaloneStartInput,
   parseWaveGateStartInput,
 } from "../../src/handlers/helpers/programs/registration";
-import { validateFull } from "../../src/handlers/helpers/validate-task-graph";
+import { parsedDecomposition } from "../fixtures/decompose-capture";
 import { loadRules } from "../../src/linter/loader";
 import { parseProjectConfig } from "../../src/linter/programmatic/config";
 import { mintedCriterion } from "../fixtures/architecture-criterion";
@@ -204,7 +204,7 @@ export const WIRE_SHAPES: Readonly<Record<WireShapeId, WireShape>> = {
   "decompose-task-graph": {
     format: "json",
     placeholders: NO_PLACEHOLDERS,
-    parse: (raw) => requireRecord(raw, (graph) => settle(validateFull({ ...graph }, "decompose-payload"))),
+    parse: (raw) => requireRecord(raw, (graph) => settle(parsedDecomposition({ ...graph }))),
   },
   "defect-family-accounting": {
     format: "json",

@@ -49,18 +49,20 @@ const decomposeTask: fc.Arbitrary<DecomposeTask> = fc.record({
 
 const decomposeInput: fc.Arbitrary<DecomposeInput> = fc.record(
   {
-    plan_title: fc.string(),
-    plan_file: fc.string(),
-    spec_file: fc.string(),
+    plan_title: fc.string({ minLength: 1 }),
+    plan_file: fc.string({ minLength: 1 }),
+    spec_file: fc.string({ minLength: 1 }),
     tasks: fc.tuple(decomposeTask, fc.array(decomposeTask, { maxLength: 3 })).map(([first, rest]) => [first, ...rest] as const),
   },
-  { requiredKeys: ["plan_title", "tasks"] },
 );
 
-/** Both steps over one wire value, as `populate-task-graph` runs them. */
+/** The roster rules are the shell's (`decomposeRosterErrors`); this parse is judged without them. */
+const NO_ROSTER_RULES = (): readonly string[] => [];
+
+/** Both steps over one wire value, as decompose admission runs them before its roster rules. */
 function decode(wire: unknown): DecomposeParse<DecomposeInput> {
   const envelope = parseDecomposeEnvelope(wire);
-  return envelope.ok ? parseDecomposeInput(envelope.value, context) : envelope;
+  return envelope.ok ? parseDecomposeInput(envelope.value, context, NO_ROSTER_RULES) : envelope;
 }
 
 /** One Task field replaced, in the first Task of a payload. */
@@ -83,11 +85,11 @@ describe("parseDecomposeEnvelope", () => {
     }));
   });
 
-  it("refuses any field outside the decompose contract, naming each in order", () => {
+  it("refuses any field outside the decompose contract, naming each in order, beside every other defect", () => {
     const foreign = fc.uniqueArray(fc.string({ minLength: 1 }).filter((field) => !DECOMPOSE_FIELDS.includes(field) && field !== "__proto__"), { minLength: 1, maxLength: 3 });
     fc.assert(fc.property(decomposeInput, foreign, (input, fields) => {
       const wire = wireOf({ ...input, ...Object.fromEntries(fields.map((field) => [field, true])) });
-      expect(parseDecomposeEnvelope(wire)).toEqual({
+      expect(decode(wire)).toEqual({
         ok: false,
         errors: [`Decompose JSON contains unsupported field(s): ${[...fields].sort().join(", ")}`],
       });
@@ -105,6 +107,31 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
   it("round-trips every valid input through its wire form", () => {
     fc.assert(fc.property(decomposeInput, (input) => {
       expect(decode(wireOf(input))).toEqual({ ok: true, value: wireOf(input) });
+    }));
+  });
+
+  it("requires plan_title, plan_file and spec_file, naming each one left out or mistyped", () => {
+    fc.assert(fc.property(decomposeInput, fc.constantFrom("plan_title", "plan_file", "spec_file"), (input, field) => {
+      const { [field]: _omitted, ...rest } = input;
+      expect(errorsOf(decode(wireOf({ ...rest, tasks: input.tasks })))).toEqual([`Missing required field: ${field}`]);
+      expect(errorsOf(decode(wireOf({ ...input, [field]: 7 })))).toEqual([`Field '${field}' must be a string`]);
+    }));
+  });
+
+  it("hands the roster rules exactly the Tasks that parsed, and reports their errors after every Task's", () => {
+    fc.assert(fc.property(decomposeInput, (input) => {
+      const seen: string[][] = [];
+      const rules = (_envelope: unknown, tasks: readonly { id: string }[]): readonly string[] => {
+        seen.push(tasks.map(({ id }) => id));
+        return ["roster defect"];
+      };
+      const [first, ...rest] = input.tasks;
+      const { depends_on: _dropped, ...broken } = first;
+      const envelope = parseDecomposeEnvelope(wireOf({ ...input, tasks: [broken, ...rest] }));
+      if (!envelope.ok) throw new Error("the envelope is admitted");
+      const errors = errorsOf(parseDecomposeInput(envelope.value, context, rules));
+      expect(seen).toEqual([rest.map(({ id }) => id)]);
+      expect(errors[errors.length - 1]).toBe("roster defect");
     }));
   });
 

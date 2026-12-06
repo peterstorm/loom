@@ -32,6 +32,7 @@ import type { TaskGraph } from "../../../src/types";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { finalAssistantText, singleTaskPayload } from "../../fixtures/decompose-capture";
+import type { JsonValue } from "../../../src/core/review-packet";
 
 const run = `dispatch-resilience-${process.pid}-${Date.now()}`;
 const sid = (name: string) => `${run}-${name}`;
@@ -869,7 +870,7 @@ describe("an INVALID session id is a typed snapshot failure, never an empty snap
 
 describe("a blocked decompose stop keeps the same agent working (ADR-0129)", () => {
   /** A decompose-phase graph over a model-free plan in the test's Git repository; the stop's stdin. */
-  function decomposeStop(session: string, taskFields: Readonly<Record<string, unknown>>): string {
+  function decomposeStop(session: string, taskFields: Readonly<Record<string, JsonValue>>): string {
     const dir = tempDir();
     vi.stubEnv("CLAUDE_PROJECT_DIR", dir);
     execFileSync("git", ["init", "--quiet"], { cwd: dir });

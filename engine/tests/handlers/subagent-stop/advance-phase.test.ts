@@ -21,9 +21,10 @@ import { StateManager } from "../../../src/state-manager";
 import { readFileSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { MISSING_DEPENDS_ON, finalAssistantText, singleTaskPayload } from "../../fixtures/decompose-capture";
+import { MISSING_DEPENDS_ON, finalAssistantText, handedBackText, singleTaskPayload } from "../../fixtures/decompose-capture";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
-import { decompositionDigest, renderDecomposeRetryBlock } from "../../../src/core/decompose-capture";
+import { decomposeReplyOf, renderDecomposeRetryBlock } from "../../../src/core/decompose-capture";
+import type { JsonValue } from "../../../src/core/review-packet";
 
 /** Minimal TaskGraph for transition tests */
 function mkState(overrides: Partial<TaskGraph> = {}): TaskGraph {
@@ -904,22 +905,30 @@ describe("panel agents — advance-phase passthrough (never mutates phase)", () 
       else process.env.CLAUDE_PROJECT_DIR = originalProjectDir;
     });
 
-    /** Stop the decompose agent whose last assistant turn is `answer` (prose, or fields over a Task); the result and the graph after. */
-    const stopWith = async (answer: string | Readonly<Record<string, unknown>>) => {
+    type StopOptions = Readonly<{ transcriptOf?: (text: string) => string; agentId?: string | null }>;
+
+    /**
+     * Stop the decompose agent whose last turn says `answer` (prose, or fields
+     * over a Task), as a live final text unless `transcriptOf` says otherwise;
+     * the result and the graph after.
+     */
+    const stopWith = async (answer: string | Readonly<Record<string, JsonValue>>, options: StopOptions = {}) => {
+      const { transcriptOf = finalAssistantText, agentId = "a-decompose" } = options;
       execFileSync("git", ["init", "--quiet"], { cwd: tmpDir });
       process.env.CLAUDE_PROJECT_DIR = tmpDir;
       const plan = join(tmpDir, "plan.md");
       writeFileSync(plan, "# Plan\n\nNo models.\n");
       const payload = singleTaskPayload(plan, typeof answer === "string" ? {} : answer);
       const transcript = join(tmpDir, "decompose.jsonl");
-      writeFileSync(transcript, finalAssistantText(typeof answer === "string" ? answer : JSON.stringify(payload)));
+      writeFileSync(transcript, transcriptOf(typeof answer === "string" ? answer : JSON.stringify(payload)));
       const session = `phase-decompose-capture-${process.pid}-${Date.now()}`;
       const holder: { result?: unknown; graph?: TaskGraph } = {};
       await withPhaseState(session, mkState({
         current_phase: "decompose", plan_file: plan, verification_manifest: preI6DefaultVerificationManifest(),
       }), async () => {
         holder.result = await advancePhaseHandler(JSON.stringify({
-          session_id: session, agent_id: "a-decompose", agent_type: "loom:decompose-agent", agent_transcript_path: transcript,
+          session_id: session, ...(agentId === null ? {} : { agent_id: agentId }),
+          agent_type: "loom:decompose-agent", agent_transcript_path: transcript,
         }), []);
         holder.graph = JSON.parse(readFileSync(join(tmpDir, `${session}.json`), "utf-8")) as TaskGraph;
       });
@@ -933,7 +942,7 @@ describe("panel agents — advance-phase passthrough (never mutates phase)", () 
       expect(graph.current_phase).toBe("decompose");
       expect(graph.tasks).toEqual([]);
       expect(graph.decompose_capture).toEqual({
-        kind: "admitted", payloadSha256: decompositionDigest(payload), agentId: "a-decompose", attempt: 1,
+        kind: "admitted", payloadSha256: decomposeReplyOf(payload).digest, agentId: "a-decompose", attempt: 1,
       });
     });
 
@@ -941,7 +950,37 @@ describe("panel agents — advance-phase passthrough (never mutates phase)", () 
       const { result, graph } = await stopWith({});
       const defects = [MISSING_DEPENDS_ON] as const;
       expect(result).toMatchObject({ kind: "block", message: expect.stringContaining(renderDecomposeRetryBlock(defects)) });
-      expect(graph.decompose_capture).toEqual({ kind: "refused", agentId: "a-decompose", attempt: 1, defects });
+      expect(graph.decompose_capture).toEqual({
+        kind: "refused", agentId: "a-decompose", attempt: 1, defects, planSha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      });
+    });
+
+    it("settles a handed-back agent's defective answer as refused at once: a block cannot reach an agent that has ended", async () => {
+      const { result, graph } = await stopWith({}, { transcriptOf: handedBackText });
+      expect(result).toMatchObject({
+        kind: "error",
+        message: expect.stringContaining("Re-spawn decompose-agent with this block appended to its prompt verbatim"),
+      });
+      expect(graph.decompose_capture).toMatchObject({ kind: "refused", agentId: "a-decompose", attempt: 1, defects: [MISSING_DEPENDS_ON] });
+    });
+
+    it("admits a handed-back answer meeting every obligation", async () => {
+      const { result, graph, payload } = await stopWith({ depends_on: [] }, { transcriptOf: handedBackText });
+      expect(result).toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining("is admitted and captured") });
+      expect(graph.decompose_capture).toMatchObject({ kind: "admitted", payloadSha256: decomposeReplyOf(payload).digest });
+    });
+
+    it.each([
+      ["a missing", null, "got undefined"],
+      ["an untrimmed", " a-decompose ", "got \" a-decompose \""],
+    ])("captures nothing when the stop carries %s agent_id, naming why", async (_name, agentId, why) => {
+      const { result, graph } = await stopWith({ depends_on: [] }, { agentId });
+      expect(result).toEqual({
+        kind: "error",
+        message: expect.stringMatching(/^advance-phase: the decompose stop carries no usable agent_id \(.+\), so its answer cannot be captured$/u),
+      });
+      expect(result).toMatchObject({ message: expect.stringContaining(why) });
+      expect(graph.decompose_capture).toBeUndefined();
     });
 
     it("blocks prose wrapped around the graph: the final message must be pure JSON", async () => {

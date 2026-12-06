@@ -42,7 +42,7 @@ export function prepareTaskGraphRepair(
   const repair = fixFull(raw as Record<string, unknown>);
   const repaired = JSON.parse(repair.json) as unknown;
   const repairedRecord = repaired as Record<string, unknown>;
-  const validation = validateFull(repairedRecord, "state-file");
+  const validation = validateFull(repairedRecord);
   const parsed = parseTaskGraph(repaired);
   // Checked against the REPAIRED graph: `fixFull` may have supplied structural
   // defaults the bindings are read through, and the repaired graph is what

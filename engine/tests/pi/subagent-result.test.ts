@@ -49,8 +49,9 @@ import {
 } from "../../../pi/reserved-slot";
 import { slot } from "../fixtures/pi-reserved-slot";
 import type { LedgerObservation } from "../../src/core/red-then-green-types";
-import { MISSING_DEPENDS_ON, singleTaskPayload } from "../fixtures/decompose-capture";
-import { decompositionDigest, renderDecomposeRetryBlock } from "../../src/core/decompose-capture";
+import { decomposeAgentId, MISSING_DEPENDS_ON, singleTaskPayload } from "../fixtures/decompose-capture";
+import { decomposeReplyOf, renderDecomposeRetryBlock } from "../../src/core/decompose-capture";
+import type { JsonValue } from "../../src/core/review-packet";
 
 /** A read child epoch with no events: these results exercise settlement paths
  *  that owe no red-then-green, so the epoch's content is never judged. */
@@ -311,7 +312,7 @@ describe("contradictory reserved slots are unrepresentable before any applier ru
 
 describe("applyDecomposePiResult captures the decompose agent's result (ADR-0129, loom#328 B11)", () => {
   /** A Pi decompose result whose final message carries a Task with `fields`, over a fresh repository. */
-  async function applyDecompose(fields: Readonly<Record<string, unknown>> | string, phase: TaskGraph["current_phase"] = "decompose") {
+  async function applyDecompose(fields: Readonly<Record<string, JsonValue>> | string, phase: TaskGraph["current_phase"] = "decompose") {
     const root = canonicalTempDir("loom-pi-decompose-");
     const previousProjectDir = process.env.CLAUDE_PROJECT_DIR;
     execFileSync("git", ["init", "--quiet"], { cwd: root });
@@ -328,7 +329,7 @@ describe("applyDecomposePiResult captures the decompose agent's result (ADR-0129
         result: result({ agent: "decompose-agent", messages: assistantText(typeof fields === "string" ? fields : JSON.stringify(payload)) }),
         now: NOW,
         phaseArtifactBaseDir: root,
-        agentId: "pi:call-1:0",
+        agentId: decomposeAgentId("pi:call-1:0"),
         statePath: join(root, ".claude", "state", "active_task_graph.json"),
       });
       return { applied, graph: store.current(), payload };
@@ -344,7 +345,7 @@ describe("applyDecomposePiResult captures the decompose agent's result (ADR-0129
     expect(applied.processingErrors).toEqual([]);
     expect(after.current_phase).toBe("decompose");
     expect(after.decompose_capture).toEqual({
-      kind: "admitted", payloadSha256: decompositionDigest(payload), agentId: "pi:call-1:0", attempt: 1,
+      kind: "admitted", payloadSha256: decomposeReplyOf(payload).digest, agentId: "pi:call-1:0", attempt: 1,
     });
   });
 
@@ -352,7 +353,9 @@ describe("applyDecomposePiResult captures the decompose agent's result (ADR-0129
     const { applied, graph: after } = await applyDecompose({});
     const defects = [MISSING_DEPENDS_ON] as const;
     expect(applied.processingErrors).toEqual([expect.stringContaining(renderDecomposeRetryBlock(defects))]);
-    expect(after.decompose_capture).toEqual({ kind: "refused", agentId: "pi:call-1:0", attempt: 1, defects });
+    expect(after.decompose_capture).toEqual({
+      kind: "refused", agentId: "pi:call-1:0", attempt: 1, defects, planSha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
+    });
   });
 
   it("refuses prose around the graph as the agent's defect", async () => {
@@ -361,8 +364,10 @@ describe("applyDecomposePiResult captures the decompose agent's result (ADR-0129
     expect(after.decompose_capture).toMatchObject({ kind: "refused", attempt: 1 });
   });
 
-  it("captures nothing once the run has left decompose", async () => {
-    const { graph: after } = await applyDecompose({ depends_on: [] }, "execute");
+  it("captures nothing once the run has left decompose, settling the result as a phase agent's", async () => {
+    const { applied, graph: after } = await applyDecompose({ depends_on: [] }, "execute");
+    expect(applied.processingErrors).toEqual([]);
+    expect(after.current_phase).toBe("execute");
     expect(after.decompose_capture).toBeUndefined();
   });
 });
