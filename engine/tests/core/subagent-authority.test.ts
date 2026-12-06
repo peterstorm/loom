@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LEXICAL_FILESYSTEM,
+  decideProtectedPathWrite,
   decideSubagentAuthority,
   parseInheritedEnvironment,
   securityAuditVerifyInvocations,
@@ -23,6 +24,7 @@ import { SECURITY_AUDIT_OPERATIONS } from "../../src/handlers/helpers/security-a
 import { ORCHESTRATION_OPERATIONS } from "../../src/handlers/helpers/orchestration-operations";
 import { heredocWord } from "../fixtures/guard-decision";
 import { RESERVED_UNIT } from "../fixtures/word-tags";
+import { nonEmptyOf, type NonEmpty } from "../../src/core/orchestration-contract/identity";
 
 const R = "/audits/run-1";
 
@@ -1616,5 +1618,45 @@ describe("read-only awk and pgrep (loom#282)", () => {
     ["awk from a program file over a run", `awk -f /tmp/p.awk ${R}/ledger.json`],
   ])("refuses: %s", (_label, command) => {
     expect(verdict(command)).toBe("authority-path-write");
+  });
+});
+
+describe("decideProtectedPathWrite: the protected-path judgment as its own entry point (ADR-0127, architecture-tech-lead-3)", () => {
+  const FILE = "/repo/src/ledger.ts";
+  const PATHS = nonEmptyOf(FILE);
+  /** The context the judgment reads: it supplies its own protected paths and no audit run. */
+  const { protectedDirectories: _protected, runs: _runs, ...bare } = context();
+  const judge = (command: string, paths: NonEmpty<string> = PATHS) => decideProtectedPathWrite(command, bare, paths);
+
+  it.each([
+    ["deleting the file", "rm src/ledger.ts"],
+    ["moving it away", `mv ${FILE} /tmp/aside.ts`],
+    ["copying it away, which the guard reads as a move of its bytes", `cp ${FILE} /tmp/aside.ts`],
+    ["restoring it from Git", "git checkout -- src/ledger.ts"],
+    ["redirecting into it", `echo x > ${FILE}`],
+    ["deleting the directory above it", "rm -rf src"],
+  ])("names the path %s may write", (_label, command) => {
+    const write = judge(command);
+    expect(write).not.toBeNull();
+    expect(write?.path).toMatch(/src/);
+    expect(write?.segment).toContain(command.split(" ")[0]);
+  });
+
+  it.each([
+    ["reading it", `cat ${FILE}`],
+    ["diffing it", "git diff -- src"],
+    ["a write outside the paths", "echo notes > /tmp/notes.txt"],
+    ["deleting a sibling", "rm src/journal.ts"],
+  ])("lets %s run", (_label, command) => {
+    expect(judge(command)).toBeNull();
+  });
+
+  it("protects only the paths it is given: the audit runs and Loom directories of the context are not its concern", () => {
+    expect(judge(`echo forged > ${R}/verdicts.json`)).toBeNull();
+    expect(judge("rm /tmp/claude-subagents/x.active")).toBeNull();
+  });
+
+  it("fails closed on every other refusal the guard reaches, naming no path where the rule names none", () => {
+    expect(judge("claude -p 'restore it'")).toEqual({ segment: "claude -p 'restore it'", path: null });
   });
 });

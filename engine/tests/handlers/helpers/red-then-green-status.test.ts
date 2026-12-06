@@ -579,7 +579,7 @@ describe("red-then-green-status helper in an engine-run graph", () => {
   const ENGINE_ORIGIN = { kind: "engine-run" as const, repositoryRoot: ROOT, manifestDigest: manifest.manifestDigest };
   /** The events as engine runs, each over T1's attempt-baseline bytes unless `scope` says otherwise. */
   const asEngineRuns = (events: readonly Evidence[], scope: RunScope = parseRunScope({ kind: "steady", artifacts: attempt_artifact_baseline })): readonly Evidence[] =>
-    events.map((event) => (event.kind === "TestRun" ? { ...event, origin: ENGINE_ORIGIN, scope } : event));
+    events.map((event) => (event.kind === "TestRun" ? { ...event, origin: { ...ENGINE_ORIGIN, scope } } : event));
 
   it("judges the live epoch under the graph's policy: an agent's own runs never show the order", async () => {
     stateFileText(engineJson());

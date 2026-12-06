@@ -162,8 +162,11 @@ export async function piBashAuthorityDecision(
  * of the Claude Code hook's: an attesting attempt's command may not write,
  * move, delete or restore a file of its scope. `caller` answers the calling
  * child's write mode, as its edit guard reads it (`grantCallerWriteMode`
- * over its write grant), asked only for a bash call. Undefined when the call
- * passes; a malformed command from a bound attempt fails closed.
+ * over its write grant), asked only for a bash call. Pi binds a child's
+ * implementation authority at spawn, so a granted child's attempt is always
+ * `bound`: it never holds the pending binding Claude Code's guard fails
+ * closed on. Undefined when the call passes; a malformed command from a bound
+ * attempt fails closed.
  */
 export function piAttestedBashDecision(
   event: PiBashEvent,
@@ -176,7 +179,7 @@ export function piAttestedBashDecision(
   if (mode === undefined) return undefined;
   const command = piBashCommand(event.input);
   if (command === null) return block("attested bash guard: malformed Pi bash input — failing closed");
-  const refusal = attestedBashBlock(command, ctx.cwd, mode, ports);
+  const refusal = attestedBashBlock(command, ctx.cwd, { kind: "bound", caller: mode }, ports);
   return refusal === null ? undefined : block(refusal);
 }
 

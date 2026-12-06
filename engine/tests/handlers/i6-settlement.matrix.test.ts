@@ -37,7 +37,7 @@ import {
 } from "../../src/core/implementation-brief";
 import { authorizeImplementationSpawn } from "../../src/core/implementation-retry";
 import { parseRunScope, type RunScope } from "../../src/core/run-scope";
-import { preImplementationScope } from "../fixtures/engine-run-policy";
+import { engineRunOriginWire, preImplementationScope } from "../fixtures/engine-run-policy";
 import {
   NO_CONTRACT_TASK_OBSERVATION,
   PI_STRUCTURED_EVIDENCE_POLICY,
@@ -1041,7 +1041,7 @@ describe("I6 settlement in an engine-run graph (loom#198)", () => {
   };
   /** An engine run, over the code before T1's implementation unless `scope` says otherwise. */
   const engineRun = (event: RawEvent, scope: RunScope = preImplementationScope([LEDGER_IMPL])): RawEvent =>
-    ({ ...event, origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: manifest.manifestDigest }, scope });
+    ({ ...event, origin: engineRunOriginWire(ROOT, manifest.manifestDigest, scope) });
 
   it("population froze the mode the settlement reads", () => {
     expect(engineGraph().test_evidence).toEqual({ kind: "engine-run", manifestDigest: manifest.manifestDigest, adoptedBy: "population" });

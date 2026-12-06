@@ -47,10 +47,10 @@ import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "./subagent-aut
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { describeCause } from "../../utils/describe-cause";
 import { failClosedGuard } from "./pre-tool-use-input";
-import type { CallerWriteMode } from "../../core/block-direct-edits";
+import type { CallerAttempt } from "../../core/block-direct-edits";
 import type { PreToolUseInput } from "../../types";
 import { attestedBashBlock, taskGraphProjectRoot, type AttestedBashPorts } from "../attested-bash-guard";
-import { claudeHookCallerWriteMode } from "./block-direct-edits";
+import { claudeHookCallerAttempt } from "./block-direct-edits";
 import { isEngineCliScript } from "../../utils/engine-cli-path";
 
 /** A path and its realpath, when the two differ and the path exists. */
@@ -166,13 +166,13 @@ export const attestedBashPorts = (readRuns: () => readonly string[]): AttestedBa
   isEngineCli: isEngineCliScript,
 });
 
-/** How the hook reads the calling subagent's write mode: a port, so a test scripts it. */
-export type CallerWriteModeProbe = (input: PreToolUseInput) => CallerWriteMode | undefined;
+/** How the hook reads the calling subagent's attempt: a port, so a test scripts it. */
+export type CallerAttemptProbe = (input: PreToolUseInput) => CallerAttempt | undefined;
 
 export function runGuardSubagentAuthority(
   stdin: string,
   readRuns: () => readonly string[] = registeredSecurityAuditRuns,
-  callerWriteMode: CallerWriteModeProbe = claudeHookCallerWriteMode,
+  callerAttempt: CallerAttemptProbe = claudeHookCallerAttempt,
   ports: AttestedBashPorts = attestedBashPorts(readRuns),
 ): Promise<HookResult> {
   return failClosedGuard("guard-subagent-authority", (input) => {
@@ -186,7 +186,7 @@ export function runGuardSubagentAuthority(
     }
     const block = subagentAuthorityBlock(command, observeSubagentAuthorityContext(input.cwd, readRuns))
       // An attesting attempt changes nothing through Bash either (ADR-0127, loom#323).
-      ?? attestedBashBlock(command, input.cwd, callerWriteMode(input), ports);
+      ?? attestedBashBlock(command, input.cwd, callerAttempt(input), ports);
     return block === null ? passthroughResult() : blockResult(block);
   })(stdin);
 }

@@ -19,13 +19,12 @@
  * - `unobserved`: the scope could not be captured, or a ledger line's field
  *   could not be read back, with why. It shows no bytes at all.
  *
- * How a Run Scope is made from the two captures (`runScopeOf`) and what an
- * attempt requires a run to show are `attempt-bytes.ts`'s. This module is the
- * fact, its wire form and what it shows, and it stays free of Node, by type
- * import too: the evidence ledger's TestRun carries it, inside the Guarded
- * Skill Machine's closure. Every snapshot in a Run Scope is a
- * `declared-artifact` one, since `runScopeOf` takes only that scheme's
- * baselines. Pure.
+ * This module is the fact, its constructors, its wire form and what it shows.
+ * What an attempt requires a run to show is `attempt-bytes.ts`'s. It stays
+ * free of Node, by type import too: the evidence ledger's TestRun carries it,
+ * inside the Guarded Skill Machine's closure. Every snapshot in a Run Scope
+ * the engine mints is a `declared-artifact` one, since `helper run-tests`
+ * captures with that scheme. Pure.
  */
 
 import { match } from "ts-pattern";
@@ -38,17 +37,29 @@ import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 /** One artifact's bytes as a run showed them. */
 export type RunScopeEntry = Readonly<{ artifact: ReviewPath; snapshot: ArtifactSnapshot }>;
 
-/**
- * What one engine run observed of the live attempts' scope bytes. Each entry
- * list names an artifact once, and a moved scope's `held` names none it lists
- * as moved: `runScopeOf` and `decodeRunScope` are its only constructors.
- */
-export type RunScope =
+declare const RUN_SCOPE: unique symbol;
+
+/** Each variant of `Shape` as this module minted it: no other module can spell the brand, so no other module can make one. */
+type Minted<Shape> = Shape extends unknown ? Shape & { readonly [RUN_SCOPE]: true } : never;
+
+type RunScopeShape =
   | Readonly<{ kind: "steady"; artifacts: readonly RunScopeEntry[] }>
   | Readonly<{ kind: "moved"; artifacts: NonEmpty<ReviewPath>; held: readonly RunScopeEntry[] }>
   | Readonly<{ kind: "unobserved"; reason: string }>;
 
-const unobserved = (reason: string): RunScope => Object.freeze({ kind: "unobserved", reason });
+/**
+ * What one engine run observed of the live attempts' scope bytes. Each entry
+ * list names an artifact once, and a moved scope's `held` names none it lists
+ * as moved. The brand holds those invariants in the type: `runScopeOf`,
+ * `unobserved` and `decodeRunScope` (with `parseRunScope`) are the only
+ * constructors, and each establishes them.
+ */
+export type RunScope = Minted<RunScopeShape>;
+
+const mint = (shape: RunScopeShape): RunScope => Object.freeze(shape) as RunScope;
+
+/** The scope of a run whose bytes were not observed, with why. It shows no bytes. */
+export const unobserved = (reason: string): RunScope => mint({ kind: "unobserved", reason });
 
 /** The entry `entries` holds for a declared path, if any. */
 export const entryFor = <Entry extends RunScopeEntry>(entries: readonly Entry[] | null, artifact: string): Entry | undefined => {
@@ -56,11 +67,45 @@ export const entryFor = <Entry extends RunScopeEntry>(entries: readonly Entry[] 
   return entries?.find((entry) => entry.artifact === wanted);
 };
 
-/** The bytes the run shows: every artifact of a steady scope, the held ones of a moved scope, none otherwise. */
-export function shownBytes(scope: RunScope | undefined): readonly RunScopeEntry[] | null {
-  if (scope === undefined || scope.kind === "unobserved") return null;
-  return scope.kind === "steady" ? scope.artifacts : scope.held;
+/** `entries` with each artifact once, at its first entry. */
+const firstOfEach = (entries: readonly RunScopeEntry[]): readonly RunScopeEntry[] =>
+  entries.filter((entry, index) => entries.findIndex(({ artifact }) => artifact === entry.artifact) === index);
+
+/**
+ * The Run Scope of one run from the capture taken just before the runner
+ * started and the one taken just after it exited. Steady when the two agree
+ * byte for byte. Otherwise moved: every artifact either names that is not in
+ * both with the same bytes is moved, and the rest are held, with their bytes.
+ * A capture that names an artifact twice is read at its first entry, so the
+ * scope names each artifact once whatever it is given.
+ */
+export function runScopeOf(before: readonly RunScopeEntry[], after: readonly RunScopeEntry[]): RunScope {
+  const prior = firstOfEach(before);
+  const now = firstOfEach(after);
+  const held = now.filter((entry) => {
+    const was = entryFor(prior, entry.artifact);
+    return was !== undefined && snapshotEquals(was.snapshot, entry.snapshot);
+  });
+  const heldPaths = new Set<string>(held.map(({ artifact }) => artifact));
+  const moved = nonEmpty([...new Set([...prior, ...now].map(({ artifact }) => artifact))].filter((path) => !heldPaths.has(path)));
+  return moved === null
+    ? mint({ kind: "steady", artifacts: Object.freeze(now.map(frozenEntry)) })
+    : mint({ kind: "moved", artifacts: Object.freeze(moved), held: Object.freeze(held.map(frozenEntry)) });
 }
+
+/** An entry with exactly its two fields, so the scope serializes as its wire form. */
+const frozenEntry = ({ artifact, snapshot }: RunScopeEntry): RunScopeEntry => Object.freeze({ artifact, snapshot });
+
+/** A scope whose bytes were observed: steady or moved. */
+export type ObservedRunScope = Exclude<RunScope, Readonly<{ kind: "unobserved" }>>;
+
+/** The bytes an observed run shows: every artifact of a steady scope, the held ones of a moved scope. */
+export const observedBytes = (scope: ObservedRunScope): readonly RunScopeEntry[] =>
+  scope.kind === "steady" ? scope.artifacts : scope.held;
+
+/** The bytes the run shows, or null for an unobserved scope, which shows none. */
+export const shownBytes = (scope: RunScope): readonly RunScopeEntry[] | null =>
+  scope.kind === "unobserved" ? null : observedBytes(scope);
 
 /** Whether `shown` holds `entry`'s artifact with `entry`'s bytes. */
 export const shows = (shown: readonly RunScopeEntry[], entry: RunScopeEntry): boolean => {
@@ -73,7 +118,7 @@ const entriesWire = (entries: readonly RunScopeEntry[]): unknown =>
 
 /** The scope's wire form, as a receipt and a ledger line carry it. */
 export function runScopeWire(scope: RunScope): unknown {
-  return match(scope)
+  return match<RunScope, unknown>(scope)
     .with({ kind: "steady" }, ({ artifacts }) => ({ kind: "steady", artifacts: entriesWire(artifacts) }))
     .with({ kind: "moved" }, ({ artifacts, held }) => ({ kind: "moved", artifacts: [...artifacts], held: entriesWire(held) }))
     .with({ kind: "unobserved" }, ({ reason }) => ({ kind: "unobserved", reason }))
@@ -113,7 +158,7 @@ export function decodeRunScope(raw: unknown): RunScopeDecode {
   if (raw.kind === "steady" && hasExactKeys(raw, ["kind", "artifacts"])) {
     const artifacts = decodeEntries(raw.artifacts, "run scope");
     return artifacts.ok
-      ? decoded(Object.freeze({ kind: "steady", artifacts: artifacts.entries }))
+      ? decoded(mint({ kind: "steady", artifacts: artifacts.entries }))
       : refused(`the run scope is malformed: ${artifacts.error}`);
   }
   if (raw.kind === "moved" && hasExactKeys(raw, ["kind", "artifacts", "held"]) && Array.isArray(raw.artifacts)) {
@@ -129,7 +174,7 @@ export function decodeRunScope(raw: unknown): RunScopeDecode {
     if (held.entries.some(({ artifact }) => movedPaths.has(artifact))) {
       return refused("a moved run scope may not hold an artifact it names as moved");
     }
-    return decoded(Object.freeze({ kind: "moved", artifacts: Object.freeze(moved), held: held.entries }));
+    return decoded(mint({ kind: "moved", artifacts: Object.freeze(moved), held: held.entries }));
   }
   if (raw.kind === "unobserved" && hasExactKeys(raw, ["kind", "reason"]) && typeof raw.reason === "string" && raw.reason.trim() !== "") {
     return decoded(unobserved(raw.reason));

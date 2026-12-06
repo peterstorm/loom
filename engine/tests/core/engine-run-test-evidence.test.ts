@@ -23,7 +23,7 @@ import {
   testEvidencePolicyOf,
 } from "../../src/core/test-evidence-authority";
 import { admitsTestRun, AGENT_COMMAND_EVIDENCE, type TestEvidencePolicy } from "../../src/core/test-evidence-policy";
-import { judgeRedThenGreen } from "../../src/core/red-then-green";
+import { judgeRedThenGreen, readRedThenGreen } from "../../src/core/red-then-green";
 import { resolveTestEvidence } from "../../src/core/implementation-evidence";
 import { extractEvidence } from "../../src/machine/extract-evidence";
 import type { Evidence } from "../../src/machine/types";
@@ -37,8 +37,8 @@ import { parseEvidenceLine } from "../../src/machine/evidence";
 import { mutationRunFiles } from "../../src/core/task-mutation-check";
 import { parseTestcaseIdentity, type TestcaseComparison } from "../../src/core/testcase-comparison";
 import { gitSha } from "../fixtures/git-sha";
-import { parseRunScope, type RunScope } from "../../src/core/run-scope";
-import { preImplementationScope } from "../fixtures/engine-run-policy";
+import { parseRunScope, unobserved, type RunScope } from "../../src/core/run-scope";
+import { engineRunOrigin, engineRunOriginWire, preImplementationScope } from "../fixtures/engine-run-policy";
 
 const ROOT = "/repo";
 const MANIFEST = mutationManifest();
@@ -173,7 +173,7 @@ describe("the receipt's Run Scope (ADR-0127)", () => {
     for (const scope of [SCOPE, MOVED]) {
       const line = formatEngineTestRunReceipt(receipt({ scope }));
       expect(parseEngineTestRunReceipt(line)).toMatchObject({ ok: true, value: { scope } });
-      expect(engineRuns(mint(RUN_TESTS, `${line}\n`))).toEqual([expect.objectContaining({ scope })]);
+      expect(engineRuns(mint(RUN_TESTS, `${line}\n`))).toEqual([expect.objectContaining({ origin: expect.objectContaining({ scope }) })]);
     }
   });
 
@@ -192,28 +192,48 @@ describe("the receipt's Run Scope (ADR-0127)", () => {
   });
 });
 
-describe("the ledger's TestRun scope, read back (ADR-0127)", () => {
+describe("the ledger's engine-run scope, read back (ADR-0127)", () => {
+  const epoch = "agent-1:code-implementer-agent";
   const line = (event: Record<string, unknown>): string =>
-    JSON.stringify({ epoch: "agent-1:code-implementer-agent", event: { kind: "TestRun", command: "run", exit: 1, report: null, ...event } });
-  const ENGINE_RUN = { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST };
-  const read = (event: Record<string, unknown>) => {
+    JSON.stringify({ epoch, event: { kind: "TestRun", command: "run", exit: 1, report: null, ...event } });
+  const BINDING = { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST };
+  const originOf = (event: Record<string, unknown>) => {
     const parsed = parseEvidenceLine(line(event));
     if (!parsed.ok || parsed.value.event.kind !== "TestRun") throw new Error("expected a TestRun line");
-    return parsed.value.event;
+    return parsed.value.event.origin;
   };
   const STEADY_WIRE = { kind: "steady", artifacts: [{ artifact: IMPL, snapshot: { kind: "missing" } }] };
 
-  it("re-mints an engine run's scope, and records none where the line carries none", () => {
-    expect(read({ origin: ENGINE_RUN, scope: STEADY_WIRE }).scope).toEqual(STEADY_WIRE);
-    expect(read({ origin: ENGINE_RUN })).not.toHaveProperty("scope");
+  it("re-mints the scope an engine-run origin carries", () => {
+    expect(originOf({ origin: { ...BINDING, scope: STEADY_WIRE } })).toEqual({ ...BINDING, scope: STEADY_WIRE });
   });
 
-  it.each<[string, unknown, unknown]>([
-    ["a malformed scope", ENGINE_RUN, { kind: "steady" }],
-    ["a truncated field", ENGINE_RUN, null],
-    ["any scope on an agent's own command, whose receipt cannot carry one", undefined, STEADY_WIRE],
-  ])("reads %s back as unobserved, never as steady", (_label, origin, scope) => {
-    expect(read({ origin, scope }).scope).toMatchObject({ kind: "unobserved" });
+  it("reads an engine-run origin recorded before Run Scopes as unobserved, saying so", () => {
+    expect(originOf({ origin: BINDING })).toEqual({
+      ...BINDING,
+      scope: { kind: "unobserved", reason: "the ledger line was recorded before Run Scopes, so it carries none" },
+    });
+  });
+
+  it.each<[string, unknown]>([
+    ["a malformed scope", { kind: "steady" }],
+    ["a truncated field", null],
+    ["a moved scope that names no artifact", { kind: "moved", artifacts: [], held: [] }],
+  ])("reads %s back as unobserved, never as steady", (_label, scope) => {
+    expect(originOf({ origin: { ...BINDING, scope } })).toMatchObject({ kind: "engine-run", scope: { kind: "unobserved" } });
+  });
+
+  it("gives an agent's own command no scope: only an engine run's receipt can carry one", () => {
+    expect(originOf({ origin: undefined, scope: STEADY_WIRE })).toEqual(AGENT_COMMAND_ORIGIN);
+  });
+
+  it("writes the minted fact to the ledger as exactly the line that reads it back (the domain shape is the wire shape)", () => {
+    for (const scope of [STEADY, preImplementationScope([IMPL]), parseRunScope({ kind: "moved", artifacts: [IMPL], held: [] }), unobserved("EACCES")]) {
+      const [minted] = engineRuns(mint(RUN_TESTS, `${formatEngineTestRunReceipt(receipt({ scope }))}\n`));
+      if (minted === undefined) throw new Error("expected an engine run");
+      const parsed = parseEvidenceLine(JSON.stringify({ epoch, event: minted }));
+      expect(parsed.ok && parsed.value.event).toEqual(minted);
+    }
   });
 });
 
@@ -315,7 +335,7 @@ describe("adoptEngineRunTestEvidence: the operator's adoption", () => {
 describe("admission: the one rule", () => {
   const agentRun: Extract<Evidence, { kind: "TestRun" }> = { kind: "TestRun", origin: { kind: "agent-command" }, command: "npx vitest", exit: 0, report: null };
   const engineRun = (repositoryRoot: string, manifestDigest: string): Extract<Evidence, { kind: "TestRun" }> =>
-    ({ kind: "TestRun", origin: { kind: "engine-run", repositoryRoot, manifestDigest }, command: RUN_TESTS, exit: 0, report: null });
+    ({ kind: "TestRun", origin: { kind: "engine-run", repositoryRoot, manifestDigest, scope: STEADY }, command: RUN_TESTS, exit: 0, report: null });
 
   it("a graph without the mode admits every run", () => {
     expect(admitsTestRun(AGENT_COMMAND_EVIDENCE, agentRun)).toBe(true);
@@ -359,9 +379,9 @@ describe("loom#323: an attesting attempt's runs count only over its attempt base
 
   it("refuses a run whose scope moved while the runner ran, and a run whose receipt carried no scope", () => {
     const moved = engineRuns(mint(RUN_TESTS, `${formatEngineTestRunReceipt(receipt({ exit: 0, report: report([passing(TEST_A)]), scope: parseRunScope({ kind: "moved", artifacts: [IMPL], held: [] }) }))}\n`))[0];
-    if (moved?.kind !== "TestRun") throw new Error("expected a TestRun");
+    if (moved?.kind !== "TestRun" || moved.origin.kind !== "engine-run") throw new Error("expected an engine-run TestRun");
     expect(admitsTestRun(POLICY, moved)).toBe(false);
-    const { scope: _scope, ...unscoped } = moved;
+    const unscoped = { ...moved, origin: { ...moved.origin, scope: unobserved("a schema 2 receipt carries no run scope") } };
     expect(admitsTestRun(POLICY, unscoped)).toBe(false);
   });
 
@@ -399,16 +419,51 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
     expect(judgeRedThenGreen([run({ kind: "missing" }, 1, true), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, false, POLICY))
       .toEqual({ kind: "unproven", gap: { kind: "red-missing", untrustedOnly: true } });
   });
+
+  // The byte binding is the qualifying red's alone: a red after the first
+  // implementation write is never that red, so it is not bound, and the
+  // order fault it shows keeps its own gap (code-reviewer-1).
+  const testWrite: Evidence = { kind: "FileWrite", path: TEST_A, via: "tool" };
+  const at = (index: number) => ({ index, command: RUN_TESTS });
+
+  it("reads write test, write implementation, failing run as a red after the first implementation write", () => {
+    const epoch = [testWrite, write, run(IMPLEMENTED, 1, true)];
+    expect(judgeRedThenGreen(epoch, CLASSIFIED, ROOT, false, POLICY))
+      .toEqual({ kind: "unproven", gap: { kind: "red-after-first-implementation-write" } });
+    expect(readRedThenGreen(epoch, CLASSIFIED, ROOT, POLICY)).toEqual({
+      progress: { kind: "order-broken", implementationWrite: IMPL, laterRed: at(2) },
+      holdsUntrustedRun: false,
+    });
+  });
+
+  it("reads an unbound red before the write and a red after it as the red after the write, still marking the untrusted run", () => {
+    expect(readRedThenGreen([run({ kind: "missing" }, 1, true), write, run(IMPLEMENTED, 1, true)], CLASSIFIED, ROOT, POLICY)).toEqual({
+      progress: { kind: "order-broken", implementationWrite: IMPL, laterRed: at(2) },
+      holdsUntrustedRun: true,
+    });
+  });
+
+  it("selects the first bound red before the write, past an unbound one", () => {
+    expect(readRedThenGreen([run({ kind: "missing" }, 1, true), run(ORIGINAL, 1, true), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, POLICY))
+      .toEqual({
+        progress: { kind: "shown", red: at(1), implementationWrite: IMPL, green: at(3) },
+        holdsUntrustedRun: true,
+      });
+  });
+
+  it("owes a red while only an unbound one ran, and holds a bound one open before any write", () => {
+    expect(readRedThenGreen([run({ kind: "missing" }, 1, true)], CLASSIFIED, ROOT, POLICY))
+      .toEqual({ progress: { kind: "red-owed" }, holdsUntrustedRun: true });
+    expect(readRedThenGreen([run(ORIGINAL, 1, true)], CLASSIFIED, ROOT, POLICY))
+      .toEqual({ progress: { kind: "implementation-open", red: at(0), green: null }, holdsUntrustedRun: false });
+  });
 });
 
 describe("the I6 judge and the test verdict under an engine-run graph", () => {
   const CLASSIFIED: TestFileClassification = { testFiles: [TEST_A], implementationFiles: [IMPL], createdImplementationFiles: [] };
   const run = (origin: Extract<Evidence, { kind: "TestRun" }>["origin"], exit: number, red: boolean): Evidence =>
-    ({
-      kind: "TestRun", origin, command: "run", exit, report: report([red ? failing(TEST_A) : passing(TEST_A)]),
-      ...(origin.kind === "engine-run" ? { scope: preImplementationScope([IMPL]) } : {}),
-    });
-  const ENGINE = { kind: "engine-run" as const, repositoryRoot: ROOT, manifestDigest: DIGEST };
+    ({ kind: "TestRun", origin, command: "run", exit, report: report([red ? failing(TEST_A) : passing(TEST_A)]) });
+  const ENGINE = engineRunOrigin(ROOT, DIGEST, [IMPL]);
   const AGENT = AGENT_COMMAND_ORIGIN;
   const epoch = (origin: typeof ENGINE | typeof AGENT): readonly Evidence[] => [
     run(origin, 1, true),
@@ -450,7 +505,7 @@ describe("the ledger's TestRun origin, read back (loom#198)", () => {
   const BINDING = { repositoryRoot: ROOT, manifestDigest: DIGEST };
 
   it("round-trips an engine-run origin", () => {
-    expect(originOf({ origin: { kind: "engine-run", ...BINDING } })).toEqual({ kind: "engine-run", ...BINDING });
+    expect(originOf({ origin: engineRunOriginWire(ROOT, DIGEST) })).toEqual(engineRunOrigin(ROOT, DIGEST));
   });
 
   it("reads a line without an origin as an agent command, as every line before engine runs", () => {

@@ -40,7 +40,13 @@ export type FileWriteVia = "tool" | "shell";
  *   was minted from. The binding names the canonical repository root the
  *   helper ran in and the frozen manifest digest it ran under, so settlement
  *   admits the run only for its own TaskGraph: a run against another checkout
- *   or another manifest is never this graph's evidence.
+ *   or another manifest is never this graph's evidence. `scope` is the Run
+ *   Scope the receipt carried (ADR-0127): what the helper observed of every
+ *   live attempt's scope bytes around the runner. It exists only here, since
+ *   only an engine run's receipt can carry one; a line recorded before Run
+ *   Scopes, or one whose field its parse refused, reads back `unobserved`. An
+ *   unobserved scope shows no bytes; a moved scope shows only the artifacts
+ *   it holds.
  *
  * Absent on the WIRE means `agent-command` (every record before engine runs);
  * a malformed one fails closed to it, which never qualifies where an engine
@@ -48,7 +54,7 @@ export type FileWriteVia = "tool" | "shell";
  */
 export type TestRunOrigin =
   | Readonly<{ kind: "agent-command" }>
-  | Readonly<{ kind: "engine-run"; repositoryRoot: string; manifestDigest: string }>;
+  | Readonly<{ kind: "engine-run"; repositoryRoot: string; manifestDigest: string; scope: RunScope }>;
 
 export const AGENT_COMMAND_ORIGIN: TestRunOrigin = Object.freeze({ kind: "agent-command" });
 
@@ -79,14 +85,6 @@ export type Evidence =
        * absent, so damaged evidence stays distinct from none.
        */
       readonly testcases?: RecordedComparisons;
-      /**
-       * What the engine run observed of every live attempt's scope bytes
-       * around the runner (ADR-0127): present on an `engine-run` fact,
-       * absent on an agent's own command and on a line recorded before Run
-       * Scopes. A field its parse refused, or any field on another origin,
-       * reads back `unobserved`. A run with no steady scope shows no bytes.
-       */
-      readonly scope?: RunScope;
     }
   /**
    * One bounded local execution, minted by parsing the receipt line

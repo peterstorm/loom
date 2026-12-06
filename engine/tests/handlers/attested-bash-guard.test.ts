@@ -4,9 +4,10 @@
  *
  * The shell places the attempt's scope under the TaskGraph's project root, in
  * every spelling, and asks the pure `attestedBashRefusal`. It fails closed on
- * an unobservable Task or an unresolvable root, and leaves an implementing
- * attempt and an unbound caller alone. The hook runs it after the authority
- * pass, so a command both refuse meets the authority refusal.
+ * a caller whose binding is pending or refused, an unobservable Task and an
+ * unresolvable root, and leaves an implementing attempt and a caller that is
+ * no rostered implementation Agent alone. The hook runs it after the
+ * authority pass, so a command both refuse meets the authority refusal.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -18,8 +19,8 @@ import {
   attestedBashPorts,
   runGuardSubagentAuthority,
 } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
-import { claudeHookCallerWriteMode } from "../../src/handlers/pre-tool-use/block-direct-edits";
-import type { CallerWriteMode } from "../../src/core/block-direct-edits";
+import { claudeHookCallerAttempt } from "../../src/handlers/pre-tool-use/block-direct-edits";
+import type { CallerAttempt, CallerWriteMode } from "../../src/core/block-direct-edits";
 import type { PreToolUseInput } from "../../src/types";
 
 let root: string;
@@ -42,10 +43,12 @@ afterEach(() => {
 });
 
 const GRAPH = "/state/active_task_graph.json";
-const attesting = (): CallerWriteMode => ({
+const bound = (caller: CallerWriteMode): CallerAttempt => ({ kind: "bound", caller });
+const attesting = (): CallerAttempt => bound({
   taskId: "T3",
-  mode: { kind: "attesting", scope: ["src/ledger.ts", "src/ledger.test.ts"], taskGraphPath: GRAPH },
+  mode: { kind: "attesting", scope: { kind: "held", paths: ["src/ledger.ts", "src/ledger.test.ts"] }, taskGraphPath: GRAPH },
 });
+const implementing = (): CallerAttempt => bound({ taskId: "T3", mode: { kind: "implementing" } });
 
 /** The production ports over this test's repository: the graph's project root is `root/repo`. */
 const ports = (overrides: Partial<AttestedBashPorts> = {}): AttestedBashPorts => ({
@@ -57,9 +60,9 @@ const ports = (overrides: Partial<AttestedBashPorts> = {}): AttestedBashPorts =>
 const repo = () => join(root, "repo");
 
 describe("attestedBashBlock", () => {
-  it("leaves a caller with no bound attempt, and an implementing attempt, alone", () => {
+  it("leaves a caller that is no rostered implementation Agent, and an implementing attempt, alone", () => {
     expect(attestedBashBlock("rm src/ledger.ts", repo(), undefined, ports())).toBeNull();
-    expect(attestedBashBlock("rm src/ledger.ts", repo(), { taskId: "T3", mode: { kind: "implementing" } }, ports())).toBeNull();
+    expect(attestedBashBlock("rm src/ledger.ts", repo(), implementing(), ports())).toBeNull();
   });
 
   it("refuses an attesting attempt's write of a scope file, by relative, absolute and symlinked spelling", () => {
@@ -83,11 +86,27 @@ describe("attestedBashBlock", () => {
     expect(attestedBashBlock(run, repo(), attesting(), ports({ isEngineCli: (_cwd, word) => word === "/loom/engine/src/cli.ts" }))).toBeNull();
   });
 
-  it("fails closed on an unobservable Task and on an unresolvable project root, naming the cause", () => {
-    expect(attestedBashBlock("cat src/ledger.ts", repo(), { taskId: "T3", mode: { kind: "unobservable", reason: "corrupt graph" } }, ports()))
+  it("refuses every other command of an attempt whose scope is empty, saying so", () => {
+    const empty = bound({ taskId: "T3", mode: { kind: "attesting", scope: { kind: "empty" }, taskGraphPath: GRAPH } });
+    expect(attestedBashBlock("cat src/ledger.ts", repo(), empty, ports())).toContain("T3 is in attestation mode, but its attempt holds no file");
+  });
+
+  it("fails closed on an unobservable Task and on an unresolvable or relative project root, naming the cause", () => {
+    expect(attestedBashBlock("cat src/ledger.ts", repo(), bound({ taskId: "T3", mode: { kind: "unobservable", reason: "corrupt graph" } }), ports()))
       .toMatch(/cannot check whether T3 is in attestation mode \(corrupt graph\); refusing the command/);
     expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ projectRoot: () => ({ ok: false, reason: "no git" }) })))
       .toContain("cannot be resolved: no git");
+    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ projectRoot: () => ({ ok: true, root: "repo" }) })))
+      .toContain("the project root repo is not an absolute path");
+  });
+
+  it("fails closed on a caller whose binding is pending, as retriable, or refused, as final (silent-failure-hunter-2)", () => {
+    const pending = attestedBashBlock("cat src/ledger.ts", repo(), { kind: "unbound", binding: { kind: "pending", reason: "no prompt yet" } }, ports());
+    expect(pending).toContain("binding not yet available for this agent — no prompt yet");
+    expect(pending).toContain("This is retriable: retry the same call.");
+    const refused = attestedBashBlock("cat src/ledger.ts", repo(), { kind: "unbound", binding: { kind: "refused", reason: "no task graph" } }, ports());
+    expect(refused).toContain("binding refused for this agent — no task graph");
+    expect(refused).toContain("Commands stay blocked; report this to the orchestrator.");
   });
 });
 
@@ -101,9 +120,9 @@ describe("guard-subagent-authority runs the attestation pass (Claude Code)", () 
   });
 
   it("blocks an attesting subagent's write of a scope file, and passes the same command for an implementing one", async () => {
-    const run = (mode: CallerWriteMode | undefined) => runGuardSubagentAuthority(subagent("rm src/ledger.ts"), () => [], () => mode, ports());
+    const run = (attempt: CallerAttempt | undefined) => runGuardSubagentAuthority(subagent("rm src/ledger.ts"), () => [], () => attempt, ports());
     expect(await run(attesting())).toMatchObject({ kind: "block", message: expect.stringContaining("T3 is in attestation mode") });
-    expect(await run({ taskId: "T3", mode: { kind: "implementing" } })).toEqual({ kind: "passthrough" });
+    expect(await run(implementing())).toEqual({ kind: "passthrough" });
     expect(await run(undefined)).toEqual({ kind: "passthrough" });
   });
 
@@ -114,22 +133,41 @@ describe("guard-subagent-authority runs the attestation pass (Claude Code)", () 
     expect(result).toMatchObject({ kind: "block", message: expect.stringContaining("ADR-0067 D6") });
   });
 
-  it("asks no write mode for a parent's call", async () => {
+  it("asks no attempt for a parent's call", async () => {
     let asked = false;
     const parent = JSON.stringify({ session_id: "s-1", tool_name: "Bash", tool_input: { command: "rm src/ledger.ts" }, cwd: repo() });
     expect(await runGuardSubagentAuthority(parent, () => [], () => { asked = true; return attesting(); }, ports()))
       .toEqual({ kind: "passthrough" });
     expect(asked).toBe(false);
   });
+
+  it("blocks a rostered implementation subagent whose binding is refused, through the production probe", async () => {
+    mkdirSync(join(root, "subagents"), { recursive: true });
+    writeFileSync(join(root, "subagents", "s-1.active"), "agent-7\tcode-implementer-agent\n");
+    const result = await runGuardSubagentAuthority(subagent("cat src/ledger.ts"), () => [], undefined, ports());
+    expect(result).toMatchObject({ kind: "block", message: expect.stringContaining("implementation authority binding") });
+  });
 });
 
-describe("claudeHookCallerWriteMode", () => {
+describe("claudeHookCallerAttempt", () => {
   const input = (extra: Partial<PreToolUseInput>): PreToolUseInput => ({
     session_id: "s-1", tool_name: "Bash", tool_input: { command: "ls" }, ...extra,
   } as PreToolUseInput);
 
   it("is undefined for an unparseable session, and for a caller no roster lists", () => {
-    expect(claudeHookCallerWriteMode(input({ session_id: "../escape", agent_id: "agent-7" }))).toBeUndefined();
-    expect(claudeHookCallerWriteMode(input({ agent_id: "agent-7" }))).toBeUndefined();
+    expect(claudeHookCallerAttempt(input({ session_id: "../escape", agent_id: "agent-7" }))).toBeUndefined();
+    expect(claudeHookCallerAttempt(input({ agent_id: "agent-7" }))).toBeUndefined();
+  });
+
+  it("is unbound for a rostered implementation Agent whose binding cannot be made, never undefined", () => {
+    mkdirSync(join(root, "subagents"), { recursive: true });
+    writeFileSync(join(root, "subagents", "s-1.active"), "agent-7\tcode-implementer-agent\n");
+    expect(claudeHookCallerAttempt(input({ agent_id: "agent-7" }))).toMatchObject({ kind: "unbound", binding: { kind: expect.stringMatching(/^(?:pending|refused)$/) } });
+  });
+
+  it("is undefined for a rostered Agent that is no implementation Agent", () => {
+    mkdirSync(join(root, "subagents"), { recursive: true });
+    writeFileSync(join(root, "subagents", "s-1.active"), "agent-7\tcode-reviewer\n");
+    expect(claudeHookCallerAttempt(input({ agent_id: "agent-7" }))).toBeUndefined();
   });
 });

@@ -38,17 +38,20 @@
  *
  * The Run Scope (ADR-0127): under the runner lock, just before the runner
  * starts and just after it exits, the helper captures the bytes of every
- * live attempt's scope (each Task's attempt baseline artifacts) and the
- * receipt carries what it saw (`steady`, `moved` or `unobserved`). A run is
- * evidence only for the bytes it ran over: settlement refuses an attesting
- * attempt's run whose scope differs from its attempt baseline, and an I6 red
- * over moved implementation code. When the run counts for no attesting Task,
- * the helper says so on stderr at once.
+ * live attempt's scope (`attemptScope` of each Task with an attempt
+ * baseline) and the receipt carries what it saw (`steady`, `moved` or
+ * `unobserved`). A run is evidence only for the bytes it ran over:
+ * settlement refuses an attesting attempt's run whose scope differs from its
+ * attempt baseline, and an I6 red over moved implementation code. The helper
+ * says so on stderr at once: a scope it could not observe, with why; each
+ * attesting Task the run counts for nothing, with why; and each implementing
+ * Task whose recorded baseline cannot be read.
  *
  * It never writes the State File or the ledger.
  */
 
 import { join } from "node:path";
+import { match } from "ts-pattern";
 import type { HookHandler, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
@@ -74,8 +77,15 @@ import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subage
 import { argumentValues, unconsumedValueArguments } from "./cli-args";
 import { frozenNonTestFiles } from "../../core/task-scope-rules";
 import type { ArtifactBaseline } from "../../core/artifact-baseline";
-import type { RunScope } from "../../core/run-scope";
-import { attestedScopeDrift, liveAttemptScope, runScopeOf, type AttestedScopeDrift } from "../../core/attempt-bytes";
+import { runScopeOf, unobserved, type RunScope } from "../../core/run-scope";
+import {
+  attestedScopeDrift,
+  implementationBaselineDefects,
+  liveAttemptScope,
+  type AttestedScopeDrift,
+  type ImplementationBaselineDefect,
+  type LiveAttemptTask,
+} from "../../core/attempt-bytes";
 import { captureDeclaredArtifactBaseline } from "../../utils/declared-artifact-snapshot";
 
 const FLAGS: ReadonlySet<string> = new Set(["--files"]);
@@ -245,7 +255,7 @@ function captured(
 
 /**
  * Run `run` between two captures of every live attempt's scope (ADR-0127),
- * both taken by the caller under the runner lock: the Run Scope says whether
+ * taken while the caller holds the runner lock: the Run Scope says whether
  * the bytes held still while the runner ran, and which they were. A capture
  * that fails leaves the scope unobserved, never the run unrun: the run still
  * finished, it just shows no bytes.
@@ -264,8 +274,8 @@ async function withRunScope<T>(
 
 /** The Run Scope two captures show: unobserved, with the first failure's reason, when either failed. */
 function scopeOfCaptures(before: ReturnType<typeof captured>, after: ReturnType<typeof captured>): RunScope {
-  if (!before.ok) return Object.freeze({ kind: "unobserved", reason: before.reason });
-  if (!after.ok) return Object.freeze({ kind: "unobserved", reason: after.reason });
+  if (!before.ok) return unobserved(before.reason);
+  if (!after.ok) return unobserved(after.reason);
   return runScopeOf(before.baseline, after.baseline);
 }
 
@@ -362,14 +372,52 @@ async function baselineComparisons(
   return Object.freeze(comparisons);
 }
 
+const ATTESTING_REMEDY = "An attesting attempt changes nothing and owes no red run; " +
+  "leave every scope file as it was when the attempt began, run the tests over those bytes, and report.";
+
+/** A scope the helper could not observe, with the stored reason: the run shows no bytes to any Task. */
+function unobservedScopeNotice(reason: string, attesting: readonly string[]): string {
+  const attestingClause = attesting.length === 0 ? "" : `, and it is no evidence for attesting Task ${attesting.join(", ")}`;
+  return `run-tests: this run's scope bytes were not observed (${reason}), so it shows no bytes: ` +
+    `it cannot count as an implementing Task's I6 red${attestingClause}. ` +
+    "Fix what kept the scope from being read and run the tests again.\n";
+}
+
+/** Why this run counts for nothing one attesting Task needs; an unobserved scope is named once, by `unobservedScopeNotice`. */
+const attestedDriftNotice = (drift: AttestedScopeDrift): readonly string[] =>
+  match(drift)
+    .returnType<readonly string[]>()
+    .with({ kind: "differs" }, ({ taskId, artifacts }) => [
+      `run-tests: this run is no evidence for attesting Task ${taskId}: ${artifacts.join(", ")} ` +
+      `${artifacts.length === 1 ? "differs" : "differ"} from its attempt baseline. ${ATTESTING_REMEDY}\n`,
+    ])
+    .with({ kind: "unbound" }, ({ taskId, reason }) => [
+      `run-tests: this run is no evidence for attesting Task ${taskId}: ${reason}, so no run can show its attempt baseline. ` +
+      "Report this to the orchestrator.\n",
+    ])
+    .with({ kind: "unobserved" }, () => [])
+    .exhaustive();
+
+/** An implementing Task whose recorded baseline cannot be read, and what that does to its I6 red. */
+const baselineDefectNotice = ({ taskId, baseline, reason }: ImplementationBaselineDefect): string =>
+  `run-tests: Task ${taskId}'s ${baseline} baseline cannot be read (${reason}); ` +
+  `${baseline === "proof" ? "an I6 red counts for it only over its attempt-baseline bytes" : "no run can count as its I6 red"}. ` +
+  "Report this to the orchestrator.\n";
+
 /**
- * Why this run counts for nothing an attesting Task needs (ADR-0127): the
- * Agent reads it at the run, not at settlement.
+ * What this run counts for nothing, said on stderr at the run, not at
+ * settlement (ADR-0127): an unobserved scope once, with its stored reason;
+ * each attesting Task the run is no evidence for, with why; and each
+ * implementing Task whose recorded baseline cannot be read.
  */
-function attestedDriftNotice(drift: AttestedScopeDrift): string {
-  return `run-tests: this run is no evidence for attesting Task ${drift.taskId}: ${drift.artifacts.join(", ")} ` +
-    `${drift.artifacts.length === 1 ? "differs" : "differ"} from its attempt baseline. An attesting attempt changes nothing and owes no red run; ` +
-    "leave every scope file as it was when the attempt began, run the tests over those bytes, and report.\n";
+function runScopeNotices(tasks: readonly LiveAttemptTask[], scope: RunScope): readonly string[] {
+  const drift = attestedScopeDrift(tasks, scope);
+  const unseen = drift.flatMap((entry) => (entry.kind === "unobserved" ? [entry.taskId] : []));
+  return [
+    ...(scope.kind === "unobserved" ? [unobservedScopeNotice(scope.reason, unseen)] : []),
+    ...drift.flatMap(attestedDriftNotice),
+    ...implementationBaselineDefects(tasks).map(baselineDefectNotice),
+  ];
 }
 
 /** One line a reader can scan: the exit and what the report says. */
@@ -424,9 +472,7 @@ export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_RUN_TEST
     })();
     ports.writeDiagnostic(runnerOutput(run));
     if (!outcome.ok) return { kind: "error", message: outcome.message };
-    for (const drift of attestedScopeDrift(loaded.graph.tasks, outcome.finished.receipt.scope)) {
-      ports.writeDiagnostic(attestedDriftNotice(drift));
-    }
+    for (const notice of runScopeNotices(loaded.graph.tasks, outcome.finished.receipt.scope)) ports.writeDiagnostic(notice);
     // The baseline arms run outside the lock: each writes its report in its own worktree.
     const testcases = nonEmpty(await baselineComparisons(loaded.graph, runner, outcome.finished, root.root, ports));
     const receipt: EngineTestRunReceipt = Object.freeze(testcases === null ? outcome.finished.receipt : { ...outcome.finished.receipt, testcases });

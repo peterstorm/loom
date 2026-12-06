@@ -16,8 +16,9 @@
  * (ADR-0127): the policy carries the judged attempt's `AttemptBytes`, so an
  * attesting attempt admits only a run whose Run Scope shows its whole attempt
  * baseline, and an implementing attempt's I6 red qualifies only over the code
- * before its implementation (`redShowsPreImplementationBytes`). An agent's own
- * command carries no Run Scope, so an `agent-command` graph binds no bytes.
+ * before its implementation (`redShowsPreImplementationBytes`). The Run Scope
+ * lives on the `engine-run` origin alone; an agent's own command carries
+ * none, so an `agent-command` graph binds no bytes.
  *
  * Pure.
  */
@@ -39,18 +40,21 @@ export function admitsTestRun(policy: TestEvidencePolicy, run: TestRunFact): boo
   return run.origin.kind === "engine-run" &&
     run.origin.repositoryRoot === policy.repositoryRoot &&
     run.origin.manifestDigest === policy.manifestDigest &&
-    runCountsForAttempt(run.scope, policy.attempt);
+    runCountsForAttempt(run.origin.scope, policy.attempt);
 }
 
 /**
- * Whether an admitted run, read as an I6 red, ran over the code before the
- * Task's implementation: each implementation file at its attempt-baseline or
- * proof-baseline bytes. An `agent-command` graph binds no bytes.
+ * Whether a run, read as an I6 red, ran over the code before the Task's
+ * implementation: each implementation file at its attempt-baseline or
+ * proof-baseline bytes. An `agent-command` graph binds no bytes; under an
+ * `engine-run` graph a run with no Run Scope (an agent's own command) shows
+ * none.
  */
 export function redShowsPreImplementationBytes(
   policy: TestEvidencePolicy,
   run: TestRunFact,
   implementationFiles: readonly string[],
 ): boolean {
-  return policy.kind === "agent-command" || runShowsPreImplementationBytes(run.scope, policy.attempt, implementationFiles);
+  if (policy.kind === "agent-command") return true;
+  return run.origin.kind === "engine-run" && runShowsPreImplementationBytes(run.origin.scope, policy.attempt, implementationFiles);
 }

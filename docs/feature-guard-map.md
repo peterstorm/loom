@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 683 src files / ~186.4k lines TS; `engine/tests/` holds 1061 TS files / ~292.4k lines (fixtures and helpers included), of which 921 test files are executed (897 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 683 src files / ~186.8k lines TS; `engine/tests/` holds 1061 TS files / ~292.9k lines (fixtures and helpers included), of which 921 test files are executed (897 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -380,19 +380,23 @@ data path, not on this fence (see §8.5).
 `core/attestation-writes.ts`, shell `handlers/attested-bash-guard.ts`). An attesting
 attempt whose Edit and Write were refused once used Bash instead. It copied its scope
 away, reverted it, recorded a red engine run, restored the files `cmp`-identical and
-recorded a green. For a caller whose write mode is attesting, the authority decision
-now runs a second time: the attempt's scope (declared files, files modified earlier,
-attempt-baseline artifacts, absolute and in every spelling) is its only protected
-paths, and no run directories are set. Whatever that pass refuses is blocked, naming
-the Task. That covers a write, a move, a deletion, a copy, a `git checkout`/`restore`,
-a redirect, or a command on a directory above a scope file. There is no second
-classifier.
+recorded a green. For a caller whose write mode is attesting, the command is judged
+again through the authority module's own protected-path entry point,
+`decideProtectedPathWrite`: the attempt's scope (`attemptScope`: declared files, files
+modified earlier, attempt-baseline artifacts, placed under the absolute project root
+and in every spelling) is its only protected paths, and no audit run is set. Whatever
+it refuses is blocked, naming the Task and, where the guard names one, the path. That
+covers a write, a move, a deletion, a copy, a `git checkout`/`restore`, a redirect, or
+a command on a directory above a scope file. There is no second classifier, and the
+attestation pass never reads the guard's rule names.
 
 The one exemption is the sole bare `helper run-tests` invocation, recognised by the
-recorder's own minting rule (`isEngineTestRunCommand`). Write mode is read as the edit
+recorder's own minting rule (`isEngineTestRunCommand`). An attesting attempt whose
+scope holds no file runs no other command. The caller's attempt is read as the edit
 gate reads it:
-- Claude Code: `claudeHookCallerWriteMode`, in `guard-subagent-authority` after the
-  authority pass;
+- Claude Code: `claudeHookCallerAttempt`, in `guard-subagent-authority` after the
+  authority pass; a rostered implementation caller whose binding is pending or refused
+  runs no command, as it makes no edit;
 - Pi: the child's write grant, in `piAttestedBashDecision` after `bash-authority`.
 
 An unobservable mode or an unresolvable project root fails closed. *Why:* a guard
@@ -583,17 +587,22 @@ security-hunter). Key mechanics:
   agent-writable-report residual of §8.6 at its root for engine-run graphs.
   **Run Scope (ADR-0127, loom#323).** A receipt said what ran, not which bytes it ran
   over. An attestation child staged a red over reverted scope files and a green over the
-  restored ones, and both counted. The run now snapshots every live attempt's
-  attempt-baseline artifacts under the runner lock, just before the runner starts and just
-  after it exits. The receipt (schema 3) and the TestRun carry `steady`, `moved` (with
-  the artifacts that held still) or `unobserved` (an older receipt). A run shows an
-  artifact's bytes only when that artifact held still, so a sibling's write voids nothing
-  of another Task's. Settlement then applies two rules:
+  restored ones, and both counted. The run now snapshots every live attempt's scope
+  (`attemptScope`, the set the Bash guard holds) while it holds the runner lock, just
+  before the runner starts and just after it exits. The receipt (schema 3) and the
+  TestRun's `engine-run` origin carry `steady`, `moved` (with the artifacts that held
+  still) or `unobserved` with why (a failed snapshot, an older receipt, a ledger line
+  from before Run Scopes). A run shows an artifact's bytes only when that artifact held
+  still, so a sibling's write voids nothing of another Task's. Settlement then applies
+  two rules:
   - an attesting attempt admits only a run that shows every artifact of its attempt
     baseline at its baseline bytes;
-  - an I6 red counts only when it shows each implementation file at its attempt-baseline
-    or proof-baseline bytes.
-  `helper run-tests` names on stderr any attesting Task whose files a run did not show.
+  - the qualifying I6 red (the first red before the first implementation write) counts
+    only when it shows each implementation file at its attempt-baseline or
+    proof-baseline bytes; a red after that write keeps its own order gap.
+  `helper run-tests` says on stderr why a run counts for nothing: an unobserved scope
+  with its reason, any attesting Task whose files the run did not show, and any Task
+  whose recorded baseline cannot be read.
   **Residual:** a change made and undone while the runner runs is invisible to
   before/after snapshots. The Bash guard (§4.4) and the sole-invocation minting rule
   narrow it.
@@ -1140,7 +1149,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **921 executed test files / ~292.4k lines** — 897 under `engine/tests/` (1061 TS files there
+- **921 executed test files / ~292.9k lines** — 897 under `engine/tests/` (1061 TS files there
   including fixtures and helpers; core 361 test files, handlers 205, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds

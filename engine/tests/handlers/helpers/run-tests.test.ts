@@ -48,6 +48,7 @@ import { extractEvidence } from "../../../src/machine/extract-evidence";
 import { claudeCall } from "../../fixtures/claude-tool-call";
 import { StateManager } from "../../../src/state-manager";
 import type { Evidence } from "../../../src/machine/types";
+import type { RunScope } from "../../../src/core/run-scope";
 
 const IMPL = "src/ledger.ts";
 const TEST = "src/ledger.test.ts";
@@ -434,6 +435,22 @@ describe("helper run-tests: the Run Scope (ADR-0127, loom#323)", () => {
     return run;
   }
 
+  /** The Run Scope an engine run's origin carries. */
+  function scopeOf(run: Extract<Evidence, { kind: "TestRun" }>): RunScope {
+    if (run.origin.kind !== "engine-run") throw new Error("an engine run's origin carries its scope");
+    return run.origin.scope;
+  }
+
+  /** A scope capture that throws on the calls `failing` names (1-based), and captures for real otherwise. */
+  function capturesFailingOn(...failing: readonly number[]): RunTestsPorts["captureScope"] {
+    let calls = 0;
+    return (root, artifacts) => {
+      calls += 1;
+      if (failing.includes(calls)) throw new Error(`EACCES on capture ${calls}`);
+      return PRODUCTION_RUN_TESTS_PORTS.captureScope(root, artifacts);
+    };
+  }
+
   /** The admission policy settlement applies to T1 of the State File at `at`. */
   function policyAt(at: Workspace) {
     const graph = new StateManager(at.statePath).load();
@@ -464,7 +481,7 @@ describe("helper run-tests: the Run Scope (ADR-0127, loom#323)", () => {
 
     const policy = policyAt(at);
     const [redRun, greenRun] = [minted(red.stdout), minted(green.stdout)];
-    expect(redRun.scope).toMatchObject({ kind: "steady", artifacts: expect.arrayContaining([{ artifact: IMPL, snapshot: { kind: "missing" } }]) });
+    expect(scopeOf(redRun)).toMatchObject({ kind: "steady", artifacts: expect.arrayContaining([{ artifact: IMPL, snapshot: { kind: "missing" } }]) });
     expect(admitsTestRun(policy, redRun)).toBe(false);
     expect(admitsTestRun(policy, greenRun)).toBe(true);
     expect(resolveTestEvidence([redRun, greenRun], policy, "", false).result).toEqual({ verdict: "trusted-pass" });
@@ -484,9 +501,10 @@ describe("helper run-tests: the Run Scope (ADR-0127, loom#323)", () => {
       readReport: () => GREEN,
     });
     const run = minted(stdout);
-    expect(run.scope).toMatchObject({ kind: "moved", artifacts: [IMPL] });
+    const scope = scopeOf(run);
+    expect(scope).toMatchObject({ kind: "moved", artifacts: [IMPL] });
     // Every other live artifact held still, and is shown at its bytes; the moved one is not.
-    expect(run.scope?.kind === "moved" && run.scope.held.map(({ artifact }) => artifact)).not.toContain(IMPL);
+    expect(scope.kind === "moved" && scope.held.map(({ artifact }) => artifact)).not.toContain(IMPL);
     expect(admitsTestRun(policyAt(at), run)).toBe(false);
     expect(stderr).toContain("is no evidence for attesting Task T1");
   });
@@ -497,7 +515,35 @@ describe("helper run-tests: the Run Scope (ADR-0127, loom#323)", () => {
       captureScope: () => { throw new Error("EACCES"); },
     });
     expect(result).toEqual({ kind: "passthrough" });
-    expect(minted(stdout).scope).toEqual({ kind: "unobserved", reason: "the attempt scope could not be captured: EACCES" });
+    expect(scopeOf(minted(stdout))).toEqual({ kind: "unobserved", reason: "the attempt scope could not be captured: EACCES" });
+  });
+
+  it.each([
+    ["the capture after the run fails, the one before succeeded", [2], "EACCES on capture 2"],
+    ["the capture before the run fails, the one after succeeds", [1], "EACCES on capture 1"],
+    ["both captures fail: the first failure is named", [1, 2], "EACCES on capture 1"],
+  ])("records an unobserved scope when %s, and the run counts for no attesting Task (pr-test-analyzer-3)", async (_label, failing, cause) => {
+    const at = liveAttempt(true);
+    const { stdout } = await helper(at, undefined, GREEN_RUN, { captureScope: capturesFailingOn(...failing) });
+    const run = minted(stdout);
+    expect(scopeOf(run)).toEqual({ kind: "unobserved", reason: `the attempt scope could not be captured: ${cause}` });
+    expect(admitsTestRun(policyAt(at), run)).toBe(false);
+  });
+
+  it("names an unobserved scope's reason on stderr, with its own notice, never a false list of differing files (silent-failure-hunter-1)", async () => {
+    const at = liveAttempt(true);
+    const { stderr } = await helper(at, undefined, GREEN_RUN, { captureScope: capturesFailingOn(2) });
+    expect(stderr).toContain("run-tests: this run's scope bytes were not observed (the attempt scope could not be captured: EACCES on capture 2)");
+    expect(stderr).toContain("no evidence for attesting Task T1");
+    expect(stderr).not.toContain("differ");
+  });
+
+  it("names an unobserved scope to an implementing Task too: its red cannot count as the I6 red", async () => {
+    const at = liveAttempt(false);
+    const { stderr } = await helper(at, undefined, RED_RUN, { captureScope: capturesFailingOn(1) });
+    expect(stderr).toContain("this run's scope bytes were not observed (the attempt scope could not be captured: EACCES on capture 1)");
+    expect(stderr).toContain("cannot count as an implementing Task's I6 red");
+    expect(stderr).not.toContain("attesting Task");
   });
 
   it("binds an implementing attempt's red to its implementation as the attempt began", async () => {

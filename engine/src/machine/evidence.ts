@@ -15,7 +15,7 @@ import { parseSandboxReceiptValue } from "../core/security-sandbox";
 import { parseEngineRunBinding } from "../core/engine-test-run";
 import { parseRecordedComparisons, UNREADABLE_COMPARISONS, type RecordedComparisons } from "../core/testcase-comparison";
 import { hasExactKeys, isRecord } from "../core/plain-record";
-import { parseRunScope, type RunScope } from "../core/run-scope";
+import { parseRunScope, unobserved } from "../core/run-scope";
 import type { HostIdentity } from "../core/roster-liveness";
 export { judgeTestRun, type TrustedTestVerdict } from "./test-report";
 
@@ -410,19 +410,27 @@ function parseReportField(v: unknown): TestReportSummary | null {
   return source === null ? null : parseReportSummary(o.total, o.failed, source, o.files);
 }
 
-const ENGINE_RUN_ORIGIN_KEYS: readonly string[] = Object.freeze(["kind", "repositoryRoot", "manifestDigest"]);
+/** An engine-run origin recorded before Run Scopes (ADR-0127) carries the binding alone. */
+const UNSCOPED_ENGINE_RUN_KEYS: readonly string[] = Object.freeze(["kind", "repositoryRoot", "manifestDigest"]);
+const ENGINE_RUN_ORIGIN_KEYS: readonly string[] = Object.freeze([...UNSCOPED_ENGINE_RUN_KEYS, "scope"]);
+const RECORDED_BEFORE_RUN_SCOPES = unobserved("the ledger line was recorded before Run Scopes, so it carries none");
 
 /**
  * A ledger TestRun's origin. Absent = `agent-command` (every record before
- * engine runs); an `engine-run` must carry exactly its kind and the binding
- * the receipt carried (`parseEngineRunBinding`, the receipt's own grammar),
- * and anything else fails closed to `agent-command`, which never qualifies
- * where an engine run is required.
+ * engine runs); an `engine-run` must carry exactly its kind, the binding the
+ * receipt carried (`parseEngineRunBinding`, the receipt's own grammar) and
+ * its Run Scope, re-minted by `parseRunScope`, which reads a damaged field as
+ * `unobserved`. A line recorded before Run Scopes carries no scope and reads
+ * back `unobserved`, so it shows no bytes. Anything else fails closed to
+ * `agent-command`, which never qualifies where an engine run is required.
  */
 function parseTestRunOrigin(raw: unknown): TestRunOrigin {
-  if (!isRecord(raw) || raw.kind !== "engine-run" || !hasExactKeys(raw, ENGINE_RUN_ORIGIN_KEYS)) return AGENT_COMMAND_ORIGIN;
+  if (!isRecord(raw) || raw.kind !== "engine-run") return AGENT_COMMAND_ORIGIN;
+  const scoped = hasExactKeys(raw, ENGINE_RUN_ORIGIN_KEYS);
+  if (!scoped && !hasExactKeys(raw, UNSCOPED_ENGINE_RUN_KEYS)) return AGENT_COMMAND_ORIGIN;
   const binding = parseEngineRunBinding(raw);
-  return binding.ok ? Object.freeze({ kind: "engine-run", ...binding.value }) : AGENT_COMMAND_ORIGIN;
+  if (!binding.ok) return AGENT_COMMAND_ORIGIN;
+  return Object.freeze({ kind: "engine-run", ...binding.value, scope: scoped ? parseRunScope(raw.scope) : RECORDED_BEFORE_RUN_SCOPES });
 }
 
 /** A report is a `runner-crash` summary only on the engine run that minted it; on any other origin it vouches for nothing. */
@@ -440,22 +448,6 @@ const reportForOrigin = (report: TestReportSummary | null, origin: TestRunOrigin
 function testcasesForOrigin(raw: unknown, origin: TestRunOrigin): Readonly<{ testcases?: RecordedComparisons }> {
   if (raw === undefined) return {};
   return { testcases: origin.kind === "engine-run" ? parseRecordedComparisons(raw) : UNREADABLE_COMPARISONS };
-}
-
-/**
- * A ledger TestRun's Run Scope (ADR-0127), as the spread its fact carries:
- * absent when the line carries none, else re-minted by `parseRunScope`, which
- * reads a damaged field as `unobserved`. Only an engine run's receipt carries
- * one, so a field on any other origin reads `unobserved` too: it never shows
- * bytes.
- */
-function scopeForOrigin(raw: unknown, origin: TestRunOrigin): Readonly<{ scope?: RunScope }> {
-  if (raw === undefined) return {};
-  return {
-    scope: origin.kind === "engine-run"
-      ? parseRunScope(raw)
-      : Object.freeze({ kind: "unobserved", reason: "only an engine run's receipt carries a run scope" }),
-  };
 }
 
 function parseEvent(raw: unknown): Evidence | null {
@@ -491,7 +483,6 @@ function parseEvent(raw: unknown): Evidence | null {
         exit,
         report: reportForOrigin(parseReportField(o.report), origin),
         ...testcasesForOrigin(o.testcases, origin),
-        ...scopeForOrigin(o.scope, origin),
       };
     })
     .with("SandboxRun", () => {

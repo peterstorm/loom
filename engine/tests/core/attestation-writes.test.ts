@@ -29,7 +29,7 @@ const PROJECT = "/project";
 const IMPLEMENTING: TaskWriteMode = { kind: "implementing" };
 const GRAPH_PATH = `${PROJECT}/graph/active_task_graph.json`;
 /** An attesting Task that declares no file: its scope is empty. */
-const ATTESTING: TaskWriteMode = { kind: "attesting", scope: [], taskGraphPath: GRAPH_PATH };
+const ATTESTING: TaskWriteMode = { kind: "attesting", scope: { kind: "empty" }, taskGraphPath: GRAPH_PATH };
 const entry = (agentId: string, agentType: string | null): ActiveRosterEntry => ({ agentId, agentType } as ActiveRosterEntry);
 const bound = { kind: "bound", authority: { taskId: "T7" } } as unknown as ImplementationBinding;
 /** A TaskGraph manager whose `load` answers `load`. */

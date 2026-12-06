@@ -269,12 +269,11 @@ function engineRunTestRun(command: string, run: BashRun, isEngineCli: IsEngineCl
   const { repositoryRoot, manifestDigest, exit, report, testcases, scope } = receipt.value;
   return {
     kind: "TestRun",
-    origin: Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest }),
+    origin: Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest, scope }),
     command,
     exit,
     report,
     ...(testcases === undefined ? {} : { testcases: recordedComparisons(testcases) }),
-    scope,
   };
 }
 

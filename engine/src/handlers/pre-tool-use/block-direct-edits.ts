@@ -25,6 +25,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { HookHandler, PreToolUseInput } from "../../types";
 import {
   shouldBlockDirectEdit,
+  type CallerAttempt,
   type CallerWriteMode,
   UNRESOLVED,
   unresolvedTargets,
@@ -384,17 +385,25 @@ export const claudeCallerWriteMode = (
 };
 
 /**
- * The write mode of the Claude Code caller of one hook call, read exactly as
+ * The attempt of the Claude Code caller of one hook call, read exactly as
  * this handler reads it for an edit: the caller's binding attempted here (the
  * idempotent `ensureRosteredImplementationBinding`, since sibling hooks run in
  * parallel), then its Task's mode. The attesting Bash guard (ADR-0127) asks
- * this, so a Bash call and an edit of one attempt meet one decision.
- * `undefined` when the call has no parseable session or no bound attempt.
+ * this, so a Bash call and an edit of one attempt meet one decision: a
+ * rostered implementation caller whose binding is pending or refused answers
+ * `unbound`, and the guard fails closed on it as the edit guard does.
+ * `undefined` when the call has no parseable session or its caller is no
+ * rostered implementation Agent.
  */
-export function claudeHookCallerWriteMode(input: PreToolUseInput): CallerWriteMode | undefined {
+export function claudeHookCallerAttempt(input: PreToolUseInput): CallerAttempt | undefined {
   const sessionId = parseSessionId(input.session_id);
   if (sessionId === null) return undefined;
-  return claudeCallerWriteMode(sessionId, callerBinding(input, sessionId, activeRosterProbe(sessionId)))();
+  const caller = callerBinding(input, sessionId, activeRosterProbe(sessionId));
+  const binding = caller?.binding ?? null;
+  if (binding === null) return undefined;
+  if (binding.kind !== "bound") return Object.freeze({ kind: "unbound", binding });
+  const bound = claudeCallerWriteMode(sessionId, caller)();
+  return bound === undefined ? undefined : Object.freeze({ kind: "bound", caller: bound });
 }
 
 // Malformed hook input on a guard route fails CLOSED: a crash would exit 1 —

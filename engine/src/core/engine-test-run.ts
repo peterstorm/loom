@@ -33,7 +33,7 @@ import {
 } from "./structured-test-report";
 import { nonEmpty } from "./orchestration-contract/identity";
 import { parseTestcaseComparisons, type TestcaseComparisons } from "./testcase-comparison";
-import { decodeRunScope, runScopeWire, type RunScope } from "./run-scope";
+import { decodeRunScope, runScopeWire, unobserved, type RunScope } from "./run-scope";
 
 /** The receipt line's fixed prefix; the JSON receipt follows it on the same line. */
 export const ENGINE_TEST_RUN_RECEIPT_PREFIX = "LOOM_TEST_RUN_RECEIPT " as const;
@@ -118,11 +118,9 @@ export function formatEngineTestRunReceipt(receipt: EngineTestRunReceipt): strin
 
 /** The Run Scope of a receipt: re-minted strictly on schema 3, `unobserved` on an earlier schema, which carries none. */
 function parseReceiptScope(raw: Readonly<Record<string, unknown>>): Parsed<RunScope> {
-  if (raw.schemaVersion !== RECEIPT_SCHEMA_VERSION) {
-    return { ok: true, value: Object.freeze({ kind: "unobserved", reason: `a schema ${String(raw.schemaVersion)} receipt carries no run scope` }) };
-  }
-  const scope = decodeRunScope(raw.scope);
-  return scope.ok ? scope : { ok: false, error: scope.error };
+  return raw.schemaVersion === RECEIPT_SCHEMA_VERSION
+    ? decodeRunScope(raw.scope)
+    : { ok: true, value: unobserved(`a schema ${String(raw.schemaVersion)} receipt carries no run scope`) };
 }
 
 /**

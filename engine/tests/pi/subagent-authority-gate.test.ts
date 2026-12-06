@@ -388,7 +388,7 @@ describe("piAttestedBashDecision: an attesting child changes nothing through bas
   const GRAPH = "/state/active_task_graph.json";
   const attesting = (): CallerWriteMode => ({
     taskId: "T3",
-    mode: { kind: "attesting", scope: ["src/ledger.ts"], taskGraphPath: GRAPH },
+    mode: { kind: "attesting", scope: { kind: "held", paths: ["src/ledger.ts"] }, taskGraphPath: GRAPH },
   });
   const ports = (): AttestedBashPorts => ({
     ...attestedBashPorts(() => []),
@@ -400,7 +400,7 @@ describe("piAttestedBashDecision: an attesting child changes nothing through bas
       const pi = piAttestedBashDecision(bash(command), SUBAGENT(), attesting, ports());
       const claude = await runGuardSubagentAuthority(JSON.stringify({
         session_id: "s", tool_name: "Bash", tool_input: { command }, cwd: "/repo", agent_id: "a",
-      }), () => [], attesting, ports());
+      }), () => [], () => ({ kind: "bound", caller: attesting() }), ports());
       expect(pi?.reason, command).toContain("T3 is in attestation mode");
       expect(claude, command).toEqual({ kind: "block", message: pi?.reason });
     }

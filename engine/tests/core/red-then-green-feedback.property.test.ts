@@ -27,7 +27,7 @@ import { renderImplementationWriteRefusal, renderRedThenGreenNotice } from "../.
 import type { RedThenGreenObservation, TestFileClassification } from "../../src/core/red-then-green-types";
 import { AGENT_COMMAND_EVIDENCE, type TestEvidencePolicy } from "../../src/core/test-evidence-policy";
 import type { Evidence } from "../../src/machine/types";
-import { engineRunPolicy, preImplementationScope } from "../fixtures/engine-run-policy";
+import { engineRunOrigin, engineRunPolicy } from "../fixtures/engine-run-policy";
 import {
   CLASSIFIED,
   IMPL,
@@ -68,7 +68,7 @@ const ENGINE_CONTEXT = contextFor(CLASSIFIED, ENGINE_RUN);
 /** The same fact as the engine test run ENGINE_POLICY counts would record it. */
 const asEngineRun = (event: Evidence): Evidence =>
   event.kind === "TestRun"
-    ? { ...event, origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST }, scope: preImplementationScope(CLASSIFIED.implementationFiles) }
+    ? { ...event, origin: engineRunOrigin(ROOT, DIGEST, CLASSIFIED.implementationFiles) }
     : event;
 
 /** The facts of `steps`, numbered from `offset`, as a call appended after `offset` earlier facts mints them. */
