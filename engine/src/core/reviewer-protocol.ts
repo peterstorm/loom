@@ -5,7 +5,8 @@ import {
   REVIEWER_OUTPUT_CONTRACT, REVIEWER_WIRE_CONTRACT_EXAMPLE_V2, reviewerPayloadV2Schema,
   reviewerEmissionToolContract, REVIEWER_EMISSION_TOOL_CONTRACT_PLACEHOLDER, REVIEWER_EMISSION_TOOL_CONTRACT_TEMPLATE,
   WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, waveReviewerPayloadV4Schema,
-  type ReviewerPayloadV2, type ReviewerProtocolFailure, type WaveReviewerPayloadV4,
+  WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, waveReviewerPayloadV5Schema, waveReviewerPayloadV5TemplateSchema,
+  type ReviewerPayloadV2, type ReviewerProtocolFailure, type WaveReviewerPayloadV4, type WaveReviewerPayloadV5,
 } from "./reviewer-contract";
 import {
   REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, STANDALONE_SUCCESSOR_ROSTER_RULE, standaloneReviewerPayloadV3Schema,
@@ -13,6 +14,7 @@ import {
 } from "./standalone-lineage-contract";
 import { canonicalRecord, failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
+import { PRIOR_ROSTER_OMISSION } from "./prior-assessment-ledger";
 
 const encoder = new TextEncoder();
 const pointer = (path: readonly PropertyKey[]): string =>
@@ -54,11 +56,20 @@ export const WAVE_V4_ENVELOPE_HINT =
   'A Wave payload is one object with exactly "schemaVersion": 4, "kind": "wave-review", "prior_findings" and "findings"; ' +
   'never include "packetId" or "generation" — the engine binds them from the issued request.';
 
-const ENVELOPE_HINTS: Readonly<Record<"v2" | "standalone v3" | "Wave v4", string | null>> = Object.freeze({
-  "v2": null, "standalone v3": STANDALONE_V3_ENVELOPE_HINT, "Wave v4": WAVE_V4_ENVELOPE_HINT,
+/**
+ * What a top-level Wave v5 refusal adds (ADR-0128): the keyed roster is the
+ * one shape change from v4, so the hint names it beside the envelope.
+ */
+export const WAVE_V5_ENVELOPE_HINT =
+  'A Wave payload is one object with exactly "schemaVersion": 5, "kind": "wave-review", "prior_findings" and "findings"; ' +
+  '"prior_findings" is an object whose keys are exactly the issued prior Finding IDs, as your task\'s skeleton shows; ' +
+  'never include "packetId" or "generation" — the engine binds them from the issued request.';
+
+const ENVELOPE_HINTS: Readonly<Record<"v2" | "standalone v3" | "Wave v4" | "Wave v5", string | null>> = Object.freeze({
+  "v2": null, "standalone v3": STANDALONE_V3_ENVELOPE_HINT, "Wave v4": WAVE_V4_ENVELOPE_HINT, "Wave v5": WAVE_V5_ENVELOPE_HINT,
 });
 
-/** The ONE wording of a schema refusal: WHERE (pointer), WHY (the defect) and, for a top-level v3 or v4 defect, the envelope. */
+/** The ONE wording of a schema refusal: WHERE (pointer), WHY (the defect) and, for a top-level v3, v4 or v5 defect, the envelope. */
 function schemaRefusal(
   contract: keyof typeof ENVELOPE_HINTS,
   issue: Readonly<{ path: readonly PropertyKey[]; message: string }> | undefined,
@@ -375,6 +386,66 @@ export function parseWaveReviewerPayloadV4(rawBytes: Uint8Array): DomainResult<W
 }
 
 /**
+ * Whether a schema issue is only an issued prior Finding ID the payload left
+ * out: a missing required key directly under `prior_findings`. Every such
+ * issue is one omission, which admission names in full with the attempt's
+ * consequence; any other issue is a defect of its own.
+ */
+function isIssuedKeyOmission(decoded: unknown, issued: ReadonlySet<string>, issue: Readonly<{ path: readonly PropertyKey[] }>): boolean {
+  const [field, key] = issue.path;
+  if (issue.path.length !== 2 || field !== "prior_findings" || typeof key !== "string" || !issued.has(key)) return false;
+  const roster = isRecord(decoded) ? decoded.prior_findings : undefined;
+  return isRecord(roster) && !Object.hasOwn(roster, key);
+}
+
+/**
+ * The Wave v5 decoder one request admits with (ADR-0128): the request's own
+ * schema over its issued prior Finding IDs, so a payload missing an issued
+ * key, or carrying an unissued one, does not parse. A duplicate key never
+ * reaches the schema: the byte parse refuses it. When the only defect is
+ * omission, the refusal is `invalid-prior-assessments` at `/prior_findings`
+ * and admission names the omitted IDs; any other defect is refused as itself.
+ */
+export function parseWaveReviewerPayloadV5(
+  rawBytes: Uint8Array,
+  issuedPriorFindingIds: readonly string[],
+): DomainResult<WaveReviewerPayloadV5, ReviewerProtocolFailure> {
+  const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
+  if (!decoded.ok) return decoded;
+  try {
+    const payload = withoutNullAdvisoryBases(decoded.value);
+    const parsed = waveReviewerPayloadV5Schema(issuedPriorFindingIds).safeParse(payload);
+    if (parsed.success) return success(parsed.data);
+    const issued = new Set(issuedPriorFindingIds);
+    const defect = parsed.error.issues.find((issue) => !isIssuedKeyOmission(payload, issued, issue));
+    return defect === undefined
+      ? rejected("invalid-prior-assessments", PRIOR_ROSTER_OMISSION, "/prior_findings")
+      : schemaRefusal("Wave v5", defect);
+  } catch {
+    // Never expose a dependency exception: it can contain the complete input.
+    return rejected("invalid-payload", "Reviewer payload could not be inspected safely.");
+  }
+}
+
+/**
+ * The Wave v5 family decoder: what the emission tool edge admits, where no
+ * request's roster is known. It refuses everything the family refuses
+ * (duplicate keys, malformed entries, a wrong envelope); completeness is
+ * decided by {@link parseWaveReviewerPayloadV5} at admission.
+ */
+export function parseWaveReviewerPayloadV5Template(rawBytes: Uint8Array): DomainResult<WaveReviewerPayloadV5, ReviewerProtocolFailure> {
+  const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
+  if (!decoded.ok) return decoded;
+  try {
+    const parsed = waveReviewerPayloadV5TemplateSchema.safeParse(withoutNullAdvisoryBases(decoded.value));
+    return parsed.success ? success(parsed.data) : schemaRefusal("Wave v5", parsed.error.issues[0]);
+  } catch {
+    // Never expose a dependency exception: it can contain the complete input.
+    return rejected("invalid-payload", "Reviewer payload could not be inspected safely.");
+  }
+}
+
+/**
  * The stamper consumes this same executable schema, parsed example and exact
  * rubric. The lead contract line stays the retained final-message wording
  * (`REVIEWER_OUTPUT_CONTRACT` — extraction-only requests and the tool
@@ -398,6 +469,7 @@ export function renderReviewerWireContract(): string {
     `## reviewer-payload-schema\n\nThe issued Context Packet's \`reviewer-payload-schema\` section in compact form; the packet copy governs.\n\n\`\`\`json\n${compactSchema}\n\`\`\``,
     `## Example (standalone-review only)\n\n\`\`\`json\n${JSON.stringify(REVIEWER_WIRE_CONTRACT_EXAMPLE_V2, null, 2)}\n\`\`\``,
     "A Wave request is refused this shape: its payload is `\"kind\": \"wave-review\"` with `prior_findings`. The packet's `reviewer-payload-schema` governs which Wave envelope applies, and your task states whether `packetId` and `generation` are required.",
+    WAVE_V5_WIRE_SECTION,
     WAVE_V4_WIRE_SECTION,
     STANDALONE_SUCCESSOR_WIRE_SECTION,
     `## reviewer-impact-rubric\n\n${REVIEWER_IMPACT_RUBRIC_V1}`,
@@ -405,14 +477,41 @@ export function renderReviewerWireContract(): string {
 }
 
 /**
- * The Wave v4 arm of the wire contract (ADR-0084). Live v2 Wave runs and v4
- * runs share one stamped contract, so the section is conditional on the task:
- * a v4 request's packet carries the v4 schema, and its task says so.
+ * The one statement, in every Wave arm of the wire contract and both Wave task
+ * lines, of what an omitted issued prior costs (ADR-0128): never a default.
+ */
+export const WAVE_PRIOR_OMISSION_RULE =
+  "A payload that leaves an issued prior Finding ID out is refused on every attempt: the first is retried naming the IDs, " +
+  "and a final attempt that still leaves one out fails your slot as prior-unassessed, which blocks the Wave Gate until the slot is re-issued. " +
+  "The engine never records a verdict you did not give.";
+
+/**
+ * The Wave v5 arm of the wire contract (ADR-0128): the keyed roster. Live v2
+ * and v4 Wave runs share one stamped contract with v5 runs, so each Wave arm
+ * is conditional on the task, which names its schemaVersion.
+ */
+const WAVE_V5_WIRE_SECTION = [
+  "## Wave review v5 (wave-review, schemaVersion 5)",
+  "Only when your task says the Wave payload is schemaVersion 5. Copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.",
+  [
+    "- `\"schemaVersion\": 5` and `\"kind\": \"wave-review\"`.",
+    "- `prior_findings` is an object: one key per issued prior Finding ID, each `{\"verdict\": \"resolved_by_remediation\" | \"still_present\", \"reason\": \"…\"}`. Your task gives the skeleton with every issued ID already present, and the packet's `reviewer-payload-schema` requires exactly those keys; an empty roster takes `{}`. A key that was not issued, or a key written twice, is refused.",
+    `- ${WAVE_PRIOR_OMISSION_RULE}`,
+    "- `findings` holds only new Findings, each one v2 `findings` entry.",
+  ].join("\n"),
+  `\`\`\`json\n${JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, null, 2)}\n\`\`\``,
+].join("\n\n");
+
+/**
+ * The Wave v4 arm of the wire contract (ADR-0084), for a v4 run registered
+ * before v5 that is still live. A v4 request's packet carries the v4 schema,
+ * and its task says so.
  */
 const WAVE_V4_WIRE_SECTION = [
   "## Wave review v4 (wave-review, schemaVersion 4)",
   "Only when your task says the Wave payload is schemaVersion 4. Then copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.",
-  "- `\"schemaVersion\": 4` and `\"kind\": \"wave-review\"`.\n- `prior_findings` assesses every issued prior Finding ID once, in packet order; an empty roster takes an empty array. A first attempt that omits an issued ID is refused and retried naming it; an ID the retry omits is recorded as not assessed, which never retires it; an unissued or repeated ID is refused.\n- `findings` holds only new Findings, each one v2 `findings` entry.",
+  "- `\"schemaVersion\": 4` and `\"kind\": \"wave-review\"`.\n- `prior_findings` assesses every issued prior Finding ID once, in any order; an empty roster takes an empty array. An unissued or repeated ID is refused.\n" +
+    `- ${WAVE_PRIOR_OMISSION_RULE}\n- \`findings\` holds only new Findings, each one v2 \`findings\` entry.`,
   `\`\`\`json\n${JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, null, 2)}\n\`\`\``,
 ].join("\n\n");
 

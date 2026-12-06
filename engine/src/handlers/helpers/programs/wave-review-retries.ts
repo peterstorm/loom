@@ -165,7 +165,7 @@ export async function currentWaveTaskReviewRetries(
         }
         const captured = handle.readTranscriptBytes(attemptOne);
         const retryReason = captured.ok
-          ? reviewerRejectionReason(task, agent, captured.value, issuedWaveProtocol(handle, registration, attemptOne)) ??
+          ? reviewerRejectionReason(task, agent, captured.value, issuedWaveProtocol(handle, registration, attemptOne), handle.identity.runsRoot) ??
             "attempt 1 was accepted but did not close this outstanding slot"
           : rejectionReason(attemptOne) ?? task.review_error ?? captured.error.message;
         const protocol = issuedWaveProtocol(handle, registration, attemptOne);
@@ -296,7 +296,15 @@ export async function driveWaveReviewRetries(
       return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted after capture rejection: ${captureRejected[0].rejection}`));
     }
     if (packetRejected.length > 0) {
-      return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted without accepted packet evidence: ${packetRejected.map(({ authority }) => authority.role).join(", ")}`));
+      // Each exhausted slot's own failure follows its role: a slot whose final
+      // attempt left an issued prior unassessed names the Findings and the
+      // exact restart that re-issues it (ADR-0128).
+      const exhaustedSlots = packetRejected.map(({ authority }) => {
+        const retry = retries.find(({ slotId }) => slotId === authority.slotId);
+        const failure = retry === undefined ? undefined : afterReplay.tasks.find(({ id }) => id === retry.taskId)?.review_error;
+        return failure === undefined ? authority.role : `${authority.role} (${failure})`;
+      });
+      return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted without accepted packet evidence: ${exhaustedSlots.join(", ")}`));
     }
     if (capturedRetries.length > 0) return rederive;
     return settled(waveBlocked(handle, "active Wave Review Packets have no recoverable attempt-2 reviewer slots"));

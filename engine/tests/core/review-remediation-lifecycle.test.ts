@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema } from "../../src/core/reviewer-contract";
 import { attributeFindings, claimsOfSeverity, preserveAcceptedReviewRunFindings } from "../../src/core/findings";
-import { notAssessed } from "../../src/core/prior-assessment-ledger";
+import { storedNotAssessed } from "../fixtures/stored-not-assessed";
 import type { CurrentReviewRun, CurrentReviewRunEvidence } from "../../src/types";
 
 function currentLifecycleTask(generation: number, owner = "old-reviewer"): Task {
@@ -31,7 +31,7 @@ function currentEvidence(task: Task, agent: string, verdict: "still_present" | "
 /** A slot's evidence whose ledger the engine completed: every prior ID recorded as not assessed (ADR-0110). */
 function notAssessedEvidence(task: Task, agent: string): CurrentReviewRunEvidence {
   const judged = currentEvidence(task, agent, "still_present", 0);
-  return { ...judged, prior_assessments: judged.prior_assessments.map(({ finding_id }) => notAssessed(finding_id)) };
+  return { ...judged, prior_assessments: judged.prior_assessments.map(({ finding_id }) => storedNotAssessed(finding_id)) };
 }
 
 function reload(task: Task): Task {
@@ -119,7 +119,7 @@ describe("a not_assessed ledger entry through staging, finalization and reload (
     if (!legacy.ok) throw new Error(legacy.error);
     const rawLegacy = JSON.parse(JSON.stringify(graph(legacy.task)));
     expect(parseTaskGraph(structuredClone(rawLegacy)).ok).toBe(true);
-    rawLegacy.tasks[0].review_run.evidence[0].prior_assessments[0] = notAssessed(rawLegacy.tasks[0].review_run.prior_finding_ids[0]);
+    rawLegacy.tasks[0].review_run.evidence[0].prior_assessments[0] = storedNotAssessed(rawLegacy.tasks[0].review_run.prior_finding_ids[0]);
     expect(parseTaskGraph(rawLegacy).ok).toBe(false);
   });
 });

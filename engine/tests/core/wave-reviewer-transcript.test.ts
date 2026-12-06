@@ -23,9 +23,9 @@ import {
 } from "../../src/core/review-output";
 import { attributeFindings } from "../../src/core/findings";
 import { rejectedAttemptFindingsNote } from "../../src/core/rejected-attempt-findings";
-import { acceptedNotAssessedPriorFindings, resolveWaveReviewerTranscript, reviewerRejectionReason } from "../../src/core/wave-reviewer-transcript";
+import { resolveWaveReviewerTranscript, reviewerRejectionReason } from "../../src/core/wave-reviewer-transcript";
 import { renderReviewerPayloadDiagnostic } from "../../src/core/reviewer-protocol";
-import { priorOmissionMessage } from "../../src/core/prior-assessment-ledger";
+import { priorOmissionMessage, priorUnassessedMessage, type PriorUnassessed } from "../../src/core/prior-assessment-ledger";
 import type { Finding, ReviewRun, Task } from "../../src/types";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
@@ -37,6 +37,7 @@ import { value } from "../fixtures/parse-result";
 // ---------------------------------------------------------------------------
 
 const runId = value(parseOrchestrationRunId("run.wave-reviewer-transcript"));
+const RUNS_ROOT = "/project/.claude/reviews/wave-gate-runs";
 const PACKET = "a".repeat(64);
 const HEAD = "c".repeat(64);
 const AUTHORITY_DIGEST = "b".repeat(64);
@@ -161,14 +162,14 @@ describe("resolveWaveReviewerTranscript — staleness", () => {
     ["the Review Run is for another packet", reviewTask({ ...currentRun([ROLE], [currentSlot(v2)]), packet_id: "d".repeat(64) }), ROLE],
     ["the Task generation moved on", reviewTask(currentRun([ROLE], [currentSlot(v2)]), { review_generation: GENERATION + 1 }), ROLE],
   ] as const)("ignores the transcript as stale when %s", (_label, staleTask, agent) => {
-    expect(resolveWaveReviewerTranscript(staleTask, agent, bytes, v2)).toEqual({ kind: "ignored-stale", agent, message: STALE });
-    expect(reviewerRejectionReason(staleTask, agent, bytes, v2)).toBe(STALE);
+    expect(resolveWaveReviewerTranscript(staleTask, agent, bytes, v2, RUNS_ROOT)).toEqual({ kind: "ignored-stale", agent, message: STALE });
+    expect(reviewerRejectionReason(staleTask, agent, bytes, v2, RUNS_ROOT)).toBe(STALE);
   });
 
   it("treats an absent review_generation as generation 0", () => {
     const untracked = taskFixture({ id: "T1", description: "review", agent: "code-implementer-agent", wave: 1, depends_on: [],
       review_run: currentRun([ROLE], [currentSlot(v2)]) });
-    expect(resolveWaveReviewerTranscript(untracked, ROLE, bytes, v2)).toEqual({ kind: "ignored-stale", agent: ROLE, message: STALE });
+    expect(resolveWaveReviewerTranscript(untracked, ROLE, bytes, v2, RUNS_ROOT)).toEqual({ kind: "ignored-stale", agent: ROLE, message: STALE });
   });
 });
 
@@ -176,7 +177,7 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
   const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
 
   it("binds admitted findings to the issued slot", () => {
-    const resolution = resolveWaveReviewerTranscript(task, ROLE, currentPayload([critical]), v2);
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, currentPayload([critical]), v2, RUNS_ROOT);
     expect(resolution).toEqual({
       kind: "bound-findings",
       agent: ROLE,
@@ -188,11 +189,11 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
 
   it("fails evidence for malformed current bytes and never falls back to the historical parser", () => {
     const legacyLooking = encode("CRITICAL_COUNT: 0\nADVISORY_COUNT: 0");
-    const resolution = resolveWaveReviewerTranscript(task, ROLE, legacyLooking, v2);
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, legacyLooking, v2, RUNS_ROOT);
     const message = "Reviewer payload must be exactly one strict JSON object. Parse error: InvalidSymbol at position 0 " +
       "(line 1, column 1) (byte 0) (payload 35 bytes; validate the emitted JSON with JSON.parse before finalizing)";
     expect(resolution).toEqual({ kind: "evidence-failed", agent: ROLE, message });
-    expect(reviewerRejectionReason(task, ROLE, legacyLooking, v2)).toBe(message);
+    expect(reviewerRejectionReason(task, ROLE, legacyLooking, v2, RUNS_ROOT)).toBe(message);
   });
 
   it("names the offending finding, its file and its pointer when evidence lies outside the frozen scope", () => {
@@ -203,7 +204,7 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
     // parse already held.
     // ADR-0110: the in-scope finding the refusal discarded is named too, so the
     // retry and the operator still see it.
-    expect(resolveWaveReviewerTranscript(task, ROLE, bytes, v2)).toEqual({
+    expect(resolveWaveReviewerTranscript(task, ROLE, bytes, v2, RUNS_ROOT)).toEqual({
       kind: "evidence-failed", agent: ROLE,
       message: "findings[1].file is outside the frozen review scope: src/outside.ts at /findings/1/file " +
         `(payload ${bytes.byteLength} bytes; validate the emitted JSON with JSON.parse before finalizing)` +
@@ -220,18 +221,18 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
     // refused transcript; the retry was told about the defect and nothing else.
     const bytes = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION,
       prior_findings: [{ finding_id: "T9:invented", verdict: "still_present", reason: "guessed" }], findings: [critical] });
-    const resolution = resolveWaveReviewerTranscript(task, ROLE, bytes, v2);
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, bytes, v2, RUNS_ROOT);
     if (resolution.kind !== "evidence-failed") throw new Error(`refusal expected: ${JSON.stringify(resolution)}`);
     expect(resolution.message).toMatch(/^prior_findings\[0\]\.finding_id "T9:invented" was not issued to this review/u);
     expect(resolution.message).toContain("The refused attempt also reported 1 finding(s) (1 critical)");
     expect(resolution.message).toContain("1. [critical] src/a.ts:4 — new defect");
-    expect(reviewerRejectionReason(task, ROLE, bytes, v2)).toBe(resolution.message);
+    expect(reviewerRejectionReason(task, ROLE, bytes, v2, RUNS_ROOT)).toBe(resolution.message);
     expect(applyReviewResolution(task, resolution).review_error).toBe(resolution.message);
   });
 
   it("adds nothing to a refusal whose attempt reported no finding", () => {
     const bytes = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: "x", findings: [] });
-    const resolution = resolveWaveReviewerTranscript(task, ROLE, bytes, v2);
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, bytes, v2, RUNS_ROOT);
     if (resolution.kind !== "evidence-failed") throw new Error("refusal expected");
     expect(resolution.message).not.toContain("also reported");
   });
@@ -246,7 +247,7 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
     const bytes = currentPayload([{ ...critical, basis: {
       ...basis, evidence: { ...basis.evidence, preconditions: "run the suite" },
     } }]);
-    const resolution = resolveWaveReviewerTranscript(task, ROLE, bytes, v2);
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, bytes, v2, RUNS_ROOT);
     expect(resolution).toEqual({ kind: "evidence-failed", agent: ROLE, message: expect.stringMatching(
       /^Reviewer payload does not conform to the issued v2 schema: .+ at \/findings\/0\/basis\/evidence\/preconditions \(payload \d+ bytes; /) });
     if (resolution.kind === "evidence-failed") expect(resolution.message).toContain("tuple");
@@ -256,7 +257,7 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
 describe("resolveWaveReviewerTranscript — historical protocol (v1)", () => {
   it("resolves admitted historical output against the Task's own Review Run", () => {
     const resolution = resolveWaveReviewerTranscript(reviewTask(legacyRun()), ROLE,
-      legacyTranscript(["CRITICAL_COUNT: 1", "ADVISORY_COUNT: 0", "CRITICAL: legacy defect"]), v1);
+      legacyTranscript(["CRITICAL_COUNT: 1", "ADVISORY_COUNT: 0", "CRITICAL: legacy defect"]), v1, RUNS_ROOT);
     expect(resolution).toEqual({
       kind: "bound-findings",
       agent: ROLE,
@@ -267,7 +268,7 @@ describe("resolveWaveReviewerTranscript — historical protocol (v1)", () => {
   });
 
   it("keeps the historical diagnostic when historical admission failed", () => {
-    expect(resolveWaveReviewerTranscript(reviewTask(legacyRun()), ROLE, encode("CRITICAL_COUNT: 0\nADVISORY_COUNT: 0"), v1)).toEqual({
+    expect(resolveWaveReviewerTranscript(reviewTask(legacyRun()), ROLE, encode("CRITICAL_COUNT: 0\nADVISORY_COUNT: 0"), v1, RUNS_ROOT)).toEqual({
       kind: "evidence-failed", agent: ROLE, message: "review output omitted REVIEW_PACKET_ID or REVIEW_GENERATION",
     });
   });
@@ -277,14 +278,14 @@ describe("resolveWaveReviewerTranscript — historical protocol (v1)", () => {
       "CRITICAL_COUNT: 1", "ADVISORY_COUNT: 0", "CRITICAL: outside",
       "```findings", JSON.stringify([{ severity: "critical", claim: "outside", file: "src/outside.ts", line: 1 }]), "```",
     ]);
-    expect(resolveWaveReviewerTranscript(reviewTask(legacyRun()), ROLE, transcript, v1)).toEqual({
+    expect(resolveWaveReviewerTranscript(reviewTask(legacyRun()), ROLE, transcript, v1, RUNS_ROOT)).toEqual({
       kind: "evidence-failed", agent: ROLE, message: "review finding location(s) outside Review Packet scope: src/outside.ts",
     });
   });
 
   it("refuses historical output against a Task whose run requires the current protocol", () => {
     expect(resolveWaveReviewerTranscript(reviewTask(currentRun([ROLE], [currentSlot(v2)])), ROLE,
-      legacyTranscript(["CRITICAL_COUNT: 0", "ADVISORY_COUNT: 0"]), v1)).toEqual({
+      legacyTranscript(["CRITICAL_COUNT: 0", "ADVISORY_COUNT: 0"]), v1, RUNS_ROOT)).toEqual({
       kind: "evidence-failed", agent: ROLE, message: "current review requires issued reviewer protocol authority",
     });
   });
@@ -292,10 +293,10 @@ describe("resolveWaveReviewerTranscript — historical protocol (v1)", () => {
   it("never lets unminted authority reach the historical parser", () => {
     const forged: IssuedWaveReviewerProtocol = { ...v1 };
     const transcript = legacyTranscript(["CRITICAL_COUNT: 0", "ADVISORY_COUNT: 0"]);
-    expect(resolveWaveReviewerTranscript(reviewTask(legacyRun()), ROLE, transcript, forged)).toEqual({
+    expect(resolveWaveReviewerTranscript(reviewTask(legacyRun()), ROLE, transcript, forged, RUNS_ROOT)).toEqual({
       kind: "evidence-failed", agent: "unissued-reviewer", message: "reviewer evidence requires minted authority",
     });
-    expect(reviewerRejectionReason(reviewTask(legacyRun()), ROLE, transcript, forged)).toBe("reviewer evidence requires minted authority");
+    expect(reviewerRejectionReason(reviewTask(legacyRun()), ROLE, transcript, forged, RUNS_ROOT)).toBe("reviewer evidence requires minted authority");
   });
 });
 
@@ -305,37 +306,37 @@ describe("reviewerRejectionReason", () => {
       currentSlot(v2),
       { ...currentSlot(v2), agent: "silent-failure-hunter", slot_id: "slot:silent-failure-hunter", request_id: "request:silent-failure-hunter:1" },
     ]));
-    expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2)).toBeNull();
+    expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2, RUNS_ROOT)).toBeNull();
   });
 
   it("accepts the final valid slot that closes the roster", () => {
-    expect(reviewerRejectionReason(reviewTask(currentRun([ROLE], [currentSlot(v2)])), ROLE, currentPayload(), v2)).toBeNull();
+    expect(reviewerRejectionReason(reviewTask(currentRun([ROLE], [currentSlot(v2)])), ROLE, currentPayload(), v2, RUNS_ROOT)).toBeNull();
   });
 
   it("accepts historical evidence bound to the Task's legacy run", () => {
     expect(reviewerRejectionReason(reviewTask(legacyRun()), ROLE,
-      legacyTranscript(["CRITICAL_COUNT: 0", "ADVISORY_COUNT: 0"]), v1)).toBeNull();
+      legacyTranscript(["CRITICAL_COUNT: 0", "ADVISORY_COUNT: 0"]), v1, RUNS_ROOT)).toBeNull();
   });
 
   it("reports the transition error when the issued request does not match the slot authority", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2, { request_id: "request:code-reviewer:2" })]));
-    expect(reviewerRejectionReason(task, ROLE, currentPayload(), v2)).toBe("current evidence does not match issued request/context");
+    expect(reviewerRejectionReason(task, ROLE, currentPayload(), v2, RUNS_ROOT)).toBe("current evidence does not match issued request/context");
   });
 
   it("names the admitted findings a refused transition discarded (ADR-0110)", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2, { request_id: "request:code-reviewer:2" })]));
-    expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2)).toBe("current evidence does not match issued request/context" +
+    expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2, RUNS_ROOT)).toBe("current evidence does not match issued request/context" +
       rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0 }));
   });
 
   it("reports the transition error when a reviewer resolves a prior Finding it re-emits", () => {
     const transcript = legacyTranscript(["CRITICAL_COUNT: 1", "ADVISORY_COUNT: 0", "CRITICAL: old"], "resolved_by_remediation");
-    expect(reviewerRejectionReason(reviewTask(legacyRun()), ROLE, transcript, v1))
+    expect(reviewerRejectionReason(reviewTask(legacyRun()), ROLE, transcript, v1, RUNS_ROOT))
       .toBe(`${ROLE} cannot mark prior finding ${PRIOR_ID} resolved_by_remediation and re-emit the identical finding`);
   });
 
   it("reports the evidence failure message for an unparseable attempt", () => {
-    expect(reviewerRejectionReason(reviewTask(legacyRun()), ROLE, legacyTranscript([]), v1))
+    expect(reviewerRejectionReason(reviewTask(legacyRun()), ROLE, legacyTranscript([]), v1, RUNS_ROOT))
       .toBe("CRITICAL_COUNT marker not found; ADVISORY_COUNT marker not found in agent output");
   });
 
@@ -343,75 +344,84 @@ describe("reviewerRejectionReason", () => {
     // Task generation matches the issuance but its run's generation does not:
     // the staged transition is refused as stale and leaves the Task untouched.
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)], GENERATION - 1));
-    expect(reviewerRejectionReason(task, ROLE, currentPayload(), v2)).toBe("attempt did not produce accepted packet evidence");
+    expect(reviewerRejectionReason(task, ROLE, currentPayload(), v2, RUNS_ROOT)).toBe("attempt did not produce accepted packet evidence");
   });
 });
 
-describe("an omitted issued prior refuses attempt 1 and retries naming it (ADR-0126)", () => {
+describe("an omitted issued prior refuses attempt 1 and retries naming it (ADR-0128)", () => {
   const omitting = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [critical] });
-  const omission = priorOmissionMessage({ kind: "refuse", omitted: [PRIOR_ID] });
+  const omission = priorOmissionMessage([PRIOR_ID]);
   const refusal = `${omission} at /prior_findings` +
     rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0 });
 
-  it("refuses attempt 1 as evidence-failed, naming the omitted ID and the attempt's findings for the retry", () => {
+  it("refuses attempt 1 as evidence-failed, naming the omitted ID, that its retry is final, and the attempt's findings", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
-    const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, v2);
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, v2, RUNS_ROOT);
     expect(resolution).toEqual({ kind: "evidence-failed", agent: ROLE, message: refusal });
-    expect(reviewerRejectionReason(task, ROLE, omitting, v2)).toBe(refusal);
-    const applied = applyReviewResolution(task, resolution);
-    expect(applied.review_run?.evidence).toEqual([]);
-    expect(acceptedNotAssessedPriorFindings(task, ROLE, resolution, applied)).toEqual([]);
+    expect(reviewerRejectionReason(task, ROLE, omitting, v2, RUNS_ROOT)).toBe(refusal);
+    expect(applyReviewResolution(task, resolution).review_run?.evidence).toEqual([]);
   });
 
   it("admits attempt 1 that assessed every issued prior", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
-    expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2)).toBeNull();
+    expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2, RUNS_ROOT)).toBeNull();
   });
 
   it("names the omitted prior beside another defect that refused attempt 1, so the retry cannot omit it again unaware", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
     const { basis: _basis, ...unsupported } = critical;
     const malformed = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [unsupported] });
-    const reason = reviewerRejectionReason(task, ROLE, malformed, v2);
+    const reason = reviewerRejectionReason(task, ROLE, malformed, v2, RUNS_ROOT);
     expect(reason).toContain("/findings/0");
     expect(reason).toContain(`; ${omission}`);
-    // Its final attempt is not told again: only attempt 1 carries the note.
-    const final = issuedWaveProtocol(2, 2);
-    const finalTask = reviewTask(currentRun([ROLE], [currentSlot(final)]));
-    expect(reviewerRejectionReason(finalTask, ROLE, malformed, final)).not.toContain("prior_findings omits");
   });
 
   it("adds nothing to another defect's refusal when attempt 1 assessed every issued prior", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
     const { basis: _basis, ...unsupported } = critical;
-    expect(reviewerRejectionReason(task, ROLE, currentPayload([unsupported]), v2)).not.toContain("prior_findings omits");
+    expect(reviewerRejectionReason(task, ROLE, currentPayload([unsupported]), v2, RUNS_ROOT)).not.toContain("prior_findings leaves out");
   });
 });
 
-describe("a final attempt's omitted prior assessment is admitted and observable (ADR-0110, ADR-0126)", () => {
+describe("a final attempt's omitted prior fails its slot as prior-unassessed (ADR-0128)", () => {
   const omitting = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [critical] });
   const final = issuedWaveProtocol(2, 2);
+  const failure: PriorUnassessed = { kind: "prior-unassessed", taskId: "T1", agent: ROLE, slotId: final.request.slotId, omitted: [PRIOR_ID] };
+  const sentence = priorUnassessedMessage(failure, { runsRoot: RUNS_ROOT, runId: final.request.runId });
 
-  it("names the defaulted prior Finding IDs of an accepted payload, and the operator line says so", () => {
+  it("is never admitted: the slot fails naming the Finding and the exact restart, and stages no evidence", () => {
     const task = reviewTask(currentRun([ROLE, "silent-failure-hunter"], [
       currentSlot(final),
       { ...currentSlot(v2), agent: "silent-failure-hunter", slot_id: "slot:silent-failure-hunter", request_id: "request:silent-failure-hunter:1" },
     ]));
-    expect(reviewerRejectionReason(task, ROLE, omitting, final)).toBeNull();
-    const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, final);
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, final, RUNS_ROOT);
+    if (resolution.kind !== "prior-unassessed") throw new Error(`prior-unassessed expected: ${JSON.stringify(resolution)}`);
+    expect(resolution.failure).toEqual(failure);
+    expect(resolution.message.startsWith(`${sentence} at /prior_findings`)).toBe(true);
+    expect(resolution.message).toContain(`--runs-root '${RUNS_ROOT}' --run '${final.request.runId}' --new-run <fresh-run-id>`);
+    expect(resolution.message).toContain("1. [critical] src/a.ts:4 — new defect");
     const applied = applyReviewResolution(task, resolution);
-    expect(acceptedNotAssessedPriorFindings(task, ROLE, resolution, applied)).toEqual([PRIOR_ID]);
+    expect(applied.review_run?.evidence).toEqual([]);
+    expect(applied.review_status).toBe("evidence_capture_failed");
+    expect(applied.review_evidence_failures).toEqual([ROLE]);
+    expect(applied.review_error).toBe(resolution.message);
+    expect(reviewerRejectionReason(task, ROLE, omitting, final, RUNS_ROOT)).toBe(resolution.message);
     expect(reviewResolutionLog("T1", resolution, applied, true))
-      .toBe(`Task T1 review evidence staged for packet ${PACKET} (1 new critical) [1 prior Finding(s) not assessed, recorded as not_assessed: ${PRIOR_ID}]`);
+      .toBe(`WARNING: ${resolution.message} for T1 — marking evidence_capture_failed; the slot is exhausted`);
   });
 
-  it("names nothing when the payload assessed every issued ID, or its evidence was not accepted", () => {
-    const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
-    const assessed = resolveWaveReviewerTranscript(task, ROLE, currentPayload([critical]), v2);
-    expect(acceptedNotAssessedPriorFindings(task, ROLE, assessed, applyReviewResolution(task, assessed))).toEqual([]);
-    const unbound = reviewTask(currentRun([ROLE], [currentSlot(final, { request_id: "request:code-reviewer:1" })]));
-    const refused = resolveWaveReviewerTranscript(unbound, ROLE, omitting, final);
-    expect(acceptedNotAssessedPriorFindings(unbound, ROLE, refused, applyReviewResolution(unbound, refused))).toEqual([]);
+  it("states another defect first, then the prior-unassessed failure", () => {
+    const task = reviewTask(currentRun([ROLE], [currentSlot(final)]));
+    const { basis: _basis, ...unsupported } = critical;
+    const malformed = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [unsupported] });
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, malformed, final, RUNS_ROOT);
+    if (resolution.kind !== "prior-unassessed") throw new Error("prior-unassessed expected");
+    expect(resolution.message.indexOf("/findings/0")).toBeLessThan(resolution.message.indexOf("prior-unassessed:"));
+  });
+
+  it("admits a final attempt that assessed every issued prior", () => {
+    const task = reviewTask(currentRun([ROLE], [currentSlot(final)]));
+    expect(resolveWaveReviewerTranscript(task, ROLE, currentPayload([critical]), final, RUNS_ROOT).kind).toBe("bound-findings");
   });
 });
 
@@ -422,7 +432,7 @@ describe("an archived v1 refusal keeps its exact wording (ADR-0110)", () => {
     const bytes = json({ findings: [{ severity: "critical", file: "src/a.ts", line: 4, claim: "new defect" }] });
     const admitted = parseReviewerEvidence(v1, bytes);
     if (admitted.ok) throw new Error("a v1 refusal expected");
-    const resolution = resolveIssuedTaskReviewFindings(v1, bytes);
+    const resolution = resolveIssuedTaskReviewFindings(v1, bytes, RUNS_ROOT);
     expect(resolution).toEqual({ kind: "evidence-failed", agent: ROLE, message: renderReviewerPayloadDiagnostic(admitted.error, bytes.byteLength) });
     if (resolution.kind === "evidence-failed") expect(resolution.message).not.toContain("also reported");
   });

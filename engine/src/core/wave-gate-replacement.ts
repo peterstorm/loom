@@ -21,7 +21,7 @@
 import type { ReviewRunSlotAuthority, Task, TaskGraph } from "../types";
 import { captureKey } from "./harness-capture";
 import { canonicalStructuralEquals, parseArtifactDigest, parseOrchestrationRunId } from "./orchestration-contract";
-import { WAVE_REVIEWER_PROTOCOL_V4 } from "./reviewer-contract";
+import { WAVE_REVIEWER_PROTOCOL_V5 } from "./reviewer-contract";
 import { resetWaveGateReviewAuthority } from "./wave-gate-registration";
 import type { RegisteredWaveGateProgram } from "./wave-gate-program";
 import { waveGateAuthorityDigest, waveRunRosterProblem } from "./wave-review-authority";
@@ -137,7 +137,7 @@ export function prepareExhaustedWaveGateRestart(
       message: `Wave Gate restart refused before final-attempt rejection for: ${nonExhausted.map(({ task, slot }) => `${task.id}/${slot.agent}`).join(", ")}`,
     };
   }
-  const plan = planRestartCarry({ graph, previousRunId, previous, protocol: WAVE_REVIEWER_PROTOCOL_V4, observation: carry });
+  const plan = planRestartCarry({ graph, previousRunId, previous, protocol: WAVE_REVIEWER_PROTOCOL_V5, observation: carry });
   const carried = plan.carry;
   const carriedRunTaskIds = new Set((carried?.carried ?? [])
     .flatMap((entry) => (entry.kind === "accepted-slots" ? [entry.taskId] : [])));
@@ -147,7 +147,7 @@ export function prepareExhaustedWaveGateRestart(
   const exhaustedSlots = Object.freeze(outstanding.map(({ task, slot }) => `${task.id}/${slot.agent}`));
   const registration: RegisteredWaveGateProgram = Object.freeze({
     schemaVersion: 2,
-    reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4,
+    reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5,
     kind: "wave-gate",
     input: Object.freeze({ wave }),
     taskIds: previous.taskIds,
@@ -254,7 +254,7 @@ export function prepareOrphanedWaveGateRecovery(
   });
   const registration: RegisteredWaveGateProgram = Object.freeze({
     schemaVersion: 2,
-    reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4,
+    reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5,
     kind: "wave-gate",
     input: Object.freeze({ wave: expected.wave }),
     taskIds,

@@ -6,7 +6,7 @@
  * reducer.
  */
 import { realpathSync } from 'node:fs';
-import { WAVE_REVIEWER_PROTOCOL_V4 } from '../../../core/reviewer-contract';
+import { WAVE_REVIEWER_PROTOCOL_V5 } from '../../../core/reviewer-contract';
 import { openRunDirectory, parseRunDirectoryReference, type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { admitWaveGateRegistration, successionPredecessorOf } from '../../../core/wave-gate-registration';
 import { TASK_GRAPH_PATH } from '../../../config';
@@ -95,7 +95,7 @@ function successorCarryOf(
   const plan = planSuccessorCarry({
     graph,
     taskIds,
-    protocol: WAVE_REVIEWER_PROTOCOL_V4,
+    protocol: WAVE_REVIEWER_PROTOCOL_V5,
     predecessor,
     previous: loadPredecessorRegistration(runsRoot, predecessor),
     workspaces: observeReviewedWorkspace(reviewed),
@@ -211,7 +211,7 @@ export function prepareWaveGateFacadeStart(
     const rosters = reviewRolesOf(graph, taskIds, destination.value.runsRoot, succession, options);
     const narrowedReviews = narrowedReviewsOf(rosters);
     const fresh = {
-      schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4, kind: "wave-gate", input: Object.freeze({ wave }),
+      schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5, kind: "wave-gate", input: Object.freeze({ wave }),
       taskIds, authorityDigest,
     } as const;
     const originated: RegisteredWaveGateProgram = succession === undefined ? fresh : { ...fresh, succession };

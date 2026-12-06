@@ -12,12 +12,14 @@ import {
   resolveIssuedTaskReviewFindings,
   resolveTaskReviewFindings,
   type IssuedWaveReviewerProtocol,
-  type ReviewResolution,
 } from "./review-output";
-import { notAssessedFindingIds } from "./prior-assessment-ledger";
 
+/**
+ * `runsRoot` is where the Wave Gate run lives: a final attempt that leaves an
+ * issued prior unassessed fails its slot naming the exact restart (ADR-0128).
+ */
 export function resolveWaveReviewerTranscript(
-  task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol,
+  task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol, runsRoot: string,
 ) {
   if (protocol.subject.taskId !== task.id || protocol.request.role !== agent ||
       task.review_run?.packet_id !== protocol.subject.packetId ||
@@ -34,7 +36,7 @@ export function resolveWaveReviewerTranscript(
       ), protocol.subject.scope);
     }
   }
-  return resolveIssuedTaskReviewFindings(protocol, bytes);
+  return resolveIssuedTaskReviewFindings(protocol, bytes, runsRoot);
 }
 
 /** Whether applying an agent's resolution to `task` recorded its packet evidence, including as the final valid slot that closes the roster. */
@@ -49,25 +51,14 @@ function evidenceAccepted(task: Task, applied: Task, agent: string): boolean {
 /** Why a captured attempt did NOT produce accepted packet evidence, or `null`
  *  when it did (including the final valid slot that closes the roster). */
 export function reviewerRejectionReason(
-  task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol,
+  task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol, runsRoot: string,
 ): string | null {
-  const resolution = resolveWaveReviewerTranscript(task, agent, bytes, protocol);
-  if (resolution.kind === "evidence-failed" || resolution.kind === "ignored-stale") return resolution.message;
+  const resolution = resolveWaveReviewerTranscript(task, agent, bytes, protocol, runsRoot);
+  if (resolution.kind === "evidence-failed" || resolution.kind === "prior-unassessed" || resolution.kind === "ignored-stale") {
+    return resolution.message;
+  }
   const slot = task.review_run?.slot_authority?.find((candidate) => candidate.agent === agent);
   const applied = applyReviewResolution(task, resolution, slot);
   if (evidenceAccepted(task, applied, agent)) return null;
   return applied.review_error ?? "attempt did not produce accepted packet evidence";
-}
-
-/**
- * The prior Finding IDs an accepted Wave reviewer payload left unassessed, which
- * the engine recorded as `not_assessed` (ADR-0110); empty when the evidence
- * was not accepted or assessed every issued ID. Only a final attempt can be
- * accepted with an omission (ADR-0126). What admission defaulted, so
- * the shell can report it the moment it happens.
- */
-export function acceptedNotAssessedPriorFindings(task: Task, agent: string, resolution: ReviewResolution, applied: Task): readonly string[] {
-  return resolution.kind === "bound-findings" && evidenceAccepted(task, applied, agent)
-    ? notAssessedFindingIds(resolution.bound.priorAssessments)
-    : [];
 }

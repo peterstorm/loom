@@ -68,7 +68,7 @@ import {
   frozenPayloadSchemaParameters,
   type EmissionToolAcknowledgment,
 } from "../../src/core/emission-tool";
-import { REVIEWER_PAYLOAD_EXAMPLE_V2, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PAYLOAD_EXAMPLE_V2, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5 } from "../../src/core/reviewer-contract";
 import { piEmissionCallFrames } from "../../../pi/transcript-adapter";
 import { piReviewerCaptureObservation } from "../../../pi/review-capture";
 import { validReviewerArgumentsV2, whitespaceOnlyArguments } from "../fixtures/emission-arguments";
@@ -102,6 +102,7 @@ const malformedArguments = (cell: RegistryCell): unknown => {
         v2: { schemaVersion: "2", kind: "standalone-review" },
         v3: { schemaVersion: "3", kind: "standalone-successor-review" },
         v4: { schemaVersion: "4", kind: "wave-review", prior_findings: "[]" },
+        v5: { schemaVersion: "5", kind: "wave-review", prior_findings: "{}" },
       }[cell.version];
       return { ...envelope, findings: JSON.stringify(REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0]) };
     }
@@ -127,13 +128,12 @@ const SHELL_REQUEST_ID = "req-emission-tool-t5-shell";
 /** The AD-5 whitespace-only prose for one cell. The shared fixture carries the
  *  v2 reviewer envelope; the Wave v4 cell (ADR-0084) needs its own envelope,
  *  so its finding's claim is blanked inside the v4 example instead. */
+const whitespaceOnlyWave = (example: typeof WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 | typeof WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5): unknown =>
+  ({ ...example, findings: example.findings.map((finding) => ({ ...finding, claim: "   " })) });
 const whitespaceOnlyArgumentsFor = (cell: RegistryCell): unknown =>
-  cell.kind === "reviewer-payload" && cell.version === "v4"
-    ? {
-      ...WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4,
-      findings: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4.findings.map((finding) => ({ ...finding, claim: "   " })),
-    }
-    : whitespaceOnlyArguments(cell.kind);
+  cell.kind !== "reviewer-payload" || (cell.version !== "v4" && cell.version !== "v5")
+    ? whitespaceOnlyArguments(cell.kind)
+    : whitespaceOnlyWave(cell.version === "v4" ? WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 : WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5);
 
 /** The AD-10 always-accept control: a shell execute that SKIPS the engine's
  *  admission gate acknowledges whatever arguments it receives — exactly the

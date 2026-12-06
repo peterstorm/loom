@@ -231,6 +231,8 @@ function observeDeliveryInputs(
   request: AgentRequestAuthority,
   program: RegisteredReviewProgram,
 ): ReviewerDelivery {
+  // The issued Wave prior roster, which a v5 delivery prints as the payload skeleton (ADR-0128).
+  let issuedPriorFindingIds: readonly string[] = [];
   if (program.schemaVersion === 3) {
     const published = publishedReviewerRequest(handle, request, RUN_RECORD_MAX_BYTES);
     const packet = handle.readStandaloneSuccessorContext(request.contextDigest);
@@ -240,12 +242,15 @@ function observeDeliveryInputs(
   } else {
     const protocol = reviewerProtocolResolver(handle, program)(request);
     if (!protocol.ok) throw new Error(protocol.error.message);
+    const subject = protocol.value.subject;
+    if (subject.kind === "wave-review") issuedPriorFindingIds = subject.priorFindingIds;
   }
   if (readRunBytesNoFollow(contextPacketReaderPath(LOOM_PACKAGE_ROOT), 64 * 1024).length === 0) {
     throw new Error("Context Packet reader is unavailable");
   }
   if (program.schemaVersion === 3) return Object.freeze({ version: 3 });
   if (program.schemaVersion === 2) {
+    if (program.reviewerProtocol.version === 5) return Object.freeze({ version: 5, priorFindingIds: Object.freeze([...issuedPriorFindingIds]) });
     if (program.reviewerProtocol.version === 4) return Object.freeze({ version: 4 });
     if (program.kind !== "standalone-review" || !readObligated(program)) {
       return Object.freeze({ version: 2, readObligation: null });

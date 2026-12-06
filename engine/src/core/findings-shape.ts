@@ -83,15 +83,16 @@ export const NOT_ASSESSED_REASON =
 declare const NOT_ASSESSED: unique symbol;
 
 /**
- * A prior Finding the reviewer's payload omitted (ADR-0110). The engine owns the
- * Prior Assessment Ledger: it records the omission instead of refusing the
- * payload, and the record says it was defaulted, not judged. For retirement it
- * weighs as a `still_present` with no counter-evidence: an owner's omission
- * keeps its Finding active, another reviewer's never blocks the owner.
+ * A prior Finding a reviewer's payload omitted, as an engine before ADR-0128
+ * recorded it (ADR-0110): the record says it was defaulted, not judged. The
+ * engine no longer writes one: an omission is refused, and a final attempt's
+ * omission fails the slot. Stored evidence keeps loading, and for retirement
+ * the record weighs as a `still_present` with no counter-evidence: an owner's
+ * omission keeps its Finding active, another reviewer's never blocks the owner.
  *
- * Minted only by `notAssessed` and read back only through
- * `parseStoredPriorAssessments` (core/prior-assessment-ledger), so no other
- * code can write a record that claims to be the engine's default.
+ * Constructed only when `parseStoredPriorAssessments`
+ * (core/prior-assessment-ledger) reads that history back, so no code can write
+ * a new record that claims to be the engine's default.
  */
 export type NotAssessedPriorFinding = Readonly<{
   finding_id: string;

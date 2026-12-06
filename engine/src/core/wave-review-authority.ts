@@ -1488,6 +1488,10 @@ export function prepareWaveReviewBatch(
       ? null
       : admitted.find(({ task: candidate }) => candidate.id === subject.taskId) ?? null;
     const task = reviewedTask?.task ?? null;
+    // One list for both: the subject's prior roster is read back from the
+    // section, and a v5 request schema requires exactly these IDs (ADR-0128).
+    const priorFindings = task === null || reviewedTask === null
+      ? [] : waveReviewPriorFindings(graph, task, reviewedTask.workspace.artifacts, "installed").findings;
     const section = encodeByteSection(WAVE_REVIEW_AUTHORITY_SECTION, JSON.stringify({
       runId,
       wave: registration.input.wave,
@@ -1508,7 +1512,7 @@ export function prepareWaveReviewBatch(
         modifiedFiles: task.files_modified ?? [],
         proof: task.proof,
         testResult: task.test_result ?? null,
-        priorFindings: reviewedTask === null ? [] : waveReviewPriorFindings(graph, task, reviewedTask.workspace.artifacts, "installed").findings,
+        priorFindings,
       },
       packetId: taskRun?.packetId ?? null,
       specFile: graph.spec_file,
@@ -1550,7 +1554,7 @@ export function prepareWaveReviewBatch(
       variableContext: Object.freeze([]),
     };
     const packet = subject.taskId !== null && registration.schemaVersion === 2
-      ? buildReviewerContextPacket(packetInput, registration.reviewerProtocol)
+      ? buildReviewerContextPacket(packetInput, registration.reviewerProtocol, priorFindings.map(({ id }) => id))
       : buildContextPacket(packetInput);
     if (!packet.ok) return failure(packet.error.message);
     const authority = mintAgentRequestAuthority({

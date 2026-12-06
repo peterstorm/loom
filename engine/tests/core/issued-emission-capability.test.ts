@@ -619,7 +619,7 @@ describe("request emission routes", () => {
       producerKind: "reviewer-payload";
     }>;
     expectTypeOf<IssuedProducerClaim["requestId"]>().toEqualTypeOf<RequestId>();
-    expectTypeOf<Extract<IssuedProducerClaim, { version: "v2" | "v3" | "v4" }>["schemaDigest"]>()
+    expectTypeOf<Extract<IssuedProducerClaim, { version: "v2" | "v3" | "v4" | "v5" }>["schemaDigest"]>()
       .toEqualTypeOf<ArtifactDigest>();
     expectTypeOf<ClaimAuthority & { version: "v2" }>().not.toMatchTypeOf<IssuedProducerClaim>();
     expectTypeOf<ClaimAuthority & { version: "v1"; schemaDigest: string }>()

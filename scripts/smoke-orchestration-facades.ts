@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { match } from "ts-pattern";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -347,12 +348,17 @@ function reviewerOutput(
   const prior_findings = wave.value.task.priorFindings.map(({ id: finding_id }) => ({
     finding_id, verdict: "still_present", reason: "Scripted smoke does not claim prior remediation.",
   }));
-  // The issued descriptor selects the envelope (ADR-0084): a v4 Wave payload
-  // carries no packet identity; a v2-registered run still echoes it.
-  return JSON.stringify(packet.reviewerProtocol.version === 4
-    ? { schemaVersion: 4, kind: "wave-review", prior_findings, findings }
-    : { schemaVersion: 2, kind: "wave-review", packetId: wave.value.taskRun.packetId,
-        generation: wave.value.taskRun.generation, prior_findings, findings });
+  // The issued descriptor selects the envelope (ADR-0084, ADR-0128): a v5
+  // Wave payload keys its prior roster by Finding ID, a v4 one lists it, and
+  // neither carries packet identity; a v2-registered run still echoes it.
+  const taskRun = wave.value.taskRun;
+  return JSON.stringify(match(packet.reviewerProtocol.version)
+    .with(5, () => ({ schemaVersion: 5, kind: "wave-review", findings,
+      prior_findings: Object.fromEntries(prior_findings.map(({ finding_id, verdict, reason }) => [finding_id, { verdict, reason }])) }))
+    .with(4, () => ({ schemaVersion: 4, kind: "wave-review", prior_findings, findings }))
+    .with(2, () => ({ schemaVersion: 2, kind: "wave-review", packetId: taskRun.packetId,
+      generation: taskRun.generation, prior_findings, findings }))
+    .exhaustive());
 }
 
 function refutationOutput(

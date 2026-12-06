@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { z } from "zod/v4";
 import {
-  STANDALONE_V3_ENVELOPE_HINT, findingsEntryDraft, parseReviewerPayloadV2, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4,
+  STANDALONE_V3_ENVELOPE_HINT, findingsEntryDraft, parseReviewerPayloadV2, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
   renderReviewerPayloadDiagnostic, renderReviewerWireContract, withoutNullAdvisoryBases,
 } from "../../src/core/reviewer-protocol";
 import { REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import {
   REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PAYLOAD_LIMITS,
   REVIEWER_PAYLOAD_SCHEMA_V2, REVIEWER_IMPACT_RUBRIC_V1, REVIEWER_WIRE_CONTRACT_EXAMPLE_V2, reviewerPayloadV2Schema,
-  WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4,
+  WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5,
   type FindingBasis, type ReviewerDraftV2, type ReviewerPayloadV2, type ReviewerProtocolFailure,
 } from "../../src/core/reviewer-contract";
 import { sha256Hex } from "../../src/core/digest";
@@ -354,10 +354,11 @@ describe("authoritative generated wire contract", () => {
     const schema = orFail(compactSchemaOf(source), describeCompactSchemaError);
     expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2));
     // One compact schema, then the examples in section order: standalone v2,
-    // Wave v4 (ADR-0084), standalone successor v3.
+    // Wave v5 (ADR-0128), Wave v4 (ADR-0084), standalone successor v3.
     expect(json).toEqual([
       schema.text,
       JSON.stringify(REVIEWER_WIRE_CONTRACT_EXAMPLE_V2, null, 2),
+      JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, null, 2),
       JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, null, 2),
       JSON.stringify(REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, null, 2),
     ]);
@@ -365,17 +366,23 @@ describe("authoritative generated wire contract", () => {
     // pretty-printed schema, or a second (v3 or v4) schema, from creeping in:
     // the successor section adds only its shape, roster rule and example
     // (issue #185), and the Wave v4 section only its heading and example
-    // (ADR-0084). Measured at 14138 bytes once the v4 section landed, past
-    // the former 13 KiB pin.
-    expect(bytes(rendered).length).toBeLessThanOrEqual(14 * 1024);
+    // (ADR-0084), and the Wave v5 section only its keyed shape, omission rule
+    // and example (ADR-0128). Measured at 14138 bytes once the v4 section
+    // landed, past the former 13 KiB pin, and at 16153 once v5 landed beside
+    // it (v4 stays while a Wave Gate registered under it can still issue).
+    expect(bytes(rendered).length).toBeLessThanOrEqual(16 * 1024);
     expect(rendered).toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);
     expect(parseReviewerPayloadV2(bytes(json[1]))).toEqual({ ok: true, value: REVIEWER_WIRE_CONTRACT_EXAMPLE_V2 });
-    expect(parseWaveReviewerPayloadV4(bytes(json[2]))).toEqual({ ok: true, value: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 });
-    expect(parseStandaloneReviewerPayloadV3(bytes(json[3]))).toEqual({ ok: true, value: REVIEWER_WIRE_CONTRACT_EXAMPLE_V3 });
+    expect(parseWaveReviewerPayloadV5(bytes(json[2]), ["code-reviewer-1"])).toEqual({ ok: true, value: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5 });
+    expect(parseWaveReviewerPayloadV4(bytes(json[3]))).toEqual({ ok: true, value: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 });
+    expect(parseStandaloneReviewerPayloadV3(bytes(json[4]))).toEqual({ ok: true, value: REVIEWER_WIRE_CONTRACT_EXAMPLE_V3 });
+    deepFrozen(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5);
     deepFrozen(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4);
-    // The v4 example carries no packet identity: the issued subject binds it.
-    expect(json[2]).not.toContain("packetId");
-    expect(json[2]).not.toContain("generation");
+    // Neither Wave example carries packet identity: the issued subject binds it.
+    for (const wave of [json[2], json[3]]) {
+      expect(wave).not.toContain("packetId");
+      expect(wave).not.toContain("generation");
+    }
     deepFrozen(REVIEWER_WIRE_CONTRACT_EXAMPLE_V3);
     // The successor example shows each thing a verdict can copy from the roster: a
     // repairable path, a decision reference, and nothing when the prior cannot be judged.

@@ -26,6 +26,7 @@ import { SECURITY_VERIFIER_ROLE } from "./security-adjudication";
 import { FROZEN_DIFF_PAGE_UNITS, type FrozenDiff } from "./standalone-read-coverage";
 import type { DiagnosticFrame } from "./retry-appendix-frame";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
+import { WAVE_PRIOR_OMISSION_RULE } from "./reviewer-protocol";
 
 /** The issued reviewer delivery of one emission-eligible request, by registered schema version. */
 export type ReviewerDelivery =
@@ -36,7 +37,9 @@ export type ReviewerDelivery =
   /** Explicit standalone successor v3 issuance. */
   | Readonly<{ version: 3 }>
   /** Wave v4 issuance (ADR-0084): the payload carries no packet identity. */
-  | Readonly<{ version: 4 }>;
+  | Readonly<{ version: 4 }>
+  /** Wave v5 issuance (ADR-0128): the keyed roster, with the prior Finding IDs this request issues. */
+  | Readonly<{ version: 5; priorFindingIds: readonly string[] }>;
 
 export type SpawnTaskFacts = Readonly<{
   authority: AgentRequestAuthority;
@@ -265,23 +268,53 @@ function readObligationDelivery(diff: FrozenDiff): string {
 }
 
 /**
- * What a Wave reviewer owes the prior roster (ADR-0110, ADR-0126): an omission
- * refuses the first attempt, whose retry names the omitted IDs; only the
- * final attempt's omission is admitted, recorded as not assessed.
+ * What a Wave reviewer owes the prior roster (ADR-0128): every issued ID, each
+ * exactly once, or the attempt is refused; a final attempt that still leaves
+ * one out fails the slot. The engine never records a verdict in its place.
  */
 const WAVE_PRIOR_ROSTER_SENTENCE =
-  "Assess every issued prior Finding in \"prior_findings\", each exactly once; " +
-  "a first attempt that omits one is refused and retried naming it, and one the retry omits is recorded as not assessed, so your vote never retires it.";
+  `Assess every issued prior Finding in "prior_findings", each exactly once. ${WAVE_PRIOR_OMISSION_RULE}`;
+
+/** The Wave envelope line of a payload version that carries no packet identity (ADR-0084), with the prior roster rule. */
+const waveEnvelopeLine = (version: 4 | 5): string =>
+  `Your payload's "schemaVersion" is ${version} and its "kind" is "wave-review": follow your wire contract's "Wave review v${version}" section. ` +
+  "Do not copy \"packetId\" or \"generation\"; the engine binds both from this request, and a payload that carries them is refused. " +
+  `${WAVE_PRIOR_ROSTER_SENTENCE}\n`;
 
 /**
  * The payload a Wave v4 reviewer must emit (ADR-0084): the engine binds the
  * Review Packet ID and Review Generation from the issued request, so the
  * reviewer copies neither, and the v2 Wave envelope is refused.
  */
-export const WAVE_V4_PAYLOAD_LINE =
-  "Your payload's \"schemaVersion\" is 4 and its \"kind\" is \"wave-review\": follow your wire contract's \"Wave review v4\" section. " +
-  "Do not copy \"packetId\" or \"generation\"; the engine binds both from this request, and a payload that carries them is refused. " +
-  `${WAVE_PRIOR_ROSTER_SENTENCE}\n`;
+export const WAVE_V4_PAYLOAD_LINE = waveEnvelopeLine(4);
+
+/**
+ * The payload skeleton a Wave v5 reviewer fills (ADR-0128): every issued prior
+ * Finding ID is already a key of `prior_findings`, so the obligation is on the
+ * page rather than recalled from the packet. Each placeholder must be replaced
+ * with a verdict and a reason; the request's schema requires every key.
+ */
+export function wavePriorFindingsSkeleton(priorFindingIds: readonly string[]): string {
+  const placeholder = { verdict: "resolved_by_remediation | still_present", reason: "<why, from the current source>" };
+  return JSON.stringify({
+    schemaVersion: 5,
+    kind: "wave-review",
+    prior_findings: Object.fromEntries(priorFindingIds.map((id) => [id, placeholder])),
+    findings: [],
+  }, null, 2);
+}
+
+/**
+ * The payload a Wave v5 reviewer must emit (ADR-0128): the v4 envelope with the
+ * prior roster keyed by the issued IDs, and the skeleton that names them all.
+ */
+export function waveV5PayloadLines(priorFindingIds: readonly string[]): string {
+  return waveEnvelopeLine(5) +
+    (priorFindingIds.length === 0
+      ? "This request issues no prior Finding: \"prior_findings\" is {}.\n"
+      : `This request issues ${priorFindingIds.length} prior Finding(s). Start from this skeleton, keep every key, and replace each placeholder with your verdict and reason:\n` +
+        `${wavePriorFindingsSkeleton(priorFindingIds)}\n`);
+}
 
 /**
  * The payload kind a current v2 reviewer must emit. The issued schema admits
@@ -311,6 +344,8 @@ function reviewerDeliveryBootstrap(facts: SpawnTaskFacts, delivery: ReviewerDeli
       "This is an explicitly issued standalone successor v3 request. Read standalone-lineage and standalone-frozen-source, then the frozen reviewer-payload-schema and reviewer-impact-rubric. Cover every inherited origin exactly once in issued order, retaining original identity and history. Reopening needs the exact prior decision reference and complete new evidence; unavailable context means not-assessable, never repaired. New assertions belong in findings as draft/relation, not reminted prior Findings.\n" +
       `Your payload's "schemaVersion" is 3 and its "kind" is "standalone-successor-review": follow your wire contract's "Successor review" section, never its v2 example, which this request refuses. ${STANDALONE_SUCCESSOR_ROSTER_RULE}\n` +
       "Browse predecessor-frozen-source with --section. Browse an exact predecessor-context:ROLE[:attempt-2] using --archive LABEL --archive-purpose v1-v2 (or standalone-successor for a v3 predecessor), then --section or --file and bounded offsets. These are retained data, not new issuance authority. Native capture records your one exact final payload; registered resume owns admission, retry and panel work.\n")
+    .with({ version: 5 }, ({ priorFindingIds }) =>
+      "Read the issued Context Packet FIRST; its frozen schema and rubric govern your final output.\n" + waveV5PayloadLines(priorFindingIds))
     .with({ version: 4 }, () =>
       "Read the issued Context Packet FIRST; its frozen schema and rubric govern your final output.\n" + WAVE_V4_PAYLOAD_LINE)
     .with({ version: 2 }, ({ readObligation }) =>

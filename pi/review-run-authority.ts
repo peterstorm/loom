@@ -186,7 +186,7 @@ type PiRegisteredReviewProgram =
   | Readonly<{
       kind: "standalone-review" | "wave-gate";
       schemaVersion: 2;
-      reviewerProtocol: Readonly<{ version: 2 | 4; schemaDigest: string }>;
+      reviewerProtocol: Readonly<{ version: 2 | 4 | 5; schemaDigest: string }>;
     }>
   | Readonly<{
       kind: "standalone-review";

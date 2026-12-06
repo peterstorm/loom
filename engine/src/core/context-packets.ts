@@ -21,8 +21,8 @@ import { isStandaloneReviewAgent } from "./agent-catalog-projections";
 import { isRecord } from "./plain-record";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import {
-  REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT, reviewerFixedSections,
-  parseWaveReviewerProtocolDescriptor, type ReviewerProtocolDescriptor,
+  REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT, reviewerFixedSections, rosterNamedByWaveSchemaV5,
+  parseWaveReviewerProtocolDescriptor, type ReviewerProtocolDescriptor, type ReviewerProtocolDescriptorV2, type WaveReviewerProtocolDescriptorV4,
 } from "./reviewer-contract";
 import {
   boundedThrownCause,
@@ -375,17 +375,32 @@ function validateReviewerContract(base: LegacyContextPacket,
   return success(base);
 }
 
+/**
+ * The prior Finding roster a packet's v5 request schema was built for, read
+ * from the schema section it carries (ADR-0128). The packet proves itself by
+ * re-rendering: the section must then equal the v5 schema for exactly this
+ * roster, byte for byte, so a schema that is not one the engine issues fails.
+ * v2 and v4 issue one schema to every request and need no roster.
+ */
+function packetPriorRoster(base: LegacyContextPacket, descriptor: ReviewerProtocolDescriptor): readonly string[] | null {
+  if (descriptor.version !== 5) return [];
+  const section = base.fixedContext.find(({ label }) => label === "reviewer-payload-schema");
+  return section === undefined ? null : rosterNamedByWaveSchemaV5(new TextDecoder().decode(Uint8Array.from(section.bytes)));
+}
+
 /** The schema-2 reviewer packet for one issued descriptor: its fixed sections
  *  must be exactly the descriptor's schema and rubric bytes. Which program may
  *  hold which descriptor is decided at registration, not here. */
 function reviewerPacket(base: LegacyContextPacket, descriptor: ReviewerProtocolDescriptor): DomainResult<ReviewerContextPacketV2, ContextPacketError> {
+  const roster = packetPriorRoster(base, descriptor);
+  if (roster === null) return failure("fixedContext", "reviewer section reviewer-payload-schema must be a supported v5 request schema");
   let identityProblem: ReviewerContractProblem = null;
   if (!isStandaloneReviewAgent(base.role)) {
     identityProblem = { field: "role", message: "only reviewer roles may receive a reviewer v2 packet" };
   } else if (base.outputContract !== REVIEWER_OUTPUT_CONTRACT) {
     identityProblem = { field: "outputContract", message: "reviewer output contract must match the supported contract exactly" };
   }
-  const validated = validateReviewerContract(base, reviewerFixedSections(descriptor), identityProblem, "reviewer section");
+  const validated = validateReviewerContract(base, reviewerFixedSections(descriptor, roster), identityProblem, "reviewer section");
   if (!validated.ok) return validated;
   const identity = {
     schemaVersion: REVIEWER_CONTEXT_PACKET_SCHEMA_VERSION,
@@ -412,12 +427,28 @@ function buildReviewerContractBase(input: Omit<ContextPacketInput, "outputContra
   return buildContextPacket({ ...input, outputContract: REVIEWER_OUTPUT_CONTRACT, fixedContext: fixed });
 }
 
-/** Independent standalone (v2) and Wave (v2 or v4) issuance: the registered descriptor selects the fixed sections. */
+/**
+ * Independent standalone (v2) and Wave (v2, v4 or v5) issuance: the registered
+ * descriptor selects the fixed sections. A v5 request schema is built from the
+ * prior Finding IDs the request issues (ADR-0128), so a v5 descriptor, or any
+ * descriptor not known to be v2 or v4, must be given them; v2 and v4 issue one
+ * schema to every request.
+ */
+export function buildReviewerContextPacket(
+  input: Omit<ContextPacketInput, "outputContract">,
+  descriptor: ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4,
+): DomainResult<ReviewerContextPacketV2, ContextPacketError>;
 export function buildReviewerContextPacket(
   input: Omit<ContextPacketInput, "outputContract">,
   descriptor: ReviewerProtocolDescriptor,
+  issuedPriorFindingIds: readonly string[],
+): DomainResult<ReviewerContextPacketV2, ContextPacketError>;
+export function buildReviewerContextPacket(
+  input: Omit<ContextPacketInput, "outputContract">,
+  descriptor: ReviewerProtocolDescriptor,
+  issuedPriorFindingIds: readonly string[] = [],
 ): DomainResult<ReviewerContextPacketV2, ContextPacketError> {
-  const base = buildReviewerContractBase(input, reviewerFixedSections(descriptor));
+  const base = buildReviewerContractBase(input, reviewerFixedSections(descriptor, issuedPriorFindingIds));
   return base.ok ? reviewerPacket(base.value, descriptor) : base;
 }
 

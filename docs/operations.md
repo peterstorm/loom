@@ -243,7 +243,13 @@ To see the facts settlement judged, numbered the way the gap and the stored evid
 
 Registered programs derive the exact missing slots and issue retry requests. Resume the program; do not re-run the whole roster or manually write a transcript.
 
-A malformed semantic output gets one retry. Attempt-2 rejection is terminal for that run. A Wave reviewer's attempt 1 that omits an issued prior Finding is malformed too: its retry names the omitted IDs, and an omission on attempt 2 is admitted as `not_assessed` and reported as a `wave-review-prior-not-assessed` line on `resume` stderr. That Finding stays active, so expect it at the advisory pause. Wave reviewer exhaustion has an explicit `orchestration restart` path; standalone runs should remain blocked audit evidence rather than be edited.
+A malformed semantic output gets one retry. Attempt-2 rejection is terminal for that run. A Wave reviewer payload that leaves an issued prior Finding out is malformed on every attempt: attempt 1's retry names the omitted IDs and says it is final. When attempt 2 omits one again, the slot fails as `prior-unassessed` ([ADR-0128](adr/ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md)). Status, the gate check and the blocked `resume` diagnostic (`Wave reviewer attempt 2 exhausted …`) all name the slot, the omitted Findings and the exact command that re-issues it:
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>' --new-run <fresh-run-id>
+```
+
+The engine never records a verdict the reviewer did not give, so the gate stays blocked until that restart's reviewer answers every issued prior. Wave reviewer exhaustion of any kind uses this `orchestration restart` path; standalone runs should remain blocked audit evidence rather than be edited.
 
 ### Active Wave Gate Run Directory is missing
 

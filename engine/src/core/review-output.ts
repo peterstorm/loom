@@ -40,7 +40,7 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { retainedReviewBasis } from "./review-narrowing";
 import {
   FINDING_SEVERITIES,
@@ -66,23 +66,33 @@ import {
 } from "./findings";
 import { parseReviewPath } from "./review-packet";
 import { parseContextPacket, type ContextPacket, type LegacyContextPacket, type ReviewerContextPacketV2 } from "./context-packets";
-import { parseBoundedReviewerJson, parseReviewerPayloadV2, parseWaveReviewerPayloadV4, renderReviewerPayloadDiagnostic } from "./reviewer-protocol";
-import { refusalDiagnostic } from "./rejected-attempt-findings";
-import { parseReviewerProtocolDescriptorFor, REVIEWER_PAYLOAD_LIMITS, type ReviewerDraftV2, type ReviewerProtocolDescriptor, type ReviewerProtocolFailure, type WaveReviewerPayloadV4 } from "./reviewer-contract";
-import { acceptedAgentResult, boundedThrownCause, canonicalStructuralEquals, type AgentRequestAuthority, type DomainResult, type OrchestrationRunId, type SpawnRequest } from "./orchestration-contract";
+import {
+  parseBoundedReviewerJson, parseReviewerPayloadV2, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5, renderReviewerPayloadDiagnostic,
+} from "./reviewer-protocol";
+import { refusalDiagnostic, type RefusedAttemptSource } from "./rejected-attempt-findings";
+import {
+  parseReviewerProtocolDescriptorFor, REVIEWER_PAYLOAD_LIMITS, waveReviewerPayloadSchemaV5For,
+  type ReviewerDraftV2, type ReviewerProtocolDescriptor, type ReviewerProtocolFailure,
+} from "./reviewer-contract";
+import {
+  acceptedAgentResult, boundedThrownCause, canonicalStructuralEquals, nonEmpty,
+  type AgentRequestAuthority, type DomainResult, type NonEmpty, type OrchestrationRunId, type SpawnRequest,
+} from "./orchestration-contract";
 import { readWaveReviewContext } from "./wave-review-authority";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { isStandaloneReviewAgent } from "./agent-catalog-projections";
 import { scopeCovers } from "./path-coverage";
 import {
-  completePriorAssessmentLedger,
-  decidePriorCoverage,
-  decideRefusedPayloadPriorCoverage,
-  notAssessedFindingIds,
+  bindPriorAssessmentLedger,
+  keyedPriorAssessments,
+  omittedIssuedPriorIds,
   parseHistoricalAssessment,
   priorLedgerDefectMessage,
   priorOmissionMessage,
-  refusedPayloadAssessedPriorIds,
+  priorUnassessedMessage,
+  isPriorRosterOmission,
+  PRIOR_ROSTER_OMISSION,
+  type PriorUnassessed,
 } from "./prior-assessment-ledger";
 
 export type ReviewerSubjectBinding =
@@ -174,13 +184,30 @@ function currentPriorRosterIsRepresentable(
     id.includes("\0") || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(id) ||
     encoder.encode(id).length > REVIEWER_PAYLOAD_LIMITS.reference)) return false;
   // A byte-size lower bound, not an assessment or an admitted evidence value.
-  // The v4 envelope carries no packet identity, so it is sized without it.
+  // The v4 and v5 envelopes carry no packet identity, so they are sized without it.
   const prior_findings = subject.priorFindingIds.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "x" }));
-  const minimum = JSON.stringify(match(descriptor.version)
-    .with(2, () => ({ schemaVersion: 2, kind: "wave-review", packetId: subject.packetId, generation: subject.generation, prior_findings, findings: [] }))
-    .with(4, () => ({ schemaVersion: 4, kind: "wave-review", prior_findings, findings: [] }))
-    .exhaustive());
-  return encoder.encode(minimum).length <= REVIEWER_PAYLOAD_LIMITS.bytes;
+  const minimum = match(descriptor.version)
+    .with(2, () => JSON.stringify({ schemaVersion: 2, kind: "wave-review", packetId: subject.packetId, generation: subject.generation, prior_findings, findings: [] }))
+    .with(4, () => JSON.stringify({ schemaVersion: 4, kind: "wave-review", prior_findings, findings: [] }))
+    // A key a JSON object cannot hold as plain data is no v5 roster key.
+    .with(5, () => subject.priorFindingIds.includes("__proto__") ? null : JSON.stringify({ schemaVersion: 5, kind: "wave-review",
+      prior_findings: Object.fromEntries(subject.priorFindingIds.map((id) => [id, { verdict: "still_present", reason: "x" }])), findings: [] }))
+    .exhaustive();
+  return minimum !== null && encoder.encode(minimum).length <= REVIEWER_PAYLOAD_LIMITS.bytes;
+}
+
+/**
+ * Whether a current Wave packet's request schema is the one its subject's
+ * roster issues (ADR-0128). A v5 packet's `reviewer-payload-schema` is built
+ * from its issued prior Finding IDs, and the packet parse already proved it is
+ * a v5 request schema for some roster: this binds that roster to the
+ * subject's. v2 and v4 packets issue one schema to every request.
+ */
+function requestSchemaBindsRoster(packet: ReviewerContextPacketV2, subject: Extract<ReviewerSubjectBinding, { kind: "wave-review" }>): boolean {
+  if (packet.reviewerProtocol.version !== 5) return true;
+  const section = packet.fixedContext.find(({ label }) => label === "reviewer-payload-schema");
+  return section !== undefined &&
+    new TextDecoder().decode(Uint8Array.from(section.bytes)) === waveReviewerPayloadSchemaV5For(subject.priorFindingIds);
 }
 
 /** Joins a real publication-issued request to independently parsed registration and exact packet bytes. */
@@ -218,7 +245,8 @@ export function parseIssuedReviewerProtocol(input: Readonly<{
           const parsedPath = parseReviewPath(path, "review scope");
           return !parsedPath.ok || parsedPath.value !== path;
         }) || (subject.kind === "wave-review" && (new Set(subject.priorFindingIds).size !== subject.priorFindingIds.length ||
-          (packet.schemaVersion === 2 && !currentPriorRosterIsRepresentable(subject, packet.reviewerProtocol))))) {
+          (packet.schemaVersion === 2 && (!currentPriorRosterIsRepresentable(subject, packet.reviewerProtocol) ||
+            !requestSchemaBindsRoster(packet, subject)))))) {
       return protocolFailure("authority-mismatch", "/subject", "published subject must match full scope and ordered prior roster");
     }
     const version: IssuedProtocolVersion = packet.schemaVersion === 2
@@ -242,19 +270,29 @@ export type ParsedReviewerEvidence = LegacyStandaloneReviewerEvidence | CurrentS
 /**
  * The current payload, decoded by the decoder its issued descriptor selects,
  * as one admission shape. A v2 Wave payload states its packet identity, which
- * must equal the issued subject; a v4 Wave payload carries none (ADR-0084), so
- * there is nothing to compare and the subject alone binds it.
+ * must equal the issued subject; a v4 or v5 Wave payload carries none
+ * (ADR-0084), so there is nothing to compare and the subject alone binds it.
+ * A v5 keyed roster arrives as the assessments its keys hold (ADR-0128).
  */
 type CurrentPayload =
   | Readonly<{ kind: "standalone-review"; findings: readonly ReviewerDraftV2[] }>
   | Readonly<{ kind: "wave-review"; findings: readonly ReviewerDraftV2[];
-      prior_findings: WaveReviewerPayloadV4["prior_findings"];
+      prior_findings: readonly JudgedPriorFindingAssessment[];
       statedIdentity: Readonly<{ packetId: string; generation: number }> | null }>;
 
 function decodeWavePayloadV4(rawBytes: Uint8Array): DomainResult<CurrentPayload, ReviewerProtocolFailure> {
   const parsed = parseWaveReviewerPayloadV4(rawBytes);
   return parsed.ok
     ? { ok: true, value: { kind: "wave-review", findings: parsed.value.findings, prior_findings: parsed.value.prior_findings, statedIdentity: null } }
+    : parsed;
+}
+
+/** The v5 decoder over the request's issued roster: its parse already refused every omitted, unissued or repeated key. */
+function decodeWavePayloadV5(rawBytes: Uint8Array, issuedPriorFindingIds: readonly string[]): DomainResult<CurrentPayload, ReviewerProtocolFailure> {
+  const parsed = parseWaveReviewerPayloadV5(rawBytes, issuedPriorFindingIds);
+  return parsed.ok
+    ? { ok: true, value: { kind: "wave-review", findings: parsed.value.findings,
+        prior_findings: keyedPriorAssessments(parsed.value.prior_findings), statedIdentity: null } }
     : parsed;
 }
 
@@ -268,10 +306,14 @@ function decodePayloadV2(rawBytes: Uint8Array): DomainResult<CurrentPayload, Rev
     : { kind: "standalone-review", findings: payload.findings } };
 }
 
-function decodeCurrentPayload(descriptor: ReviewerProtocolDescriptor, rawBytes: Uint8Array): DomainResult<CurrentPayload, ReviewerProtocolFailure> {
+function decodeCurrentPayload(
+  descriptor: ReviewerProtocolDescriptor, subject: ReviewerSubjectBinding, rawBytes: Uint8Array,
+): DomainResult<CurrentPayload, ReviewerProtocolFailure> {
   return match(descriptor.version)
     .with(2, () => decodePayloadV2(rawBytes))
     .with(4, () => decodeWavePayloadV4(rawBytes))
+    // v5 is Wave-only (`parseReviewerProtocolDescriptorFor`): a standalone subject issues no roster.
+    .with(5, () => decodeWavePayloadV5(rawBytes, subject.kind === "wave-review" ? subject.priorFindingIds : []))
     .exhaustive();
 }
 
@@ -279,7 +321,7 @@ function parseCurrentReviewerEvidence(
   authority: Extract<IssuedReviewerProtocol, { protocolVersion: 2 }>,
   rawBytes: Uint8Array,
 ): DomainResult<CurrentStandaloneReviewerEvidence | CurrentWaveReviewerEvidence, ReviewerProtocolFailure> {
-  const parsed = decodeCurrentPayload(authority.reviewerProtocol, rawBytes);
+  const parsed = decodeCurrentPayload(authority.reviewerProtocol, authority.subject, rawBytes);
   if (!parsed.ok) return parsed;
   const payload = parsed.value;
   const subject = authority.subject;
@@ -310,15 +352,17 @@ function parseCurrentReviewerEvidence(
     if (stated !== null && (stated.packetId !== subject.packetId || stated.generation !== subject.generation)) {
       return protocolFailure("binding-mismatch", "/packetId", "payload packet and generation must match issuance");
     }
-    // The engine owns the Prior Assessment Ledger (ADR-0110): an omitted or
-    // reordered prior ID never fails this parse, which completes the ledger.
-    // Only an assessment that cannot be bound refuses here; whether an
-    // omission is admitted depends on the attempt (`decidePriorCoverage`,
-    // ADR-0126).
-    const ledger = completePriorAssessmentLedger(subject.priorFindingIds, payload.prior_findings);
+    // An issued prior closes only on the reviewer's own answer (ADR-0128): the
+    // ledger binds only a roster that answers every issued ID once, in any
+    // order. An omission is refused here on every attempt; admission names the
+    // omitted IDs and what the attempt's omission costs.
+    const ledger = bindPriorAssessmentLedger(subject.priorFindingIds, payload.prior_findings);
     if (!ledger.ok) {
-      return protocolFailure("invalid-prior-assessments", `/prior_findings/${ledger.error.index}/finding_id`,
-        priorLedgerDefectMessage(ledger.error, subject.priorFindingIds));
+      const defect = ledger.error;
+      return defect.kind === "omitted"
+        ? protocolFailure("invalid-prior-assessments", "/prior_findings", PRIOR_ROSTER_OMISSION)
+        : protocolFailure("invalid-prior-assessments", `/prior_findings/${defect.index}/finding_id`,
+          priorLedgerDefectMessage(defect, subject.priorFindingIds));
     }
     return Object.freeze({ ok: true, value: Object.freeze({ kind: "wave-review", protocolVersion: 2, findings,
       bound: Object.freeze({ packetId: subject.packetId, generation: subject.generation, priorAssessments: ledger.value }),
@@ -358,38 +402,59 @@ export function parseReviewerEvidence(authority: IssuedReviewerProtocol, rawByte
 }
 
 /**
- * What a current attempt 1 refused for another defect also omitted (ADR-0126):
- * "" unless the payload decodes to a JSON object whose `prior_findings` leave
- * an issued ID out, so the retry is told to add it instead of omitting it
- * again into the admitted final attempt. Archived v1 keeps its exact wording.
+ * The issued prior Finding IDs a refused current payload left out (ADR-0128),
+ * or null when there are none or what it answered cannot be told: a payload
+ * that decodes to no JSON object, or an archived v1 one, whose wording stays
+ * exact.
  */
-function refusedPayloadOmissionNote(authority: IssuedWaveReviewerProtocol, rawBytes: Uint8Array): string {
-  if (authority.protocolVersion === 1) return "";
+function refusedPayloadOmission(authority: IssuedWaveReviewerProtocol, rawBytes: Uint8Array): NonEmpty<string> | null {
+  if (authority.protocolVersion === 1) return null;
   const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
-  const assessed = decoded.ok ? refusedPayloadAssessedPriorIds(decoded.value) : null;
-  if (assessed === null) return "";
-  const coverage = decideRefusedPayloadPriorCoverage(authority.subject.priorFindingIds, assessed, authority.request.attempt);
-  return coverage.kind === "refuse" ? `; ${priorOmissionMessage(coverage)}` : "";
+  const omitted = decoded.ok ? omittedIssuedPriorIds(authority.subject.priorFindingIds, decoded.value) : null;
+  return omitted === null ? null : nonEmpty(omitted);
 }
 
-export function resolveIssuedTaskReviewFindings(authority: IssuedWaveReviewerProtocol, rawBytes: Uint8Array): ReviewResolution {
+/**
+ * How a refused current Wave payload resolves (ADR-0128). Without an omitted
+ * issued prior it is the ordinary `evidence-failed`. With one, attempt 1 is
+ * refused naming the omitted IDs and that its retry is final; the final
+ * attempt ends the slot `prior-unassessed`. Either way the payload's other
+ * defect, when it has one, comes first, and the note naming the refused
+ * attempt's findings follows (ADR-0110).
+ */
+function refusedWavePayload(
+  authority: IssuedWaveReviewerProtocol,
+  refusal: ReviewerProtocolFailure,
+  rawBytes: Uint8Array,
+  runsRoot: string,
+): ReviewResolution {
+  const agent = authority.request.role;
+  const diagnostic = renderReviewerPayloadDiagnostic(refusal, rawBytes.byteLength);
+  const source: RefusedAttemptSource = { kind: "payload-bytes", bytes: rawBytes };
+  const omitted = refusedPayloadOmission(authority, rawBytes);
+  if (omitted === null) return { kind: "evidence-failed", agent, message: refusalDiagnostic(authority.protocolVersion, diagnostic, source) };
+  // An omission-only refusal is wholly described by the omission sentence; any other defect is stated first.
+  const withDefect = (omission: string): string =>
+    refusalDiagnostic(authority.protocolVersion, isPriorRosterOmission(refusal) ? `${omission} at /prior_findings` : `${diagnostic}; ${omission}`, source);
+  if (authority.request.attempt === 1) return { kind: "evidence-failed", agent, message: withDefect(priorOmissionMessage(omitted)) };
+  const failed: PriorUnassessed = Object.freeze({ kind: "prior-unassessed", taskId: authority.subject.taskId, agent,
+    slotId: authority.request.slotId, omitted });
+  return { kind: "prior-unassessed", agent, failure: failed,
+    message: withDefect(priorUnassessedMessage(failed, { runsRoot, runId: authority.request.runId })) };
+}
+
+/**
+ * One captured Wave reviewer transcript against its issued authority. An
+ * admitted payload answered every issued prior Finding itself; nothing else is
+ * ever admitted (ADR-0128). `runsRoot` locates the Wave Gate run, which a
+ * `prior-unassessed` failure names in its restart command.
+ */
+export function resolveIssuedTaskReviewFindings(authority: IssuedWaveReviewerProtocol, rawBytes: Uint8Array, runsRoot: string): ReviewResolution {
   const admitted = parseReviewerEvidence(authority, rawBytes);
   if (!issuedReviewerProtocols.has(authority)) return { kind: "evidence-failed", agent: "unissued-reviewer", message: "reviewer evidence requires minted authority" };
   const agent = authority.request.role;
-  if (!admitted.ok) {
-    return { kind: "evidence-failed", agent, message: refusalDiagnostic(authority.protocolVersion,
-      renderReviewerPayloadDiagnostic(admitted.error, rawBytes.byteLength) + refusedPayloadOmissionNote(authority, rawBytes),
-      { kind: "payload-bytes", bytes: rawBytes }) };
-  }
+  if (!admitted.ok) return refusedWavePayload(authority, admitted.error, rawBytes, runsRoot);
   if (admitted.value.kind !== "wave-review") return { kind: "evidence-failed", agent, message: "Task evidence requires issued Wave authority" };
-  // ADR-0126: an issued prior the payload left out refuses attempt 1, which
-  // retries naming the omitted IDs and the attempt's findings; only the final
-  // attempt's omission is admitted as `not_assessed`.
-  const coverage = decidePriorCoverage(admitted.value.bound.priorAssessments, authority.request.attempt);
-  if (coverage.kind === "refuse") {
-    return { kind: "evidence-failed", agent, message: refusalDiagnostic(authority.protocolVersion,
-      `${priorOmissionMessage(coverage)} at /prior_findings`, { kind: "admitted-drafts", drafts: admitted.value.findings.drafts }) };
-  }
   return admitted.value.protocolVersion === 2
     ? { kind: "bound-findings", agent, findings: admitted.value.findings, bound: admitted.value.bound, issuedSlot: {
         slot_id: authority.request.slotId, attempted: authority.request.attempt,
@@ -869,6 +934,8 @@ export interface BoundReviewEvidence<A extends PriorFindingAssessment = PriorFin
  */
 export type ReviewResolution =
   | { readonly kind: "evidence-failed"; readonly agent: string; readonly message: string }
+  /** A Wave slot's final attempt left issued prior Findings without a verdict (ADR-0128): the slot fails, the gate blocks. */
+  | { readonly kind: "prior-unassessed"; readonly agent: string; readonly message: string; readonly failure: PriorUnassessed }
   | { readonly kind: "ignored-stale"; readonly agent: string; readonly message: string }
   | {
       readonly kind: "findings";
@@ -890,8 +957,8 @@ export type ReviewResolution =
       readonly issuedSlot: Readonly<{ request_id: string; context_digest: string; slot_id: string; attempted: 1 | 2 }>;
     };
 
-/** What the historical (v1) decoders resolve to: never current findings. */
-export type LegacyReviewResolution = Exclude<ReviewResolution, { readonly findings: CurrentParsedFindings }>;
+/** What the historical (v1) decoders resolve to: never current findings, and never a current Wave slot failure. */
+export type LegacyReviewResolution = Exclude<ReviewResolution, { readonly findings: CurrentParsedFindings } | { readonly kind: "prior-unassessed" }>;
 
 /** Either finding-carrying arm — the two that own a `ParsedFindings`. */
 export type FindingsResolution = Extract<
@@ -901,7 +968,7 @@ export type FindingsResolution = Extract<
 
 export type UnboundReviewResolution = Exclude<
   ReviewResolution,
-  { readonly kind: "ignored-stale" | "bound-findings" }
+  { readonly kind: "ignored-stale" | "bound-findings" | "prior-unassessed" }
 >;
 
 /** Pure: parse → reconcile, in one place, for every harness. */
@@ -1126,7 +1193,9 @@ export function applyReviewResolution(
 ): Task {
   return match(resolution)
     .with({ kind: "ignored-stale" }, (): Task => task)
-    .with({ kind: "evidence-failed" }, (r): Task => {
+    // A prior-unassessed slot takes the failed-slot path of any refused final
+    // attempt (ADR-0128): it stays outstanding and failed, which blocks the gate.
+    .with({ kind: P.union("evidence-failed", "prior-unassessed") }, (r): Task => {
       // One immutable slot per expected reviewer. A duplicate process failure
       // arriving after that slot succeeded is stale noise, not grounds to poison
       // an otherwise completeable run.
@@ -1234,17 +1303,6 @@ function blockStatusNote(status: FindingsBlockStatus | CurrentParsedFindings["bl
     .exhaustive();
 }
 
-/**
- * The operator-facing note for prior Findings a staged payload left
- * unassessed (ADR-0110): the engine recorded them as `not_assessed`, which
- * keeps them active, so without this note the default would be visible only
- * in stored evidence.
- */
-function notAssessedNote(ledger: readonly PriorFindingAssessment[]): string {
-  const ids = notAssessedFindingIds(ledger);
-  return ids.length === 0 ? "" : ` [${ids.length} prior Finding(s) not assessed, recorded as not_assessed: ${ids.join(", ")}]`;
-}
-
 /** Pure: the operator-facing line a harness writes to stderr for a resolution. */
 export function reviewResolutionLog(
   taskId: string,
@@ -1259,6 +1317,10 @@ export function reviewResolutionLog(
         (applicationChanged === true && appliedTask?.review_evidence_failures?.includes(r.agent)
           ? "marking evidence_capture_failed"
           : "review evidence rejected (evidence_capture_failed diagnostic; no mutation asserted)"),
+    )
+    .with(
+      { kind: "prior-unassessed" },
+      (r) => `WARNING: ${r.message} for ${taskId} — marking evidence_capture_failed; the slot is exhausted`,
     )
     .with(
       { kind: "ignored-stale" },
@@ -1278,7 +1340,7 @@ export function reviewResolutionLog(
         return `WARNING: review output is stale for ${taskId} — evidence ignored`;
       }
       return `Task ${taskId} review evidence staged for packet ${r.bound.packetId} (${criticalTally(r)} new critical)` +
-        blockStatusNote(r.findings.blockStatus) + notAssessedNote(r.bound.priorAssessments);
+        blockStatusNote(r.findings.blockStatus);
     })
     .exhaustive();
 }

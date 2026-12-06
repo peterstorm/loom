@@ -18,7 +18,7 @@ import {
   parseIssuedReviewerProtocol, parseReviewerEvidence, type ReviewerProtocolRegistration, type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
 import { attributeFindings } from "../../src/core/findings";
-import { notAssessed } from "../../src/core/prior-assessment-ledger";
+import { PRIOR_ROSTER_OMISSION } from "../../src/core/prior-assessment-ledger";
 import { value } from "../fixtures/parse-result";
 import { publishReviewerRequest } from "../fixtures/reviewer-publication";
 
@@ -51,7 +51,7 @@ const subject: Extract<ReviewerSubjectBinding, { kind: "wave-review" }> = {
 };
 
 function waveAuthority(descriptor: ReviewerProtocolDescriptor) {
-  const packet = value<ContextPacket>(buildReviewerContextPacket(waveInput(), descriptor));
+  const packet = value<ContextPacket>(buildReviewerContextPacket(waveInput(), descriptor, subject.priorFindingIds));
   const request = publish(packet, "wave-gate");
   const registration: ReviewerProtocolRegistration = { schemaVersion: 2, runId, program: "wave-gate", reviewerProtocol: descriptor };
   return value(parseIssuedReviewerProtocol({ request, packet, registration, subject }));
@@ -83,22 +83,20 @@ describe("Wave reviewer protocol v4", () => {
     expect(evidence.error.message).toContain("issued Wave v4 schema");
   });
 
-  // Issue #247: T52 and T57 reviewers returned `prior_findings: []` beside real
-  // findings and the whole payload was refused, discarding the findings. The
-  // engine owns the ledger (ADR-0110): the payload is admitted with its findings,
-  // and each omitted prior ID is recorded as not assessed, never as a judgment.
-  it("admits an empty prior echo with its findings, recording every issued prior as not assessed", () => {
+  // Issue #247 and loom#299: a reviewer that returned `prior_findings: []`
+  // beside real findings left every issued prior without a verdict. An issued
+  // prior closes only on the reviewer's own answer (ADR-0128), so a live v4
+  // run refuses the omission exactly as v5 does; the refusal carries the
+  // attempt's findings to its retry (ADR-0110).
+  it("refuses an empty prior echo: the engine never records a verdict the reviewer did not give", () => {
     const evidence = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ prior_findings: [] })));
-    if (!evidence.ok || evidence.value.kind !== "wave-review" || evidence.value.protocolVersion !== 2) throw new Error("current Wave evidence expected");
-    expect(evidence.value.findings.drafts).toHaveLength(1);
-    expect(evidence.value.bound.priorAssessments).toEqual(subject.priorFindingIds.map(notAssessed));
+    expect(evidence).toMatchObject({ ok: false, error: { code: "invalid-prior-assessments", path: "/prior_findings", message: PRIOR_ROSTER_OMISSION } });
   });
 
-  it("admits a partial, reordered prior roster in issued order, keeping each judged assessment", () => {
-    const [first, second] = assessed;
+  it("refuses a partial roster, and admits a complete one in any order, in issued order", () => {
+    const [, second] = assessed;
     const evidence = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ prior_findings: [second] })));
-    if (!evidence.ok || evidence.value.kind !== "wave-review") throw new Error("Wave evidence expected");
-    expect(evidence.value.bound.priorAssessments).toEqual([notAssessed(first!.finding_id), second]);
+    expect(evidence).toMatchObject({ ok: false, error: { code: "invalid-prior-assessments", path: "/prior_findings" } });
     const reordered = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ prior_findings: [...assessed].reverse() })));
     if (!reordered.ok || reordered.value.kind !== "wave-review") throw new Error("Wave evidence expected");
     expect(reordered.value.bound.priorAssessments).toEqual(assessed);
@@ -130,11 +128,10 @@ describe("Wave reviewer protocol v4", () => {
     expect(evidence).toMatchObject({ ok: false, error: { code: "invalid-payload", path: "/findings/0/basis" } });
   });
 
-  it("completes the ledger the same way under a v2-registered Wave run", () => {
+  it("refuses the omission the same way under a v2-registered Wave run", () => {
     const evidence = parseReviewerEvidence(waveAuthority(REVIEWER_PROTOCOL_V2),
       bytes({ schemaVersion: 2, kind: "wave-review", packetId, generation, prior_findings: [], findings: [critical] }));
-    if (!evidence.ok || evidence.value.kind !== "wave-review") throw new Error("Wave evidence expected");
-    expect(evidence.value.bound.priorAssessments).toEqual(subject.priorFindingIds.map(notAssessed));
+    expect(evidence).toMatchObject({ ok: false, error: { code: "invalid-prior-assessments", path: "/prior_findings", message: PRIOR_ROSTER_OMISSION } });
   });
 
   it("names the out-of-scope finding file", () => {

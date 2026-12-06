@@ -142,12 +142,44 @@ The issued Context Packet's `reviewer-payload-schema` section in compact form; t
 
 A Wave request is refused this shape: its payload is `"kind": "wave-review"` with `prior_findings`. The packet's `reviewer-payload-schema` governs which Wave envelope applies, and your task states whether `packetId` and `generation` are required.
 
+## Wave review v5 (wave-review, schemaVersion 5)
+
+Only when your task says the Wave payload is schemaVersion 5. Copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.
+
+- `"schemaVersion": 5` and `"kind": "wave-review"`.
+- `prior_findings` is an object: one key per issued prior Finding ID, each `{"verdict": "resolved_by_remediation" | "still_present", "reason": "…"}`. Your task gives the skeleton with every issued ID already present, and the packet's `reviewer-payload-schema` requires exactly those keys; an empty roster takes `{}`. A key that was not issued, or a key written twice, is refused.
+- A payload that leaves an issued prior Finding ID out is refused on every attempt: the first is retried naming the IDs, and a final attempt that still leaves one out fails your slot as prior-unassessed, which blocks the Wave Gate until the slot is re-issued. The engine never records a verdict you did not give.
+- `findings` holds only new Findings, each one v2 `findings` entry.
+
+```json
+{
+  "schemaVersion": 5,
+  "kind": "wave-review",
+  "prior_findings": {
+    "code-reviewer-1": {
+      "verdict": "resolved_by_remediation",
+      "reason": "The remediation added the authorization check before the write."
+    }
+  },
+  "findings": [
+    {
+      "severity": "advisory",
+      "file": "src/orders/update-order.ts",
+      "line": 57,
+      "claim": "The retry loop repeats the lookup the caller already performed.",
+      "reason": "Passing the loaded order in removes one query per retry; behavior is unchanged."
+    }
+  ]
+}
+```
+
 ## Wave review v4 (wave-review, schemaVersion 4)
 
 Only when your task says the Wave payload is schemaVersion 4. Then copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.
 
 - `"schemaVersion": 4` and `"kind": "wave-review"`.
-- `prior_findings` assesses every issued prior Finding ID once, in packet order; an empty roster takes an empty array. A first attempt that omits an issued ID is refused and retried naming it; an ID the retry omits is recorded as not assessed, which never retires it; an unissued or repeated ID is refused.
+- `prior_findings` assesses every issued prior Finding ID once, in any order; an empty roster takes an empty array. An unissued or repeated ID is refused.
+- A payload that leaves an issued prior Finding ID out is refused on every attempt: the first is retried naming the IDs, and a final attempt that still leaves one out fails your slot as prior-unassessed, which blocks the Wave Gate until the slot is re-issued. The engine never records a verdict you did not give.
 - `findings` holds only new Findings, each one v2 `findings` entry.
 
 ```json

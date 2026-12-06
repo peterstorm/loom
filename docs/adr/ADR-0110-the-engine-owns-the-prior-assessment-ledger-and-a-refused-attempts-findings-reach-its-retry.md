@@ -5,6 +5,9 @@ Accepted (2026-12-01). Amends ADR-0009 and ADR-0084 (the prior roster rule and t
 Amended by
 [ADR-0126](ADR-0126-an-omitted-issued-prior-refuses-attempt-one-and-only-the-final-attempt-records-it-not-assessed.md):
 an omitted issued prior refuses attempt 1, and is recorded as `not_assessed` only on the final attempt.
+Prior roster decision superseded by [ADR-0128](ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md) (2026-12-05): the engine no longer writes `not_assessed`;
+an omitted issued prior is refused on every attempt and a final attempt's omission fails the slot. The carry of a
+refused attempt's findings to its retry stands.
 
 ## Context
 A Wave reviewer's payload assesses the Task's prior Findings in `prior_findings` and reports new ones in
@@ -60,7 +63,7 @@ most of them to that bound.
 ## Decision
 
 ### The Prior Assessment Ledger
-- The engine owns the ledger. `completePriorAssessmentLedger` in `engine/src/core/prior-assessment-ledger.ts` is
+- The engine owns the ledger. completePriorAssessmentLedger in `engine/src/core/prior-assessment-ledger.ts` is
   pure. It takes the issued prior IDs and the payload's judged assessments, and returns one entry per issued ID, in
   issued order. A judged entry is kept as written. An omitted ID becomes
   `{ finding_id, verdict: "not_assessed", reason: NOT_ASSESSED_REASON }`, and the reason is a fixed engine sentence.
@@ -71,7 +74,7 @@ most of them to that bound.
   - an ID assessed twice. The two verdicts may disagree, and the engine would have to pick one.
   The refusal names the defect, the issued IDs, and that an omitted ID is recorded as not assessed.
 - The wire schema is unchanged. Its bytes are digest-bound in the Reviewer Protocol descriptors, so a reviewer
-  still cannot write `not_assessed`: only the engine writes it. `notAssessed` is the only constructor of that
+  still cannot write `not_assessed`: only the engine writes it. notAssessed is the only constructor of that
   record; its type is branded, so no other code can build one.
 - The schema's description of `prior_findings` still reads "assess each issued prior ID once". Rewording it would
   change the schema bytes, and so the `schemaDigest` of Reviewer Protocol v2 and Wave Reviewer Protocol v4, which

@@ -168,9 +168,13 @@ export function checkReviews(tasks: readonly Task[]): GateCheck {
   const { reviewed: owed, outstanding } = waveReviewView(tasks);
   if (outstanding.length > 0) {
     const unreviewed = outstanding.filter((task) => !task.review_status || task.review_status === "pending").map((task) => task.id);
-    const failedReview = outstanding.filter((task) => task.review_status === "evidence_capture_failed").map((task) => task.id);
+    const failedTasks = outstanding.filter((task) => task.review_status === "evidence_capture_failed");
+    const failedReview = failedTasks.map((task) => task.id);
     const parts = ["FAILED: Not all tasks have been reviewed."];
     if (failedReview.length > 0) parts.push(`  Evidence capture failed: ${failedReview.join(", ")}`);
+    // Each failure's own sentence: a slot failed prior-unassessed names its
+    // Findings and the exact restart that re-issues it (ADR-0128).
+    for (const task of failedTasks) if (task.review_error !== undefined) parts.push(`    ${task.id}: ${task.review_error}`);
     if (unreviewed.length > 0) parts.push(`  Unreviewed: ${unreviewed.join(", ")}`);
     return fail(parts.join("\n"));
   }

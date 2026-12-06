@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 678 src files / ~185.8k lines TS; `engine/tests/` holds 1057 TS files / ~291.4k lines (fixtures and helpers included), of which 918 test files are executed (894 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 678 src files / ~186.1k lines TS; `engine/tests/` holds 1059 TS files / ~291.8k lines (fixtures and helpers included), of which 919 test files are executed (895 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.6k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 154 docs incl. **125 ADRs** (index test-enforced) | — |
+| `docs/` | 155 docs incl. **126 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -594,12 +594,14 @@ security-hunter). Key mechanics:
 - **Review Run**: packet + generation + exact reviewer roster + **ordered active
   Finding ids** frozen at creation. Every expected reviewer's slot carries one verdict
   per prior Finding before atomic finalization, which resolves old findings and
-  activates new ones together or not at all. The engine completes that **Prior
-  Assessment Ledger** (ADR-0110, #247): a prior the reviewer omitted is recorded as
-  `not_assessed`, which, like `still_present`, never retires it on that vote, so an
-  omission no longer refuses the payload and drops its findings. *Why:* the "clean
-  rerun erases the old blocker by omission" failure stays structurally impossible
-  without making a reviewer's forgotten echo cost its real findings.
+  activates new ones together or not at all. That **Prior Assessment Ledger** binds
+  only the reviewer's own answers (ADR-0128, #299): Wave v5 keys `prior_findings` by
+  the issued IDs and the request's schema requires each one, an omission is refused on
+  every attempt, and a final attempt's omission fails the slot `prior-unassessed`,
+  blocking the gate until `orchestration restart` re-issues it. *Why:* the "clean
+  rerun erases the old blocker by omission" failure stays structurally impossible, and
+  no stored vote is one the reviewer never cast (ADR-0110's `not_assessed` default
+  is gone; stored ones still load and never retire a Finding).
 - **Rejected-Attempt Findings** (ADR-0110, #247, #276 item 4): a current refusal
   names every finding the refused attempt reported, in the one diagnostic both the
   attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially
@@ -1099,8 +1101,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **918 executed test files / ~291.4k lines** — 894 under `engine/tests/` (1057 TS files there
-  including fixtures and helpers; core 359 test files, handlers 204, pi 57,
+- **919 executed test files / ~291.8k lines** — 895 under `engine/tests/` (1059 TS files there
+  including fixtures and helpers; core 360 test files, handlers 204, pi 57,
   linter 47, orchestration 41, utils 34, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1109,7 +1111,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (125 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (126 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
