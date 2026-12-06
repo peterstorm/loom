@@ -12,7 +12,7 @@ import { advisoryDisposition, anchorDigest } from "../../src/core/advisory-dispo
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
-import { REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V5 } from "../../src/core/reviewer-contract";
 import { prepareExhaustedWaveGateRestart } from "../../src/core/wave-gate-replacement";
 import type { RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
 import {
@@ -144,7 +144,7 @@ describe("issuance over advisory dispositions", () => {
 });
 
 describe("a restart over a dismissed advisory carries the accepted slots (ADR-0089, ADR-0090)", () => {
-  const current: RegisteredWaveGateProgram = { ...registration, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4 };
+  const current: RegisteredWaveGateProgram = { ...registration, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5 };
 
   /** Issue under `registration` over the `v1` bytes, then accept every slot of T1's run but the last, which exhausts attempt 2. */
   function exhaustedAfterIssue(graph: TaskGraph, under: RegisteredWaveGateProgram) {

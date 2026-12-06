@@ -11,7 +11,7 @@ import { BASE_WAVE_REVIEW_AGENTS, parseNarrowedWaveReviewRoster } from "../../sr
 import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority, Finding } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
-import { WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
+import { WAVE_REVIEWER_PROTOCOL_V5 } from "../../src/core/reviewer-contract";
 import type { NarrowedTaskReview, RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
 import { prepareExhaustedWaveGateRestart, sameRestartRegistration } from "../../src/core/wave-gate-replacement";
 import { prepareWaveReviewBatch, taskReviewScope } from "../../src/core/wave-review-authority";
@@ -53,7 +53,7 @@ const narrowedTo = (roles: readonly string[]): NarrowedTaskReview => {
 };
 
 const registrationNarrowing = (roles: readonly string[]): RegisteredWaveGateProgram => ({
-  schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4, kind: "wave-gate", input: { wave: 1 }, taskIds: ["T1"],
+  schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5, kind: "wave-gate", input: { wave: 1 }, taskIds: ["T1"],
   authorityDigest: value(parseArtifactDigest(DIGEST)), narrowedReviews: [narrowedTo(roles)],
 });
 

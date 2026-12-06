@@ -247,6 +247,7 @@ import type {
   RefutedFinding,
   ResolvedFinding,
   ReviewRun,
+  StoredPriorUnassessed,
 } from "./core/findings-shape";
 
 /** A content-addressed Loom runtime revision (`sha256:<64 hex>`), minted only by `core/engine-revision-pin.ts`. */
@@ -448,6 +449,15 @@ interface TaskCommonMetadataBase {
    * fails closed rather than guessing which reviewer broke.
    */
   readonly review_evidence_failures?: readonly string[];
+  /**
+   * The failed reviewer slots whose final attempt left issued prior Findings
+   * without a verdict (ADR-0128), one per reviewer, each naming a reviewer of
+   * `review_evidence_failures`. The typed failure the Gate, its retries and
+   * status render the exact restart from; `review_error` keeps the prose.
+   * Present only while one of those slots stands, and cleared with the
+   * evidence-capture failure it describes (`priorUnassessedError` proves it).
+   */
+  readonly review_prior_unassessed?: readonly [StoredPriorUnassessed, ...StoredPriorUnassessed[]];
   /**
    * Authoritative review findings: each with a derived id, its emitting agent,
    * and (when the reviewer supplied one) a file/line. This is the field the

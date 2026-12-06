@@ -303,6 +303,12 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart \
   --new-run "<fresh-replacement-run-id>"
 ```
 
+A slot that failed `prior-unassessed` is exhausted this way too: its final
+attempt left an issued prior Finding without a verdict, and the engine records
+no verdict in the reviewer's place (ADR-0128), so the gate stays blocked until
+the restart re-issues the slot. Its diagnostic and status line name the slot,
+the omitted Findings and this command with the runs root and run id filled in.
+
 The restart refuses while any outstanding slot lacks a durably captured
 attempt-2 rejection. On success it retires the old run and returns the
 replacement `spawn-batch`. Every reviewer slot the old run accepted carries into

@@ -335,7 +335,7 @@ describe("Wave Gate checks over a Distill Task", () => {
   });
 
   it("reviews are not owed: the check counts only reviewed Tasks and says why the Distill Task is absent", () => {
-    const check = checkReviews([reviewed("T1"), distill("T2", ["T1"])]);
+    const check = checkReviews([reviewed("T1"), distill("T2", ["T1"])], { runsRoot: null, runId: null });
     expect(check).toEqual({
       passed: true,
       summary: "5. Reviews verified (1/1 tasks):\n     T1: passed\n     T2: not required (exempt from Wave review: distill-task)",
@@ -343,7 +343,7 @@ describe("Wave Gate checks over a Distill Task", () => {
   });
 
   it("an unreviewed sibling still fails the review check, and the Distill Task is never named unreviewed", () => {
-    const check = checkReviews([sibling("T1"), distill("T2", ["T1"])]);
+    const check = checkReviews([sibling("T1"), distill("T2", ["T1"])], { runsRoot: null, runId: null });
     expect(check).toEqual({ passed: false, reason: "FAILED: Not all tasks have been reviewed.\n  Unreviewed: T1" });
   });
 

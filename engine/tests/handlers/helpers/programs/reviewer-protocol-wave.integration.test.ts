@@ -18,14 +18,15 @@ import { ownerObligation } from "../../../fixtures/owner-obligation";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
 import { REVIEWER_EXTRACTION_RETRY_INSTRUCTION, reviewerRetryInstruction } from "../../../../src/core/reviewer-retry";
-import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_IMPACT_RUBRIC_V1, WAVE_REVIEWER_PAYLOAD_SCHEMA_V4,
-  WAVE_REVIEWER_PROTOCOL_V4, type ReviewerDraftV2, type ReviewerProtocolDescriptor } from "../../../../src/core/reviewer-contract";
-import { WAVE_V4_ENVELOPE_HINT } from "../../../../src/core/reviewer-protocol";
+import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_IMPACT_RUBRIC_V1, waveReviewerPayloadSchemaV5For,
+  WAVE_REVIEWER_PROTOCOL_V4, WAVE_REVIEWER_PROTOCOL_V5, type ReviewerDraftV2, type ReviewerProtocolDescriptor } from "../../../../src/core/reviewer-contract";
+import { WAVE_PRIOR_OMISSION_RULE, WAVE_V5_ENVELOPE_HINT } from "../../../../src/core/reviewer-protocol";
+import { checkReviews } from "../../../../src/core/wave-gate-checks";
 import { parseReviewerEvidence } from "../../../../src/core/review-output";
-import { priorOmissionMessage } from "../../../../src/core/prior-assessment-ledger";
-import { WAVE_V4_PAYLOAD_LINE, reviewerPayloadKindLine } from "../../../../src/core/spawn-task-text";
+import { priorOmissionMessage, registeredWaveGateRun } from "../../../../src/core/prior-assessment-ledger";
+import { reviewerPayloadKindLine, waveV5PayloadLines } from "../../../../src/core/spawn-task-text";
 import {
-  issuedWavePacketIdentity, issuedWaveReviewerPayload, waveReviewerPayload, waveReviewerPayloadV4WithIdentity,
+  issuedWavePacketIdentity, issuedWaveReviewerPayload, waveReviewerPayload, waveReviewerPayloadWithIdentity,
 } from "../../../fixtures/wave-reviewer-payload";
 import { parseRegisteredFacadeProgram } from "../../../../src/handlers/helpers/programs/registration";
 import { publishLegacyInitialBatch } from "../../../../src/handlers/helpers/programs/request-publication";
@@ -365,15 +366,15 @@ describe("registered Wave reviewer protocol", () => {
     const { handle, action } = await start(p);
     const issued = action.requests!;
     expect(issued.map(({ authority }) => authority.role)).toEqual(["spec-check-invoker", ...BASE_WAVE_REVIEW_AGENTS]);
-    expect(registration(handle).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    expect(registration(handle).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
     const run = graph(p).tasks[0]!.review_run!;
-    expect(run.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    expect(run.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
     for (const { authority } of issued.slice(1)) {
       expect(run.slot_authority!.find(({ agent }) => agent === authority.role)).toEqual({ agent: authority.role,
         slot_id: authority.slotId, attempted: 1, request_id: authority.requestId, context_digest: authority.contextDigest });
       const packet = value(handle.readContext(authority.contextDigest));
       expect(packet.schemaVersion).toBe(2);
-      expect(Buffer.from(packet.fixedContext.find(({ label }) => label === "reviewer-payload-schema")!.bytes).toString()).toBe(WAVE_REVIEWER_PAYLOAD_SCHEMA_V4);
+      expect(Buffer.from(packet.fixedContext.find(({ label }) => label === "reviewer-payload-schema")!.bytes).toString()).toBe(waveReviewerPayloadSchemaV5For(run.prior_finding_ids));
       expect(Buffer.from(packet.fixedContext.find(({ label }) => label === "reviewer-impact-rubric")!.bytes).toString()).toBe(REVIEWER_IMPACT_RUBRIC_V1);
       const sourceSection = packet.fixedContext.find(({ label }) => label === WAVE_FROZEN_SOURCE_SECTION)!;
       const source = value(parseWaveFrozenSource(JSON.parse(Buffer.from(sourceSection.bytes).toString("utf8"))));
@@ -381,7 +382,7 @@ describe("registered Wave reviewer protocol", () => {
       expect(source.workspaceHeadSha).toBe(run.workspace_head_sha);
       expect(source.files).toMatchObject([{ path: "src/x.ts", kind: "text", content: "export const x = 1;\n" }]);
       expect(value(reviewerProtocolResolver(handle, registration(handle))(authority))).toMatchObject({
-        protocolVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4 });
+        protocolVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5 });
     }
     const reviewers = issued.slice(1);
     await capture(handle, issued[0]!.authority, specPass);
@@ -395,7 +396,7 @@ describe("registered Wave reviewer protocol", () => {
     const completed = graph(p).tasks[0]!;
     expect(completed.findings).toEqual([]);
     expect(completed.resolved_findings?.map(({ finding }) => finding)).toEqual(priors);
-    expect(completed.accepted_review_authority?.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    expect(completed.accepted_review_authority?.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
     expect(completed.review_run).toBeUndefined();
     const before = readFileSync(p.statePath);
     expect(await resume(p, handle)).toEqual(final);
@@ -426,7 +427,7 @@ describe("registered Wave reviewer protocol", () => {
       const expected = authority.role === "code-reviewer" || authority.role === "architecture-tech-lead" ? ownerMapText : null;
       expect(section === undefined ? null : Buffer.from(section.bytes).toString("utf8"), authority.role).toBe(expected);
       expect(value(reviewerProtocolResolver(handle, registration(handle))(authority)), authority.role).toMatchObject({
-        protocolVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4 });
+        protocolVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5 });
     }
     await capture(handle, issued[0]!.authority, specPass);
     for (const { authority } of issued.slice(1, -1)) {
@@ -535,30 +536,32 @@ describe("registered Wave reviewer protocol", () => {
       .toEqual({ ok: false, message: "task T1 Review Packet is not bound to the active epoch and exact reviewer roster" });
   }, 30_000);
 
-  it("ADR-0084: a freshly started Wave Gate registers v4, issues every Task review packet under it and tells each reviewer the v4 envelope", async () => {
+  it("ADR-0128: a freshly started Wave Gate registers v5, issues every Task review packet a request schema requiring its roster, and gives each reviewer the skeleton", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const issued = action.requests!;
-    expect(registration(handle).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
-    expect(graph(p).tasks[0]!.review_run!.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    expect(registration(handle).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
+    expect(graph(p).tasks[0]!.review_run!.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
+    const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
+    expect(priorIds).toHaveLength(2);
     const [specCheck, ...reviewers] = issued;
-    expect(specCheck!.task).not.toContain(WAVE_V4_PAYLOAD_LINE);
+    expect(specCheck!.task).not.toContain(waveV5PayloadLines(priorIds));
     expect(reviewers).toHaveLength(BASE_WAVE_REVIEW_AGENTS.length);
     for (const { authority, task } of reviewers) {
       const packet = value(handle.readContext(authority.contextDigest));
       if (packet.schemaVersion !== 2) throw new Error(`${authority.role} packet must be a schema-2 reviewer packet`);
-      // The layout stays schema 2; the descriptor's version selects the v4 decoder.
-      expect(packet.reviewerProtocol, authority.role).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+      // The layout stays schema 2; the descriptor's version selects the v5 decoder, and the schema requires exactly the issued IDs.
+      expect(packet.reviewerProtocol, authority.role).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
       expect(Buffer.from(packet.fixedContext.find(({ label }) => label === "reviewer-payload-schema")!.bytes).toString(), authority.role)
-        .toBe(WAVE_REVIEWER_PAYLOAD_SCHEMA_V4);
-      expect(task, authority.role).toContain(WAVE_V4_PAYLOAD_LINE);
+        .toBe(waveReviewerPayloadSchemaV5For(priorIds));
+      expect(task, authority.role).toContain(waveV5PayloadLines(priorIds));
       expect(task, authority.role).not.toContain(reviewerPayloadKindLine(false));
       const descriptor = parseEmissionDescriptor(task);
-      expect(descriptor, authority.role).toMatchObject({ kind: "issued", binding: { requestId: authority.requestId, version: "v4" } });
+      expect(descriptor, authority.role).toMatchObject({ kind: "issued", binding: { requestId: authority.requestId, version: "v5" } });
     }
   }, 30_000);
 
-  it("ADR-0084: a v4 reviewer that copies packetId is refused naming the v4 envelope, and the identity-free payload is admitted bound to the issued packet", async () => {
+  it("ADR-0084, ADR-0128: a v5 reviewer that copies packetId is refused naming the v5 envelope, and the identity-free payload is admitted bound to the issued packet", async () => {
     const priors = mixedPriors();
     const p = project(priors);
     const { handle, action } = await start(p);
@@ -569,43 +572,44 @@ describe("registered Wave reviewer protocol", () => {
     const context = readWaveReviewContext([packet], packet.digest);
     if (context.kind !== "loaded" || context.value.task === null) throw new Error("expected issued Task context");
     const identity = issuedWavePacketIdentity(packet);
-    const body = { prior_findings: context.value.task.priorFindings.map(({ id }) =>
+    const priorIds = context.value.task.priorFindings.map(({ id }) => id);
+    const body = { prior_findings: priorIds.map((id) =>
       ({ finding_id: id, verdict: "still_present", reason: "the issued packet still shows it" })), findings: [] };
 
-    // The decoder itself: the copied identity is refused and the diagnostic names the whole v4 envelope.
+    // The decoder itself: the copied identity is refused and the diagnostic names the whole v5 envelope.
     const issuedFirst = issuedWaveProtocol(handle, registration(handle), first!.authority);
-    const copied = parseReviewerEvidence(issuedFirst, Buffer.from(waveReviewerPayloadV4WithIdentity(identity, body)));
+    const copied = parseReviewerEvidence(issuedFirst, Buffer.from(waveReviewerPayloadWithIdentity(5, identity, body)));
     expect(copied.ok).toBe(false);
     if (copied.ok) throw new Error("unreachable");
-    expect(copied.error.message).toContain(WAVE_V4_ENVELOPE_HINT);
+    expect(copied.error.message).toContain(WAVE_V5_ENVELOPE_HINT);
     expect(parseReviewerEvidence(issuedFirst, Buffer.from(waveReviewerPayload({ version: 2, identity, body }))).ok).toBe(false);
-    const admitted = parseReviewerEvidence(issuedFirst, Buffer.from(waveReviewerPayload({ version: 4, body })));
+    const admitted = parseReviewerEvidence(issuedFirst, Buffer.from(waveReviewerPayload({ version: 5, body })));
     if (!admitted.ok || admitted.value.kind !== "wave-review") throw new Error(`expected admitted Wave evidence: ${JSON.stringify(admitted)}`);
     expect(admitted.value.bound).toMatchObject(identity);
 
     // Through the façade: attempt 1 is refused and the retry carries the envelope diagnostic.
-    const retried = await submit(p, handle, first!.authority, waveReviewerPayloadV4WithIdentity(identity, body));
+    const retried = await submit(p, handle, first!.authority, waveReviewerPayloadWithIdentity(5, identity, body));
     expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
     expect(retried.requests).toHaveLength(1);
     const retry = retried.requests![0]!;
     expect(retry.authority).toMatchObject({ slotId: first!.authority.slotId, attempt: 2 });
     expect(retry.task).toContain("Parser rejection reason: ");
     // The retry renders the parser's reason as a JSON string literal (byte-exact revalidation), so its quotes arrive escaped.
-    expect(retry.task).toContain(JSON.stringify(WAVE_V4_ENVELOPE_HINT).slice(1, -1));
-    expect(retry.task).toContain(WAVE_V4_PAYLOAD_LINE);
+    expect(retry.task).toContain(JSON.stringify(WAVE_V5_ENVELOPE_HINT).slice(1, -1));
+    expect(retry.task).toContain(waveV5PayloadLines(priorIds));
     expect(graph(p).tasks[0]!.review_run?.evidence).toHaveLength(siblings.length);
 
-    // The identity-free v4 payload on the final attempt is admitted and completes the roster.
+    // The identity-free v5 payload on the final attempt is admitted and completes the roster.
     expect(identityOf(handle, retry.authority)).toEqual(identity);
-    const done = await submit(p, handle, retry.authority, waveReviewerPayload({ version: 4, body }));
+    const done = await submit(p, handle, retry.authority, waveReviewerPayload({ version: 5, body }));
     expect(done.kind, JSON.stringify(done)).not.toBe("blocked");
     const settled = graph(p).tasks[0]!;
     expect(settled.review_run).toBeUndefined();
     expect(settled.accepted_review_authority).toMatchObject({ packet_id: identity.packetId, generation: identity.generation,
-      reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V4 });
+      reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5 });
   }, 60_000);
 
-  it("ADR-0084: restarting an exhausted v2-registered Wave Gate registers the replacement under v4", async () => {
+  it("ADR-0084, ADR-0128: restarting an exhausted v2-registered Wave Gate registers the replacement under v5", async () => {
     const p = project();
     const { handle } = await start(p);
     // The same run as it stood when Wave Gates registered v2: its registration and its Review Run carry the v2 descriptor.
@@ -623,58 +627,147 @@ describe("registered Wave reviewer protocol", () => {
     const keys = new Set(state.tasks[0]!.review_run!.slot_authority!.map(({ slot_id }) => captureKey(slot_id, 2)));
     const restarted = prepareExhaustedWaveGateRestart(state, handle.runId, v2Registration, "run.next", p.runsRoot, keys, NO_CARRY_OBSERVED);
     if (!restarted.ok) throw new Error(restarted.message);
-    expect(restarted.value.registration).toMatchObject({ schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4,
+    expect(restarted.value.registration).toMatchObject({ schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5,
       restart: { previousRunId: handle.runId, exhaustedSlots: BASE_WAVE_REVIEW_AGENTS.map((agent) => `T1/${agent}`) } });
   }, 30_000);
 
-  it("ADR-0126: refuses attempt 1 that omits a prior, retries naming it, and admits the final attempt's omission as not_assessed on stderr", async () => {
+  it("ADR-0128: attempt 1 omits a prior and is retried naming it; attempt 2 omits it again and the slot fails prior-unassessed, which blocks the gate and names the restart that re-issues it under v5", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first, ...siblings] = action.requests!;
     await capture(handle, specCheck!.authority, specPass);
-    // Every sibling judges both priors resolved, so only the first reviewer's own votes decide them.
+    // Every sibling judges both priors resolved, so only the first reviewer's slot is outstanding.
     for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
     const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
     expect(priorIds).toHaveLength(2);
     const [kept, omitted] = priorIds as readonly [string, string];
+    // The request carries its obligation: the task prints the keyed skeleton with every issued ID.
+    for (const id of priorIds) expect(first!.task).toContain(JSON.stringify(id));
+    expect(first!.task).toContain(WAVE_PRIOR_OMISSION_RULE);
     const body = { prior_findings: [{ finding_id: kept, verdict: "resolved_by_remediation", reason: "the issued bytes fix it" }], findings: [advisory] };
-    const omitting = waveReviewerPayload({ version: 4, body });
-    const notAssessedLines = (stderr: string) => stderr.split("\n")
-      .flatMap((line) => { try { return [JSON.parse(line) as unknown]; } catch { return []; } })
-      .filter((line) => typeof line === "object" && line !== null && (line as { kind?: unknown }).kind === "wave-review-prior-not-assessed");
+    const omitting = waveReviewerPayload({ version: 5, body });
 
-    // Attempt 1: refused as malformed. Nothing is recorded, and the retry names the omitted ID and the attempt's finding.
+    // Attempt 1: refused. Nothing is recorded; the retry names the omitted ID, says it is final, and carries the attempt's finding.
     const retried = await submit(p, handle, first!.authority, omitting);
     expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
     expect(retried.requests).toHaveLength(1);
     const retry = retried.requests![0]!;
     expect(retry.authority).toMatchObject({ slotId: first!.authority.slotId, attempt: 2 });
     expect(retry.task).toContain("Parser rejection reason: ");
-    expect(retry.task).toContain("prior_findings omits 1 issued prior Finding ID(s);");
+    expect(retry.task).toContain("prior_findings leaves out 1 issued prior Finding ID(s);");
+    expect(retry.task).toContain("This retry is the final attempt");
     expect(retry.task).toContain(`Omitted: ${omitted} at /prior_findings`);
     expect(retry.task).not.toContain(`Omitted: ${kept}`);
     expect(retry.task).toContain("The refused attempt also reported 1 finding(s) (1 advisory)");
+    // The retry carries the skeleton again.
+    for (const id of priorIds) expect(retry.task).toContain(JSON.stringify(id));
     const afterRefusal = graph(p).tasks[0]!;
     expect(afterRefusal.review_run!.evidence.some(({ agent }) => agent === first!.authority.role)).toBe(false);
     expect(afterRefusal.review_status).toBe("evidence_capture_failed");
-    expect(afterRefusal.review_error).toContain(priorOmissionMessage({ kind: "refuse", omitted: [omitted] }));
+    expect(afterRefusal.review_error).toContain(priorOmissionMessage([omitted]));
 
-    // Attempt 2 omits it again: admitted with the omission recorded not_assessed, reported on stderr, and the
-    // omitted prior stays active while the one the whole roster resolved retires.
-    const admitted = await cliResult(p, ["submit", "--runs-root", p.runsRoot, "--run", handle.runId, "--request", retry.authority.requestId,
-      "--slot", retry.authority.slotId, "--attempt", String(retry.authority.attempt)], omitting);
-    expect(admitted.status, admitted.stderr).toBe(0);
-    expect(notAssessedLines(admitted.stderr)).toEqual([{ kind: "wave-review-prior-not-assessed", runId: handle.runId, taskId: "T1",
-      agent: first!.authority.role, findingIds: [omitted] }]);
-    const settled = graph(p).tasks[0]!;
-    expect(settled.review_run).toBeUndefined();
-    const resolved = settled.resolved_findings?.find(({ finding }) => finding.id === kept);
-    expect(resolved?.resolution.assessments.find(({ agent }) => agent === first!.authority.role)?.verdict).toBe("resolved_by_remediation");
-    expect(settled.resolved_findings?.some(({ finding }) => finding.id === omitted)).toBe(false);
-    expect(settled.findings?.some(({ id }) => id === omitted)).toBe(true);
+    // Attempt 2 omits it again: never admitted. The slot fails prior-unassessed, nothing is staged or retired,
+    // the Task stores the typed failure, and the gate, its diagnostic and status all name the slot, the Finding
+    // and the exact restart, which each renders from that record and the run's location.
+    const restart = `helper orchestration restart --runs-root '${p.runsRoot}' --run '${handle.runId}' --new-run <fresh-run-id>`;
+    const slotLine = `prior-unassessed: Wave reviewer slot ${retry.authority.slotId} (Task T1, ${retry.authority.role})`;
+    const exhausted = await submit(p, handle, retry.authority, omitting);
+    expect(exhausted.kind, JSON.stringify(exhausted)).toBe("blocked");
+    expect(exhausted.diagnostic?.message).toContain("Wave reviewer attempt 2 exhausted without accepted packet evidence");
+    expect(exhausted.diagnostic?.message).toContain(slotLine);
+    expect(exhausted.diagnostic?.message).toContain(restart);
+    const failed = graph(p).tasks[0]!;
+    expect(failed.review_status).toBe("evidence_capture_failed");
+    expect(failed.review_evidence_failures).toEqual([retry.authority.role]);
+    expect(failed.review_error).toContain(slotLine);
+    expect(failed.review_error).toContain(`without a verdict for 1 issued prior Finding(s): ${omitted}.`);
+    expect(failed.review_error).not.toContain("--runs-root");
+    expect(failed.review_prior_unassessed).toEqual([{ schemaVersion: 1, kind: "prior-unassessed", agent: retry.authority.role,
+      slot_id: retry.authority.slotId, omitted: [omitted] }]);
+    expect(failed.review_run!.evidence.some(({ agent }) => agent === retry.authority.role)).toBe(false);
+    expect(failed.resolved_findings ?? []).toEqual([]);
+    expect(failed.findings?.map(({ id }) => id)).toEqual(expect.arrayContaining([kept, omitted]));
+    const blocked = graph(p);
+    const gate = checkReviews(blocked.tasks, registeredWaveGateRun(blocked.active_wave_gate, 1));
+    expect(gate.passed).toBe(false);
+    if (!gate.passed) expect(gate.reason).toContain(restart);
+    const status = await cliResult(p, ["status"]);
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toContain(slotLine);
+    expect(status.stdout).toContain(restart);
+    // Resuming cannot pass the gate either: the exhausted slot stays blocked until it is re-issued.
+    expect(await resume(p, handle)).toMatchObject({ kind: "blocked", diagnostic: { message: expect.stringContaining(restart) } });
+
+    // The printed remedy works: running it re-issues exactly the failed slot under v5, its task printing the keyed
+    // skeleton with the omitted ID, and the replacement run answers for every issued prior again.
+    const printed = /helper orchestration restart --runs-root '([^']*)' --run '([^']*)' --new-run <fresh-run-id>/.exec(status.stdout);
+    if (printed === null) throw new Error("status printed no restart");
+    const restarted = await runCli(p, ["restart", "--runs-root", printed[1]!, "--run", printed[2]!, "--new-run", "run.restarted"]);
+    expect(restarted.kind, JSON.stringify(restarted)).toBe("spawn-batch");
+    const next = value(openRunDirectory(p.runsRoot, "run.restarted"));
+    expect(registration(next)).toMatchObject({ reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5,
+      restart: { previousRunId: handle.runId, exhaustedSlots: [`T1/${retry.authority.role}`] } });
+    const reissued = restarted.requests!.find(({ authority }) => authority.role === retry.authority.role);
+    if (reissued === undefined) throw new Error("restart did not re-issue the prior-unassessed slot");
+    expect(reissued.authority.attempt).toBe(1);
+    expect(reissued.task).toContain(waveV5PayloadLines(priorIds));
+    expect(reissued.task).toContain(JSON.stringify(omitted));
+    const replaced = graph(p).tasks[0]!;
+    expect(replaced.review_prior_unassessed).toBeUndefined();
+    expect(replaced.review_run?.prior_finding_ids).toEqual(priorIds);
+  }, 120_000);
+
+  it("ADR-0128: a v5 payload keying an unissued ID is refused on attempt 1, and its retry names the key", async () => {
+    const p = project(mixedPriors());
+    const { handle, action } = await start(p);
+    const [specCheck, first, ...siblings] = action.requests!;
+    await capture(handle, specCheck!.authority, specPass);
+    for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
+    const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
+    const stray = "code-reviewer-999";
+    expect(priorIds).not.toContain(stray);
+    const body = { prior_findings: [...priorIds, stray].map((finding_id) =>
+      ({ finding_id, verdict: "still_present", reason: "the issued bytes still show it" })), findings: [] };
+    const retried = await submit(p, handle, first!.authority, waveReviewerPayload({ version: 5, body }));
+    expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
+    const retry = retried.requests![0]!;
+    expect(retry.authority).toMatchObject({ slotId: first!.authority.slotId, attempt: 2 });
+    expect(retry.task).toContain("Parser rejection reason: ");
+    expect(retry.task).toContain(stray);
+    expect(retry.task).not.toContain("prior_findings leaves out");
+    const task = graph(p).tasks[0]!;
+    expect(task.review_run!.evidence.some(({ agent }) => agent === first!.authority.role)).toBe(false);
+    expect(task.review_prior_unassessed).toBeUndefined();
   }, 60_000);
 
-  it("ADR-0126: an attempt 1 refused for a malformed finding that also omits a prior retries naming both defects", async () => {
+  it("ADR-0128: a live v4 run's final attempt that omits a prior is never admitted: it blocks as prior-unassessed", async () => {
+    const p = project(mixedPriors());
+    const { handle, action } = await registeredPrefix(p, WAVE_REVIEWER_PROTOCOL_V4);
+    expect(registration(handle).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    const [specCheck, first, ...siblings] = action.requests!;
+    await capture(handle, specCheck!.authority, specPass);
+    for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
+    const [kept, omitted] = graph(p).tasks[0]!.review_run!.prior_finding_ids as readonly [string, string];
+    const omitting = waveReviewerPayload({ version: 4, body: {
+      prior_findings: [{ finding_id: kept, verdict: "still_present", reason: "still present" }], findings: [] } });
+    const retried = await submit(p, handle, first!.authority, omitting);
+    expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
+    const retry = retried.requests![0]!;
+    expect(retry.task).toContain(`Omitted: ${omitted} at /prior_findings`);
+    const exhausted = await submit(p, handle, retry.authority, omitting);
+    expect(exhausted.kind, JSON.stringify(exhausted)).toBe("blocked");
+    expect(exhausted.diagnostic?.message).toContain(`prior-unassessed: Wave reviewer slot ${retry.authority.slotId}`);
+    expect(exhausted.diagnostic?.message)
+      .toContain(`helper orchestration restart --runs-root '${p.runsRoot}' --run '${handle.runId}' --new-run <fresh-run-id>`);
+    const failed = graph(p).tasks[0]!;
+    expect(failed.review_status).toBe("evidence_capture_failed");
+    expect(failed.review_prior_unassessed).toEqual([{ schemaVersion: 1, kind: "prior-unassessed", agent: retry.authority.role,
+      slot_id: retry.authority.slotId, omitted: [omitted] }]);
+    expect(failed.review_run!.evidence.some(({ agent }) => agent === retry.authority.role)).toBe(false);
+    expect(failed.resolved_findings ?? []).toEqual([]);
+  }, 90_000);
+
+  it("ADR-0128: an attempt 1 refused for a malformed finding that also omits a prior retries naming both defects", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first, ...siblings] = action.requests!;
@@ -683,18 +776,18 @@ describe("registered Wave reviewer protocol", () => {
     const [kept, omitted] = graph(p).tasks[0]!.review_run!.prior_finding_ids as readonly [string, string];
     const { basis: _basis, ...unsupported } = criticalDraft;
     const body = { prior_findings: [{ finding_id: kept, verdict: "still_present", reason: "still present" }], findings: [unsupported] };
-    const retried = await submit(p, handle, first!.authority, waveReviewerPayload({ version: 4, body }));
+    const retried = await submit(p, handle, first!.authority, waveReviewerPayload({ version: 5, body }));
     expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
     const retry = retried.requests![0]!;
     expect(retry.authority).toMatchObject({ slotId: first!.authority.slotId, attempt: 2 });
     expect(retry.task).toContain("/findings/0");
-    expect(retry.task).toContain("prior_findings omits 1 issued prior Finding ID(s);");
+    expect(retry.task).toContain("prior_findings leaves out 1 issued prior Finding ID(s);");
     expect(retry.task).toContain(`Omitted: ${omitted}`);
     expect(retry.task).not.toContain(`Omitted: ${kept}`);
     expect(retry.task).toContain("1. [critical] src/x.ts:1 — exact current claim with detail");
   }, 60_000);
 
-  it("ADR-0126: admits attempt 1 that assesses every issued prior, with no retry and no not-assessed report", async () => {
+  it("ADR-0128: admits attempt 1 that assesses every issued prior, with no retry", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first] = action.requests!;
@@ -703,7 +796,6 @@ describe("registered Wave reviewer protocol", () => {
     const submitted = await cliResult(p, ["submit", "--runs-root", p.runsRoot, "--run", handle.runId, "--request", request.requestId,
       "--slot", request.slotId, "--attempt", String(request.attempt)], payload(handle, request, [], "still_present"));
     expect(submitted.status, submitted.stderr).toBe(0);
-    expect(submitted.stderr).not.toContain("wave-review-prior-not-assessed");
     const task = graph(p).tasks[0]!;
     const evidence = task.review_run!.evidence.find(({ agent }) => agent === request.role);
     expect(evidence?.prior_assessments.map(({ verdict }) => verdict)).toEqual(["still_present", "still_present"]);
@@ -720,7 +812,7 @@ describe("registered Wave reviewer protocol", () => {
       const packet = value(handle.readContext(authority.contextDigest));
       if (packet.schemaVersion !== 2) throw new Error("expected a schema-2 reviewer packet");
       expect(packet.reviewerProtocol, authority.role).toEqual(REVIEWER_PROTOCOL_V2);
-      expect(task, authority.role).not.toContain(WAVE_V4_PAYLOAD_LINE);
+      expect(task, authority.role).not.toContain("follow your wire contract's \"Wave review v5\" section");
       expect(task, authority.role).toContain(reviewerPayloadKindLine(false));
     }
     await capture(handle, specCheck!.authority, specPass);
@@ -825,7 +917,7 @@ describe("registered Wave reviewer protocol", () => {
     const retryDescriptor = parseEmissionDescriptor(retry.task);
     if (retryDescriptor.kind !== "issued") throw new Error("a Pi-parented current Wave retry must carry an issued descriptor");
     expect(retryDescriptor).toMatchObject({ contextDigest: retry.authority.contextDigest,
-      binding: { requestId: retry.authority.requestId, version: "v4" } });
+      binding: { requestId: retry.authority.requestId, version: "v5" } });
     expect(retry.task).toContain("Parser rejection reason: ");
     // Issue #247 / ADR-0110: the refused attempt's critical is not lost with
     // it. The retry is told what it reported and to re-emit what still holds.
@@ -1066,7 +1158,7 @@ describe("registered Wave reviewer protocol", () => {
     const preserved = graph(p).tasks[0]!;
     expect(preserved.findings).toEqual(priors);
     expect(preserved.resolved_findings ?? []).toEqual([]);
-    expect(preserved.review_run?.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    expect(preserved.review_run?.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
     expect(preserved.review_run?.prior_finding_ids).toEqual(priors.map(({ id }) => id));
     const carriedFindings: readonly DraftFinding[] = (preserved.review_run?.evidence ?? [])
       .flatMap(({ new_findings }): readonly DraftFinding[] => new_findings);
@@ -1520,12 +1612,12 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     const first = registration(value(openRunDirectory(p.runsRoot, "run.first")));
     const predecessor = successionPredecessorOf(before, 1);
     if (predecessor === null) throw new Error("the abandoned run must be the predecessor");
-    const plan = planSuccessorCarry({ graph: before, taskIds, protocol: WAVE_REVIEWER_PROTOCOL_V4, predecessor,
+    const plan = planSuccessorCarry({ graph: before, taskIds, protocol: WAVE_REVIEWER_PROTOCOL_V5, predecessor,
       previous: { ok: true, value: first }, workspaces: observeReviewedWorkspace(before.tasks, p.root) });
     const succession = plan.succession;
     if (succession === undefined) throw new Error("T1..T5 must carry");
     const next = value(createRunDirectory(p.runsRoot, "run.second"));
-    const program: RegisteredWaveGateProgram = { schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4, kind: "wave-gate",
+    const program: RegisteredWaveGateProgram = { schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5, kind: "wave-gate",
       input: { wave: 1 }, taskIds, authorityDigest: waveGateAuthorityDigest(1, taskIds, before), succession };
     value(await next.registerProgram(program));
     await registerWaveGate(new StateManager(p.statePath),
@@ -1662,7 +1754,7 @@ describe("the issued emission route on the Wave program path (T6)", () => {
       expect(task).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");
       const descriptor = parseEmissionDescriptor(task);
       expect(descriptor).toMatchObject({ kind: "issued", contextDigest: authority.contextDigest,
-        binding: { requestId: authority.requestId, version: "v4" } });
+        binding: { requestId: authority.requestId, version: "v5" } });
       if (descriptor.kind !== "issued") throw new Error("a Pi-parented reviewer must mint an issued descriptor");
       expect(withoutEmissionRouteDelta(emissionRender, descriptor.binding, descriptor.contextDigest)).toBe(extractionRender);
     }

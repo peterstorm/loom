@@ -219,26 +219,49 @@ describe("checkNewTests (pure)", () => {
 });
 
 describe("checkReviews (pure)", () => {
+  const RUN = { runsRoot: "/repo/.claude/reviews/wave-gate-runs", runId: "run.abc" };
+
   it("passes when all tasks reviewed", () => {
-    const result = checkReviews([baseTask]);
+    const result = checkReviews([baseTask], RUN);
     expect(result.passed).toBe(true);
   });
 
   it("passes with blocked review (still reviewed)", () => {
-    const result = checkReviews([{ ...baseTask, review_status: "blocked" }]);
+    const result = checkReviews([{ ...baseTask, review_status: "blocked" }], RUN);
     expect(result.passed).toBe(true);
   });
 
   it("fails for pending review", () => {
-    const result = checkReviews([{ ...baseTask, review_status: "pending" }]);
+    const result = checkReviews([{ ...baseTask, review_status: "pending" }], RUN);
     expect(result.passed).toBe(false);
     expect(gateCheckMessage(result)).toContain("Unreviewed");
   });
 
   it("reports evidence_capture_failed separately", () => {
-    const result = checkReviews([{ ...baseTask, review_status: "evidence_capture_failed" }]);
+    const result = checkReviews([{ ...baseTask, review_status: "evidence_capture_failed" }], RUN);
     expect(result.passed).toBe(false);
     expect(gateCheckMessage(result)).toContain("Evidence capture failed");
+  });
+
+  it("prints each failed Task's own diagnostic on its own line", () => {
+    const failed = { ...baseTask, review_status: "evidence_capture_failed" as const, review_evidence_failures: ["code-reviewer"],
+      review_error: "reviewer payload refused at /findings/0/basis" };
+    expect(gateCheckMessage(checkReviews([failed], RUN)).split("\n"))
+      .toContain(`    ${baseTask.id}: reviewer payload refused at /findings/0/basis`);
+  });
+
+  it("follows a prior-unassessed slot's diagnostic with the exact restart of the run that holds it", () => {
+    const failed: Task = {
+      ...baseTask, review_status: "evidence_capture_failed", review_evidence_failures: ["code-reviewer"],
+      review_error: "prior-unassessed: Wave reviewer slot slot:T1:code-reviewer ended its final attempt",
+      review_prior_unassessed: [{ schemaVersion: 1, kind: "prior-unassessed", agent: "code-reviewer",
+        slot_id: "slot:T1:code-reviewer", omitted: ["code-reviewer-1"] }],
+    };
+    const lines = gateCheckMessage(checkReviews([failed], RUN)).split("\n");
+    const at = lines.indexOf(`    ${baseTask.id}: prior-unassessed: Wave reviewer slot slot:T1:code-reviewer ended its final attempt`);
+    expect(at).toBeGreaterThan(-1);
+    expect(lines[at + 1]).toBe(`    ${baseTask.id}: re-issue code-reviewer's slot slot:T1:code-reviewer: ` +
+      "helper orchestration restart --runs-root '/repo/.claude/reviews/wave-gate-runs' --run 'run.abc' --new-run <fresh-run-id>");
   });
 });
 

@@ -3,7 +3,7 @@ import { z } from "zod/v4";
 import { parseReviewPath } from "./review-packet";
 import { sha256Hex } from "./digest";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
-import { canonicalRecord, failure, success, type ArtifactDigest, type DomainResult } from "./orchestration-contract/identity";
+import { canonicalRecord, failure, success, type ArtifactDigest, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 
 export const STANDALONE_REVIEW_SUBJECT = "standalone-review";
 
@@ -17,7 +17,8 @@ export const REVIEWER_PAYLOAD_LIMITS = Object.freeze({
   retryGuidanceBytes: 8_500,
 });
 
-export type ReviewerProtocolFailure = Readonly<{
+/** A refusal located by a pointer and, for a grammar defect, a byte offset. */
+type ReviewerProtocolDefect = Readonly<{
   kind: "reviewer-protocol-failed";
   code: "authority-unavailable" | "authority-mismatch" | "unsupported-protocol" |
     "payload-too-large" | "invalid-utf8" | "invalid-json" | "duplicate-key" |
@@ -26,7 +27,34 @@ export type ReviewerProtocolFailure = Readonly<{
   path: string;
   message: string;
   byteOffset?: number;
+  omitted?: never;
 }>;
+
+/**
+ * The refusal of a prior roster whose only defect is issued prior Finding IDs
+ * left out (ADR-0128). It carries them, in issued order, so admission names
+ * them and decides what the attempt's omission costs by matching on `code`,
+ * never on the wording of `message`. The v5 parse and the v2/v4 ledger binding
+ * both produce it, through {@link priorRosterOmission}.
+ */
+export type PriorRosterOmission = Readonly<{
+  kind: "reviewer-protocol-failed";
+  code: "omitted-prior-findings";
+  path: "/prior_findings";
+  message: string;
+  omitted: NonEmpty<string>;
+  byteOffset?: never;
+}>;
+
+export type ReviewerProtocolFailure = ReviewerProtocolDefect | PriorRosterOmission;
+
+/** The one constructor of {@link PriorRosterOmission}. */
+export function priorRosterOmission(omitted: NonEmpty<string>): PriorRosterOmission {
+  return canonicalRecord({
+    kind: "reviewer-protocol-failed", code: "omitted-prior-findings", path: "/prior_findings",
+    message: `prior_findings leaves out ${omitted.length} issued prior Finding ID(s)`, omitted,
+  });
+}
 
 const encoder = new TextEncoder();
 export function boundedText(maxBytes: number) {
@@ -85,17 +113,15 @@ export const priorFindingAssessmentSchema = z.strictObject({
   finding_id: reference, verdict: z.enum(["resolved_by_remediation", "still_present"]), reason: narrative,
 }).readonly();
 /*
- * Frozen wording: since ADR-0110 the engine owns the Prior Assessment Ledger and
- * admits a partial, empty or reordered `prior_findings` (an omitted ID refuses
- * attempt 1 and is recorded as `not_assessed` on the final attempt, ADR-0126;
- * an unissued or repeated ID always refuses), so the
- * "exactly once in packet order" below over-states what ingress requires. It
- * stays because this text is part of the issued schema bytes: their SHA-256 is
- * the `schemaDigest` of REVIEWER_PROTOCOL_V2 and WAVE_REVIEWER_PROTOCOL_V4, and
- * every registration, Review Run, accepted review and standalone result binds
- * that exact digest (`exactDescriptor`). Rewording it would make every stored
- * v2/v4 record unloadable; it needs a new protocol version, not an edit. The
- * stamped Wave v4 wire section and both Wave task lines state the current rule.
+ * Frozen wording: ingress binds a v2/v4 roster in any order (ADR-0110) and
+ * refuses an omitted, unissued or repeated ID (ADR-0128), so "in packet order"
+ * below over-states what it requires. It stays because this text is part of the
+ * issued schema bytes: their SHA-256 is the `schemaDigest` of
+ * REVIEWER_PROTOCOL_V2 and WAVE_REVIEWER_PROTOCOL_V4, and every registration,
+ * Review Run, accepted review and standalone result binds that exact digest
+ * (`exactDescriptor`). Rewording it would make every stored v2/v4 record
+ * unloadable. Wave Reviewer Protocol v5 replaced the array with a keyed object
+ * whose schema states the obligation exactly.
  */
 const priorFindings = z.array(priorFindingAssessmentSchema).max(REVIEWER_PAYLOAD_LIMITS.priorFindings).readonly()
   .describe("Every issued prior Finding ID exactly once in packet order; empty roster requires empty array. Ingress checks the issued roster.");
@@ -125,11 +151,56 @@ export const waveReviewerPayloadV4Schema = z.strictObject({
 }).readonly().describe(`${wholePayloadLimits} The engine binds the Review Packet ID and Review Generation from the issued request; never include them.`);
 export type WaveReviewerPayloadV4 = z.infer<typeof waveReviewerPayloadV4Schema>;
 
+/**
+ * One prior Finding's verdict in a Wave v5 payload (ADR-0128): the verdict and
+ * its reason, under the issued Finding ID as its key, so the ID is copied from
+ * the request rather than recalled.
+ */
+export const priorFindingVerdictSchema = z.strictObject({
+  verdict: z.enum(["resolved_by_remediation", "still_present"]), reason: narrative,
+}).readonly();
+export type PriorFindingVerdictV5 = z.infer<typeof priorFindingVerdictSchema>;
+
+const waveV5Envelope = <P extends z.ZodType>(priorFindings: P) => z.strictObject({
+  schemaVersion: z.literal(5), kind: z.literal("wave-review"), prior_findings: priorFindings, findings,
+}).readonly().describe(`${wholePayloadLimits} The engine binds the Review Packet ID and Review Generation from the issued request; never include them.`);
+
+/**
+ * The Wave Reviewer Protocol v5 schema family (ADR-0128): the v4 envelope with
+ * `prior_findings` keyed by prior Finding ID. This generic form is what the v5
+ * descriptor's `schemaDigest` binds and what the emission tool registers; no
+ * request is issued it. Each request's packet carries
+ * {@link waveReviewerPayloadV5Schema} over its own issued roster, and that
+ * schema decides admission.
+ */
+export const waveReviewerPayloadV5TemplateSchema = waveV5Envelope(z.record(reference, priorFindingVerdictSchema).readonly()
+  .describe("Keyed by issued prior Finding ID. The issued request's schema names every issued ID as a required key and admits no other key."));
+export type WaveReviewerPayloadV5 = z.infer<typeof waveReviewerPayloadV5TemplateSchema>;
+
+/**
+ * The schema ONE v5 request issues (ADR-0128): `prior_findings` is an object
+ * whose keys are exactly the request's issued prior Finding IDs, each
+ * required, no other key admitted. A payload that leaves an issued ID out, or
+ * names one that was not issued, does not parse, on any attempt. Order carries
+ * no meaning: a key is its own identity.
+ */
+export function waveReviewerPayloadV5Schema(issuedPriorFindingIds: readonly string[]) {
+  return waveV5Envelope(z.strictObject(Object.fromEntries(issuedPriorFindingIds.map((id) => [id, priorFindingVerdictSchema]))).readonly()
+    .describe("Exactly the issued prior Finding IDs as keys, each required: give each one its verdict and reason. No other key."));
+}
+
 const jsonSchemaBytes = (schema: z.ZodType): string => JSON.stringify(z.toJSONSchema(schema, {
   target: "draft-2020-12", io: "output", unrepresentable: "throw", cycles: "throw", reused: "ref",
 }), null, 2);
 export const REVIEWER_PAYLOAD_SCHEMA_V2 = jsonSchemaBytes(reviewerPayloadV2Schema);
 export const WAVE_REVIEWER_PAYLOAD_SCHEMA_V4 = jsonSchemaBytes(waveReviewerPayloadV4Schema);
+/** The v5 schema family's bytes: what the v5 descriptor digests and the emission tool registers. */
+export const WAVE_REVIEWER_PAYLOAD_SCHEMA_V5 = jsonSchemaBytes(waveReviewerPayloadV5TemplateSchema);
+
+/** The exact `reviewer-payload-schema` bytes a v5 request over `issuedPriorFindingIds` carries. */
+export function waveReviewerPayloadSchemaV5For(issuedPriorFindingIds: readonly string[]): string {
+  return jsonSchemaBytes(waveReviewerPayloadV5Schema(issuedPriorFindingIds));
+}
 
 export const REVIEWER_IMPACT_RUBRIC_V1 = `Classify one assertion per finding. Truth confidence concerns whether that assertion holds; it is not an impact score or a severity formula.
 
@@ -204,8 +275,15 @@ export type WaveReviewerProtocolDescriptorV4 = Readonly<{
   protocol: "loom-reviewer"; version: 4; rubricVersion: 1;
   schemaDigest: ArtifactDigest; rubricDigest: ArtifactDigest;
 }>;
+/** The v5 descriptor: Wave review only (ADR-0128). Its digest binds the v5
+ *  schema family; each request's packet carries the family's schema over its
+ *  own issued roster. */
+export type WaveReviewerProtocolDescriptorV5 = Readonly<{
+  protocol: "loom-reviewer"; version: 5; rubricVersion: 1;
+  schemaDigest: ArtifactDigest; rubricDigest: ArtifactDigest;
+}>;
 /** Every descriptor a schema-2 registration can carry; `version` selects the decoder. */
-export type ReviewerProtocolDescriptor = ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4;
+export type ReviewerProtocolDescriptor = ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveReviewerProtocolDescriptorV5;
 
 export const REVIEWER_PROTOCOL_V2: ReviewerProtocolDescriptorV2 = canonicalRecord({
   protocol: "loom-reviewer", version: 2, rubricVersion: 1,
@@ -217,17 +295,68 @@ export const WAVE_REVIEWER_PROTOCOL_V4: WaveReviewerProtocolDescriptorV4 = canon
   schemaDigest: sha256Hex(WAVE_REVIEWER_PAYLOAD_SCHEMA_V4) as ArtifactDigest,
   rubricDigest: sha256Hex(REVIEWER_IMPACT_RUBRIC_V1) as ArtifactDigest,
 });
+export const WAVE_REVIEWER_PROTOCOL_V5: WaveReviewerProtocolDescriptorV5 = canonicalRecord({
+  protocol: "loom-reviewer", version: 5, rubricVersion: 1,
+  schemaDigest: sha256Hex(WAVE_REVIEWER_PAYLOAD_SCHEMA_V5) as ArtifactDigest,
+  rubricDigest: sha256Hex(REVIEWER_IMPACT_RUBRIC_V1) as ArtifactDigest,
+});
 
 /**
- * The fixed packet sections a descriptor issues: its schema and the shared
- * rubric. A plain switch, not ts-pattern: this contract leaf is audited to
- * import nothing beyond zod and its sibling modules.
+ * A v5 Wave request's protocol (ADR-0128): its descriptor and the issued prior
+ * Finding IDs its request schema is built over. The roster is a required part
+ * of a v5 request, so no v5 packet can be built or read without the roster it
+ * binds; v2 and v4 issue one schema to every request and take none.
  */
-export function reviewerFixedSections(descriptor: ReviewerProtocolDescriptor): typeof REVIEWER_FIXED_SECTIONS {
-  switch (descriptor.version) {
+export type WaveRequestProtocolV5 = Readonly<{
+  version: 5;
+  descriptor: WaveReviewerProtocolDescriptorV5;
+  priorRoster: readonly string[];
+}>;
+
+/** What one reviewer request is issued under: a roster-free descriptor, or a v5 descriptor with its roster. */
+export type ReviewerRequestProtocol = ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveRequestProtocolV5;
+
+/**
+ * The one mapping from a Wave registration's descriptor and a request's issued
+ * prior Finding IDs to the protocol the request is issued under: v5 binds the
+ * roster, v2 and v4 ignore it. Issuance and every read of a stored v5 packet
+ * go through it, so the roster has one owner.
+ */
+export function waveRequestProtocol(descriptor: ReviewerProtocolDescriptor, priorRoster: readonly string[]): ReviewerRequestProtocol {
+  return descriptor.version === 5
+    ? Object.freeze({ version: 5, descriptor, priorRoster: Object.freeze([...priorRoster]) })
+    : descriptor;
+}
+
+/**
+ * A stored v5 packet's `priorRoster` field, or null when it is not one: an
+ * array of distinct strings, no more than a request may issue. Whether each ID
+ * can be carried by a payload is the issued subject's question, asked at
+ * admission against the roster this binds.
+ */
+export function parseWavePriorRoster(raw: unknown): readonly string[] | null {
+  if (!Array.isArray(raw) || raw.length > REVIEWER_PAYLOAD_LIMITS.priorFindings) return null;
+  const entries: readonly unknown[] = raw;
+  const roster = entries.flatMap((id) => typeof id === "string" ? [id] : []);
+  return roster.length === entries.length && new Set(roster).size === roster.length ? Object.freeze(roster) : null;
+}
+
+/**
+ * The fixed packet sections a request protocol issues: its schema and the
+ * shared rubric. v2 and v4 issue the same bytes to every request; v5 issues the
+ * schema over the request's own roster (ADR-0128). A plain switch, not
+ * ts-pattern: this contract leaf is audited to import nothing beyond zod and
+ * its sibling modules.
+ */
+export function reviewerFixedSections(protocol: ReviewerRequestProtocol): typeof REVIEWER_FIXED_SECTIONS {
+  switch (protocol.version) {
     case 2: return REVIEWER_FIXED_SECTIONS;
     case 4: return WAVE_REVIEWER_FIXED_SECTIONS_V4;
-    default: return unsupportedVersion(descriptor);
+    case 5: return Object.freeze([
+      Object.freeze({ label: "reviewer-payload-schema", text: waveReviewerPayloadSchemaV5For(protocol.priorRoster) }),
+      Object.freeze({ label: "reviewer-impact-rubric", text: REVIEWER_IMPACT_RUBRIC_V1 }),
+    ]);
+    default: return unsupportedVersion(protocol);
   }
 }
 
@@ -254,15 +383,16 @@ export function parseReviewerProtocolDescriptorV2(raw: unknown): DomainResult<Re
     : success(v2);
 }
 
-/** Exact v2 or v4 bytes: what a Wave Gate registration and its Task review state admit. */
+/** Exact v2, v4 or v5 bytes: what a Wave Gate registration and its Task review state admit. */
 export function parseWaveReviewerProtocolDescriptor(raw: unknown): DomainResult<ReviewerProtocolDescriptor, ReviewerProtocolFailure> {
-  const descriptor = exactDescriptor(raw, REVIEWER_PROTOCOL_V2) ?? exactDescriptor(raw, WAVE_REVIEWER_PROTOCOL_V4);
+  const descriptor = exactDescriptor(raw, REVIEWER_PROTOCOL_V2) ?? exactDescriptor(raw, WAVE_REVIEWER_PROTOCOL_V4) ??
+    exactDescriptor(raw, WAVE_REVIEWER_PROTOCOL_V5);
   return descriptor === null
-    ? unsupportedDescriptor("Wave reviewer descriptor must identify the exact supported v2 or v4 schema and rubric bytes.")
+    ? unsupportedDescriptor("Wave reviewer descriptor must identify the exact supported v2, v4 or v5 schema and rubric bytes.")
     : success(descriptor);
 }
 
-/** The descriptor parse a review program admits: v4 is Wave-only. Not a provenance proof. */
+/** The descriptor parse a review program admits: v4 and v5 are Wave-only. Not a provenance proof. */
 export function parseReviewerProtocolDescriptorFor(
   program: ReviewerProgram, raw: unknown,
 ): DomainResult<ReviewerProtocolDescriptor, ReviewerProtocolFailure> {
@@ -311,5 +441,19 @@ export const WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4: WaveReviewerPayloadV4 = wav
     finding_id: "code-reviewer-1", verdict: "resolved_by_remediation",
     reason: "The remediation added the authorization check before the write.",
   }],
+  findings: [REVIEWER_WIRE_CONTRACT_EXAMPLE_V2.findings[1]],
+});
+
+/**
+ * The Wave v5 example the stamped Wire Contract shows (ADR-0128): one issued
+ * prior Finding answered under its ID as key, and one new finding. Parsed by
+ * the schema a request issued that one ID would carry, so it cannot diverge
+ * from what admission accepts.
+ */
+export const WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5: WaveReviewerPayloadV5 = waveReviewerPayloadV5Schema(["code-reviewer-1"]).parse({
+  schemaVersion: 5, kind: "wave-review",
+  prior_findings: { "code-reviewer-1": {
+    verdict: "resolved_by_remediation", reason: "The remediation added the authorization check before the write.",
+  } },
   findings: [REVIEWER_WIRE_CONTRACT_EXAMPLE_V2.findings[1]],
 });

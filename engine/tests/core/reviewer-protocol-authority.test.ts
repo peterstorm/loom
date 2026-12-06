@@ -5,7 +5,6 @@ import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../src/cor
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
 import { reconcileFindings, makeParsedFindings, type CurrentParsedFindings, resolveReviewFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, resolveIssuedTaskReviewFindings, applyReviewResolution, type IssuedReviewerProtocol, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from "../../src/core/review-output";
 import { makeDraftFinding, mergeFindings, attributeFindings, parseStoredFindings, reviewFindingCounts, recoverViewOnlyClaims } from "../../src/core/findings";
-import { notAssessed } from "../../src/core/prior-assessment-ledger";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
@@ -240,13 +239,12 @@ describe("Wave current binding and lifecycle", () => {
     };
     expect(parseReviewerEvidence(f.authority, bytes(changed)).ok).toBe(false);
   });
-  it("binds a missing prior roster as not assessed rather than refusing it (ADR-0110)", () => {
+  it("refuses a missing prior roster rather than default it (ADR-0128)", () => {
     const f = fixture(2, "wave-review");
     if (f.subject.kind !== "wave-review") throw new Error("Wave expected");
     const raw = payload(f.subject);
     const missing = parseReviewerEvidence(f.authority, bytes({ ...raw, prior_findings: [] }));
-    if (!missing.ok || missing.value.kind !== "wave-review") throw new Error("a missing roster must bind");
-    expect(missing.value.bound.priorAssessments).toEqual(f.subject.priorFindingIds.map(notAssessed));
+    expect(missing).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: f.subject.priorFindingIds } });
   });
   it("keeps identical new drafts beside a still-present prior with exact request/context authority", () => {
     const f = fixture(2, "wave-review");

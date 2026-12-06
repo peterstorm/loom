@@ -85,6 +85,7 @@ export function returnToRevalidation(
     accepted_review_authority: undefined,
     review_error: undefined,
     review_evidence_failures: undefined,
+    review_prior_unassessed: undefined,
   };
 }
 

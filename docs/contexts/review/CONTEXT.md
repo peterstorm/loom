@@ -7,7 +7,7 @@ How Loom reviews code and plans. Core terms (Finding, Refutation Panel, Review R
 ### Reviewer protocol
 
 **Issued Reviewer Protocol**:
-The nominal authority joining independent registration, published request and Context Packet to reviewer admission. Current packets freeze exact reviewer schema and impact rubric bytes; genuine v1 issuance retains its original contract without inventing a retrospectively frozen rubric. The issued descriptor's version selects the decoder: v2 for standalone review and Wave Gates registered before ADR-0084, v4 for Wave Gates registered after it, whose payload carries no Review Packet ID or Review Generation because the issued subject binds both. Output shape and caller version hints never select the decoder.
+The nominal authority joining independent registration, published request and Context Packet to reviewer admission. Current packets freeze exact reviewer schema and impact rubric bytes; genuine v1 issuance retains its original contract without inventing a retrospectively frozen rubric. The issued descriptor's version selects the decoder: v2 for standalone review and Wave Gates registered before ADR-0084, v4 for Wave Gates registered between ADR-0084 and ADR-0128, and v5 for Wave Gates registered since. Neither v4 nor v5 carries a Review Packet ID or Review Generation, because the issued subject binds both; a v5 request's schema is built from its own prior Finding IDs. Output shape and caller version hints never select the decoder.
 _Avoid_: Payload version authority, decoder fallback, current prompt
 
 **Finding Basis**:
@@ -23,6 +23,14 @@ A fenced example of an input Loom parses, shown in a prompt or operations doc un
 _Avoid_: Sample payload, snippet, schema example (a hint written as a literal value is a defect: a value the reader replaces is a `<…>` placeholder)
 
 ### Wave review
+
+**Prior Assessment Ledger**:
+One Wave reviewer's verdict on every prior Finding its Review Run issued it. The reviewer may answer the IDs in any order; the engine stores the ledger in issued order. It binds only the reviewer's own answers: an omitted, unissued or repeated ID refuses the payload on every attempt, and the engine never fills a gap (ADR-0128). Under v5 the obligation is in the wire shape: `prior_findings` is keyed by the issued IDs and the request's schema requires each one. A `not_assessed` entry exists only in evidence an engine before ADR-0128 stored.
+_Avoid_: Prior echo, completed ledger (nothing completes it now), default verdict
+
+**Prior-Unassessed Slot**:
+A Wave reviewer slot whose final attempt still left an issued prior Finding without a verdict (`prior-unassessed`). It fails through the ordinary failed-slot path, so the Wave Gate cannot pass. Its Task keeps the failure typed (slot, reviewer, omitted Findings), and the Gate, status and resume show it with the exact `orchestration restart` that re-issues it. It never becomes a recorded verdict.
+_Avoid_: Not-assessed vote, admitted omission, soft failure
 
 **Wave Review Roster**:
 The ordered reviewers one Wave **Task** is issued, derived per Task from protected state: the base five (code-reviewer, silent-failure-hunter, pr-test-analyzer, type-design-analyzer, comment-analyzer), less pr-test-analyzer when the Task's review scope holds only documents (its **Reviewed Scope Class**), plus architecture-tech-lead appended last when the Task's packets carry the Owner Map or the Task writes a Contract Surface. Order is slot authority. A **Distill Task** has no roster: it is explicitly exempt, never given an empty one.

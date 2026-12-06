@@ -1,20 +1,20 @@
 /**
- * The Prior Assessment Ledger (ADR-0110): one reviewer's record of every prior
- * Finding ID its Review Run issued it, in issued order.
+ * The Prior Assessment Ledger (ADR-0110, ADR-0128): one reviewer's verdict on
+ * every prior Finding ID its Review Run issued it, in issued order.
  *
- * The engine owns it. A Wave payload's `prior_findings` may be partial, empty
- * or in any order, because the engine already knows the issued IDs: it keeps
- * every judged assessment exactly, puts them in issued order, and records each
- * omitted ID as `not_assessed`. That record says the vote was defaulted, not
- * judged, and it weighs as a `still_present` with no counter-evidence, so an
- * omission can never retire a Finding.
+ * An issued prior closes only on the reviewer's own answer. A ledger binds
+ * when the payload answered every issued ID exactly once and named no other;
+ * an omitted, unissued or repeated ID is a defect, refused on every attempt.
+ * Wave v5 states this in its wire shape (`prior_findings` keyed by the issued
+ * IDs, each required), so its parse already refuses every defect; a live v4
+ * run's array is checked here. Order carries no meaning: the ledger is always
+ * rebuilt in issued order.
  *
- * Only an assessment the engine cannot bind refuses the ledger: an ID that was
- * not issued (the reviewer may have meant a real one) or a second assessment
- * of one ID (which verdict it meant is not the engine's to choose). Whether a
- * completed ledger with omissions is admitted depends on the attempt
- * (`decidePriorCoverage`, ADR-0126): attempt 1 is refused and retried naming
- * the omitted IDs, and only the final attempt's omissions stand.
+ * A final attempt that still leaves an issued ID out ends its slot as
+ * {@link PriorUnassessed}, which blocks the Wave Gate until the slot is
+ * re-issued. The engine never writes a verdict in the reviewer's place: the
+ * `not_assessed` record ADR-0110 minted is only read back, from stored
+ * history, by `parseStoredPriorAssessments`.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -24,28 +24,29 @@ import {
   type JudgedPriorFindingAssessment,
   type NotAssessedPriorFinding,
   type PriorFindingAssessment,
+  type StoredPriorUnassessed,
 } from "./findings-shape";
-import { REVIEWER_PAYLOAD_LIMITS, boundedText, priorFindingAssessmentSchema } from "./reviewer-contract";
-import { failure, nonEmpty, success, type DomainResult, type NonEmpty, type SemanticAttempt } from "./orchestration-contract/identity";
+import { REVIEWER_PAYLOAD_LIMITS, boundedText, priorFindingAssessmentSchema, type PriorFindingVerdictV5 } from "./reviewer-contract";
+import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
+import { quoteShellArgument } from "./shell-quoting";
 import { hasExactKeys, isRecord } from "./plain-record";
 import { escapedByteLength } from "./json-escaped-bytes";
 
 /** Why a payload's prior assessments cannot be bound to the issued IDs. */
-export type PriorLedgerDefect = Readonly<{ kind: "unissued" | "duplicate"; index: number; findingId: string }>;
-
-/** The engine's record of one prior Finding the payload left out: the only way to mint one. */
-export const notAssessed = (findingId: string): NotAssessedPriorFinding =>
-  Object.freeze({ finding_id: findingId, verdict: "not_assessed", reason: NOT_ASSESSED_REASON }) as NotAssessedPriorFinding;
+export type PriorLedgerDefect =
+  | Readonly<{ kind: "unissued" | "duplicate"; index: number; findingId: string }>
+  | Readonly<{ kind: "omitted"; omitted: NonEmpty<string> }>;
 
 /**
- * The complete ledger for `issued`, in issued order: each judged assessment as
- * given, each omitted ID `not_assessed`. Total over any subset of the issued
- * IDs in any order; refuses only an unissued or repeated ID, at its index.
+ * The ledger for `issued`, in issued order, from the reviewer's own
+ * assessments in any order. Refuses an unissued or repeated ID at its index,
+ * then any issued ID left without an assessment, naming every one in issued
+ * order. Never fills a gap.
  */
-export function completePriorAssessmentLedger(
+export function bindPriorAssessmentLedger(
   issued: readonly string[],
   assessed: readonly JudgedPriorFindingAssessment[],
-): DomainResult<readonly PriorFindingAssessment[], PriorLedgerDefect> {
+): DomainResult<readonly JudgedPriorFindingAssessment[], PriorLedgerDefect> {
   const issuedIds = new Set(issued);
   const judged = new Map<string, JudgedPriorFindingAssessment>();
   for (const [index, assessment] of assessed.entries()) {
@@ -54,74 +55,118 @@ export function completePriorAssessmentLedger(
     if (judged.has(findingId)) return failure({ kind: "duplicate", index, findingId });
     judged.set(findingId, assessment);
   }
-  return success(Object.freeze(issued.map((id) => judged.get(id) ?? notAssessed(id))));
+  const bound: JudgedPriorFindingAssessment[] = [];
+  const unanswered: string[] = [];
+  for (const id of issued) {
+    const assessment = judged.get(id);
+    if (assessment === undefined) unanswered.push(id);
+    else bound.push(assessment);
+  }
+  const omitted = nonEmpty(unanswered);
+  return omitted === null ? success(Object.freeze(bound)) : failure({ kind: "omitted", omitted });
 }
 
-/** The prior Finding IDs a ledger records as not assessed, in ledger order: what admission defaulted. */
-export function notAssessedFindingIds(ledger: readonly PriorFindingAssessment[]): readonly string[] {
-  return Object.freeze(ledger.flatMap((entry) => entry.verdict === "not_assessed" ? [entry.finding_id] : []));
-}
-
-/**
- * What admission does with a completed ledger on the attempt that sent it
- * (ADR-0126, loom#299). The ledger itself is total, but an omitted issued prior
- * is still a malformed payload while a retry remains: only an owner's vote
- * retires a Finding, so an accepted omission leaves a Finding the rest of the
- * roster resolved open until the next advisory pause.
- *
- * - `admit`: every issued ID was judged, or this is the final attempt and the
- *   omitted IDs stand as `not_assessed` (so a gate never deadlocks on them;
- *   the ledger itself names them, `notAssessedFindingIds`).
- * - `refuse`: attempt 1 omitted these IDs, in issued order; its retry is told
- *   exactly which.
- */
-export type PriorCoverageDecision =
-  | Readonly<{ kind: "admit" }>
-  | Readonly<{ kind: "refuse"; omitted: NonEmpty<string> }>;
-
-/** An attempt-1 refusal for omitted issued priors: the only input {@link priorOmissionMessage} accepts. */
-export type PriorOmissionRefusal = Extract<PriorCoverageDecision, { kind: "refuse" }>;
-
-const ADMIT: PriorCoverageDecision = Object.freeze({ kind: "admit" });
-
-/** The one rule both deciders share: omitted IDs refuse attempt 1 and only attempt 1. */
-function coverageOf(omittedIds: readonly string[], attempt: SemanticAttempt): PriorCoverageDecision {
-  const omitted = nonEmpty(omittedIds);
-  return omitted !== null && attempt === 1 ? Object.freeze({ kind: "refuse", omitted: Object.freeze(omitted) }) : ADMIT;
-}
-
-/** Pure and total over any completed ledger and either attempt. */
-export function decidePriorCoverage(
-  ledger: readonly PriorFindingAssessment[],
-  attempt: SemanticAttempt,
-): PriorCoverageDecision {
-  return coverageOf(notAssessedFindingIds(ledger), attempt);
+/** A v5 keyed roster as the assessments it holds, each under its key's Finding ID. */
+export function keyedPriorAssessments(keyed: Readonly<Record<string, PriorFindingVerdictV5>>): readonly JudgedPriorFindingAssessment[] {
+  return Object.freeze(Object.entries(keyed).map(([finding_id, { verdict, reason }]) => Object.freeze({ finding_id, verdict, reason })));
 }
 
 /**
- * The prior Finding IDs a payload admission refused for another defect still
- * assessed, read leniently from its decoded JSON (each `prior_findings` entry's
- * string `finding_id`), or null when it decoded to no JSON object, so what it
- * assessed cannot be told. Lenient as the Rejected-Attempt Findings read is:
- * the retry wants to know what to add, not an admissible ledger.
+ * The issued prior Finding IDs a refused payload left out, read leniently from
+ * its decoded JSON, in issued order: the IDs an array roster's entries name
+ * (`finding_id`, v2/v4) or a keyed roster's own keys (v5) are answered, every
+ * other issued ID is omitted. Null when the payload decoded to no JSON object,
+ * so what it answered cannot be told. Lenient as the Rejected-Attempt Findings
+ * read is: the retry wants to know what to add, not an admissible ledger.
  */
-export function refusedPayloadAssessedPriorIds(decoded: unknown): ReadonlySet<string> | null {
+export function omittedIssuedPriorIds(issued: readonly string[], decoded: unknown): readonly string[] | null {
   if (!isRecord(decoded)) return null;
-  const entries: unknown[] = Array.isArray(decoded.prior_findings) ? decoded.prior_findings : [];
-  return new Set(entries.flatMap((entry) => isRecord(entry) && typeof entry.finding_id === "string" ? [entry.finding_id] : []));
+  const roster = decoded.prior_findings;
+  const answered = new Set<unknown>(Array.isArray(roster)
+    ? roster.map((entry: unknown) => isRecord(entry) ? entry.finding_id : undefined)
+    : isRecord(roster) ? Object.keys(roster) : []);
+  return Object.freeze(issued.filter((id) => !answered.has(id)));
 }
 
 /**
- * The coverage decision for a payload admission refused for another defect
- * (ADR-0126): its issued IDs it did not assess, under the same attempt rule,
- * so an attempt 1 refused for anything is still told which priors to add.
+ * A Wave reviewer slot whose final attempt left issued prior Findings without
+ * a verdict (ADR-0128): the typed failed state its resolution carries and its
+ * Task stores ({@link StoredPriorUnassessed}). The slot stays outstanding and
+ * failed, so the Wave Gate cannot pass until the exhausted-reviewer restart
+ * re-issues it. The Gate, its retries and status match on this value, never
+ * on the prose of `review_error`.
  */
-export function decideRefusedPayloadPriorCoverage(
-  issued: readonly string[],
-  assessed: ReadonlySet<string>,
-  attempt: SemanticAttempt,
-): PriorCoverageDecision {
-  return coverageOf(issued.filter((id) => !assessed.has(id)), attempt);
+export type PriorUnassessed = Readonly<{
+  kind: "prior-unassessed";
+  taskId: string;
+  agent: string;
+  slotId: string;
+  omitted: NonEmpty<string>;
+}>;
+
+/** The record a Task stores for its failed slot: the failure without the Task's own ID. */
+export function storedPriorUnassessed(failed: PriorUnassessed): StoredPriorUnassessed {
+  return Object.freeze({ schemaVersion: 1, kind: "prior-unassessed", agent: failed.agent, slot_id: failed.slotId, omitted: failed.omitted });
+}
+
+/**
+ * A Task's stored `review_prior_unassessed` list, or null when it is not one
+ * the engine writes: a non-empty array of exact v1 records, one per reviewer,
+ * each naming a non-empty slot and a non-empty list of distinct Finding IDs.
+ */
+export function parseStoredPriorUnassessed(raw: unknown): NonEmpty<StoredPriorUnassessed> | null {
+  if (!Array.isArray(raw)) return null;
+  const entries: unknown[] = raw;
+  const parsed = entries.map((entry): StoredPriorUnassessed | null => {
+    if (!isRecord(entry) || !hasExactKeys(entry, ["schemaVersion", "kind", "agent", "slot_id", "omitted"]) ||
+        entry.schemaVersion !== 1 || entry.kind !== "prior-unassessed" || !nonBlank(entry.agent) || !nonBlank(entry.slot_id) ||
+        !Array.isArray(entry.omitted)) return null;
+    const ids: unknown[] = entry.omitted;
+    const omitted = nonEmpty(ids.flatMap((id) => nonBlank(id) ? [id] : []));
+    return omitted === null || omitted.length !== ids.length || new Set(omitted).size !== omitted.length ? null
+      : Object.freeze({ schemaVersion: 1, kind: "prior-unassessed", agent: entry.agent, slot_id: entry.slot_id, omitted });
+  });
+  const records = nonEmpty(parsed.flatMap((record) => record === null ? [] : [record]));
+  return records === null || records.length !== parsed.length || new Set(records.map(({ agent }) => agent)).size !== records.length
+    ? null : records;
+}
+
+const nonBlank = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+
+/**
+ * A Task's prior-unassessed records after reviewer `agent`'s slot settles:
+ * its record replaced by `failed` when the slot failed prior-unassessed, or
+ * dropped when it failed otherwise, or passed. Undefined when none remain, so
+ * the field leaves the Task with the last failure it described.
+ */
+export function settlePriorUnassessed(
+  stored: readonly StoredPriorUnassessed[] | undefined, agent: string, failed: PriorUnassessed | null,
+): NonEmpty<StoredPriorUnassessed> | undefined {
+  const others = (stored ?? []).filter((record) => record.agent !== agent);
+  return nonEmpty(failed === null ? others : [...others, storedPriorUnassessed(failed)]) ?? undefined;
+}
+
+/** The failure Task `taskId`'s stored record describes. */
+export function priorUnassessedOf(taskId: string, stored: StoredPriorUnassessed): PriorUnassessed {
+  return Object.freeze({ kind: "prior-unassessed", taskId, agent: stored.agent, slotId: stored.slot_id, omitted: stored.omitted });
+}
+
+/**
+ * Where a Wave Gate run lives: what its restart names. The shell knows it from
+ * its run directory handle; the Gate and status read it from the State File's
+ * Wave Gate registration ({@link registeredWaveGateRun}), where the runs root
+ * is null for a registration made before it recorded one, and both are null
+ * when no registration covers the Task's Wave.
+ */
+export type WaveGateRunLocation = Readonly<{ runsRoot: string | null; runId: string | null }>;
+
+/** The run the State File's Wave Gate registration records for Wave `wave`, as its restart names it. */
+export function registeredWaveGateRun(
+  registration: Readonly<{ wave: number; runId: string; runsRoot?: string | undefined }> | undefined, wave: number,
+): WaveGateRunLocation {
+  return registration === undefined || registration.wave !== wave
+    ? { runsRoot: null, runId: null }
+    : { runsRoot: registration.runsRoot ?? null, runId: registration.runId };
 }
 
 /**
@@ -149,24 +194,65 @@ function omittedIdList(omitted: NonEmpty<string>): string {
 }
 
 /**
- * The refusal sentence for an attempt 1 that omitted issued priors: what to
- * do and what the final attempt records first, then the IDs, capped, so a
- * byte bound can only ever cut the end of the list.
+ * The refusal sentence for an attempt 1 that left issued priors out: what to
+ * do and what a second omission costs first, then the IDs, capped, so a byte
+ * bound can only ever cut the end of the list.
  */
-export function priorOmissionMessage(refusal: PriorOmissionRefusal): string {
-  return `prior_findings omits ${refusal.omitted.length} issued prior Finding ID(s); ` +
-    "assess each one as resolved_by_remediation or still_present with a reason. " +
-    "This retry is the final attempt: an ID it omits again is recorded as not_assessed, which never retires its Finding. " +
-    `Omitted: ${omittedIdList(refusal.omitted)}`;
+export function priorOmissionMessage(omitted: NonEmpty<string>): string {
+  return `prior_findings leaves out ${omitted.length} issued prior Finding ID(s); ` +
+    "give each one a verdict, resolved_by_remediation or still_present, and a reason. " +
+    "This retry is the final attempt: if it leaves an issued ID out again, the slot fails as prior-unassessed " +
+    "and the Wave Gate cannot pass until the slot is re-issued. " +
+    `Omitted: ${omittedIdList(omitted)}`;
+}
+
+/**
+ * The exact command that re-issues an exhausted Wave reviewer slot (ADR-0089),
+ * for the run at `run`. A location the State File never recorded is named as
+ * a placeholder the operator fills, never guessed.
+ */
+export function exhaustedSlotRestartCommand(run: WaveGateRunLocation): string {
+  const runsRoot = run.runsRoot === null ? "<wave-gate-runs-root>" : quoteShellArgument(run.runsRoot);
+  const runId = run.runId === null ? "<wave-gate-run-id>" : quoteShellArgument(run.runId);
+  return `helper orchestration restart --runs-root ${runsRoot} --run ${runId} --new-run <fresh-run-id>`;
+}
+
+/**
+ * The failed slot's sentence, from the typed failure alone: the slot, the
+ * Findings left without a verdict, and that the gate cannot pass. The IDs are
+ * capped as in the retry. It names no shell location: the restart is rendered
+ * where the run's location is known ({@link priorUnassessedRestart}).
+ */
+export function priorUnassessedMessage(failed: PriorUnassessed): string {
+  return `prior-unassessed: Wave reviewer slot ${failed.slotId} (Task ${failed.taskId}, ${failed.agent}) ended its final attempt ` +
+    `without a verdict for ${failed.omitted.length} issued prior Finding(s): ${omittedIdList(failed.omitted)}. ` +
+    "The engine records no verdict the reviewer did not give, so the Wave Gate cannot pass while this slot stands.";
+}
+
+/**
+ * What the Gate, its exhausted-attempt diagnostic and status show beside a
+ * failed slot's diagnostic: the exact restart that re-issues it, for the run at
+ * `run`.
+ */
+export function priorUnassessedRestart(failed: PriorUnassessed, run: WaveGateRunLocation): string {
+  return `re-issue ${failed.agent}'s slot ${failed.slotId}: ${exhaustedSlotRestartCommand(run)}`;
+}
+
+/** The restart of reviewer `agent`'s slot on Task `taskId`, when its stored record says it failed prior-unassessed. */
+export function storedPriorUnassessedRestart(
+  taskId: string, stored: readonly StoredPriorUnassessed[] | undefined, agent: string, run: WaveGateRunLocation,
+): string | null {
+  const record = stored?.find((candidate) => candidate.agent === agent);
+  return record === undefined ? null : priorUnassessedRestart(priorUnassessedOf(taskId, record), run);
 }
 
 /** The refusal sentence for a ledger defect: where, which ID, and what to do instead. */
-export function priorLedgerDefectMessage(defect: PriorLedgerDefect, issued: readonly string[]): string {
+export function priorLedgerDefectMessage(defect: Exclude<PriorLedgerDefect, { kind: "omitted" }>, issued: readonly string[]): string {
   const at = `prior_findings[${defect.index}].finding_id ${JSON.stringify(defect.findingId)}`;
   return defect.kind === "unissued"
     ? `${at} was not issued to this review (issued: ${issued.length === 0 ? "none" : issued.join(", ")}); ` +
       "assess each issued ID by its exact finding_id rather than guess one"
-    : `${at} is assessed more than once; assess each issued ID at most once`;
+    : `${at} is assessed more than once; assess each issued ID exactly once`;
 }
 
 const findingReference = boundedText(REVIEWER_PAYLOAD_LIMITS.reference);
@@ -177,12 +263,19 @@ export function parseWireAssessment(raw: unknown): JudgedPriorFindingAssessment 
   return judged.success ? judged.data : null;
 }
 
-/** One entry of an engine-completed ledger: an exact wire assessment, or exactly the engine's `not_assessed` record. */
+/**
+ * One entry of a current (protocol v2/v4/v5) run's stored ledger: an exact
+ * wire assessment, or exactly the `not_assessed` record an engine before
+ * ADR-0128 wrote for an omitted prior. Reading that history is the only place
+ * the record is constructed; nothing writes a new one.
+ */
 export function parseCompletedLedgerEntry(raw: unknown): PriorFindingAssessment | null {
   if (isRecord(raw) && raw.verdict === "not_assessed") {
     if (!hasExactKeys(raw, ["finding_id", "verdict", "reason"]) || raw.reason !== NOT_ASSESSED_REASON) return null;
     const findingId = findingReference.safeParse(raw.finding_id);
-    return findingId.success ? notAssessed(findingId.data) : null;
+    return findingId.success
+      ? Object.freeze({ finding_id: findingId.data, verdict: "not_assessed", reason: NOT_ASSESSED_REASON }) as NotAssessedPriorFinding
+      : null;
   }
   return parseWireAssessment(raw);
 }
@@ -201,10 +294,10 @@ export function parseHistoricalAssessment(raw: unknown): JudgedPriorFindingAsses
 }
 
 /**
- * Which ingress wrote a stored ledger. A current (protocol v2/v4) run's ledger
- * is engine-completed: exact wire assessments and the engine's own
- * `not_assessed` records. A historical (protocol v1) run's holds judged entries
- * read leniently.
+ * Which ingress wrote a stored ledger. A current (protocol v2/v4/v5) run's
+ * ledger holds exact wire assessments, and, when an engine before ADR-0128
+ * wrote it, `not_assessed` records. A historical (protocol v1) run's holds
+ * judged entries read leniently.
  */
 export type StoredLedgerProtocol = "current" | "historical";
 
@@ -218,3 +311,4 @@ export function parseStoredPriorAssessments(raw: unknown, protocol: StoredLedger
   const assessments = entries.map(protocol === "current" ? parseCompletedLedgerEntry : parseHistoricalAssessment);
   return assessments.every((entry) => entry !== null) ? Object.freeze(assessments) : null;
 }
+

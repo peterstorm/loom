@@ -20,7 +20,7 @@
 import { EMISSION_TOOL_SPECS, type EmissionSchemaVersion, type IssuedEmissionBindingOf } from "../../src/core/emission-tool";
 import type { PayloadProducerKindName } from "../../src/core/agent-catalog-projections";
 import { sha256Hex } from "../../src/core/digest";
-import { WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 } from "../../src/core/reviewer-contract";
+import { WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5 } from "../../src/core/reviewer-contract";
 import {
   validJudgeArguments,
   validRefutationArguments,
@@ -67,12 +67,13 @@ const registryCell = <K extends PayloadProducerKindName, V extends RegistryCellV
 export const REVIEWER_V2_CELL = registryCell("reviewer-payload", "v2");
 export const REVIEWER_V3_CELL = registryCell("reviewer-payload", "v3");
 export const REVIEWER_V4_CELL = registryCell("reviewer-payload", "v4");
+export const REVIEWER_V5_CELL = registryCell("reviewer-payload", "v5");
 export const JUDGE_V1_CELL = registryCell("judge-verdict", "v1");
 export const REFUTATION_V1_CELL = registryCell("refutation-verdict", "v1");
 
 /** Every frozen registry cell, once. */
 export const REGISTRY_CELLS: readonly RegistryCell[] = Object.freeze([
-  REVIEWER_V2_CELL, REVIEWER_V3_CELL, REVIEWER_V4_CELL, JUDGE_V1_CELL, REFUTATION_V1_CELL,
+  REVIEWER_V2_CELL, REVIEWER_V3_CELL, REVIEWER_V4_CELL, REVIEWER_V5_CELL, JUDGE_V1_CELL, REFUTATION_V1_CELL,
 ]);
 
 /** The frozen schema bytes of one cell: the cell's own schema record, typed
@@ -97,6 +98,9 @@ export const canonicalArguments = (cell: RegistryCell): unknown => {
         case "v4":
           // The Wave v4 example is parsed by the v4 admission schema at its declaration.
           return WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4;
+        case "v5":
+          // The Wave v5 example is parsed by a v5 request schema at its declaration.
+          return WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5;
         default:
           return assertNever(cell);
       }

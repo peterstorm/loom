@@ -196,9 +196,10 @@ describe("archived issued contracts are not rewritten (FR-020/AS-012)", () => {
     // One schema section: the output contract names it, its heading opens it,
     // its one sentence says it is the packet's section in compact form, and
     // the Wave line names the packet's section once more as the authority on
-    // which Wave envelope (v2 or v4, ADR-0084) applies.
+    // which Wave envelope (v2, v4 or v5) applies; the v5 section names it
+    // once more as the schema that requires every issued prior key (ADR-0128).
     expect([...fragment.matchAll(/## reviewer-payload-schema\n/g)]).toHaveLength(1);
-    expect([...fragment.matchAll(/reviewer-payload-schema/g)]).toHaveLength(4);
+    expect([...fragment.matchAll(/reviewer-payload-schema/g)]).toHaveLength(5);
     expect(REVIEWER_OUTPUT_CONTRACT).toBe(
       "Emit exactly one JSON object conforming to reviewer-payload-schema; apply reviewer-impact-rubric. No other final output.",
     );

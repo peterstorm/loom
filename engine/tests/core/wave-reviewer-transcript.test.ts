@@ -23,9 +23,9 @@ import {
 } from "../../src/core/review-output";
 import { attributeFindings } from "../../src/core/findings";
 import { rejectedAttemptFindingsNote } from "../../src/core/rejected-attempt-findings";
-import { acceptedNotAssessedPriorFindings, resolveWaveReviewerTranscript, reviewerRejectionReason } from "../../src/core/wave-reviewer-transcript";
+import { resolveWaveReviewerTranscript, reviewerRejectionReason } from "../../src/core/wave-reviewer-transcript";
 import { renderReviewerPayloadDiagnostic } from "../../src/core/reviewer-protocol";
-import { priorOmissionMessage } from "../../src/core/prior-assessment-ledger";
+import { priorOmissionMessage, priorUnassessedMessage, storedPriorUnassessed, type PriorUnassessed } from "../../src/core/prior-assessment-ledger";
 import type { Finding, ReviewRun, Task } from "../../src/types";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
@@ -347,20 +347,18 @@ describe("reviewerRejectionReason", () => {
   });
 });
 
-describe("an omitted issued prior refuses attempt 1 and retries naming it (ADR-0126)", () => {
+describe("an omitted issued prior refuses attempt 1 and retries naming it (ADR-0128)", () => {
   const omitting = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [critical] });
-  const omission = priorOmissionMessage({ kind: "refuse", omitted: [PRIOR_ID] });
+  const omission = priorOmissionMessage([PRIOR_ID]);
   const refusal = `${omission} at /prior_findings` +
     rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0 });
 
-  it("refuses attempt 1 as evidence-failed, naming the omitted ID and the attempt's findings for the retry", () => {
+  it("refuses attempt 1 as evidence-failed, naming the omitted ID, that its retry is final, and the attempt's findings", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
     const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, v2);
     expect(resolution).toEqual({ kind: "evidence-failed", agent: ROLE, message: refusal });
     expect(reviewerRejectionReason(task, ROLE, omitting, v2)).toBe(refusal);
-    const applied = applyReviewResolution(task, resolution);
-    expect(applied.review_run?.evidence).toEqual([]);
-    expect(acceptedNotAssessedPriorFindings(task, ROLE, resolution, applied)).toEqual([]);
+    expect(applyReviewResolution(task, resolution).review_run?.evidence).toEqual([]);
   });
 
   it("admits attempt 1 that assessed every issued prior", () => {
@@ -375,43 +373,69 @@ describe("an omitted issued prior refuses attempt 1 and retries naming it (ADR-0
     const reason = reviewerRejectionReason(task, ROLE, malformed, v2);
     expect(reason).toContain("/findings/0");
     expect(reason).toContain(`; ${omission}`);
-    // Its final attempt is not told again: only attempt 1 carries the note.
-    const final = issuedWaveProtocol(2, 2);
-    const finalTask = reviewTask(currentRun([ROLE], [currentSlot(final)]));
-    expect(reviewerRejectionReason(finalTask, ROLE, malformed, final)).not.toContain("prior_findings omits");
   });
 
   it("adds nothing to another defect's refusal when attempt 1 assessed every issued prior", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
     const { basis: _basis, ...unsupported } = critical;
-    expect(reviewerRejectionReason(task, ROLE, currentPayload([unsupported]), v2)).not.toContain("prior_findings omits");
+    expect(reviewerRejectionReason(task, ROLE, currentPayload([unsupported]), v2)).not.toContain("prior_findings leaves out");
   });
 });
 
-describe("a final attempt's omitted prior assessment is admitted and observable (ADR-0110, ADR-0126)", () => {
+describe("a final attempt's omitted prior fails its slot as prior-unassessed (ADR-0128)", () => {
   const omitting = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [critical] });
   const final = issuedWaveProtocol(2, 2);
+  const failure: PriorUnassessed = { kind: "prior-unassessed", taskId: "T1", agent: ROLE, slotId: final.request.slotId, omitted: [PRIOR_ID] };
+  const sentence = priorUnassessedMessage(failure);
 
-  it("names the defaulted prior Finding IDs of an accepted payload, and the operator line says so", () => {
+  it("is never admitted: the slot fails naming the Finding, stores the typed failure, and stages no evidence", () => {
     const task = reviewTask(currentRun([ROLE, "silent-failure-hunter"], [
       currentSlot(final),
       { ...currentSlot(v2), agent: "silent-failure-hunter", slot_id: "slot:silent-failure-hunter", request_id: "request:silent-failure-hunter:1" },
     ]));
-    expect(reviewerRejectionReason(task, ROLE, omitting, final)).toBeNull();
     const resolution = resolveWaveReviewerTranscript(task, ROLE, omitting, final);
+    if (resolution.kind !== "prior-unassessed") throw new Error(`prior-unassessed expected: ${JSON.stringify(resolution)}`);
+    expect(resolution.failure).toEqual(failure);
+    expect(resolution.message.startsWith(`${sentence} at /prior_findings`)).toBe(true);
+    expect(resolution.message).not.toContain("--runs-root");
+    expect(resolution.message).toContain("1. [critical] src/a.ts:4 — new defect");
     const applied = applyReviewResolution(task, resolution);
-    expect(acceptedNotAssessedPriorFindings(task, ROLE, resolution, applied)).toEqual([PRIOR_ID]);
+    expect(applied.review_run?.evidence).toEqual([]);
+    expect(applied.review_status).toBe("evidence_capture_failed");
+    expect(applied.review_evidence_failures).toEqual([ROLE]);
+    expect(applied.review_error).toBe(resolution.message);
+    expect(applied.review_prior_unassessed).toEqual([storedPriorUnassessed(failure)]);
+    expect(reviewerRejectionReason(task, ROLE, omitting, final)).toBe(resolution.message);
     expect(reviewResolutionLog("T1", resolution, applied, true))
-      .toBe(`Task T1 review evidence staged for packet ${PACKET} (1 new critical) [1 prior Finding(s) not assessed, recorded as not_assessed: ${PRIOR_ID}]`);
+      .toBe(`WARNING: ${resolution.message} for T1 — marking evidence_capture_failed; the slot is exhausted`);
   });
 
-  it("names nothing when the payload assessed every issued ID, or its evidence was not accepted", () => {
-    const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));
-    const assessed = resolveWaveReviewerTranscript(task, ROLE, currentPayload([critical]), v2);
-    expect(acceptedNotAssessedPriorFindings(task, ROLE, assessed, applyReviewResolution(task, assessed))).toEqual([]);
-    const unbound = reviewTask(currentRun([ROLE], [currentSlot(final, { request_id: "request:code-reviewer:1" })]));
-    const refused = resolveWaveReviewerTranscript(unbound, ROLE, omitting, final);
-    expect(acceptedNotAssessedPriorFindings(unbound, ROLE, refused, applyReviewResolution(unbound, refused))).toEqual([]);
+  it("keeps the typed failure only while it describes the slot's latest attempt", () => {
+    const task = reviewTask(currentRun([ROLE, "silent-failure-hunter"], [
+      currentSlot(final),
+      { ...currentSlot(v2), agent: "silent-failure-hunter", slot_id: "slot:silent-failure-hunter", request_id: "request:silent-failure-hunter:1" },
+    ]));
+    const failed = applyReviewResolution(task, resolveWaveReviewerTranscript(task, ROLE, omitting, final));
+    expect(failed.review_prior_unassessed).toEqual([storedPriorUnassessed(failure)]);
+    const superseded = applyReviewResolution(failed, { kind: "evidence-failed", agent: ROLE, message: "transcript unreadable" });
+    expect(superseded.review_evidence_failures).toEqual([ROLE]);
+    expect(superseded.review_prior_unassessed).toBeUndefined();
+    const another = applyReviewResolution(failed, { kind: "evidence-failed", agent: "silent-failure-hunter", message: "transcript unreadable" });
+    expect(another.review_prior_unassessed).toEqual([storedPriorUnassessed(failure)]);
+  });
+
+  it("states another defect first, then the prior-unassessed failure", () => {
+    const task = reviewTask(currentRun([ROLE], [currentSlot(final)]));
+    const { basis: _basis, ...unsupported } = critical;
+    const malformed = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [unsupported] });
+    const resolution = resolveWaveReviewerTranscript(task, ROLE, malformed, final);
+    if (resolution.kind !== "prior-unassessed") throw new Error("prior-unassessed expected");
+    expect(resolution.message.indexOf("/findings/0")).toBeLessThan(resolution.message.indexOf("prior-unassessed:"));
+  });
+
+  it("admits a final attempt that assessed every issued prior", () => {
+    const task = reviewTask(currentRun([ROLE], [currentSlot(final)]));
+    expect(resolveWaveReviewerTranscript(task, ROLE, currentPayload([critical]), final).kind).toBe("bound-findings");
   });
 });
 

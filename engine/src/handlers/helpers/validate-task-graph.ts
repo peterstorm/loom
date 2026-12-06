@@ -22,6 +22,7 @@ import {
   salvageFindingsFromMalformedRefutations,
   salvageFindingsFromMalformedResolutions,
   salvageMalformedFindings,
+  priorUnassessedError,
   RECOVERED_AGENT,
 } from "../../core/findings";
 import { checkPlanModelBindings, productionModelBindingDeps } from "./validate-model-bindings";
@@ -521,6 +522,7 @@ function fixTaskFindings(t: Record<string, unknown>): FindingsRepair {
             review_status: "pending",
             review_error: undefined,
             review_evidence_failures: undefined,
+            review_prior_unassessed: undefined,
           }
         : {}),
     },
@@ -584,8 +586,12 @@ function repairReviewRecord(t: Record<string, unknown>): {
   if (wellFormed) {
     // Install the canonical fresh array. Duplicate, blank, or unknown entries
     // make `wellFormed` false and clear the inconsistent review record below.
+    // A prior-unassessed list that is not the engine's, or that describes a
+    // reviewer whose failure is gone, is dropped: the failed slot still blocks
+    // the gate through `review_evidence_failures`, only its restart line goes.
+    const priorUnassessed = priorUnassessedError(t, "repair") === null ? {} : { review_prior_unassessed: undefined };
     return {
-      fields: agents.length > 0 ? { review_evidence_failures: agents } : {},
+      fields: { ...(agents.length > 0 ? { review_evidence_failures: agents } : {}), ...priorUnassessed },
       cleared: false,
     };
   }
@@ -594,6 +600,7 @@ function repairReviewRecord(t: Record<string, unknown>): {
       review_status: "pending",
       review_error: undefined,
       review_evidence_failures: undefined,
+      review_prior_unassessed: undefined,
     },
     cleared: true,
   };

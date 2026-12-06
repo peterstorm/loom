@@ -39,8 +39,10 @@ import {
   parseStoredResolutionsField,
   findingsViewError,
   evidenceFailureError,
+  priorUnassessedError,
   reviewRunError,
 } from "./core/findings";
+import { parseStoredPriorUnassessed } from "./core/prior-assessment-ledger";
 import type {
   ActiveWaveGateRegistration,
   CompletedWaveGateRegistration,
@@ -1913,7 +1915,7 @@ const STORED_TASK_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   plan_context: true, file_list: true, test_result: true, test_evidence: true, new_test_observation: true,
   files_modified: true, review_status: true, review_generation: true, review_run: true,
   accepted_review_authority: true, review_basis: true, review_error: true, review_evidence_failures: true,
-  findings: true, critical_findings: true, advisory_findings: true, refuted_findings: true,
+  review_prior_unassessed: true, findings: true, critical_findings: true, advisory_findings: true, refuted_findings: true,
   resolved_findings: true, artifact_baseline: true, active_implementation_attempt: true,
   active_implementation_context: true, attempt_artifact_baseline: true, attempt_repository_baseline: true,
   repository_baseline: true, reserved_at: true, issued_review_packets: true,
@@ -2928,7 +2930,7 @@ function parseStoredTestResult(raw: unknown, label: string): ParseResult<ProofTe
  */
 type StoredFindingsFields = Partial<Pick<Task,
   | "findings" | "critical_findings" | "advisory_findings" | "refuted_findings" | "resolved_findings"
-  | "review_run" | "review_error" | "review_evidence_failures"
+  | "review_run" | "review_error" | "review_evidence_failures" | "review_prior_unassessed"
 >>;
 
 /** A stored Task's findings aggregate: its parsed records, or every rule's refusal in rule order. */
@@ -2970,10 +2972,13 @@ function readStoredTaskFindings(
     // `reviewRunError` proves the run the slot authority is read against.
     runError === null ? slotAuthorityError(t.review_run, `${label}: review_run.slot_authority`) : null,
     evidenceFailureError(t, label, REVIEW_SUB_AGENTS),
+    priorUnassessedError(t, label),
   ].filter((error): error is string => error !== null);
   if (isNonEmpty(errors)) return { ok: false, errors };
   // No rule refused, so each record parse above holds its value, each view
-  // and the evidence-failure list is a string array, and the review error a string.
+  // and the evidence-failure list is a string array, the review error a string,
+  // and a present prior-unassessed list parses (a State File written before it
+  // existed has none, and loads unchanged).
   return {
     ok: true,
     fields: {
@@ -2985,6 +2990,7 @@ function readStoredTaskFindings(
       ...present("review_run", provenReviewRun(t.review_run)),
       ...present("review_error", typeof t.review_error === "string" ? t.review_error : undefined),
       ...present("review_evidence_failures", provenStrings(t.review_evidence_failures)),
+      ...present("review_prior_unassessed", parseStoredPriorUnassessed(t.review_prior_unassessed) ?? undefined),
     },
   };
 }

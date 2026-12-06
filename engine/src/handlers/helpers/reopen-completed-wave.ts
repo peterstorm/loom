@@ -51,7 +51,7 @@ export function hasLaterWaveTaskProgress(task: Task, executingTaskIds: readonly 
     (task.review_status !== undefined && task.review_status !== "pending") ||
     (task.review_generation ?? 0) > 0 || task.review_run !== undefined ||
     task.accepted_review_authority !== undefined || task.review_error !== undefined ||
-    task.review_evidence_failures !== undefined ||
+    task.review_evidence_failures !== undefined || task.review_prior_unassessed !== undefined ||
     (task.findings?.length ?? 0) > 0 || (task.critical_findings?.length ?? 0) > 0 ||
     (task.advisory_findings?.length ?? 0) > 0 || (task.refuted_findings?.length ?? 0) > 0 ||
     (task.resolved_findings?.length ?? 0) > 0 ||

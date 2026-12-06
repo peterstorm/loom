@@ -300,6 +300,7 @@ export function resetWaveGateReviewAuthority(
       review_run: carried ? task.review_run : undefined,
       review_error: undefined,
       review_evidence_failures: undefined,
+      review_prior_unassessed: undefined,
     });
   }));
   const affectedWaves = new Set([

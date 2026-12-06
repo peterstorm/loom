@@ -12,10 +12,13 @@ import {
   resolveIssuedTaskReviewFindings,
   resolveTaskReviewFindings,
   type IssuedWaveReviewerProtocol,
-  type ReviewResolution,
 } from "./review-output";
-import { notAssessedFindingIds } from "./prior-assessment-ledger";
 
+/**
+ * A final attempt that leaves an issued prior unassessed resolves
+ * `prior-unassessed`, carrying the typed failure (ADR-0128); the shell renders
+ * its restart where the run's location is known.
+ */
 export function resolveWaveReviewerTranscript(
   task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol,
 ) {
@@ -52,22 +55,11 @@ export function reviewerRejectionReason(
   task: Task, agent: string, bytes: Uint8Array, protocol: IssuedWaveReviewerProtocol,
 ): string | null {
   const resolution = resolveWaveReviewerTranscript(task, agent, bytes, protocol);
-  if (resolution.kind === "evidence-failed" || resolution.kind === "ignored-stale") return resolution.message;
+  if (resolution.kind === "evidence-failed" || resolution.kind === "prior-unassessed" || resolution.kind === "ignored-stale") {
+    return resolution.message;
+  }
   const slot = task.review_run?.slot_authority?.find((candidate) => candidate.agent === agent);
   const applied = applyReviewResolution(task, resolution, slot);
   if (evidenceAccepted(task, applied, agent)) return null;
   return applied.review_error ?? "attempt did not produce accepted packet evidence";
-}
-
-/**
- * The prior Finding IDs an accepted Wave reviewer payload left unassessed, which
- * the engine recorded as `not_assessed` (ADR-0110); empty when the evidence
- * was not accepted or assessed every issued ID. Only a final attempt can be
- * accepted with an omission (ADR-0126). What admission defaulted, so
- * the shell can report it the moment it happens.
- */
-export function acceptedNotAssessedPriorFindings(task: Task, agent: string, resolution: ReviewResolution, applied: Task): readonly string[] {
-  return resolution.kind === "bound-findings" && evidenceAccepted(task, applied, agent)
-    ? notAssessedFindingIds(resolution.bound.priorAssessments)
-    : [];
 }

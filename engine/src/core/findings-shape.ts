@@ -83,15 +83,16 @@ export const NOT_ASSESSED_REASON =
 declare const NOT_ASSESSED: unique symbol;
 
 /**
- * A prior Finding the reviewer's payload omitted (ADR-0110). The engine owns the
- * Prior Assessment Ledger: it records the omission instead of refusing the
- * payload, and the record says it was defaulted, not judged. For retirement it
- * weighs as a `still_present` with no counter-evidence: an owner's omission
- * keeps its Finding active, another reviewer's never blocks the owner.
+ * A prior Finding a reviewer's payload omitted, as an engine before ADR-0128
+ * recorded it (ADR-0110): the record says it was defaulted, not judged. The
+ * engine no longer writes one: an omission is refused, and a final attempt's
+ * omission fails the slot. Stored evidence keeps loading, and for retirement
+ * the record weighs as a `still_present` with no counter-evidence: an owner's
+ * omission keeps its Finding active, another reviewer's never blocks the owner.
  *
- * Minted only by `notAssessed` and read back only through
- * `parseStoredPriorAssessments` (core/prior-assessment-ledger), so no other
- * code can write a record that claims to be the engine's default.
+ * Constructed only when `parseStoredPriorAssessments`
+ * (core/prior-assessment-ledger) reads that history back, so no code can write
+ * a new record that claims to be the engine's default.
  */
 export type NotAssessedPriorFinding = Readonly<{
   finding_id: string;
@@ -101,6 +102,23 @@ export type NotAssessedPriorFinding = Readonly<{
 
 /** One entry of a reviewer's Prior Assessment Ledger: judged, or recorded as not assessed. */
 export type PriorFindingAssessment = JudgedPriorFindingAssessment | NotAssessedPriorFinding;
+
+/**
+ * A Wave reviewer slot whose final attempt left issued prior Findings without a
+ * verdict (ADR-0128), as its Task stores it (`Task.review_prior_unassessed`):
+ * the reviewer, its slot and the omitted Finding IDs in issued order. It sits
+ * beside the slot's evidence-capture failure (the agent is one of
+ * `review_evidence_failures`) and leaves with it, so the Gate, its retries and
+ * status read the failure as this value, never from `review_error` prose.
+ * Versioned so the State File can parse a later shape beside this one.
+ */
+export type StoredPriorUnassessed = Readonly<{
+  schemaVersion: 1;
+  kind: "prior-unassessed";
+  agent: string;
+  slot_id: string;
+  omitted: readonly [string, ...string[]];
+}>;
 
 /**
  * A reviewer's ledger as its Review Run evidence keeps it. A historical (v1)

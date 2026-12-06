@@ -14,7 +14,7 @@ import {
 } from "../../../src/handlers/helpers/orchestration";
 import { captureKey } from "../../../src/core/harness-capture";
 import {
-  REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V4, parseWaveReviewerProtocolDescriptor, type ReviewerDraftV2,
+  REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V5, parseWaveReviewerProtocolDescriptor, type ReviewerDraftV2,
 } from "../../../src/core/reviewer-contract";
 import { type GateDeps } from "../../../src/core/wave-gate-checks";
 import { BASE_WAVE_REVIEW_AGENTS } from "../../../src/core/agent-catalog-projections";
@@ -98,8 +98,8 @@ function currentCritical(file: string, claim: string): ReviewerDraftV2 {
 }
 /**
  * The payload a protected current Review Run's own descriptor admits
- * (ADR-0084): v4 for a freshly started Wave Gate, v2 for one registered
- * before it. The run is read from the State File, so its descriptor is wire
+ * (ADR-0084, ADR-0128): v5 for a freshly started Wave Gate, v2 or v4 for one
+ * registered before it. The run is read from the State File, so its descriptor is wire
  * data; a run without one is a legacy run and has no JSON payload at all.
  */
 function currentWavePayload(
@@ -704,14 +704,14 @@ describe("prepareOrphanedWaveGateRecovery", () => {
     });
   });
 
-  it("registers the replacement under Wave reviewer protocol v4, whatever its predecessor issued (ADR-0084)", () => {
+  it("registers the replacement under Wave reviewer protocol v5, whatever its predecessor issued (ADR-0084, ADR-0128)", () => {
     const prepared = prepareOrphanedWaveGateRecovery(
       graph(), { runId: activeRunId, wave: 1, authorityDigest }, "/runs", "run.orphan-replacement", "/runs",
     );
     if (!prepared.ok) throw new Error(prepared.message);
     const { registration } = prepared.value;
     if (registration.schemaVersion !== 2) throw new Error("orphan recovery must register a schema-2 Wave Gate");
-    expect(registration.reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    expect(registration.reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
     expect(registration.reviewerProtocol).not.toEqual(REVIEWER_PROTOCOL_V2);
   });
 
@@ -1784,13 +1784,13 @@ describe("orchestration CLI", () => {
       })),
     }));
     const beforeSubmission = readFileSync(statePath);
-    // A freshly started Wave Gate issues v4 (ADR-0084): the payload carries no
+    // A freshly started Wave Gate issues v5 (ADR-0084, ADR-0128): the payload carries no
     // packet identity, so the refusal below comes from the protected slot join.
-    expect(protectedGraph.tasks[0]?.review_run?.["reviewer_protocol"]).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    expect(protectedGraph.tasks[0]?.review_run?.["reviewer_protocol"]).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
     const submitted = (await runCli([
       "submit", "--runs-root", runsRoot, "--run", runDir,
       "--request", reviewer.requestId, "--slot", reviewer.slotId, "--attempt", "1",
-    ], currentWavePayload({ generation: 0, packet_id: "f".repeat(64), reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V4 }), root));
+    ], currentWavePayload({ generation: 0, packet_id: "f".repeat(64), reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5 }), root));
 
     expect(submitted.status).not.toBe(0);
     expect(submitted.stderr).toContain("does not belong to Task T1's exact current Review Packet slot");
@@ -1940,7 +1940,7 @@ describe("orchestration CLI", () => {
       expect(authoritySection).toBeDefined();
       const packetAuthority = JSON.parse(Buffer.from(authoritySection!.bytes).toString("utf8")) as {
         packetId?: string;
-        task?: { reviewGeneration?: number; priorFindings?: readonly unknown[]; generation?: unknown; findings?: unknown };
+        task?: { reviewGeneration?: number; priorFindings?: readonly Readonly<{ id: string }>[]; generation?: unknown; findings?: unknown };
       };
       expect(packetAuthority.packetId).toBeDefined();
       expect(packetAuthority.task?.reviewGeneration).toBeDefined();
@@ -1956,7 +1956,8 @@ describe("orchestration CLI", () => {
       expect(text).toContain("unchanged reviewer-payload-schema");
       expect(text).toContain("reviewer-impact-rubric");
       const schema = retryPacket.value.fixedContext.find(({ label }) => label === "reviewer-payload-schema");
-      expect(Buffer.from(schema!.bytes).toString()).toContain('"finding_id"');
+      // v5 (ADR-0128): the request's schema names each issued prior as a required key.
+      for (const { id } of packetAuthority.task?.priorFindings ?? []) expect(Buffer.from(schema!.bytes).toString()).toContain(JSON.stringify(id));
       expect(Buffer.from(schema!.bytes).toString()).toContain('"verdict"');
       const requestTask = recovery.requests.find(({ authority: candidate }) =>
         candidate.requestId === authority.requestId)?.task ?? "";
@@ -2545,11 +2546,11 @@ describe("orchestration CLI", () => {
     expect(startedGraph.active_wave_gate.runsRoot).toBe(runsRoot);
     const acceptedPartialClaim = "preserve accepted partial packet finding";
     const partialRequest = initial.requests.find(({ authority }) => authority.role === "code-reviewer")!.authority;
-    expect(startedGraph.tasks[0]!.review_run["reviewer_protocol"]).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    expect(startedGraph.tasks[0]!.review_run["reviewer_protocol"]).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
     const partial = (await runCli(["submit", "--runs-root", runsRoot, "--run", oldRun,
       "--request", partialRequest.requestId, "--slot", partialRequest.slotId, "--attempt", "1"],
       currentWavePayload({ generation: startedGraph.tasks[0]!.review_generation, packet_id: oldPacketId,
-        reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V4 }, [
+        reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5 }, [
         { severity: "advisory", file: "src/x.ts", line: 4, claim: acceptedPartialClaim, reason: "Scripted partial improvement" },
       ], [{ finding_id: activeFinding.id, verdict: "still_present", reason: "still present in partial evidence" }]), root));
     expect(partial.status, partial.stderr).toBe(0);
@@ -2651,8 +2652,8 @@ describe("orchestration CLI", () => {
     expect(batch.requests).toHaveLength(1 + BASE_WAVE_REVIEW_AGENTS.length);
     expect(batch.requests.every(({ authority }) =>
       authority.runId === "run.wave-orphan-replacement" && authority.attempt === 1)).toBe(true);
-    // ADR-0084: the replacement is a new registration and issues v4.
-    expect(JSON.parse(readFileSync(join(replacementRun, "program.json"), "utf8")).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
+    // ADR-0084, ADR-0128: the replacement is a new registration and issues v5.
+    expect(JSON.parse(readFileSync(join(replacementRun, "program.json"), "utf8")).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
 
     const after = JSON.parse(readFileSync(statePath, "utf8")) as {
       spec_check?: unknown;
@@ -2870,9 +2871,9 @@ describe("orchestration CLI", () => {
     };
     expect(replacement.kind).toBe("spawn-batch");
     expect(replacement.runId).toBe("run.wave-replacement");
-    // ADR-0084: replacing an archived v1 run registers the current Wave protocol, v4.
+    // ADR-0084, ADR-0128: replacing an archived v1 run registers the current Wave protocol, v5.
     expect(JSON.parse(readFileSync(join(replacementRun, "program.json"), "utf8"))).toMatchObject({
-      schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V4,
+      schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5,
     });
     expect(replacement.requests).toHaveLength(1 + BASE_WAVE_REVIEW_AGENTS.length);
     expect(replacement.requests.every(({ authority }) => authority.runId === "run.wave-replacement" && authority.attempt === 1)).toBe(true);

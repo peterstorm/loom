@@ -20,6 +20,7 @@ import {
 } from '../../../core/wave-gate-membership';
 import { match } from 'ts-pattern';
 import { reviewerRejectionReason } from '../../../core/wave-reviewer-transcript';
+import { storedPriorUnassessedRestart } from '../../../core/prior-assessment-ledger';
 import { markWaveSpecCheckRetryIssuedTransition, markWaveTaskReviewRetriesIssuedTransition, type WaveTaskReviewRetry } from '../../../core/wave-review-issuance';
 import { epochSettledFloor, waveRunRosterProblem } from '../../../core/wave-review-authority';
 import { registeredIssuance } from '../../../core/wave-review-carry-plan';
@@ -296,7 +297,19 @@ export async function driveWaveReviewRetries(
       return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted after capture rejection: ${captureRejected[0].rejection}`));
     }
     if (packetRejected.length > 0) {
-      return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted without accepted packet evidence: ${packetRejected.map(({ authority }) => authority.role).join(", ")}`));
+      // Each exhausted slot's own failure follows its role. A slot whose final
+      // attempt left an issued prior unassessed is followed by the exact
+      // restart of this run, rendered here from its Task's typed record and
+      // the run directory this shell holds (ADR-0128).
+      const run = { runsRoot: handle.identity.runsRoot, runId: handle.runId };
+      const exhaustedSlots = packetRejected.map(({ authority }) => {
+        const retry = retries.find(({ slotId }) => slotId === authority.slotId);
+        const task = retry === undefined ? undefined : afterReplay.tasks.find(({ id }) => id === retry.taskId);
+        if (task?.review_error === undefined) return authority.role;
+        const restart = storedPriorUnassessedRestart(task.id, task.review_prior_unassessed, authority.role, run);
+        return `${authority.role} (${task.review_error}${restart === null ? "" : `; ${restart}`})`;
+      });
+      return settled(waveBlocked(handle, `Wave reviewer attempt 2 exhausted without accepted packet evidence: ${exhaustedSlots.join(", ")}`));
     }
     if (capturedRetries.length > 0) return rederive;
     return settled(waveBlocked(handle, "active Wave Review Packets have no recoverable attempt-2 reviewer slots"));

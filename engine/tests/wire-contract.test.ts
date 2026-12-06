@@ -356,10 +356,10 @@ describe("the fragment's tool-primary emission wording (FR-020/AS-012)", () => {
 
   it("the stamped schema is the issued schema value and the rubric bytes are untouched (stamp/schema consistency)", () => {
     // The template fence is plain text: exactly the schema, the standalone
-    // example, the Wave v4 example (ADR-0084) and the successor example
-    // remain ```json blocks.
+    // example, the Wave v5 (ADR-0128) and v4 (ADR-0084) examples and the
+    // successor example remain ```json blocks.
     const source = markdown("references/reviewer-wire/wire-contract.md", fragment);
-    expect(orFail(fencesOf(source, "json"), describeMarkdownError)).toHaveLength(4);
+    expect(orFail(fencesOf(source, "json"), describeMarkdownError)).toHaveLength(5);
     // Shown compact, so the bytes differ from the packet section; the value may not.
     expect(orFail(compactSchemaOf(source), describeCompactSchemaError).value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2));
     expect(fragment).toContain("section in compact form; the packet copy governs.\n\n```json\n");
