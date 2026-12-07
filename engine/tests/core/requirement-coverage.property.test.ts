@@ -303,12 +303,15 @@ describe("Requirement Coverage Projection properties", () => {
           ...findings.map((finding) => `CRITICAL: ${finding}`),
           `SPEC_CHECK_CRITICAL_COUNT: ${findings.length}`,
           "SPEC_CHECK_HIGH_COUNT: 0",
+          "SPEC_CHECK_MEDIUM_COUNT: 0",
           `SPEC_CHECK_VERDICT: ${findings.length === 0 ? "PASSED" : "BLOCKED"}`,
         ].join("\n")),
         1, "2026-09-06T00:00:00.000Z", floor,
       );
       expect(report(floor.criticalFindings).kind).toBe("captured");
-      expect(report([...floor.criticalFindings, "Agent finding"]).kind).toBe("captured");
+      const [named] = floor.requirementIds ?? [];
+      if (named !== undefined) expect(report([...floor.criticalFindings, `${named} Agent finding`]).kind).toBe("captured");
+      expect(report([...floor.criticalFindings, "Agent finding"]).kind).toBe(floor.requirementIds === undefined ? "captured" : "evidence-failed");
       if (floor.criticalFindings.length > 0) {
         expect(report(floor.criticalFindings.slice(1)).kind).toBe("evidence-failed");
       }

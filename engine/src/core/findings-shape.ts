@@ -282,6 +282,13 @@ export type CurrentReviewRun = Readonly<ReviewRunBase & Extract<ReviewRunWorkspa
    */
   subject_digest?: SubjectDigest;
   /**
+   * How many `advisory_dispositions` records existed when this run was
+   * installed (ADR-0131). Its packets' decided-advisories section is rendered
+   * over exactly those, so a decision recorded while the run collects cannot
+   * change a packet already issued. Absent when there were none.
+   */
+  dispositions_seen?: number;
+  /**
    * How this run's roster (`expected_agents`) was narrowed from the derived
    * one (ADR-0094). Absent on a run issued its whole derived roster.
    */

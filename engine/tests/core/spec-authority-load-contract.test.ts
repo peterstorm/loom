@@ -121,6 +121,7 @@ const transcript = (findings: readonly string[]) => parseSpecCheckOutput([
   ...findings.map((finding) => `CRITICAL: ${finding}`),
   `SPEC_CHECK_CRITICAL_COUNT: ${findings.length}`,
   "SPEC_CHECK_HIGH_COUNT: 0",
+  "SPEC_CHECK_MEDIUM_COUNT: 0",
   `SPEC_CHECK_VERDICT: ${findings.length === 0 ? "PASSED" : "BLOCKED"}`,
 ].join("\n"));
 

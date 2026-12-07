@@ -84,6 +84,7 @@ const PASSING_SPEC_CHECK_FOOTER = [
   "SPEC_CHECK_WAVE: 1",
   "SPEC_CHECK_CRITICAL_COUNT: 0",
   "SPEC_CHECK_HIGH_COUNT: 0",
+  "SPEC_CHECK_MEDIUM_COUNT: 0",
   "SPEC_CHECK_VERDICT: PASSED",
 ].join("\n");
 const cleanup: string[] = [];
@@ -2127,6 +2128,7 @@ describe("orchestration CLI", () => {
       "SPEC_CHECK_WAVE: 1",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "HIGH: a spec gap claim that breaks count reconciliation",
       "SPEC_CHECK_VERDICT: BLOCKED",
     ].join("\n");
@@ -2259,7 +2261,7 @@ describe("orchestration CLI", () => {
       expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from("captured but not accepted")])).ok).toBe(true);
     }
     expect((await captureReviewedTranscript(opened.value, specCheck, [...Buffer.from(
-      "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: BLOCKED")])).ok).toBe(true);
+      "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: BLOCKED")])).ok).toBe(true);
     // The reviewer attempt-2 derivation reads every attempt-1 context before
     // the spec retry derivation does — remove them ALL so whichever scan hits
     // the gap first must degrade to a verdict, not throw out of the facade.
@@ -4311,7 +4313,7 @@ describe("orchestration CLI", () => {
         .not.toContain("accepted Review Packet authority is stale");
 
       // Approval is refused, recording nothing, until every advisory the
-      // request issued has a disposition (ADR-0090).
+      // request issued has a closing disposition (ADR-0090, ADR-0131).
       const advice = (JSON.parse(readFileSync(statePath, "utf8")) as TaskGraph).tasks[0]!.findings!
         .find(({ severity }) => severity === "advisory")!;
       const approve = () => runCli(
@@ -4321,16 +4323,17 @@ describe("orchestration CLI", () => {
       );
       const refused = await approve();
       expect(refused.status).not.toBe(0);
-      expect(refused.stderr).toContain(`approval refused: 1 advisory has no disposition (T1:${advice.id})`);
+      expect(refused.stderr).toContain("approval refused: 1 advisory is still open");
+      expect(refused.stderr).toContain(`  - T1:${advice.id}: no disposition`);
       const events = await opened.value.readEvents();
       expect(events.some(({ event }) => (event as { kind?: unknown }).kind === "user-decision-recorded")).toBe(false);
       const disposed = await runCli(["disposition"], JSON.stringify({ dispositions: [
-        { finding: `T1:${advice.id}`, decision: "deferred", reason: "the lifecycle request lands with Wave 2", target: "Wave 2" },
+        { finding: `T1:${advice.id}`, decision: "deferred", reason: "the lifecycle request lands after this run", target: "after-run" },
       ] }), root);
       expect(disposed.status, disposed.stderr).toBe(0);
       expect(JSON.parse(disposed.stdout)).toMatchObject({
         kind: "advisory-dispositions-recorded",
-        recorded: [{ taskId: "T1", findingId: advice.id, decision: "deferred", target: "Wave 2" }],
+        recorded: [{ schemaVersion: 2, advisory: { kind: "finding", taskId: "T1", findingId: advice.id }, decision: "deferred", target: { kind: "after-run" } }],
       });
 
       const decided = (await runCli(

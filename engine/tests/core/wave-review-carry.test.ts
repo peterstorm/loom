@@ -6,8 +6,8 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { BASE_WAVE_REVIEW_AGENTS, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS } from "../../src/core/agent-catalog-projections";
-import { advisoryDisposition, anchorDigest } from "../../src/core/advisory-disposition";
-import { preserveAcceptedReviewRunFindings } from "../../src/core/findings";
+import { advisoryDisposition, dispositionAnchor } from "../../src/core/advisory-disposition";
+import { preserveAcceptedReviewRunFindings, reviewRunError } from "../../src/core/findings";
 import type {
   CurrentAcceptedReviewAuthority,
   CurrentDraftFinding,
@@ -313,8 +313,8 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
 
   describe("a carried run's priors are judged against a fresh issuance over the current bytes (ADR-0090)", () => {
     const advice = findingFixture("code-reviewer-9", "advisory", "src/t2.ts");
-    const dismissed = value(advisoryDisposition({ wave: 1, taskId: "T2", findingId: advice.id, decision: "dismissed",
-      reason: "false positive", target: null, anchor: anchorDigest(advice.file, observe("T2", ["src/t2.ts"]).artifacts) }));
+    const dismissed = value(advisoryDisposition({ wave: 1, advisory: { kind: "finding", taskId: "T2", findingId: advice.id }, decision: "dismissed",
+      reason: "false positive", target: null, anchor: dispositionAnchor(advice, observe("T2", ["src/t2.ts"]).artifacts) }));
     const withAdvice = (priorIds: readonly string[], dispositions?: TaskGraph["advisory_dispositions"]): TaskGraph => {
       const state = exhaustedWave({ run: predecessorRun(accepted, { prior_finding_ids: priorIds }) });
       const [first, t2] = state.tasks;
@@ -336,8 +336,8 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
       // T1 is issued to no reviewer, so no prior selection is presented to judge;
       // the disposition leaves its Findings, and so the acceptance, unchanged.
       const own = findingFixture("code-reviewer-8", "advisory", "src/t1.ts");
-      const ownDismissed = value(advisoryDisposition({ wave: 1, taskId: "T1", findingId: own.id, decision: "dismissed",
-        reason: "false positive", target: null, anchor: anchorDigest(own.file, observe("T1", ["src/t1.ts"]).artifacts) }));
+      const ownDismissed = value(advisoryDisposition({ wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: own.id }, decision: "dismissed",
+        reason: "false positive", target: null, anchor: dispositionAnchor(own, observe("T1", ["src/t1.ts"]).artifacts) }));
       const state = exhaustedWave({ t1: { findings: [own], advisory_findings: [own.claim] } });
       const prepared = restart({ ...state, advisory_dispositions: [ownDismissed] });
       expect(prepared.notCarried).toEqual([]);
@@ -468,6 +468,12 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
     expect(rebindCarriedReviewRun(task(), carry, { ...binding, bytes: { ...binding.bytes, headSha: "f".repeat(64) } }).ok).toBe(false);
   });
 
+  it("keeps the disposition count its packets were rendered over (ADR-0131), and adds none to a run without one", () => {
+    const seen = { ...task(), review_run: { ...(task().review_run as CurrentReviewRun), dispositions_seen: 3 } };
+    expect(value(rebindCarriedReviewRun(seen, carry, binding)).dispositions_seen).toBe(3);
+    expect(value(rebindCarriedReviewRun(task(), carry, binding))).not.toHaveProperty("dispositions_seen");
+  });
+
   it("carried findings keep the Review Packet that issued them", () => {
     const rebound = value(rebindCarriedReviewRun(task(), carry, binding));
     const folded = preserveAcceptedReviewRunFindings({ ...task(), review_run: rebound });
@@ -489,6 +495,19 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
     const [first, ...rest] = rebound.slot_authority;
     const ownRun = { ...rebound, slot_authority: [{ ...first!, carried_from: { run_id: "run.next", authority_digest: DIGEST_B, packet_id: PACKET_B } }, ...rest] };
     expect(parseTaskGraph(JSON.parse(JSON.stringify(graphWith(ownRun)))).ok).toBe(false);
+  });
+
+  it("loads a positive dispositions_seen on a current run, and refuses zero, a negative, a fraction or one on a legacy run", () => {
+    const rebound = value(rebindCarriedReviewRun(task(), carry, binding));
+    const loads = (run: unknown): boolean => parseTaskGraph(JSON.parse(JSON.stringify({
+      ...graphFixture([task()]),
+      tasks: [{ ...task(), review_status: "pending", review_error: undefined, review_evidence_failures: undefined, review_run: run }],
+      active_wave_gate: activeWaveGateFixture({ runId: "run.next", wave: 1, authorityDigest: DIGEST_B }),
+    }))).ok;
+    expect(loads({ ...rebound, dispositions_seen: 2 })).toBe(true);
+    for (const seen of [0, -1, 1.5, "2"]) expect(loads({ ...rebound, dispositions_seen: seen }), String(seen)).toBe(false);
+    const { reviewer_protocol: _protocol, subject_digest: _subject, ...legacy } = rebound;
+    expect(reviewRunError({ ...legacy, dispositions_seen: 2 }, 0, [], "run")).toBe("run.dispositions_seen must be a positive integer on a current review");
   });
 });
 

@@ -116,16 +116,16 @@ Then return to the Phase 5 loop: status owes the new Task's dispatch (render it 
 
 ## Advisories at the Wave Gate pause
 
-Approval is refused until every advisory the request issued has a disposition. Record the user's decision on each, with its reason, on the TaskGraph:
+Approval is refused until every advisory the request issued has a decision that closes it. Record the user's decision on each, with its reason, on the TaskGraph:
 
 <!-- wire-example: advisory-disposition -->
 ```bash
 bun {LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
-{"dispositions":[{"finding":"T3:code-reviewer-2","decision":"deferred","reason":"Wave 5 owns the retry policy","target":"Wave 5"}]}
+{"dispositions":[{"finding":"T3:code-reviewer-2","decision":"deferred","reason":"T9 owns the retry policy","target":"T9"}]}
 JSON
 ```
 
-`decision` is `fixed`, `deferred` or `dismissed`; `target` is for a deferral only. Dispositions survive abandoning the run, and a later gate does not reissue a deferred or dismissed advisory while its bytes are unchanged. To fix one first, record it `fixed`, then follow Acting on a Finding in `commands/wave-gate.md`. The full contract is in `docs/reference/recovery.md` (Recording advisory dispositions).
+`decision` is `fixed`, `deferred` or `dismissed`. A deferral requires a `target`: a pending Task of a later Wave (`"T9"`) or `"after-run"`; prose is refused. `deferred` and `dismissed` close an advisory; `fixed` closes nothing until a reviewer judges it resolved, so to fix one first, record it `fixed`, then follow Acting on a Finding in `commands/wave-gate.md`. A deferral routed to this Wave by an earlier one closes only on a `dismissed` or `deferred` decision recorded now. Dispositions survive abandoning the run, and a later gate does not reissue a deferred or dismissed advisory while the lines it was decided over are unchanged. The full contract is in `docs/reference/recovery.md` (Recording advisory dispositions).
 
 ## Overriding a false positive
 
@@ -138,6 +138,7 @@ MEDIUM: reason for override
 SPEC_CHECK_OVERRIDE: reason for override
 SPEC_CHECK_CRITICAL_COUNT: 0
 SPEC_CHECK_HIGH_COUNT: 0
+SPEC_CHECK_MEDIUM_COUNT: 1
 SPEC_CHECK_VERDICT: PASSED' | bun {LOOM_DIR}/engine/src/cli.ts helper store-spec-check
 
 # Review-findings override (for example, a false critical downgraded to advisory)

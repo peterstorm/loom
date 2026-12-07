@@ -978,6 +978,10 @@ export function reviewRunError(
   if (Object.hasOwn(run, "subject_digest") && (!current || parseSubjectDigest(run.subject_digest) === null)) {
     return `${label}.subject_digest must be a lowercase SHA-256 digest on a current review`;
   }
+  if (Object.hasOwn(run, "dispositions_seen") && (!current || typeof run.dispositions_seen !== "number" ||
+      !Number.isSafeInteger(run.dispositions_seen) || run.dispositions_seen < 1)) {
+    return `${label}.dispositions_seen must be a positive integer on a current review`;
+  }
   if (Object.hasOwn(run, "narrowing")) {
     const narrowing = current ? parseReviewNarrowing(run.narrowing) : null;
     if (narrowing === null || !Array.isArray(run.expected_agents) || !narrowsRoster(narrowing.from, run.expected_agents)) {

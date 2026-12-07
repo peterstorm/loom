@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 697 src files / ~190.1k lines TS; `engine/tests/` holds 1080 TS files / ~297.5k lines (fixtures and helpers included), of which 936 test files are executed (912 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 699 src files / ~191.2k lines TS; `engine/tests/` holds 1084 TS files / ~298.1k lines (fixtures and helpers included), of which 938 test files are executed (914 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 158 docs incl. **129 ADRs** (index test-enforced) | — |
+| `docs/` | 159 docs incl. **130 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -712,7 +712,24 @@ security-hunter). Key mechanics:
   turns records into a review's prior Findings: a `deferred`/`dismissed` advisory is omitted from a
   fresh review's priors exactly while its anchor equals the anchor of the bytes now reviewed, so an
   edited file puts the advisory back in front of reviewers. Approval is refused, naming each advisory,
-  while any advisory the pending decision request issues has no standing disposition.
+  while any advisory the pending decision request issues has no closing decision (see the ADR-0131 bullet below).
+- **Typed advisory decisions (ADR-0131, #330 A1/A6/A7/D7, #249, #319).** Version 2 of the record
+  types every reference: `advisory` is a Task Finding or a spec-check HIGH claim, a deferral's `target`
+  is a pending Task of a later Wave or `after-run` (resolved under the lock; prose and phantom Tasks are
+  refused), and the anchor of a Task Finding is its line and two lines either side when that window is
+  unique in its file (else the whole file), held while the window appears anywhere in its file; a legacy
+  claim defers only `after-run`. `waveAdvisories` is the one derivation the decision request, the
+  operation, approval and the counts read: own advisories, then deferrals routed to the Wave's Tasks,
+  then the Wave's spec-check HIGH lines. `openAdvisories` is the closure rule approval refuses on:
+  undecided, `fixed` but still active, a version 1 deferral, or a routed deferral not yet decided again in
+  this Wave. A routed deferral reaches its target Task's brief (`{deferred_advisories}`, with its own
+  `fixed` advisories) and every reviewer packet of that Task (`core/decided-advisories-section.ts`, bound
+  to the records the Review Run was installed with by `dispositions_seen`). A new Finding with the same
+  Task, file and claim inherits a standing decision. `withdraw-task` refuses a targeted Task, and
+  `complete-orchestration` exports leftover deferrals beside the archive. Spec-check capture requires
+  `SPEC_CHECK_MEDIUM_COUNT` and refuses an Agent `CRITICAL:` line that names no Requirement id the
+  settled floor recorded. A security deferral carries a closed `--cause`; `publish` refuses a run whose
+  deferred unit names none, instead of inferring one.
 - **Succession carry (ADR-0091, #225, Cause 5).** A fresh Wave Gate start after an abandon (or a
   completed-Wave reopen) succeeds the Wave's latest retired run and carries every reviewed Task whose
   accepted review still judges its unchanged subject. The subject is bound by a **Subject Digest**
@@ -1185,8 +1202,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **936 executed test files / ~297.5k lines** — 912 under `engine/tests/` (1080 TS files there
-  including fixtures and helpers; core 369 test files, handlers 209, pi 58,
+- **938 executed test files / ~298.1k lines** — 914 under `engine/tests/` (1084 TS files there
+  including fixtures and helpers; core 371 test files, handlers 209, pi 58,
   linter 47, orchestration 41, utils 35, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1195,7 +1212,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (129 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (130 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

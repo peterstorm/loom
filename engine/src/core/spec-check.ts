@@ -25,6 +25,7 @@ export interface ParsedSpecCheckOutput {
   readonly medium: readonly string[];
   readonly criticalCount: number | null;
   readonly highCount: number | null;
+  readonly mediumCount: number | null;
   readonly verdict: SpecCheckVerdict | null;
   readonly wave: number | null;
   readonly duplicateMarkers: readonly string[];
@@ -102,6 +103,7 @@ export function parseSpecCheckOutput(output: string): ParsedSpecCheckOutput {
 
   const criticalCount = scalarMarker(searchBlock, "SPEC_CHECK_CRITICAL_COUNT", /^SPEC_CHECK_CRITICAL_COUNT:\s*(\d+)\s*$/gm);
   const highCount = scalarMarker(searchBlock, "SPEC_CHECK_HIGH_COUNT", /^SPEC_CHECK_HIGH_COUNT:\s*(\d+)\s*$/gm);
+  const mediumCount = scalarMarker(searchBlock, "SPEC_CHECK_MEDIUM_COUNT", /^SPEC_CHECK_MEDIUM_COUNT:\s*(\d+)\s*$/gm);
   // Verdicts are terminal but contradiction-sensitive: counts/findings after
   // the first verdict remain trailing prose, while another complete verdict
   // anywhere in this final Wave footer invalidates the whole footer.
@@ -112,6 +114,7 @@ export function parseSpecCheckOutput(output: string): ParsedSpecCheckOutput {
     marker.matches.length === 1 ? (marker.matches[0]?.[1] ?? null) : null;
   const criticalCountValue = uniqueValue(criticalCount);
   const highCountValue = uniqueValue(highCount);
+  const mediumCountValue = uniqueValue(mediumCount);
   const verdictValue = uniqueValue(verdict);
   const waveValue = uniqueValue(wave);
   const overrideText = uniqueValue(override)?.trim() ?? "";
@@ -121,10 +124,11 @@ export function parseSpecCheckOutput(output: string): ParsedSpecCheckOutput {
     medium,
     criticalCount: criticalCountValue === null ? null : Number(criticalCountValue),
     highCount: highCountValue === null ? null : Number(highCountValue),
+    mediumCount: mediumCountValue === null ? null : Number(mediumCountValue),
     verdict: verdictValue === null ? null : parseSpecCheckVerdict(verdictValue),
     wave: waveValue === null ? null : Number(waveValue),
     duplicateMarkers: Object.freeze(
-      [criticalCount, highCount, verdict, wave, override]
+      [criticalCount, highCount, mediumCount, verdict, wave, override]
         .filter((marker) => marker.matches.length > 1)
         .map(({ name }) => name),
     ),
@@ -289,6 +293,12 @@ export function capturedSpecCheck(input: CapturedSpecCheckInput): CapturedSpecCh
   );
 }
 
+/** Whether a CRITICAL line begins with an id among `requirementIds`, the Spec Index the Wave was prepared over. */
+function namesRequirement(line: string, requirementIds: readonly string[]): boolean {
+  const id = /^((?:FR|AS|OOS)-\d+)\b/.exec(line)?.[1];
+  return id !== undefined && requirementIds.includes(id);
+}
+
 const evidenceFailure = (
   wave: number,
   runAt: string,
@@ -350,6 +360,9 @@ export function reconcileSpecCheck(
   if (parsed.highCount === null) {
     return evidenceFailure(wave, runAt, "SPEC_CHECK_HIGH_COUNT marker not found - re-run /wave-gate", "transcript");
   }
+  if (parsed.mediumCount === null) {
+    return evidenceFailure(wave, runAt, "SPEC_CHECK_MEDIUM_COUNT marker not found - re-run /wave-gate", "transcript");
+  }
   if (parsed.verdict === null) {
     return evidenceFailure(wave, runAt, "SPEC_CHECK_VERDICT marker not found - re-run /wave-gate", "transcript");
   }
@@ -367,6 +380,14 @@ export function reconcileSpecCheck(
       wave,
       runAt,
       `SPEC_CHECK_HIGH_COUNT (${highCount}) does not match HIGH: findings (${parsed.high.length}); counts must match the findings - re-run /wave-gate`,
+      "transcript",
+    );
+  }
+  if (parsed.mediumCount !== parsed.medium.length) {
+    return evidenceFailure(
+      wave,
+      runAt,
+      `SPEC_CHECK_MEDIUM_COUNT (${parsed.mediumCount}) does not match MEDIUM: findings (${parsed.medium.length}); counts must match the findings - re-run /wave-gate`,
       "transcript",
     );
   }
@@ -419,6 +440,21 @@ export function reconcileSpecCheck(
         runAt,
         `spec-check omitted ${omitted.length} engine-settled CRITICAL finding(s): ${omitted.join("; ")} - re-run /wave-gate`,
         "settled-floor",
+      );
+    }
+    // The Agent's own CRITICAL lines, the ones the floor did not settle, each
+    // name the Requirement they are about (ADR-0131).
+    const requirementIds = floorAuthority.requirementIds;
+    const untyped = requirementIds === undefined
+      ? []
+      : remaining.filter((line) => !namesRequirement(line, requirementIds));
+    if (untyped.length > 0) {
+      return evidenceFailure(
+        wave,
+        runAt,
+        `spec-check CRITICAL line(s) name no Requirement of the Spec Index: ${untyped.join("; ")}; ` +
+        "begin each CRITICAL line the projection did not settle with the FR-, AS- or OOS- id it is about - re-run /wave-gate",
+        "transcript",
       );
     }
   }

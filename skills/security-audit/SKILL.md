@@ -163,7 +163,8 @@ Read it before the first operation. This is only the order.
    spawn one hunter with the owner id `assign` printed, and `submit` the JSON it
    returns. A hunter cannot compute the nonce its sandbox receipt is bound to;
    the parent runs `nonce` and puts the output in the brief, unchanged.
-4. Continue in the order Phases gives: critic and `merge-critic`, `defer`,
+4. Continue in the order Phases gives: critic and `merge-critic`, `defer`
+   (`--cause` one of the closed budget tokens, `--reason` the prose),
    `status` and the verification run it prints, `verify --from`, `findings`,
    `publish`, `disposition`, and `status` once more.
 

@@ -54,7 +54,7 @@ import { deriveWaveCompletionSuiteReadiness } from "./wave-completion-suite-read
 import { parseManifestedTaskGraph, type ManifestedTaskGraph } from "./manifested-task-graph";
 import {
   completionEligibility,
-  deriveFindingCounts,
+  deriveWaveFindingCounts,
   deriveTestReadiness,
   failedProofs,
   nonEmptyReasons,
@@ -669,7 +669,7 @@ export function deriveWaveReadiness(
   const decision = evaluateWaveGate(manifestedGraph, wave, deps);
   const reviews = reviewFacts(graph);
   const tests = deriveTestReadiness(graph, wave);
-  const findings = deriveFindingCounts(graph.tasks.filter((task) => task.wave === wave));
+  const findings = deriveWaveFindingCounts(graph, wave);
   const panel = panelNeed(graph, wave);
   const eligibility = completionEligibility(decision);
   const facts: CanonicalStatusFacts = canonicalRecord({

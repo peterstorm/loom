@@ -26,6 +26,7 @@ const PASSING_SPEC_CHECK_FOOTER = [
   "SPEC_CHECK_WAVE: 1",
   "SPEC_CHECK_CRITICAL_COUNT: 0",
   "SPEC_CHECK_HIGH_COUNT: 0",
+  "SPEC_CHECK_MEDIUM_COUNT: 0",
   "SPEC_CHECK_VERDICT: PASSED",
 ].join("\n");
 // A Pi parent's spawn batches pass the route gate (ADR-0023), which reads the
@@ -899,10 +900,12 @@ function issuedAdvisoryNames(runDir: string, suspended: AwaitUser): readonly str
 }
 
 /**
- * Approval is refused, naming every advisory, until each has a disposition
- * (ADR-0090); the refused approval records nothing, so the same request is
- * still pending. Every advisory is then disposed through the real
- * `disposition` operation, and repeating the request appends nothing.
+ * Approval is refused, naming every advisory, until each has a closing
+ * disposition (ADR-0090, ADR-0131); the refused approval records nothing, so
+ * the same request is still pending. A `fixed` decision closes nothing while
+ * the advisory is still active. Every advisory is then deferred past the run
+ * or dismissed through the real `disposition` operation, and repeating the
+ * request appends nothing.
  */
 function disposeEveryAdvisory(cwd: string, runsRoot: string, runDir: string, suspended: AwaitUser): void {
   const decide = ["decide", "--runs-root", runsRoot, "--run", runDir, "--request", suspended.request.requestId];
@@ -913,12 +916,20 @@ function disposeEveryAdvisory(cwd: string, runsRoot: string, runDir: string, sus
   const pending = asAwaitUser(run(cwd, ["resume", "--runs-root", runsRoot, "--run", runDir]), "Wave Gate refused-approval replay");
   check(pending.request.requestId === suspended.request.requestId, "a refused approval changed the pending advisory request");
 
-  const decisions = ["dismissed", "deferred", "fixed"] as const;
+  const fixing = JSON.stringify({ dispositions: names.map((finding) => ({
+    finding, decision: "fixed", reason: "Scripted smoke intent to fix the fixture advisory.",
+  })) });
+  record(run(cwd, ["disposition"], fixing), "fixed advisory disposition");
+  const stillOpen = runFailure(cwd, decide, JSON.stringify({ kind: "approve" }));
+  check(names.every((name) => stillOpen.stderr.includes(`${name}: recorded fixed but still active`)),
+    `Wave Gate approved advisories recorded fixed but still active: ${stillOpen.stderr}`);
+
+  const decisions = ["dismissed", "deferred"] as const;
   const stdin = JSON.stringify({ dispositions: names.map((finding, index) => ({
     finding,
     decision: decisions[index % decisions.length],
     reason: "Scripted smoke decision over the fixture advisory.",
-    ...(decisions[index % decisions.length] === "deferred" ? { target: "Wave 2" } : {}),
+    ...(decisions[index % decisions.length] === "deferred" ? { target: "after-run" } : {}),
   })) });
   const recorded = record(run(cwd, ["disposition"], stdin), "advisory disposition");
   check(recorded.kind === "advisory-dispositions-recorded" && Array.isArray(recorded.recorded) &&

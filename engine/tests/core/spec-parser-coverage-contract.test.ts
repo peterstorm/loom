@@ -42,6 +42,7 @@ const zeroCriticalReport = parseSpecCheckOutput([
   "SPEC_CHECK_WAVE: 1",
   "SPEC_CHECK_CRITICAL_COUNT: 0",
   "SPEC_CHECK_HIGH_COUNT: 0",
+  "SPEC_CHECK_MEDIUM_COUNT: 0",
   "SPEC_CHECK_VERDICT: PASSED",
 ].join("\n"));
 
@@ -65,7 +66,10 @@ describe("Spec parser to Requirement Coverage settlement contract", () => {
     const coverage = projectRequirementCoverage(availability, tasks);
     expect(coverage).toMatchObject({ kind: "projected", unclaimed: [], unclaimedScenarios: [] });
     const floor = settledFloorOf(coverage);
-    expect(floor).toEqual({ kind: "settled", count: 0, criticalFindings: [] });
+    expect(floor).toEqual({
+      kind: "settled", count: 0, criticalFindings: [],
+      requirementIds: [...parsed.value.frs, ...parsed.value.scenarios, ...parsed.value.oos].map(({ id }) => id),
+    });
     expect(reconcileSpecCheck(zeroCriticalReport, 1, "now", floor).kind).toBe("captured");
   });
 

@@ -212,7 +212,6 @@ import {
 } from "./programs";
 import { advisoryDecisionApproved, waveAdvisoryApprovalRefusal, waveGateDecisionMismatch } from "../../core/wave-gate-membership";
 import { advisoryDispositionOperation } from "./advisory-disposition";
-import { advisoryDecisionTasks } from "../../core/advisory-disposition";
 import { parseUserDecision } from "../../core/user-decision";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
 import { parseOrchestrationOperation, type OrchestrationOperation } from "./orchestration-operations";
@@ -576,7 +575,7 @@ async function observedAdvisoryApprovalFromParsed(
   if (findingCounts.kind !== "known" || findingCounts.value.advisory === 0) {
     return Object.freeze({ kind: "not-approved" });
   }
-  const decisionId = waveAdvisoryDecisionRequestId(observation.runId, advisoryDecisionTasks(readiness.value.graph, readiness.value.wave));
+  const decisionId = waveAdvisoryDecisionRequestId(observation.runId, readiness.value.graph, readiness.value.wave);
   try {
     const approved = advisoryDecisionApproved(await opened.value.readEvents(), decisionId);
     return Object.freeze({ kind: approved ? "approved" : "not-approved" });

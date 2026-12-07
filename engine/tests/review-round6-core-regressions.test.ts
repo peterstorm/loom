@@ -12,6 +12,7 @@ const passedSpecFooter = [
   "SPEC_CHECK_WAVE: 1",
   "SPEC_CHECK_CRITICAL_COUNT: 0",
   "SPEC_CHECK_HIGH_COUNT: 0",
+  "SPEC_CHECK_MEDIUM_COUNT: 0",
   "SPEC_CHECK_VERDICT: PASSED",
 ].join("\n");
 
@@ -25,8 +26,8 @@ const addedTypeScriptLine = (line: string): string => [
 
 describe("round-six evidence authority regressions", () => {
   it.each([
-    ["omitted", ["SPEC_CHECK_WAVE: 2", "SPEC_CHECK_HIGH_COUNT: 0", "SPEC_CHECK_VERDICT: PASSED"]],
-    ["malformed", ["SPEC_CHECK_WAVE: 2", "SPEC_CHECK_CRITICAL_COUNT: nope", "SPEC_CHECK_HIGH_COUNT: 0", "SPEC_CHECK_VERDICT: PASSED"]],
+    ["omitted", ["SPEC_CHECK_WAVE: 2", "SPEC_CHECK_HIGH_COUNT: 0", "SPEC_CHECK_MEDIUM_COUNT: 0", "SPEC_CHECK_VERDICT: PASSED"]],
+    ["malformed", ["SPEC_CHECK_WAVE: 2", "SPEC_CHECK_CRITICAL_COUNT: nope", "SPEC_CHECK_HIGH_COUNT: 0", "SPEC_CHECK_MEDIUM_COUNT: 0", "SPEC_CHECK_VERDICT: PASSED"]],
   ])("does not borrow an earlier spec-check count when the final footer is %s", (_label, finalFooter) => {
     const parsed = parseSpecCheckOutput(`${passedSpecFooter}\n${finalFooter.join("\n")}`);
     const resolution = reconcileSpecCheck(parsed, 2, "2026-08-31T00:00:00.000Z", UNAVAILABLE_FLOOR);
@@ -44,6 +45,7 @@ describe("round-six evidence authority regressions", () => {
       "SPEC_CHECK_WAVE: 2",
       "I omitted SPEC_CHECK_CRITICAL_COUNT: 0 from the footer.",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
     const resolution = reconcileSpecCheck(parsed, 2, "2026-08-31T00:00:00.000Z", UNAVAILABLE_FLOOR);

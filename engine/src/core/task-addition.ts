@@ -26,6 +26,7 @@
  * Pure: the shell supplies the locked graph and proves quiescence.
  */
 
+import { deferralsTargeting } from "./advisory-disposition";
 import { isFlagToken } from "./cli-flag-token";
 import { coupledSetGaps, describeCoupledSetGap } from "./coupled-file-sets";
 import { isDistillTask } from "./distill-task";
@@ -43,7 +44,7 @@ import { serializeVerificationPolicy, type VerificationPolicy } from "./verifica
 import { newWaveGate, reconcileWaveBlock } from "./wave-gate-model";
 import { retireUnownedWaveReviewAuthority } from "./wave-gate-registration";
 import { parsePlanEditReason, taskAddedEdit, taskWithdrawnEdit } from "./wave-plan-edit";
-import type { ForwardFixWithdrawal, Task, TaskAddedEdit, TaskGraph, TaskWithdrawnEdit } from "../types";
+import type { ForwardFixAudit, ForwardFixWithdrawal, Task, TaskAddedEdit, TaskGraph, TaskWithdrawnEdit } from "../types";
 
 /** The implementation agents an added Task may be dispatched to. */
 export const ADDED_TASK_AGENTS = Object.freeze(["code-implementer-agent", "frontend-agent", "security-agent"] as const);
@@ -465,6 +466,8 @@ export type WithdrawTaskRefusal = Refusal<
   | "not-an-added-task"
   /** The Task was already dispatched, so it has evidence to settle instead. */
   | "already-dispatched"
+  /** A standing deferral names the Task as its target (ADR-0131): withdrawing it would strand the deferral. */
+  | "deferral-target"
   /** The request breaks an invariant its parser proves (a request built by hand): refused, never thrown. */
   | "invalid-request"
 >;
@@ -519,6 +522,33 @@ function rosterWithout(tasks: readonly Task[], taskId: string): Readonly<{ tasks
   return freeze({ tasks: Object.freeze(remaining), released: Object.freeze(released) });
 }
 
+/** How a withdrawable Task was appended: by an `add-task` edit, or as a live legacy Forward Fix's fix Task. */
+type WithdrawableOrigin = Readonly<{ added: boolean; audit: ForwardFixAudit | undefined }>;
+
+/**
+ * The Task's own withdrawal preconditions: it was appended to the active Wave
+ * after population, was never dispatched, and no standing deferral targets it
+ * (ADR-0131), since withdrawing a target would strand the deferral.
+ */
+function withdrawableOrigin(graph: TaskGraph, taskId: string, wave: number): DomainResult<WithdrawableOrigin, WithdrawTaskRefusal> {
+  const added = (graph.wave_plan_edits ?? []).some((edit) => edit.kind === "task-added" && edit.taskId === taskId);
+  const audit = (graph.forward_fix_history ?? []).find(({ fixTaskId }) => fixTaskId === taskId);
+  const task = graph.tasks.find(({ id }) => id === taskId);
+  if ((!added && audit === undefined) || task === undefined || task.wave !== wave) {
+    return refuse("not-an-added-task", `${taskId} is not a Task appended to the active Wave ${wave} after population ` +
+      "(by add-task, or by the retired Forward Fix)");
+  }
+  if (!isUntouchedJoinedTask(task)) {
+    return refuse("already-dispatched", `${taskId} was already dispatched; let it settle, or reopen it, instead of withdrawing it`);
+  }
+  const deferred = deferralsTargeting(graph, taskId);
+  if (deferred.length > 0) {
+    return refuse("deferral-target", `${taskId} is the target of standing deferrals (${deferred.join(", ")}); ` +
+      "record each again, deferred to another pending Task of a later Wave or after-run, or dismissed, then withdraw it");
+  }
+  return okWith(freeze({ added, audit }));
+}
+
 /**
  * Withdraw a Task appended to the active Wave after population and never
  * dispatched, or refuse with the exact precondition that failed. The Task is
@@ -534,16 +564,9 @@ export function withdrawTask(graph: TaskGraph, request: WithdrawTaskRequest): Do
   const open = openWave(graph, "withdrawing a Task");
   if (!open.ok) return open;
   const { wave, abandonedRunId } = open.value;
-  const added = (graph.wave_plan_edits ?? []).some((edit) => edit.kind === "task-added" && edit.taskId === request.taskId);
-  const audit = (graph.forward_fix_history ?? []).find(({ fixTaskId }) => fixTaskId === request.taskId);
-  const task = graph.tasks.find(({ id }) => id === request.taskId);
-  if ((!added && audit === undefined) || task === undefined || task.wave !== wave) {
-    return refuse("not-an-added-task", `${request.taskId} is not a Task appended to the active Wave ${wave} after population ` +
-      "(by add-task, or by the retired Forward Fix)");
-  }
-  if (!isUntouchedJoinedTask(task)) {
-    return refuse("already-dispatched", `${request.taskId} was already dispatched; let it settle, or reopen it, instead of withdrawing it`);
-  }
+  const origin = withdrawableOrigin(graph, request.taskId, wave);
+  if (!origin.ok) return origin;
+  const { added, audit } = origin.value;
   const retired = retireUnownedWaveReviewAuthority(graph, wave, abandonedRunId);
   const { tasks, released: dropped } = rosterWithout(retired.tasks, request.taskId);
   const gates = resetWaveGates(retired, wave, tasks);

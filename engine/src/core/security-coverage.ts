@@ -286,7 +286,13 @@ const coverageUnitSchema = z
       unitVariant({ ...unhunted("planned"), unresolved: keptEmpty("planned") }),
       unitVariant({ ...unhunted("not_applicable"), unresolved: unresolvedFacts("not_applicable") }),
       unitVariant({ ...unhunted("out_of_scope"), unresolved: unresolvedFacts("out_of_scope") }),
-      unitVariant({ ...unhunted("deferred"), unresolved: unresolvedFacts("deferred") }),
+      unitVariant({
+        ...unhunted("deferred"),
+        unresolved: unresolvedFacts("deferred"),
+        // Which closed incomplete-reason token stopped this unit (ADR-0131).
+        // Optional only for ledgers written before causes were typed.
+        deferral_cause: z.enum(SECURITY_INCOMPLETE_REASONS, expecting(`expected one of ${SECURITY_INCOMPLETE_REASONS.join(", ")}`)).optional(),
+      }),
       unitVariant({
         status: z.literal("in_progress"),
         agent_id: owner("in_progress"),
@@ -1084,23 +1090,27 @@ function resolveLeads(
   return success({ ledger: next, resolved });
 }
 
-/** One planned unit deferred: unassigned, with the reason as its one
- *  unresolved fact, parsed as the unit it claims to be like every other
- *  rebuilt unit. */
-const asDeferred = (ledger: CoverageLedger, unit: PlannedUnit, reason: string): DomainResult<CoverageUnit, readonly CoverageViolation[]> =>
-  rebuiltUnit(ledger, { ...unit, status: "deferred", unresolved: [reason] }, unit.coverage_id);
+/** Why a unit was deferred: one closed incomplete-reason token (ADR-0131) and the operator's prose. */
+export type DeferralCause = Readonly<{ cause: SecurityIncompleteReason; reason: string }>;
+
+/** One planned unit deferred: unassigned, with its typed cause and the prose
+ *  as its one unresolved fact, parsed as the unit it claims to be like every
+ *  other rebuilt unit. */
+const asDeferred = (ledger: CoverageLedger, unit: PlannedUnit, { cause, reason }: DeferralCause): DomainResult<CoverageUnit, readonly CoverageViolation[]> =>
+  rebuiltUnit(ledger, { ...unit, status: "deferred", unresolved: [reason], deferral_cause: cause }, unit.coverage_id);
 
 const deferralReasonRefused = (): CoverageError => invalid([wireViolation("reason", "a deferred unit requires a visible reason")]);
 
-/** Units a budget could not reach become explicitly `deferred`. The reason is
- *  mandatory: a deferred unit without one is a silent gap wearing a label.
+/** Units a budget could not reach become explicitly `deferred`. The cause and
+ *  the reason are mandatory: a deferred unit without them is a silent gap
+ *  wearing a label.
  *  Returns a `DomainResult` like every other transition, so a blank `--reason`
  *  is a refusal the caller can render rather than an escaped `TypeError`. */
 export function deferPlannedUnits(
   ledger: CoverageLedger,
-  reason: string,
+  deferral: DeferralCause,
 ): DomainResult<CoverageLedger, CoverageError> {
-  if (!isVisibleText(reason)) return failure(deferralReasonRefused());
+  if (!isVisibleText(deferral.reason)) return failure(deferralReasonRefused());
   const deferred: CoverageUnit[] = [];
   const violations: CoverageViolation[] = [];
   for (const unit of ledger) {
@@ -1108,7 +1118,7 @@ export function deferPlannedUnits(
       deferred.push(unit);
       continue;
     }
-    const rebuilt = asDeferred(ledger, unit, reason);
+    const rebuilt = asDeferred(ledger, unit, deferral);
     if (rebuilt.ok) deferred.push(rebuilt.value);
     else violations.push(...rebuilt.error);
   }
@@ -1122,23 +1132,31 @@ export type DeferralError =
 
 /**
  * Defer ONE unit — the case where a hunter reports a surface it could not reach.
- * Same rule as the bulk path: the reason lands in `unresolved`, so neither the
- * report nor a later run has to guess why the unit was never covered.
+ * Same rule as the bulk path: the cause is stored as `deferral_cause` and the
+ * reason lands in `unresolved`, so neither the report nor a later run has to
+ * guess why the unit was never covered.
  *
  * Only a `planned` unit may be deferred. Deferring an in-flight unit would erase
  * the owner's live attempt without archiving it, and deferring a settled one
- * would rewrite a record that already has a disposition.
+ * would rewrite a record that already has a disposition. The one exception is a
+ * deferred unit that names no cause (a ledger written before causes were
+ * typed, ADR-0131): deferring it again records its cause and reason.
  */
 export function deferUnit(
   ledger: CoverageLedger,
   coverageId: string,
-  reason: string,
+  deferral: DeferralCause,
 ): DomainResult<CoverageLedger, DeferralError> {
-  if (!isVisibleText(reason)) return failure(deferralReasonRefused());
+  if (!isVisibleText(deferral.reason)) return failure(deferralReasonRefused());
   const unit = ledger.find((candidate) => candidate.coverage_id === coverageId);
   if (unit === undefined) return failure({ kind: "unknown-coverage-id" as const, coverageId });
+  if (unit.status === "deferred" && deferralCauseOf(unit) === null) {
+    const { deferral_cause: _absent, ...uncaused } = unit;
+    const recaused = asDeferred(ledger, { ...uncaused, status: "planned", unresolved: [] }, deferral);
+    return recaused.ok ? success(replaceUnit(ledger, recaused.value)) : failure(invalid(recaused.error));
+  }
   if (unit.status !== "planned") return failure({ kind: "unit-not-planned" as const, coverageId, status: unit.status });
-  const deferred = asDeferred(ledger, unit, reason);
+  const deferred = asDeferred(ledger, unit, deferral);
   return deferred.ok ? success(replaceUnit(ledger, deferred.value)) : failure(invalid(deferred.error));
 }
 
@@ -1183,17 +1201,21 @@ export type RunStatusProjection = Readonly<{
   incompleteReason: SecurityIncompleteReason | null;
 }>;
 
-/** Where an incomplete run's reason token came from: a deferred unit RECORDED
- *  it, or no deferred unit named an upstream token and the run reports the
- *  class a deferral belongs to — `inferred`, so the report says so rather than
- *  attributing a cause the ledger never wrote. */
-export type IncompleteReasonSource = "recorded" | "inferred";
+/** The cause a deferred unit recorded: its typed `deferral_cause`, or, on a
+ *  ledger written before causes were typed, the first upstream token among
+ *  its reasons. Null when it recorded neither. */
+const deferralCauseOf = (unit: CoverageUnit): SecurityIncompleteReason | null => {
+  if (unit.status !== "deferred") return null;
+  return unit.deferral_cause ??
+    unit.unresolved.find((reason): reason is SecurityIncompleteReason => isOneOf(SECURITY_INCOMPLETE_REASONS, reason)) ??
+    null;
+};
 
-/** The upstream token a deferred unit recorded as its reason, if any. */
-const recordedIncompleteReason = (ledger: CoverageLedger): SecurityIncompleteReason | undefined =>
-  ledger
-    .flatMap((unit): readonly string[] => (unit.status === "deferred" ? unit.unresolved : []))
-    .find((reason): reason is SecurityIncompleteReason => isOneOf(SECURITY_INCOMPLETE_REASONS, reason));
+/** The deferred units that name no cause (ADR-0131): only a ledger written
+ *  before causes were typed can hold one. `publish` refuses while any exists. */
+export function unattributedDeferrals(ledger: CoverageLedger): readonly string[] {
+  return ledger.filter((unit) => unit.status === "deferred" && deferralCauseOf(unit) === null).map((unit) => unit.coverage_id);
+}
 
 /**
  * A run is `in_progress` while any unit awaits a hunt, is being hunted, or
@@ -1201,24 +1223,22 @@ const recordedIncompleteReason = (ledger: CoverageLedger): SecurityIncompleteRea
  * `complete` once every unit is settled and none is a disclosed gap; and
  * `incomplete` when settled coverage still holds deferred units.
  *
- * The reason comes from the deferred units' own recorded reason when it names an
- * upstream token; otherwise it is the class a deferral belongs to — coverage
- * stopped before the remaining units were verified — and
- * `incompleteReasonSource` reports it as INFERRED, so the report never presents
- * it as a cause the ledger recorded. The ledger's prose stays authoritative and
- * the report prints it beside the token.
+ * An incomplete run's reason is the cause its first deferred unit recorded, in
+ * ledger order (ADR-0131). Nothing is inferred: while any deferred unit names
+ * no cause (`unattributedDeferrals`), the reason is null and `publish`
+ * refuses, naming those units.
  */
 export function runStatusOf(ledger: CoverageLedger): RunStatusProjection {
   if (!coverageSettled(ledger)) return { runStatus: "in_progress", incompleteReason: null };
   if (coverageComplete(ledger)) return { runStatus: "complete", incompleteReason: null };
-  return { runStatus: "incomplete", incompleteReason: recordedIncompleteReason(ledger) ?? "validation_budget_exhausted" };
-}
-
-/** Whether an incomplete run's reason was recorded by a deferred unit or
- *  inferred by `runStatusOf`. `null` for a run that is not incomplete. */
-export function incompleteReasonSource(ledger: CoverageLedger): IncompleteReasonSource | null {
-  if (runStatusOf(ledger).runStatus !== "incomplete") return null;
-  return recordedIncompleteReason(ledger) === undefined ? "inferred" : "recorded";
+  let first: SecurityIncompleteReason | null = null;
+  for (const unit of ledger) {
+    if (unit.status !== "deferred") continue;
+    const cause = deferralCauseOf(unit);
+    if (cause === null) return { runStatus: "incomplete", incompleteReason: null };
+    first ??= cause;
+  }
+  return { runStatus: "incomplete", incompleteReason: first };
 }
 
 /** A run may claim COMPLETE coverage only when every unit is `settled` — not

@@ -1866,7 +1866,8 @@ describe("authoritative Wave refutation, panel, and advisory contracts", () => {
     const graph = advisoryGraph();
     const material = deriveWaveAdvisoryDecisionRequest(
       graph.active_wave_gate!.runId,
-      graph.tasks,
+      graph,
+      graph.active_wave_gate!.wave,
     );
     expect(material.ok).toBe(true);
     if (!material.ok) return;

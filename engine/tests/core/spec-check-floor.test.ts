@@ -42,6 +42,7 @@ const transcript = (critical: number | readonly string[]): string => {
     ...findings.map((finding) => `CRITICAL: ${finding}`),
     `SPEC_CHECK_CRITICAL_COUNT: ${findings.length}`,
     "SPEC_CHECK_HIGH_COUNT: 0",
+    "SPEC_CHECK_MEDIUM_COUNT: 0",
     `SPEC_CHECK_VERDICT: ${findings.length === 0 ? "PASSED" : "BLOCKED"}`,
   ].join("\n");
 };
@@ -385,8 +386,8 @@ describe("settleSpecCheck aggregate command", () => {
 
 describe("transcript authority invariants", () => {
   it.each([
-    ["missing", "SPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED"],
-    ["wrong", "SPEC_CHECK_WAVE: 6\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED"],
+    ["missing", "SPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED"],
+    ["wrong", "SPEC_CHECK_WAVE: 6\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED"],
   ])("rejects a %s Wave marker", (_label, raw) => {
     expect(reconcileSpecCheck(parseSpecCheckOutput(raw), 5, "now", legacySettled(0))).toMatchObject({
       kind: "evidence-failed",
@@ -403,6 +404,7 @@ describe("transcript authority invariants", () => {
       ...(count === 0 ? [] : ["CRITICAL: finding"]),
       `SPEC_CHECK_CRITICAL_COUNT: ${count}`,
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       `SPEC_CHECK_VERDICT: ${verdict}`,
     ].join("\n"));
     expect(reconcileSpecCheck(parsed, 5, "now", legacySettled(0))).toMatchObject({
@@ -480,5 +482,46 @@ describe("transcript authority invariants", () => {
     { kind: "unprojected", reason: "missing", forged: true },
   ])("refuses ambiguous or surplus persisted floor fields: %j", (floor) => {
     expect(parseSettledFloor(floor)).toBeNull();
+  });
+});
+
+describe("an Agent's own CRITICAL line names a Requirement of the batch's Spec Index (ADR-0131, A7)", () => {
+  const IDS = ["FR-001", "FR-002", "AS-001", "OOS-001"] as const;
+  const typed = (criticalFindings: readonly string[], requirementIds: readonly string[] = IDS): SettledFloor => {
+    const parsed = parseSettledFloor({ kind: "settled", count: criticalFindings.length, criticalFindings, requirementIds });
+    if (parsed === null) throw new Error("fixture typed floor must parse");
+    return parsed;
+  };
+  const settle = (lines: readonly string[], floor: SettledFloor) =>
+    reconcileSpecCheck(parseSpecCheckOutput(transcript(lines)), 5, "now", floor);
+
+  it("captures settled lines verbatim and Agent lines that begin with a known FR, AS or OOS id", () => {
+    const floor = typed(["FR-009 has no completion claimant"]);
+    for (const own of ["FR-001 accepts an empty name", "AS-001 retries forever", "OOS-001: symbol indexing shipped"]) {
+      expect(settle(["FR-009 has no completion claimant", own], floor).kind).toBe("captured");
+    }
+  });
+
+  it("fails capture, naming each Agent line that names no Requirement or one the Spec Index does not define", () => {
+    const floor = typed([]);
+    for (const own of ["the cache leaks memory", "FR-777 is not met", "see FR-001", "fr-001 lower case", "FR-0012 longer id"]) {
+      const resolution = settle([own], floor);
+      expect(resolution).toMatchObject({
+        kind: "evidence-failed",
+        specCheck: { cause: "transcript", error: expect.stringContaining(`name no Requirement of the Spec Index: ${own}`) },
+      });
+    }
+  });
+
+  it("skips the check for a floor recorded before the ids were, and a legacy floor", () => {
+    expect(settle(["the cache leaks memory"], currentSettled()).kind).toBe("captured");
+    expect(settle(["the cache leaks memory"], legacySettled(0)).kind).toBe("captured");
+  });
+
+  it("round-trips the ids on the persisted floor and refuses malformed or repeated ones", () => {
+    expect(parseSettledFloor(JSON.parse(JSON.stringify(typed(["FR-009 x"]))))).toEqual(typed(["FR-009 x"]));
+    for (const requirementIds of [["FR-1", "FR-1"], ["T1"], "FR-001", [1]]) {
+      expect(parseSettledFloor({ kind: "settled", count: 0, criticalFindings: [], requirementIds })).toBeNull();
+    }
   });
 });

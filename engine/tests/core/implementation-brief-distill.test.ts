@@ -43,6 +43,7 @@ import { binding, frozenManifestWith } from "../fixtures/skeleton-builders";
 import { cleanupSkeletonRepos, PATHS, skeletonRepo } from "../fixtures/skeleton-repo";
 import { distillTaskFixture, graphFixture, taskFixture, type TaskFixtureInput } from "../fixtures/task-lifecycle";
 import { mutationManifest } from "../fixtures/task-mutation";
+import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 
 const TEMPLATE = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
 const RULES: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
@@ -82,7 +83,7 @@ const render = (task: Task, overrides: Partial<ImplementationBriefInput> = {}): 
     contracts: [],
     repositoryRoot: "/repo",
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [],
+    operatorNotes: [], advisories: NO_TASK_ADVISORIES,
     frozenSignatures: unobservedSkeletons(graphFixture(ROSTER)),
     ...overrides,
   });

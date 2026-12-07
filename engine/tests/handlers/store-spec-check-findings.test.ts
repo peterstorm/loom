@@ -26,6 +26,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       "MEDIUM: Inconsistent error response format",
       "SPEC_CHECK_CRITICAL_COUNT: 1",
       "SPEC_CHECK_HIGH_COUNT: 1",
+      "SPEC_CHECK_MEDIUM_COUNT: 1",
       "SPEC_CHECK_VERDICT: BLOCKED",
     ].join("\n");
 
@@ -35,12 +36,13 @@ describe("parseSpecCheckOutput (pure)", () => {
     expect(result.medium).toEqual(["Inconsistent error response format"]);
     expect(result.criticalCount).toBe(1);
     expect(result.highCount).toBe(1);
+    expect(result.mediumCount).toBe(1);
     expect(result.verdict).toBe("BLOCKED");
     expect(result.wave).toBe(2);
   });
 
   it("handles zero findings", () => {
-    const output = "SPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED";
+    const output = "SPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED";
     const result = parseSpecCheckOutput(output);
     expect(result.critical).toEqual([]);
     expect(result.criticalCount).toBe(0);
@@ -73,6 +75,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       "SPEC_CHECK_WAVE: 1",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
     ].join("\n"));
 
     const resolution = reconcileSpecCheck(parsed, 1, "now", ZERO_FLOOR);
@@ -111,11 +114,31 @@ describe("parseSpecCheckOutput (pure)", () => {
     });
   });
 
+  it("fails closed on a missing or disagreeing MEDIUM count, so a dropped MEDIUM line is visible (ADR-0131)", () => {
+    const footer = (medium: readonly string[], marker: string | null) => parseSpecCheckOutput([
+      "SPEC_CHECK_WAVE: 1",
+      ...medium.map((line) => `MEDIUM: ${line}`),
+      "SPEC_CHECK_CRITICAL_COUNT: 0",
+      "SPEC_CHECK_HIGH_COUNT: 0",
+      ...(marker === null ? [] : [`SPEC_CHECK_MEDIUM_COUNT: ${marker}`]),
+      "SPEC_CHECK_VERDICT: PASSED",
+    ].join("\n"));
+    const failure = (parsed: ReturnType<typeof parseSpecCheckOutput>) => {
+      const resolution = reconcileSpecCheck(parsed, 1, "now", ZERO_FLOOR);
+      return resolution.kind === "evidence-failed" ? resolution.specCheck : null;
+    };
+    expect(failure(footer(["drift"], null))).toMatchObject({ error: "SPEC_CHECK_MEDIUM_COUNT marker not found - re-run /wave-gate", cause: "transcript" });
+    expect(failure(footer(["drift"], "2"))).toMatchObject({ error: expect.stringContaining("SPEC_CHECK_MEDIUM_COUNT (2) does not match MEDIUM: findings (1)"), cause: "transcript" });
+    expect(failure(footer(["drift", "terms"], "2"))).toBeNull();
+    expect(failure(footer([], "0"))).toBeNull();
+  });
+
   it("captures a genuinely clean report that emits every required marker", () => {
     const parsed = parseSpecCheckOutput([
       "SPEC_CHECK_WAVE: 1",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
 
@@ -132,6 +155,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_CRITICAL_COUNT: 1",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
 
@@ -150,6 +174,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       "SPEC_CHECK_WAVE: 1",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
       "SPEC_CHECK_VERDICT: BLOCKED",
     ].join("\n"));
@@ -169,6 +194,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       fc.constantFrom(
         "SPEC_CHECK_CRITICAL_COUNT",
         "SPEC_CHECK_HIGH_COUNT",
+        "SPEC_CHECK_MEDIUM_COUNT",
         "SPEC_CHECK_OVERRIDE",
         "SPEC_CHECK_VERDICT",
       ),
@@ -184,6 +210,7 @@ describe("parseSpecCheckOutput (pure)", () => {
           "SPEC_CHECK_WAVE: 1",
           "SPEC_CHECK_CRITICAL_COUNT: 0",
           "SPEC_CHECK_HIGH_COUNT: 0",
+          "SPEC_CHECK_MEDIUM_COUNT: 0",
           `${marker}: ${value(first)}`,
           `${marker}: ${value(second)}`,
           "SPEC_CHECK_VERDICT: PASSED",
@@ -205,6 +232,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       "HIGH: uncounted risk",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
 
@@ -220,6 +248,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       "SPEC_CHECK_WAVE: {wave_number}",
       "SPEC_CHECK_CRITICAL_COUNT: N",
       "SPEC_CHECK_HIGH_COUNT: N",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: {PASSED|BLOCKED}",
       "CRITICAL: {each critical finding}",
       "HIGH: {each high-severity finding}",
@@ -232,6 +261,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       "HIGH: No rate limiting on public endpoints",
       "SPEC_CHECK_CRITICAL_COUNT: 2",
       "SPEC_CHECK_HIGH_COUNT: 1",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: BLOCKED",
     ].join("\n");
 
@@ -254,6 +284,7 @@ describe("parseSpecCheckOutput (pure)", () => {
       "SPEC_CHECK_WAVE: 2",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
       "HIGH: trailing transcript prose",
       "SPEC_CHECK_OVERRIDE: unauthorised trailing override",
@@ -270,10 +301,12 @@ describe("parseSpecCheckOutput (pure)", () => {
       "SPEC_CHECK_WAVE: 1",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
       "SPEC_CHECK_WAVE: 2",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
     ].join("\n"));
 
     expect(result).toMatchObject({ criticalCount: 0, highCount: 0, verdict: null, wave: 2 });
@@ -295,7 +328,7 @@ describe("handler reads file content (not path)", () => {
       type: "assistant",
       message: {
         content: [
-          { type: "text", text: "SPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\nSPEC_CHECK_WAVE: 1" },
+          { type: "text", text: "SPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\nSPEC_CHECK_WAVE: 1" },
         ],
       },
     });
@@ -421,7 +454,7 @@ describe("handler fail-closed paths (round-10 Fix 2 + gap 20)", () => {
     const transcriptPath = join(tmpDir, "transcript.jsonl");
     writeFileSync(transcriptPath, JSON.stringify({
       type: "assistant",
-      message: { content: [{ type: "text", text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED" }] },
+      message: { content: [{ type: "text", text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED" }] },
     }));
     const session = `spec-check-authority-${process.pid}-${Date.now()}`;
     const stdin = JSON.stringify({
@@ -485,7 +518,7 @@ describe("handler fail-closed paths (round-10 Fix 2 + gap 20)", () => {
       type: "assistant",
       message: { content: [{
         type: "text",
-        text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
+        text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
       }] },
     }));
     writeFileSync(specPath, "spec after");
@@ -538,7 +571,7 @@ describe("handler fail-closed paths (round-10 Fix 2 + gap 20)", () => {
       type: "assistant",
       message: { content: [{
         type: "text",
-        text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 1\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: BLOCKED\nCRITICAL: late stale result",
+        text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 1\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: BLOCKED\nCRITICAL: late stale result",
       }] },
     }));
     const session = `spec-check-retired-modern-${process.pid}-${Date.now()}`;
@@ -575,7 +608,7 @@ describe("handler fail-closed paths (round-10 Fix 2 + gap 20)", () => {
         },
       },
       transcript: textTranscript(
-        "SPEC_CHECK_WAVE: 1\nCRITICAL: smuggled unreconciled finding\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
+        "SPEC_CHECK_WAVE: 1\nCRITICAL: smuggled unreconciled finding\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
       ),
     });
 
@@ -587,7 +620,7 @@ describe("handler fail-closed paths (round-10 Fix 2 + gap 20)", () => {
   });
 
   it("a torn final turn names its corruption on stderr while the legacy read still fails closed", async () => {
-    const report = "SPEC_CHECK_WAVE: 1\nHIGH: delivered only through the handback\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 1\nSPEC_CHECK_VERDICT: PASSED";
+    const report = "SPEC_CHECK_WAVE: 1\nHIGH: delivered only through the handback\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 1\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED";
     const { result, stderr, state } = await captureRegisteredSpecCheck({
       label: "spec-torn",
       wave: 1,
@@ -622,7 +655,7 @@ describe("handler fail-closed paths (round-10 Fix 2 + gap 20)", () => {
     const transcriptDir = join(configDir, "projects", projectSlug(projectDir), session, "subagents");
     mkdirSync(transcriptDir, { recursive: true });
     writeFileSync(join(transcriptDir, `agent-${agentId}.jsonl`), textTranscript(
-      "SPEC_CHECK_WAVE: 2\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
+      "SPEC_CHECK_WAVE: 2\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
     ));
     try {
       const { result, state } = await captureRegisteredSpecCheck({
@@ -732,6 +765,7 @@ describe("the Requirement Coverage Projection is enforced, not merely rendered",
         ...criticalLines,
         `SPEC_CHECK_CRITICAL_COUNT: ${reported}`,
         "SPEC_CHECK_HIGH_COUNT: 0",
+        "SPEC_CHECK_MEDIUM_COUNT: 0",
         `SPEC_CHECK_VERDICT: ${reported === 0 ? "PASSED" : "BLOCKED"}`,
       ].join("\n") }] },
     }));
@@ -842,6 +876,7 @@ describe("round-6: the reported party selects no Wave", () => {
         "CRITICAL: the Agent's claimed wave must not choose the veto's target",
         "SPEC_CHECK_CRITICAL_COUNT: 1",
         "SPEC_CHECK_HIGH_COUNT: 0",
+        "SPEC_CHECK_MEDIUM_COUNT: 0",
         "SPEC_CHECK_VERDICT: BLOCKED",
       ].join("\n")),
     });

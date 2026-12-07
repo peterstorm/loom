@@ -24,7 +24,7 @@
 import type { LoomCommands } from "./loom-cli-command";
 import type { SecurityRunMetadata } from "./security-audit-contract";
 import { success, type DomainResult } from "./orchestration-contract/identity";
-import { incompleteReasonSource, summarizeCoverage, unitOfFingerprint, type CoverageLedger } from "./security-coverage";
+import { summarizeCoverage, unitOfFingerprint, type CoverageLedger } from "./security-coverage";
 import {
   renderDispositionHandoff,
   securityDisposition,
@@ -96,17 +96,12 @@ const coverageTable = (ledger: CoverageLedger): string => {
   ].join("\n");
 };
 
-/** The incomplete-run notice. The token is upstream's closed vocabulary; when no
- *  deferred unit recorded one, `runStatusOf` reports the class a deferral
- *  belongs to, and the notice says that token was INFERRED — the deferrals' own
- *  recorded reasons, listed under "Deferred and out-of-scope units", stay the
- *  authority on why. */
-const incompleteNotice = (metadata: SecurityRunMetadata, ledger: CoverageLedger): string => {
+/** The incomplete-run notice. The token is upstream's closed vocabulary: the
+ *  cause the first deferred unit recorded (ADR-0131). Each deferral's own
+ *  cause and reason are listed under "Deferred and out-of-scope units". */
+const incompleteNotice = (metadata: SecurityRunMetadata): string => {
   if (metadata.runStatus !== "incomplete" || metadata.incompleteReason === null) return "";
-  const inferred = incompleteReasonSource(ledger) === "inferred"
-    ? " (inferred: no deferred unit recorded an upstream reason; each deferral's own reason is listed below)"
-    : "";
-  return `\n**Run status: incomplete — \`${metadata.incompleteReason}\`${inferred}.** This is a partial pass: deferred and out-of-scope units are listed below and are not evidence of coverage.\n`;
+  return `\n**Run status: incomplete — \`${metadata.incompleteReason}\`.** This is a partial pass: deferred and out-of-scope units are listed below and are not evidence of coverage.\n`;
 };
 
 const confirmedTable = (confirmed: readonly ConfirmedFinding[], ledger: CoverageLedger): string =>
@@ -155,11 +150,14 @@ const deferredSection = (ledger: CoverageLedger): string => {
   const deferred = ledger.filter((unit) => unit.status === "deferred" || unit.status === "out_of_scope");
   return deferred.length === 0
     ? "_No deferred or out-of-scope units._"
-    : deferred.map((unit) => `- \`${unit.coverage_id}\` (${unit.status}): ${unit.unresolved.join("; ")}`).join("\n");
+    : deferred.map((unit) => {
+        const cause = unit.status === "deferred" && unit.deferral_cause !== undefined ? `, \`${unit.deferral_cause}\`` : "";
+        return `- \`${unit.coverage_id}\` (${unit.status}${cause}): ${unit.unresolved.join("; ")}`;
+      }).join("\n");
 };
 
 /** The run's identifying header lines, ending on the incomplete-run notice. */
-const runHeader = (metadata: SecurityRunMetadata, ledger: CoverageLedger): readonly string[] => [
+const runHeader = (metadata: SecurityRunMetadata): readonly string[] => [
   `# Security audit — ${metadata.repo}`,
   "",
   `- Profile: ${metadata.profile}`,
@@ -169,7 +167,7 @@ const runHeader = (metadata: SecurityRunMetadata, ledger: CoverageLedger): reado
   `- Execution policy: ${metadata.executionPolicy}`,
   `- Prior runs read: ${metadata.priorRuns.length === 0 ? "none" : metadata.priorRuns.join(", ")}`,
   `- Selected lenses: ${metadata.selectedCompanions.join(", ") || "ATTACK-CLASSES.md"}`,
-  incompleteNotice(metadata, ledger),
+  incompleteNotice(metadata),
 ];
 
 const hardeningNotes = (hardening: readonly string[] | undefined): string =>
@@ -198,7 +196,7 @@ export function renderReport(input: ReportInput): string {
   const summary = summarizeCoverage(ledger);
 
   return [
-    ...runHeader(metadata, ledger),
+    ...runHeader(metadata),
     "## Security posture",
     "",
     `${confirmed.length} confirmed, ${needsValidation.length} needing validation, ${rejected.length} rejected. ` +

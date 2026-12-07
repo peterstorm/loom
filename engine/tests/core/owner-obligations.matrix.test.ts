@@ -109,6 +109,7 @@ import { graphFixture, manifestedGraphFixture, taskFixture } from "../fixtures/t
 import { briefOwnership, ownerObligation } from "../fixtures/owner-obligation";
 import { unobservedSkeletons } from "../fixtures/frozen-signatures";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
+import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 
 const ADMISSION: OwnerObligation = ownerObligation({
   invariant: "INV-1",
@@ -275,7 +276,7 @@ describe("INV-3 sibling rows — review-packet owner map and brief duties follow
     const rendered = renderImplementationBrief({
       template: TEMPLATE, task: value, dispatch: derivation.dispatch, verificationManifest: undefined,
       planFile: PLAN_FILE, spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules: RULES,
-      roster: [], contracts: [], repositoryRoot: "/repo", commands: loomCommandsAt("/loom"), operatorNotes: [], frozenSignatures: unobservedSkeletons(graphFixture([value])),
+      roster: [], contracts: [], repositoryRoot: "/repo", commands: loomCommandsAt("/loom"), operatorNotes: [], advisories: NO_TASK_ADVISORIES, frozenSignatures: unobservedSkeletons(graphFixture([value])),
       ownership: briefOwnership(stamp, OWNED_PLAN_MODELS.invariants, files),
     });
     if (!rendered.ok) throw new Error(rendered.error.message);

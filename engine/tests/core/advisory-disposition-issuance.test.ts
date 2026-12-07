@@ -8,7 +8,8 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { advisoryDisposition, anchorDigest } from "../../src/core/advisory-disposition";
+import { advisoryDisposition, dispositionAnchor } from "../../src/core/advisory-disposition";
+import { DECIDED_ADVISORIES_SECTION } from "../../src/core/decided-advisories-section";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
@@ -77,8 +78,8 @@ const workspaceOf = (content: string) => {
 
 /** The dismissal of T1's advisory over the bytes holding `content`. */
 const dismissedOver = (content: string) => value(advisoryDisposition({
-  wave: 1, taskId: "T1", findingId: ADVISORY.id, decision: "dismissed", reason: "false positive", target: null,
-  anchor: anchorDigest(ADVISORY.file, workspaceOf(content).artifacts),
+  wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: ADVISORY.id }, decision: "dismissed", reason: "false positive", target: null,
+  anchor: dispositionAnchor(ADVISORY, workspaceOf(content).artifacts),
 }));
 
 const graphOf = (stamps: Record<string, unknown> = {}): TaskGraph => protectedGraphFixture({
@@ -128,6 +129,26 @@ describe("issuance over advisory dispositions", () => {
     const { batch, installed } = issue(graphOf({ advisory_dispositions: [dismissedOver("v1")] }), "v2");
     expect(installed.tasks[0]!.review_run?.prior_finding_ids).toEqual([ADVISORY.id, CRITICAL.id]);
     expect(packetPriorIds(batch).every((ids) => ids.join() === `${ADVISORY.id},${CRITICAL.id}`)).toBe(true);
+  });
+
+  it("stamps the installed run with the records its packets saw, and stamps nothing when there are none (ADR-0131)", () => {
+    expect(issue(graphOf(), "v1").installed.tasks[0]!.review_run).not.toHaveProperty("dispositions_seen");
+    const records = [dismissedOver("v0"), dismissedOver("v1")];
+    expect(issue(graphOf({ advisory_dispositions: records }), "v1").installed.tasks[0]!.review_run)
+      .toMatchObject({ dispositions_seen: 2 });
+  });
+
+  it("gives every reviewer packet the decided-advisories section only when a decision concerns the Task", () => {
+    const sections = (batch: WaveRequestBatch): readonly (string | null)[] => batch.packets.flatMap((packet) => {
+      const context = readWaveReviewContext([packet], packet.digest);
+      if (context.kind !== "loaded" || context.value.task === null) return [];
+      const section = packet.fixedContext.find(({ label }) => label === DECIDED_ADVISORIES_SECTION);
+      return [section === undefined ? null : new TextDecoder().decode(Uint8Array.from(section.bytes))];
+    });
+    const decided = sections(issue(graphOf({ advisory_dispositions: [dismissedOver("v1")] }), "v1").batch);
+    expect(decided.length).toBeGreaterThan(0);
+    for (const text of decided) expect(text).toContain(`T1:${ADVISORY.id} [dismissed]`);
+    expect(sections(issue(graphOf(), "v1").batch).every((text) => text === null)).toBe(true);
   });
 
   it("keeps an installed run's issued priors on replay, so the install stays idempotent", () => {

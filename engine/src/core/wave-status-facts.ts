@@ -21,6 +21,7 @@ import type {
 import { newTestsSatisfied, testEvidenceSatisfied, type GateDecision } from "./wave-gate-checks";
 import { canonicalRecord, type NonEmpty, nonEmpty, nonEmptyOf } from "./orchestration-contract";
 import { registeredWaveGateRun, storedPriorUnassessedRestart } from "./prior-assessment-ledger";
+import { advisoryDecisionTasks, waveAdvisories } from "./advisory-disposition";
 
 export const statusReason = (kind: StatusReason["kind"], message: string, taskId: string | null = null): StatusReason =>
   canonicalRecord({ kind, message, taskId });
@@ -186,4 +187,20 @@ export function readinessReasons(
     reasons.push(statusReason("completion-eligible", `Wave ${wave} satisfies every completion prerequisite`));
   }
   return nonEmptyReasons(reasons, statusReason("wave-gate-ready", decision.verdict.kind === "pass" ? `Wave ${wave} is ready` : decision.verdict.reason));
+}
+
+/**
+ * Wave `wave`'s Finding counts as its gate decides them (ADR-0131): the
+ * critical, resolved and refuted counts of its Tasks, and as `advisory` every
+ * advisory its gate must decide (`waveAdvisories`): its Tasks' own, the
+ * deferrals routed to its Tasks, and its spec-check HIGH lines. The status
+ * facts and the Wave Gate lifecycle both read this one count, so the gate
+ * pauses on exactly the advisories its decision request issues.
+ */
+export function deriveWaveFindingCounts(
+  graph: Pick<TaskGraph, "tasks" | "advisory_dispositions" | "spec_check">,
+  wave: number,
+): FindingCounts {
+  const counts = deriveFindingCounts(advisoryDecisionTasks(graph, wave));
+  return canonicalRecord({ ...counts, advisory: waveAdvisories(graph, wave).length });
 }

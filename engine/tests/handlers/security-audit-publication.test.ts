@@ -163,7 +163,7 @@ describe("a published run is closed", () => {
   it.each([
     ["assign", ["assign", "--unit", "any", "--agent", "security-hunter-agent"], ""],
     ["submit", ["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [], findings: [aNeedsValidationFinding()] })],
-    ["defer", ["defer", "--reason", "late cut"], ""],
+    ["defer", ["defer", "--cause", "critic_budget_exhausted", "--reason", "late cut"], ""],
     ["merge-critic", ["merge-critic"], JSON.stringify({
       schemaVersion: 1, kind: "security-coverage-critic", missingUnits: [], reassignIds: [], resolvedPriorLeads: [], stop: true,
     })],

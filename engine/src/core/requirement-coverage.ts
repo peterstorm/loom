@@ -231,6 +231,9 @@ export type RequirementCoverage =
       exclusions: NonEmpty<SpecEntry<"OOS">>;
       /** The typed glossary, replacing a grep of the Appendix table. */
       glossary: NonEmpty<SpecGlossaryEntry>;
+      /** Every entry id of the Spec Index (FR, AS, OOS), in index order: the
+       * Requirements a spec-check `CRITICAL:` line may name (ADR-0131). */
+      requirementIds: readonly string[];
     }>;
 
 /**
@@ -412,6 +415,7 @@ export function projectRequirementCoverage(
     completedDrift: Object.freeze(completedDrift),
     exclusions: specIndex.index.oos,
     glossary: specIndex.index.glossary,
+    requirementIds: Object.freeze([...specIndex.index.frs, ...specIndex.index.scenarios, ...specIndex.index.oos].map(({ id }) => id)),
   });
 }
 
@@ -531,15 +535,25 @@ export type CurrentSettledFloor = Readonly<{
   kind: "settled";
   count: SettledCriticalCount;
   criticalFindings: readonly SettledCriticalFinding[];
+  /**
+   * The Spec Index ids the Wave's batch was prepared over: each `CRITICAL:` line
+   * the Agent adds must begin with one (ADR-0131). Absent on a floor recorded
+   * before typed CRITICAL lines, which checks none.
+   */
+  requirementIds?: readonly string[];
   readonly [CURRENT_SETTLED_FLOOR]: true;
 }>;
 
 /** The only constructor of a current floor: its count is the findings' length. */
-function currentSettledFloor(criticalFindings: readonly SettledCriticalFinding[]): CurrentSettledFloor {
+function currentSettledFloor(
+  criticalFindings: readonly SettledCriticalFinding[],
+  requirementIds: readonly string[] | undefined,
+): CurrentSettledFloor {
   return Object.freeze({
     kind: "settled",
     count: criticalFindings.length as SettledCriticalCount,
     criticalFindings,
+    ...(requirementIds === undefined ? {} : { requirementIds: Object.freeze([...requirementIds]) }),
   }) as CurrentSettledFloor;
 }
 
@@ -557,7 +571,7 @@ export function settledFloorOf(coverage: RequirementCoverage): SettledFloor {
   if (coverage.kind === "unavailable") {
     return unprojectedFloor(specIndexUnavailableMessage(coverage.reason));
   }
-  return currentSettledFloor(settledCriticalFindings(coverage));
+  return currentSettledFloor(settledCriticalFindings(coverage), coverage.requirementIds);
 }
 
 /** A stated absence of projection authority; blank absence reasons are illegal. */
@@ -583,6 +597,11 @@ const parseSettledCriticalFindings = (raw: unknown): readonly SettledCriticalFin
       new Set(raw).size !== raw.length) return null;
   return Object.freeze(raw.map((finding) => settledFinding(finding)));
 };
+
+const parseRequirementIds = (raw: unknown): readonly string[] | null =>
+  Array.isArray(raw) && raw.every((id) => typeof id === "string" && /^(?:FR|AS|OOS)-\d+$/.test(id)) && new Set(raw).size === raw.length
+    ? Object.freeze([...raw])
+    : null;
 
 const hasExactFields = (record: Record<string, unknown>, fields: readonly string[]): boolean => {
   const actual = Object.keys(record).sort();
@@ -828,10 +847,12 @@ const FLOOR_VARIANTS: Readonly<Record<SettledFloor["kind"], (record: Record<stri
           ? Object.freeze({ kind: "legacy-settled" as const, count })
           : null;
       }
-      if (!hasExactFields(record, ["kind", "count", "criticalFindings"])) return null;
+      const typed = Object.hasOwn(record, "requirementIds");
+      if (!hasExactFields(record, ["kind", "count", "criticalFindings", ...(typed ? ["requirementIds"] : [])])) return null;
       const criticalFindings = parseSettledCriticalFindings(record.criticalFindings);
-      return criticalFindings !== null && criticalFindings.length === count
-        ? currentSettledFloor(criticalFindings)
+      const requirementIds = typed ? parseRequirementIds(record.requirementIds) : undefined;
+      return criticalFindings !== null && criticalFindings.length === count && requirementIds !== null
+        ? currentSettledFloor(criticalFindings, requirementIds)
         : null;
     },
     "legacy-settled": (record) => {

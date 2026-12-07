@@ -53,6 +53,7 @@ import { admittedNote } from "../fixtures/operator-note";
 import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } from "../../src/core/acceptance-contract";
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 
 /** The body of one `## heading` section of a rendered brief. */
 const section = (prompt: string, heading: string): string =>
@@ -143,7 +144,7 @@ const input = (value: Task, overrides: Partial<ImplementationBriefInput> = {}): 
   contracts: [],
   repositoryRoot: "/repo",
   commands: loomCommandsAt("/loom"),
-  operatorNotes: [],
+  operatorNotes: [], advisories: NO_TASK_ADVISORIES,
   frozenSignatures: unobservedSkeletons(graphFixture(ROSTER)),
   ...overrides,
 });

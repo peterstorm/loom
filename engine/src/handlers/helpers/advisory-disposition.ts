@@ -2,14 +2,15 @@
  * `helper orchestration disposition` (ADR-0090): record the operator's
  * decision on advisories of the active Wave on the TaskGraph. A thin shell
  * over the pure `recordAdvisoryDispositions`: parse stdin, refuse while a
- * subagent is active, observe each named Task's reviewed workspace with the
- * observer Wave review issuance uses (the anchor bytes), then decide and
- * commit in one StateManager update that re-checks quiescence under the lock.
+ * subagent is active, observe the reviewed workspace of each Task whose Finding
+ * an entry anchors with the observer Wave review issuance uses (the anchor
+ * bytes), then decide and commit in one StateManager update that re-checks
+ * quiescence under the lock.
  */
 
 import { taskGraphPath } from "../../config";
-import { advisoryDecisionTasks } from "../../core/advisory-disposition";
 import {
+  dispositionWorkspaceTasks,
   parseDispositionInput,
   recordAdvisoryDispositions,
   type DispositionOutcome,
@@ -42,10 +43,7 @@ export function createAdvisoryDispositionOperation(
     let outcome: DispositionOutcome;
     try {
       const graph = manager.load();
-      const named = graph.current_wave === undefined
-        ? []
-        : advisoryDecisionTasks(graph, graph.current_wave).filter((task) => request.value.some(({ taskId }) => taskId === task.id));
-      const workspaces = observe(named);
+      const workspaces = observe(dispositionWorkspaceTasks(graph, request.value));
       outcome = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const decided = recordAdvisoryDispositions(locked, request.value, workspaces);

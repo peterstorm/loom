@@ -9,7 +9,8 @@
  * shared verifier-issuance seam issues them from the refutation plan.
  */
 
-import type { Task, WaveGateNextAction } from "../types";
+import { match } from "ts-pattern";
+import type { TaskGraph, WaveGateNextAction } from "../types";
 import { sha256Bytes, sha256Hex } from "./digest";
 import {
   awaitUserAction,
@@ -46,7 +47,7 @@ import {
   type WaveReadinessSnapshot,
 } from "./wave-gate-machine";
 import { waveReviewView } from "./wave-review-authority";
-import { advisoryDecisionTasks, waveAdvisories } from "./advisory-disposition";
+import { waveAdvisories, type WaveAdvisory } from "./advisory-disposition";
 
 export type WavePreparationError = Readonly<{
   kind: "wave-preparation-rejected";
@@ -145,20 +146,45 @@ export function waveAdvisoryDecisionActionRequest(
   }) });
 }
 
+/**
+ * The bytes one advisory's artifact carries. A Task's own advisory keeps the
+ * exact bytes ADR-0090 published (`{taskId, finding}` or `{taskId, claim}`),
+ * so a request over a Wave with no routed deferral or spec-check HIGH keeps
+ * its identity; a routed deferral names where it came from and why, and a
+ * spec-check HIGH its claim (ADR-0131).
+ */
+function advisoryArtifactBody(advisory: WaveAdvisory): unknown {
+  return match(advisory)
+    .with({ subject: { kind: "finding" } }, ({ ref, subject: { finding } }): unknown => ({ taskId: ref.taskId, finding }))
+    .with({ subject: { kind: "legacy-claim" } }, ({ ref, subject: { claim } }) => ({ taskId: ref.taskId, claim }))
+    .with({ subject: { kind: "inbound" } }, ({ subject: { inbound } }) => ({
+      deferredTo: inbound.targetTaskId,
+      deferredInWave: inbound.deferral.wave,
+      reason: inbound.deferral.reason,
+      ...(inbound.subject.kind === "finding"
+        ? { taskId: inbound.subject.taskId, finding: inbound.subject.finding }
+        : { specCheckHigh: inbound.subject.claim }),
+    }))
+    .with({ subject: { kind: "spec-check-high" } }, ({ ref }) => ({ specCheckHigh: ref.claim }))
+    .exhaustive();
+}
+
+/** What a Wave's advisory decision request is derived from (ADR-0131). */
+export type AdvisoryDecisionGraph = Pick<TaskGraph, "tasks" | "advisory_dispositions" | "spec_check">;
+
 /** One pure source for advisory bytes, references, and request identity. */
 export function deriveWaveAdvisoryDecisionRequest(
   rawRunId: string,
-  tasks: readonly Task[],
+  graph: AdvisoryDecisionGraph,
+  wave: number,
 ): DomainResult<WaveAdvisoryDecisionRequest, WavePreparationError> {
   const runId = parseOrchestrationRunId(rawRunId);
   if (!runId.ok) return preparationFailure(runId.error.message);
-  // The one advisory derivation (ADR-0090): the approval gate and the
-  // disposition operation read the same advisories this request issues.
-  const canonicalAdvisories = waveAdvisories(tasks).map(({ taskId, identity, subject }) => ({
-    identity,
-    bytes: Object.freeze([...new TextEncoder().encode(JSON.stringify(subject.kind === "finding"
-      ? { taskId, finding: subject.finding }
-      : { taskId, claim: subject.claim }))]),
+  // The one advisory derivation (ADR-0090, ADR-0131): the approval gate and
+  // the disposition operation read the same advisories this request issues.
+  const canonicalAdvisories = waveAdvisories(graph, wave).map((advisory) => ({
+    identity: advisory.identity,
+    bytes: Object.freeze([...new TextEncoder().encode(JSON.stringify(advisoryArtifactBody(advisory)))]),
   }));
   const triaged = nonEmpty(canonicalAdvisories);
   if (triaged === null) return preparationFailure("no canonical advisories require user triage");
@@ -252,7 +278,7 @@ export function deriveWaveGateDriveStep(
   if (!projected.ok) return preparationFailure(projected.error.message);
   const state = projected.value;
   if (state.kind === "awaiting-advisory-decision") {
-    const material = deriveWaveAdvisoryDecisionRequest(snapshot.registration.runId, advisoryDecisionTasks(snapshot.graph, snapshot.wave));
+    const material = deriveWaveAdvisoryDecisionRequest(snapshot.registration.runId, snapshot.graph, snapshot.wave);
     return material.ok
       ? canonicalRecord({ ok: true, value: canonicalRecord({ kind: "await-advisory-decision", material: material.value, state }) })
       : material;
@@ -276,7 +302,7 @@ export function deriveWaveAdvisoryNextAction(
   if (!isCanonicalWaveReadiness(snapshot) || state.runId !== snapshot.registration.runId) {
     return preparationFailure("advisory action requires canonical readiness for this lifecycle run");
   }
-  const request = deriveWaveAdvisoryDecisionRequest(snapshot.registration.runId, advisoryDecisionTasks(snapshot.graph, snapshot.wave));
+  const request = deriveWaveAdvisoryDecisionRequest(snapshot.registration.runId, snapshot.graph, snapshot.wave);
   if (!request.ok) return request;
   const actionRequest = waveAdvisoryDecisionActionRequest(request.value);
   if (!actionRequest.ok) return actionRequest;

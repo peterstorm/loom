@@ -135,7 +135,7 @@ describe("every writing operation refreshes the run registry (ADR-0067 D6)", () 
 
   it("a directory that holds no run is not registered", async () => {
     const run = aRun();
-    const refused = await run.invoke(["defer", "--reason", "x"]);
+    const refused = await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "x"]);
     expect(refused.ok).toBe(false);
     expect(registeredSecurityAuditRuns()).toEqual([]);
   });
@@ -148,7 +148,7 @@ describe("every writing operation refreshes the run registry (ADR-0067 D6)", () 
     mkdirSync(join(registryDir(), ".."), { recursive: true });
     writeFileSync(registryDir(), "not a directory");
 
-    const refused = await run.invoke(["defer", "--reason", "out of scope"]);
+    const refused = await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "out of scope"]);
     expect(refused.ok).toBe(false);
     expect(refused.error).toContain("defer refused");
     expect(refused.error).toContain("subagent write guard");

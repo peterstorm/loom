@@ -17,12 +17,14 @@ import {
   isolateSubagentDir,
   readClaims,
   readLedger,
+  writeArtifact,
   readPublished,
   removeRuns,
   seedFor,
   startRun,
   unitIdFor,
 } from "./security-audit-harness";
+import { SECURITY_AUDIT_RUN_FILES } from "../../src/core/audit-run-authority";
 import type { Run } from "./security-audit-run-seam";
 import { verifyWith } from "./security-verification-harness";
 
@@ -32,7 +34,7 @@ afterEach(removeRuns);
 describe("coverage settlement", () => {
   it("defers a single planned unit with a reason", async () => {
     const run = await startRun(aRun(), { units: nSeeds(2) });
-    expect((await run.invoke(["defer", "--unit", unitIdFor(1), "--reason", "budget_cut"])).error).toBeNull();
+    expect((await run.invoke(["defer", "--unit", unitIdFor(1), "--cause", "critic_budget_exhausted", "--reason", "budget_cut"])).error).toBeNull();
     const ledger = readLedger(run.out);
     expect(ledger.find((unit) => unit.coverage_id === unitIdFor(1))?.status).toBe("deferred");
     expect(ledger.find((unit) => unit.coverage_id === unitIdFor(1))?.unresolved).toContain("budget_cut");
@@ -41,14 +43,48 @@ describe("coverage settlement", () => {
 
   it("defers every planned unit when no unit is named", async () => {
     const run = await startRun(aRun(), { units: nSeeds(2) });
-    expect((await run.invoke(["defer", "--reason", "scope_narrowed"])).error).toBeNull();
+    expect((await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "scope_narrowed"])).error).toBeNull();
     expect(readLedger(run.out).every((unit) => unit.status === "deferred")).toBe(true);
+  });
+
+  it("records the closed cause beside the reason, and refuses a deferral that names none or another (ADR-0131)", async () => {
+    const run = await startRun(aRun(), { units: nSeeds(2) });
+    for (const args of [["--reason", "out of budget"], ["--cause", "ran_out_of_time", "--reason", "out of budget"]]) {
+      const refused = await run.invoke(["defer", "--unit", unitIdFor(1), ...args]);
+      expect(refused.ok).toBe(false);
+      expect(refused.error).toContain("--cause");
+    }
+    expect(readLedger(run.out).every((unit) => unit.status === "planned")).toBe(true);
+    expect((await run.invoke(["defer", "--cause", "validation_budget_exhausted", "--reason", "out of budget"])).error).toBeNull();
+    expect(readLedger(run.out)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: "deferred", deferral_cause: "validation_budget_exhausted", unresolved: ["out of budget"] }),
+    ]));
+  });
+
+  it("refuses to publish a run whose deferred unit names no cause, until defer records one", async () => {
+    const run = await startRun(aRun(), { units: nSeeds(1) });
+    expect((await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "the admin surface was unreachable"])).error).toBeNull();
+    // A ledger written before causes were typed: prose only, no cause.
+    const legacy = readLedger(run.out).map((unit) => {
+      const { deferral_cause: _cause, ...rest } = unit as typeof unit & { deferral_cause?: string };
+      return rest;
+    });
+    writeArtifact(run, SECURITY_AUDIT_RUN_FILES.ledger, `${JSON.stringify(legacy, null, 2)}\n`);
+    const refused = await run.invoke(["publish"]);
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain("1 deferred unit(s) name no cause");
+    expect(refused.error).toContain(unitIdFor(0));
+    expect((await run.invoke(["defer", "--unit", unitIdFor(0), "--cause", "critic_budget_exhausted", "--reason", "re-caused"])).error).toBeNull();
+    expect(readLedger(run.out)[0]).toMatchObject({ status: "deferred", deferral_cause: "critic_budget_exhausted" });
+    const published = await run.invoke(["publish"]);
+    expect(published.error).toBeNull();
+    expect(published.ok).toBe(true);
   });
 
   it("refuses to defer a unit that is already owned", async () => {
     const run = await startRun(aRun());
     await assignUnit(run, 0);
-    const deferred = await run.invoke(["defer", "--unit", unitIdFor(0), "--reason", "budget_cut"]);
+    const deferred = await run.invoke(["defer", "--unit", unitIdFor(0), "--cause", "critic_budget_exhausted", "--reason", "budget_cut"]);
     expect(deferred.ok).toBe(false);
     expect(deferred.error).toContain(unitIdFor(0));
   });

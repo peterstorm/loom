@@ -16,6 +16,7 @@ const REPORT = [
   "HIGH: the pilot recorded 0 observations",
   "SPEC_CHECK_CRITICAL_COUNT: 0",
   "SPEC_CHECK_HIGH_COUNT: 1",
+  "SPEC_CHECK_MEDIUM_COUNT: 0",
   "SPEC_CHECK_VERDICT: PASSED",
 ].join("\n");
 

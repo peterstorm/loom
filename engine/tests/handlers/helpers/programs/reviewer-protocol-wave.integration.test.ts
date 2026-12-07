@@ -99,7 +99,7 @@ const specText = `# Feature: Wave fixture
 |------|------------|
 | Wave evidence | Exact issued evidence |
 `;
-const specPass = "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\n";
+const specPass = "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\n";
 /** Why `OWNED_X` owes no mutation: the fixture's manifest freezes no affected runner. */
 const OWNED_X_EXEMPTION = "the fixture manifest freezes no affected runner";
 /** One owned Invariant whose owner module is the fixture Task's only file, so the Task touches its family. */
@@ -1412,7 +1412,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     // T1's is deferred over its unchanged bytes, T6's is to be fixed.
     const [t1, , , , , t6] = graph(p).tasks;
     await runCli(p, ["disposition"], JSON.stringify({ dispositions: [
-      { finding: `T1:${t1!.findings![0]!.id}`, decision: "deferred", reason: "belongs to a later Wave", target: "Wave 2" },
+      { finding: `T1:${t1!.findings![0]!.id}`, decision: "deferred", reason: "belongs to a later Wave", target: "after-run" },
       { finding: `T6:${t6!.findings![0]!.id}`, decision: "fixed", reason: "reopening T6 to fix it" },
     ] }));
     const abandoned = await cliResult(p, ["abandon", "--runs-root", p.runsRoot, "--run", "run.first", "--reason", "fix T6's advisory"]);
@@ -1537,8 +1537,17 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     const t5 = graph(p).tasks[4]!;
     expect(t5.accepted_review_authority).toMatchObject({ run_id: "run.second",
       narrowing: { from: BASE_WAVE_REVIEW_AGENTS, change: ["comment"], basis: { run_id: "run.first" } } });
-    const done = await runCli(p, ["decide", "--runs-root", p.runsRoot, "--run", "run.second", "--request", awaiting.request!.requestId],
-      JSON.stringify({ kind: "approve" }));
+    // T6's advisory was recorded fixed but T6 was never reopened, so it is still
+    // active and approval refuses it (ADR-0131) until the operator decides it again.
+    const decide = ["decide", "--runs-root", p.runsRoot, "--run", "run.second", "--request", awaiting.request!.requestId];
+    const t6Advisory = `T6:${graph(p).tasks[5]!.findings![0]!.id}`;
+    const refused = await cliResult(p, decide, JSON.stringify({ kind: "approve" }));
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain(`  - ${t6Advisory}: recorded fixed but still active`);
+    await runCli(p, ["disposition"], JSON.stringify({ dispositions: [
+      { finding: t6Advisory, decision: "dismissed", reason: "T6's fix was dropped from this Wave" },
+    ] }));
+    const done = await runCli(p, decide, JSON.stringify({ kind: "approve" }));
     expect(done.kind, JSON.stringify(done)).toBe("done");
     // The completed-protocol replay checks the narrowed roster it published, not the derived five.
     expect(await resume(p, next)).toEqual(done);

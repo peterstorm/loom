@@ -28,6 +28,7 @@ import {
   type ImplementationBriefRequest,
   type RuleDocument,
 } from "../core/implementation-brief";
+import { taskAdvisoryObligations } from "../core/advisory-disposition";
 import { dispatchHoldMessage, dispatchHoldOf } from "../core/dispatch-holds";
 import { loomCommands, type LoomPackageRoot } from "../core/loom-cli-command";
 import type { DomainResult } from "../core/orchestration-contract";
@@ -171,6 +172,7 @@ export function renderTaskImplementationBrief(
       repositoryRoot: projectRoot,
       commands: loomCommands(packageRoot),
       operatorNotes: request.operatorNotes,
+      advisories: taskAdvisoryObligations(graph, task),
       frozenSignatures: frozenSignatures.value,
     });
     return rendered.ok ? rendered : { ok: false, error: rendered.error.message };

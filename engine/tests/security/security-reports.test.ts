@@ -173,7 +173,7 @@ describe("report derivation", () => {
   });
 
   it("discloses an incomplete run instead of claiming coverage", () => {
-    const deferred = ok(deferPlannedUnits(ledger(), deferReason));
+    const deferred = ok(deferPlannedUnits(ledger(), { cause: deferReason, reason: "the budget ran out" }));
     expect(coverageSettled(deferred)).toBe(true);
     const report = reportOf({
       metadata: { ...metadata, runStatus: "incomplete", incompleteReason: deferReason },
@@ -185,16 +185,12 @@ describe("report derivation", () => {
     expect(report).toContain("deferred");
   });
 
-  it("marks an incomplete reason no deferral recorded as inferred, and a recorded one as itself", () => {
+  it("names the recorded cause, and lists each deferral's cause beside its reason (ADR-0131)", () => {
     const render = (deferred: CoverageLedger) =>
       reportOf({ metadata: { ...metadata, ...runStatusOf(deferred) }, ledger: deferred, findings: [] });
-    const prose = ok(deferPlannedUnits(planned(), "the export endpoint was unreachable from the sandbox"));
-    const inferred = render(prose);
-    expect(inferred).toContain("`validation_budget_exhausted` (inferred: no deferred unit recorded an upstream reason");
-    // The deferral's own reason stays the authority, listed beside the token.
-    expect(inferred).toContain("the export endpoint was unreachable from the sandbox");
-    const recorded = render(ok(deferPlannedUnits(planned(), deferReason)));
+    const recorded = render(ok(deferPlannedUnits(planned(), { cause: deferReason, reason: "the export endpoint was unreachable" })));
     expect(recorded).toContain(`\`${deferReason}\`.**`);
+    expect(recorded).toContain(`(deferred, \`${deferReason}\`): the export endpoint was unreachable`);
     expect(recorded).not.toContain("inferred");
   });
 
@@ -203,7 +199,7 @@ describe("report derivation", () => {
   });
 
   it("renders the positive case without inventing findings", () => {
-    const settledLedger = ok(deferPlannedUnits(ledger(), "no_remaining_work"));
+    const settledLedger = ok(deferPlannedUnits(ledger(), { cause: "validation_budget_exhausted", reason: "no_remaining_work" }));
     const report = reportOf({ metadata, ledger: settledLedger, findings: [], hardening: ["Parameterized queries are used throughout the export path."] });
     expect(report).toContain("0 confirmed, 0 needing validation, 0 rejected");
     expect(report).toContain("Parameterized queries are used throughout the export path.");

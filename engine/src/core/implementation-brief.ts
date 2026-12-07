@@ -25,6 +25,8 @@
 import type { LoomCommands } from "./loom-cli-command";
 import { AGENT_CATALOG, type LoomAgentName } from "./model-profiles";
 import { canonicalRecord, type DomainResult } from "./orchestration-contract";
+import type { TaskAdvisoryObligations } from "./advisory-disposition";
+import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
 import type { ParsedSpec } from "./parse-spec";
 import { predecessorOutputErrorMessage, predecessorOutputs, renderPredecessorOutputs } from "./predecessor-output";
 import { specIndexUnavailableMessage, type SpecIndexAvailability } from "./requirement-coverage";
@@ -119,6 +121,7 @@ const BRIEF_VARIABLES = [
   "verification_policy",
   "implementation_retry_context",
   "operator_note",
+  "deferred_advisories",
   "task_description",
   "spec_anchors_formatted",
   "spec_contributions_formatted",
@@ -170,6 +173,9 @@ export type ImplementationBriefInput = Readonly<{
   testEvidence?: EngineRunTestEvidence;
   /** The operator's notes from the dispatch marker (#119); empty for none. */
   operatorNotes: readonly OperatorNote[];
+  /** The advisories deferred to this Task and its own recorded `fixed`
+   *  (`taskAdvisoryObligations`, ADR-0131), so neither depends on a note. */
+  advisories: TaskAdvisoryObligations;
   /** What the shell observed for the Frozen Signatures section (G2 AD-13).
    *  Its graph's export-binding stamp also decides, per contract, whether the
    *  engine or the contract Task writes the contract's stubs. */
@@ -1204,6 +1210,7 @@ export function renderImplementationBrief(
     ].join("\n"),
     implementation_retry_context: dispatch.promptAppendix ?? NO_RETRY_CONTEXT,
     operator_note: bulleted(input.operatorNotes, NO_OPERATOR_NOTE),
+    deferred_advisories: renderTaskAdvisories(input.advisories),
     task_description: task.description,
     spec_anchors_formatted: anchors.value,
     spec_contributions_formatted: contributions.value,
@@ -1254,6 +1261,27 @@ export const IMPLEMENTATION_BRIEF_OPERATOR_NOTE = "LOOM_OPERATOR_NOTE";
 /** The bounds the Operator Note section keeps: guidance, not a second brief. */
 export const MAX_OPERATOR_NOTES = 8;
 export const MAX_OPERATOR_NOTE_LENGTH = 500;
+
+/** Literal substituted for `{deferred_advisories}` when no advisory is routed to the Task. */
+export const NO_DEFERRED_ADVISORIES = "None — no advisory is deferred to this Task or recorded fixed on it.";
+
+/**
+ * The `{deferred_advisories}` section (ADR-0131): each advisory an earlier
+ * Wave deferred to this Task, with where it came from and why, then each of
+ * the Task's own advisories the operator recorded `fixed`. A reviewer of this
+ * Task reads the same deferrals in its decided-advisories section.
+ */
+export function renderTaskAdvisories(advisories: TaskAdvisoryObligations): string {
+  const deferred = advisories.deferred.map(routedDeferralLine);
+  const fixed = advisories.fixed.map(({ identity, file, line, claim, reason }) =>
+    `- ${identity}, ${advisoryPlace(file, line)}: ${claim}\n  Recorded fixed: ${reason}`);
+  if (deferred.length === 0 && fixed.length === 0) return NO_DEFERRED_ADVISORIES;
+  return [
+    ...(deferred.length === 0 ? [] : ["Deferred to this Task:", ...deferred]),
+    ...(deferred.length > 0 && fixed.length > 0 ? [""] : []),
+    ...(fixed.length === 0 ? [] : ["Recorded fixed on this Task, still open until a reviewer judges it resolved:", ...fixed]),
+  ].join("\n");
+}
 
 /** Literal substituted for `{operator_note}` when the marker carries no note. */
 export const NO_OPERATOR_NOTE = "None — no operator note.";
