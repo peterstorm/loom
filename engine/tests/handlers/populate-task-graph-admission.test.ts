@@ -191,9 +191,10 @@ describe("the test that pins a declared file travels with it (loom#300)", () => 
   it("admits T43 when the pinning test is in its file_list, or in an earlier Wave's Task", async () => {
     for (const tasks of [
       [task("T43", { file_list: ["scripts/verify.sh", "scripts/__tests__/verify-shell.test.ts"] })],
+      // T43 comes first so it completes every Requirement in Wave 2; Wave 1 traces through T42's Contribution.
       [
-        task("T42", { file_list: ["scripts/__tests__/verify-shell.test.ts"] }),
         task("T43", { wave: 2, depends_on: ["T42"], file_list: ["scripts/verify.sh"] }),
+        task("T42", { file_list: ["scripts/__tests__/verify-shell.test.ts"], spec_contributions: ["FR-001"] }),
       ],
     ]) {
       const { plan, statePath } = repository(T43_REPOSITORY);

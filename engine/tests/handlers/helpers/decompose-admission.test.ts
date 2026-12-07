@@ -124,6 +124,16 @@ describe("admitDecomposition", () => {
     });
   });
 
+  it("refuses a Wave that traces to no Requirement, which its Wave Gate could never pass (#345)", () => {
+    const { plan, authority } = repository(MODEL_FREE);
+    const base = singleTaskPayload(plan);
+    const hardening = { ...base.tasks[0], id: "T2", wave: 2, depends_on: ["T1"], spec_anchors: [], file_list: ["src/t2.ts"] };
+    expect(admit({ ...base, tasks: [...base.tasks, hardening] }, authority)).toEqual({
+      kind: "refused",
+      defects: [expect.stringMatching(/^Wave 2 traces to no Requirement: none of its Tasks \(T2\) claims completion/u)],
+    });
+  });
+
   it("reports a repository it cannot scan as unavailable", () => {
     const { plan, authority } = repository(MODEL_FREE, { "tests/huge.test.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority)).toEqual({
@@ -203,10 +213,13 @@ describe("a plan with a ## Pipeline issues its codegen and node obligations (loo
 
   it("admits a codegen Task and a node Task that depends on it", () => {
     const { plan, authority } = pipelineRepository();
-    const admission = admit(withTasks(plan, [
+    // Wave 2 must trace to a Requirement too: the node Task completes AS-002, which T1 then leaves to it.
+    const base = singleTaskPayload(plan, { depends_on: [], spec_anchors: ["FR-001", "FR-002", "AS-001"] });
+    const admission = admit({ ...base, tasks: [
+      ...base.tasks,
       task("T2", { plan_obligations: [{ kind: "pipeline-codegen" }] }),
-      task("T3", { wave: 2, depends_on: ["T2"], plan_obligations: [{ kind: "pipeline-node", node: "fetch-order" }] }),
-    ]), authority);
+      task("T3", { wave: 2, depends_on: ["T2"], spec_anchors: ["AS-002"], plan_obligations: [{ kind: "pipeline-node", node: "fetch-order" }] }),
+    ] }, authority);
     expect(admission.kind === "refused" ? admission.defects : []).toEqual([]);
     expect(admission.kind).toBe("admitted");
   });

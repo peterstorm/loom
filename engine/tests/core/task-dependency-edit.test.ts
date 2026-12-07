@@ -172,7 +172,7 @@ describe("the State File and population hold same-Wave edges to their audit", ()
   it("refuses an authored payload that splits a coupled file set across Tasks (ADR-0082)", () => {
     // Each Task answers every field, so the coupled-set rule is the only defect.
     const authored = (id: string, wave: number, file_list: readonly string[]) => ({
-      id, description: `implement ${id}`, agent: "code-implementer-agent", wave, depends_on: [], spec_anchors: [], spec_contributions: [],
+      id, description: `implement ${id}`, agent: "code-implementer-agent", wave, depends_on: [], spec_anchors: ["FR-001"], spec_contributions: [],
       verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
       plan_context: "", file_list, ...NO_OBLIGATIONS,
     });

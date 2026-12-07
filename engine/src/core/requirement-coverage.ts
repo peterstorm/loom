@@ -37,6 +37,7 @@ import type {
 } from "./parse-spec";
 import { specParseErrorMessage } from "./parse-spec";
 import { parseArtifactDigest, type ArtifactDigest, mapNonEmpty, nonEmpty } from "./orchestration-contract";
+import { DECISION_RECORD_AGENT, DISTILL_AGENT } from "./model-profiles";
 
 /**
  * The families a Task may legitimately claim to have completed. `OOS` is
@@ -154,11 +155,9 @@ export type CoverageTask = Readonly<{
    * Wave verified (completion re-anchors them), which is what makes drift on an
    * earlier Wave's Requirement observable. */
   completed: boolean;
-  /** The Task records an Architecture Decision for work that already shipped.
-   * A decision record traces to the plan's decisions, not to a Requirement, so
-   * a Wave made only of them is the plan's closing record — not work that
-   * traces nowhere. */
-  decisionRecord: boolean;
+  /** How the Task traces to the specification when it makes no Completion
+   * Claim and no Contribution (`TaskTraceRole`). */
+  traceRole: TaskTraceRole;
   completionAnchors: readonly string[];
   /** Partial Requirement Contributions. Carried because a Wave that claims no
    * completion but contributes to a later one is a legitimate shape in this
@@ -176,15 +175,83 @@ export type CoverageTask = Readonly<{
 }>;
 
 /**
+ * How one Task traces to the specification apart from its Claims and
+ * Contributions, lifted from engine-recorded facts alone:
+ * - `authored`: decompose authored it as work; it traces only through its
+ *   Completion Claims or Contributions;
+ * - `decision-record`: it records an Architecture Decision for work that
+ *   already shipped, and traces to the plan's decisions;
+ * - `operator-added`: an audited `task-added` Wave Plan Edit added it, and it
+ *   traces to the operator's recorded reason (`add-task`), which can name work
+ *   on a Requirement an earlier Wave already completed and no Contribution can
+ *   reach (#345);
+ * - `distill`: the engine's Distill Task, which traces through the Wave Tasks
+ *   it distills and so decides nothing about the Wave's trace.
+ */
+export type TaskTraceRole = "authored" | "decision-record" | "operator-added" | "distill";
+
+/** A Task's trace role from its Agent and whether an audited `task-added` edit added it. */
+export function traceRoleOf(agent: string, operatorAdded: boolean): TaskTraceRole {
+  if (agent === DECISION_RECORD_AGENT) return "decision-record";
+  if (agent === DISTILL_AGENT) return "distill";
+  return operatorAdded ? "operator-added" : "authored";
+}
+
+/**
  * How a Wave that claims no Requirement completion still traces to the
- * specification — three facts, and only the last is a defect:
+ * specification — four facts, and only the last is a defect:
  * - `contributions`: some Task carries a valid Requirement Contribution, a
  *   legitimate foundation Wave;
- * - `decision-records`: every Task records an Architecture Decision for work
- *   that already shipped, the plan's closing Wave;
+ * - `decision-records`: every Task deciding it (all but the Distill Task)
+ *   records an Architecture Decision for work that already shipped, the
+ *   plan's closing Wave;
+ * - `operator-additions`: every Task deciding it is a decision record or was
+ *   added by an audited plan edit, and at least one was added;
  * - `nowhere`: the Wave's work traces to no Requirement, a decompose defect.
  */
-export type UnclaimedWaveTrace = "contributions" | "decision-records" | "nowhere";
+export type UnclaimedWaveTrace = "contributions" | "decision-records" | "operator-additions" | "nowhere";
+
+/**
+ * How a Wave whose Tasks make no Completion Claim and no Contribution traces,
+ * from its Tasks' roles alone. The Distill Task is set aside; a Wave left with
+ * no Task to decide it traces nowhere. Shared by the Wave Gate's projection and
+ * decompose admission, so a decomposition is refused for exactly the Wave the
+ * gate would settle CRITICAL.
+ */
+export function roleTraceOf(roles: readonly TaskTraceRole[]): Exclude<UnclaimedWaveTrace, "contributions"> {
+  const deciding = roles.filter((role) => role !== "distill");
+  if (deciding.length === 0 || deciding.includes("authored")) return "nowhere";
+  return deciding.includes("operator-added") ? "operator-additions" : "decision-records";
+}
+
+/** What decompose admission reads of one authored Task to decide its Wave's trace. */
+export type AuthoredTraceTask = Readonly<{
+  id: string;
+  wave: number;
+  agent: string;
+  spec_anchors: readonly string[];
+  spec_contributions: readonly string[];
+}>;
+
+/**
+ * Every authored Wave that would trace nowhere: no Task claims completion of a
+ * Requirement or contributes to one, and `roleTraceOf` finds no other trace.
+ * The Wave Gate settles exactly such a Wave CRITICAL, a finding no work in the
+ * Wave can remedy, so decompose refuses it before any Wave runs (#345).
+ */
+export function untracedWaveErrors(tasks: readonly AuthoredTraceTask[]): readonly string[] {
+  const waves = [...new Set(tasks.map(({ wave }) => wave))].sort((left, right) => left - right);
+  return waves.flatMap((wave) => {
+    const members = tasks.filter((task) => task.wave === wave);
+    if (members.some((task) => task.spec_anchors.length > 0 || task.spec_contributions.length > 0)) return [];
+    if (roleTraceOf(members.map(({ agent }) => traceRoleOf(agent, false))) !== "nowhere") return [];
+    return [
+      `Wave ${wave} traces to no Requirement: none of its Tasks (${members.map(({ id }) => id).join(", ")}) ` +
+        "claims completion of a Requirement in spec_anchors or contributes to one in spec_contributions, so its " +
+        "Wave Gate would settle spec-check CRITICAL; give at least one of them a Completion Claim or a Contribution",
+    ];
+  });
+}
 
 /**
  * A Requirement an earlier Wave completed whose specification no longer says
@@ -318,9 +385,7 @@ function unclaimedTraceOf(
   const current = tasks.filter(({ inCurrentWave }) => inCurrentWave);
   if (current.some(({ contributions }) => contributions.some((claim) =>
     byId.get(claim)?.family === "completable"))) return "contributions";
-  return current.length > 0 && current.every(({ decisionRecord }) => decisionRecord)
-    ? "decision-records"
-    : "nowhere";
+  return roleTraceOf(current.map(({ traceRole }) => traceRole));
 }
 
 /**
@@ -954,6 +1019,8 @@ function renderRows(rows: readonly CoverageRow[], unclaimedTrace: UnclaimedWaveT
         " this Wave's Tasks claim no Requirement completion; they trace through Requirement Contributions, which is a legitimate foundation Wave |")
       .with("decision-records", () => "| — | — | engine | NONE | — |" +
         " this Wave's Tasks record Architecture Decisions for work that already shipped; they trace to the plan's decisions, not to a Requirement |")
+      .with("operator-additions", () => "| — | — | engine | NONE | — |" +
+        " this Wave's Tasks were added by the operator through audited Wave Plan Edits, or record Architecture Decisions; they trace to the recorded reasons and the plan's decisions, not to a Requirement |")
       .with("nowhere", () => "| — | — | engine | CRITICAL | — |" +
         " this Wave's Tasks make no Requirement Completion Claims and no Contributions, so no work in this Wave traces to a Requirement |")
       .exhaustive()];

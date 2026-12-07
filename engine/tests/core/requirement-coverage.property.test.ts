@@ -15,6 +15,7 @@ import {
   type CoverageTask,
   type RecordedHash,
   type SpecIndexAvailability,
+  type TaskTraceRole,
 } from "../../src/core/requirement-coverage";
 import { specCheckFooter } from "../fixtures/spec-check-footer";
 
@@ -104,7 +105,7 @@ const taskArb: fc.Arbitrary<CoverageTask> = fc
     id: fc.string({ minLength: 1, maxLength: 6 }),
     inCurrentWave: fc.boolean(),
     completed: fc.boolean(),
-    decisionRecord: fc.boolean(),
+    traceRole: fc.constantFrom<TaskTraceRole>("authored", "decision-record", "operator-added", "distill"),
     completionAnchors: fc.uniqueArray(claimArb, { maxLength: 6 }),
     contributions: fc.array(fc.constantFrom(...KNOWN), { maxLength: 2 }),
     declaredFiles: fc.array(fc.string({ minLength: 1, maxLength: 8 }), { maxLength: 3 }),
@@ -214,7 +215,7 @@ describe("Requirement Coverage Projection properties", () => {
           id: "T1",
           inCurrentWave: true,
           completed: false,
-          decisionRecord: false,
+          traceRole: "authored",
           completionAnchors: claims,
           contributions: [],
           declaredFiles: ["src/a.ts"],
@@ -243,16 +244,36 @@ describe("Requirement Coverage Projection properties", () => {
     }));
   });
 
-  it("a Wave traces through decision records exactly when every current Task is one and none contributes", () => {
+  it("a Wave with no Contribution traces nowhere exactly when an authored Task, or no Task but a Distill Task, decides it", () => {
     fc.assert(fc.property(tasksArb, (tasks) => {
       const coverage = projectRequirementCoverage(indexed, tasks);
       if (coverage.kind !== "projected") return;
       const current = tasks.filter(({ inCurrentWave }) => inCurrentWave);
-      const contributes = current.some(({ contributions }) => contributions.some((claim) => claim !== "OOS-001"));
-      const expected = contributes
-        ? "contributions"
-        : current.length > 0 && current.every(({ decisionRecord }) => decisionRecord) ? "decision-records" : "nowhere";
-      expect(coverage.unclaimedTrace).toBe(expected);
+      if (current.some(({ contributions }) => contributions.some((claim) => claim !== "OOS-001"))) {
+        expect(coverage.unclaimedTrace).toBe("contributions");
+        return;
+      }
+      const roles = new Set(current.map(({ traceRole }) => traceRole));
+      const untraced = roles.has("authored") || [...roles].every((role) => role === "distill");
+      expect(coverage.unclaimedTrace === "nowhere").toBe(untraced);
+      if (!untraced) {
+        expect(coverage.unclaimedTrace).toBe(roles.has("operator-added") ? "operator-additions" : "decision-records");
+      }
+    }));
+  });
+
+  it("a Wave's trace ignores roster order and any Distill Task joining it", () => {
+    fc.assert(fc.property(tasksArb, fc.boolean(), (tasks, distillJoins) => {
+      const trace = (roster: readonly CoverageTask[]) => {
+        const coverage = projectRequirementCoverage(indexed, roster);
+        return coverage.kind === "projected" ? coverage.unclaimedTrace : null;
+      };
+      const deciding = tasks.find(({ inCurrentWave, traceRole }) => inCurrentWave && traceRole !== "distill");
+      // A Wave of nothing but Distill Tasks still traces nowhere: there must be a Task to decide it.
+      fc.pre(deciding !== undefined);
+      const distill: CoverageTask = { ...deciding, id: "TD", traceRole: "distill", completionAnchors: [], contributions: [] };
+      expect(trace([...tasks].reverse())).toBe(trace(tasks));
+      expect(trace(distillJoins ? [...tasks, distill] : tasks)).toBe(trace(tasks));
     }));
   });
 

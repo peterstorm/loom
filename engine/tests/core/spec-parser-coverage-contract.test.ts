@@ -31,7 +31,7 @@ const tasks: readonly CoverageTask[] = [{
   id: "T1",
   inCurrentWave: true,
   completed: false,
-  decisionRecord: false,
+  traceRole: "authored",
   completionAnchors: ["FR-001", "AS-001"],
   contributions: [],
   declaredFiles: ["src/parser.ts"],

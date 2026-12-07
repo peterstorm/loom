@@ -10,7 +10,8 @@ const task = (id: string, wave: number, file_list: readonly string[], extra: Rec
   agent: "code-implementer-agent",
   wave,
   depends_on: [],
-  spec_anchors: [],
+  // Each Wave completes its own Requirement, so every Wave traces and none claims another's.
+  spec_anchors: [`FR-${String(wave).padStart(3, "0")}`],
   spec_contributions: [],
   verification_policy: REQUIRED,
   plan_context: "",

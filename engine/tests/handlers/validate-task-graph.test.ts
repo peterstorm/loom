@@ -27,7 +27,8 @@ const REQUIRED_VERIFICATION = {
 
 /** Every answer an authored Task must state (ADR-0129), each the explicit "none". */
 const AUTHORED_ANSWERS = {
-  spec_anchors: [],
+  // A Wave whose Tasks claim no Requirement and contribute to none is refused at decompose (#345).
+  spec_anchors: ["FR-001"],
   spec_contributions: [],
   verification_policy: REQUIRED_VERIFICATION,
   plan_context: "",
