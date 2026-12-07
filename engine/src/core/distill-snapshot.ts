@@ -13,6 +13,8 @@
 import { match } from "ts-pattern";
 import { distillSnapshotRef, isDistillTask } from "./distill-task";
 import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
+import { receiptFaultOf, type FaultRecordingReceipt } from "./attempt-fault";
+import type { ImplementationSettlementKind } from "./settlement-kind";
 
 // ---------------------------------------------------------------------------
 // The port
@@ -140,14 +142,6 @@ export type DistillRestoreDecision =
 /** Whether a settled attempt's snapshot is still needed. */
 export type DistillSnapshotRetention = "discard" | "keep";
 
-/** Every transition a settlement receipt records. */
-type SettlementTransition =
-  | "implemented"
-  | "retry-required"
-  | "escalation-required"
-  | "infrastructure-blocked"
-  | "escalation-remediated";
-
 /**
  * What this module reads of a settlement. It is declared here, not imported:
  * `core/implementation-application` reaches `distill-task`, so importing its
@@ -159,13 +153,21 @@ type SettlementTransition =
 export type DistillTrialSettlement =
   | Readonly<{
       kind: "applied";
-      transition:
-        | Readonly<{ kind: "implemented" }>
-        | Readonly<{ kind: "retry-required" | "escalation-required"; receipt: Readonly<{ failureKinds: readonly string[] }> }>
-        | Readonly<{ kind: "infrastructure-blocked" }>;
+      transition: Readonly<{
+        kind: Exclude<ImplementationSettlementKind, "escalation-remediated">;
+        receipt: FaultRecordingReceipt;
+      }>;
     }>
   | Readonly<{ kind: "ignored" }>
   | Readonly<{ kind: "error" }>;
+
+/**
+ * Whether a receipt's attempt ended on the agent's own fault, before its bytes
+ * were read (ADR-0130). A remediation receipt restates its escalation's failure
+ * kinds but records no fault of its own (`receiptFaultOf`), so it never reads
+ * as one.
+ */
+const endedOnAgentFault = (receipt: FaultRecordingReceipt): boolean => receiptFaultOf(receipt).party === "agent";
 
 /** What one settlement means for a Distill Task attempt: its bytes, and its snapshot. */
 export type DistillSettlementOutcome = Readonly<{
@@ -187,13 +189,17 @@ const NOTHING_SETTLED: DistillSettlementOutcome = Object.freeze({ restore: KEEP,
  * the scope bytes and restored them where they were unproven, so the snapshot
  * has no reader left. `infrastructure-blocked` judged nothing: its snapshot is
  * the only copy of the bytes the attempt started from, and it is kept for the
- * operator.
+ * operator. Neither did a semantic receipt an agent fault caused (ADR-0130):
+ * its attempt ended before its bytes were read, so its snapshot is kept too,
+ * until the remediation of its escalation (if it escalated) retires it.
  */
-const snapshotRetentionAfter = (transition: SettlementTransition): DistillSnapshotRetention =>
-  match(transition)
-    .with("implemented", "retry-required", "escalation-required", "escalation-remediated", (): DistillSnapshotRetention => "discard")
-    .with("infrastructure-blocked", (): DistillSnapshotRetention => "keep")
-    .exhaustive();
+const snapshotRetentionAfter = (receipt: FaultRecordingReceipt): DistillSnapshotRetention =>
+  endedOnAgentFault(receipt)
+    ? "keep"
+    : match(receipt.transition)
+      .with("implemented", "retry-required", "escalation-required", "escalation-remediated", (): DistillSnapshotRetention => "discard")
+      .with("infrastructure-blocked", (): DistillSnapshotRetention => "keep")
+      .exhaustive();
 
 /**
  * What a settlement means for a Distill Task attempt, decided in one place.
@@ -217,14 +223,16 @@ export const distillSettlementOutcome = (
 ): DistillSettlementOutcome =>
   match(settlement)
     .with({ kind: "applied" }, ({ transition }) => Object.freeze({
-      restore: match(transition)
-        .with({ kind: "retry-required" }, { kind: "escalation-required" }, ({ receipt }): DistillRestoreDecision => {
-          const after = nonEmpty(receipt.failureKinds);
-          return changedScopePaths.length === 0 || after === null ? KEEP : Object.freeze({ kind: "restore", after });
+      restore: match(transition.kind)
+        .with("retry-required", "escalation-required", (): DistillRestoreDecision => {
+          const after = nonEmpty(transition.receipt.failureKinds);
+          return changedScopePaths.length === 0 || after === null || endedOnAgentFault(transition.receipt)
+            ? KEEP
+            : Object.freeze({ kind: "restore", after });
         })
-        .with({ kind: "implemented" }, { kind: "infrastructure-blocked" }, () => KEEP)
+        .with("implemented", "infrastructure-blocked", () => KEEP)
         .exhaustive(),
-      retention: snapshotRetentionAfter(transition.kind),
+      retention: snapshotRetentionAfter(transition.receipt),
     }))
     .with({ kind: "ignored" }, { kind: "error" }, () => NOTHING_SETTLED)
     .exhaustive();
@@ -232,7 +240,7 @@ export const distillSettlementOutcome = (
 /** What `settledDistillSnapshotDigests` reads of a Task: its agent and its settlement receipts. */
 export type DistillSnapshotHistory = Readonly<{
   agent?: unknown;
-  implementation_attempt_history?: readonly Readonly<{ authorityDigest: string; transition: SettlementTransition }>[];
+  implementation_attempt_history?: readonly (FaultRecordingReceipt & Readonly<{ authorityDigest: string }>)[];
 }>;
 
 /**
@@ -245,7 +253,7 @@ export type DistillSnapshotHistory = Readonly<{
 export function settledDistillSnapshotDigests(task: DistillSnapshotHistory): readonly string[] {
   if (!isDistillTask(task)) return Object.freeze([]);
   const settled = (task.implementation_attempt_history ?? [])
-    .filter(({ transition }) => snapshotRetentionAfter(transition) === "discard")
+    .filter((receipt) => snapshotRetentionAfter(receipt) === "discard")
     .map(({ authorityDigest }) => authorityDigest);
   return Object.freeze([...new Set(settled)]);
 }

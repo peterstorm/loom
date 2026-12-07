@@ -44,7 +44,8 @@ import {
   type ReviewReservedSlot,
   type SpecCheckReservedSlot,
 } from "./reserved-slot";
-import { parsePiMessages } from "./transcript-adapter";
+import { parsePiMessages, transcriptDefectFault } from "./transcript-adapter";
+import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import type { PiReservedEmissionLaunch } from "./emission-launch-bridge";
 import type { OrphanedSpawnClaim } from "./spawn-claims";
 import { piSpawnRosterId } from "./tool-input";
@@ -172,29 +173,40 @@ export function spawnedWithoutTaskGraph(reservation: PiSpawnReservation | undefi
   return reservation !== undefined && !reservation.graphActiveAtSpawn;
 }
 
+/**
+ * The fault that keeps a reserved implementation result from settling on its
+ * evidence, by who caused it (ADR-0130), or null when the result can be
+ * settled. Only a transcript whose defects lie solely in the agent's own tool
+ * calls is the agent's fault; every other refusal is the harness's or the
+ * dispatch's, and a failed process's cause is not visible to the engine.
+ */
 export function reservedImplementationFailure(
   expectedAgent: string,
   expectedTaskId: string,
   authorityTaskId: string,
   entry: PiSubagentResultEntry | undefined,
-): string | null {
-  if (entry === undefined) return "reserved implementation result was missing";
-  if (!entry.ok) return `reserved implementation result was malformed: ${entry.problem}`;
+): AttemptFault | null {
+  if (entry === undefined) return environmentFault("result-missing", "reserved implementation result was missing");
+  if (!entry.ok) return environmentFault("result-malformed", `reserved implementation result was malformed: ${entry.problem}`);
   const resultAgent = stripNamespace(entry.result.agent);
   if (resultAgent !== expectedAgent) {
-    return `reserved ${expectedAgent} result was returned as ${resultAgent}`;
+    return environmentFault("result-unmatched", `reserved ${expectedAgent} result was returned as ${resultAgent}`);
   }
   const parsedMessages = parsePiMessages(entry.result.messages);
   if (!parsedMessages.ok) {
-    return `reserved implementation transcript was malformed: ${parsedMessages.errors.join("; ")}`;
+    const detail = `reserved implementation transcript was malformed: ${parsedMessages.errors.join("; ")}`;
+    return transcriptDefectFault(parsedMessages.defect, detail);
   }
   const returnedTaskId = extractTaskId(entry.result.task);
   if (returnedTaskId === null || returnedTaskId !== expectedTaskId || returnedTaskId !== authorityTaskId) {
-    return `reserved implementation result Task identity mismatch: returned=${returnedTaskId ?? "missing"}, ` +
-      `reserved=${expectedTaskId}, authority=${authorityTaskId}`;
+    return environmentFault(
+      "result-unmatched",
+      `reserved implementation result Task identity mismatch: returned=${returnedTaskId ?? "missing"}, ` +
+        `reserved=${expectedTaskId}, authority=${authorityTaskId}`,
+    );
   }
   return piSubagentResultFailed(entry.result)
-    ? `${expectedAgent} failed before implementation evidence completed`
+    ? environmentFault("agent-process-failed", `${expectedAgent} failed before implementation evidence completed`)
     : null;
 }
 

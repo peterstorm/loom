@@ -4,9 +4,12 @@
  * Settlement history is the only semantic-attempt budget. Infrastructure
  * receipts never advance it; an exact attempt-1 retry receipt authorizes one
  * attempt 2; an attempt-2 escalation receipt is terminal for automatic
- * implementation dispatch until explicit remediation closes it.
+ * implementation dispatch until explicit remediation closes it. Environment
+ * blocks are bounded too (ADR-0130): the block that reaches the Environment
+ * Block Cap on one semantic attempt is terminal the same way.
  */
 
+import { match } from "ts-pattern";
 import { readDenseDataArray, readExactDataRecord } from "./orchestration-contract/bytes";
 import { parseArtifactDigest, type ArtifactDigest } from "./orchestration-contract";
 import {
@@ -23,6 +26,18 @@ import {
   type SemanticAttempt,
 } from "./implementation-completion";
 import { DISTILL_APPENDIX_LABEL, distillPromptAppendix, taskRolePolicy } from "./distill-task";
+import {
+  UNRECOGNIZED_AGENT_FAULT_GUIDANCE,
+  agentFaultFailureKind,
+  agentFaultGuidance,
+  receiptFaultOf,
+  type ReceiptFault,
+} from "./attempt-fault";
+import {
+  ENVIRONMENT_BLOCK_CAP,
+  stepEnvironmentBlocks,
+  type EnvironmentBlocksBelowCap,
+} from "./environment-block-cap";
 import { compareStrings } from "./ordering";
 import { canonicalJson, type JsonValue } from "./review-packet";
 import { sha256Hex } from "./digest";
@@ -95,10 +110,31 @@ export type ImplementationRetryDisposition =
     }>
   | Readonly<{
       kind: "escalated";
+      cause: ImplementationEscalationCause;
       receiptId: ImplementationSettlementReceiptId;
       failureKinds: readonly [string, ...string[]];
+      /** The fault the terminal receipt records (ADR-0130): what its remedy names the fix for. */
+      fault: ReceiptFault;
     }>
   | Readonly<{ kind: "invalid"; errors: readonly [string, ...string[]] }>;
+
+/**
+ * Why a lineage escalated: attempt 2 failed semantically, an attested attempt
+ * drifted, or one semantic attempt reached the Environment Block Cap
+ * (ADR-0130). Each is retired by the same `escalation-remediated` receipt.
+ */
+export type ImplementationEscalationCause =
+  | "semantic-attempts-exhausted"
+  | "attestation-drift"
+  | "environment-blocks-exhausted";
+
+/** An escalation cause as the clause that follows a Task's id. */
+export const describeEscalationCause = (cause: ImplementationEscalationCause): string => match(cause)
+  .with("semantic-attempts-exhausted", () => "exhausted semantic attempt 2")
+  .with("attestation-drift", () => "has terminal attestation drift")
+  .with("environment-blocks-exhausted", () =>
+    `reached the Environment Block Cap (${ENVIRONMENT_BLOCK_CAP} consecutive environment blocks on one semantic attempt)`)
+  .exhaustive();
 
 export type ImplementationSpawnAdmission =
   | Readonly<{
@@ -303,15 +339,38 @@ function contractViolationLines(failureKinds: readonly string[], bindings: Retry
   ];
 }
 
+const AGENT_FAULTS_HEADING =
+  "Agent faults that ended the previous attempt and consumed it (ADR-0130); do not repeat them:";
+
+/**
+ * The retry appendix's agent-fault section (ADR-0130): each fault the
+ * predecessor's own tool calls, paths or payload caused, with its recorded
+ * detail and what to do instead, so the retry names the exact defect. The
+ * context is a retry-required receipt's, so it is read as one; an entry this
+ * engine does not recognize is named verbatim, never dropped.
+ */
+function agentFaultLines(failureKinds: readonly string[]): readonly string[] {
+  const fault = receiptFaultOf({ transition: "retry-required", failureKinds });
+  if (fault.party !== "agent") return [];
+  const line = (recorded: (typeof fault.faults)[number]): string => recorded.kind === "recognized"
+    ? `  - ${agentFaultFailureKind(recorded.fault)} — ${agentFaultGuidance(recorded.fault.kind)}`
+    : `  - ${oneLine(recorded.entry)} — ${UNRECOGNIZED_AGENT_FAULT_GUIDANCE}`;
+  return [AGENT_FAULTS_HEADING, ...fault.faults.map(line)];
+}
+
 /**
  * The exact attempt-2 retry appendix: the authority line, then — when the
  * predecessor was refused for contract violations — every violation to fix,
- * and those an amended binding withdrew (`RetryAppendixBindings`). Both
- * derive from the retry context and the stamp alone, so status, the spawn
- * gate and the brief render the same bytes.
+ * and those an amended binding withdrew (`RetryAppendixBindings`), then every
+ * agent fault that consumed it. All derive from the retry context and the
+ * stamp alone, so status, the spawn gate and the brief render the same bytes.
  */
 export function renderImplementationRetryContext(context: ImplementationRetryContext, bindings: RetryAppendixBindings): string {
-  return [renderRetryContextLine(context), ...contractViolationLines(context.failureKinds, bindings)].join("\n");
+  return [
+    renderRetryContextLine(context),
+    ...contractViolationLines(context.failureKinds, bindings),
+    ...agentFaultLines(context.failureKinds),
+  ].join("\n");
 }
 
 type PromptContextParse<T> =
@@ -496,15 +555,38 @@ function distillAppendixRefusal(task: RetryableImplementationTask, prompt: strin
     : `Task ${task.id} distill appendix bytes do not match its protected file list`;
 }
 
+/**
+ * The attempt-lineage state machine. A live semantic attempt (`initial` or
+ * `retry`) carries the environment blocks it has counted, always below the
+ * cap: the block that reaches it moves the lineage to `escalated`.
+ */
 type ImplementationRetryLineage =
-  | Readonly<{ kind: "initial" }>
-  | Readonly<{ kind: "retry"; predecessor: RetryRequiredSettlementReceipt }>
+  | Readonly<{ kind: "initial"; environmentBlocks: EnvironmentBlocksBelowCap }>
+  | Readonly<{ kind: "retry"; predecessor: RetryRequiredSettlementReceipt; environmentBlocks: EnvironmentBlocksBelowCap }>
   | Readonly<{
       kind: "escalated";
+      cause: ImplementationEscalationCause;
       receiptId: ImplementationSettlementReceiptId;
       authorityDigest: ImplementationAuthorityDigest;
       failureKinds: readonly [string, ...string[]];
+      fault: ReceiptFault;
     }>;
+
+/** A fresh semantic attempt 1 with no block counted. */
+const FRESH_LINEAGE: ImplementationRetryLineage = freeze({ kind: "initial", environmentBlocks: 0 });
+
+/** The terminal lineage a receipt escalates for `cause`, with the fault that receipt records. */
+const escalatedBy = (
+  receipt: ImplementationAttemptSettlementReceipt & Readonly<{ failureKinds: readonly [string, ...string[]] }>,
+  cause: ImplementationEscalationCause,
+): ImplementationRetryLineage => freeze({
+  kind: "escalated",
+  cause,
+  receiptId: receipt.receiptId,
+  authorityDigest: receipt.authorityDigest,
+  failureKinds: receipt.failureKinds,
+  fault: receiptFaultOf(receipt),
+});
 
 function invalidLineage(
   index: number,
@@ -528,8 +610,10 @@ function projectedDisposition(lineage: ImplementationRetryLineage, bindings: Ret
   if (lineage.kind === "escalated") {
     return freeze({
       kind: "escalated",
+      cause: lineage.cause,
       receiptId: lineage.receiptId,
       failureKinds: lineage.failureKinds,
+      fault: lineage.fault,
     });
   }
   if (lineage.kind === "retry") {
@@ -552,7 +636,14 @@ function projectedDisposition(lineage: ImplementationRetryLineage, bindings: Ret
  * contradictory receipt. The remediation receipt is the ONE legal successor of
  * a terminal escalation: it closes the escalated lineage so the walk can reset
  * to a fresh attempt 1. Every other receipt after a terminal escalation is a
- * contradiction.
+ * contradiction. A remediation receipt always records semantic attempt 2,
+ * whatever attempt escalated (attestation drift and the Environment Block Cap
+ * can escalate attempt 1).
+ *
+ * An `infrastructure-blocked` receipt is counted by `stepEnvironmentBlocks`
+ * (ADR-0130): the one that reaches the cap escalates, and one minted before
+ * the rule records no environment fault and counts nothing. Every other
+ * receipt starts the count again.
  */
 function projectLineage(
   start: ImplementationRetryLineage,
@@ -560,30 +651,11 @@ function projectLineage(
 ): ImplementationRetryLineage | string {
   let lineage = start;
   for (const [index, receipt] of history.entries()) {
-    if (lineage.kind === "escalated" && receipt.transition !== "escalation-remediated") {
-      return `implementation_attempt_history[${index}] (${receipt.receiptId}): receipt appears after terminal escalation ${lineage.receiptId}`;
-    }
     const expectedAttempt = lineage.kind === "initial" ? 1 : 2;
-    if (receipt.semanticAttempt !== expectedAttempt) {
+    // A receipt after a terminal escalation is refused below as exactly that.
+    const afterTerminal = lineage.kind === "escalated" && receipt.transition !== "escalation-remediated";
+    if (!afterTerminal && receipt.semanticAttempt !== expectedAttempt) {
       return `implementation_attempt_history[${index}] (${receipt.receiptId}): semantic attempt ${receipt.semanticAttempt} is not the current attempt ${expectedAttempt}`;
-    }
-    if (receipt.transition === "infrastructure-blocked") continue;
-    if (receipt.transition === "implemented") {
-      lineage = freeze({ kind: "initial" });
-      continue;
-    }
-    if (receipt.transition === "retry-required") {
-      if (lineage.kind !== "initial") {
-        return `implementation_attempt_history[${index}] (${receipt.receiptId}): retry authorization requires semantic attempt 1`;
-      }
-      // A drift failure is minted only by an attested obligation, so the receipt
-      // alone proves the attempt was attested; terminality never reads the
-      // Task's current flag, which a reopening clears (task-revalidation).
-      lineage = receipt.failureKinds.some(isAttestationDriftFailureKind)
-        ? freeze({ kind: "escalated", receiptId: receipt.receiptId,
-            authorityDigest: receipt.authorityDigest, failureKinds: receipt.failureKinds })
-        : freeze({ kind: "retry", predecessor: receipt });
-      continue;
     }
     if (receipt.transition === "escalation-remediated") {
       if (lineage.kind !== "escalated") {
@@ -595,18 +667,39 @@ function projectLineage(
       if (receipt.authorityDigest !== terminal.authorityDigest || !sameFailures) {
         return `implementation_attempt_history[${index}] (${receipt.receiptId}): escalation remediation does not bind the exact terminal authority and failure set`;
       }
-      lineage = freeze({ kind: "initial" });
+      lineage = FRESH_LINEAGE;
+      continue;
+    }
+    if (lineage.kind === "escalated") {
+      return `implementation_attempt_history[${index}] (${receipt.receiptId}): receipt appears after terminal escalation ${lineage.receiptId}`;
+    }
+    if (receipt.transition === "infrastructure-blocked") {
+      const standing = stepEnvironmentBlocks({ kind: "below-cap", blocks: lineage.environmentBlocks }, receipt);
+      lineage = standing.kind === "cap-reached"
+        ? escalatedBy(receipt, "environment-blocks-exhausted")
+        : freeze({ ...lineage, environmentBlocks: standing.blocks });
+      continue;
+    }
+    if (receipt.transition === "implemented") {
+      lineage = FRESH_LINEAGE;
+      continue;
+    }
+    if (receipt.transition === "retry-required") {
+      if (lineage.kind !== "initial") {
+        return `implementation_attempt_history[${index}] (${receipt.receiptId}): retry authorization requires semantic attempt 1`;
+      }
+      // A drift failure is minted only by an attested obligation, so the receipt
+      // alone proves the attempt was attested; terminality never reads the
+      // Task's current flag, which a reopening clears (task-revalidation).
+      lineage = receipt.failureKinds.some(isAttestationDriftFailureKind)
+        ? escalatedBy(receipt, "attestation-drift")
+        : freeze({ kind: "retry", predecessor: receipt, environmentBlocks: 0 });
       continue;
     }
     if (lineage.kind !== "retry") {
       return `implementation_attempt_history[${index}] (${receipt.receiptId}): escalation requires a preceding retry authorization`;
     }
-    lineage = freeze({
-      kind: "escalated",
-      receiptId: receipt.receiptId,
-      authorityDigest: receipt.authorityDigest,
-      failureKinds: receipt.failureKinds,
-    });
+    lineage = escalatedBy(receipt, "semantic-attempts-exhausted");
   }
   return lineage;
 }
@@ -669,7 +762,7 @@ export function deriveImplementationRetryDisposition(
       errors: nonEmptyErrors(["implementation retry protocol 2 requires a valid history start index"]),
     });
   }
-  const prefix = projectLineage(freeze({ kind: "initial" }), history.slice(0, historyStart));
+  const prefix = projectLineage(FRESH_LINEAGE, history.slice(0, historyStart));
   if (typeof prefix === "string") {
     return freeze({
       kind: "invalid",
@@ -716,9 +809,8 @@ export function authorizeImplementationSpawn(
     case "escalated":
       return {
         ok: false,
-        error: disposition.failureKinds.some(isAttestationDriftFailureKind)
-          ? `Task ${task.id} has terminal attestation drift and requires escalation (${disposition.failureKinds.join(", ")})`
-          : `Task ${task.id} exhausted semantic attempt 2 and requires escalation (${disposition.failureKinds.join(", ")})`,
+        error: `Task ${task.id} ${describeEscalationCause(disposition.cause)} and requires escalation ` +
+          `(${disposition.failureKinds.join(", ")})`,
       };
     case "initial":
     case "retry":

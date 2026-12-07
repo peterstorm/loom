@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DistillSnapshotPort } from "../../src/core/distill-snapshot";
 import { distillSnapshotRef } from "../../src/core/distill-task";
+import { environmentBlockDetail } from "../../src/core/implementation-application";
 import type { ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { DISTILL_AGENT } from "../../src/core/model-profiles";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
@@ -409,7 +410,7 @@ describe("settling a registered Distill Task attempt with the real snapshot stor
     const blocked = await settle(repo, first, { verdict: "trusted-fail" }, ["src/a.ts"], { snapshots: unrestorable });
 
     expect(blocked.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
-    expect(blocked.infrastructureReason).toContain("src/a.ts: EACCES: permission denied");
+    expect(environmentBlockDetail(blocked.application)).toContain("src/a.ts: EACCES: permission denied");
     expect(read(repo, "src/a.ts")).toBe("export const a = 1 as number;\n");
     expect(taskOf(repo)).toMatchObject({ status: "pending" });
     // The bytes the attempt started from are still held, for the operator to restore by hand.

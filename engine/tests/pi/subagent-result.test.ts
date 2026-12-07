@@ -22,7 +22,10 @@ import { preI6DefaultVerificationManifest } from "../../src/core/verification-ma
 import {
   authorizeImplementationSpawn,
   createImplementationAttemptContext,
+  deriveImplementationRetryDisposition,
 } from "../../src/core/implementation-retry";
+import { ENVIRONMENT_BLOCK_CAP } from "../../src/core/environment-block-cap";
+import type { PiResultOutcome } from "../../../pi/subagent-settlement";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import { captureDeclaredArtifactBaseline } from "../../src/utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../../src/utils/repository-change-baseline";
@@ -1996,12 +1999,11 @@ describe("applyImplementationPiResult", () => {
     expect(store.current().tasks[0]?.test_result).toBeUndefined();
   });
 
-  // Both evidence exits under exact authority release the attempt as
-  // infrastructure-blocked and reach Pi as a processing error: a transcript
-  // that is not a Pi message array, and a write target outside the repository.
+  // A transcript that is not a Pi message array is the harness's fault: the
+  // exact attempt is released as infrastructure-blocked and reaches Pi as a
+  // processing error.
   it.each([
     ["malformed transcript", "not a message array", /^Pi transcript evidence capture failed: \S/],
-    ["unsafe modified path", [writeCall("../outside.ts")], /^unsafe modified-file evidence for T1: /],
   ] as const)("infrastructure-settles an exact reserved slot on unusable evidence: %s", async (label, messages, pattern) => {
     const modern = modernize(implementationGraph({
       file_list: [],
@@ -2034,6 +2036,87 @@ describe("applyImplementationPiResult", () => {
       }],
     });
     expect(store.current().tasks[0]?.test_result).toBeUndefined();
+  });
+
+  const documentationOnly = {
+    file_list: [],
+    verification_policy: {
+      regression: { kind: "waived", reason: "documentation-only" },
+      new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
+    },
+  };
+
+  it("settles a write target outside the repository as the agent's own fault, consuming semantic attempt 1 (ADR-0130)", async () => {
+    const modern = modernize(implementationGraph(documentationOnly), resolveBaseDirectory(process.cwd()), "pi-agent-fault-unsafe-path");
+    const store = fakeStore(modern.graph);
+
+    const applied = await applyImplementationPiResult({
+      store,
+      repository: repositoryAt(process.cwd()),
+      agentType: "code-implementer-agent",
+      result: result({ agent: "code-implementer-agent", task: "Task ID: T1", messages: [writeCall("../outside.ts")] }),
+      reservedSlot: modern.reservedSlot,
+    });
+
+    // An agent fault is a judged outcome, not a processing error: it settles a retry.
+    expect(applied.processingErrors).toEqual([]);
+    const detail = "modified-file evidence for T1: Pi transcript files_modified[0] must identify a file inside the repository: ../outside.ts";
+    expect(applied.log).toContain(`loom(pi): T1 settlement: retry-required: agent-fault (unsafe-write-path: ${detail})`);
+    expect(applied.log).toContain(
+      "loom(pi): the agent's own fault consumed semantic attempt 1 of T1; its retry's appendix names the fault",
+    );
+    expect(store.current().executing_tasks).toEqual([]);
+    expect(store.current().tasks[0]).toMatchObject({
+      status: "pending",
+      revalidation_required: true,
+      retry_count: 1,
+      implementation_attempt_history: [{
+        authorityDigest: implementationAuthorityOf(modern.reservedSlot)?.authorityDigest,
+        transition: "retry-required",
+        semanticAttempt: 1,
+        consumesSemanticAttempt: true,
+        failureKinds: [`agent-fault:unsafe-write-path: ${detail}`],
+      }],
+    });
+  });
+
+  it("escalates at the Environment Block Cap through the Pi settlement path, naming the fix and the remediate command (ADR-0130)", async () => {
+    const root = resolveBaseDirectory(process.cwd());
+    const first = modernize(implementationGraph(documentationOnly), root, "pi-environment-cap-1");
+    const store = fakeStore(first.graph);
+    const outcomes: PiResultOutcome[] = [];
+    for (let block = 1; block <= ENVIRONMENT_BLOCK_CAP; block += 1) {
+      // Each next dispatch reserves a fresh attempt on the Task the last block released.
+      const modern = block === 1 ? first : modernize(store.current(), root, `pi-environment-cap-${block}`);
+      await store.updateAndReturn(() => ({ state: modern.graph, value: null }));
+      outcomes.push(await applyImplementationPiResult({
+        store,
+        repository: repositoryAt(process.cwd()),
+        agentType: "code-implementer-agent",
+        result: result({ agent: "code-implementer-agent", task: "Task ID: T1", messages: "not a message array" }),
+        reservedSlot: modern.reservedSlot,
+      }));
+    }
+
+    const history = store.current().tasks[0]?.implementation_attempt_history ?? [];
+    expect(history.map(({ transition, consumesSemanticAttempt }) => [transition, consumesSemanticAttempt]))
+      .toEqual(Array.from({ length: ENVIRONMENT_BLOCK_CAP }, () => ["infrastructure-blocked", false]));
+    const terminal = history[ENVIRONMENT_BLOCK_CAP - 1]!.receiptId;
+    expect(outcomes[0]?.log).toContain(
+      "loom(pi): T1 may be dispatched again; 2 more consecutive environment block(s) escalate it. " +
+      "If the block persists, fix transcript-malformed: the harness transcript is malformed or truncated; check the harness and the transcript file",
+    );
+    const last = outcomes[ENVIRONMENT_BLOCK_CAP - 1]!;
+    expect(last.processingErrors).toEqual([expect.stringMatching(/^Pi transcript evidence capture failed: /u)]);
+    expect(last.log).toContainEqual(expect.stringContaining(
+      `environment block 3 of 3 on semantic attempt 1: the Environment Block Cap is reached and the Task is escalated at terminal receipt ${terminal}`,
+    ));
+    expect(last.log).toContainEqual(expect.stringContaining(
+      `T1 is escalated: after fixing each environment fault (transcript-malformed: the harness transcript is malformed or truncated; ` +
+      `check the harness and the transcript file), remediate it: helper orchestration remediate --task 'T1' --receipt '${terminal}'`,
+    ));
+    expect(deriveImplementationRetryDisposition(store.current().tasks[0]!, undefined))
+      .toMatchObject({ kind: "escalated", cause: "environment-blocks-exhausted", receiptId: terminal });
   });
 
   // A failed new-test collection is an observation the shell could not make:

@@ -11,7 +11,16 @@ import { parseTaskId } from "../../src/core/task-id";
 import { reopenedTaskIds } from "../../src/core/task-revalidation";
 import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy } from "../../src/core/verification-policy";
 import { value } from "../fixtures/parse-result";
-import { createReclaimedImplementationAttemptReceipt, parseIsoInstant } from "../../src/core/implementation-completion";
+import {
+  createReclaimedImplementationAttemptReceipt,
+  observedByteScope,
+  parseImplementationAttemptSettlementReceipt,
+  parseIsoInstant,
+  settleImplementationAttempt,
+  type ImplementationAttemptSettlementReceipt,
+} from "../../src/core/implementation-completion";
+import { agentFault, environmentFault } from "../../src/core/attempt-fault";
+import { attemptAuthority, faultObservation, pendingProof } from "../fixtures/settlement-attempt";
 import { heldAuthority } from "../fixtures/graph-agents";
 import { canonicalJson } from "../../src/core/review-packet";
 import { sha256Hex } from "../../src/core/digest";
@@ -50,7 +59,8 @@ function graph(overrides: Readonly<Record<string, unknown>> = {}, tasks?: readon
 const quiet = (wave: number, progress: WaveFriction["progress"] = "active"): WaveFriction => ({
   wave, progress, gateRuns: { completed: 0, retired: 0, abandoned: 0 },
   waveReopenings: 0, taskReopenings: 0, testsOnlyReopenings: 0, forwardFixes: 0, forwardFixWithdrawals: 0, planEdits: 0, specTraceAmendments: 0,
-  retries: 0, escalations: 0, remediations: 0, infrastructureBlocks: 0, reclaimReasons: {}, findings: { critical: 0, advisory: 0, refuted: 0 },
+  retries: 0, escalations: 0, remediations: 0, infrastructureBlocks: 0, agentFaults: 0, environmentEscalations: 0,
+  reclaimReasons: {}, findings: { critical: 0, advisory: 0, refuted: 0 },
   advisoryDispositions: { fixed: 0, deferred: 0, dismissed: 0 }, tasks: [],
 });
 
@@ -153,6 +163,39 @@ describe("retroFacts", () => {
     ]]]);
     expect(digest.reclaimReasons).toEqual({ "agent-aborted": 1, unclaimed: 1, unrecorded: 1 });
     expect(renderWaveDigest(digest)).toContain("3 reservation reclaims (agent-aborted 1, unclaimed 1, unrecorded 1)");
+  });
+
+  it("counts a Task's agent faults and Environment Block Cap escalations, and a legacy block counts neither (ADR-0130)", () => {
+    const at = (step: number) => `2026-11-30T09:${String(step).padStart(2, "0")}:00.000Z`;
+    const history: ImplementationAttemptSettlementReceipt[] = [];
+    const settle = (semanticAttempt: 1 | 2, step: number, observation: unknown): ImplementationAttemptSettlementReceipt => {
+      const attempt = attemptAuthority(semanticAttempt, `t2-${step}`, at(step), "T2");
+      const result = settleImplementationAttempt({
+        id: "T2", status: "pending", proof: pendingProof(),
+        active_implementation_attempt: attempt, implementation_attempt_history: history,
+      }, attempt, attempt, observation, observedByteScope([]));
+      if (!result.ok || result.value.kind === "ignored") throw new Error(`settlement fixture failed: ${JSON.stringify(result)}`);
+      history.push(result.value.receipt);
+      return result.value.receipt;
+    };
+    const blocked = environmentFault("transcript-unavailable", "no resolvable transcript path");
+    settle(1, 1, faultObservation(agentFault("malformed-tool-call", "messages[1].content[0].arguments must be an object"), at(1)));
+    // A block minted before ADR-0130 records free text, never `environment-fault:`.
+    const { receiptId: _unusedId, ...legacyBody } = { ...settle(2, 2, faultObservation(blocked, at(2))), failureKinds: ["transcript unavailable"] };
+    history[1] = value(parseImplementationAttemptSettlementReceipt({ ...legacyBody, receiptId: sha256Hex(canonicalJson(legacyBody)) }));
+    for (const step of [3, 4, 5]) settle(2, step, faultObservation(blocked, at(step)));
+    const t2 = { ...i6PlanTask("T2", 2, ["src/t2.ts", "src/t2.test.ts"]), implementation_attempt_history: history, implementation_retry_protocol: 2, implementation_retry_history_start: 0 } as Task;
+    const withT2 = (task: Task) => graph({}, [i6PlanTask("T3", 1, ["src/t3.ts", "src/t3.test.ts"], { status: "completed", review_status: "passed" }), task]);
+    const digest = waveFriction(withT2(t2), 2);
+
+    expect(digest.tasks.map(({ taskId, agentFaults, environmentEscalations, infrastructureBlocks }) =>
+      [taskId, agentFaults, environmentEscalations, infrastructureBlocks])).toEqual([["T2", 1, 1, 4]]);
+    expect(digest).toMatchObject({ agentFaults: 1, environmentEscalations: 1, infrastructureBlocks: 4 });
+    expect(renderWaveDigest(digest)).toContain("1 agent fault");
+    expect(renderWaveDigest(digest)).toContain("1 Environment Block Cap escalation");
+    // Without the legacy block the same history still escalates once: it never counted toward the cap.
+    expect(waveFriction(withT2({ ...t2, implementation_attempt_history: [history[0]!, ...history.slice(2)] } as Task), 2))
+      .toMatchObject({ agentFaults: 1, environmentEscalations: 1, infrastructureBlocks: 3 });
   });
 
   it("sums every Wave's escalations to the run's escalation receipts (property)", () => {

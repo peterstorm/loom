@@ -23,9 +23,12 @@ import {
 import {
   authorizeImplementationSpawn,
   createImplementationAttemptContext,
+  deriveImplementationRetryDisposition,
   implementationAttemptContextMatchesAuthority,
   type ImplementationAttemptContext,
 } from "./implementation-retry";
+import type { EscalatedImplementation } from "./implementation-window";
+import { nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { installSkeletonRecords } from "./skeleton/records";
 import { describeReservationLiveness, reclaimableFrom, type ReservationLiveness } from "./reservation-liveness";
 import type { ReclaimReason } from "./reclaim-reason";
@@ -427,15 +430,18 @@ function invalidateReclaimedEvidence(task: Task, reason: ReclaimReason): Task {
   return { ...invalidated, status: "pending", proof: task.proof, revalidation_required: true };
 }
 
+/** One Task's stale attempt, reclaimed: the Task with its reclaim receipt archived, and the proof that retired it. */
+type ReclaimedAttempt = Readonly<{ task: Task; proof: ProvenStaleReservation }>;
+
+/** The reclaim of `task`'s attempt, or null when no proof retires its current attempt. */
 function reclaimTaskAttempt(
   task: Task,
   stale: readonly ProvenStaleReservation[],
   reclaimedAt: IsoInstant,
-  invalidateEvidence = false,
-): Task {
+): ReclaimedAttempt | null {
   const proof = stale.find((candidate) => candidate.authority.taskId === task.id);
-  if (proof === undefined) return task;
-  if (task.active_implementation_attempt?.authorityDigest !== proof.authority.authorityDigest) return task;
+  if (proof === undefined) return null;
+  if (task.active_implementation_attempt?.authorityDigest !== proof.authority.authorityDigest) return null;
   const receipt = createReclaimedImplementationAttemptReceipt(proof.authority, reclaimedAt, proof.reason);
   // The authority came from loaded State, so it re-parses unless that State is
   // corrupt. Returning the Task unchanged would then write it still reserved
@@ -459,17 +465,82 @@ function reclaimTaskAttempt(
     reserved_at: undefined,
     implementation_attempt_history: archived,
   };
-  return invalidateEvidence ? invalidateReclaimedEvidence(reclaimed, proof.reason) : reclaimed;
+  return Object.freeze({ task: reclaimed, proof });
 }
 
-/** Install a prevalidated batch and retire only exact stale identities. The
- *  batch's skeleton records and outcomes land in the same update. */
-export function applyTaskExecutionAuthorityBatch(
+/** Every Task whose stale attempt `stale` retires, reclaimed once, by Task id. */
+function reclaimStaleAttempts(
+  state: TaskGraph,
+  stale: readonly ProvenStaleReservation[],
+  reclaimedAt: IsoInstant,
+): ReadonlyMap<string, ReclaimedAttempt> {
+  return new Map(state.tasks.flatMap((task) => {
+    const reclaimed = reclaimTaskAttempt(task, stale, reclaimedAt);
+    return reclaimed === null ? [] : [[task.id, reclaimed] as const];
+  }));
+}
+
+/**
+ * What one registration under the State File lock commits: the batch's
+ * authorities, or, when the reclaim of a planned Task's stale reservation
+ * escalates its lineage (ADR-0130), only the reclaims. A reclaim receipt is an
+ * environment block, and the block that reaches the Environment Block Cap is a
+ * terminal escalation, so no replacement attempt is installed beside it and
+ * the spawn is refused with the escalation's remedy.
+ */
+export type TaskExecutionRegistration =
+  | Readonly<{ kind: "registered"; state: TaskGraph; authorities: readonly ImplementationAttemptAuthority[] }>
+  | Readonly<{ kind: "escalated-by-reclaim"; state: TaskGraph; escalated: NonEmpty<EscalatedImplementation> }>;
+
+/**
+ * Register a prevalidated batch, retiring only exact stale identities: one
+ * reclaim pass, whose reclaimed histories decide the outcome (admission judged
+ * the history before the reclaim, so the escalation is judged after it) and
+ * are the ones committed. The batch's skeleton records and outcomes land in
+ * the same update.
+ */
+export function registerTaskExecutionAuthorityBatch(
   state: TaskGraph,
   plans: readonly TaskExecutionAuthorityPlan[],
   stale: readonly ProvenStaleReservation[],
   reclaimedAt: IsoInstant,
   skeletonRecords: readonly SkeletonRecord[] = [],
+): TaskExecutionRegistration {
+  const reclaimed = reclaimStaleAttempts(state, stale, reclaimedAt);
+  const escalated = nonEmpty(plans.flatMap(({ authority }): readonly EscalatedImplementation[] => {
+    const reclaim = reclaimed.get(authority.taskId);
+    if (reclaim === undefined) return [];
+    const disposition = deriveImplementationRetryDisposition(reclaim.task, state.export_bindings);
+    return disposition.kind === "escalated"
+      ? [Object.freeze({
+          taskId: authority.taskId,
+          cause: disposition.cause,
+          receiptId: disposition.receiptId,
+          failureKinds: disposition.failureKinds,
+          fault: disposition.fault,
+        })]
+      : [];
+  }));
+  return escalated === null
+    ? Object.freeze({
+        kind: "registered",
+        state: installTaskExecutionAuthorities(state, reclaimed, plans, stale, skeletonRecords),
+        authorities: Object.freeze(plans.map(({ authority }) => authority)),
+      })
+    : Object.freeze({
+        kind: "escalated-by-reclaim",
+        state: installTaskExecutionAuthorities(state, reclaimed, [], stale, []),
+        escalated,
+      });
+}
+
+/** Install `plans` over the reclaimed Tasks; a reclaimed Task no replacement preserves owes revalidation. */
+function installTaskExecutionAuthorities(
+  state: TaskGraph,
+  reclaimed: ReadonlyMap<string, ReclaimedAttempt>,
+  plans: readonly TaskExecutionAuthorityPlan[],
+  stale: readonly ProvenStaleReservation[],
+  skeletonRecords: readonly SkeletonRecord[],
 ): TaskGraph {
   const staleTaskIds = exactStaleTaskIds(state, stale);
   const planByTask = new Map<string, TaskExecutionAuthorityPlan>(
@@ -483,7 +554,10 @@ export function applyTaskExecutionAuthorityBatch(
     return [taskId];
   }));
   const tasks = state.tasks.map((original): Task => {
-    const task = reclaimTaskAttempt(original, stale, reclaimedAt, invalidatedTaskIds.has(original.id));
+    const reclaim = reclaimed.get(original.id);
+    const task = reclaim === undefined
+      ? original
+      : invalidatedTaskIds.has(original.id) ? invalidateReclaimedEvidence(reclaim.task, reclaim.proof.reason) : reclaim.task;
     const plan = planByTask.get(task.id);
     if (plan === undefined) return task;
     return {
@@ -550,7 +624,7 @@ export function rollbackTaskExecutionAuthorityBatch(
   return {
     ...state,
     executing_tasks: (state.executing_tasks ?? []).filter((taskId) => !exact.has(taskId)),
-    tasks: state.tasks.map((task) => reclaimTaskAttempt(task, stale, rolledBackAt)),
+    tasks: state.tasks.map((task) => reclaimTaskAttempt(task, stale, rolledBackAt)?.task ?? task),
   };
 }
 

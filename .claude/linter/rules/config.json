@@ -1674,7 +1674,7 @@
     "engine/src/core/task-graph-population.ts::populateTaskGraph",
     "engine/src/core/task-rescope.ts::rescopeTask",
     "engine/src/core/validate-phase-order.ts::validatePhaseOrder",
-    "engine/src/core/validate-task-execution.ts::applyTaskExecutionAuthorityBatch",
+    "engine/src/core/validate-task-execution.ts::installTaskExecutionAuthorities",
     "engine/src/core/validate-task-execution.ts::taskExecutionDecision",
     "engine/src/core/validate-task-execution.ts::taskExecutionRegistrationError",
     "engine/src/core/wave-gate-machine.ts::commitWaveGateCompletion",

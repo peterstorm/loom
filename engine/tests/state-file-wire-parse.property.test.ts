@@ -21,7 +21,8 @@ import fc from "fast-check";
 import { match } from "ts-pattern";
 import { parseStoredTask, parseTaskGraph, storedTaskErrors } from "../src/state-file-wire";
 import { redThenGreenScope } from "../src/core/proof-obligations";
-import { settleUnavailableImplementation } from "../src/core/implementation-application";
+import { settleAttemptFault } from "../src/core/implementation-application";
+import { environmentFault } from "../src/core/attempt-fault";
 import { parseIsoInstant } from "../src/core/implementation-completion";
 import { authorizeImplementationSpawn, createImplementationAttemptContext } from "../src/core/implementation-retry";
 import { REVIEWER_PROTOCOL_V2 } from "../src/core/reviewer-contract";
@@ -184,7 +185,12 @@ function settleAttempts(graph: TaskGraph, taskIds: readonly string[]): TaskGraph
   return taskIds.reduce((state, taskId) => {
     const authority = state.tasks.find((task) => task.id === taskId)?.active_implementation_attempt;
     if (authority === undefined) throw new Error(`fixture Task ${taskId} holds no attempt`);
-    const settled = settleUnavailableImplementation(state, authority, SETTLED_AT, "fixture observation unavailable");
+    const settled = settleAttemptFault(
+      state,
+      authority,
+      SETTLED_AT,
+      environmentFault("byte-observation-unavailable", "fixture observation unavailable"),
+    );
     if (settled.kind === "error") throw new Error(`fixture settlement of ${taskId} failed: ${JSON.stringify(settled.error)}`);
     return settled.state;
   }, graph);

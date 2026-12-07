@@ -696,7 +696,7 @@ describe("update-task-status — transcript path resolution", () => {
       kind: "error",
       message: expect.stringContaining("Claude transcript unreadable"),
     });
-    if (result.kind === "error") expect(result.message).toContain("T1 received an exact non-consuming infrastructure Oracle receipt");
+    if (result.kind === "error") expect(result.message).toContain("environment block 1 of 3 on semantic attempt 1. T1 may be dispatched again");
     const graph = attempt.read();
     expect(graph.executing_tasks).toEqual([]);
     expect(graph.tasks[0]).toMatchObject({ status: "pending", revalidation_required: true });
@@ -713,7 +713,7 @@ describe("update-task-status — transcript path resolution", () => {
     const result = await runUpdateTaskStatus(attempt.stopInput, [], { kind: "snapshot", events: [] }, attempt.observation);
 
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("transcript is a Pi session") });
-    if (result.kind === "error") expect(result.message).toContain("T1 received an exact non-consuming infrastructure Oracle receipt");
+    if (result.kind === "error") expect(result.message).toContain("environment block 1 of 3 on semantic attempt 1. T1 may be dispatched again");
     const graph = attempt.read();
     expect(graph.executing_tasks).toEqual([]);
     expect(graph.tasks[0]).toMatchObject({ status: "pending", revalidation_required: true });

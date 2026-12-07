@@ -28,7 +28,9 @@
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { match } from "ts-pattern";
 import { settleSpecCheck } from "../engine/src/core/spec-check";
-import { settleUnavailableImplementation } from "../engine/src/core/implementation-application";
+import { settleAttemptFault } from "../engine/src/core/implementation-application";
+import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
+import { reportSettlement } from "../engine/src/core/settlement-remedy";
 import {
   applyReviewResolution,
   hasStandaloneReviewContext,
@@ -446,7 +448,12 @@ async function settleReservedImplementationCrash(
       ? StateManager.fromLocalSession(reservation?.sessionId ?? "", crashBoundary) ?? plainManager
       : plainManager;
     const applied = await manager.updateAndReturn((state) => {
-      const settlement = settleUnavailableImplementation(state, item.authority, finalizedAt.value, diagnostic);
+      const settlement = settleAttemptFault(
+        state,
+        item.authority,
+        finalizedAt.value,
+        environmentFault("result-processing-crashed", diagnostic),
+      );
       if (settlement.kind === "error") throw new Error(JSON.stringify(settlement.error));
       return { state: settlement.state, value: settlement };
     });
@@ -454,7 +461,9 @@ async function settleReservedImplementationCrash(
       process.stderr.write(
         `loom(pi): crashed result for ${item.taskId} was ${applied.reason}; current authority preserved\n`,
       );
+      return [];
     }
+    process.stderr.write(`loom(pi): ${item.taskId} settlement: ${reportSettlement(item.taskId, applied.transition)}\n`);
     return [];
   } catch (error) {
     return [
@@ -541,8 +550,9 @@ async function finalizeReservedImplementations(
           logs.push(`retired completed/missing implementation reservation for ${item.taskId}`);
           continue;
         }
-        const failure = match<SlotDisposition, string | null>(dispositions.slots[index])
-          .with({ kind: "refused-before-launch" }, ({ cause }) => `${item.agentType} was refused before launch: ${cause}`)
+        const failure = match<SlotDisposition, AttemptFault | null>(dispositions.slots[index])
+          .with({ kind: "refused-before-launch" }, ({ cause }) =>
+            environmentFault("spawn-refused", `${item.agentType} was refused before launch: ${cause}`))
           .with({ kind: "settle" }, { kind: "missing" }, () => reservedImplementationFailure(
             item.agentType,
             item.taskId,
@@ -552,7 +562,7 @@ async function finalizeReservedImplementations(
           .exhaustive();
         if (failure === null) continue;
 
-        const applied = settleUnavailableImplementation(state, item.authority, finalizedAt.value, failure);
+        const applied = settleAttemptFault(state, item.authority, finalizedAt.value, failure);
         if (applied.kind === "error") {
           const diagnostic = `Oracle could not finalize ${item.taskId}: ${JSON.stringify(applied.error)}`;
           diagnostics.push(diagnostic);
@@ -560,6 +570,7 @@ async function finalizeReservedImplementations(
           continue;
         }
         state = applied.state;
+        if (applied.kind === "applied") logs.push(`${item.taskId} settlement: ${reportSettlement(item.taskId, applied.transition)}`);
         if (applied.kind === "ignored" && applied.reason === "stale") {
           logs.push(`late result for ${item.taskId} does not match its current attempt authority — replacement preserved`);
         }

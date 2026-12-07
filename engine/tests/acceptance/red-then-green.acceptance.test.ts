@@ -20,6 +20,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { environmentBlockDetail } from "../../src/core/implementation-application";
 import {
   createImplementationAttemptAuthority,
   type ImplementationAttemptAuthority,
@@ -274,7 +275,7 @@ const failureKind = (gap: RedThenGreenGap): RedThenGreenFailureKind => `proof:re
 
 /** The settlement refused I6 with exactly `gap`, as a semantic failure the Task retries. */
 function expectGap(settled: ExactImplementationSettlement, gap: RedThenGreenGap): void {
-  expect(settled).not.toHaveProperty("infrastructureReason");
+  expect(environmentBlockDetail(settled.application)).toBeNull();
   expect(settled.application).toMatchObject({
     kind: "applied",
     transition: {

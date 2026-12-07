@@ -17,6 +17,7 @@ import {
   type TaskLocalByteObservation,
 } from "../../core/implementation-application";
 import type { ImplementationAttemptAuthority } from "../../core/implementation-completion";
+import { environmentFault } from "../../core/attempt-fault";
 import type { DeclaredArtifactBaseline } from "../../core/artifact-baseline";
 import { attemptReopenBaseline } from "../../core/reopen-scope";
 import { sha256Bytes } from "../../core/digest";
@@ -174,9 +175,11 @@ function observeAvailableTaskScope(
   let observed: TaskLocalByteObservation | undefined;
   let observationFailure: unknown;
   try {
+    const parserWrites = partitionWriteEvidence(args.repositoryRoot, args.parserModifiedPaths, args.parserPathLabel);
+    if (!parserWrites.ok) throw new Error(parserWrites.error.errors.join("; "));
     const parserModifiedPaths = canonicalRepositoryPaths(
       args.repositoryRoot,
-      partitionWriteEvidence(args.repositoryRoot, args.parserModifiedPaths).repository,
+      parserWrites.value.repository,
       args.parserPathLabel,
     );
     const priorAttributedPaths = canonicalRepositoryPaths(
@@ -255,14 +258,18 @@ export function observeTaskLocalCompletion(
 ): TaskLocalByteObservation {
   const baselines = requireTaskBaselines(args.task);
   if (!baselines.ok) {
-    return unavailableTaskLocalByteObservation(`Task-local byte observation unavailable: ${baselines.error.message}`);
+    return unavailableTaskLocalByteObservation(environmentFault(
+      "byte-observation-unavailable",
+      `Task-local byte observation unavailable: ${baselines.error.message}`,
+    ));
   }
   try {
     return observeAvailableTaskScope(args, baselines.value, ports);
   } catch (error) {
-    return unavailableTaskLocalByteObservation(
+    return unavailableTaskLocalByteObservation(environmentFault(
+      "byte-observation-unavailable",
       `Task-local byte observation unavailable: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    ));
   }
 }
 

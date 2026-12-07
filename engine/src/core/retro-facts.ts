@@ -15,6 +15,8 @@ import { standingDispositions, type AdvisoryDecision } from "./advisory-disposit
 import { isDistillTask } from "./distill-task";
 import { reopeningNeedsOf } from "./reopen-scope";
 import { recordedReclaimOf, type RecordedReclaim } from "./reclaim-reason";
+import { receiptFaultOf } from "./attempt-fault";
+import { environmentEscalationCount } from "./environment-block-cap";
 import type { Task, TaskAddedEdit, TaskGraph, TaskWithdrawnEdit } from "../types";
 
 /**
@@ -37,6 +39,10 @@ export type TaskFriction = Readonly<{
   escalations: number;
   remediations: number;
   infrastructureBlocks: number;
+  /** Receipts whose attempt the agent's own fault ended (ADR-0130). */
+  agentFaults: number;
+  /** Times its environment blocks reached the Environment Block Cap and escalated it (ADR-0130). */
+  environmentEscalations: number;
   /** Every failure kind its receipts named, sorted and distinct. */
   failureKinds: readonly string[];
   /** Each reclaim of its reservation, in receipt order, with its reason. */
@@ -83,6 +89,8 @@ export type WaveFriction = Readonly<{
   escalations: number;
   remediations: number;
   infrastructureBlocks: number;
+  agentFaults: number;
+  environmentEscalations: number;
   /** The Wave's reservation reclaims, counted by reason; a reason no reclaim had is absent. */
   reclaimReasons: Readonly<Partial<Record<RecordedReclaim, number>>>;
   findings: FindingTally;
@@ -115,6 +123,9 @@ function taskFriction(graph: TaskGraph, task: Task): TaskFriction {
     escalations: transitions("escalation-required"),
     remediations: transitions("escalation-remediated"),
     infrastructureBlocks: transitions("infrastructure-blocked"),
+    // `receiptFaultOf` reads a remediation, which restates its escalation's failure kinds, as no fault.
+    agentFaults: count(receipts, (receipt) => receiptFaultOf(receipt).party === "agent"),
+    environmentEscalations: environmentEscalationCount(receipts),
     failureKinds: freeze(failureKinds),
     reclaims: freeze(receipts.flatMap((receipt): ReservationReclaim[] => {
       const reason = recordedReclaimOf(receipt.failureKinds);
@@ -202,6 +213,8 @@ export function waveFriction(graph: TaskGraph, wave: number): WaveFriction {
     escalations: sum(all, (task) => task.escalations),
     remediations: sum(all, (task) => task.remediations),
     infrastructureBlocks: sum(all, (task) => task.infrastructureBlocks),
+    agentFaults: sum(all, (task) => task.agentFaults),
+    environmentEscalations: sum(all, (task) => task.environmentEscalations),
     reclaimReasons: reclaimTally(all),
     findings: freeze({
       critical: sum(all, (task) => task.findings.critical),

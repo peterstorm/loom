@@ -128,7 +128,10 @@ function infrastructureReceiptFor(attempt: ImplementationAttemptAuthority) {
     schemaVersion: 1,
     kind: "implementation-observation-unavailable",
     observedAt: "2026-08-23T00:02:00.000Z",
-    failure: { kind: "observation-unavailable", message: "legacy transport failure" },
+    failure: {
+      kind: "observation-unavailable",
+      fault: { party: "environment", kind: "agent-process-failed", detail: "legacy transport failure" },
+    },
   }, observedByteScope([]));
   if (!settled.ok || settled.value.kind !== "infrastructure-blocked") {
     throw new Error("legacy infrastructure receipt fixture failed");

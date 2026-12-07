@@ -9,6 +9,7 @@ import {
   type RepositoryPath,
   type SameSpellingPath,
 } from "../core/repository-path";
+import { agentFault, environmentFault, type AttemptFault } from "../core/attempt-fault";
 import { describeCause } from "./describe-cause";
 import type { ResolvedBaseDirectory } from "./no-follow-fs";
 
@@ -41,6 +42,12 @@ const REACHES_NOTHING: ReadonlySet<string> = new Set(["ELOOP", "ENAMETOOLONG"]);
 const errnoOf = (error: unknown): unknown =>
   error !== null && typeof error === "object" && "code" in error ? error.code : undefined;
 
+/** What a failed resolution proves about the path it was asked of (`PrefixProbeFailure.reaches`). */
+const reachesOf = (error: unknown): PrefixProbeFailure["reaches"] => {
+  const code = errnoOf(error);
+  return typeof code === "string" && REACHES_NOTHING.has(code) ? "nothing" : "unknown";
+};
+
 /** Whether `prefix` resolves, physically, to `base`. An absent prefix names
  *  nothing, so the path keeps its spelling and the containment check that
  *  follows refuses it. Any other failure to resolve it is the typed failure:
@@ -52,12 +59,7 @@ function namesBase(prefix: string, base: ResolvedBaseDirectory): DomainResult<bo
   } catch (error) {
     const code = errnoOf(error);
     if (typeof code === "string" && NAMES_NOTHING.has(code)) return success(false);
-    return failure({
-      kind: "prefix-unprobeable",
-      prefix,
-      reason: describeCause(error),
-      reaches: typeof code === "string" && REACHES_NOTHING.has(code) ? "nothing" : "unknown",
-    });
+    return failure({ kind: "prefix-unprobeable", prefix, reason: describeCause(error), reaches: reachesOf(error) });
   }
 }
 
@@ -156,6 +158,61 @@ export function anchorMarkerPathOnBase(
 }
 
 /**
+ * Why supplied repository paths were refused, by what the refusal proves
+ * (ADR-0130): `unsafe` when every refused path is unsafe as spelled (outside
+ * the base, malformed, or through a prefix no resolution can pass: a symlink
+ * loop, a name too long), which the supplier caused; `unprobeable` when some
+ * prefix could not be inspected at all (permission denied, an I/O error), so
+ * the filesystem, not the spelling, withheld the answer. Each error names one
+ * refused path.
+ */
+export type RepositoryPathsRefusal = Readonly<{
+  kind: "unsafe" | "unprobeable";
+  errors: readonly [string, ...string[]];
+}>;
+
+/** One refused path: what its failure proves (`PrefixProbeFailure.reaches`) and the error naming it. */
+type RefusedPath = Readonly<{ reaches: PrefixProbeFailure["reaches"]; error: string }>;
+
+/** A refusal of the paths `refused` collected, by what each refusal proves (`RepositoryPathsRefusal`). */
+const refusalOf = (refused: readonly RefusedPath[], label: string): RepositoryPathsRefusal => Object.freeze({
+  kind: refused.some(({ reaches }) => reaches === "unknown") ? "unprobeable" : "unsafe",
+  errors: refusedPaths(refused.map(({ error }) => error), label),
+});
+
+/**
+ * Whose fault a refused write path is (ADR-0130): a path the agent spelled
+ * unsafely is its own; a filesystem that could not be inspected is the
+ * environment's.
+ */
+export const writePathRefusalFault = (refusal: RepositoryPathsRefusal, detail: string): AttemptFault =>
+  match(refusal.kind)
+    .with("unsafe", (): AttemptFault => agentFault("unsafe-write-path", detail))
+    .with("unprobeable", (): AttemptFault => environmentFault("write-path-unprobeable", detail))
+    .exhaustive();
+
+/**
+ * An Agent's transcript write evidence as the repository paths settlement
+ * attributes to its attempt, or the Attempt Fault that keeps it from being
+ * read (ADR-0130): the one seam both harnesses cross. Writes outside the
+ * repository are set aside (`partitionWriteEvidence`); the rest are spelled
+ * and parsed on the base (`parseRepositoryPathsOnBase`). A path the agent
+ * spelled unsafely is its own fault, a filesystem that withheld the answer is
+ * the environment's (`writePathRefusalFault`), wherever the refusal arose.
+ */
+export function transcriptWriteTargets(
+  base: ResolvedBaseDirectory,
+  raw: readonly string[],
+  label: string,
+  taskId: string,
+): DomainResult<readonly string[], AttemptFault> {
+  const partitioned = partitionWriteEvidence(base, raw, label);
+  const writes = partitioned.ok ? parseRepositoryPathsOnBase(base, partitioned.value.repository, label) : partitioned;
+  if (writes.ok) return writes;
+  return failure(writePathRefusalFault(writes.error, `modified-file evidence for ${taskId}: ${writes.error.errors.join("; ")}`));
+}
+
+/**
  * The one entry point for repository paths compared with a resolved base
  * (ADR-0116, "Comparing supplied paths"): a Task's declared or modified
  * files, an Agent's transcript write evidence, and Git's own answers alike.
@@ -166,24 +223,51 @@ export function anchorMarkerPathOnBase(
  * A path already in the base's spelling is never probed, so engine-issued
  * paths cost nothing here and need no second, lexical-only entry point. A
  * prefix that cannot be probed, a path outside the base and a malformed
- * spelling all throw, naming each refused path.
+ * spelling are each refused by name; the refusal says which kind it is.
+ */
+export function parseRepositoryPathsOnBase(
+  base: ResolvedBaseDirectory,
+  raw: readonly string[],
+  label = "repository paths",
+): DomainResult<readonly string[], RepositoryPathsRefusal> {
+  const spelled: string[] = [];
+  const refused: RefusedPath[] = [];
+  raw.forEach((path, index) => {
+    const spelling = spellSuppliedOnBase(base, path);
+    if (spelling.ok) {
+      spelled.push(spelling.value);
+      return;
+    }
+    refused.push({
+      reaches: spelling.error.reaches,
+      error: `${label}[${index}]: ${describePrefixProbeFailure(spelling.error)}`,
+    });
+  });
+  if (refused.length > 0) return failure(refusalOf(refused, label));
+  const parsed = parseRepositoryPathSet(base, spelled, label);
+  if (!parsed.ok) return failure({ kind: "unsafe", errors: refusedPaths(parsed.errors, label) });
+  return success(Object.freeze(parsed.value.map(({ relative }) => relative)));
+}
+
+/** A refusal's errors, never empty: a refusal that named nothing still names its label. */
+const refusedPaths = (errors: readonly string[], label: string): readonly [string, ...string[]] => {
+  const [first, ...rest] = errors;
+  return first === undefined ? [`${label}: refused`] : [first, ...rest];
+};
+
+/**
+ * `parseRepositoryPathsOnBase` for a caller whose paths the engine itself
+ * issued or already admitted, so any refusal is a fault to throw, naming each
+ * refused path.
  */
 export function canonicalRepositoryPaths(
   base: ResolvedBaseDirectory,
   raw: readonly string[],
   label = "repository paths",
 ): readonly string[] {
-  const spelled: string[] = [];
-  const unprobeable: string[] = [];
-  raw.forEach((path, index) => {
-    const spelling = spellSuppliedOnBase(base, path);
-    if (spelling.ok) spelled.push(spelling.value);
-    else unprobeable.push(`${label}[${index}]: ${describePrefixProbeFailure(spelling.error)}`);
-  });
-  if (unprobeable.length > 0) throw resultError(unprobeable);
-  const parsed = parseRepositoryPathSet(base, spelled, label);
-  if (!parsed.ok) throw resultError(parsed.errors);
-  return Object.freeze(parsed.value.map(({ relative }) => relative));
+  const parsed = parseRepositoryPathsOnBase(base, raw, label);
+  if (!parsed.ok) throw resultError(parsed.error.errors);
+  return parsed.value;
 }
 
 export interface InspectedRepositoryPath extends RepositoryPath {
@@ -300,18 +384,47 @@ function realLocation(path: string): string {
  * real location — so an alias that resolves into the repository (a symlinked
  * prefix) stays repository evidence. Relative paths always stay repository
  * evidence for the strict parser, so a `../` escape still fails closed.
+ *
+ * Total: a candidate whose real location cannot be resolved is refused by
+ * name, by what the failure proves (`RepositoryPathsRefusal`): a loop or an
+ * over-long name in the supplied path is `unsafe`; any other failure, and any
+ * failure to resolve the root itself, is `unprobeable`.
  */
-export function partitionWriteEvidence(root: string, raw: readonly string[]): PartitionedWriteEvidence {
+export function partitionWriteEvidence(
+  root: string,
+  raw: readonly string[],
+  label = "write evidence",
+): DomainResult<PartitionedWriteEvidence, RepositoryPathsRefusal> {
   const canonicalRoot = resolve(root);
   // Resolved only when a lexically external candidate needs the second proof,
   // so repository-only evidence never touches the filesystem here.
-  let realRoot: string | undefined;
+  let realRoot: DomainResult<string, string> | undefined;
+  const resolveRoot = (): DomainResult<string, string> => {
+    try {
+      return success(realpathSync(canonicalRoot));
+    } catch (error) {
+      return failure(describeCause(error));
+    }
+  };
   const repository: string[] = [];
   const external: string[] = [];
-  for (const path of raw) {
-    const outside = isAbsolute(path) && isOutside(canonicalRoot, resolve(path)) &&
-      isOutside(realRoot ??= realpathSync(canonicalRoot), realLocation(resolve(path)));
-    (outside ? external : repository).push(path);
-  }
-  return Object.freeze({ repository: Object.freeze(repository), external: Object.freeze(external) });
+  const refused: RefusedPath[] = [];
+  raw.forEach((path, index) => {
+    if (!isAbsolute(path) || !isOutside(canonicalRoot, resolve(path))) {
+      repository.push(path);
+      return;
+    }
+    realRoot ??= resolveRoot();
+    if (!realRoot.ok) {
+      refused.push({ reaches: "unknown", error: `${label}[${index}]: cannot resolve the repository root ${canonicalRoot}: ${realRoot.error}` });
+      return;
+    }
+    try {
+      (isOutside(realRoot.value, realLocation(resolve(path))) ? external : repository).push(path);
+    } catch (error) {
+      refused.push({ reaches: reachesOf(error), error: `${label}[${index}]: cannot locate ${path}: ${describeCause(error)}` });
+    }
+  });
+  if (refused.length > 0) return failure(refusalOf(refused, label));
+  return success(Object.freeze({ repository: Object.freeze(repository), external: Object.freeze(external) }));
 }

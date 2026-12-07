@@ -15,7 +15,9 @@
  * decision about which diagnostics become orchestration processing errors.
  */
 
-import { settleUnavailableImplementation } from "../engine/src/core/implementation-application";
+import { settleAttemptFault } from "../engine/src/core/implementation-application";
+import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
+import { settlementRemedy } from "../engine/src/core/settlement-remedy";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import { observePhaseTransition } from "../engine/src/handlers/subagent-stop/advance-phase";
 import {
@@ -44,7 +46,7 @@ import {
   type ExactNewTestCollectionArgs,
 } from "../engine/src/handlers/helpers/exact-implementation-settlement";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
-import { canonicalRepositoryPaths } from "../engine/src/utils/repository-path";
+import { transcriptWriteTargets } from "../engine/src/utils/repository-path";
 import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import {
   parsePiMessages,
@@ -176,8 +178,11 @@ async function settleFailedExactImplementation(
 ): Promise<PiResultOutcome> {
   const observedAt = parseIsoInstant(args.now, "Pi failed-result instant");
   if (!observedAt.ok) return outcome(observedAt.error.errors, observedAt.error.errors);
+  // The child's cause is not visible to the engine, so its process failure is
+  // an environment block, bounded by the Environment Block Cap (ADR-0130).
+  const fault = environmentFault("agent-process-failed", args.failure);
   const settlement = await args.store.updateAndReturn((state) => {
-    const applied = settleUnavailableImplementation(state, authority, observedAt.value, args.failure);
+    const applied = settleAttemptFault(state, authority, observedAt.value, fault);
     return {
       state: applicationState(state, applied),
       value: applied,
@@ -187,9 +192,12 @@ async function settleFailedExactImplementation(
     const message = `loom(pi): ${args.failure}; exact Oracle settlement failed: ${JSON.stringify(settlement.error)} — current attempt preserved`;
     return processingFailure(message);
   }
-  return settlement.kind === "ignored"
-    ? outcome([`loom(pi): ${args.failure}; exact result ignored (${settlement.reason})`])
-    : outcome([`loom(pi): ${args.failure} — ${settlement.transition.kind} receipt stored for ${authority.taskId}`]);
+  if (settlement.kind === "ignored") return outcome([`loom(pi): ${args.failure}; exact result ignored (${settlement.reason})`]);
+  const remedy = settlementRemedy(authority.taskId, settlement.transition);
+  return outcome([
+    `loom(pi): ${args.failure} — ${settlement.transition.kind} receipt stored for ${authority.taskId}`,
+    ...(remedy === null ? [] : [`loom(pi): ${remedy}`]),
+  ]);
 }
 
 async function applyFailedImplementationResult(args: FailedImplementationArgs): Promise<PiResultOutcome> {
@@ -436,30 +444,22 @@ type ImplementationPiResultArgs = Readonly<{
   ledger: LedgerObservation;
 }>;
 
-/** A refused read's `message` is an infrastructure reason: the renderer adds the log prefix. */
+/** A refused read names its fault (ADR-0130): the renderer adds the log prefix. */
 type ModifiedPathRead =
   | Readonly<{ ok: true; filesModified: readonly string[] }>
-  | Readonly<{ ok: false; message: string }>;
+  | Readonly<{ ok: false; fault: AttemptFault }>;
 
 /** The transcript's write targets as the canonical repository-relative,
- *  deduplicated and sorted set settlement attributes to the attempt. */
+ *  deduplicated and sorted set settlement attributes to the attempt. A path
+ *  the agent wrote unsafely is its own fault; a filesystem that could not be
+ *  inspected is the environment's. */
 function readImplementationModifiedPaths(
   repository: RepositoryProbe,
   writeTargets: readonly string[],
   taskId: string,
 ): ModifiedPathRead {
-  try {
-    return {
-      ok: true,
-      filesModified: canonicalRepositoryPaths(repository.root(), writeTargets, "Pi transcript files_modified"),
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      message: `unsafe modified-file evidence for ${taskId}: ` +
-        `${describeCause(error)} — task left pending`,
-    };
-  }
+  const writes = transcriptWriteTargets(repository.root(), writeTargets, "Pi transcript files_modified", taskId);
+  return writes.ok ? { ok: true, filesModified: writes.value } : { ok: false, fault: writes.error };
 }
 
 /**
@@ -472,17 +472,15 @@ type ExactPiSettlementArgs = Omit<ImplementationPiResultArgs, "reservedSlot"> & 
   observedAt: IsoInstant;
 }>;
 
-async function settleExactPiInfrastructure(
+/** Settle an attempt Pi could not observe on the fault that withheld it (ADR-0130). */
+async function settleExactPiFault(
   args: ExactPiSettlementArgs,
-  reason: string,
+  fault: AttemptFault,
   priorLog: readonly string[] = [],
 ): Promise<PiResultOutcome> {
   const settled = await args.store.updateAndReturn((state): Readonly<{ state: TaskGraph; value: LockedPiSettlement }> => {
-    const application = settleUnavailableImplementation(state, args.authority, args.observedAt, reason);
-    return {
-      state: applicationState(state, application),
-      value: { application, infrastructureReason: reason },
-    };
+    const application = settleAttemptFault(state, args.authority, args.observedAt, fault);
+    return { state: applicationState(state, application), value: { application } };
   });
   return renderExactPiSettlement(args.authority.taskId, priorLog, settled);
 }
@@ -531,9 +529,9 @@ function piSettlementFacts(
 async function applyExactImplementationPiResult(args: ExactPiSettlementArgs): Promise<PiResultOutcome> {
   const taskId = args.authority.taskId;
   const transcript = observeImplementationTranscript(args.result.messages, taskId, args.repository.root());
-  if (transcript.kind === "malformed") return settleExactPiInfrastructure(args, transcript.failureReason);
+  if (transcript.kind === "malformed") return settleExactPiFault(args, transcript.fault);
   const modified = readImplementationModifiedPaths(args.repository, transcript.writeTargets, taskId);
-  if (!modified.ok) return settleExactPiInfrastructure(args, modified.message, transcript.log);
+  if (!modified.ok) return settleExactPiFault(args, modified.fault, transcript.log);
   const settled = await settleAndPersistExactImplementation(
     args.store,
     piSettlementFacts(args, transcript, modified.filesModified),
@@ -560,10 +558,10 @@ export async function applyImplementationPiResult(args: ImplementationPiResultAr
   // so the returned Task id has exactly one identity to match.
   const returnedTaskId = extractTaskId(args.result.task);
   if (returnedTaskId !== authority.taskId) {
-    return settleExactPiInfrastructure(
-      exactArgs,
+    return settleExactPiFault(exactArgs, environmentFault(
+      "result-unmatched",
       `Pi result Task identity mismatch: returned=${returnedTaskId ?? "missing"}, reserved=${authority.taskId}`,
-    );
+    ));
   }
   return applyExactImplementationPiResult(exactArgs);
 }

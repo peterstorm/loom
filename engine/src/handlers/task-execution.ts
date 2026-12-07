@@ -13,21 +13,23 @@ import {
   type ImplementationAttemptAuthority,
 } from "../core/implementation-completion";
 import {
-  applyTaskExecutionAuthorityBatch,
   classifyTaskExecutionSpawn,
   createTaskExecutionAuthorityBatch,
   parseImplementationTaskBindings,
   proveStaleReservations,
+  registerTaskExecutionAuthorityBatch,
   rollbackTaskExecutionAuthorityBatch,
   taskExecutionDecision,
   taskExecutionOwnershipError,
   taskExecutionRegistrationError,
   type ExecutionBatchMode,
   type TaskExecutionAuthorityPlan,
+  type TaskExecutionRegistration,
   type TaskExecutionSpawn,
   type ValidateTaskExecutionInput,
 } from "../core/validate-task-execution";
 import { parseTaskBaselineField, type ArtifactBaseline } from "../core/artifact-baseline";
+import { describeEscalation } from "../core/implementation-window";
 import { captureDeclaredArtifactBaseline } from "../utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../utils/repository-change-baseline";
 import { repositoryContext } from "../utils/git";
@@ -299,7 +301,7 @@ export async function registerTaskExecutionBatch(
   if (!snapshotted.ok) return { kind: "block", message: `BLOCKED: ${snapshotted.error}` };
 
   try {
-    const authorities = await manager.updateAndReturn((current) => {
+    const registration = await manager.updateAndReturn((current): Readonly<{ state: TaskGraph; value: TaskExecutionRegistration }> => {
       // Every graph-derived preflight fact is recomputed under the State File
       // lock. The stale proofs are minted from THIS snapshot, and application
       // still compares their exact authority digests before releasing anything.
@@ -315,12 +317,25 @@ export async function registerTaskExecutionBatch(
       );
       if (lockedPlansError !== null) throw new LockedRegistrationRefusal(lockedPlansError);
       const staleProofs = proveStaleReservations(current, reclaimableFrom(current, lockedLiveness));
-      return {
-        state: applyTaskExecutionAuthorityBatch(current, authorityBatch.plans, staleProofs, reservedAt, authorityBatch.skeletonRecords),
-        value: Object.freeze(authorityBatch.plans.map(({ authority }) => authority)),
-      };
+      // A reclaim that reaches the Environment Block Cap escalates its Task
+      // (ADR-0130): the reclaims stand, and no replacement attempt is installed.
+      const registered = registerTaskExecutionAuthorityBatch(
+        current,
+        authorityBatch.plans,
+        staleProofs,
+        reservedAt,
+        authorityBatch.skeletonRecords,
+      );
+      return { state: registered.state, value: registered };
     });
-    return { kind: "registered", authorities };
+    if (registration.kind === "escalated-by-reclaim") {
+      discardDistillSnapshots(repository.root, snapshotted.value, distillSnapshots);
+      return {
+        kind: "block",
+        message: "BLOCKED: " + registration.escalated.map((escalation) => describeEscalation(escalation, "reclaim")).join("; "),
+      };
+    }
+    return { kind: "registered", authorities: registration.authorities };
   } catch (error) {
     // Nothing was reserved, so no attempt will ever read these snapshots.
     discardDistillSnapshots(repository.root, snapshotted.value, distillSnapshots);

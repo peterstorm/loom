@@ -40,7 +40,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import registerLoomPiExtension from "../../../pi/extension";
+import { piProcess, type FakePi } from "../fixtures/fake-pi";
 import { runRecordEvidence } from "../../src/handlers/post-tool-use/record-evidence";
 import { runGuardStateFile } from "../../src/handlers/pre-tool-use/guard-state-file";
 import {
@@ -417,34 +417,6 @@ async function deliverToClaude(agent: ClaudeAgent, steps: readonly ToolStep[]): 
 }
 
 // ─── Pi delivery ─────────────────────────────────────────────────────────
-
-type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
-
-/** The slice of Pi's ExtensionAPI the extension registers on. */
-class FakePi {
-  readonly handlers = new Map<string, Handler[]>();
-
-  on(event: string, handler: Handler): void {
-    this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
-  }
-
-  registerCommand(): void {}
-
-  registerTool(): void {}
-
-  async emit(event: string, payload: Record<string, unknown>, context: Record<string, unknown>): Promise<unknown[]> {
-    const results: unknown[] = [];
-    for (const handler of this.handlers.get(event) ?? []) results.push(await handler(payload, context));
-    return results;
-  }
-}
-
-/** One registered Pi extension instance: one Pi process (a parent, or one child). */
-function piProcess(): FakePi {
-  const pi = new FakePi();
-  registerLoomPiExtension(pi as never);
-  return pi;
-}
 
 const piContext = (cwd: string, session: string): Record<string, unknown> => ({
   cwd,

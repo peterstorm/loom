@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  environmentBlockDetail,
   parseNewTestEvidence,
   redThenGreenDuty,
 } from "../../src/core/implementation-application";
@@ -332,7 +333,7 @@ function settleOnBothHarnesses(graph: TaskGraph, events: readonly RawEvent[]) {
 
 function expectGapOnBoth(graph: TaskGraph, events: readonly RawEvent[], gap: RedThenGreenGap): void {
   const { claude } = settleOnBothHarnesses(graph, events);
-  expect(claude).not.toHaveProperty("infrastructureReason");
+  expect(environmentBlockDetail(claude.application)).toBeNull();
   expect(transitionOf(claude)).toBe("retry-required");
   expect(i6Result(claude, "T1")).toMatchObject({ state: "failed", failure: { kind: "red-then-green-unproven", gap } });
 }
@@ -547,7 +548,7 @@ describe("Claude Code settlement reads the agent's own epoch (claudeEpochLedger)
 describe("an unreadable ledger is an infrastructure failure, never a semantic retry", () => {
   it.each(TRANSPORTS)("settles an owed Task as infrastructure-blocked on %s when its ledger is unreadable", (transport) => {
     const settled = settle(i6Graph(), "T1", { kind: "unreadable", reason: "ledger line 4 is corrupt" }, { transport });
-    expect(settled.infrastructureReason).toContain("ledger line 4 is corrupt");
+    expect(environmentBlockDetail(settled.application)).toContain("ledger line 4 is corrupt");
     expect(transitionOf(settled)).toBe("infrastructure-blocked");
     if (settled.application.kind !== "applied") return;
     expectInfrastructureBlocked(taskOf(settled.application.state, "T1"));
@@ -559,7 +560,7 @@ describe("an unreadable ledger is an infrastructure failure, never a semantic re
     const unclassified: TaskGraph = { ...populated, verification_manifest: preFeatureManifest() };
     const ledger = harnessLedgers([write(LEDGER_TEST), red(), write(LEDGER_IMPL), green()])[LEDGER_KEY[transport]];
     const settled = settle(unclassified, "T1", ledger, { transport });
-    expect(settled.infrastructureReason).toMatch(/T1 owes red-then-green but its TaskGraph freezes no test-file classification/);
+    expect(environmentBlockDetail(settled.application)).toMatch(/T1 owes red-then-green but its TaskGraph freezes no test-file classification/);
     expect(transitionOf(settled)).toBe("infrastructure-blocked");
     if (settled.application.kind !== "applied") throw new Error("infrastructure settlement must apply");
     expectInfrastructureBlocked(taskOf(settled.application.state, "T1"));

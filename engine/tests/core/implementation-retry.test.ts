@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  createImplementationAttemptAuthority,
   createEscalationRemediationReceipt,
   parseImplementationAttemptSettlementReceipt,
   observedByteScope,
@@ -9,6 +8,7 @@ import {
   type ImplementationAttemptAuthority,
   type ImplementationAttemptSettlementReceipt,
 } from "../../src/core/implementation-completion";
+import { environmentFault } from "../../src/core/attempt-fault";
 import {
   authorizeImplementationSpawn,
   createImplementationAttemptContext,
@@ -21,64 +21,29 @@ import { canonicalJson, type JsonValue } from "../../src/core/review-packet";
 import { sha256Hex } from "../../src/core/digest";
 import {
   CONTRACT_VIOLATED_FAILURE_KIND_PREFIX,
-  TRUSTED_LEDGER_ONLY_POLICY,
   contractViolatedFailureKind,
   derivePendingTaskProof,
 } from "../../src/core/proof-obligations";
 import { compareStrings } from "../../src/core/ordering";
+import { ENVIRONMENT_BLOCK_CAP } from "../../src/core/environment-block-cap";
 import type { ExportBinding } from "../../src/core/skeleton/types";
-import { value } from "../fixtures/parse-result";
 import { binding } from "../fixtures/skeleton-builders";
-import { observedEvidence, trustedPassEvidence } from "../fixtures/task-lifecycle";
+import { trustedPassEvidence } from "../fixtures/task-lifecycle";
+import {
+  attemptAuthority,
+  faultObservation,
+  observedImplementation as observation,
+  pendingProof,
+} from "../fixtures/settlement-attempt";
 
-function authority(
-  semanticAttempt: 1 | 2,
-  reservationId: string,
-  second: number,
-  taskId = "T1",
-): ImplementationAttemptAuthority {
-  return value(createImplementationAttemptAuthority({
-    taskId,
-    wave: 1,
-    semanticAttempt,
-    reservationId,
-    headSha: "a".repeat(40),
-    reservedAt: `2026-09-01T00:00:${String(second).padStart(2, "0")}.000Z`,
-    taskScopeBaseline: [],
-    dirtySetBaseline: [],
-  }));
-}
+/** The authority of one attempt reserved `second` seconds into the fixture minute. */
+const authority = (semanticAttempt: 1 | 2, reservationId: string, second: number, taskId = "T1"): ImplementationAttemptAuthority =>
+  attemptAuthority(semanticAttempt, reservationId, `2026-09-01T00:00:${String(second).padStart(2, "0")}.000Z`, taskId);
 
-const proof = () => derivePendingTaskProof({
-  declaredArtifactExpectation: "changed",
-  newTestsRequired: false,
-  declaredArtifacts: [],
-});
+const TRANSPORT_FAILURE = environmentFault("agent-process-failed", "temporary transport failure");
 
-function observation(observedAt: string, taskCompleted: boolean) {
-  return {
-    schemaVersion: 1,
-    kind: "implementation-observed",
-    observedAt,
-    evidence: observedEvidence({
-      taskCompleted,
-      testResult: { verdict: "trusted-pass" },
-      filesModified: [],
-      newTestsWritten: false,
-      newTestEvidence: "waived",
-    }),
-    proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
-  };
-}
-
-function unavailable(observedAt: string) {
-  return {
-    schemaVersion: 1,
-    kind: "implementation-observation-unavailable",
-    observedAt,
-    failure: { kind: "observation-unavailable", message: "temporary transport failure" },
-  };
-}
+/** An environment block's observation: the agent process failed before its evidence completed. */
+const unavailable = (observedAt: string) => faultObservation(TRANSPORT_FAILURE, observedAt);
 
 function settle(
   attempt: ImplementationAttemptAuthority,
@@ -88,7 +53,7 @@ function settle(
   const result = settleImplementationAttempt({
     id: "T1",
     status: "pending",
-    proof: proof(),
+    proof: pendingProof(),
     active_implementation_attempt: attempt,
     implementation_attempt_history: history,
   }, attempt, attempt, observed, observedByteScope([]));
@@ -480,9 +445,9 @@ describe("bounded implementation retry admission", () => {
       .toMatchObject({ kind: "escalated", receiptId: escalation.receiptId });
   });
 
-  it("infrastructure receipts never consume the semantic attempt budget", () => {
+  it("infrastructure receipts below the Environment Block Cap never consume the semantic attempt budget", () => {
     fc.assert(fc.property(
-      fc.uniqueArray(fc.uuid(), { maxLength: 20 }),
+      fc.uniqueArray(fc.uuid(), { maxLength: ENVIRONMENT_BLOCK_CAP - 1 }),
       (reservationIds) => {
         const infrastructure = reservationIds.map((reservationId, index) => {
           const attempt = authority(1, reservationId, 10 + index);
@@ -501,9 +466,29 @@ describe("bounded implementation retry admission", () => {
     ));
   });
 
-  it("preserves semantic attempt 2 across one or many infrastructure failures", () => {
+  it("escalates the consecutive environment block that reaches the cap, on either semantic attempt (ADR-0130)", () => {
+    for (const semanticAttempt of [1, 2] as const) {
+      const retry = retryReceipt();
+      const prefix = semanticAttempt === 1 ? [] : [retry];
+      const blocks = Array.from({ length: ENVIRONMENT_BLOCK_CAP }, (_, index) => settle(
+        authority(semanticAttempt, `cap-${semanticAttempt}-${index}`, 30 + index),
+        prefix,
+        unavailable(`2026-09-01T00:06:${String(index).padStart(2, "0")}.000Z`),
+      ));
+      const capping = blocks[ENVIRONMENT_BLOCK_CAP - 1]!;
+      expect(deriveImplementationRetryDisposition(retryTask([...prefix, ...blocks]), undefined)).toMatchObject({
+        kind: "escalated",
+        cause: "environment-blocks-exhausted",
+        receiptId: capping.receiptId,
+      });
+      expect(deriveImplementationRetryDisposition(retryTask([...prefix, ...blocks.slice(0, -1)]), undefined))
+        .toMatchObject({ kind: semanticAttempt === 1 ? "initial" : "retry", semanticAttempt });
+    }
+  });
+
+  it("preserves semantic attempt 2 across infrastructure failures below the Environment Block Cap", () => {
     fc.assert(fc.property(
-      fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: 20 }),
+      fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: ENVIRONMENT_BLOCK_CAP - 1 }),
       (reservationIds) => {
         const retry = retryReceipt();
         const infrastructure = reservationIds.map((reservationId, index) => settle(

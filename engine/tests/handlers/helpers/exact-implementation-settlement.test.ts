@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildTaskLocalByteObservation,
+  environmentBlockDetail,
   NO_ENGINE_SKELETONS,
   parseNewTestEvidence,
   unavailableTaskLocalByteObservation,
@@ -24,6 +25,7 @@ import type { TaskGraph, TaskTestResult } from "../../../src/types";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
+import { environmentFault } from "../../../src/core/attempt-fault";
 
 // The settlement root the fake repository ports answer; nothing reads it.
 const ROOT = fakeResolvedBase("/fixture");
@@ -136,6 +138,15 @@ function ports(
   };
 }
 
+/** Ports that fail the settlement if it observes anything: a superseded delivery must be ignored first. */
+function unobservablePorts(): ExactImplementationSettlementPorts {
+  const observed = (): never => { throw new Error("a superseded delivery was observed"); };
+  return {
+    repository: { root: ROOT, authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json", observeTaskLocal: observed },
+    newTests: { collect: observed },
+  };
+}
+
 const TRANSPORTS = ["Claude", "Pi"] as const;
 
 describe("shared exact implementation settlement shell", () => {
@@ -222,7 +233,7 @@ describe("shared exact implementation settlement shell", () => {
     const task = settled.application.state.tasks[0];
     expect(task?.proof).toMatchObject({ state: "failed", failures: expect.arrayContaining([{ kind: "test-result-missing" }]) });
     expect(task?.test_result).toBeUndefined();
-    expect(settled).not.toHaveProperty("infrastructureReason");
+    expect(environmentBlockDetail(settled.application)).toBeNull();
   });
 
   it.each(TRANSPORTS)("keeps a stored trusted verdict when %s observed no test result", (transport) => {
@@ -249,7 +260,7 @@ describe("shared exact implementation settlement shell", () => {
       ports(parseNewTestEvidence(false, "no attributed tests")),
     );
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "retry-required" } });
-    expect(settled).not.toHaveProperty("infrastructureReason");
+    expect(environmentBlockDetail(settled.application)).toBeNull();
   });
 
   it.each(TRANSPORTS)("settles %s repository uncertainty as infrastructure", (transport) => {
@@ -259,12 +270,18 @@ describe("shared exact implementation settlement shell", () => {
       repository: {
         root: ROOT,
         authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
-        observeTaskLocal: () => unavailableTaskLocalByteObservation("HEAD drift"),
+        observeTaskLocal: () => unavailableTaskLocalByteObservation(environmentFault("byte-observation-unavailable", "HEAD drift")),
       },
     };
     const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), unavailablePorts);
-    expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
-    expect(settled.infrastructureReason).toContain("HEAD drift");
+    expect(settled.application).toMatchObject({
+      kind: "applied",
+      transition: { kind: "infrastructure-blocked", environmentBlocks: { kind: "below-cap", blocks: 1 } },
+    });
+    expect(environmentBlockDetail(settled.application)).toContain("HEAD drift");
+    if (settled.application.kind === "applied") {
+      expect(settled.application.transition.receipt.failureKinds).toContain("environment-fault:byte-observation-unavailable");
+    }
   });
 
   it.each(TRANSPORTS)("archives thrown %s task-local observation failures as infrastructure", (transport) => {
@@ -282,23 +299,25 @@ describe("shared exact implementation settlement shell", () => {
       kind: "applied",
       transition: { kind: "infrastructure-blocked" },
     });
-    expect(settled.infrastructureReason).toBe(
+    expect(environmentBlockDetail(settled.application)).toBe(
       `${transport} task-local observation unavailable: worktree unreadable`,
     );
   });
 
-  it.each(TRANSPORTS)("keeps stale %s authority non-positive", (transport) => {
+  // A superseded delivery is not an Attempt Fault (ADR-0130): it is ignored
+  // before anything is observed, so it can never mint an environment block.
+  it.each(TRANSPORTS)("keeps stale %s authority non-positive, observing nothing", (transport) => {
     const attempt = authority(`stale-${transport}`);
     const replacement = authority(`replacement-${transport}`);
-    const settled = settleExactImplementation(graph(replacement), facts(transport, attempt), ports());
+    const settled = settleExactImplementation(graph(replacement), facts(transport, attempt), unobservablePorts());
     expect(settled.application).toMatchObject({ kind: "ignored", reason: "stale" });
   });
 
-  it.each(TRANSPORTS)("keeps duplicate %s delivery idempotent", (transport) => {
+  it.each(TRANSPORTS)("keeps duplicate %s delivery idempotent, observing nothing", (transport) => {
     const attempt = authority(`duplicate-${transport}`);
     const first = settleExactImplementation(graph(attempt), facts(transport, attempt), ports());
     if (first.application.kind !== "applied") throw new Error("fixture must settle once");
-    const duplicate = settleExactImplementation(first.application.state, facts(transport, attempt), ports());
+    const duplicate = settleExactImplementation(first.application.state, facts(transport, attempt), unobservablePorts());
     expect(duplicate.application).toMatchObject({ kind: "ignored", reason: "duplicate" });
   });
 
@@ -313,8 +332,8 @@ describe("shared exact implementation settlement shell", () => {
     };
     const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), failingPorts);
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
-    expect(settled.infrastructureReason).toContain(`${transport} new-test observation unavailable`);
-    expect(settled.infrastructureReason).toContain("index unreadable");
+    expect(environmentBlockDetail(settled.application)).toContain(`${transport} new-test observation unavailable`);
+    expect(environmentBlockDetail(settled.application)).toContain("index unreadable");
   });
 
   it.each(TRANSPORTS)("archives thrown %s new-test observation failures as infrastructure", (transport) => {
@@ -331,7 +350,7 @@ describe("shared exact implementation settlement shell", () => {
         failures: [expect.objectContaining({ kind: "implementation-observation-unavailable" })],
       },
     });
-    expect(settled.infrastructureReason).toBe(
+    expect(environmentBlockDetail(settled.application)).toBe(
       `${transport} new-test observation unavailable: collector invariant broke`,
     );
     if (settled.application.kind !== "applied") return;

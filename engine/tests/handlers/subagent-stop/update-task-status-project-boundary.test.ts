@@ -236,7 +236,7 @@ describe("Claude SubagentStop project boundary", () => {
       "Claude TaskGraph project boundary unavailable: git rev-parse could not start: scripted boundary failure",
     );
     expect(message).toContain(
-      "received an exact non-consuming infrastructure Oracle receipt and cannot become implemented",
+      "environment block 1 of 3 on semantic attempt 1. T1 may be dispatched again",
     );
     const persisted = JSON.parse(readFileSync(statePath, "utf8"));
     expect(persisted.tasks[0]).toMatchObject({

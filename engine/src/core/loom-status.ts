@@ -68,7 +68,7 @@ import {
   statusReason,
   taskCounts,
 } from "./wave-status-facts";
-import { classifyImplementationWindow, remediateEscalationCommand } from "./implementation-window";
+import { classifyImplementationWindow, describeEscalation } from "./implementation-window";
 import type { GraphAgentsObservation } from "./reservation-liveness";
 import {
   ownerVerificationNotObserved,
@@ -623,8 +623,7 @@ function unstartedWaveStatus(
       statusReason("task-running", `${taskId} already has active implementation authority`, taskId)),
     ...window.escalated.map((task) => statusReason(
       "implementation-escalation-required",
-      `${task.taskId} reached terminal implementation failure: ${task.failureKinds.join(", ")}; ` +
-        `after fixing the cause, remediate it: ${remediateEscalationCommand(task)}`,
+      describeEscalation(task, "standing"),
       task.taskId,
     )),
   ], nonEmptyOf(statusReason(windowReasonKind(recovery), message)), skeletonsUnobservedReason(recovery, skeletons));

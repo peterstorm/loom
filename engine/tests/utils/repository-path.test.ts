@@ -9,8 +9,11 @@ import {
   describeMarkerAnchorRefusal,
   describePrefixProbeFailure,
   inspectRepositoryPath,
+  parseRepositoryPathsOnBase,
   partitionWriteEvidence,
   respellOntoResolvedBase,
+  transcriptWriteTargets,
+  writePathRefusalFault,
 } from "../../src/utils/repository-path";
 import type { SameSpellingPath } from "../../src/core/repository-path";
 import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
@@ -36,13 +39,19 @@ describe("partitionWriteEvidence", () => {
       join(scratch, "tsconfig.json"),
       join(scratch, "not-yet", "created.ts"),
     ]);
-    expect(evidence.repository).toEqual([join(root, "src", "a.ts"), "src/b.ts"]);
-    expect(evidence.external).toEqual([join(scratch, "tsconfig.json"), join(scratch, "not-yet", "created.ts")]);
+    expect(evidence).toEqual({
+      ok: true,
+      value: {
+        repository: [join(root, "src", "a.ts"), "src/b.ts"],
+        external: [join(scratch, "tsconfig.json"), join(scratch, "not-yet", "created.ts")],
+      },
+    });
   });
 
   it("keeps relative escapes as repository evidence so the strict parser rejects them", () => {
     const root = tempDir("loom-partition-relative-");
-    expect(partitionWriteEvidence(root, ["../escape.ts"])).toEqual({ repository: ["../escape.ts"], external: [] });
+    expect(partitionWriteEvidence(root, ["../escape.ts"]))
+      .toEqual({ ok: true, value: { repository: ["../escape.ts"], external: [] } });
   });
 
   it("keeps an absolute path through a symlinked alias of the repository as repository evidence", () => {
@@ -51,7 +60,74 @@ describe("partitionWriteEvidence", () => {
     mkdirSync(join(root, "src"));
     symlinkSync(root, join(aliasParent, "repo"));
     const aliased = join(aliasParent, "repo", "src", "new.ts");
-    expect(partitionWriteEvidence(root, [aliased])).toEqual({ repository: [aliased], external: [] });
+    expect(partitionWriteEvidence(root, [aliased])).toEqual({ ok: true, value: { repository: [aliased], external: [] } });
+  });
+
+  it("refuses an external path no resolution can reach (a symlink loop) as unsafe, by name", () => {
+    const root = tempDir("loom-partition-loop-root-");
+    const loop = symlinkLoop(tempDir("loom-partition-loop-"));
+    expect(partitionWriteEvidence(root, [join(loop, "a.ts")], "files"))
+      .toEqual({ ok: false, error: { kind: "unsafe", errors: [expect.stringMatching(/^files\[0\]: cannot locate .*: ELOOP/u)] } });
+  });
+
+  it("refuses an external path below a directory the engine cannot search as unprobeable, never throwing", () => {
+    if (process.getuid?.() === 0) return; // root searches any directory
+    const root = tempDir("loom-partition-sealed-root-");
+    const sealed = join(tempDir("loom-partition-sealed-"), "sealed");
+    mkdirSync(join(sealed, "inner"), { recursive: true });
+    chmodSync(sealed, 0o000);
+    try {
+      expect(partitionWriteEvidence(root, [join(sealed, "inner", "a.ts")], "files"))
+        .toEqual({ ok: false, error: { kind: "unprobeable", errors: [expect.stringMatching(/^files\[0\]: cannot locate .*: EACCES/u)] } });
+    } finally {
+      chmodSync(sealed, 0o700);
+    }
+  });
+});
+
+/** Whose fault a refused write path is (ADR-0130), decided once for both harnesses. */
+describe("writePathRefusalFault", () => {
+  it("is the agent's unsafe-write-path for an unsafe refusal", () => {
+    expect(writePathRefusalFault({ kind: "unsafe", errors: ["files[0]: ../outside.ts"] }, "detail"))
+      .toMatchObject({ party: "agent", kind: "unsafe-write-path", detail: "detail" });
+  });
+
+  it("is the environment's write-path-unprobeable for an unprobeable refusal", () => {
+    expect(writePathRefusalFault({ kind: "unprobeable", errors: ["files[0]: EACCES"] }, "detail"))
+      .toMatchObject({ party: "environment", kind: "write-path-unprobeable", detail: "detail" });
+  });
+});
+
+describe("transcriptWriteTargets", () => {
+  it("reads repository writes as canonical relative paths and sets external writes aside", () => {
+    const root = tempDir("loom-targets-root-");
+    const scratch = tempDir("loom-targets-scratch-");
+    expect(transcriptWriteTargets(root, [join(root, "src", "b.ts"), "src/a.ts", join(scratch, "notes.md")], "files", "T1"))
+      .toEqual({ ok: true, value: ["src/a.ts", "src/b.ts"] });
+  });
+
+  it("names the agent's fault for a path it spelled outside the repository", () => {
+    const root = tempDir("loom-targets-unsafe-");
+    expect(transcriptWriteTargets(root, ["../outside.ts"], "files", "T1")).toMatchObject({
+      ok: false,
+      error: { party: "agent", kind: "unsafe-write-path", detail: expect.stringMatching(/^modified-file evidence for T1: files\[0\]/u) },
+    });
+  });
+
+  it("names the environment's fault for a path the filesystem would not let it locate", () => {
+    if (process.getuid?.() === 0) return; // root searches any directory
+    const root = tempDir("loom-targets-sealed-root-");
+    const sealed = join(tempDir("loom-targets-sealed-"), "sealed");
+    mkdirSync(join(sealed, "inner"), { recursive: true });
+    chmodSync(sealed, 0o000);
+    try {
+      expect(transcriptWriteTargets(root, [join(sealed, "inner", "a.ts")], "files", "T1")).toMatchObject({
+        ok: false,
+        error: { party: "environment", kind: "write-path-unprobeable", detail: expect.stringContaining("EACCES") },
+      });
+    } finally {
+      chmodSync(sealed, 0o700);
+    }
   });
 });
 
@@ -187,6 +263,52 @@ describe("canonicalRepositoryPaths", () => {
     const loop = symlinkLoop(aliasParent);
     expect(() => canonicalRepositoryPaths(base, ["src/a.ts", join(loop, "a.ts")], "files"))
       .toThrow(new RegExp(`^files\\[1\\]: cannot tell whether ${loop} names the resolved base: ELOOP`));
+  });
+});
+
+/**
+ * `parseRepositoryPathsOnBase` says which kind each refusal is (ADR-0130):
+ * a path the agent named outside the repository, malformed or unresolvable
+ * is `unsafe` (the agent's fault); a prefix the filesystem would not let the
+ * engine inspect is `unprobeable` (the environment's).
+ */
+describe("parseRepositoryPathsOnBase", () => {
+  it("parses paths on the base into canonical relative paths", () => {
+    const { base, alias } = aliasedBase();
+    expect(parseRepositoryPathsOnBase(base, ["src/b.ts", join(alias, "src", "a.ts"), "src/b.ts"], "files"))
+      .toEqual({ ok: true, value: ["src/a.ts", "src/b.ts"] });
+  });
+
+  it.each([
+    ["a '..' that leaves the repository", "../outside.ts"],
+    ["an absolute path outside the repository", "/etc/passwd"],
+    ["a malformed spelling", "src/a.ts "],
+  ])("refuses %s as unsafe", (_label, path) => {
+    const { base } = aliasedBase();
+    expect(parseRepositoryPathsOnBase(base, [path], "files"))
+      .toMatchObject({ ok: false, error: { kind: "unsafe", errors: [expect.stringMatching(/^files\[0\]/u)] } });
+  });
+
+  it("refuses a prefix no resolution can reach (a symlink loop) as unsafe", () => {
+    const { base, aliasParent } = aliasedBase();
+    const loop = symlinkLoop(aliasParent);
+    expect(parseRepositoryPathsOnBase(base, [join(loop, "a.ts")], "files"))
+      .toMatchObject({ ok: false, error: { kind: "unsafe", errors: [expect.stringMatching(/ELOOP/u)] } });
+  });
+
+  it("refuses a prefix below a directory the engine cannot search as unprobeable, even beside an unsafe path", () => {
+    if (process.getuid?.() === 0) return; // root searches any directory
+    const { base, aliasParent } = aliasedBase();
+    const loop = symlinkLoop(aliasParent);
+    const sealed = join(aliasParent, "sealed");
+    mkdirSync(join(sealed, "inner"), { recursive: true });
+    chmodSync(sealed, 0o000);
+    try {
+      expect(parseRepositoryPathsOnBase(base, [join(loop, "a.ts"), join(sealed, "inner", "a.ts")], "files"))
+        .toMatchObject({ ok: false, error: { kind: "unprobeable", errors: [expect.stringMatching(/ELOOP/u), expect.stringMatching(/EACCES/u)] } });
+    } finally {
+      chmodSync(sealed, 0o700);
+    }
   });
 });
 
