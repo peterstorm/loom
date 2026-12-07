@@ -4,13 +4,16 @@ import {
   applyImplementationCompletionTransition,
   buildTaskLocalByteObservation,
   describeSettlement,
+  environmentBlockDetail,
   INFRASTRUCTURE_REASON_LIMIT,
   isWaveComplete,
   NAMED_SCOPE_VIOLATION_PATHS,
   NO_ENGINE_SKELETONS,
   normalizeImplementationEvidence,
   settleAttemptFault,
+  settleEnvironmentBlock,
   settleObservedImplementation,
+  unavailableTaskLocalByteObservation,
   type EngineSkeletonObservation,
   type TaskLocalByteObservation,
 } from "../../src/core/implementation-application";
@@ -41,7 +44,12 @@ const settleEnvironmentFault = (
   observedAt: Parameters<typeof settleAttemptFault>[2],
   detail: string,
   bytes?: TaskLocalByteObservation,
-) => settleAttemptFault(state, attempt, observedAt, environmentFault("transcript-unavailable", detail), bytes);
+) => {
+  const fault = environmentFault("transcript-unavailable", detail);
+  return bytes === undefined
+    ? settleAttemptFault(state, attempt, observedAt, fault)
+    : settleEnvironmentBlock(state, attempt, observedAt, fault, bytes);
+};
 
 const digest = (value: string) => value.repeat(64).slice(0, 64);
 const baseline = (path: string, value: string | null) => [{
@@ -920,6 +928,34 @@ describe("attempt faults (ADR-0130)", () => {
       ok: false,
       error: expect.stringContaining("reached the Environment Block Cap (3 consecutive environment blocks on one semantic attempt)"),
     });
+  });
+
+  it("an environment fault without bytes settles exactly as an environment block on the same fault's unavailable observation", () => {
+    const attempt = authority(1, "environment-default-bytes");
+    const initial = graph(pendingTask(attempt, PROTOCOL_2));
+    const fault = environmentFault("evidence-ledger-unreadable", "ledger line 4 is corrupt");
+    const observedAt = "2026-08-24T00:20:00.000Z" as never;
+    expect(settleAttemptFault(initial, attempt, observedAt, fault))
+      .toEqual(settleEnvironmentBlock(initial, attempt, observedAt, fault, unavailableTaskLocalByteObservation(fault)));
+  });
+
+  it("environmentBlockDetail names each distinct environment fault behind a block, and nothing for any other application", () => {
+    const attempt = authority(1, "block-detail");
+    const initial = graph(pendingTask(attempt, PROTOCOL_2));
+    const fault = environmentFault("evidence-ledger-unreadable", "ledger line 4 is corrupt");
+    // The default byte observation restates the same fault: named once.
+    expect(environmentBlockDetail(settleAttemptFault(initial, attempt, "2026-08-24T00:21:00.000Z" as never, fault)))
+      .toBe("ledger line 4 is corrupt");
+    const other = environmentFault("byte-observation-unavailable", "worktree unreadable");
+    expect(environmentBlockDetail(settleEnvironmentBlock(
+      initial, attempt, "2026-08-24T00:21:30.000Z" as never, fault, unavailableTaskLocalByteObservation(other),
+    ))).toBe("ledger line 4 is corrupt; worktree unreadable");
+    const agent = agentFault("unsafe-write-path", "files[0]: ../outside.ts leaves the repository");
+    expect(environmentBlockDetail(settleAttemptFault(initial, attempt, "2026-08-24T00:22:00.000Z" as never, agent))).toBeNull();
+    const implemented = settleObservedImplementation(
+      initial, attempt, "2026-08-24T00:22:30.000Z" as never, completedEvidence, TRUSTED_LEDGER_ONLY_POLICY, observedBytes(),
+    );
+    expect(environmentBlockDetail(implemented)).toBeNull();
   });
 });
 

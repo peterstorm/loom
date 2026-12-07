@@ -30,6 +30,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { environmentBlockDetail } from "../../src/core/implementation-application";
 import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 import { skeletonLanguageOf } from "../../src/core/skeleton/language";
 import { conformanceScope, type ConformanceScope } from "../../src/core/skeleton/scope";
@@ -553,7 +554,7 @@ describe("the observation inside settleExactImplementation", () => {
     // The frozen types file can no longer be read as a file.
     rmSync(join(repo.root, TS_CONTRACT.types));
     mkdirSync(join(repo.root, TS_CONTRACT.types));
-    const { infrastructureReason: reason } = await settleAttempt(repo, authority, []);
+    const reason = environmentBlockDetail((await settleAttempt(repo, authority, [])).application);
     expect(reason).toContain("contract conformance");
     expect(reason).toContain(TS_CONTRACT.types);
     const stored = storedTask(repo.rawState(), "T4");

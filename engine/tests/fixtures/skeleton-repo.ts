@@ -1075,8 +1075,8 @@ export const subjectAndReason = ({ subject, reason }: ConformanceViolation): str
 
 /** Settle one registered attempt through `settleExactImplementation`, as the
  *  Claude stop shell does: the agent changed `modified`, reported a trusted
- *  pass, and the ledger read no red-then-green events. Returns the settlement,
- *  whose `infrastructureReason` names a settlement blocked as infrastructure. */
+ *  pass, and the ledger read no red-then-green events. Returns the settlement;
+ *  `environmentBlockDetail` reads why one was blocked as infrastructure. */
 export async function settleAttempt(
   repo: SkeletonRepo,
   authority: ImplementationAttemptAuthority,

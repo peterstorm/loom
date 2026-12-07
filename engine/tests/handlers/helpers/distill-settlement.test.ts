@@ -15,6 +15,7 @@ import type { DistillSnapshotFailure, DistillSnapshotPort } from "../../../src/c
 import { distillSnapshotRef } from "../../../src/core/distill-task";
 import {
   buildTaskLocalByteObservation,
+  environmentBlockDetail,
   NO_ENGINE_SKELETONS,
   parseNewTestEvidence,
 } from "../../../src/core/implementation-application";
@@ -292,7 +293,7 @@ describe("a Distill Task attempt that changed its scope and could not prove it",
     const settled = settleExactImplementation(graphWith(attempt, DISTILL_AGENT), factsFor(attempt, testResult, ["src/a.ts", "src/b.ts"]), w.ports, w.snapshots);
 
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "implemented", receipt: { transition: "implemented", failureKinds: [] } } });
-    expect(settled).not.toHaveProperty("infrastructureReason");
+    expect(environmentBlockDetail(settled.application)).toBeNull();
     expect(behaviourPreserved(settledTask(settled))).toEqual({ kind: "restored", after: [reason] });
     expect(Object.fromEntries(w.files)).toEqual(Object.fromEntries(START));
     expect(restores(w)).toEqual([`restore ${ROOT} ${attempt.authorityDigest} src/a.ts,src/b.ts`]);
@@ -360,9 +361,9 @@ describe("a restore that does not put the scope back is infrastructure", () => {
       kind: "applied",
       transition: { kind: "infrastructure-blocked", receipt: { transition: "infrastructure-blocked", consumesSemanticAttempt: false } },
     });
-    expect(settled.infrastructureReason).toContain("distill restore of T3 failed: src/a.ts: EACCES: permission denied");
-    expect(settled.infrastructureReason).toContain(distillSnapshotRef(attempt.authorityDigest));
-    expect(settled.infrastructureReason).toContain("proof:regression-tests-failed");
+    expect(environmentBlockDetail(settled.application)).toContain("distill restore of T3 failed: src/a.ts: EACCES: permission denied");
+    expect(environmentBlockDetail(settled.application)).toContain(distillSnapshotRef(attempt.authorityDigest));
+    expect(environmentBlockDetail(settled.application)).toContain("proof:regression-tests-failed");
     expect(settledTask(settled)).toMatchObject({ status: "pending", revalidation_required: true });
     expect(settledTask(settled).retry_count).toBeUndefined();
   });
@@ -376,8 +377,8 @@ describe("a restore that does not put the scope back is infrastructure", () => {
     const settled = settleExactImplementation(graphWith(attempt, DISTILL_AGENT), factsFor(attempt, TRUSTED_FAIL, ["src/a.ts"]), w.ports, w.snapshots);
 
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
-    expect(settled.infrastructureReason).toContain("no distill snapshot is stored under");
-    expect(settled.infrastructureReason).not.toContain("are kept as the Git tree");
+    expect(environmentBlockDetail(settled.application)).toContain("no distill snapshot is stored under");
+    expect(environmentBlockDetail(settled.application)).not.toContain("are kept as the Git tree");
   });
 
   it("blocks when the re-observation still shows a scope path differing from the attempt baseline", () => {
@@ -388,7 +389,7 @@ describe("a restore that does not put the scope back is infrastructure", () => {
     const settled = settleExactImplementation(graphWith(attempt, DISTILL_AGENT), factsFor(attempt, TRUSTED_FAIL, ["src/a.ts"]), w.ports, w.snapshots);
 
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
-    expect(settled.infrastructureReason).toContain("left src/a.ts differing from the attempt baseline");
+    expect(environmentBlockDetail(settled.application)).toContain("left src/a.ts differing from the attempt baseline");
     expect(w.observations()).toBe(2);
   });
 });

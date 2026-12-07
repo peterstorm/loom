@@ -38,8 +38,8 @@ import {
   type ReservationLiveness,
 } from "./reservation-liveness";
 import { deriveWaveStartReadiness } from "./wave-gate-checks";
-import { describeEnvironmentFixes } from "./attempt-fault";
-import type { ImplementationEscalationCause } from "./implementation-retry";
+import { describeEnvironmentFixes, type ReceiptFault } from "./attempt-fault";
+import { describeEscalationCause, type ImplementationEscalationCause } from "./implementation-retry";
 import { statusReason } from "./wave-status-facts";
 
 /** `: T1 is held because ...; T2 ...`, for each awaited Task whose reservation was judged. */
@@ -57,6 +57,8 @@ export type EscalatedImplementation = Readonly<{
   cause: ImplementationEscalationCause;
   receiptId: string;
   failureKinds: NonEmpty<string>;
+  /** The fault its terminal receipt records (ADR-0130): what the remedy names the fix for. */
+  fault: ReceiptFault;
 }>;
 
 /** The `--reason` operand the operator replaces, already a single shell word. */
@@ -77,10 +79,27 @@ export function remediateEscalationCommand(task: Pick<EscalatedImplementation, "
  * terminal receipt records (ADR-0130), or the cause its failure kinds name,
  * then run the remediation command. Both harnesses and status render it.
  */
-export function escalationRemedy(task: Pick<EscalatedImplementation, "taskId" | "receiptId" | "failureKinds">): string {
-  const fixes = describeEnvironmentFixes(task.failureKinds);
+export function escalationRemedy(task: Pick<EscalatedImplementation, "taskId" | "receiptId" | "fault">): string {
+  const fixes = describeEnvironmentFixes(task.fault);
   const fix = fixes === "" ? "after fixing the cause" : `after fixing each environment fault (${fixes})`;
   return `${fix}, remediate it: ${remediateEscalationCommand(task)}`;
+}
+
+/**
+ * When an escalation is reported: found standing on a Task's history (status),
+ * or reached by the reclaim of the Task's stale reservation at registration.
+ */
+export type EscalationOccasion = "standing" | "reclaim";
+
+/**
+ * One escalation as the operator reads it, everywhere it is reported: the
+ * Task, why it escalated (and, at registration, that the reclaim did it), the
+ * failure kinds of its terminal receipt, then the remedy.
+ */
+export function describeEscalation(task: EscalatedImplementation, occasion: EscalationOccasion): string {
+  const reached = occasion === "reclaim" ? " when its stale reservation was reclaimed" : "";
+  return `Task ${task.taskId} ${describeEscalationCause(task.cause)}${reached}, a terminal implementation failure ` +
+    `(${task.failureKinds.join(", ")}); ${escalationRemedy(task)}`;
 }
 
 /** The wire shape of an escalated Task in the `escalate-wave-implementation` recovery: the cause stays in the reason. */
@@ -237,6 +256,7 @@ export function classifyImplementationWindow(
           cause: derivation.cause,
           receiptId: derivation.receiptId,
           failureKinds: derivation.failureKinds,
+          fault: derivation.fault,
         })]
       : []);
   const invalidAttestation = derivations.flatMap(({ task, derivation }) =>

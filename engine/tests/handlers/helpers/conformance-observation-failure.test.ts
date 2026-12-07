@@ -14,6 +14,7 @@ import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseIsoInstant } from "../../../src/core/implementation-completion";
+import { environmentBlockDetail } from "../../../src/core/implementation-application";
 import { TRUSTED_LEDGER_ONLY_POLICY } from "../../../src/core/proof-obligations";
 import {
   productionExactSettlementPorts,
@@ -88,9 +89,9 @@ describe("settleExactImplementation when contract conformance cannot be observed
   it.each(BREAKAGES)("settles %s as infrastructure, consuming no semantic attempt", async (_name, break_, detail) => {
     const { repo, settled } = await settleBrokenT4(break_);
 
-    expect(settled.infrastructureReason).toContain("Claude contract conformance and freeze-hold observation unavailable");
-    expect(settled.infrastructureReason).toContain(TS_CONTRACT.types);
-    expect(settled.infrastructureReason).toContain(detail);
+    expect(environmentBlockDetail(settled.application)).toContain("Claude contract conformance and freeze-hold observation unavailable");
+    expect(environmentBlockDetail(settled.application)).toContain(TS_CONTRACT.types);
+    expect(environmentBlockDetail(settled.application)).toContain(detail);
     expect(settled.application.kind).toBe("applied");
     if (settled.application.kind !== "applied") return;
     const { transition } = settled.application;

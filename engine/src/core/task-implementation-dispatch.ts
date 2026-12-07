@@ -5,6 +5,7 @@ import {
   type ImplementationEscalationCause,
   type RetryAppendixBindings,
 } from "./implementation-retry";
+import type { ReceiptFault } from "./attempt-fault";
 import { distillPromptAppendix, taskRolePolicy } from "./distill-task";
 import { canonicalRecord, type NonEmpty } from "./orchestration-contract";
 import { testsOnlyPassProof } from "./proof-obligations";
@@ -13,7 +14,13 @@ import { taskVerificationPolicy } from "./verification-policy";
 
 export type TaskImplementationDispatchDerivation =
   | Readonly<{ kind: "dispatch"; dispatch: WaveImplementationDispatch }>
-  | Readonly<{ kind: "escalated"; cause: ImplementationEscalationCause; receiptId: string; failureKinds: NonEmpty<string> }>
+  | Readonly<{
+      kind: "escalated";
+      cause: ImplementationEscalationCause;
+      receiptId: string;
+      failureKinds: NonEmpty<string>;
+      fault: ReceiptFault;
+    }>
   | Readonly<{ kind: "invalid-retry"; errors: NonEmpty<string> }>
   | Readonly<{ kind: "invalid-attestation"; error: string }>;
 
@@ -53,6 +60,7 @@ export function deriveTaskImplementationDispatch(
       cause: disposition.cause,
       receiptId: disposition.receiptId,
       failureKinds: disposition.failureKinds,
+      fault: disposition.fault,
     });
   }
   const appendices: string[] = [];

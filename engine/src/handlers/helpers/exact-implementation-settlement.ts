@@ -11,17 +11,19 @@ import {
 import { isDistillTask } from "../../core/distill-task";
 import {
   redThenGreenDuty,
-  settleAttemptFault,
+  settleEnvironmentBlock,
   settleObservedImplementation,
+  unavailableTaskLocalByteObservation,
   type ImplementationSettlementApplicationResult,
   type IncomingImplementationEvidence,
   type NewTestEvidence,
   type RedThenGreenDuty,
   type TaskLocalByteObservation,
 } from "../../core/implementation-application";
-import type {
-  ImplementationAttemptAuthority,
-  IsoInstant,
+import {
+  supersededDelivery,
+  type ImplementationAttemptAuthority,
+  type IsoInstant,
 } from "../../core/implementation-completion";
 import type { NonEmpty } from "../../core/orchestration-contract";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
@@ -102,9 +104,12 @@ export type ExactImplementationSettlementPorts = Readonly<{
   newTests: ExactSettlementNewTestPort;
 }>;
 
+/**
+ * One exact settlement: the Oracle's application. Why a blocked settlement was
+ * blocked is read from the application itself (`environmentBlockDetail`).
+ */
 export type ExactImplementationSettlement = Readonly<{
   application: ImplementationSettlementApplicationResult;
-  infrastructureReason?: string;
 }>;
 
 export function productionExactSettlementPorts(
@@ -145,16 +150,19 @@ function currentWaveSiblingOwnedPaths(
   );
 }
 
-/** The `infrastructure-blocked` settlement of an observation the environment `fault` withheld (ADR-0130). */
+/**
+ * The `infrastructure-blocked` settlement of an observation the environment
+ * `fault` withheld (ADR-0130), with the attempt's bytes when they were
+ * observed first, else the same fault's unavailable byte observation.
+ */
 function unavailable(
   state: TaskGraph,
   facts: ExactImplementationTransportFacts,
   fault: EnvironmentFault,
-  bytes?: TaskLocalByteObservation,
+  bytes: TaskLocalByteObservation = unavailableTaskLocalByteObservation(fault),
 ): ExactImplementationSettlement {
   return Object.freeze({
-    application: settleAttemptFault(state, facts.authority, facts.observedAt, fault, bytes),
-    infrastructureReason: fault.detail,
+    application: settleEnvironmentBlock(state, facts.authority, facts.observedAt, fault, bytes),
   });
 }
 
@@ -482,13 +490,11 @@ export function settleExactImplementation(
   distillSnapshots: DistillSnapshotPort<ResolvedBaseDirectory> = gitDistillSnapshots,
 ): ExactImplementationSettlement {
   const task = state.tasks.find((candidate) => candidate.id === facts.authority.taskId);
-  if (task?.implementation_attempt_history?.some(
-    (receipt) => receipt.authorityDigest === facts.authority.authorityDigest,
-  )) {
-    return unavailable(state, facts, environmentFault("delivery-superseded", `duplicate ${facts.transport} result delivery`));
-  }
-  if (task?.active_implementation_attempt?.authorityDigest !== facts.authority.authorityDigest) {
-    return unavailable(state, facts, environmentFault("delivery-superseded", `late ${facts.transport} result delivery`));
+  // A duplicate or late delivery is ignored before anything is observed, by
+  // the Oracle's own rule; it is not an Attempt Fault and records no receipt.
+  const superseded = supersededDelivery(task, facts.authority.authorityDigest);
+  if (task === undefined || superseded !== null) {
+    return Object.freeze({ application: Object.freeze({ kind: "ignored", state, reason: superseded ?? "stale" }) });
   }
   // One answer to "does this Task owe I6" (the frozen Proof, INV-6).
   const duty = redThenGreenDuty(task, state.verification_manifest);

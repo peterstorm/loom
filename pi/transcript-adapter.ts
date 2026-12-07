@@ -17,6 +17,7 @@ import { boundedThrownCause, describeUnknown } from "../engine/src/core/orchestr
 import { emissionToolFamily, type IssuedEmissionBinding } from "../engine/src/core/emission-tool";
 import type { EmissionCallFrame } from "../engine/src/core/emission-observation";
 import { isRecord } from "../engine/src/core/plain-record";
+import { agentFault, environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import {
   piTranscriptTool,
   piTranscriptToolCall,
@@ -71,6 +72,19 @@ export type PiTranscriptResult<T> =
  * cannot be trusted to be the agent's either.
  */
 export type PiTranscriptDefect = "tool-calls" | "envelope";
+
+/**
+ * Whose Attempt Fault a malformed Pi transcript is (ADR-0130), decided here
+ * once for every Pi reader: the agent's own `malformed-tool-call` when only
+ * the tool-call blocks it emitted are malformed, the environment's
+ * `transcript-malformed` when the harness envelope is.
+ */
+export function transcriptDefectFault(defect: PiTranscriptDefect, detail: string): AttemptFault {
+  return match(defect)
+    .with("tool-calls", (): AttemptFault => agentFault("malformed-tool-call", detail))
+    .with("envelope", (): AttemptFault => environmentFault("transcript-malformed", detail))
+    .exhaustive();
+}
 
 /** A message-list parse: the messages, or every defect and where they lie. */
 export type PiMessagesResult<T> =

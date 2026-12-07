@@ -298,7 +298,8 @@ describe("a gone agent's reservation is reclaimed with its reason", () => {
     expect(outcome).toEqual({
       kind: "block",
       message: "BLOCKED: Task T1 reached the Environment Block Cap (3 consecutive environment blocks on one semantic attempt) " +
-        `when its stale reservation was reclaimed (${reclaim.failureKinds.join(", ")}); after fixing each environment fault ` +
+        `when its stale reservation was reclaimed, a terminal implementation failure (${reclaim.failureKinds.join(", ")}); ` +
+        "after fixing each environment fault " +
         `(reservation-reclaimed: ${environmentFaultFix("reservation-reclaimed")}), remediate it: ` +
         `helper orchestration remediate --task 'T1' --receipt '${reclaim.receiptId}' --reason '<why a fresh attempt is now sanctioned>'`,
     });

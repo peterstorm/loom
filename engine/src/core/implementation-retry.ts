@@ -26,7 +26,13 @@ import {
   type SemanticAttempt,
 } from "./implementation-completion";
 import { DISTILL_APPENDIX_LABEL, distillPromptAppendix, taskRolePolicy } from "./distill-task";
-import { agentFaultGuidance, recordedAgentFaults } from "./attempt-fault";
+import {
+  UNRECOGNIZED_AGENT_FAULT_GUIDANCE,
+  agentFaultFailureKind,
+  agentFaultGuidance,
+  receiptFaultOf,
+  type ReceiptFault,
+} from "./attempt-fault";
 import {
   ENVIRONMENT_BLOCK_CAP,
   stepEnvironmentBlocks,
@@ -107,6 +113,8 @@ export type ImplementationRetryDisposition =
       cause: ImplementationEscalationCause;
       receiptId: ImplementationSettlementReceiptId;
       failureKinds: readonly [string, ...string[]];
+      /** The fault the terminal receipt records (ADR-0130): what its remedy names the fix for. */
+      fault: ReceiptFault;
     }>
   | Readonly<{ kind: "invalid"; errors: readonly [string, ...string[]] }>;
 
@@ -337,14 +345,17 @@ const AGENT_FAULTS_HEADING =
 /**
  * The retry appendix's agent-fault section (ADR-0130): each fault the
  * predecessor's own tool calls, paths or payload caused, with its recorded
- * detail and what to do instead, so the retry names the exact defect.
+ * detail and what to do instead, so the retry names the exact defect. The
+ * context is a retry-required receipt's, so it is read as one; an entry this
+ * engine does not recognize is named verbatim, never dropped.
  */
 function agentFaultLines(failureKinds: readonly string[]): readonly string[] {
-  const faults = recordedAgentFaults(failureKinds);
-  return faults.length === 0
-    ? []
-    : [AGENT_FAULTS_HEADING, ...faults.map((fault) =>
-      `  - agent-fault:${fault.kind}: ${oneLine(fault.detail)} — ${agentFaultGuidance(fault.kind)}`)];
+  const fault = receiptFaultOf({ transition: "retry-required", failureKinds });
+  if (fault.party !== "agent") return [];
+  const line = (recorded: (typeof fault.faults)[number]): string => recorded.kind === "recognized"
+    ? `  - ${agentFaultFailureKind(recorded.fault)} — ${agentFaultGuidance(recorded.fault.kind)}`
+    : `  - ${oneLine(recorded.entry)} — ${UNRECOGNIZED_AGENT_FAULT_GUIDANCE}`;
+  return [AGENT_FAULTS_HEADING, ...fault.faults.map(line)];
 }
 
 /**
@@ -558,12 +569,13 @@ type ImplementationRetryLineage =
       receiptId: ImplementationSettlementReceiptId;
       authorityDigest: ImplementationAuthorityDigest;
       failureKinds: readonly [string, ...string[]];
+      fault: ReceiptFault;
     }>;
 
 /** A fresh semantic attempt 1 with no block counted. */
 const FRESH_LINEAGE: ImplementationRetryLineage = freeze({ kind: "initial", environmentBlocks: 0 });
 
-/** The terminal lineage a receipt escalates for `cause`. */
+/** The terminal lineage a receipt escalates for `cause`, with the fault that receipt records. */
 const escalatedBy = (
   receipt: ImplementationAttemptSettlementReceipt & Readonly<{ failureKinds: readonly [string, ...string[]] }>,
   cause: ImplementationEscalationCause,
@@ -573,6 +585,7 @@ const escalatedBy = (
   receiptId: receipt.receiptId,
   authorityDigest: receipt.authorityDigest,
   failureKinds: receipt.failureKinds,
+  fault: receiptFaultOf(receipt),
 });
 
 function invalidLineage(
@@ -600,6 +613,7 @@ function projectedDisposition(lineage: ImplementationRetryLineage, bindings: Ret
       cause: lineage.cause,
       receiptId: lineage.receiptId,
       failureKinds: lineage.failureKinds,
+      fault: lineage.fault,
     });
   }
   if (lineage.kind === "retry") {

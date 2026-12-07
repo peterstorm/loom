@@ -9,7 +9,7 @@ import {
   rollbackTaskExecutionRegistration,
 } from "../../src/handlers/task-execution";
 import {
-  applyTaskExecutionAuthorityBatch,
+  registerTaskExecutionAuthorityBatch,
   createTaskExecutionAuthorityBatch,
   proveStaleReservations,
   rollbackTaskExecutionAuthorityBatch,
@@ -623,7 +623,7 @@ describe("modern implementation attempt registration", () => {
 
     expect(() => rollbackTaskExecutionAuthorityBatch(held, [corrupt], instant.value))
       .toThrow(/Cannot reclaim the implementation attempt of T1: .*authorityDigest does not match/);
-    expect(() => applyTaskExecutionAuthorityBatch(held, [], proveStaleReservations(held, new Map([["T1", "unclaimed"]])), instant.value))
+    expect(() => registerTaskExecutionAuthorityBatch(held, [], proveStaleReservations(held, new Map([["T1", "unclaimed"]])), instant.value))
       .toThrow(/Cannot reclaim the implementation attempt of T1/);
   });
 

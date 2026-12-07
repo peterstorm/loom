@@ -7,10 +7,13 @@
  *   attempt it settles: it preserves every reservation and touches no Task
  * - an observation the locked settlement cannot make (new-test collection)
  *   settles a non-consuming infrastructure receipt, releases the reservation
- *   and resets review; the third consecutive one escalates at the Environment
- *   Block Cap (ADR-0130)
+ *   and resets review
+ * - three consecutive environment blocks (an unreadable transcript) escalate
+ *   at the Environment Block Cap, name the remedy and refuse the next spawn
+ *   until remediation (ADR-0130)
  * - an unsafe write path the agent named is its own fault: it consumes the
- *   semantic attempt (ADR-0130)
+ *   semantic attempt; a write path the filesystem would not let the engine
+ *   locate is the environment's: it consumes none (ADR-0130)
  */
 
 import { describe, it, expect, afterEach, vi } from "vitest";
@@ -249,6 +252,39 @@ describe("locked implementation settlement failures", () => {
       semanticAttempt: 1,
       consumesSemanticAttempt: true,
       failureKinds: [expect.stringMatching(/^agent-fault:unsafe-write-path: modified-file evidence for T1: .*\.\.\/outside\.ts/u)],
+    })]);
+    expect(persisted.executing_tasks).toEqual([]);
+  }, 30000);
+
+  it("settles a write path the filesystem would not let it locate as an environment block that consumes no attempt (ADR-0130)", async () => {
+    if (process.getuid?.() === 0) return; // root searches any directory
+    const armed = await armedClaudeImplementation({ label: "unprobeable-path", verificationPolicy: REGRESSION_ONLY });
+    disposals.push(armed.dispose);
+    const sealed = join(tempDir(), "sealed");
+    mkdirSync(join(sealed, "inner"), { recursive: true });
+    writeFileSync(armed.transcript, writesTranscript("Wrote a scratch file.", [join(sealed, "inner", "scratch.ts")]));
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    chmodSync(sealed, 0o000);
+    let result: Awaited<ReturnType<typeof runUpdateTaskStatus>>;
+    try {
+      result = await runUpdateTaskStatus(armed.stopInput, [], { kind: "snapshot", events: [] }, armed.observation);
+    } finally {
+      chmodSync(sealed, 0o700);
+    }
+
+    expect(result).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("environment block 1 of 3 on semantic attempt 1"),
+    });
+    const persisted = JSON.parse(readFileSync(armed.statePath, "utf-8"));
+    expect(persisted.tasks[0]).toMatchObject({ status: "pending", revalidation_required: true });
+    expect(persisted.tasks[0].retry_count ?? 0).toBe(0);
+    expect(persisted.tasks[0].active_implementation_attempt).toBeUndefined();
+    expect(persisted.tasks[0].implementation_attempt_history).toEqual([expect.objectContaining({
+      transition: "infrastructure-blocked",
+      semanticAttempt: 1,
+      consumesSemanticAttempt: false,
+      failureKinds: expect.arrayContaining(["environment-fault:write-path-unprobeable"]),
     })]);
     expect(persisted.executing_tasks).toEqual([]);
   }, 30000);

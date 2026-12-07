@@ -21,14 +21,20 @@ import {
 } from "../../src/core/distill-snapshot";
 import { DISTILL_AGENT } from "../../src/core/model-profiles";
 
-const implemented: DistillTrialSettlement = { kind: "applied", transition: { kind: "implemented", receipt: { failureKinds: [] } } };
+const implemented: DistillTrialSettlement = {
+  kind: "applied",
+  transition: { kind: "implemented", receipt: { transition: "implemented", failureKinds: [] } },
+};
 const failing = (kind: "retry-required" | "escalation-required", failureKinds: readonly string[]): DistillTrialSettlement =>
-  ({ kind: "applied", transition: { kind, receipt: { failureKinds } } });
+  ({ kind: "applied", transition: { kind, receipt: { transition: kind, failureKinds } } });
 const blocked: DistillTrialSettlement = {
   kind: "applied",
   transition: {
     kind: "infrastructure-blocked",
-    receipt: { failureKinds: ["implementation-observation-unavailable", "environment-fault:transcript-unavailable"] },
+    receipt: {
+      transition: "infrastructure-blocked",
+      failureKinds: ["implementation-observation-unavailable", "environment-fault:transcript-unavailable"],
+    },
   },
 };
 const AGENT_FAULT = "agent-fault:unsafe-write-path: files_modified[0]: ../outside.ts leaves the repository";
@@ -138,6 +144,21 @@ describe("settledDistillSnapshotDigests", () => {
   it("lists each semantically settled attempt once and never an infrastructure-blocked or agent-fault one", () => {
     expect(settledDistillSnapshotDigests({ agent: DISTILL_AGENT, implementation_attempt_history: history }))
       .toEqual(["b2", "c3", "d4"]);
+  });
+
+  it("lets go of an agent-fault escalation's snapshot once it is remediated: a remediation restates the fault but records none", () => {
+    // The escalation ended on the agent's fault before its bytes were read, so
+    // its snapshot is kept; the remediation that binds the same digest settles
+    // the lineage, and must release it (rf-339: it once matched the restated
+    // `agent-fault:` kind and kept the ref forever).
+    const remediated: DistillSnapshotHistory["implementation_attempt_history"] = [
+      { authorityDigest: "f6", transition: "escalation-required", failureKinds: [AGENT_FAULT] },
+      { authorityDigest: "f6", transition: "escalation-remediated", failureKinds: [AGENT_FAULT] },
+    ];
+    expect(settledDistillSnapshotDigests({ agent: DISTILL_AGENT, implementation_attempt_history: remediated.slice(0, 1) }))
+      .toEqual([]);
+    expect(settledDistillSnapshotDigests({ agent: DISTILL_AGENT, implementation_attempt_history: remediated }))
+      .toEqual(["f6"]);
   });
 
   it("is empty for a Distill Task with no history and for any other Task", () => {

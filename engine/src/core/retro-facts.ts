@@ -15,7 +15,7 @@ import { standingDispositions, type AdvisoryDecision } from "./advisory-disposit
 import { isDistillTask } from "./distill-task";
 import { reopeningNeedsOf } from "./reopen-scope";
 import { recordedReclaimOf, type RecordedReclaim } from "./reclaim-reason";
-import { recordedAgentFaults } from "./attempt-fault";
+import { receiptFaultOf } from "./attempt-fault";
 import { environmentEscalationCount } from "./environment-block-cap";
 import type { Task, TaskAddedEdit, TaskGraph, TaskWithdrawnEdit } from "../types";
 
@@ -123,9 +123,8 @@ function taskFriction(graph: TaskGraph, task: Task): TaskFriction {
     escalations: transitions("escalation-required"),
     remediations: transitions("escalation-remediated"),
     infrastructureBlocks: transitions("infrastructure-blocked"),
-    // A remediation receipt restates its escalation's failure kinds; only the settling receipt is the fault.
-    agentFaults: count(receipts, (receipt) =>
-      receipt.transition !== "escalation-remediated" && recordedAgentFaults(receipt.failureKinds).length > 0),
+    // `receiptFaultOf` reads a remediation, which restates its escalation's failure kinds, as no fault.
+    agentFaults: count(receipts, (receipt) => receiptFaultOf(receipt).party === "agent"),
     environmentEscalations: environmentEscalationCount(receipts),
     failureKinds: freeze(failureKinds),
     reclaims: freeze(receipts.flatMap((receipt): ReservationReclaim[] => {

@@ -16,8 +16,7 @@ import {
   ENVIRONMENT_FAULT_KINDS,
   agentFault,
   environmentFault,
-  recordedAgentFaults,
-  recordedEnvironmentFaults,
+  receiptFaultOf,
   type AgentFaultKind,
   type EnvironmentFaultKind,
 } from "../../src/core/attempt-fault";
@@ -31,7 +30,6 @@ import {
 } from "../../src/core/environment-block-cap";
 import {
   createEscalationRemediationReceipt,
-  createImplementationAttemptAuthority,
   observedByteScope,
   parseImplementationAttemptHistory,
   parseImplementationAttemptSettlementReceipt,
@@ -44,13 +42,13 @@ import {
 import {
   authorizeImplementationSpawn,
   deriveImplementationRetryDisposition,
+  type ImplementationEscalationCause,
   type ImplementationRetryDisposition,
 } from "../../src/core/implementation-retry";
-import { TRUSTED_LEDGER_ONLY_POLICY, derivePendingTaskProof } from "../../src/core/proof-obligations";
 import { canonicalJson, type JsonValue } from "../../src/core/review-packet";
 import { sha256Hex } from "../../src/core/digest";
 import { value } from "../fixtures/parse-result";
-import { observedEvidence } from "../fixtures/task-lifecycle";
+import { attemptAuthority, faultObservation, observedImplementation, pendingProof } from "../fixtures/settlement-attempt";
 
 type Event =
   | Readonly<{ kind: "environment"; fault: EnvironmentFaultKind }>
@@ -73,40 +71,10 @@ const event: fc.Arbitrary<Event> = fc.oneof(
   { weight: 2, arbitrary: fc.constant<Event>({ kind: "remediate" }) },
 );
 
-const proof = () => derivePendingTaskProof({
-  declaredArtifactExpectation: "changed",
-  newTestsRequired: false,
-  declaredArtifacts: [],
-});
-
 const instant = (step: number): string => new Date(Date.UTC(2026, 8, 1) + step * 1_000).toISOString();
 
-function authority(semanticAttempt: 1 | 2, step: number): ImplementationAttemptAuthority {
-  return value(createImplementationAttemptAuthority({
-    taskId: "T1",
-    wave: 1,
-    semanticAttempt,
-    reservationId: `attempt-${step}`,
-    headSha: "a".repeat(40),
-    reservedAt: instant(step),
-    taskScopeBaseline: [],
-    dirtySetBaseline: [],
-  }));
-}
-
-const observed = (observedAt: string, taskCompleted: boolean) => ({
-  schemaVersion: 1,
-  kind: "implementation-observed",
-  observedAt,
-  evidence: observedEvidence({
-    taskCompleted,
-    testResult: { verdict: "trusted-pass" },
-    filesModified: [],
-    newTestsWritten: false,
-    newTestEvidence: "waived",
-  }),
-  proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
-});
+const authority = (semanticAttempt: 1 | 2, step: number): ImplementationAttemptAuthority =>
+  attemptAuthority(semanticAttempt, `attempt-${step}`, instant(step));
 
 const lineageTask = (history: readonly ImplementationAttemptSettlementReceipt[]) => ({
   id: "T1",
@@ -176,16 +144,14 @@ function settleEvent(
     switch (next.kind) {
       case "environment": {
         const fault = environmentFault(next.fault, `generated ${next.fault}`);
-        return [{ schemaVersion: 1, kind: "implementation-observation-unavailable", observedAt,
-          failure: { kind: "observation-unavailable", fault } }, unavailableByteScope(fault)];
+        return [faultObservation(fault, observedAt), unavailableByteScope(fault)];
       }
       case "agent":
-        return [{ schemaVersion: 1, kind: "implementation-agent-fault", observedAt,
-          fault: agentFault(next.fault, `generated ${next.fault}`) }, observedByteScope([])];
+        return [faultObservation(agentFault(next.fault, `generated ${next.fault}`), observedAt), observedByteScope([])];
       case "semantic-failure":
-        return [observed(observedAt, false), observedByteScope([])];
+        return [observedImplementation(observedAt, false), observedByteScope([])];
       case "implemented":
-        return [observed(observedAt, true), observedByteScope([])];
+        return [observedImplementation(observedAt, true), observedByteScope([])];
       default: {
         const unreachable: never = next;
         return unreachable;
@@ -195,7 +161,7 @@ function settleEvent(
   const settled = settleImplementationAttempt({
     id: "T1",
     status: "pending",
-    proof: proof(),
+    proof: pendingProof(),
     active_implementation_attempt: attempt,
     implementation_attempt_history: history,
   }, attempt, attempt, observation, byteScope);
@@ -217,14 +183,72 @@ function run(events: readonly Event[]): readonly Settled[] {
   return steps;
 }
 
-/** The counted blocks since the last receipt that ended or reopened a semantic attempt. */
+/**
+ * The counted blocks since the last receipt that ended or reopened a semantic
+ * attempt, read off the wire spelling directly rather than through the
+ * engine's projection, so it is a reference the projection is checked against.
+ */
 function trailingCountedBlocks(history: readonly ImplementationAttemptSettlementReceipt[]): number {
   let count = 0;
   for (const receipt of history) {
     if (receipt.transition !== "infrastructure-blocked") count = 0;
-    else if (recordedEnvironmentFaults(receipt.failureKinds).length > 0) count += 1;
+    else if (receipt.failureKinds.some((kind) => kind.startsWith("environment-fault:"))) count += 1;
   }
   return count;
+}
+
+/** What the reference model says the lineage offers after an event. */
+type ModelDisposition =
+  | Readonly<{ kind: "initial" | "retry" }>
+  | Readonly<{ kind: "escalated"; cause: ImplementationEscalationCause }>;
+
+/**
+ * An independent reference model of the lineage, folded over the generated
+ * events rather than the receipts the Oracle minted: environment blocks count
+ * up to the cap; a legacy block counts nothing and resets nothing; an agent
+ * fault or a judged failure spends the semantic attempt; a success starts a
+ * fresh lineage; a remediation retires an escalation. An event the engine
+ * would not act on (anything but a remediation while escalated, a remediation
+ * while not) yields no step, as `run` settles none.
+ */
+type ModelState = Readonly<{ lineage: ModelDisposition; blocks: number }>;
+
+/** One event's effect on the model, or null when the engine would settle nothing for it. */
+function modelStep({ lineage, blocks }: ModelState, next: Event): ModelState | null {
+  if (lineage.kind === "escalated") return next.kind === "remediate" ? { lineage: { kind: "initial" }, blocks: 0 } : null;
+  switch (next.kind) {
+    case "remediate":
+      return null;
+    case "environment":
+      return blocks + 1 === ENVIRONMENT_BLOCK_CAP
+        ? { lineage: { kind: "escalated", cause: "environment-blocks-exhausted" }, blocks: 0 }
+        : { lineage, blocks: blocks + 1 };
+    case "legacy-block":
+      return { lineage, blocks };
+    case "agent":
+    case "semantic-failure":
+      return {
+        lineage: lineage.kind === "initial" ? { kind: "retry" } : { kind: "escalated", cause: "semantic-attempts-exhausted" },
+        blocks: 0,
+      };
+    case "implemented":
+      return { lineage: { kind: "initial" }, blocks: 0 };
+    default: {
+      const unreachable: never = next;
+      return unreachable;
+    }
+  }
+}
+
+function modelDispositions(events: readonly Event[]): readonly ModelDisposition[] {
+  const steps: ModelDisposition[] = [];
+  events.reduce<ModelState>((state, next) => {
+    const stepped = modelStep(state, next);
+    if (stepped === null) return state;
+    steps.push(stepped.lineage);
+    return stepped;
+  }, { lineage: { kind: "initial" }, blocks: 0 });
+  return steps;
 }
 
 const events = fc.array(event, { minLength: 1, maxLength: 40 });
@@ -267,8 +291,10 @@ describe("Environment Block Cap (ADR-0130)", () => {
         if (step.event.kind !== "agent") continue;
         expect(step.receipt.consumesSemanticAttempt).toBe(true);
         expect(step.receipt.transition).toBe(step.before.kind === "initial" ? "retry-required" : "escalation-required");
-        expect(recordedAgentFaults(step.receipt.failureKinds).map(({ kind }) => kind)).toEqual([step.event.fault]);
-        expect(recordedEnvironmentFaults(step.receipt.failureKinds)).toEqual([]);
+        expect(receiptFaultOf(step.receipt)).toMatchObject({
+          party: "agent",
+          faults: [{ kind: "recognized", fault: { party: "agent", kind: step.event.fault } }],
+        });
         const after = dispositionOf(step.history);
         expect(after.kind).toBe(step.before.kind === "initial" ? "retry" : "escalated");
         if (after.kind === "retry") {
@@ -304,6 +330,17 @@ describe("Environment Block Cap (ADR-0130)", () => {
     }), { numRuns: 200 });
   });
 
+  it("the projection agrees, step by step, with an independent reference model of the events", () => {
+    fc.assert(fc.property(events, (generated) => {
+      const projected = run(generated).map((step): ModelDisposition => {
+        const after = dispositionOf(step.history);
+        if (after.kind === "invalid") throw new Error(`generated an invalid lineage: ${after.errors.join("; ")}`);
+        return after.kind === "escalated" ? { kind: "escalated", cause: after.cause } : { kind: after.kind };
+      });
+      expect(projected).toEqual(modelDispositions(generated));
+    }), { numRuns: 300 });
+  });
+
   it("the projection is deterministic under replay and agrees with the Oracle and the stepwise fold", () => {
     fc.assert(fc.property(events, (generated) => {
       const steps = run(generated);
@@ -311,7 +348,6 @@ describe("Environment Block Cap (ADR-0130)", () => {
       if (last === undefined) return;
       const replayed = value(parseImplementationAttemptHistory(JSON.parse(JSON.stringify(last.history)) as unknown));
       expect(dispositionOf(replayed)).toEqual(dispositionOf(last.history));
-      expect(dispositionOf(last.history)).toEqual(dispositionOf(last.history));
       expect(environmentBlockStanding(replayed)).toEqual(environmentBlockStanding(last.history));
       expect(environmentEscalationCount(last.history)).toBe(steps.filter((step) =>
         step.transition?.kind === "infrastructure-blocked" && step.transition.environmentBlocks.kind === "cap-reached").length);

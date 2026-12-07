@@ -19,6 +19,7 @@ import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline"
 import { renderImplementationBrief, RULE_DOCUMENTS, type RuleDocument } from "../../src/core/implementation-brief";
 import {
   buildTaskLocalByteObservation,
+  environmentBlockDetail,
   NO_ENGINE_SKELETONS,
   settleObservedImplementation,
   type TaskLocalByteObservation,
@@ -858,7 +859,7 @@ describe("a tests-only reopening under a waived regression, from reopening to se
   it("holds an unreadable ledger as infrastructure, consuming no attempt", () => {
     const settledShell = settleThroughShell({ kind: "unreadable", reason: "ledger torn" });
     expect(settledShell.application.transition.kind).toBe("infrastructure-blocked");
-    expect(settledShell.infrastructureReason).toContain("ledger torn");
+    expect(environmentBlockDetail(settledShell.application)).toContain("ledger torn");
   });
 });
 

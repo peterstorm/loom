@@ -13,24 +13,23 @@ import {
   type ImplementationAttemptAuthority,
 } from "../core/implementation-completion";
 import {
-  applyTaskExecutionAuthorityBatch,
   classifyTaskExecutionSpawn,
   createTaskExecutionAuthorityBatch,
   parseImplementationTaskBindings,
   proveStaleReservations,
-  reclaimEscalations,
+  registerTaskExecutionAuthorityBatch,
   rollbackTaskExecutionAuthorityBatch,
   taskExecutionDecision,
   taskExecutionOwnershipError,
   taskExecutionRegistrationError,
   type ExecutionBatchMode,
   type TaskExecutionAuthorityPlan,
+  type TaskExecutionRegistration,
   type TaskExecutionSpawn,
   type ValidateTaskExecutionInput,
 } from "../core/validate-task-execution";
 import { parseTaskBaselineField, type ArtifactBaseline } from "../core/artifact-baseline";
-import { describeEscalationCause } from "../core/implementation-retry";
-import { escalationRemedy, type EscalatedImplementation } from "../core/implementation-window";
+import { describeEscalation } from "../core/implementation-window";
 import { captureDeclaredArtifactBaseline } from "../utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../utils/repository-change-baseline";
 import { repositoryContext } from "../utils/git";
@@ -64,11 +63,6 @@ export type TaskExecutionRegistrationOutcome =
   | Readonly<{ kind: "block"; message: string }>;
 
 class LockedRegistrationRefusal extends Error {}
-
-/** What the locked registration committed: the batch's authorities, or only the reclaims that escalated its Tasks (ADR-0130). */
-type LockedRegistration =
-  | Readonly<{ kind: "registered"; authorities: readonly ImplementationAttemptAuthority[] }>
-  | Readonly<{ kind: "escalated"; escalated: readonly EscalatedImplementation[] }>;
 
 /**
  * Snapshot every registering Distill Task's attempt scope under its freshly
@@ -307,7 +301,7 @@ export async function registerTaskExecutionBatch(
   if (!snapshotted.ok) return { kind: "block", message: `BLOCKED: ${snapshotted.error}` };
 
   try {
-    const authorities = await manager.updateAndReturn((current): Readonly<{ state: TaskGraph; value: LockedRegistration }> => {
+    const registration = await manager.updateAndReturn((current): Readonly<{ state: TaskGraph; value: TaskExecutionRegistration }> => {
       // Every graph-derived preflight fact is recomputed under the State File
       // lock. The stale proofs are minted from THIS snapshot, and application
       // still compares their exact authority digests before releasing anything.
@@ -325,28 +319,23 @@ export async function registerTaskExecutionBatch(
       const staleProofs = proveStaleReservations(current, reclaimableFrom(current, lockedLiveness));
       // A reclaim that reaches the Environment Block Cap escalates its Task
       // (ADR-0130): the reclaims stand, and no replacement attempt is installed.
-      const escalated = reclaimEscalations(current, authorityBatch.plans, staleProofs, reservedAt);
-      if (escalated.length > 0) {
-        return {
-          state: applyTaskExecutionAuthorityBatch(current, [], staleProofs, reservedAt),
-          value: { kind: "escalated", escalated },
-        };
-      }
-      return {
-        state: applyTaskExecutionAuthorityBatch(current, authorityBatch.plans, staleProofs, reservedAt, authorityBatch.skeletonRecords),
-        value: { kind: "registered", authorities: Object.freeze(authorityBatch.plans.map(({ authority }) => authority)) },
-      };
+      const registered = registerTaskExecutionAuthorityBatch(
+        current,
+        authorityBatch.plans,
+        staleProofs,
+        reservedAt,
+        authorityBatch.skeletonRecords,
+      );
+      return { state: registered.state, value: registered };
     });
-    if (authorities.kind === "escalated") {
+    if (registration.kind === "escalated-by-reclaim") {
       discardDistillSnapshots(repository.root, snapshotted.value, distillSnapshots);
       return {
         kind: "block",
-        message: "BLOCKED: " + authorities.escalated.map((escalation) =>
-          `Task ${escalation.taskId} ${describeEscalationCause(escalation.cause)} when its stale reservation was reclaimed ` +
-          `(${escalation.failureKinds.join(", ")}); ${escalationRemedy(escalation)}`).join("; "),
+        message: "BLOCKED: " + registration.escalated.map((escalation) => describeEscalation(escalation, "reclaim")).join("; "),
       };
     }
-    return { kind: "registered", authorities: authorities.authorities };
+    return { kind: "registered", authorities: registration.authorities };
   } catch (error) {
     // Nothing was reserved, so no attempt will ever read these snapshots.
     discardDistillSnapshots(repository.root, snapshotted.value, distillSnapshots);

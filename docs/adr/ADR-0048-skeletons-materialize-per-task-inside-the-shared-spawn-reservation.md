@@ -88,7 +88,7 @@ The order inside registration:
 3. Only then are the attempt baselines captured: the repository change baseline and the per-Task proof and
    attempt declared-artifact baselines. So the skeleton bytes are part of the state the attempt starts from.
 4. `createTaskExecutionAuthorityBatch` carries each Task's `skeletonOutcomes` into its plan.
-   `applyTaskExecutionAuthorityBatch` writes `skeleton_outcomes` on the Task and merges the `skeletons` records
+   `registerTaskExecutionAuthorityBatch` writes `skeleton_outcomes` on the Task and merges the `skeletons` records
    into the TaskGraph, inside the same `updateAndReturn` lock that commits the reservation
    (`engine/src/core/validate-task-execution.ts`).
 

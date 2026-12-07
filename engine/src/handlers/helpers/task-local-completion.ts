@@ -175,9 +175,11 @@ function observeAvailableTaskScope(
   let observed: TaskLocalByteObservation | undefined;
   let observationFailure: unknown;
   try {
+    const parserWrites = partitionWriteEvidence(args.repositoryRoot, args.parserModifiedPaths, args.parserPathLabel);
+    if (!parserWrites.ok) throw new Error(parserWrites.error.errors.join("; "));
     const parserModifiedPaths = canonicalRepositoryPaths(
       args.repositoryRoot,
-      partitionWriteEvidence(args.repositoryRoot, args.parserModifiedPaths).repository,
+      parserWrites.value.repository,
       args.parserPathLabel,
     );
     const priorAttributedPaths = canonicalRepositoryPaths(

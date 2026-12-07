@@ -25,6 +25,7 @@ import {
   type ImplementationAttemptAuthority,
   type ImplementationCompletionError,
   type ImplementationCompletionFailure,
+  type IgnoredDelivery,
   type ImplementationCompletionTransition,
   type ImplementationInfrastructureFailure,
   type IsoInstant,
@@ -472,7 +473,7 @@ export type ImplementationTransitionFacts = Readonly<{
 
 export type ImplementationTransitionApplication =
   | Readonly<{ kind: "applied"; state: TaskGraph; transition: Exclude<ImplementationCompletionTransition, { kind: "ignored" }> }>
-  | Readonly<{ kind: "ignored"; state: TaskGraph; reason: "stale" | "duplicate" | "already-completed" }>;
+  | Readonly<{ kind: "ignored"; state: TaskGraph; reason: IgnoredDelivery }>;
 
 /** How many offending paths a settlement names before it counts the rest. */
 export const NAMED_SCOPE_VIOLATION_PATHS = 10;
@@ -547,6 +548,17 @@ export function describeSettlement(transition: Exclude<ImplementationCompletionT
     .with({ basis: "judged" }, ({ kind, failures }) => `${kind}: ${failures.map(describeCompletionFailure).join(", ")}`)
     .with({ basis: "agent-fault" }, ({ kind, fault }) => `${kind}: agent-fault (${describeFault(fault)})`)
     .exhaustive();
+}
+
+/**
+ * What blocked a settlement, read from the settlement itself: the detail of
+ * each distinct environment fault behind an `infrastructure-blocked`
+ * transition's failures, or null for any other application. A harness that
+ * logs why an attempt was blocked derives it here, never from a copy.
+ */
+export function environmentBlockDetail(application: ImplementationSettlementApplicationResult): string | null {
+  if (application.kind !== "applied" || application.transition.kind !== "infrastructure-blocked") return null;
+  return [...new Set(application.transition.failures.map(({ fault }) => fault.detail))].join("; ");
 }
 
 function clearAttempt(task: Task): Task {
@@ -814,29 +826,60 @@ const BYTES_UNREAD_AFTER_AGENT_FAULT = environmentFault(
   "not observed: the agent's own fault ended the attempt first",
 );
 
+function settleUnobservedAttempt(
+  state: TaskGraph,
+  authority: ImplementationAttemptAuthority,
+  observation: unknown,
+  bytes: TaskLocalByteObservation,
+): ImplementationSettlementApplicationResult {
+  const parsed = parseImplementationObservation(observation);
+  return parsed.ok
+    ? settleAndApply(state, authority, parsed.value, bytes)
+    : invalidObservationResult(state, parsed.error.errors);
+}
+
 /**
  * Pure shared settlement of an attempt that cannot be settled on observed
- * evidence (ADR-0130), by who caused it. An environment fault releases and
- * receipts the reservation as `infrastructure-blocked`, consumes no semantic
- * attempt, and counts toward the Environment Block Cap; `bytes` defaults to
- * the same fault's unavailable observation. An agent fault is a semantic
- * failure that consumes the attempt; its bytes are never read.
+ * evidence (ADR-0130), by who caused it. An environment fault is an
+ * `infrastructure-blocked` settlement on the same fault's unavailable byte
+ * observation (`settleEnvironmentBlock`). An agent fault is a semantic failure
+ * that consumes the attempt; its bytes are never read.
  */
 export function settleAttemptFault(
   state: TaskGraph,
   authority: ImplementationAttemptAuthority,
   observedAt: IsoInstant,
   fault: AttemptFault,
-  bytes?: TaskLocalByteObservation,
 ): ImplementationSettlementApplicationResult {
-  const observation = parseImplementationObservation(fault.party === "agent"
-    ? { schemaVersion: 1, kind: "implementation-agent-fault", observedAt, fault }
-    : { schemaVersion: 1, kind: "implementation-observation-unavailable", observedAt,
-        failure: { kind: "observation-unavailable", fault } });
-  const observedBytes = bytes ?? unavailableTaskLocalByteObservation(
-    fault.party === "agent" ? BYTES_UNREAD_AFTER_AGENT_FAULT : fault,
+  return fault.party === "agent"
+    ? settleUnobservedAttempt(
+        state,
+        authority,
+        { schemaVersion: 1, kind: "implementation-agent-fault", observedAt, fault },
+        unavailableTaskLocalByteObservation(BYTES_UNREAD_AFTER_AGENT_FAULT),
+      )
+    : settleEnvironmentBlock(state, authority, observedAt, fault, unavailableTaskLocalByteObservation(fault));
+}
+
+/**
+ * Pure shared settlement of an environment block (ADR-0130) with the byte
+ * observation the shell made before it found what it could not observe: the
+ * reservation is released and receipted as `infrastructure-blocked`, no
+ * semantic attempt is consumed, and the block counts toward the Environment
+ * Block Cap. Only an environment fault carries bytes: an agent fault ended
+ * the attempt before any were read, so it settles through `settleAttemptFault`.
+ */
+export function settleEnvironmentBlock(
+  state: TaskGraph,
+  authority: ImplementationAttemptAuthority,
+  observedAt: IsoInstant,
+  fault: EnvironmentFault,
+  bytes: TaskLocalByteObservation,
+): ImplementationSettlementApplicationResult {
+  return settleUnobservedAttempt(
+    state,
+    authority,
+    { schemaVersion: 1, kind: "implementation-observation-unavailable", observedAt, failure: { kind: "observation-unavailable", fault } },
+    bytes,
   );
-  return observation.ok
-    ? settleAndApply(state, authority, observation.value, observedBytes)
-    : invalidObservationResult(state, observation.error.errors);
 }

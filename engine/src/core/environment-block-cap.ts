@@ -10,7 +10,10 @@
  * oracle and the retro facts all fold: there is no stored counter.
  *
  * - An `infrastructure-blocked` receipt that records an environment fault
- *   counts one block.
+ *   (`receiptFaultOf`) counts one block. An entry this engine does not
+ *   recognize counts too: its prefix says the engine that wrote it classified
+ *   the block as the environment's, and dropping it would let that fault
+ *   re-dispatch for ever.
  * - An `infrastructure-blocked` receipt minted before ADR-0130 records none and
  *   counts nothing, and resets nothing: old blocks count from the point the
  *   rule was introduced.
@@ -24,7 +27,7 @@
  * Pure.
  */
 
-import { recordedEnvironmentFaults } from "./attempt-fault";
+import { receiptFaultOf, type FaultRecordingReceipt } from "./attempt-fault";
 
 /**
  * The consecutive environment blocks one semantic attempt may settle; the
@@ -54,20 +57,9 @@ const AFTER_ONE_MORE_BLOCK: Readonly<Record<EnvironmentBlocksBelowCap, Environme
 /** A fresh semantic attempt: no block counted. */
 export const NO_ENVIRONMENT_BLOCKS: EnvironmentBlockStanding = Object.freeze({ kind: "below-cap", blocks: 0 });
 
-/** Every transition a settlement receipt records. Declared here so this module imports no settlement module. */
-type SettlementTransition =
-  | "implemented"
-  | "retry-required"
-  | "escalation-required"
-  | "infrastructure-blocked"
-  | "escalation-remediated";
-
-/** What the count reads of one receipt. */
-export type CountedReceipt = Readonly<{ transition: SettlementTransition; failureKinds: readonly string[] }>;
-
 /** Whether a receipt counts one block: an `infrastructure-blocked` receipt that records an environment fault. */
-export const countsTowardEnvironmentCap = (receipt: CountedReceipt): boolean =>
-  receipt.transition === "infrastructure-blocked" && recordedEnvironmentFaults(receipt.failureKinds).length > 0;
+export const countsTowardEnvironmentCap = (receipt: FaultRecordingReceipt): boolean =>
+  receiptFaultOf(receipt).party === "environment";
 
 /**
  * The standing after one more receipt. An uncounted `infrastructure-blocked`
@@ -75,18 +67,18 @@ export const countsTowardEnvironmentCap = (receipt: CountedReceipt): boolean =>
  * again. A counted block after the cap was reached stays at the cap: the
  * lineage projection refuses such a history before it reads the standing.
  */
-export function stepEnvironmentBlocks(standing: EnvironmentBlockStanding, receipt: CountedReceipt): EnvironmentBlockStanding {
+export function stepEnvironmentBlocks(standing: EnvironmentBlockStanding, receipt: FaultRecordingReceipt): EnvironmentBlockStanding {
   if (receipt.transition !== "infrastructure-blocked") return NO_ENVIRONMENT_BLOCKS;
   if (!countsTowardEnvironmentCap(receipt)) return standing;
   return standing.kind === "cap-reached" ? standing : AFTER_ONE_MORE_BLOCK[standing.blocks];
 }
 
 /** The standing of the semantic attempt a history ends in. */
-export const environmentBlockStanding = (history: readonly CountedReceipt[]): EnvironmentBlockStanding =>
+export const environmentBlockStanding = (history: readonly FaultRecordingReceipt[]): EnvironmentBlockStanding =>
   history.reduce(stepEnvironmentBlocks, NO_ENVIRONMENT_BLOCKS);
 
 /** How many of a history's receipts reached the cap: each one escalated its lineage. */
-export function environmentEscalationCount(history: readonly CountedReceipt[]): number {
+export function environmentEscalationCount(history: readonly FaultRecordingReceipt[]): number {
   let standing = NO_ENVIRONMENT_BLOCKS;
   let escalations = 0;
   for (const receipt of history) {

@@ -45,6 +45,7 @@ import {
   type EnvironmentFault,
 } from "./attempt-fault";
 import { environmentBlockStanding, type EnvironmentBlockStanding } from "./environment-block-cap";
+import type { ImplementationSettlementKind } from "./settlement-kind";
 import {
   UNKNOWN_SCHEME_BASELINE,
   type ArtifactBaseline,
@@ -564,13 +565,6 @@ export function parseImplementationObservation(raw: unknown): Parsed<Implementat
   });
 }
 
-export type ImplementationSettlementKind =
-  | "implemented"
-  | "retry-required"
-  | "escalation-required"
-  | "infrastructure-blocked"
-  | "escalation-remediated";
-
 type SettlementReceiptBase = Readonly<{
   schemaVersion: 1;
   kind: "implementation-attempt-settlement";
@@ -833,9 +827,9 @@ type JudgedFailures = readonly [ImplementationCompletionFailure, ...Implementati
  * evidence with the failures it found, or the agent's own fault (ADR-0130),
  * which ended the attempt before any evidence existed to judge.
  */
-type SemanticSettlement<Kind extends "retry-required" | "escalation-required", Receipt, Extra> =
-  | (Readonly<{ kind: Kind; basis: "judged"; proof: FailedTaskProof | SatisfiedTaskProof; failures: JudgedFailures; receipt: Receipt }> & Extra)
-  | (Readonly<{ kind: Kind; basis: "agent-fault"; fault: AgentFault; receipt: Receipt }> & Extra);
+type SemanticSettlement<Kind extends "retry-required" | "escalation-required", Receipt> =
+  | Readonly<{ kind: Kind; basis: "judged"; proof: FailedTaskProof | SatisfiedTaskProof; failures: JudgedFailures; receipt: Receipt }>
+  | Readonly<{ kind: Kind; basis: "agent-fault"; fault: AgentFault; receipt: Receipt }>;
 
 export type ImplementationCompletionTransition =
   | Readonly<{
@@ -843,8 +837,9 @@ export type ImplementationCompletionTransition =
       proof: SatisfiedTaskProof;
       receipt: ImplementedSettlementReceipt;
     }>
-  | SemanticSettlement<"retry-required", RetryRequiredSettlementReceipt, Readonly<{ attempt: 2 }>>
-  | SemanticSettlement<"escalation-required", EscalationRequiredSettlementReceipt, unknown>
+  /** Attempt 1 failed: the semantic attempt 2 its receipt authorizes is owed. */
+  | (SemanticSettlement<"retry-required", RetryRequiredSettlementReceipt> & Readonly<{ attempt: 2 }>)
+  | SemanticSettlement<"escalation-required", EscalationRequiredSettlementReceipt>
   | Readonly<{
       kind: "infrastructure-blocked";
       failures: readonly [ImplementationInfrastructureFailure, ...ImplementationInfrastructureFailure[]];
@@ -852,7 +847,7 @@ export type ImplementationCompletionTransition =
       /** The semantic attempt's standing against the Environment Block Cap once this block is counted (ADR-0130). */
       environmentBlocks: EnvironmentBlockStanding;
     }>
-  | Readonly<{ kind: "ignored"; reason: "stale" | "duplicate" | "already-completed" }>;
+  | Readonly<{ kind: "ignored"; reason: IgnoredDelivery }>;
 
 export type ImplementationCompletionError =
   | Readonly<{ kind: "invalid-task"; errors: readonly [string, ...string[]] }>
@@ -1055,7 +1050,29 @@ function semanticTransition(
 
 /** The receipt failure kinds of an infrastructure block: each failure's kind and the environment fault behind it. */
 const infrastructureFailureKinds = (failures: readonly ImplementationInfrastructureFailure[]): readonly string[] =>
-  failures.flatMap((failure) => [failure.kind, environmentFaultFailureKind(failure.fault.kind)]);
+  failures.flatMap((failure) => [failure.kind, environmentFaultFailureKind(failure.fault)]);
+
+/** Why the Oracle ignores a delivery: its attempt already settled, its Task completed, or the Task no longer holds it. */
+export type IgnoredDelivery = "stale" | "duplicate" | "already-completed";
+
+/**
+ * Whether a delivery for the attempt `authorityDigest` names is superseded,
+ * and why, or null when it is the Task's current attempt. The one rule the
+ * Oracle ignores a delivery by, read before anything is observed: a shell that
+ * finds a delivery superseded settles nothing and observes nothing. A
+ * superseded delivery is not an Attempt Fault: it records no receipt.
+ */
+export function supersededDelivery(
+  task: Pick<SettleableImplementationTask, "status" | "active_implementation_attempt" | "implementation_attempt_history"> | undefined,
+  authorityDigest: string,
+): IgnoredDelivery | null {
+  if (task === undefined) return "stale";
+  if ((task.implementation_attempt_history ?? []).some((receipt) => receipt.authorityDigest === authorityDigest)) {
+    return "duplicate";
+  }
+  if (task.status === "completed") return "already-completed";
+  return task.active_implementation_attempt?.authorityDigest === authorityDigest ? null : "stale";
+}
 
 /**
  * Pure Implementation Completion Oracle. The current authority comes from the
@@ -1082,15 +1099,10 @@ export function settleImplementationAttempt(
   const errors = taskErrors(task, supplied.value);
   const nonEmptyErrors = nonEmptyValues(errors);
   if (nonEmptyErrors !== null) return completionError({ kind: "invalid-task", errors: nonEmptyErrors });
-  if (history.value.some((receipt) => receipt.authorityDigest === supplied.value.authorityDigest)) {
-    return completionOk(freeze({ kind: "ignored", reason: "duplicate" }));
-  }
-  if (task.status === "completed") {
-    return completionOk(freeze({ kind: "ignored", reason: "already-completed" }));
-  }
-  if (task.active_implementation_attempt === undefined) {
-    return completionOk(freeze({ kind: "ignored", reason: "stale" }));
-  }
+  const superseded = supersededDelivery({ ...task, implementation_attempt_history: history.value }, supplied.value.authorityDigest);
+  if (superseded !== null) return completionOk(freeze({ kind: "ignored", reason: superseded }));
+  // Not superseded: the active authority is the supplied one by digest, so the
+  // shell-supplied current authority must be it too.
   const active = parseImplementationAttemptAuthority(task.active_implementation_attempt);
   if (!active.ok) return completionError({ kind: "invalid-task", errors: active.error.errors });
   if (!sameAuthority(active.value, current.value)) {
@@ -1098,9 +1110,6 @@ export function settleImplementationAttempt(
       kind: "current-authority-mismatch",
       message: "locked Task active authority does not equal the shell-supplied current authority",
     });
-  }
-  if (!sameAuthority(current.value, supplied.value)) {
-    return completionOk(freeze({ kind: "ignored", reason: "stale" }));
   }
 
   // The agent's own fault decides the attempt first (ADR-0130): it ended the

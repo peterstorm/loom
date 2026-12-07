@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 696 src files / ~189.9k lines TS; `engine/tests/` holds 1077 TS files / ~296.9k lines (fixtures and helpers included), of which 935 test files are executed (911 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 697 src files / ~190.1k lines TS; `engine/tests/` holds 1080 TS files / ~297.5k lines (fixtures and helpers included), of which 936 test files are executed (912 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -470,7 +470,10 @@ security-hunter). Key mechanics:
   `ATTEMPT_FAULT_TABLE` (`attempt-fault.ts`) as the agent's or the environment's, with no
   default arm. An agent fault (`unsafe-write-path`; on Pi `malformed-tool-call`) is a
   semantic failure on the attempt machine: it consumes the attempt and the retry appendix
-  names it. An environment fault settles `infrastructure-blocked` and records
+  names it. Both harnesses read write paths through one seam, `transcriptWriteTargets`
+  (`utils/repository-path.ts`), which sets an absolute write outside the repository aside
+  rather than faulting it. `receiptFaultOf` is the one reader of a receipt's recorded
+  faults. An environment fault settles `infrastructure-blocked` and records
   `environment-fault:<kind>`; the third consecutive one on a semantic attempt
   (`ENVIRONMENT_BLOCK_CAP`, `environment-block-cap.ts`) is a terminal escalation
   (`environment-blocks-exhausted`) that only `helper orchestration remediate` retires. The
@@ -1182,8 +1185,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **935 executed test files / ~296.9k lines** — 911 under `engine/tests/` (1077 TS files there
-  including fixtures and helpers; core 369 test files, handlers 209, pi 57,
+- **936 executed test files / ~297.5k lines** — 912 under `engine/tests/` (1080 TS files there
+  including fixtures and helpers; core 369 test files, handlers 209, pi 58,
   linter 47, orchestration 41, utils 35, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).

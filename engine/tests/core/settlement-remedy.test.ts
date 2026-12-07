@@ -6,61 +6,41 @@
 import { describe, expect, it } from "vitest";
 import { agentFault, environmentFault, environmentFaultFix, type AttemptFault } from "../../src/core/attempt-fault";
 import {
-  createImplementationAttemptAuthority,
   observedByteScope,
   settleImplementationAttempt,
   type ImplementationAttemptSettlementReceipt,
 } from "../../src/core/implementation-completion";
-import { TRUSTED_LEDGER_ONLY_POLICY, derivePendingTaskProof } from "../../src/core/proof-obligations";
+import { derivePendingTaskProof, type TaskProof } from "../../src/core/proof-obligations";
 import { reportSettlement, settlementRemedy, type SettledTransition } from "../../src/core/settlement-remedy";
-import { value } from "../fixtures/parse-result";
-import { observedEvidence } from "../fixtures/task-lifecycle";
+import { trustedPassEvidence } from "../fixtures/task-lifecycle";
+import {
+  attemptAuthority,
+  faultObservation as faultObservedAt,
+  observedImplementation,
+  pendingProof,
+} from "../fixtures/settlement-attempt";
 
-const proof = () => derivePendingTaskProof({ declaredArtifactExpectation: "changed", newTestsRequired: false, declaredArtifacts: [] });
+const observedAtStep = (step: number) => `2026-09-01T00:01:${String(step).padStart(2, "0")}.000Z`;
 
-const authority = (semanticAttempt: 1 | 2, step: number) => value(createImplementationAttemptAuthority({
-  taskId: "T1",
-  wave: 1,
-  semanticAttempt,
-  reservationId: `remedy-${step}`,
-  headSha: "a".repeat(40),
-  reservedAt: `2026-09-01T00:00:${String(step).padStart(2, "0")}.000Z`,
-  taskScopeBaseline: [],
-  dirtySetBaseline: [],
-}));
+const authority = (semanticAttempt: 1 | 2, step: number) =>
+  attemptAuthority(semanticAttempt, `remedy-${step}`, `2026-09-01T00:00:${String(step).padStart(2, "0")}.000Z`);
 
-const faultObservation = (fault: AttemptFault, step: number) => {
-  const observedAt = `2026-09-01T00:01:${String(step).padStart(2, "0")}.000Z`;
-  return fault.party === "agent"
-    ? { schemaVersion: 1, kind: "implementation-agent-fault", observedAt, fault }
-    : { schemaVersion: 1, kind: "implementation-observation-unavailable", observedAt, failure: { kind: "observation-unavailable", fault } };
-};
+const faultObservation = (fault: AttemptFault, step: number) => faultObservedAt(fault, observedAtStep(step));
 
-const completed = (taskCompleted: boolean, step: number) => ({
-  schemaVersion: 1,
-  kind: "implementation-observed",
-  observedAt: `2026-09-01T00:01:${String(step).padStart(2, "0")}.000Z`,
-  evidence: observedEvidence({
-    taskCompleted,
-    testResult: { verdict: "trusted-pass" },
-    filesModified: [],
-    newTestsWritten: false,
-    newTestEvidence: "waived",
-  }),
-  proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
-});
+const completed = (taskCompleted: boolean, step: number) => observedImplementation(observedAtStep(step), taskCompleted);
 
 function settle(
   history: readonly ImplementationAttemptSettlementReceipt[],
   semanticAttempt: 1 | 2,
   step: number,
   observation: unknown,
+  proof: TaskProof = pendingProof(),
 ): SettledTransition {
   const attempt = authority(semanticAttempt, step);
   const result = settleImplementationAttempt({
     id: "T1",
     status: "pending",
-    proof: proof(),
+    proof,
     active_implementation_attempt: attempt,
     implementation_attempt_history: history,
   }, attempt, attempt, observation, observedByteScope([]));
@@ -76,6 +56,22 @@ describe("settlementRemedy", () => {
   it("names nothing after an implemented settlement or a judged retry: the lineage simply goes on", () => {
     expect(settlementRemedy("T1", settle([], 1, 1, completed(true, 1)))).toBeNull();
     expect(settlementRemedy("T1", settle([], 1, 2, completed(false, 2)))).toBeNull();
+  });
+
+  it("names the remedy of a judged retry that records attestation drift: the lineage projection escalates it", () => {
+    const attested = derivePendingTaskProof({
+      verificationPolicy: { regression: { kind: "required" }, newTests: { kind: "waived", reason: "existing-tests-sufficient" } },
+      declaredArtifacts: ["src/a.ts"],
+      declaredArtifactExpectation: "attested",
+    });
+    const drifted = settle([], 1, 1, {
+      ...completed(true, 1),
+      evidence: trustedPassEvidence(["src/extra.ts"], { newTestsWritten: false }),
+    }, attested);
+    expect(drifted).toMatchObject({ kind: "retry-required", basis: "judged" });
+    expect(drifted.receipt.failureKinds).toContain("proof:attempt-scope-drifted");
+    expect(settlementRemedy("T1", drifted))
+      .toBe(`T1 is escalated: after fixing the cause, remediate it: ${remediateCommand(drifted.receipt.receiptId)}`);
   });
 
   it("counts down the environment blocks below the cap and names the fix for each recorded fault", () => {

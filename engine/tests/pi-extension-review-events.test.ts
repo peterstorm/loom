@@ -6770,7 +6770,6 @@ describe("Pi extension review tool_result integration", () => {
     it.each([
       ["a traversal path", "../outside-the-repo.ts"],
       ["a deep traversal path", "engine/../../outside-the-repo.ts"],
-      ["an absolute path outside the repository", "/etc/passwd"],
     ])("leaves the task pending, audits %s, and charges it to the agent's semantic attempt (ADR-0130)", async (label, path) => {
       const { state, audit } = await runImplementerWith(path, `call-unsafe-${label.replace(/\s+/g, "-")}`);
 
@@ -6786,6 +6785,19 @@ describe("Pi extension review tool_result integration", () => {
       })]);
       // Nothing from the refused transcript was persisted as evidence.
       expect(state.tasks[0].files_modified ?? []).not.toContain(path);
+    });
+
+    it("sets aside a write to an absolute path outside the repository: no evidence, and not the agent's fault (ADR-0130)", async () => {
+      // A scratchpad or /tmp write cannot change repository bytes, so the
+      // shared write-path seam reads it the way Claude Code always has.
+      const { state, audit } = await runImplementerWith("/etc/passwd", "call-outside-absolute");
+
+      expect(audit).not.toContain("agent-fault");
+      expect(audit).not.toContain("unsafe-write-path");
+      expect(state.executing_tasks).toEqual([]);
+      expect(state.tasks[0].status).toBe("pending");
+      expect(state.tasks[0].files_modified ?? []).not.toContain("/etc/passwd");
+      expect(JSON.stringify(state.tasks[0].implementation_attempt_history)).not.toContain("agent-fault:");
     });
 
     it("accepts an in-repository no-op path as safe without crediting unchanged bytes", async () => {

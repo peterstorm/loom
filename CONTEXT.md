@@ -107,7 +107,7 @@ Why an **Implementation Attempt** could not be settled on observed evidence, typ
 _Avoid_: Infrastructure failure (for an agent's own defect), error, unavailable reason
 
 **Environment Block Cap**:
-The number of consecutive environment-fault blocks one semantic attempt may take before its Task escalates: 3 (ADR-0130). The count is derived from the receipts, never stored; a success, a semantic failure or a remediation starts it again, and a block minted before ADR-0130 counts nothing. The block that reaches the cap is the terminal escalation's receipt, retired only by `helper orchestration remediate`.
+The number of consecutive environment-fault blocks one semantic attempt may take before its Task escalates: 3 (ADR-0130). The count is derived from the receipts, never stored; a success, a semantic failure or a remediation starts it again, and a block minted before ADR-0130 counts nothing. An environment entry this engine does not recognize still counts, since the engine that wrote it classified it as the environment's. The block that reaches the cap is the terminal escalation's receipt, retired only by `helper orchestration remediate`.
 _Avoid_: Retry limit, infrastructure budget, block counter
 
 **Evidence Ledger**:

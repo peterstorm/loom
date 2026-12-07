@@ -161,7 +161,7 @@ describe("classifyImplementationWindow", () => {
       const reason = status.next.reasons.find(({ kind }) => kind === "implementation-escalation-required");
       expect(reason?.taskId).toBe("T1");
       expect(reason?.message).toBe(
-        `T1 exhausted semantic attempt 2, a terminal implementation failure: ${escalation.failureKinds.join(", ")}; ` +
+        `Task T1 exhausted semantic attempt 2, a terminal implementation failure (${escalation.failureKinds.join(", ")}); ` +
         `after fixing the cause, remediate it: ${command}`,
       );
     });

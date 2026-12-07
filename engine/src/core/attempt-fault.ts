@@ -14,16 +14,27 @@
  *   `infrastructure-blocked`, consumes no attempt, and counts toward the
  *   Environment Block Cap (`environment-block-cap.ts`).
  *
+ * Every kind in the table can reach a receipt. A duplicate or late delivery is
+ * not a fault: the Oracle ignores it before anything is observed
+ * (`supersededDelivery` in `implementation-completion.ts`), so it has no kind.
+ *
+ * A fault is minted only by `agentFault`, `environmentFault` or
+ * `parseAttemptFault`: the brand carries what they hold, a detail that is one
+ * non-blank line of at most `MAX_FAULT_DETAIL_LENGTH` characters.
+ *
  * The receipt records a fault as a failure kind: `agent-fault:<kind>: <detail>`
  * (the detail is what the retry appendix shows the agent) or
  * `environment-fault:<kind>` (what the cap counts and the escalation names).
- * Receipts minted before ADR-0130 carry neither.
+ * `receiptFaultOf` is the one reader of those entries: the Environment Block
+ * Cap, the retry appendix, Distill snapshot retention, the retro facts and
+ * the remedy all read the typed `ReceiptFault` it returns, never the strings.
+ * Receipts minted before ADR-0130 carry no entry and record no fault.
  *
  * A pure leaf: it imports nothing from the settlement modules that read it.
  */
 
-/** Who caused a fault. */
-export type FaultParty = "agent" | "environment";
+import { match } from "ts-pattern";
+import type { ImplementationSettlementKind } from "./settlement-kind";
 
 type AgentEntry = Readonly<{ party: "agent"; guidance: string }>;
 type EnvironmentEntry = Readonly<{ party: "environment"; fix: string }>;
@@ -54,10 +65,6 @@ export const ATTEMPT_FAULT_TABLE = Object.freeze({
   "contract-observation-unavailable": {
     party: "environment",
     fix: "the Acceptance Contracts could not be read; check the frozen contract files",
-  },
-  "delivery-superseded": {
-    party: "environment",
-    fix: "a duplicate or late result was delivered; nothing to fix",
   },
   "distill-restore-failed": {
     party: "environment",
@@ -127,15 +134,20 @@ type Table = typeof ATTEMPT_FAULT_TABLE;
 export type AttemptFaultKind = keyof Table;
 
 /** The kinds the table attributes to `party`. */
-type KindOf<Party extends FaultParty> = {
+type KindOf<Party extends "agent" | "environment"> = {
   [Kind in AttemptFaultKind]: Table[Kind]["party"] extends Party ? Kind : never;
 }[AttemptFaultKind];
 
 export type AgentFaultKind = KindOf<"agent">;
 export type EnvironmentFaultKind = KindOf<"environment">;
 
-export type AgentFault = Readonly<{ party: "agent"; kind: AgentFaultKind; detail: string }>;
-export type EnvironmentFault = Readonly<{ party: "environment"; kind: EnvironmentFaultKind; detail: string }>;
+declare const MINTED_FAULT: unique symbol;
+
+/** The brand of a fault one of this module's constructors minted: its detail is bounded and non-blank. */
+type MintedFault = Readonly<{ [MINTED_FAULT]: true }>;
+
+export type AgentFault = Readonly<{ party: "agent"; kind: AgentFaultKind; detail: string }> & MintedFault;
+export type EnvironmentFault = Readonly<{ party: "environment"; kind: EnvironmentFaultKind; detail: string }> & MintedFault;
 
 /** One fault with its party, which the kind fixes. */
 export type AttemptFault = AgentFault | EnvironmentFault;
@@ -145,10 +157,14 @@ export const MAX_FAULT_DETAIL_LENGTH = 1_000;
 
 const DEFAULT_DETAIL = "no detail was recorded";
 
-/** A detail as one bounded, non-blank line: a line break inside it never opens a new prompt line. */
+/**
+ * A detail as one bounded, non-blank line, with no surrounding whitespace: a
+ * line break inside it never opens a new prompt line. Idempotent, so a detail
+ * read back from a receipt is canonical exactly when it is its own bound.
+ */
 const boundedDetail = (detail: string): string => {
   const line = detail.replace(/[\r\n]+/gu, " ").trim();
-  return (line === "" ? DEFAULT_DETAIL : line).slice(0, MAX_FAULT_DETAIL_LENGTH);
+  return (line === "" ? DEFAULT_DETAIL : line).slice(0, MAX_FAULT_DETAIL_LENGTH).trimEnd();
 };
 
 const ALL_KINDS = Object.freeze(Object.keys(ATTEMPT_FAULT_TABLE)) as readonly AttemptFaultKind[];
@@ -163,21 +179,18 @@ export const ENVIRONMENT_FAULT_KINDS: readonly EnvironmentFaultKind[] = Object.f
   ALL_KINDS.filter((kind): kind is EnvironmentFaultKind => ATTEMPT_FAULT_TABLE[kind].party === "environment"),
 );
 
+/** An agent fault of `kind`; the detail is bounded to one non-blank line. One of the three minting points. */
 export const agentFault = (kind: AgentFaultKind, detail: string): AgentFault =>
-  Object.freeze({ party: "agent", kind, detail: boundedDetail(detail) });
+  Object.freeze({ party: "agent", kind, detail: boundedDetail(detail) }) as AgentFault;
 
+/** An environment fault of `kind`; the detail is bounded to one non-blank line. One of the three minting points. */
 export const environmentFault = (kind: EnvironmentFaultKind, detail: string): EnvironmentFault =>
-  Object.freeze({ party: "environment", kind, detail: boundedDetail(detail) });
+  Object.freeze({ party: "environment", kind, detail: boundedDetail(detail) }) as EnvironmentFault;
 
 const isAttemptFaultKind = (text: string): text is AttemptFaultKind => Object.hasOwn(ATTEMPT_FAULT_TABLE, text);
 const isAgentFaultKind = (text: string): text is AgentFaultKind => (AGENT_FAULT_KINDS as readonly string[]).includes(text);
 const isEnvironmentFaultKind = (text: string): text is EnvironmentFaultKind =>
   (ENVIRONMENT_FAULT_KINDS as readonly string[]).includes(text);
-
-/** The fault a kind names, with the party the table gives it. */
-export function attemptFault(kind: AttemptFaultKind, detail: string): AttemptFault {
-  return isEnvironmentFaultKind(kind) ? environmentFault(kind, detail) : agentFault(kind, detail);
-}
 
 export type AttemptFaultParse =
   | Readonly<{ ok: true; value: AttemptFault }>
@@ -198,39 +211,105 @@ export function parseAttemptFault(raw: unknown, path: string): AttemptFaultParse
   if (party !== ATTEMPT_FAULT_TABLE[kind].party) {
     return { ok: false, errors: [`${path}.party must be ${ATTEMPT_FAULT_TABLE[kind].party} for ${kind}`] };
   }
-  if (typeof detail !== "string" || detail.trim() === "" || detail.length > MAX_FAULT_DETAIL_LENGTH || /[\r\n]/u.test(detail)) {
-    return { ok: false, errors: [`${path}.detail must be one non-blank line of at most ${MAX_FAULT_DETAIL_LENGTH} characters`] };
+  if (typeof detail !== "string" || detail !== boundedDetail(detail)) {
+    return {
+      ok: false,
+      errors: [`${path}.detail must be one non-blank line of at most ${MAX_FAULT_DETAIL_LENGTH} characters, without surrounding whitespace`],
+    };
   }
-  return { ok: true, value: attemptFault(kind, detail) };
+  return { ok: true, value: isEnvironmentFaultKind(kind) ? environmentFault(kind, detail) : agentFault(kind, detail) };
 }
 
 const AGENT_FAULT_PREFIX = "agent-fault:";
 const ENVIRONMENT_FAULT_PREFIX = "environment-fault:";
+const DETAIL_SEPARATOR = ": ";
 
 /** The receipt failure kind of an agent fault: its kind and the detail the retry shows. */
-export const agentFaultFailureKind = (fault: AgentFault): string => `${AGENT_FAULT_PREFIX}${fault.kind}: ${fault.detail}`;
+export const agentFaultFailureKind = (fault: AgentFault): string =>
+  `${AGENT_FAULT_PREFIX}${fault.kind}${DETAIL_SEPARATOR}${fault.detail}`;
 
-/** The receipt failure kind of an environment fault: its kind alone. */
-export const environmentFaultFailureKind = (kind: EnvironmentFaultKind): string => `${ENVIRONMENT_FAULT_PREFIX}${kind}`;
+/** The receipt failure kind of an environment fault: its kind alone (the detail stays in the settlement's description). */
+export const environmentFaultFailureKind = (fault: EnvironmentFault): string => `${ENVIRONMENT_FAULT_PREFIX}${fault.kind}`;
 
-/** The environment faults a receipt's failure kinds record, in order; none for a receipt minted before ADR-0130. */
-export function recordedEnvironmentFaults(failureKinds: readonly string[]): readonly EnvironmentFaultKind[] {
-  return Object.freeze(failureKinds.flatMap((failureKind) => {
-    if (!failureKind.startsWith(ENVIRONMENT_FAULT_PREFIX)) return [];
-    const kind = failureKind.slice(ENVIRONMENT_FAULT_PREFIX.length);
-    return isEnvironmentFaultKind(kind) ? [kind] : [];
-  }));
+/**
+ * One fault entry a receipt records, as this engine reads it. An entry that
+ * names a kind this engine does not know, is malformed, or carries the other
+ * party's prefix (only another engine version, or a deliberate edit that
+ * recomputed the receipt id, writes one) is kept verbatim as `unrecognized`:
+ * it is never dropped, and every consumer says what it does with one.
+ */
+export type RecordedFault<Fault> =
+  | Readonly<{ kind: "recognized"; fault: Fault }>
+  | Readonly<{ kind: "unrecognized"; entry: string }>;
+
+type NonEmptyFaults<Fault> = readonly [RecordedFault<Fault>, ...RecordedFault<Fault>[]];
+
+/**
+ * The fault one settlement receipt records, read from its failure kinds once
+ * (ADR-0130). The transition decides the party, the entries name the faults:
+ *
+ * - `retry-required` and `escalation-required` record the agent fault that
+ *   consumed the attempt, or none when the Proof judged it;
+ * - `infrastructure-blocked` records the environment faults that blocked it,
+ *   or none when it was minted before ADR-0130;
+ * - `implemented` records none, and so does `escalation-remediated`: a
+ *   remediation restates its escalation's failure kinds, it causes no fault.
+ */
+export type ReceiptFault =
+  | Readonly<{ party: "none" }>
+  | Readonly<{ party: "agent"; faults: NonEmptyFaults<AgentFault> }>
+  | Readonly<{ party: "environment"; faults: NonEmptyFaults<EnvironmentFaultKind> }>;
+
+/** What `receiptFaultOf` reads of a receipt. */
+export type FaultRecordingReceipt = Readonly<{ transition: ImplementationSettlementKind; failureKinds: readonly string[] }>;
+
+const NO_FAULT: ReceiptFault = Object.freeze({ party: "none" });
+
+const isFaultEntry = (failureKind: string): boolean =>
+  failureKind.startsWith(AGENT_FAULT_PREFIX) || failureKind.startsWith(ENVIRONMENT_FAULT_PREFIX);
+
+const unrecognized = <Fault>(entry: string): RecordedFault<Fault> => Object.freeze({ kind: "unrecognized", entry });
+
+/** An agent entry: `agent-fault:<agent kind>: <canonical detail>`. */
+function readAgentEntry(entry: string): RecordedFault<AgentFault> {
+  if (!entry.startsWith(AGENT_FAULT_PREFIX)) return unrecognized(entry);
+  const body = entry.slice(AGENT_FAULT_PREFIX.length);
+  const separator = body.indexOf(DETAIL_SEPARATOR);
+  if (separator < 0) return unrecognized(entry);
+  const kind = body.slice(0, separator);
+  const detail = body.slice(separator + DETAIL_SEPARATOR.length);
+  return isAgentFaultKind(kind) && detail === boundedDetail(detail)
+    ? Object.freeze({ kind: "recognized", fault: agentFault(kind, detail) })
+    : unrecognized(entry);
 }
 
-/** The agent faults a receipt's failure kinds record, in order. */
-export function recordedAgentFaults(failureKinds: readonly string[]): readonly AgentFault[] {
-  return Object.freeze(failureKinds.flatMap((failureKind) => {
-    if (!failureKind.startsWith(AGENT_FAULT_PREFIX)) return [];
-    const body = failureKind.slice(AGENT_FAULT_PREFIX.length);
-    const separator = body.indexOf(": ");
-    const kind = separator < 0 ? body : body.slice(0, separator);
-    return isAgentFaultKind(kind) ? [agentFault(kind, separator < 0 ? "" : body.slice(separator + 2))] : [];
-  }));
+/** An environment entry: `environment-fault:<environment kind>`. */
+function readEnvironmentEntry(entry: string): RecordedFault<EnvironmentFaultKind> {
+  const kind = entry.startsWith(ENVIRONMENT_FAULT_PREFIX) ? entry.slice(ENVIRONMENT_FAULT_PREFIX.length) : null;
+  return kind !== null && isEnvironmentFaultKind(kind)
+    ? Object.freeze({ kind: "recognized", fault: kind })
+    : unrecognized(entry);
+}
+
+function nonEmpty<T>(values: readonly T[]): readonly [T, ...T[]] | null {
+  const [head, ...tail] = values;
+  return head === undefined ? null : Object.freeze([head, ...tail]);
+}
+
+/** The one reader of a receipt's fault entries (`ReceiptFault`). Total: every receipt projects, legacy ones to `none`. */
+export function receiptFaultOf(receipt: FaultRecordingReceipt): ReceiptFault {
+  const entries = receipt.failureKinds.filter(isFaultEntry);
+  return match(receipt.transition)
+    .with("implemented", "escalation-remediated", () => NO_FAULT)
+    .with("retry-required", "escalation-required", (): ReceiptFault => {
+      const faults = nonEmpty(entries.map(readAgentEntry));
+      return faults === null ? NO_FAULT : Object.freeze({ party: "agent", faults });
+    })
+    .with("infrastructure-blocked", (): ReceiptFault => {
+      const faults = nonEmpty(entries.map(readEnvironmentEntry));
+      return faults === null ? NO_FAULT : Object.freeze({ party: "environment", faults });
+    })
+    .exhaustive();
 }
 
 /** What the retry appendix tells the agent about an agent fault kind. */
@@ -239,13 +318,25 @@ export const agentFaultGuidance = (kind: AgentFaultKind): string => ATTEMPT_FAUL
 /** What the operator fixes before remediating an environment fault kind. */
 export const environmentFaultFix = (kind: EnvironmentFaultKind): string => ATTEMPT_FAULT_TABLE[kind].fix;
 
+/** What the operator is told about an environment entry this engine does not recognize. */
+export const UNRECOGNIZED_ENVIRONMENT_FAULT_FIX =
+  "not an environment fault kind this engine knows (another engine version wrote it); read the receipt and fix what it names";
+
+/** What the retry appendix tells the agent about an agent entry this engine does not recognize. */
+export const UNRECOGNIZED_AGENT_FAULT_GUIDANCE =
+  "not an agent fault kind this engine knows (another engine version wrote it); do not repeat what it names";
+
 /**
- * The fix for each distinct environment fault a receipt's failure kinds
- * record, as `kind: fix` clauses; empty when they record none (an escalation
- * an environment fault did not cause, or a receipt minted before ADR-0130).
+ * The fix for each distinct environment fault a receipt records, as
+ * `kind: fix` clauses (an unrecognized entry is named verbatim with
+ * `UNRECOGNIZED_ENVIRONMENT_FAULT_FIX`); empty when it records none: an
+ * escalation an environment fault did not cause, or a receipt minted before
+ * ADR-0130.
  */
-export function describeEnvironmentFixes(failureKinds: readonly string[]): string {
-  return [...new Set(recordedEnvironmentFaults(failureKinds))]
-    .map((kind) => `${kind}: ${environmentFaultFix(kind)}`)
-    .join("; ");
+export function describeEnvironmentFixes(fault: ReceiptFault): string {
+  if (fault.party !== "environment") return "";
+  const clauses = fault.faults.map((recorded) => recorded.kind === "recognized"
+    ? `${recorded.fault}: ${environmentFaultFix(recorded.fault)}`
+    : `${recorded.entry}: ${UNRECOGNIZED_ENVIRONMENT_FAULT_FIX}`);
+  return [...new Set(clauses)].join("; ");
 }

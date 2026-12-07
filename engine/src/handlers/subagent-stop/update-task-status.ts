@@ -17,7 +17,7 @@ import { IMPL_AGENTS } from "../../core/agent-catalog-projections";
 import { StateManager } from "../../state-manager";
 import { stripNamespace } from "../../utils/strip-namespace";
 import { resolveAgentTranscriptPath, resolveAgentType } from "../../utils/agent-transcript-path";
-import { parseRepositoryPathsOnBase, partitionWriteEvidence, writePathRefusalFault } from "../../utils/repository-path";
+import { transcriptWriteTargets } from "../../utils/repository-path";
 import { readSettledJsonl } from "../../utils/read-settled-jsonl";
 import { parseFilesModified } from "../../parsers/parse-files-modified";
 import { parseBashTestOutput } from "../../parsers/parse-bash-test-output";
@@ -312,6 +312,14 @@ export const runUpdateTaskStatus = async (
   // transcript before any file or test evidence extractor runs; a
   // malformed/truncated tail invalidates otherwise-valid earlier records.
   // The harness writes the JSONL, so a malformed one is the environment's.
+  //
+  // Unlike Pi (`transcriptDefectFault`), no Claude transcript defect is the
+  // agent's own fault (ADR-0130). Claude Code writes every record, and the
+  // tool_use id, name and input object this parser requires are the API's,
+  // not the model's: a tool call whose arguments fail its schema is refused
+  // by Claude Code before it runs and never reaches the transcript as a write,
+  // and `parseFilesModified` skips a write input whose path is not a string.
+  // So a defect here can only be the harness's, and costs no semantic attempt.
   const integrity = parseCompleteClaudeJsonl(rawTranscript);
   if (integrity.kind === "malformed") {
     return settleFault(mgr, authority, environmentFault("transcript-malformed", integrity.reason));
@@ -362,20 +370,8 @@ export const runUpdateTaskStatus = async (
   // implemented Task green on evidence from before this attempt. Whose fault
   // it is decides how (ADR-0130): a path the agent wrote unsafely consumes the
   // attempt; a filesystem that withheld the answer is an environment block.
-  let repositoryWrites: readonly string[];
-  try {
-    repositoryWrites = partitionWriteEvidence(repositoryRoot, rawFilesModified).repository;
-  } catch (error) {
-    return settleFault(mgr, authority, environmentFault(
-      "write-path-unprobeable",
-      `modified-file evidence for ${taskId} could not be located: ${error instanceof Error ? error.message : String(error)}`,
-    ));
-  }
-  const writes = parseRepositoryPathsOnBase(repositoryRoot, repositoryWrites, "transcript files_modified");
-  if (!writes.ok) {
-    const detail = `modified-file evidence for ${taskId}: ${writes.error.errors.join("; ")}`;
-    return settleFault(mgr, authority, writePathRefusalFault(writes.error, detail));
-  }
+  const writes = transcriptWriteTargets(repositoryRoot, rawFilesModified, "transcript files_modified", taskId);
+  if (!writes.ok) return settleFault(mgr, authority, writes.error);
   const filesModified = [...writes.value];
 
   // Section 1: Test evidence — the agent's OWN epoch in the ledger first

@@ -10,7 +10,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { writerFrozenPaths } from "../../src/core/acceptance-contract";
-import { settleObservedImplementation } from "../../src/core/implementation-application";
+import { environmentBlockDetail, settleObservedImplementation } from "../../src/core/implementation-application";
 import { parseIsoInstant, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { NO_CONTRACT_TASK_OBSERVATION, TRUSTED_LEDGER_ONLY_POLICY } from "../../src/core/proof-obligations";
 import {
@@ -168,7 +168,7 @@ describe("the exact settlement of a contract writer re-freezing a revised contra
 
     const settled = await settleAttempt(repo, attempt, [TS_CONTRACT.types]);
 
-    expect(settled.infrastructureReason).toBeUndefined();
+    expect(environmentBlockDetail(settled.application)).toBeNull();
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "implemented" } });
     const t1 = taskOf(graphOf(repo), "T1");
     expect(t1.status).toBe("implemented");
@@ -299,8 +299,8 @@ describe("the exact settlement when a contract writer's frozen path cannot be re
       chmodSync(absolute, 0o644);
     }
 
-    expect(settled.infrastructureReason).toContain("Claude contract conformance and freeze-hold observation unavailable");
-    expect(settled.infrastructureReason).toContain(TS_CONTRACT.acceptance);
+    expect(environmentBlockDetail(settled.application)).toContain("Claude contract conformance and freeze-hold observation unavailable");
+    expect(environmentBlockDetail(settled.application)).toContain(TS_CONTRACT.acceptance);
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
     if (settled.application.kind !== "applied") return;
     expect(settled.application.transition.receipt).toMatchObject({

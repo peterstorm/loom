@@ -9,7 +9,7 @@
  */
 
 import { GONE_REASONS, type GoneReason } from "./roster-liveness";
-import { environmentFaultFailureKind } from "./attempt-fault";
+import { environmentFault, environmentFaultFailureKind } from "./attempt-fault";
 
 /**
  * Why Reservation Liveness judged a reservation reclaimable: nobody claimed it
@@ -46,7 +46,11 @@ const REASON_PREFIX = "reclaim-reason:";
  * reason; and the reclaim itself.
  */
 export const reclaimFailureKinds = (reason: ReclaimReason): readonly [string, string, string] =>
-  Object.freeze([environmentFaultFailureKind("reservation-reclaimed"), `${REASON_PREFIX}${reason}`, RESERVATION_RECLAIMED] as const);
+  Object.freeze([
+    environmentFaultFailureKind(environmentFault("reservation-reclaimed", `reservation reclaimed: ${reason}`)),
+    `${REASON_PREFIX}${reason}`,
+    RESERVATION_RECLAIMED,
+  ] as const);
 
 /** A reclaim as a receipt recorded it; receipts from before ADR-0123 recorded no reason. */
 export type RecordedReclaim = ReclaimReason | "unrecorded";

@@ -39,15 +39,17 @@ import type { Phase, TaskGraph, WaveSpecCheckDocumentsAuthority } from "../engin
 import type { ImplementationAttemptAuthority } from "../engine/src/core/implementation-completion";
 import {
   describeSettlement,
+  environmentBlockDetail,
   type ImplementationSettlementApplicationResult,
 } from "../engine/src/core/implementation-application";
-import { agentFault, environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
+import type { AttemptFault } from "../engine/src/core/attempt-fault";
 import { settlementRemedy } from "../engine/src/core/settlement-remedy";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import { parseAgentType, type SessionId, type SessionRegistry } from "../engine/src/machine";
 import { piChildEvidence } from "./evidence-recorder";
 import {
   piTranscriptEvidence,
+  transcriptDefectFault,
   type PiMessage,
   type PiStructuredTestDiagnostics,
 } from "./transcript-adapter";
@@ -350,12 +352,7 @@ export function observeImplementationTranscript(
   const evidence = piTranscriptEvidence(messages, cwd);
   if (!evidence.ok) {
     const detail = `Pi transcript evidence capture failed: ${evidence.errors.join("; ")}`;
-    return {
-      kind: "malformed",
-      fault: evidence.defect === "tool-calls"
-        ? agentFault("malformed-tool-call", detail)
-        : environmentFault("transcript-malformed", detail),
-    };
+    return { kind: "malformed", fault: transcriptDefectFault(evidence.defect, detail) };
   }
   const { writeTargets, unprovableWriteCalls, testResult, testDiagnostics } = evidence.value;
   return {
@@ -432,13 +429,16 @@ export function applicationState(state: TaskGraph, application: ImplementationSe
   return application.kind === "error" ? state : application.state;
 }
 
-/** An exact settlement application, plus the infrastructure reason when the shell settled one. */
+/** An exact settlement application; why a blocked one was blocked is read from it (`environmentBlockDetail`). */
 export type LockedPiSettlement = Readonly<{
   application: ImplementationSettlementApplicationResult;
-  infrastructureReason?: string;
 }>;
 
-/** Render an exact Oracle settlement for a bound Task into the applier's outcome. */
+/**
+ * Render an exact Oracle settlement for a bound Task into the applier's
+ * outcome. A blocked settlement's diagnostic is the detail of the environment
+ * faults its receipt records, derived from the application.
+ */
 export function renderExactPiSettlement(
   taskId: string,
   priorLog: readonly string[],
@@ -452,16 +452,14 @@ export function renderExactPiSettlement(
   if (applied.kind === "ignored") {
     return outcome([...priorLog, `loom(pi): ${taskId} result ignored (${applied.reason})`]);
   }
-  const reason = settled.infrastructureReason;
+  const blocked = environmentBlockDetail(applied);
   const log = [...priorLog, `loom(pi): ${taskId} settlement: ${describeSettlement(applied.transition)}`];
-  if (applied.transition.kind === "infrastructure-blocked" && reason !== undefined) {
-    log.push(`loom(pi): ${reason}`);
-  }
+  if (blocked !== null) log.push(`loom(pi): ${blocked}`);
   // Running out of attempts names its remedy (ADR-0130): how many more
   // blocks escalate, or the fix and the exact remediation command.
   const remedy = settlementRemedy(taskId, applied.transition);
   if (remedy !== null) log.push(`loom(pi): ${remedy}`);
-  return outcome(log, applied.transition.kind === "infrastructure-blocked" ? [reason ?? "infrastructure unavailable"] : []);
+  return outcome(log, blocked === null ? [] : [blocked]);
 }
 
 // ---------------------------------------------------------------------------

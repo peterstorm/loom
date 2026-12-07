@@ -46,7 +46,7 @@ import {
   type ExactNewTestCollectionArgs,
 } from "../engine/src/handlers/helpers/exact-implementation-settlement";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
-import { parseRepositoryPathsOnBase, writePathRefusalFault } from "../engine/src/utils/repository-path";
+import { transcriptWriteTargets } from "../engine/src/utils/repository-path";
 import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import {
   parsePiMessages,
@@ -458,18 +458,8 @@ function readImplementationModifiedPaths(
   writeTargets: readonly string[],
   taskId: string,
 ): ModifiedPathRead {
-  let writes: ReturnType<typeof parseRepositoryPathsOnBase>;
-  try {
-    writes = parseRepositoryPathsOnBase(repository.root(), writeTargets, "Pi transcript files_modified");
-  } catch (error) {
-    return {
-      ok: false,
-      fault: environmentFault("write-path-unprobeable", `modified-file evidence for ${taskId}: ${describeCause(error)}`),
-    };
-  }
-  if (writes.ok) return { ok: true, filesModified: writes.value };
-  const detail = `modified-file evidence for ${taskId}: ${writes.error.errors.join("; ")}`;
-  return { ok: false, fault: writePathRefusalFault(writes.error, detail) };
+  const writes = transcriptWriteTargets(repository.root(), writeTargets, "Pi transcript files_modified", taskId);
+  return writes.ok ? { ok: true, filesModified: writes.value } : { ok: false, fault: writes.error };
 }
 
 /**
@@ -490,10 +480,7 @@ async function settleExactPiFault(
 ): Promise<PiResultOutcome> {
   const settled = await args.store.updateAndReturn((state): Readonly<{ state: TaskGraph; value: LockedPiSettlement }> => {
     const application = settleAttemptFault(state, args.authority, args.observedAt, fault);
-    return {
-      state: applicationState(state, application),
-      value: fault.party === "environment" ? { application, infrastructureReason: fault.detail } : { application },
-    };
+    return { state: applicationState(state, application), value: { application } };
   });
   return renderExactPiSettlement(args.authority.taskId, priorLog, settled);
 }

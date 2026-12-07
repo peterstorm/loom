@@ -44,8 +44,8 @@ import {
   type ReviewReservedSlot,
   type SpecCheckReservedSlot,
 } from "./reserved-slot";
-import { parsePiMessages } from "./transcript-adapter";
-import { agentFault, environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
+import { parsePiMessages, transcriptDefectFault } from "./transcript-adapter";
+import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import type { PiReservedEmissionLaunch } from "./emission-launch-bridge";
 import type { OrphanedSpawnClaim } from "./spawn-claims";
 import { piSpawnRosterId } from "./tool-input";
@@ -195,9 +195,7 @@ export function reservedImplementationFailure(
   const parsedMessages = parsePiMessages(entry.result.messages);
   if (!parsedMessages.ok) {
     const detail = `reserved implementation transcript was malformed: ${parsedMessages.errors.join("; ")}`;
-    return parsedMessages.defect === "tool-calls"
-      ? agentFault("malformed-tool-call", detail)
-      : environmentFault("transcript-malformed", detail);
+    return transcriptDefectFault(parsedMessages.defect, detail);
   }
   const returnedTaskId = extractTaskId(entry.result.task);
   if (returnedTaskId === null || returnedTaskId !== expectedTaskId || returnedTaskId !== authorityTaskId) {
