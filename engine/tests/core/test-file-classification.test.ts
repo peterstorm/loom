@@ -23,9 +23,11 @@ import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline"
 import {
   DEFAULT_TEST_FILE_SUFFIXES,
   ENGINE_DEFAULT_TEST_FILES,
+  classifyDeclaredTaskFiles,
   classifyTaskFiles,
   isTestFileBySuffixes,
 } from "../../src/core/test-file-classification";
+import { declaredAsGone } from "../../src/core/declared-deletions";
 import type { FrozenStopCheckManifestFields, FrozenTestFiles } from "../../src/core/affected-stop-check-types";
 import {
   defaultVerificationManifest,
@@ -33,6 +35,9 @@ import {
   type FrozenVerificationManifest,
 } from "../../src/core/verification-manifest";
 import { isTestFile } from "../../src/linter/programmatic/config";
+
+/** No Declared Deletion read as gone. */
+const NOTHING_GONE = declaredAsGone({});
 
 const OPERATOR_SUFFIXES = [".spec.ts", ".it.ts", "Test.java"] as const;
 
@@ -84,7 +89,7 @@ describe("INV-2: the owner module", () => {
   });
 
   it("FR-013: every file_list entry that is not a test file is an implementation file, fixtures, helpers and type files included", () => {
-    expect(classifyTaskFiles(FILE_LIST, ENGINE_DEFAULT_TEST_FILES, undefined, [])).toEqual({
+    expect(classifyTaskFiles(FILE_LIST, ENGINE_DEFAULT_TEST_FILES, undefined, NOTHING_GONE)).toEqual({
       testFiles: [
         "engine/tests/core/ledger.test.ts",
         "engine/tests/core/ledger.spec.ts",
@@ -114,7 +119,7 @@ describe("INV-2: the owner module", () => {
     ).map(([stem, suffix]) => `${stem}${suffix}`);
     fc.assert(fc.property(fc.uniqueArray(path), suffixes, (fileList, list) => {
       const testFiles = Object.freeze({ source: "operator-manifest" as const, suffixes: list as unknown as FrozenTestFiles["suffixes"] });
-      const classification = classifyTaskFiles(fileList, testFiles, undefined, []);
+      const classification = classifyTaskFiles(fileList, testFiles, undefined, NOTHING_GONE);
       expect(classification.testFiles).toEqual(fileList.filter((file) => isTestFileBySuffixes(file, list)));
       expect(classification.implementationFiles).toEqual(fileList.filter((file) => !isTestFileBySuffixes(file, list)));
       expect(classification.testFiles.length + classification.implementationFiles.length).toBe(fileList.length);
@@ -133,7 +138,7 @@ describe("loom#340, ADR-0134: a Declared Deletion read as gone is no test file a
 
   it("partitions file_list into live tests, deleted tests and implementation files, in file_list order", () => {
     fc.assert(fc.property(listAndGone, ([fileList, gone]) => {
-      const classification = classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, undefined, gone);
+      const classification = classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, undefined, declaredAsGone({ deleted_files: gone }));
       expect(classification.testFiles).toEqual(fileList.filter((file) => isTest(file) && !gone.includes(file)));
       expect(classification.deletedTestFiles).toEqual(fileList.filter((file) => isTest(file) && gone.includes(file)));
       expect(classification.implementationFiles).toEqual(fileList.filter((file) => !isTest(file)));
@@ -144,7 +149,7 @@ describe("loom#340, ADR-0134: a Declared Deletion read as gone is no test file a
 
   it("keeps a deleted implementation file an implementation file: removing code is still a change the tests must cover", () => {
     const fileList = ["src/legacy.ts", "src/legacy.test.ts", "src/new.test.ts"];
-    expect(classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, undefined, ["src/legacy.ts", "src/legacy.test.ts"])).toEqual({
+    expect(classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, undefined, declaredAsGone({ deleted_files: ["src/legacy.ts", "src/legacy.test.ts"] }))).toEqual({
       testFiles: ["src/new.test.ts"],
       deletedTestFiles: ["src/legacy.test.ts"],
       implementationFiles: ["src/legacy.ts"],
@@ -153,8 +158,17 @@ describe("loom#340, ADR-0134: a Declared Deletion read as gone is no test file a
   });
 
   it("compares a deletion with file_list normalized, as it compares the baseline", () => {
-    expect(classifyTaskFiles(["./src/old.test.ts"], ENGINE_DEFAULT_TEST_FILES, undefined, ["src/old.test.ts"]).deletedTestFiles)
+    expect(classifyTaskFiles(["./src/old.test.ts"], ENGINE_DEFAULT_TEST_FILES, undefined, declaredAsGone({ deleted_files: ["src/old.test.ts"] })).deletedTestFiles)
       .toEqual(["./src/old.test.ts"]);
+  });
+
+  it("reads a Task the way the instruction surfaces do: every declaration gone, the baseline its own", () => {
+    fc.assert(fc.property(listAndGone, ([fileList, gone]) => {
+      const task = { file_list: fileList, deleted_files: gone };
+      expect(classifyDeclaredTaskFiles(task, ENGINE_DEFAULT_TEST_FILES))
+        .toEqual(classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, undefined, declaredAsGone(task)));
+    }));
+    expect(classifyDeclaredTaskFiles({}, ENGINE_DEFAULT_TEST_FILES).testFiles).toEqual([]);
   });
 });
 
@@ -166,7 +180,7 @@ describe("FR-007a: the implementation files a Task's first artifact baseline rec
   const missing = (artifact: string): DeclaredArtifactBaseline => ({ artifact, snapshot: { kind: "missing" } });
   const present = (artifact: string): DeclaredArtifactBaseline => ({ artifact, snapshot: { kind: "sha256", digest: "b".repeat(64) } });
   const created = (fileList: readonly string[], baseline: readonly DeclaredArtifactBaseline[] | undefined): readonly string[] =>
-    classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, baseline, []).createdImplementationFiles;
+    classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, baseline, NOTHING_GONE).createdImplementationFiles;
 
   it("FR-007a: an implementation file missing at the baseline is created; one present is not", () => {
     expect(created([TEST, IMPL, FIXTURE], [missing(IMPL), present(FIXTURE), missing(TEST)])).toEqual([IMPL]);
@@ -191,7 +205,7 @@ describe("FR-007a: the implementation files a Task's first artifact baseline rec
       fc.uniqueArray(pathArb, { maxLength: 4 }),
       fc.uniqueArray(fc.tuple(pathArb, fc.boolean()), { selector: ([path]) => path, maxLength: 4 }),
       (fileList, entries) => {
-        const classification = classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, entries.map(([path, absent]) => absent ? missing(path) : present(path)), []);
+        const classification = classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, entries.map(([path, absent]) => absent ? missing(path) : present(path)), NOTHING_GONE);
         expect(classification.createdImplementationFiles).toEqual(
           classification.implementationFiles.filter((file) => entries.some(([path, absent]) => path === file && absent)),
         );
@@ -209,14 +223,14 @@ describe("INV-2: every sibling entry point agrees with the owner", () => {
     const testFiles = frozenTestFiles(document);
 
     expect(testFiles).toEqual(ENGINE_DEFAULT_TEST_FILES);
-    expect(classifyTaskFiles(FILE_LIST, testFiles, undefined, [])).toEqual(classifyTaskFiles(FILE_LIST, ENGINE_DEFAULT_TEST_FILES, undefined, []));
+    expect(classifyTaskFiles(FILE_LIST, testFiles, undefined, NOTHING_GONE)).toEqual(classifyTaskFiles(FILE_LIST, ENGINE_DEFAULT_TEST_FILES, undefined, NOTHING_GONE));
   });
 
   it("AS-018: FR-014: a declared testFileSuffixes list freezes as the operator's pattern, and a file is a test file exactly when it matches it", () => {
     const testFiles = frozenTestFiles({ schemaVersion: 2, testFileSuffixes: OPERATOR_SUFFIXES });
 
     expect(testFiles).toEqual({ source: "operator-manifest", suffixes: OPERATOR_SUFFIXES });
-    expect(classifyTaskFiles(FILE_LIST, testFiles, undefined, [])).toEqual({
+    expect(classifyTaskFiles(FILE_LIST, testFiles, undefined, NOTHING_GONE)).toEqual({
       testFiles: [
         "engine/tests/core/ledger.spec.ts",
         "engine/tests/core/ledger.it.ts",
@@ -232,6 +246,6 @@ describe("INV-2: every sibling entry point agrees with the owner", () => {
     for (const file of FILE_LIST) {
       expect(isTestFile(file), file).toBe(isTestFileBySuffixes(file, DEFAULT_TEST_FILE_SUFFIXES));
     }
-    expect(FILE_LIST.filter(isTestFile)).toEqual(classifyTaskFiles(FILE_LIST, frozenTestFiles("no-manifest-file"), undefined, []).testFiles);
+    expect(FILE_LIST.filter(isTestFile)).toEqual(classifyTaskFiles(FILE_LIST, frozenTestFiles("no-manifest-file"), undefined, NOTHING_GONE).testFiles);
   });
 });

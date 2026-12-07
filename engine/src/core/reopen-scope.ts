@@ -26,6 +26,7 @@ import { parseDeclaredArtifactBaseline } from "./artifact-baseline";
 import { nonEmpty, type DomainResult } from "./orchestration-contract";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import { frozenRedThenGreenEra, type TestsOnlyPassProof, type TestsOnlyScope } from "./proof-obligations";
+import type { DeclaredAsGone } from "./declared-deletions";
 import { classifyTaskFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 
@@ -59,16 +60,17 @@ export type TestsOnlyClassificationRefusal =
  * `reopening`: the list split by the TaskGraph's frozen Test-File
  * Classification (INV-2's one classifier), or why it cannot be one.
  *
- * `deleted` are the Task's Declared Deletions (ADR-0134). A deleted test file
- * is in neither list: it is gone, so there is nothing in it to change or run.
- * A deleted implementation file stays an implementation file, off limits like
- * the rest, so the attempt cannot bring it back.
+ * `deleted` is the Task's Declared Deletions, every one read as gone
+ * (`declaredAsGone`, ADR-0134): a scope is planned, nothing is observed. A
+ * deleted test file is in neither list: it is gone, so there is nothing in it
+ * to change or run. A deleted implementation file stays an implementation
+ * file, off limits like the rest, so the attempt cannot bring it back.
  */
 export function classifyTestsOnlyScope(
   fileList: readonly string[],
   manifest: FrozenVerificationManifest | undefined,
   reopening: number,
-  deleted: readonly string[],
+  deleted: DeclaredAsGone,
 ): DomainResult<TestsOnlyScope, TestsOnlyClassificationRefusal> {
   const era = frozenRedThenGreenEra(manifest);
   if (era.kind === "not-owed") return Object.freeze({ ok: false as const, error: Object.freeze({ kind: "classification-unfrozen" as const }) });

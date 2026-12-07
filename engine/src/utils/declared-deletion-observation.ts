@@ -1,6 +1,7 @@
 /**
  * Shell: which of a Task's Declared Deletions (ADR-0134) are gone from the
- * repository, observed when a run is judged.
+ * repository, observed when a run is judged, and the Task's files as a judged
+ * run reads them.
  *
  * A deletion counts only when the declaration and the observation agree: a
  * declared test file still on disk is still one its runs must pass, and an
@@ -11,20 +12,32 @@
  *
  * `lstat`, not `stat` or `access`: a dangling symlink at a declared path is
  * still a tracked file, not a deletion.
+ *
+ * This module is the only minter of `ObservedAbsent`. Settlement and the
+ * in-flight I6 feedback both classify through `observeTaskFiles`, so the
+ * feedback sees exactly the test files settlement will judge; each maps an
+ * unavailable observation to its own outcome.
  */
 
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import { declaredDeletions, type ObservedAbsent } from "../core/declared-deletions";
+import type { TestFileClassification } from "../core/red-then-green-types";
+import { classifyTaskFiles, type ClassifiedTask, type FrozenTestFiles } from "../core/test-file-classification";
 import { describeCause } from "./describe-cause";
 import { isAbsence } from "./file-absence";
 
 export type DeclaredDeletionObservation =
   /** The declared deletions observed absent, in declaration order. */
-  | Readonly<{ ok: true; absent: readonly string[] }>
+  | Readonly<{ ok: true; absent: ObservedAbsent }>
   /** Why one declared path's presence could not be observed. */
   | Readonly<{ ok: false; error: string }>;
 
-const NOTHING_DECLARED: DeclaredDeletionObservation = Object.freeze({ ok: true, absent: Object.freeze([]) });
+/** The one place an observation becomes `ObservedAbsent`. */
+const observedAbsent = (paths: readonly string[]): ObservedAbsent =>
+  Object.freeze({ kind: "observed-absent", paths: Object.freeze([...paths]) }) as ObservedAbsent;
+
+const NOTHING_DECLARED: DeclaredDeletionObservation = Object.freeze({ ok: true, absent: observedAbsent([]) });
 
 /**
  * The declared deletions under `repositoryRoot` that are gone. Declaring none
@@ -43,5 +56,21 @@ export function observeDeclaredDeletions(repositoryRoot: string, deleted: readon
       absent.push(path);
     }
   }
-  return Object.freeze({ ok: true, absent: Object.freeze(absent) });
+  return Object.freeze({ ok: true, absent: observedAbsent(absent) });
+}
+
+export type ObservedTaskFiles =
+  | Readonly<{ ok: true; classification: TestFileClassification }>
+  /** A Declared Deletion's presence could not be observed: nothing can be judged. */
+  | Readonly<{ ok: false; error: string }>;
+
+/**
+ * `task`'s files as a judged run reads them: its Declared Deletions observed
+ * under `repositoryRoot`, and only the absent ones read as gone. Never throws.
+ */
+export function observeTaskFiles(repositoryRoot: string, task: ClassifiedTask, testFiles: FrozenTestFiles): ObservedTaskFiles {
+  const gone = observeDeclaredDeletions(repositoryRoot, declaredDeletions(task));
+  return gone.ok
+    ? Object.freeze({ ok: true, classification: classifyTaskFiles(task.file_list ?? [], testFiles, task.artifact_baseline, gone.absent) })
+    : gone;
 }

@@ -2,7 +2,7 @@ import type { OwnerObligation, Phase, PlanContract, PlanInvariant, Task, TaskGra
 import { populationEngineRevision, type EngineRevisionObservation } from "./engine-revision-pin";
 import { acceptanceContractsFromPlan, frozenPaths, redWindowTaskIds, type AcceptanceContract } from "./acceptance-contract";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
-import { declaredDeletions, deletedFilesField, retainedFiles } from "./declared-deletions";
+import { declaredDeletions, deletedFilesField } from "./declared-deletions";
 import { match } from "ts-pattern";
 import {
   authoredDistillTaskRefusal,
@@ -62,10 +62,11 @@ export type AuthoredTask = Readonly<
     | "spec_anchors"
     | "spec_contributions"
     | "plan_context"
-    | "deleted_files"
   > & {
     verification_policy: NonNullable<Task["verification_policy"]>;
     file_list: readonly string[];
+    /** The Declared Deletions it authored (ADR-0134), `[]` or absent for none; population stores them only when non-empty. */
+    deleted_files?: readonly string[];
   }
 >;
 
@@ -302,7 +303,8 @@ function taskScopeRefusal(command: TaskGraphPopulationCommand, contracts: readon
   const scopeProblems = rosterScopeProblems(
     command.tasks.map((task) => ({
       id: task.id,
-      fileList: retainedFiles(task.file_list, declaredDeletions(task)),
+      fileList: task.file_list,
+      deleted: declaredDeletions(task),
       policy: taskVerificationPolicy(task),
     })),
     { manifest: command.verificationManifest, contracts },

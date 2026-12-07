@@ -36,7 +36,7 @@ import { match } from "ts-pattern";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
 import { judgeAffectedRun, renderBlockingAffectedFinding } from "./affected-stop-check";
 import type { AffectedRunVerdict } from "./affected-stop-check-types";
-import { declaredDeletions } from "./declared-deletions";
+import { declaredDeletions, retainedFiles } from "./declared-deletions";
 import { taskRolePolicy } from "./distill-task";
 import { DECISION_RECORD_AGENT } from "./model-profiles";
 import { failure, isNonEmpty, mapNonEmpty, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
@@ -183,8 +183,7 @@ export function taskMutationDuty(
   const declared = nonEmpty([...new Set((task.file_list ?? []).map(normalizePlanPath).filter(isRepoRelativePlanPath))]);
   // A Declared Deletion (ADR-0134) is digested, since its absence is part of
   // the bytes judged, but never mutated or handed to the runner: it is gone.
-  const deleted = new Set(declaredDeletions(task).map(normalizePlanPath));
-  const kept = (declared ?? []).filter((path) => !deleted.has(path));
+  const kept = retainedFiles(declared ?? [], declaredDeletions(task));
   const mutable = nonEmpty(kept.filter((path) =>
     isMutableSource(path) && !isTestFileBySuffixes(path, suffixes) && beneath(runner.cwd, path)));
   if (declared === null || mutable === null) return off("no-mutable-files");

@@ -34,7 +34,7 @@ import { isProtectedVerificationPath } from "./completion-suite";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
 import { contractWriter, frozenPaths } from "./acceptance-contract";
 import { coupledSetGaps, coupledSetKey, describeCoupledSetGap } from "./coupled-file-sets";
-import { declaredDeletions, deletedFilesField, retainedFiles } from "./declared-deletions";
+import { declaredAsGone, declaredDeletions, deletedFilesField } from "./declared-deletions";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, type TestsOnlyScope } from "./proof-obligations";
@@ -332,7 +332,8 @@ function rescopedReopenScope(
   files: Readonly<{ fileList: readonly string[]; deleted: readonly string[] }>,
 ): DomainResult<TestsOnlyScope | undefined, TaskRescopeRefusal> {
   if (task.reopen_scope === undefined) return freeze({ ok: true as const, value: undefined });
-  const scope = classifyTestsOnlyScope(files.fileList, graph.verification_manifest, task.reopen_scope.reopening, files.deleted);
+  const deletions = declaredAsGone({ deleted_files: files.deleted });
+  const scope = classifyTestsOnlyScope(files.fileList, graph.verification_manifest, task.reopen_scope.reopening, deletions);
   return scope.ok
     ? freeze({ ok: true as const, value: scope.value })
     : refuse("tests-only-no-test-files", `${task.id} is reopened for tests only, and its new file list would leave it no test file to change ` +
@@ -398,7 +399,7 @@ export function rescopeTask(
   const deleted = fileList.filter((path) => alreadyDeleted.includes(path) || declaring.includes(path));
   const files = freeze({ fileList, deleted });
   const scopeProblem = taskTestFileProblem(
-    { id: task.id, fileList: retainedFiles(fileList, deleted), policy: taskVerificationPolicy(task) },
+    { id: task.id, fileList, deleted, policy: taskVerificationPolicy(task) },
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
   );
   if (scopeProblem !== null) return refuse("unprovable-scope", renderTaskScopeProblem(scopeProblem));

@@ -942,6 +942,32 @@ describe("operations beside a tests-only Task", () => {
     expect(rescopeTask(state, remove, null)).toMatchObject({ ok: false, error: { kind: "tests-only-no-test-files" } });
     expect(JSON.stringify(state)).toBe(before);
   });
+
+  it("re-scopes it with a Declared Deletion, re-classifying without the deleted test file (loom#340, ADR-0134)", () => {
+    const state = committed(graph());
+    const req = value(parseTaskRescopeArgs([
+      "--task", "T1", "--add-file", "src/order-edge.test.ts", "--delete-file", TEST, "--reason", "the edge test replaces the old one",
+    ]));
+    const rescoped = rescopeTask(state, req, null);
+    if (!rescoped.ok || rescoped.value.kind !== "rescoped") throw new Error(`expected a re-scope, got ${JSON.stringify(rescoped)}`);
+    const t1 = byId(rescoped.value.graph, "T1");
+    expect(t1.deleted_files).toEqual([TEST]);
+    expect(t1.reopen_scope).toEqual({ testFiles: ["src/order-edge.test.ts"], implementationFiles: [IMPL], reopening: 0 });
+    expect(t1.proof?.obligations).toContainEqual({ kind: "test-files-changed", testFiles: ["src/order-edge.test.ts"], reopening: 0 });
+    expect(roundTrip(rescoped.value.graph).ok).toBe(true);
+  });
+
+  it("refuses to declare its only test file deleted, changing nothing", () => {
+    // New tests waived, so only the tests-only scope (not I6) needs a test file it keeps.
+    const waived = i6PlanTask("T1", 1, FILES, {
+      status: "implemented", verification_policy: NEW_TESTS_WAIVED, review_status: "passed", proof: satisfiedUnder(NEW_TESTS_WAIVED, FILES),
+    });
+    const state = committed(graph([waived]));
+    const before = JSON.stringify(state);
+    const deleting = value(parseTaskRescopeArgs(["--task", "T1", "--delete-file", TEST, "--reason", "retire the test"]));
+    expect(rescopeTask(state, deleting, null)).toMatchObject({ ok: false, error: { kind: "tests-only-no-test-files" } });
+    expect(JSON.stringify(state)).toBe(before);
+  });
 });
 
 describe("retro facts count tests-only reopenings apart", () => {

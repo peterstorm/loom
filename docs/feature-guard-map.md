@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 707 src files / ~192.1k lines TS; `engine/tests/` holds 1096 TS files / ~299.5k lines (fixtures and helpers included), of which 947 test files are executed (923 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 707 src files / ~192.2k lines TS; `engine/tests/` holds 1097 TS files / ~299.7k lines (fixtures and helpers included), of which 947 test files are executed (923 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1207,7 +1207,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **947 executed test files / ~299.5k lines** — 923 under `engine/tests/` (1096 TS files there
+- **947 executed test files / ~299.7k lines** — 923 under `engine/tests/` (1097 TS files there
   including fixtures and helpers; core 377 test files, handlers 209, pi 58,
   linter 47, orchestration 41, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
@@ -1525,7 +1525,7 @@ contract-surface-section.ts — contract-surface lens of a Contract Task's wave 
 decompose-admission.ts — the pure decision of decompose admission over the shell's observations (ADR-0129) ·
 decompose-capture.ts — the decompose stop's decision, the capture record, its digest and plan binding (ADR-0129) ·
 decompose-payload.ts — the agent-authored JSON populate-task-graph reads: exact Task fields, every one answered ·
-declared-deletions.ts — a Task's Declared Deletions: the decompose and stored parses of `deleted_files`, and the files a Task keeps (loom#340, ADR-0134) ·
+declared-deletions.ts — a Task's Declared Deletions: the decompose and stored parses of `deleted_files`, the files a Task keeps, and the two branded readings a classification takes (declared as gone, observed absent) (loom#340, ADR-0134) ·
 defect-family-accounting.ts — pure defect-family accounting kernel ·
 digest.ts — SHA-256 over bytes as the branded ArtifactDigest ·
 dispatch-holds.ts — the one hold rule shared by status, registration, and the brief ·
@@ -1716,7 +1716,7 @@ loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,
 secret-json-file, served-model-probe, strip-namespace, describe-cause, extract-task-id,
 file-absence, runtime-baseline-restore, repository-files (the repository listing and the fail-closed text read the two admission scans share),
-pinning-test-scan (the repository's tests that reference each declared file), symbol-removal-scan (the source files a declared Symbol Removal can break), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, ADR-0134).
+pinning-test-scan (the repository's tests that reference each declared file), symbol-removal-scan (the source files a declared Symbol Removal can break), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,

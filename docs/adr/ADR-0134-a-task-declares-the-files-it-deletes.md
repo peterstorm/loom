@@ -39,23 +39,30 @@ the Task's scope, so the Wave's review packets no longer showed them.
 - **The stored Task carries `deleted_files`** when non-empty. Absent is none, as on every graph stored before this
   ADR. The State File load refuses an empty list, a list that is not distinct or not in `file_list` order, and a path outside
   `file_list` (`parseStoredDeletedFiles`).
-- **A Declared Deletion is gone only when observed** (`classifyTaskFiles`, its `deleted` argument):
-  - where a run is judged, the settlement shell and the in-flight I6 feedback `lstat` each declared deletion and hand
-    the pure judge the ones that are absent (`utils/declared-deletion-observation.ts`, under the one absence rule of
-    `file-absence.ts`). `lstat`, so a dangling symlink at a declared path is still a file. A stat that fails for any
-    reason but absence makes the observation unavailable, the engine's failure, never a deletion: settlement blocks
-    on the environment (`deletion-observation-unavailable`, consuming no attempt) and the feedback stands down;
+- **A Declared Deletion is gone only when observed** (`classifyTaskFiles`, its `deleted` argument). The argument is
+  one of two branded readings (`DeletionsReadAsGone`), so the compiler keeps them apart: `ObservedAbsent`, minted only
+  by the observation, and `DeclaredAsGone`, every declaration with nothing observed (below). A judged run cannot be
+  handed a declaration nobody observed:
+  - where a run is judged, the settlement shell and the in-flight I6 feedback both classify through one shell
+    function, `observeTaskFiles` (`utils/declared-deletion-observation.ts`), which `lstat`s each declared deletion
+    under the one absence rule of `file-absence.ts` and reads only the absent ones as gone, so the feedback sees the
+    test files settlement will judge. `lstat`, so a dangling symlink at a declared path is still a file. A stat that
+    fails for any reason but absence makes the observation unavailable, the engine's failure, never a deletion:
+    settlement blocks on the environment (`deletion-observation-unavailable`, consuming no attempt) and the
+    feedback stands down;
   - a deleted test file leaves `testFiles` for `deletedTestFiles`, so no green has to run it;
   - a declared deletion that is still present stays a test file, and the green has to pass it, as before. A Task
     cannot declare a test away and keep it;
   - an undeclared absent test file is still owed, and still fails;
   - a deleted implementation file stays an implementation file: removing code is writing it, and its
     `declared-artifact-changed` obligation is satisfied by the deletion as before.
-- **What instructs rather than judges reads every declaration as gone.** Nothing is observed at dispatch, so the
-  brief's engine-run command names only the retained test files, its file list marks each deletion, and its I6
-  section lists the deleted test files apart. `red-then-green-status` lists them under their own heading.
-- **Every other reader of a Task's test files reads the retained ones**: the scope rule that an I6-owing Task
-  declares a test file (it must declare one it keeps), the Task mutation check, and a tests-only reopening, whose
+- **What instructs rather than judges reads every declaration as gone** (`DeclaredAsGone`, through
+  `classifyDeclaredTaskFiles`). Nothing is observed at dispatch, so the brief's engine-run command names only the
+  retained test files, its file list marks each deletion, and its I6 section lists the deleted test files apart.
+  `red-then-green-status` lists them under their own heading.
+- **Every other reader of a Task's test files reads the retained ones** (`retainedFiles`, comparing normalized
+  paths): the scope rule that an I6-owing Task declares a test file (it must declare one it keeps; the rule takes the
+  Task's deletions and applies `retainedFiles` itself), the Task mutation check, and a tests-only reopening, whose
   frozen partition covers `file_list` less its deleted test files (a deleted implementation file stays off limits),
   proven against the frozen classification when the State File loads.
 - **An operator can declare a deletion on a pending Task**: `rescope-task --delete-file <path>`. The path must be in

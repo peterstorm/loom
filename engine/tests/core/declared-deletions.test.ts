@@ -8,6 +8,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  declaredAsGone,
   declaredDeletions,
   deletedFilesField,
   parseStoredDeletedFiles,
@@ -81,7 +82,7 @@ describe("the tests-only scope leaves a deleted test file out, and keeps a delet
 
   it("classifies a scope the State File parser reads back, and that partitions file_list less its deleted test files", () => {
     fc.assert(fc.property(listAndDeleted, ([fileList, deleted]) => {
-      const scope = classifyTestsOnlyScope(fileList, i6RunnerManifest(), 0, deleted);
+      const scope = classifyTestsOnlyScope(fileList, i6RunnerManifest(), 0, declaredAsGone({ deleted_files: deleted }));
       const liveTests = fileList.filter((file) => isTest(file) && !deleted.includes(file));
       if (liveTests.length === 0) {
         expect(scope).toEqual({ ok: false, error: { kind: "no-test-files" } });
@@ -104,7 +105,7 @@ describe("the tests-only scope leaves a deleted test file out, and keeps a delet
   });
 
   it("keeps a deleted implementation file among the implementation files", () => {
-    expect(classifyTestsOnlyScope(["src/legacy.ts", "src/new.test.ts"], i6RunnerManifest(), 2, ["src/legacy.ts"])).toEqual({
+    expect(classifyTestsOnlyScope(["src/legacy.ts", "src/new.test.ts"], i6RunnerManifest(), 2, declaredAsGone({ deleted_files: ["src/legacy.ts"] }))).toEqual({
       ok: true,
       value: { testFiles: ["src/new.test.ts"], implementationFiles: ["src/legacy.ts"], reopening: 2 },
     });

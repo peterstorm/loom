@@ -52,7 +52,7 @@ import { createdFilesRed, TESTCASE_RED } from "./red-then-green-wording";
 import type { RedThenGreenFailureKind, TestFileClassification } from "./red-then-green-types";
 import { restoreScope, type RestoreScope } from "./i6-restore-scope";
 import { quoteShellArgument } from "./shell-quoting";
-import { classifyTaskFiles } from "./test-file-classification";
+import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import { declaredDeletions } from "./declared-deletions";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { EngineRunTestEvidence } from "./test-evidence-authority";
@@ -998,7 +998,7 @@ function redThenGreenSection(
     }
   }
   // Nothing is observed at dispatch: every Declared Deletion is read as gone (ADR-0134).
-  const classification = classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline, declaredDeletions(task));
+  const classification = classifyDeclaredTaskFiles(task, duty.testFiles);
   const created = classification.createdImplementationFiles;
   return {
     ok: true,
@@ -1121,7 +1121,7 @@ function namedEngineRunFiles(task: Task, manifest: FrozenVerificationManifest | 
   if (task.reopen_scope !== undefined) return task.reopen_scope.testFiles;
   const duty = redThenGreenDuty(task, manifest);
   return duty.kind === "owed"
-    ? classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline, declaredDeletions(task)).testFiles
+    ? classifyDeclaredTaskFiles(task, duty.testFiles).testFiles
     : [];
 }
 

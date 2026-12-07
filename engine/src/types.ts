@@ -404,12 +404,14 @@ interface TaskCommonMetadataBase {
   readonly file_list?: readonly string[];
   /**
    * Declared Deletions (loom#340, ADR-0134): the `file_list` paths this Task
-   * removes from the repository, distinct, in `file_list` order. A deleted
-   * test file is no test file a run must pass once settlement observes it
-   * absent (`classifyTaskFiles`). Present only when non-empty; absent is none,
-   * as on every graph stored before the field existed.
+   * removes from the repository. Non-empty when present (the type says so);
+   * distinct, a subset of `file_list` and in its order (`parseStoredDeletedFiles`
+   * proves it on load and `deletedFilesField` writes only that shape). A
+   * deleted test file is no test file a run must pass once settlement observes
+   * it absent (`observeTaskFiles`). Absent is none, as on every graph stored
+   * before the field existed.
    */
-  readonly deleted_files?: readonly string[];
+  readonly deleted_files?: OrchestrationNonEmpty<string>;
   /** Test outcome + trust provenance; absent until an impl agent completes. */
   readonly test_result?: TaskTestResult;
   readonly test_evidence?: string;

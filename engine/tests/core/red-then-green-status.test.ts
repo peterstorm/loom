@@ -45,6 +45,7 @@ import {
   type RedThenGreenStatusInput,
 } from "../../src/core/red-then-green-status";
 import { UNKNOWN_TASK_PREFIX } from "../../src/core/stop-check-plan-types";
+import { declaredAsGone } from "../../src/core/declared-deletions";
 import { classifyTaskFiles } from "../../src/core/test-file-classification";
 import { preI6DefaultVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
 import { COVERED_BY_ACCEPTANCE_CONTRACT } from "../../src/core/verification-policy";
@@ -133,7 +134,7 @@ const settlementClassification = (graph: TaskGraph, id: string) => {
   const target = taskOf(graph, id);
   const duty = redThenGreenDuty(target, graph.verification_manifest);
   if (duty.kind !== "owed") throw new Error(`fixture ${id} owes no I6`);
-  return classifyTaskFiles(target.file_list ?? [], duty.testFiles, target.artifact_baseline, target.deleted_files ?? []);
+  return classifyTaskFiles(target.file_list ?? [], duty.testFiles, target.artifact_baseline, declaredAsGone(target));
 };
 
 /** T1 owing I6 and creating IMPL: its frozen artifact baseline records IMPL missing. */

@@ -111,7 +111,7 @@ import {
   reopeningNeedsOf,
 } from "./core/reopen-scope";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
-import { declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
+import { declaredAsGone, declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
 import {
   parseSettledFloor,
   parseSpecIndexObservation,
@@ -1266,7 +1266,26 @@ function parsePlanEditHeader(
   return parseOk(Object.freeze({ wave: wave.value, taskId }));
 }
 
-/** A `task-rescoped` edit of a Task in the named Wave, built by the one constructor (`core/wave-plan-edit.ts`). */
+/** An optional path list of a plan edit: absent is none; present, a non-empty array of paths. */
+function optionalPathList(
+  record: Record<string, unknown>,
+  field: "sealed" | "deleted",
+  label: string,
+  whenNone: string,
+): ParseResult<readonly string[]> {
+  const raw = record[field];
+  if (raw === undefined) return parseOk([]);
+  if (!isStringArray(raw)) return parseErr(`${label}.${field} must be an array of paths when present`);
+  return raw.length === 0 ? parseErr(`${label}.${field} is omitted, not empty, when ${whenNone}`) : parseOk(raw);
+}
+
+/**
+ * A `task-rescoped` edit of a Task in the named Wave, built by the one
+ * constructor (`core/wave-plan-edit.ts`). The edit is history: its shape is
+ * checked here, while whether each path was the Task's to add, remove or
+ * declare deleted was decided once, by `rescopeTask`, against the file list
+ * of the moment, which a later edit may have changed.
+ */
 function parseTaskRescopedEdit(
   record: Record<string, unknown>,
   label: string,
@@ -1278,16 +1297,15 @@ function parseTaskRescopedEdit(
   if (!isStringArray(record.added) || !isStringArray(record.removed)) return parseErr(`${label}.added and .removed must be arrays of paths`);
   const revision = record.baselineRevision;
   if (revision !== null && typeof revision !== "string") return parseErr(`${label}.baselineRevision must be an exact Git commit id or null`);
-  const sealed = record.sealed ?? [];
-  if (!isStringArray(sealed)) return parseErr(`${label}.sealed must be an array of paths when present`);
-  if (record.sealed !== undefined && sealed.length === 0) return parseErr(`${label}.sealed is omitted, not empty, when nothing sealed was added`);
-  const deleted = record.deleted ?? [];
-  if (!isStringArray(deleted)) return parseErr(`${label}.deleted must be an array of paths when present`);
-  if (record.deleted !== undefined && deleted.length === 0) return parseErr(`${label}.deleted is omitted, not empty, when no deletion was declared`);
+  const sealed = optionalPathList(record, "sealed", label, "nothing sealed was added");
+  if (!sealed.ok) return sealed;
+  const deleted = optionalPathList(record, "deleted", label, "no deletion was declared");
+  if (!deleted.ok) return deleted;
   const reason = parsePlanEditReason(record.reason);
   if (!reason.ok) return parseErr(`${label}.reason ${reason.error}`);
   const edit = taskRescopedEdit({
-    wave, taskId, added: record.added, removed: record.removed, baselineRevision: revision, sealed, deleted, reason: reason.value,
+    wave, taskId, added: record.added, removed: record.removed, baselineRevision: revision,
+    sealed: sealed.value, deleted: deleted.value, reason: reason.value,
   });
   return edit.ok ? parseOk(edit.value) : parseErr(`${label} ${edit.error}`);
 }
@@ -2720,7 +2738,7 @@ function testsOnlyLinkError(
     if (audit.wave !== parsed.wave || !named(audit.reopenedTaskIds) || named(sweptDistillTaskIdsOf(audit))) {
       return `${label} names a reopening that did not name this Task`;
     }
-    const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredDeletions(parsed));
+    const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
     if (!frozen.ok || !canonicalStructuralEquals(frozen.value, claimed)) {
       return `${label}'s test and implementation files are not the frozen Test-File Classification of its file_list`;
     }

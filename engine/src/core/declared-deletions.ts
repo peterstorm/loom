@@ -3,10 +3,9 @@
  * removes from the repository.
  *
  * A Task may write only its declared files, so a Task that deletes files
- * declares them. Nothing used to tell a declared file the Task deletes from
- * one it keeps: the engine test command ran the deleted test files, and the
- * I6 green owed them, so a cutover that deleted its legacy tests as told could
- * never settle (alert-bridge T38).
+ * declares them. Without the declaration a deleted test file would still be
+ * named by the engine test command and owed by the I6 green, so a Task that
+ * deletes its legacy tests could never settle (ADR-0134).
  *
  * This module is the one place the declaration is parsed and read:
  *
@@ -15,16 +14,49 @@
  *   one a declared path, none twice.
  * - `declaredDeletions` reads a Task's, `retainedFiles` the declared paths it
  *   keeps, and `deletedFilesField` the field a Task record carries.
- *
- * Whether a deletion is gone is not decided here. The brief reads every
- * declaration as gone (nothing is observed at dispatch); settlement reads only
- * the ones the shell observed absent (`classifyTaskFiles`).
+ * - `DeletionsReadAsGone` is which deletions a classification reads as gone,
+ *   in one of two readings the types keep apart: `DeclaredAsGone`, every
+ *   declaration with nothing observed (the instruction surfaces, minted by
+ *   `declaredAsGone`), and `ObservedAbsent`, only those the shell observed
+ *   absent (a judged run, minted only by the observation in
+ *   `utils/declared-deletion-observation.ts`). A run is never judged with a
+ *   declaration nobody observed.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
 
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
+import { normalizePlanPath } from "./plan-path-match";
 import { parseReviewPath } from "./review-path";
+
+declare const DECLARED_AS_GONE: unique symbol;
+declare const OBSERVED_ABSENT: unique symbol;
+
+/**
+ * Every Declared Deletion of a Task, read as gone with nothing observed: what
+ * the brief, status, the graph view and the tests-only scope read (ADR-0134).
+ * Only `declaredAsGone` mints it.
+ */
+export type DeclaredAsGone = Readonly<{
+  readonly [DECLARED_AS_GONE]: true;
+  kind: "declared-as-gone";
+  paths: readonly string[];
+}>;
+
+/**
+ * The Declared Deletions the shell observed absent from the repository: what a
+ * judged run (settlement, the in-flight I6 feedback) reads as gone. A
+ * declaration still on disk is not in it. Only the `lstat` observation in
+ * `utils/declared-deletion-observation.ts` mints it.
+ */
+export type ObservedAbsent = Readonly<{
+  readonly [OBSERVED_ABSENT]: true;
+  kind: "observed-absent";
+  paths: readonly string[];
+}>;
+
+/** Which Declared Deletions a classification reads as gone, and on what authority. */
+export type DeletionsReadAsGone = DeclaredAsGone | ObservedAbsent;
 
 export type DeletedFilesParse =
   | Readonly<{ ok: true; value: readonly string[] }>
@@ -65,7 +97,7 @@ export function parseDeletedFiles(raw: unknown, label: string, fileList: readonl
 }
 
 export type StoredDeletedFilesParse =
-  | Readonly<{ ok: true; value: readonly string[] | undefined }>
+  | Readonly<{ ok: true; value: NonEmpty<string> | undefined }>
   | Readonly<{ ok: false; error: string }>;
 
 /**
@@ -76,13 +108,13 @@ export type StoredDeletedFilesParse =
 export function parseStoredDeletedFiles(raw: unknown, fileList: readonly string[], label: string): StoredDeletedFilesParse {
   if (raw === undefined) return { ok: true, value: undefined };
   const refuse = (why: string): StoredDeletedFilesParse => ({ ok: false, error: `${label}: deleted_files ${why}` });
-  if (!isStringList(raw) || raw.length === 0) return refuse("must be a non-empty array of file_list paths when present");
-  const paths = raw;
+  const paths = isStringList(raw) ? nonEmpty([...raw]) : null;
+  if (paths === null) return refuse("must be a non-empty array of file_list paths when present");
   const stray = paths.find((path) => !fileList.includes(path));
   if (stray !== undefined) return refuse(`names '${stray}', which is not in file_list`);
   const canonical = inFileListOrder(fileList, new Set(paths));
   return canonical.length === paths.length && canonical.every((path, index) => path === paths[index])
-    ? { ok: true, value: Object.freeze([...paths]) }
+    ? { ok: true, value: Object.freeze(paths) }
     : refuse("must name each path once, in file_list order");
 }
 
@@ -90,10 +122,22 @@ export function parseStoredDeletedFiles(raw: unknown, fileList: readonly string[
 export const declaredDeletions = (task: Readonly<{ deleted_files?: readonly string[] }>): readonly string[] =>
   task.deleted_files ?? [];
 
-/** The declared paths a Task keeps: `fileList` without its deletions, in `fileList` order. */
-export const retainedFiles = (fileList: readonly string[], deleted: readonly string[]): readonly string[] =>
-  Object.freeze(fileList.filter((path) => !deleted.includes(path)));
+/** Every Declared Deletion of `task`, read as gone without observing anything. */
+export const declaredAsGone = (task: Readonly<{ deleted_files?: readonly string[] }>): DeclaredAsGone =>
+  Object.freeze({ kind: "declared-as-gone", paths: Object.freeze([...declaredDeletions(task)]) }) as DeclaredAsGone;
+
+/**
+ * The declared paths a Task keeps: `fileList` without its deletions, in
+ * `fileList` order. Paths compare normalized (`normalizePlanPath`), so every
+ * caller (the scope rule, the mutation check) decides one path identity.
+ */
+export const retainedFiles = (fileList: readonly string[], deleted: readonly string[]): readonly string[] => {
+  const gone = new Set(deleted.map(normalizePlanPath));
+  return Object.freeze(fileList.filter((path) => !gone.has(normalizePlanPath(path))));
+};
 
 /** The `deleted_files` field a Task record carries: the deletions when there are any, nothing otherwise. */
-export const deletedFilesField = (deleted: readonly string[]): Readonly<{ deleted_files?: readonly string[] }> =>
-  deleted.length === 0 ? {} : { deleted_files: Object.freeze([...deleted]) };
+export const deletedFilesField = (deleted: readonly string[]): Readonly<{ deleted_files?: NonEmpty<string> }> => {
+  const present = nonEmpty([...deleted]);
+  return present === null ? {} : { deleted_files: Object.freeze(present) };
+};

@@ -79,7 +79,9 @@ export type TaskRescopedEditInput = Readonly<{
  * otherwise, sealed paths that are distinct added paths, and a reason
  * `parsePlanEditReason` admits. Whether the Task exists in that Wave, whether
  * a sealed path is sealed and whether a deleted path is in the Task's file
- * list are the caller's to check.
+ * list are the caller's to check: `rescopeTask` decides them against the file
+ * list of the moment (refusing `path-not-deletable`), and the State File parse
+ * reads the stored edit as history, checking its shape only.
  */
 export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<TaskRescopedEdit, string> {
   if (!Number.isSafeInteger(input.wave) || input.wave < 1) return fail("wave must be an integer >= 1");

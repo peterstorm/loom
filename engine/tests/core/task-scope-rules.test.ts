@@ -27,7 +27,8 @@ import { indexedSpec } from "../fixtures/spec-index-fixture";
 
 const REQUIRED = { regression: { kind: "required" as const }, newTests: { kind: "required" as const } };
 const WAIVED = { regression: { kind: "required" as const }, newTests: { kind: "waived" as const, reason: "existing-tests-sufficient" as const } };
-const scoped = (id: string, fileList: readonly string[], policy: ScopedTask["policy"] = REQUIRED): ScopedTask => ({ id, fileList, policy });
+const scoped = (id: string, fileList: readonly string[], policy: ScopedTask["policy"] = REQUIRED, deleted: readonly string[] = []): ScopedTask =>
+  ({ id, fileList, deleted, policy });
 const under = (manifest: ScopeAuthority["manifest"] = i6RunnerManifest(), contracts: ScopeAuthority["contracts"] = []): ScopeAuthority => ({ manifest, contracts });
 
 describe("rosterScopeProblems", () => {
@@ -66,6 +67,30 @@ describe("rosterScopeProblems", () => {
         scoped(`T${index + 1}`, hasTest ? [`src/t${index}.ts`, `src/t${index}.test.ts`] : [`src/t${index}.ts`], owes ? REQUIRED : WAIVED));
       const expected = tasks.every(({ hasTest, owes }) => hasTest || !owes);
       expect(rosterScopeProblems(roster, under(manifest)).length === 0).toBe(expected);
+    }));
+  });
+});
+
+describe("taskTestFileProblem judges only the files a Task keeps (loom#340, ADR-0134)", () => {
+  it("refuses an I6-owing Task whose only test file is a Declared Deletion, and admits one that keeps another", () => {
+    const authority = under();
+    expect(taskTestFileProblem(scoped("T1", ["src/a.ts", "src/a.test.ts"], REQUIRED, ["src/a.test.ts"]), authority))
+      .toMatchObject({ kind: "no-test-file", taskId: "T1" });
+    expect(taskTestFileProblem(scoped("T1", ["src/a.ts", "src/old.test.ts", "src/new.test.ts"], REQUIRED, ["src/old.test.ts"]), authority))
+      .toBeNull();
+  });
+
+  it("matches a deletion to its declared file normalized", () => {
+    expect(taskTestFileProblem(scoped("T1", ["src/a.ts", "./src/a.test.ts"], REQUIRED, ["src/a.test.ts"]), under()))
+      .toMatchObject({ kind: "no-test-file" });
+  });
+
+  it("is the same answer as judging file_list less its deletions with none declared", () => {
+    const files = ["src/a.ts", "src/a.test.ts", "src/b.test.ts", "src/c.md"] as const;
+    fc.assert(fc.property(fc.subarray([...files]), fc.subarray([...files]), (fileList, deleted) => {
+      const kept = fileList.filter((file) => !deleted.includes(file));
+      expect(taskTestFileProblem(scoped("T1", fileList, REQUIRED, deleted), under()))
+        .toEqual(taskTestFileProblem(scoped("T1", kept), under()));
     }));
   });
 });

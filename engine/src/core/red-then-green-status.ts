@@ -11,7 +11,7 @@
  * Nothing here re-derives settlement's answers (FR-005):
  * - whether the Task owes I6 is `redThenGreenDuty`, the one function
  *   settlement, the stored-evidence reconcile and the brief ask;
- * - the test/implementation split is `classifyTaskFiles` (INV-2), handed the
+ * - the test/implementation split is `classifyDeclaredTaskFiles` (INV-2), handed the
  *   classification only the `owed` duty arm carries (INV-6);
  * - the live judgment is `judgeRedThenGreen`, called exactly as settlement
  *   calls it for a Claude Code attempt (never Pi-structured evidence);
@@ -21,7 +21,6 @@
 
 import { match, P } from "ts-pattern";
 import type { TaskGraph, Task, TaskStatus } from "../types";
-import { declaredDeletions } from "./declared-deletions";
 import { redThenGreenDuty } from "./implementation-application";
 import type { NonEmpty } from "./orchestration-contract";
 import {
@@ -40,7 +39,7 @@ import type {
   TestFileClassification,
 } from "./red-then-green-types";
 import { UNKNOWN_TASK_PREFIX } from "./stop-check-plan-types";
-import { classifyTaskFiles } from "./test-file-classification";
+import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 import { taskVerificationPolicy } from "./verification-policy";
 
@@ -188,7 +187,7 @@ function dutyView(task: Task, graph: TaskGraph): DutyView {
       // the brief does; settlement drops only those the shell observed absent.
       freeze({
         kind: "owed",
-        classification: classifyTaskFiles(task.file_list ?? [], owed.testFiles, task.artifact_baseline, declaredDeletions(task)),
+        classification: classifyDeclaredTaskFiles(task, owed.testFiles),
       }))
     .with({ kind: "not-owed" }, () => freeze({ kind: "not-owed", reason: notOwedReason(task, graph) }))
     .with({ kind: "classification-unfrozen" }, ({ reason }) =>

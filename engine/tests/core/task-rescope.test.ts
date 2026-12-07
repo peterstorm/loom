@@ -581,6 +581,38 @@ describe("rescopeTask: --delete-file declares a Declared Deletion (loom#340, ADR
   });
 });
 
+describe("the State File load admits a stored deleted_files only as deletedFilesField writes it (loom#340, ADR-0134)", () => {
+  /** The fixture graph with T2 (file_list src/t2.ts, src/t2.test.ts) storing `deleted`, loaded through the real parser. */
+  const loaded = (deleted: unknown) => parseTaskGraph(JSON.parse(JSON.stringify({
+    ...graph(), tasks: graph().tasks.map((stored) => (stored.id === "T2" ? { ...stored, deleted_files: deleted } : stored)),
+  })));
+
+  it.each<[string, unknown, string]>([
+    ["an empty list", [], "must be a non-empty array of file_list paths when present"],
+    ["a list that is no array", "src/t2.ts", "must be a non-empty array of file_list paths when present"],
+    ["a path that is no string", [7], "must be a non-empty array of file_list paths when present"],
+    ["a path outside file_list", ["src/elsewhere.ts"], "names 'src/elsewhere.ts', which is not in file_list"],
+    ["a path named twice", ["src/t2.ts", "src/t2.ts"], "must name each path once, in file_list order"],
+    ["paths out of file_list order", ["src/t2.test.ts", "src/t2.ts"], "must name each path once, in file_list order"],
+  ])("refuses %s", (_label, raw, problem) => {
+    const result = loaded(raw);
+    if (result.ok) throw new Error("expected the load to refuse");
+    expect(result.error).toContain(`deleted_files ${problem}`);
+  });
+
+  it("loads a declaration in file_list order and keeps it", () => {
+    const result = loaded(["src/t2.ts", "src/t2.test.ts"]);
+    if (!result.ok) throw new Error(`expected the load to admit it: ${result.error}`);
+    expect(byId(result.value, "T2").deleted_files).toEqual(["src/t2.ts", "src/t2.test.ts"]);
+  });
+
+  it("reads an absent field as no deletion, as on every graph stored before it existed", () => {
+    const result = loaded(undefined);
+    if (!result.ok) throw new Error(`expected the load to admit it: ${result.error}`);
+    expect(byId(result.value, "T2").deleted_files).toBeUndefined();
+  });
+});
+
 describe("rescopeTask: properties", () => {
   it("any committed re-scope lists exactly the old paths minus the removals plus the additions, and loads back", () => {
     const pool = ["src/t1.ts", "src/t1.test.ts", "src/a.ts", "src/b.ts", "src/a.test.ts"];

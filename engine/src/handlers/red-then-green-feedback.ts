@@ -39,9 +39,7 @@ import {
   type RedThenGreenFeedbackContext,
 } from "../core/red-then-green-feedback";
 import { renderImplementationWriteRefusal, renderRedThenGreenNotice } from "../core/red-then-green-wording";
-import { classifyTaskFiles } from "../core/test-file-classification";
-import { declaredDeletions } from "../core/declared-deletions";
-import { observeDeclaredDeletions } from "../utils/declared-deletion-observation";
+import { observeTaskFiles } from "../utils/declared-deletion-observation";
 import { observeResolvedTaskGraphProjectBoundary } from "../config";
 import {
   snapshotImplementationAttemptSidecar,
@@ -166,9 +164,9 @@ function failingOpen<T>(step: () => T | RedThenGreenStandDown): T | RedThenGreen
 /**
  * The attempt's Task as settlement judges it: owed I6 with its frozen
  * classification, root and the trusted run its policy counts, or not owed.
- * A Task whose TaskGraph freezes no classification, or whose Declared
- * Deletions cannot be observed, stands down here, as it is unavailable at
- * settlement.
+ * Its files are read through `observeTaskFiles`, as settlement reads them. A
+ * Task whose TaskGraph freezes no classification, or whose Declared Deletions
+ * cannot be observed, stands down here, as it is unavailable at settlement.
  */
 export function observeRedThenGreenContext(
   attempt: RedThenGreenAttempt,
@@ -184,9 +182,9 @@ export function observeRedThenGreenContext(
   const root = ports.repositoryRoot(attempt.taskGraphPath);
   if (!root.ok) return redThenGreenStandDown(`the project root of ${attempt.taskGraphPath} is unavailable: ${root.reason}`);
   // The Declared Deletions settlement would read as gone, observed the same way (ADR-0134).
-  const gone = observeDeclaredDeletions(root.root, declaredDeletions(task));
-  if (!gone.ok) return redThenGreenStandDown(gone.error);
-  const classification = classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline, gone.absent);
+  const files = observeTaskFiles(root.root, task, duty.testFiles);
+  if (!files.ok) return redThenGreenStandDown(files.error);
+  const { classification } = files;
   return Object.freeze({
     kind: "owed",
     context: Object.freeze({
