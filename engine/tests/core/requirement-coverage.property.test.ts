@@ -16,6 +16,7 @@ import {
   type RecordedHash,
   type SpecIndexAvailability,
 } from "../../src/core/requirement-coverage";
+import { specCheckFooter } from "../fixtures/spec-check-footer";
 
 const specSource = `# Feature: Coverage
 
@@ -297,16 +298,8 @@ describe("Requirement Coverage Projection properties", () => {
       if (coverage.kind !== "projected") return;
       const floor = settledFloorOf(coverage);
       if (floor.kind !== "settled") throw new Error("projected coverage must mint a current floor");
-      const report = (findings: readonly string[]) => reconcileSpecCheck(
-        parseSpecCheckOutput([
-          "SPEC_CHECK_WAVE: 1",
-          ...findings.map((finding) => `CRITICAL: ${finding}`),
-          `SPEC_CHECK_CRITICAL_COUNT: ${findings.length}`,
-          "SPEC_CHECK_HIGH_COUNT: 0",
-          "SPEC_CHECK_MEDIUM_COUNT: 0",
-          `SPEC_CHECK_VERDICT: ${findings.length === 0 ? "PASSED" : "BLOCKED"}`,
-        ].join("\n")),
-        1, "2026-09-06T00:00:00.000Z", floor,
+      const report = (critical: readonly string[]) => reconcileSpecCheck(
+        parseSpecCheckOutput(specCheckFooter({ critical })), 1, "2026-09-06T00:00:00.000Z", floor,
       );
       expect(report(floor.criticalFindings).kind).toBe("captured");
       const [named] = floor.requirementIds ?? [];

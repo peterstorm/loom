@@ -20,6 +20,7 @@ import { facadeParentEnvironment } from "../../../fixtures/facade-parent";
 import { git as gitWithEnvironment, ignoredRunsRoot, PINNED_COMMIT_DATES } from "../../../fixtures/git-repository";
 import { value } from "../../../fixtures/parse-result";
 import { disposeFixturePiSessions } from "../../../fixtures/pi-session";
+import { specCheckFooter } from "../../../fixtures/spec-check-footer";
 import { issuedWaveReviewerPayload } from "../../../fixtures/wave-reviewer-payload";
 import { distillTaskFixture, graphFixture, satisfiedProof, taskFixture } from "../../../fixtures/task-lifecycle";
 
@@ -50,7 +51,6 @@ const specText = `# Feature: Distilled Wave fixture
 |------|------------|
 | Wave evidence | Exact issued evidence |
 `;
-const specPass = "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\n";
 
 type Project = Readonly<{ root: string; statePath: string; runsRoot: string }>;
 type Action = Readonly<{ kind: string; requests?: readonly Readonly<{ authority: AgentRequestAuthority; task: string }>[];
@@ -120,7 +120,7 @@ describe("registered Wave Gate over a Wave with a Distill Task", () => {
     expect(t2).toMatchObject({ status: "implemented", review_status: "pending" });
     expect(t2!.review_run).toBeUndefined();
 
-    value(await handle.captureTranscript(issued[0]!.authority, [...Buffer.from(specPass)]));
+    value(await handle.captureTranscript(issued[0]!.authority, [...Buffer.from(specCheckFooter())]));
     let last: Action = action;
     for (const { authority } of issued.slice(1)) {
       last = await runCli(p, ["submit", "--runs-root", p.runsRoot, "--run", handle.runId, "--request", authority.requestId,

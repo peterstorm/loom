@@ -12,16 +12,10 @@
  */
 
 import { match } from "ts-pattern";
-import {
-  AFTER_RUN_TARGET,
-  advisoryDisposition,
-  dispositionAnchor,
-  standingDispositions,
-  waveAdvisories,
-  type AdvisoryDisposition,
-  type DeferralTarget,
-  type WaveAdvisory,
-} from "./advisory-disposition";
+import { standingDispositions, waveAdvisories, type WaveAdvisory } from "./advisory-disposition";
+import { AFTER_RUN_TARGET, advisoryDisposition } from "./advisory-disposition-wire";
+import { dispositionAnchor } from "./advisory-anchor";
+import type { AdvisoryDisposition, DeferralTarget } from "./advisory-disposition-shape";
 import type { DomainResult } from "./orchestration-contract";
 import { hasExactKeys, isRecord } from "./plain-record";
 import { admitReviewedWorkspace, type ReviewedArtifact, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
@@ -105,8 +99,8 @@ const anchorSource = (advisory: WaveAdvisory): AnchorSource | null =>
   match(advisory)
     .with({ subject: { kind: "finding" } }, ({ ref, subject }): AnchorSource => freeze({ taskId: ref.taskId, finding: subject.finding }))
     .with({ subject: { kind: "legacy-claim" } }, ({ ref }) => freeze({ taskId: ref.taskId, finding: freeze({ file: null, line: null }) }))
-    .with({ subject: { kind: "inbound" } }, ({ subject: { inbound } }) => (inbound.subject.kind === "finding"
-      ? freeze({ taskId: inbound.subject.taskId, finding: inbound.subject.finding })
+    .with({ subject: { kind: "inbound" } }, ({ subject: { inbound } }) => (inbound.kind === "finding"
+      ? freeze({ taskId: inbound.deferral.advisory.taskId, finding: inbound.finding })
       : null))
     .with({ subject: { kind: "spec-check-high" } }, () => null)
     .exhaustive();

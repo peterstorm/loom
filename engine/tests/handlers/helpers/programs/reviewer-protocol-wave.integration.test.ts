@@ -60,6 +60,7 @@ import { successionPredecessorOf } from "../../../../src/core/wave-gate-registra
 import { planSuccessorCarry } from "../../../../src/core/wave-review-carry";
 import { observeReviewedWorkspace } from "../../../../src/handlers/helpers/reviewed-workspace";
 import { withOrigin } from "../../../fixtures/wave-gate-origin";
+import { specCheckFooter } from "../../../fixtures/spec-check-footer";
 import { recordedAnchorHashes } from "../../../../src/core/requirement-coverage";
 
 const packageRoot = fileURLToPath(new URL("../../../../../", import.meta.url));
@@ -99,7 +100,6 @@ const specText = `# Feature: Wave fixture
 |------|------------|
 | Wave evidence | Exact issued evidence |
 `;
-const specPass = "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\n";
 /** Why `OWNED_X` owes no mutation: the fixture's manifest freezes no affected runner. */
 const OWNED_X_EXEMPTION = "the fixture manifest freezes no affected runner";
 /** One owned Invariant whose owner module is the fixture Task's only file, so the Task touches its family. */
@@ -385,7 +385,7 @@ describe("registered Wave reviewer protocol", () => {
         protocolVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5 });
     }
     const reviewers = issued.slice(1);
-    await capture(handle, issued[0]!.authority, specPass);
+    await capture(handle, issued[0]!.authority, specCheckFooter());
     for (const { authority } of reviewers.slice(0, 4)) {
       await submit(p, handle, authority, payload(handle, authority));
       expect(graph(p).tasks[0]!.findings).toEqual(priors);
@@ -429,7 +429,7 @@ describe("registered Wave reviewer protocol", () => {
       expect(value(reviewerProtocolResolver(handle, registration(handle))(authority)), authority.role).toMatchObject({
         protocolVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5 });
     }
-    await capture(handle, issued[0]!.authority, specPass);
+    await capture(handle, issued[0]!.authority, specCheckFooter());
     for (const { authority } of issued.slice(1, -1)) {
       const step = await submit(p, handle, authority, payload(handle, authority));
       expect(step.kind, `${authority.role}: ${JSON.stringify(step)}`).not.toBe("done");
@@ -447,7 +447,7 @@ describe("registered Wave reviewer protocol", () => {
     const { handle, action } = await start(p);
     const issued = action.requests!;
     expect(issued.map(({ authority }) => authority.role)).toEqual(["spec-check-invoker", ...BASE_WAVE_REVIEW_AGENTS]);
-    await capture(handle, issued[0]!.authority, specPass);
+    await capture(handle, issued[0]!.authority, specCheckFooter());
     let final: Action | undefined;
     for (const { authority } of issued.slice(1)) final = await submit(p, handle, authority, payload(handle, authority));
     expect(final?.kind, JSON.stringify(final)).toBe("done");
@@ -465,7 +465,7 @@ describe("registered Wave reviewer protocol", () => {
     await ownXFamily(p);
     const { handle, action } = await start(p);
     const issued = action.requests!;
-    await capture(handle, issued[0]!.authority, specPass);
+    await capture(handle, issued[0]!.authority, specCheckFooter());
     let final: Action | undefined;
     for (const { authority } of issued.slice(1)) final = await submit(p, handle, authority, payload(handle, authority));
     expect(final?.kind, JSON.stringify(final)).toBe("done");
@@ -484,7 +484,7 @@ describe("registered Wave reviewer protocol", () => {
     await ownXFamily(p);
     const { handle, action } = await start(p);
     await new StateManager(p.statePath).update(toBaseFive);
-    await capture(handle, action.requests![0]!.authority, specPass);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
     for (const { authority } of action.requests!.slice(1, 1 + BASE_WAVE_REVIEW_AGENTS.length)) {
       await capture(handle, authority, payload(handle, authority));
     }
@@ -566,7 +566,7 @@ describe("registered Wave reviewer protocol", () => {
     const p = project(priors);
     const { handle, action } = await start(p);
     const [specCheck, first, ...siblings] = action.requests!;
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority, [], "still_present"));
     const packet = value(handle.readContext(first!.authority.contextDigest));
     const context = readWaveReviewContext([packet], packet.digest);
@@ -635,7 +635,7 @@ describe("registered Wave reviewer protocol", () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first, ...siblings] = action.requests!;
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     // Every sibling judges both priors resolved, so only the first reviewer's slot is outstanding.
     for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
     const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
@@ -721,7 +721,7 @@ describe("registered Wave reviewer protocol", () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first, ...siblings] = action.requests!;
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
     const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
     const stray = "code-reviewer-999";
@@ -745,7 +745,7 @@ describe("registered Wave reviewer protocol", () => {
     const { handle, action } = await registeredPrefix(p, WAVE_REVIEWER_PROTOCOL_V4);
     expect(registration(handle).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V4);
     const [specCheck, first, ...siblings] = action.requests!;
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
     const [kept, omitted] = graph(p).tasks[0]!.review_run!.prior_finding_ids as readonly [string, string];
     const omitting = waveReviewerPayload({ version: 4, body: {
@@ -771,7 +771,7 @@ describe("registered Wave reviewer protocol", () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first, ...siblings] = action.requests!;
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
     const [kept, omitted] = graph(p).tasks[0]!.review_run!.prior_finding_ids as readonly [string, string];
     const { basis: _basis, ...unsupported } = criticalDraft;
@@ -791,7 +791,7 @@ describe("registered Wave reviewer protocol", () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first] = action.requests!;
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     const request = first!.authority;
     const submitted = await cliResult(p, ["submit", "--runs-root", p.runsRoot, "--run", handle.runId, "--request", request.requestId,
       "--slot", request.slotId, "--attempt", String(request.attempt)], payload(handle, request, [], "still_present"));
@@ -815,7 +815,7 @@ describe("registered Wave reviewer protocol", () => {
       expect(task, authority.role).not.toContain("follow your wire contract's \"Wave review v5\" section");
       expect(task, authority.role).toContain(reviewerPayloadKindLine(false));
     }
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority, [], "still_present"));
     const identity = identityOf(handle, first!.authority);
     const priorIds = graph(p).tasks[0]!.review_run!.prior_finding_ids;
@@ -863,7 +863,7 @@ describe("registered Wave reviewer protocol", () => {
     const issued = action.requests!;
     expect(graph(p).tasks[0]!.review_run!.expected_agents).toEqual(BASE_WAVE_REVIEW_AGENTS);
     await new StateManager(p.statePath).update(asContractTask);
-    await capture(handle, issued[0]!.authority, specPass);
+    await capture(handle, issued[0]!.authority, specCheckFooter());
     const first = issued[1]!.authority;
     expect(await submit(p, handle, first, payload(handle, first))).toMatchObject({
       kind: "blocked",
@@ -883,7 +883,7 @@ describe("registered Wave reviewer protocol", () => {
     await new StateManager(p.statePath).update((locked) => ({ ...locked, tasks: locked.tasks.map((task) =>
       ({ ...task, spec_anchor_hashes: { "FR-001": stale, "AS-001": stale } })) }));
     const { handle, action } = await start(p);
-    await capture(handle, action.requests![0]!.authority, specPass);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
     for (const { authority } of action.requests!.slice(1)) await capture(handle, authority, payload(handle, authority));
     const done = await resume(p, handle);
     expect(done.kind, JSON.stringify(done)).toBe("done");
@@ -899,7 +899,7 @@ describe("registered Wave reviewer protocol", () => {
     const p = project();
     const { handle, action } = await start(p);
     const requests = action.requests!;
-    await capture(handle, requests[0]!.authority, specPass);
+    await capture(handle, requests[0]!.authority, specCheckFooter());
     for (const { authority } of requests.slice(2)) await submit(p, handle, authority, payload(handle, authority));
     const sibling = value(handle.readTranscriptBytes(requests[2]!.authority));
     const first = requests[1]!.authority;
@@ -966,7 +966,7 @@ describe("registered Wave reviewer protocol", () => {
     const originals = action.requests!.map(({ authority }) => [authority.contextDigest,
       readFileSync(join(handle.runDirectory, "contexts", `${authority.contextDigest}.json`))] as const);
     legacyDelivery(await resume(p, handle));
-    await capture(handle, action.requests![0]!.authority, specPass);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
     for (const { authority } of action.requests!.slice(1)) await capture(handle, authority, "historical malformed response");
     if (kind === "unchanged-context") {
       for (const { authority } of action.requests!.slice(1)) {
@@ -1007,7 +1007,7 @@ describe("registered Wave reviewer protocol", () => {
     const priors = mixedPriors();
     const p = project(priors);
     const { handle, action } = await start(p);
-    await capture(handle, action.requests![0]!.authority, specPass);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
     for (const [index, { authority }] of action.requests!.slice(1).entries()) {
       await capture(handle, authority, payload(handle, authority, index === 0 ? [{ ...criticalDraft, claim: "new current defect" }] : [], "still_present"));
     }
@@ -1046,7 +1046,7 @@ describe("registered Wave reviewer protocol", () => {
       return { ...task, review_run: { ...run, expected_agents: [first.role], slot_authority: [run.slot_authority[0]] } };
     }) }));
     await capture(handle, first, payload(handle, first));
-    await capture(handle, action.requests![0]!.authority, specPass);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
     expect(await resume(p, handle)).toMatchObject({ kind: "blocked", diagnostic: { message: expect.stringContaining("exact slot authority") } });
     expect(graph(p).tasks[0]!.findings).toEqual(priors);
     expect(graph(p).tasks[0]!.resolved_findings ?? []).toEqual([]);
@@ -1065,7 +1065,7 @@ describe("registered Wave reviewer protocol", () => {
       const { reviewer_protocol: _removed, subject_digest: _sealed, ...missing } = accepted;
       return { ...task, accepted_review_authority: missing };
     }) }));
-    await capture(handle, action.requests![0]!.authority, specPass);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
     expect(await resume(p, handle)).toMatchObject({ kind: "blocked", diagnostic: { message: expect.stringContaining("exact accepted reviewer protocol authority") } });
   }, 30_000);
 
@@ -1073,7 +1073,7 @@ describe("registered Wave reviewer protocol", () => {
     const priors = mixedPriors();
     const p = project(priors);
     const { handle, action } = await start(p);
-    await capture(handle, action.requests![0]!.authority, specPass);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
     for (const [index, { authority }] of action.requests!.slice(1).entries()) {
       const valid = JSON.parse(payload(handle, authority, [criticalDraft])) as { prior_findings: unknown[]; findings: unknown[] };
       const corrupt: readonly (string | Uint8Array)[] = [new Uint8Array([0xff]),
@@ -1100,7 +1100,7 @@ describe("registered Wave reviewer protocol", () => {
     const p = project(priors);
     const { handle, action } = await start(p);
     const requests = action.requests!;
-    await capture(handle, requests[0]!.authority, specPass);
+    await capture(handle, requests[0]!.authority, specCheckFooter());
     for (const { authority } of requests.slice(2)) await capture(handle, authority, payload(handle, authority, [], "still_present"));
     // Admitted by the parse, refused by the transition: it resolves every prior
     // and re-emits one of them identically.
@@ -1126,7 +1126,7 @@ describe("registered Wave reviewer protocol", () => {
     const p = project(priors);
     const { handle, action } = await start(p);
     const requests = action.requests!;
-    await capture(handle, requests[0]!.authority, specPass);
+    await capture(handle, requests[0]!.authority, specCheckFooter());
     for (const [index, { authority }] of requests.slice(2).entries()) await capture(handle, authority,
       payload(handle, authority, index === 0 ? [criticalDraft, advisory] : [], "still_present"));
     const reject = async (request: AgentRequestAuthority) => {
@@ -1220,7 +1220,7 @@ describe("Wave Gate restart carries accepted review evidence", () => {
     const t1 = reviewers.slice(0, BASE_WAVE_REVIEW_AGENTS.length);
     const t2 = reviewers.slice(BASE_WAVE_REVIEW_AGENTS.length);
     expect(t2).toHaveLength(BASE_WAVE_REVIEW_AGENTS.length);
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     for (const { authority } of t1) await submit(p, handle, authority, payload(handle, authority));
     expect(graph(p).tasks[0]!.accepted_review_authority?.run_id).toBe(handle.runId);
     const exhausted = t2[2]!.authority;
@@ -1240,7 +1240,7 @@ describe("Wave Gate restart carries accepted review evidence", () => {
   /** Accept the replacement's spec-check and its one reissued slot. */
   async function settleReplacement(p: ReturnType<typeof project>, next: RunDirHandle, restarted: Action): Promise<Action> {
     const [specCheck, reissued] = restarted.requests!;
-    await capture(next, specCheck!.authority, specPass);
+    await capture(next, specCheck!.authority, specCheckFooter());
     return submit(p, next, reissued!.authority, payload(next, reissued!.authority));
   }
 
@@ -1399,7 +1399,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     const { handle, action } = await start(p, "run.first");
     const [specCheck, ...reviewers] = action.requests!;
     expect(reviewers).toHaveLength(SIX.length * BASE_WAVE_REVIEW_AGENTS.length);
-    await capture(handle, specCheck!.authority, specPass);
+    await capture(handle, specCheck!.authority, specCheckFooter());
     for (const [index, { authority }] of reviewers.entries()) {
       const taskId = SIX[Math.floor(index / BASE_WAVE_REVIEW_AGENTS.length)]!;
       const first = index % BASE_WAVE_REVIEW_AGENTS.length === 0;
@@ -1476,7 +1476,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
 
     // Spec-check and T6's roster land; T1's carried advisory reaches this run's advisory decision.
     const [specCheck, ...t6] = action.requests!;
-    await capture(next, specCheck!.authority, specPass);
+    await capture(next, specCheck!.authority, specCheckFooter());
     for (const { authority } of t6) await capture(next, authority, payload(next, authority));
     const awaiting = await resume(p, next);
     expect(awaiting.kind, JSON.stringify(awaiting)).toBe("await-user");
@@ -1530,7 +1530,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
       .toBe(MISMATCH);
 
     const [specCheck] = action.requests!;
-    await capture(next, specCheck!.authority, specPass);
+    await capture(next, specCheck!.authority, specCheckFooter());
     await capture(next, comment!.authority, payload(next, comment!.authority));
     const awaiting = await resume(p, next);
     expect(awaiting.kind, JSON.stringify(awaiting)).toBe("await-user");
@@ -1562,7 +1562,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     expect(action.requests?.map(({ authority }) => authority.role)).toEqual(["spec-check-invoker", "code-reviewer", "comment-analyzer"]);
     const next = value(openRunDirectory(p.runsRoot, "run.second"));
     const [specCheck, ...t6] = action.requests!;
-    await capture(next, specCheck!.authority, specPass);
+    await capture(next, specCheck!.authority, specCheckFooter());
     for (const { authority } of t6) await capture(next, authority, payload(next, authority));
     const awaiting = await resume(p, next);
     expect(awaiting.kind, JSON.stringify(awaiting)).toBe("await-user");

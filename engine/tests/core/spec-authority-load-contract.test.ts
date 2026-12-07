@@ -3,6 +3,7 @@ import { join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { specCheckFooter } from "../fixtures/spec-check-footer";
 import { parseTaskGraph, StateManager } from "../../src/state-manager";
 import type { SpecParseError } from "../../src/core/parse-spec";
 import type { SettledFloor } from "../../src/core/requirement-coverage";
@@ -116,14 +117,7 @@ const FLOORS = [
   { label: "explicit legacy", stored: { kind: "legacy-settled", count: 1 }, expected: { kind: "legacy-settled", count: 1 } },
   { label: "unprojected", stored: UNPROJECTED, expected: UNPROJECTED },
 ];
-const transcript = (findings: readonly string[]) => parseSpecCheckOutput([
-  "SPEC_CHECK_WAVE: 1",
-  ...findings.map((finding) => `CRITICAL: ${finding}`),
-  `SPEC_CHECK_CRITICAL_COUNT: ${findings.length}`,
-  "SPEC_CHECK_HIGH_COUNT: 0",
-  "SPEC_CHECK_MEDIUM_COUNT: 0",
-  `SPEC_CHECK_VERDICT: ${findings.length === 0 ? "PASSED" : "BLOCKED"}`,
-].join("\n"));
+const transcript = (critical: readonly string[]) => parseSpecCheckOutput(specCheckFooter({ critical }));
 
 describe("floor identity and evidence causes survive public JSON reload", () => {
   it.each(FLOORS)("round-trips $label and preserves reconciliation policy", ({ stored, expected }) => {

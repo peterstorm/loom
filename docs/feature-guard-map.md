@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 699 src files / ~191.2k lines TS; `engine/tests/` holds 1084 TS files / ~298.1k lines (fixtures and helpers included), of which 938 test files are executed (914 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 702 src files / ~191.2k lines TS; `engine/tests/` holds 1092 TS files / ~298.3k lines (fixtures and helpers included), of which 943 test files are executed (919 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -700,7 +700,9 @@ security-hunter). Key mechanics:
   lock (`core/wave-review-carry.ts`, pure) and recorded in protected state.
 - **Advisory dispositions (ADR-0090, #224, Cause 4).** The operator's advisory decisions are
   recorded on the TaskGraph itself: `advisory_dispositions`, an append-only list written by
-  `helper orchestration disposition` (`core/advisory-disposition.ts`, `advisory-disposition-record.ts`),
+  `helper orchestration disposition` (`core/advisory-disposition-wire.ts` builds and parses the record,
+  `advisory-anchor.ts` computes its anchor, `advisory-disposition.ts` derives what it means,
+  `advisory-disposition-record.ts` appends it),
   the latest record per advisory being its standing decision. The record is a union on `decision`:
   `fixed` has neither anchor nor target, `deferred` has an anchor and an optional target Wave/Task,
   `dismissed` has an anchor and no target; every record carries a reason. The anchor is a sha256 over
@@ -1202,8 +1204,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **938 executed test files / ~298.1k lines** — 914 under `engine/tests/` (1084 TS files there
-  including fixtures and helpers; core 371 test files, handlers 209, pi 58,
+- **943 executed test files / ~298.3k lines** — 919 under `engine/tests/` (1092 TS files there
+  including fixtures and helpers; core 375 test files, handlers 209, pi 58,
   linter 47, orchestration 41, utils 35, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1491,7 +1493,8 @@ checkout; the a585eb27 run came from the docs worktree.
 
 ## Appendix A — `engine/src/core/` file-by-file (one-liners from source headers)
 
-advisory-disposition.ts / advisory-disposition-record.ts / advisory-disposition-shape.ts — advisory dispositions on the TaskGraph, anchored to reviewed bytes (ADR-0090) ·
+advisory-anchor.ts — the reviewed region an advisory Finding is decided over, and whether it still holds; the only mint of AnchorDigest (ADR-0131) ·
+advisory-disposition.ts / advisory-disposition-record.ts / advisory-disposition-shape.ts / advisory-disposition-wire.ts — advisory dispositions on the TaskGraph: what they mean, the append, the shape, and the one constructor and parser (ADR-0090, ADR-0131) ·
 affected-stop-check.ts — Affected-test stop check's pure core (I7, AD-10) ·
 affected-stop-check-types.ts — CT-2 types file: the surface of I7 ·
 agent-catalog-projections.ts — every agent set, phase map, classification ·
@@ -1522,6 +1525,7 @@ decompose-payload.ts — the agent-authored JSON populate-task-graph reads: exac
 defect-family-accounting.ts — pure defect-family accounting kernel ·
 digest.ts — SHA-256 over bytes as the branded ArtifactDigest ·
 dispatch-holds.ts — the one hold rule shared by status, registration, and the brief ·
+disposition-count.ts — a Review Run's dispositions_seen, the only mint of DispositionCount (ADR-0131) ·
 distill-pass-setting.ts — the operator's distill-pass switch (ADR-0068) ·
 distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·

@@ -14,7 +14,8 @@ import {
 } from "../../src/core/orchestration-completion";
 import { activeWaveGateFixture, graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { RUN_RETRO_SKIPPED } from "../fixtures/retro-record";
-import { advisoryDisposition, type AdvisoryDisposition, type AdvisoryDispositionInput } from "../../src/core/advisory-disposition";
+import { advisoryDisposition, type AdvisoryDispositionInput } from "../../src/core/advisory-disposition-wire";
+import type { AdvisoryDisposition } from "../../src/core/advisory-disposition-shape";
 import { findingFixture } from "../fixtures/finding";
 import type { Task, TaskGraph } from "../../src/types";
 import { value } from "../fixtures/parse-result";

@@ -61,6 +61,7 @@ import { isRecord } from "./plain-record";
 import { scopeCovers } from "./path-coverage";
 import { reviewerDraftV2Schema, reviewerPayloadV2Schema, parseWaveReviewerProtocolDescriptor } from "./reviewer-contract";
 import { acceptedSubjectDigest, parseSubjectDigest } from "./review-subject";
+import { parseDispositionCount } from "./disposition-count";
 import { narrowingOf, narrowsRoster, parseReviewNarrowing, parseRoles } from "./review-narrowing";
 import {
   parseCompletedLedgerEntry, parseHistoricalAssessment, parseStoredPriorAssessments, parseStoredPriorUnassessed, parseWireAssessment, settlePriorUnassessed,
@@ -978,8 +979,7 @@ export function reviewRunError(
   if (Object.hasOwn(run, "subject_digest") && (!current || parseSubjectDigest(run.subject_digest) === null)) {
     return `${label}.subject_digest must be a lowercase SHA-256 digest on a current review`;
   }
-  if (Object.hasOwn(run, "dispositions_seen") && (!current || typeof run.dispositions_seen !== "number" ||
-      !Number.isSafeInteger(run.dispositions_seen) || run.dispositions_seen < 1)) {
+  if (Object.hasOwn(run, "dispositions_seen") && (!current || parseDispositionCount(run.dispositions_seen) === null)) {
     return `${label}.dispositions_seen must be a positive integer on a current review`;
   }
   if (Object.hasOwn(run, "narrowing")) {

@@ -8,6 +8,7 @@ import { NEW_TEST_EVIDENCE_NOT_WRITTEN, type TaskGraph, type WaveSpecCheckDocume
 import { buildTaskLocalByteObservation, NO_ENGINE_SKELETONS, settleObservedImplementation } from "../../src/core/implementation-application";
 import { NO_CONTRACT_TASK_OBSERVATION, TRUSTED_LEDGER_ONLY_POLICY } from "../../src/core/proof-obligations";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
+import { specCheckFooter } from "../fixtures/spec-check-footer";
 import { parseTaskGraph } from "../../src/state-manager";
 import { resolveReviewFindings, reviewResolutionLog, type ReviewResolution } from "../../src/core/review-output";
 import { parseSpecCheckOutput } from "../../src/core/spec-check";
@@ -429,14 +430,9 @@ describe("reducePiSpecCheckResult", () => {
     const diagnostic = `spec-check evidence rejected: ${problem}; protected state unchanged`;
     return outcome([`loom(pi): ${diagnostic}`], [diagnostic]);
   };
-  const report = (critical: number) => parseSpecCheckOutput([
-    "SPEC_CHECK_WAVE: 1",
-    ...(critical > 0 ? ["CRITICAL: requirement R1 is unimplemented"] : []),
-    `SPEC_CHECK_CRITICAL_COUNT: ${critical}`,
-    "SPEC_CHECK_HIGH_COUNT: 0",
-    "SPEC_CHECK_MEDIUM_COUNT: 0",
-    `SPEC_CHECK_VERDICT: ${critical > 0 ? "BLOCKED" : "PASSED"}`,
-  ].join("\n"));
+  const report = (critical: number) => parseSpecCheckOutput(specCheckFooter({
+    critical: Array.from({ length: critical }, (_, at) => `requirement R${at + 1} is unimplemented`),
+  }));
 
   it.each<readonly [string, Parameters<typeof reducePiSpecCheckResult>[1], WaveSpecCheckDocumentsAuthority, string]>([
     ["no reserved authority", null, DOCUMENTS, "spec-check result has no exact reserved Wave slot/attempt authority"],

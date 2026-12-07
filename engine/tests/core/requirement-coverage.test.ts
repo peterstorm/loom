@@ -23,6 +23,7 @@ import {
 } from "../../src/core/requirement-coverage";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../src/core/spec-check";
 import { parseArtifactDigest } from "../../src/core/orchestration-contract";
+import { specCheckFooter } from "../fixtures/spec-check-footer";
 
 const RUN_AT = "2026-09-06T00:00:00.000Z";
 /** A spec-check footer reporting either anonymous or exact CRITICAL findings. */
@@ -30,14 +31,7 @@ const report = (critical: number | readonly string[]) => {
   const findings = typeof critical === "number"
     ? Array.from({ length: critical }, (_, at) => `finding ${at + 1}`)
     : [...critical];
-  return parseSpecCheckOutput([
-    "SPEC_CHECK_WAVE: 1",
-    ...findings.map((finding) => `CRITICAL: ${finding}`),
-    `SPEC_CHECK_CRITICAL_COUNT: ${findings.length}`,
-    "SPEC_CHECK_HIGH_COUNT: 0",
-    "SPEC_CHECK_MEDIUM_COUNT: 0",
-    `SPEC_CHECK_VERDICT: ${findings.length === 0 ? "PASSED" : "BLOCKED"}`,
-  ].join("\n"));
+  return parseSpecCheckOutput(specCheckFooter({ critical: findings }));
 };
 
 const specSource = `# Feature: Coverage

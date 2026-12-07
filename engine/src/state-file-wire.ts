@@ -138,7 +138,7 @@ import {
 } from "./core/wave-plan-edit";
 import { retroRecordEntry, retroScopeKnown } from "./core/retro-record";
 import { parsePhaseArtifactRelocation } from "./core/phase-artifact-relocation";
-import { parseAdvisoryDispositions } from "./core/advisory-disposition";
+import { parseAdvisoryDispositions } from "./core/advisory-disposition-wire";
 import { dependencyCycles } from "./core/task-dependencies";
 import {
   amendmentHistoryError,

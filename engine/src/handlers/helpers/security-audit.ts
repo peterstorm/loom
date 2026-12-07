@@ -98,8 +98,8 @@ import {
   recordUnitResult,
   runStatusOf,
   summarizeCoverage,
-  unattributedDeferrals,
   type CoverageLedger,
+  type UnattributedDeferrals,
   type UnitResult,
 } from "../../core/security-coverage";
 import { fileCandidates, parseSecurityFindings, type Absorption, type SecurityFinding } from "../../core/security-findings";
@@ -492,7 +492,7 @@ function runStart(store: Store, args: readonly string[], stdin: string): DomainR
   const revision = readSourceRevision(repo, flags.value["--source"] ?? null);
   if (!revision.ok) return revision;
 
-  const started = startMetadata({
+  const derived = startMetadata({
     directoryName: basename(store.out),
     repo,
     runId: flags.value["--run-id"] ?? null,
@@ -500,6 +500,8 @@ function runStart(store: Store, args: readonly string[], stdin: string): DomainR
     budget,
     sourceRef: revision.value,
   }, payload, ledger);
+  if (!derived.ok) return failure(unattributedRefusal("start", derived.error));
+  const started = derived.value;
   const selfCheck = parseSecurityRunMetadata(started.metadata);
   if (!selfCheck.ok) return failure(`run metadata is malformed —\n${describeAuditRefusal(selfCheck.error)}`);
 
@@ -946,14 +948,14 @@ async function runFindings(store: Store, args: readonly string[]): Promise<Domai
  * ADR-0131) leaves the run without a reason, and none is inferred: publish
  * refuses, naming each such unit and how to record its cause.
  */
-function unattributedRefusal(ledger: CoverageLedger): string | null {
-  const unattributed = unattributedDeferrals(ledger);
-  if (unattributed.length === 0) return null;
+function unattributedRefusal(command: "start" | "publish", { coverageIds }: UnattributedDeferrals): string {
+  const remedy = command === "publish"
+    ? "Record each one's cause with `security-audit defer --unit <id> --cause <token> --reason <text>`"
+    : "Seed each one with its cause among its `unresolved` facts";
   return [
-    `publish refused: ${unattributed.length} deferred unit(s) name no cause, so the run has no incomplete reason:`,
-    ...unattributed.map((unit) => `  - ${unit}`),
-    "Record each one's cause with `security-audit defer --unit <id> --cause <token> --reason <text>`; " +
-      `the tokens are ${SECURITY_INCOMPLETE_REASONS.join(", ")}.`,
+    `${command} refused: ${coverageIds.length} deferred unit(s) name no cause, so the run has no incomplete reason:`,
+    ...coverageIds.map((unit) => `  - ${unit}`),
+    `${remedy}; the tokens are ${SECURITY_INCOMPLETE_REASONS.join(", ")}.`,
   ].join("\n");
 }
 
@@ -971,10 +973,9 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   // One derivation from the ledger, and no invented reason: `runStatusOf` owns
   // both fields (`start` and `status` read the same function).
   const { run, ledger } = snapshot.value;
-  const unattributed = unattributedRefusal(ledger);
-  if (unattributed !== null) return failure(unattributed);
   const status = runStatusOf(ledger);
-  const metadata: SecurityRunMetadata = { ...run, ...status, published: true };
+  if (!status.ok) return failure(unattributedRefusal("publish", status.error));
+  const metadata: SecurityRunMetadata = { ...run, ...status.value, published: true };
   // Parse what we are about to write. Every reader parses these records, so a
   // publish that wrote bytes its own reader refuses would report success a step
   // before the failure.
@@ -986,7 +987,7 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   // rather than published with the handoff reduced to an error sentence.
   const publication = derivePublication({ metadata, ledger, findings: records.value, locator: store.out, commands: LOOM_COMMANDS });
   if (!publication.ok) return failure(`publish refused: the run's disposition cannot be derived — ${publication.error.message}`);
-  const complete = status.runStatus === "complete";
+  const complete = status.value.runStatus === "complete";
   // Commit order: prose, then records, then `run.json` LAST. The `published`
   // flag is the commit point, so a write that fails part-way leaves the run
   // visibly unpublished rather than half-published.
@@ -1001,7 +1002,7 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   return success([
     `published ${records.value.length} record(s) to ${store.out}`,
     `confirmed ${confirmed}; needs_validation ${leads}`,
-    `coverage ${complete ? "complete" : `incomplete (${status.incompleteReason})`}`,
+    `coverage ${complete ? "complete" : `incomplete (${status.value.incompleteReason})`}`,
     ...(complete ? [] : ["", "An incomplete run reports its gaps; it never claims coverage it did not reach."]),
   ].join("\n"));
 }
@@ -1092,7 +1093,10 @@ async function verificationStatus(snapshot: AuditSnapshot): Promise<DomainResult
 function statusDocument(snapshot: AuditSnapshot, adjudicated: Adjudicated, verification: VerificationStatus) {
   const { run, ledger } = snapshot;
   const summary = summarizeCoverage(ledger);
-  const status = runStatusOf(ledger);
+  // A deferral that names no cause leaves no status to record; `status` reports the
+  // run incomplete with no reason, as it stands until `defer` records each cause.
+  const derived = runStatusOf(ledger);
+  const status = derived.ok ? derived.value : { runStatus: "incomplete" as const, incompleteReason: null };
   const count = (verdict: SecurityFinding["verdict"]): number =>
     adjudicated.findings.filter((finding) => finding.verdict === verdict).length;
   return {

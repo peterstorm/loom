@@ -12,6 +12,7 @@
 
 import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { failure } from "../../src/core/orchestration-contract/identity";
 import { parseSecurityAuditStart, startMetadata } from "../../src/core/security-audit-start";
 import { parseCoverageSeeds } from "../../src/core/security-coverage";
 import { parseSecurityRunMetadata, type CommitId } from "../../src/core/security-audit-contract";
@@ -139,7 +140,7 @@ describe("startMetadata", () => {
 
   it("derives a run the metadata schema accepts, with the default id, the seeds' paths and the payload's scope", () => {
     const payload = ok(parseSecurityAuditStart({ units: [], scope: { kind: "diff", baseRef: "b".repeat(40), headRef: "c".repeat(64) } }));
-    const { metadata } = startMetadata(facts, payload, ledger);
+    const { metadata } = ok(startMetadata(facts, payload, ledger));
     expect(parseSecurityRunMetadata(metadata).ok).toBe(true);
     expect(metadata.runId).toBe(`audit-dir-${"a".repeat(12)}`);
     expect(metadata.scope).toEqual({ paths: ["src/api/login.ts"], kind: "diff", baseRef: "b".repeat(40), headRef: "c".repeat(64) });
@@ -149,9 +150,18 @@ describe("startMetadata", () => {
 
   it("keeps the caller's run id and caps lenses at the profile", () => {
     const payload = ok(parseSecurityAuditStart({ units: [], signals: { servesHttp: true, drivesModelsOrTools: true, isolatesTenants: true, hasReleasePipelines: true } }));
-    const { metadata, selection } = startMetadata({ ...facts, runId: "chosen", profile: "quick" }, payload, ledger);
+    const { metadata, selection } = ok(startMetadata({ ...facts, runId: "chosen", profile: "quick" }, payload, ledger));
     expect(metadata.runId).toBe("chosen");
     expect(selection.included).toHaveLength(2);
     expect(metadata.selectedCompanions).toEqual(selection.included.map((entry) => entry.lens));
+  });
+
+  it("records a seed of disclosed gaps as incomplete with its cause, and refuses one whose gap names none (ADR-0131)", () => {
+    const payload = ok(parseSecurityAuditStart({ units: [] }));
+    const gaps = (unresolved: readonly string[]) => ok(parseCoverageSeeds([aSeed({ status: "deferred", unresolved: [...unresolved] })]));
+    const caused = gaps(["validation_budget_exhausted", "the fixture service is down"]);
+    expect(ok(startMetadata(facts, payload, caused)).metadata).toMatchObject({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" });
+    const uncaused = gaps(["the fixture service is down"]);
+    expect(startMetadata(facts, payload, uncaused)).toEqual(failure({ kind: "unattributed-deferrals", coverageIds: [uncaused[0]!.coverage_id] }));
   });
 });

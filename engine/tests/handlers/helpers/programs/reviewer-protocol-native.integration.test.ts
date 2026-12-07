@@ -19,6 +19,7 @@ import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestra
 import { parseNewTestEvidence } from "../../../../src/types";
 import { disposeFixturePiSessions, fixturePiEnvironment, withFixturePiSession as inDirectory } from "../../../fixtures/pi-session";
 import { value } from "../../../fixtures/parse-result";
+import { specCheckFooter } from "../../../fixtures/spec-check-footer";
 import { issuedWaveReviewerPayload } from "../../../fixtures/wave-reviewer-payload";
 
 const packageRoot = fileURLToPath(new URL("../../../../../", import.meta.url));
@@ -287,7 +288,7 @@ describe("current Wave native capture settles only through the registered facade
     const { root, statePath, handle, initial } = await waveFixture();
     expect(initial.requests).toHaveLength(6);
     const spec = initial.requests![0]!.authority;
-    value(await handle.captureTranscript(spec, [...Buffer.from("SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\n")]));
+    value(await handle.captureTranscript(spec, [...Buffer.from(specCheckFooter())]));
     const before = readFileSync(statePath);
     for (const { authority } of initial.requests!.slice(1)) {
       const raw = wavePayload(handle, authority);
@@ -322,7 +323,7 @@ describe("current Wave native capture settles only through the registered facade
     "$harness $failure terminalizes only the second native attempt", async ({ harness, failure }) => {
       const { root, handle, initial } = await waveFixture();
       const spec = initial.requests![0]!.authority;
-      value(await handle.captureTranscript(spec, [...Buffer.from("SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\n")]));
+      value(await handle.captureTranscript(spec, [...Buffer.from(specCheckFooter())]));
       for (const { authority } of initial.requests!.slice(2)) await captureNativeReview(root, handle, authority, harness, [wavePayload(handle, authority)]);
       let request = initial.requests![1]!.authority;
       for (const attempt of [1, 2]) {

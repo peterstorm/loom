@@ -12,15 +12,9 @@
  */
 
 import { match } from "ts-pattern";
-import {
-  AFTER_RUN_TARGET,
-  governingDisposition,
-  inboundDeferrals,
-  standingDispositions,
-  taskAdvisories,
-  type AdvisoryDisposition,
-  type OwnAdvisory,
-} from "./advisory-disposition";
+import { governingDisposition, inboundDeferrals, standingDispositions, taskAdvisories, type OwnAdvisory } from "./advisory-disposition";
+import { AFTER_RUN_TARGET } from "./advisory-disposition-wire";
+import type { AdvisoryDisposition } from "./advisory-disposition-shape";
 import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
 import type { Task, TaskGraph } from "../types";
 

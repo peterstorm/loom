@@ -273,6 +273,25 @@ const unitCellShape = {
 
 const unitVariant = <const Shape extends z.ZodRawShape>(state: Shape) => z.strictObject({ ...unitCellShape, ...state });
 
+const deferredState = { ...unhunted("deferred"), unresolved: unresolvedFacts("deferred") };
+
+/**
+ * A deferred unit, in one of two variants on `deferral_cause` (ADR-0131): one
+ * that names the closed incomplete-reason token that stopped it (every
+ * deferral `defer` records), and one that names none (a ledger written before
+ * causes were typed, or a unit seeded `deferred` with prose only). The second
+ * keeps its exact bytes; `runStatusOf` reads its cause from a token among its
+ * reasons, or reports it unattributed.
+ */
+const deferredUnitSchema = z.discriminatedUnion(
+  "deferral_cause",
+  [
+    unitVariant({ ...deferredState, deferral_cause: z.enum(SECURITY_INCOMPLETE_REASONS) }),
+    unitVariant({ ...deferredState, deferral_cause: z.undefined().optional() }),
+  ],
+  { error: () => `expected one of ${SECURITY_INCOMPLETE_REASONS.join(", ")}` },
+);
+
 /**
  * One coverage unit. A union on `status`: each status names exactly which
  * owner and evidence it holds (`planned` holds nothing, `deferred` holds the
@@ -286,13 +305,7 @@ const coverageUnitSchema = z
       unitVariant({ ...unhunted("planned"), unresolved: keptEmpty("planned") }),
       unitVariant({ ...unhunted("not_applicable"), unresolved: unresolvedFacts("not_applicable") }),
       unitVariant({ ...unhunted("out_of_scope"), unresolved: unresolvedFacts("out_of_scope") }),
-      unitVariant({
-        ...unhunted("deferred"),
-        unresolved: unresolvedFacts("deferred"),
-        // Which closed incomplete-reason token stopped this unit (ADR-0131).
-        // Optional only for ledgers written before causes were typed.
-        deferral_cause: z.enum(SECURITY_INCOMPLETE_REASONS, expecting(`expected one of ${SECURITY_INCOMPLETE_REASONS.join(", ")}`)).optional(),
-      }),
+      deferredUnitSchema,
       unitVariant({
         status: z.literal("in_progress"),
         agent_id: owner("in_progress"),
@@ -319,6 +332,7 @@ export type CoverageUnit = z.output<typeof coverageUnitSchema>;
 /** A unit a hunt settled: the three terminal dispositions. */
 type SettledUnit = Extract<CoverageUnit, Readonly<{ status: TerminalDisposition }>>;
 type PlannedUnit = Extract<CoverageUnit, Readonly<{ status: "planned" }>>;
+type DeferredUnit = Extract<CoverageUnit, Readonly<{ status: "deferred" }>>;
 
 const isSettledUnit = (unit: CoverageUnit): unit is SettledUnit => isOneOf(TERMINAL_DISPOSITIONS, unit.status);
 
@@ -1151,8 +1165,7 @@ export function deferUnit(
   const unit = ledger.find((candidate) => candidate.coverage_id === coverageId);
   if (unit === undefined) return failure({ kind: "unknown-coverage-id" as const, coverageId });
   if (unit.status === "deferred" && deferralCauseOf(unit) === null) {
-    const { deferral_cause: _absent, ...uncaused } = unit;
-    const recaused = asDeferred(ledger, { ...uncaused, status: "planned", unresolved: [] }, deferral);
+    const recaused = asDeferred(ledger, { ...unit, status: "planned", unresolved: [] }, deferral);
     return recaused.ok ? success(replaceUnit(ledger, recaused.value)) : failure(invalid(recaused.error));
   }
   if (unit.status !== "planned") return failure({ kind: "unit-not-planned" as const, coverageId, status: unit.status });
@@ -1193,29 +1206,25 @@ export function summarizeCoverage(ledger: CoverageLedger): CoverageSummary {
   };
 }
 
-/** The profile of a run, derived from its ledger in ONE place. `start` and
- *  `publish` both ask this question, and answering it twice produced two
- *  predicates that disagreed about the same ledger. */
-export type RunStatusProjection = Readonly<{
-  runStatus: "in_progress" | "complete" | "incomplete";
-  incompleteReason: SecurityIncompleteReason | null;
-}>;
+/** The status of a run, derived from its ledger in ONE place, in the fields
+ *  `run.json` records. `start`, `status` and `publish` all ask this question,
+ *  and answering it twice produced two predicates that disagreed about the
+ *  same ledger. An incomplete run always names its reason. */
+export type RunStatus =
+  | Readonly<{ runStatus: "in_progress" | "complete"; incompleteReason: null }>
+  | Readonly<{ runStatus: "incomplete"; incompleteReason: SecurityIncompleteReason }>;
 
-/** The cause a deferred unit recorded: its typed `deferral_cause`, or, on a
- *  ledger written before causes were typed, the first upstream token among
- *  its reasons. Null when it recorded neither. */
-const deferralCauseOf = (unit: CoverageUnit): SecurityIncompleteReason | null => {
-  if (unit.status !== "deferred") return null;
-  return unit.deferral_cause ??
+/** Settled coverage whose deferred units do not all name a cause, so the run
+ *  has no incomplete reason (ADR-0131): the units, in ledger order. */
+export type UnattributedDeferrals = Readonly<{ kind: "unattributed-deferrals"; coverageIds: readonly [string, ...string[]] }>;
+
+/** The cause a deferred unit recorded: its typed `deferral_cause`, or, on an
+ *  uncaused unit, the first upstream token among its reasons. Null when it
+ *  recorded neither. */
+const deferralCauseOf = (unit: DeferredUnit): SecurityIncompleteReason | null =>
+  unit.deferral_cause ??
     unit.unresolved.find((reason): reason is SecurityIncompleteReason => isOneOf(SECURITY_INCOMPLETE_REASONS, reason)) ??
     null;
-};
-
-/** The deferred units that name no cause (ADR-0131): only a ledger written
- *  before causes were typed can hold one. `publish` refuses while any exists. */
-export function unattributedDeferrals(ledger: CoverageLedger): readonly string[] {
-  return ledger.filter((unit) => unit.status === "deferred" && deferralCauseOf(unit) === null).map((unit) => unit.coverage_id);
-}
 
 /**
  * A run is `in_progress` while any unit awaits a hunt, is being hunted, or
@@ -1225,20 +1234,18 @@ export function unattributedDeferrals(ledger: CoverageLedger): readonly string[]
  *
  * An incomplete run's reason is the cause its first deferred unit recorded, in
  * ledger order (ADR-0131). Nothing is inferred: while any deferred unit names
- * no cause (`unattributedDeferrals`), the reason is null and `publish`
- * refuses, naming those units.
+ * no cause, there is no status to record, and the refusal names those units.
  */
-export function runStatusOf(ledger: CoverageLedger): RunStatusProjection {
-  if (!coverageSettled(ledger)) return { runStatus: "in_progress", incompleteReason: null };
-  if (coverageComplete(ledger)) return { runStatus: "complete", incompleteReason: null };
-  let first: SecurityIncompleteReason | null = null;
-  for (const unit of ledger) {
-    if (unit.status !== "deferred") continue;
-    const cause = deferralCauseOf(unit);
-    if (cause === null) return { runStatus: "incomplete", incompleteReason: null };
-    first ??= cause;
-  }
-  return { runStatus: "incomplete", incompleteReason: first };
+export function runStatusOf(ledger: CoverageLedger): DomainResult<RunStatus, UnattributedDeferrals> {
+  if (!coverageSettled(ledger)) return success({ runStatus: "in_progress", incompleteReason: null });
+  const deferred = ledger.filter((unit): unit is DeferredUnit => unit.status === "deferred");
+  const [unattributed, ...more] = deferred.filter((unit) => deferralCauseOf(unit) === null).map((unit) => unit.coverage_id);
+  if (unattributed !== undefined) return failure({ kind: "unattributed-deferrals", coverageIds: [unattributed, ...more] });
+  // Settled coverage that holds no disclosed gap is complete (`coverageComplete`).
+  const reason = deferred.map(deferralCauseOf).find((cause): cause is SecurityIncompleteReason => cause !== null);
+  return reason === undefined
+    ? success({ runStatus: "complete", incompleteReason: null })
+    : success({ runStatus: "incomplete", incompleteReason: reason });
 }
 
 /** A run may claim COMPLETE coverage only when every unit is `settled` — not

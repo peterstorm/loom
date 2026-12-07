@@ -14,7 +14,7 @@
 
 import { z } from "zod/v4";
 import { compareStrings } from "./ordering";
-import { failure, type DomainResult } from "./orchestration-contract/identity";
+import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import {
   SECURITY_PROFILE_LENSES,
   commitIdSchema,
@@ -26,7 +26,7 @@ import {
   type SecurityRunMetadata,
   type WireViolation,
 } from "./security-audit-contract";
-import { runStatusOf, type CoverageLedger } from "./security-coverage";
+import { runStatusOf, type CoverageLedger, type UnattributedDeferrals } from "./security-coverage";
 import {
   NO_STACK_SIGNALS,
   STACK_SIGNAL_NAMES,
@@ -164,16 +164,19 @@ export type RunStartFacts = Readonly<{
  * pure step, so the shell's job is only: read the payload, write files. The
  * scope's paths are the seeds' starting paths, the lens cap is the profile's,
  * and the run's status comes from `runStatusOf` — the same derivation `publish`
- * and `status` read.
+ * and `status` read. A seed whose every unit is settled or deferred, with a
+ * deferral that names no cause, has no status to record and is refused.
  */
 export function startMetadata(
   facts: RunStartFacts,
   payload: SecurityAuditStart,
   ledger: CoverageLedger,
-): Readonly<{ metadata: SecurityRunMetadata; selection: LensSelection }> {
+): DomainResult<Readonly<{ metadata: SecurityRunMetadata; selection: LensSelection }>, UnattributedDeferrals> {
+  const status = runStatusOf(ledger);
+  if (!status.ok) return status;
   const scopePaths = [...new Set(ledger.flatMap((unit) => unit.starting_paths))].sort(compareStrings);
   const selection = selectSecurityLenses(payload.signals, { maxLenses: SECURITY_PROFILE_LENSES[facts.profile] });
-  return {
+  return success({
     selection,
     metadata: {
       schemaVersion: 1,
@@ -188,8 +191,8 @@ export function startMetadata(
       executionPolicy: "sandboxed-source-and-local-only",
       selectedCompanions: selection.included.map((entry) => entry.lens),
       priorRuns: [],
-      ...runStatusOf(ledger),
+      ...status.value,
       published: false,
     },
-  };
+  });
 }

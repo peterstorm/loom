@@ -47,6 +47,7 @@ import {
 import { preI6DefaultVerificationManifest } from "../src/core/verification-manifest";
 import { NATIVE_LEGACY_SCOPE_FILES, startNativeLegacyReview } from "./fixtures/standalone-native-history";
 import { committedRepository } from "./fixtures/git-repository";
+import { specCheckFooter } from "./fixtures/spec-check-footer";
 import { piGrantRosterLine } from "./fixtures/graph-agents";
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
@@ -5518,7 +5519,7 @@ describe("Pi extension review tool_result integration", () => {
             task: "spec check",
             exitCode: 0,
             stopReason: "aborted",
-            messages: [{ role: "assistant", content: [{ type: "text", text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED" }] }],
+            messages: [{ role: "assistant", content: [{ type: "text", text: specCheckFooter() }] }],
           },
         ],
       },
@@ -6550,7 +6551,7 @@ describe("Pi extension review tool_result integration", () => {
               role: "assistant",
               content: [{
                 type: "text",
-                text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
+                text: specCheckFooter(),
               }],
             }],
           }],

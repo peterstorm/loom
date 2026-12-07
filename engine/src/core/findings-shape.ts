@@ -224,6 +224,7 @@ type ReviewRunWorkspaceAuthority =
 
 declare const SUBJECT_DIGEST: unique symbol;
 declare const SEALED_SUBJECT_DIGEST: unique symbol;
+declare const DISPOSITION_COUNT: unique symbol;
 
 /**
  * The Subject Digest of what one Task's Wave reviewer packets present, except
@@ -238,6 +239,13 @@ export type SubjectDigest = string & { readonly [SUBJECT_DIGEST]: true };
  * never interchangeable with the raw digest a Review Run records.
  */
 export type SealedSubjectDigest = string & { readonly [SEALED_SUBJECT_DIGEST]: true };
+
+/**
+ * How many `advisory_dispositions` records a Review Run's packets were rendered
+ * over (ADR-0131): a positive count. Minted only by `dispositionCountOf` and
+ * read back only through `parseDispositionCount` (core/disposition-count).
+ */
+export type DispositionCount = number & { readonly [DISPOSITION_COUNT]: true };
 
 /**
  * The change classes that narrow a re-review's roster (ADR-0094): a change of
@@ -287,7 +295,7 @@ export type CurrentReviewRun = Readonly<ReviewRunBase & Extract<ReviewRunWorkspa
    * over exactly those, so a decision recorded while the run collects cannot
    * change a packet already issued. Absent when there were none.
    */
-  dispositions_seen?: number;
+  dispositions_seen?: DispositionCount;
   /**
    * How this run's roster (`expected_agents`) was narrowed from the derived
    * one (ADR-0094). Absent on a run issued its whole derived roster.

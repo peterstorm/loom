@@ -3,7 +3,8 @@
  * ADR-0131): how a suite builds a version 1 record without casting its wire
  * shape to the typed one.
  */
-import { parseAdvisoryDispositions, type AdvisoryDisposition } from "../../src/core/advisory-disposition";
+import { parseAdvisoryDispositions } from "../../src/core/advisory-disposition-wire";
+import type { AdvisoryDisposition } from "../../src/core/advisory-disposition-shape";
 import { value } from "./parse-result";
 
 export function storedDisposition(raw: object): AdvisoryDisposition {

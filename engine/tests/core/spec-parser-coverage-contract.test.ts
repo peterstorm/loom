@@ -8,6 +8,7 @@ import {
 } from "../../src/core/requirement-coverage";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../src/core/spec-check";
 import { projectSpecBytes } from "../../src/orchestration/spec-index-observation";
+import { specCheckFooter } from "../fixtures/spec-check-footer";
 
 const canonicalSpec = [
   "## User Scenarios",
@@ -38,13 +39,7 @@ const tasks: readonly CoverageTask[] = [{
   anchorHashes: new Map(),
 }];
 const path = "spec.md";
-const zeroCriticalReport = parseSpecCheckOutput([
-  "SPEC_CHECK_WAVE: 1",
-  "SPEC_CHECK_CRITICAL_COUNT: 0",
-  "SPEC_CHECK_HIGH_COUNT: 0",
-  "SPEC_CHECK_MEDIUM_COUNT: 0",
-  "SPEC_CHECK_VERDICT: PASSED",
-].join("\n"));
+const zeroCriticalReport = parseSpecCheckOutput(specCheckFooter());
 
 const matrix = (["FR", "AS", "OOS"] as const).flatMap((family) => ([
   { indentation: "two spaces", indent: "  " },

@@ -7,7 +7,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dispositionAnchor } from "../../../src/core/advisory-disposition";
+import { dispositionAnchor } from "../../../src/core/advisory-anchor";
 import { reviewedWorkspaceObservation } from "../../../src/core/reviewed-workspace";
 import { taskReviewScope } from "../../../src/core/wave-review-authority";
 import { newWaveGate } from "../../../src/core/wave-gate-model";

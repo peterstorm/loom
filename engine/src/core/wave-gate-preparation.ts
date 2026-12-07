@@ -161,9 +161,9 @@ function advisoryArtifactBody(advisory: WaveAdvisory): unknown {
       deferredTo: inbound.targetTaskId,
       deferredInWave: inbound.deferral.wave,
       reason: inbound.deferral.reason,
-      ...(inbound.subject.kind === "finding"
-        ? { taskId: inbound.subject.taskId, finding: inbound.subject.finding }
-        : { specCheckHigh: inbound.subject.claim }),
+      ...(inbound.kind === "finding"
+        ? { taskId: inbound.deferral.advisory.taskId, finding: inbound.finding }
+        : { specCheckHigh: inbound.deferral.advisory.claim }),
     }))
     .with({ subject: { kind: "spec-check-high" } }, ({ ref }) => ({ specCheckHigh: ref.claim }))
     .exhaustive();

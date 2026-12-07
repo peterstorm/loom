@@ -74,19 +74,13 @@ import {
   type TaskFixtureInput,
 } from "../../fixtures/task-lifecycle";
 import { issuedDescriptorWavePayload } from "../../fixtures/wave-reviewer-payload";
+import { specCheckFooter } from "../../fixtures/spec-check-footer";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 
 const ENGINE = fileURLToPath(new URL("../../../", import.meta.url));
 const PACKAGE_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const CURRENT_RUNTIME = captureLoomRuntimeIdentity(PACKAGE_ROOT);
 const CLI = join(ENGINE, "src", "cli.ts");
-const PASSING_SPEC_CHECK_FOOTER = [
-  "SPEC_CHECK_WAVE: 1",
-  "SPEC_CHECK_CRITICAL_COUNT: 0",
-  "SPEC_CHECK_HIGH_COUNT: 0",
-  "SPEC_CHECK_MEDIUM_COUNT: 0",
-  "SPEC_CHECK_VERDICT: PASSED",
-].join("\n");
 const cleanup: string[] = [];
 
 function currentStandaloneCritical(file: string, claim: string): string {
@@ -853,7 +847,7 @@ describe("orchestration CLI", () => {
     const graph = JSON.parse(readFileSync(statePath, "utf8")) as TaskGraph;
     for (const { authority } of action.requests) {
       const run = graph.tasks[0]!.review_run!;
-      const raw = authority.role === "spec-check-invoker" ? PASSING_SPEC_CHECK_FOOTER
+      const raw = authority.role === "spec-check-invoker" ? specCheckFooter()
         : currentWavePayload(run, [], run.prior_finding_ids.map((finding_id) => ({
           finding_id, verdict: "still_present", reason: "Scripted fixture prior remains present",
         })));
@@ -1843,7 +1837,7 @@ describe("orchestration CLI", () => {
     const staleSubmission = (await runCli([
       "submit", "--runs-root", runsRoot, "--run", runDir,
       "--request", staleSpec.requestId, "--slot", staleSpec.slotId, "--attempt", "1",
-    ], PASSING_SPEC_CHECK_FOOTER, root));
+    ], specCheckFooter(), root));
     expect(staleSubmission.status).not.toBe(0);
     expect(staleSubmission.stderr).toContain("does not belong to the exact current review epoch");
     expect((JSON.parse(readFileSync(statePath, "utf8")) as { spec_check?: unknown }).spec_check).toBeUndefined();
@@ -2020,7 +2014,7 @@ describe("orchestration CLI", () => {
     const afterSpec = (await runCli([
       "submit", "--runs-root", runsRoot, "--run", runDir,
       "--request", specAuthority.requestId, "--slot", specAuthority.slotId, "--attempt", "2",
-    ], PASSING_SPEC_CHECK_FOOTER, root));
+    ], specCheckFooter(), root));
     expect(afterSpec.status, afterSpec.stderr).toBe(0);
     const freshPanel = JSON.parse(afterSpec.stdout) as { kind: string; requests: readonly { authority: AgentRequestAuthority }[] };
     expect(freshPanel.kind, afterSpec.stdout).toBe("spawn-batch");
@@ -2225,7 +2219,7 @@ describe("orchestration CLI", () => {
     const afterSpec = (await runCli([
       "submit", "--runs-root", runsRoot, "--run", runDir,
       "--request", retryAuthority.requestId, "--slot", retryAuthority.slotId, "--attempt", "2",
-    ], PASSING_SPEC_CHECK_FOOTER, root));
+    ], specCheckFooter(), root));
     expect(afterSpec.status, afterSpec.stderr).toBe(0);
     expect(afterSpec.stdout).not.toContain("could not be reconciled");
     const finalAction = JSON.parse(afterSpec.stdout) as { kind: string };
@@ -2261,7 +2255,7 @@ describe("orchestration CLI", () => {
       expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from("captured but not accepted")])).ok).toBe(true);
     }
     expect((await captureReviewedTranscript(opened.value, specCheck, [...Buffer.from(
-      "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: BLOCKED")])).ok).toBe(true);
+      specCheckFooter({ verdict: "BLOCKED" }))])).ok).toBe(true);
     // The reviewer attempt-2 derivation reads every attempt-1 context before
     // the spec retry derivation does — remove them ALL so whichever scan hits
     // the gap first must degrade to a verdict, not throw out of the facade.
@@ -2349,7 +2343,7 @@ describe("orchestration CLI", () => {
     const specCheck = initial.requests
       .find(({ authority }) => authority.role === "spec-check-invoker" && authority.attempt === 1)!.authority;
     expect((await captureReviewedTranscript(opened.value, specCheck, [...Buffer.from(
-      PASSING_SPEC_CHECK_FOOTER)])).ok).toBe(true);
+      specCheckFooter())])).ok).toBe(true);
 
     const firstResume = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
     expect(firstResume.status, firstResume.stderr).toBe(0);
@@ -2401,7 +2395,7 @@ describe("orchestration CLI", () => {
     });
     for (const { authority } of initial.requests.filter(({ authority }) => authority.requestId !== rejected.requestId)) {
       const task = authority.role === "spec-check-invoker"
-        ? PASSING_SPEC_CHECK_FOOTER
+        ? specCheckFooter()
         : (() => {
             const graph = JSON.parse(readFileSync(statePath, "utf8")) as { tasks: readonly { review_run?: { generation: number; packet_id: string } }[] };
             const run = graph.tasks[0]!.review_run!;
@@ -4262,7 +4256,7 @@ describe("orchestration CLI", () => {
       if (!requests.ok) throw new Error(requests.error.message);
       const protectedGraph = JSON.parse(readFileSync(statePath, "utf8")) as TaskGraph;
       for (const authority of requests.value) {
-        const raw = authority.role === "spec-check-invoker" ? PASSING_SPEC_CHECK_FOOTER
+        const raw = authority.role === "spec-check-invoker" ? specCheckFooter()
           : currentWavePayload(protectedGraph.tasks[0]!.review_run!, authority.role === "comment-analyzer" ? [{
             severity: "advisory", file: "src/x.ts", line: 1, claim: "prefer the façade-owned lifecycle request",
             reason: "Scripted nonblocking fixture improvement",

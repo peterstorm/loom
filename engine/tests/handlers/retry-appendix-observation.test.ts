@@ -17,6 +17,7 @@ import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { value } from "../fixtures/parse-result";
+import { specCheckFooter } from "../fixtures/spec-check-footer";
 import { createRunDirectory, openRegisteredRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { appendixText } from "../../src/core/issued-request-task";
 import type { IssuedSpawnEmissionRoute } from "../../src/core/issued-emission-capability";
@@ -53,7 +54,7 @@ const digest = (seed: string): string => createHash("sha256").update(seed).diges
 /** The captured attempt-1 spec-check output that produced the rejection. */
 const REJECTED_TRANSCRIPT = "no footer here at all";
 /** A different defect, so a re-derivation disagrees with the record above. */
-const OTHER_TRANSCRIPT = `SPEC_CHECK_WAVE: ${WAVE}\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED`;
+const OTHER_TRANSCRIPT = specCheckFooter({ wave: WAVE });
 
 /** One run directory with the attempt-1 spec-check request reserved and its
  *  transcript captured — the only durable record either observation reads. */

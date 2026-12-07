@@ -8,7 +8,8 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { advisoryDisposition, dispositionAnchor } from "../../src/core/advisory-disposition";
+import { advisoryDisposition } from "../../src/core/advisory-disposition-wire";
+import { dispositionAnchor } from "../../src/core/advisory-anchor";
 import { DECIDED_ADVISORIES_SECTION } from "../../src/core/decided-advisories-section";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority } from "../../src/core/findings-shape";

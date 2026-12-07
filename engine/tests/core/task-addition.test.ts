@@ -18,7 +18,7 @@ import {
   type AddTaskRequest,
   type WithdrawTaskRefusal,
 } from "../../src/core/task-addition";
-import { advisoryDisposition, type AdvisoryDispositionInput } from "../../src/core/advisory-disposition";
+import { advisoryDisposition, type AdvisoryDispositionInput } from "../../src/core/advisory-disposition-wire";
 import { isUntouchedJoinedTask, JOINED_TASK_FIELDS, type JoinedFieldValue } from "../../src/core/task-graph-population";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { retireUnownedWaveReviewAuthority } from "../../src/core/wave-gate-registration";
