@@ -19,7 +19,7 @@ import { match } from "ts-pattern";
 import { DECISION_RECORD_AGENT } from "./model-profiles";
 import type { PlanDecision } from "./parse-plan-models";
 import { dependsOnAny } from "./task-dependencies";
-import { isRecord } from "./plain-record";
+import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
 /** One plan obligation a Task answers, by typed reference. */
@@ -60,16 +60,11 @@ const obligationKey = (ref: PlanObligationRef): string =>
 const sameObligation = (left: PlanObligationRef, right: PlanObligationRef): boolean =>
   obligationKey(left) === obligationKey(right);
 
-/** Exactly `keys`, or the error naming the first surplus key. */
-function surplusKey(raw: Readonly<Record<string, unknown>>, keys: readonly string[]): string | null {
-  return Object.keys(raw).find((key) => !keys.includes(key)) ?? null;
-}
-
 function parseRef(raw: unknown, at: string): Readonly<{ ok: true; value: PlanObligationRef }> | Readonly<{ ok: false; error: string }> {
   if (!isRecord(raw)) return { ok: false, error: `${at} must be an object {kind, ...}, got ${JSON.stringify(raw)}` };
   const surplus = (keys: readonly string[], spelled: string): string | null => {
-    const key = surplusKey(raw, keys);
-    return key === null ? null : `${at} ${spelled} carries no other key; found '${key}'`;
+    const key = surplusKeyOf(raw, keys);
+    return key === undefined ? null : `${at} ${spelled} carries no other key; found '${key}'`;
   };
   if (raw.kind === "decision") {
     const extra = surplus(["kind", "id"], "{kind:'decision', id}");
@@ -85,7 +80,7 @@ function parseRef(raw: unknown, at: string): Readonly<{ ok: true; value: PlanObl
   if (raw.kind === "pipeline-node") {
     const extra = surplus(["kind", "node"], "{kind:'pipeline-node', node}");
     if (extra !== null) return { ok: false, error: extra };
-    return typeof raw.node === "string" && raw.node.trim() !== "" && raw.node.trim() === raw.node
+    return isTrimmedText(raw.node)
       ? { ok: true, value: Object.freeze({ kind: "pipeline-node", node: raw.node }) }
       : { ok: false, error: `${at} pipeline node must be the node's name as the plan's table spells it, got ${JSON.stringify(raw.node)}` };
   }

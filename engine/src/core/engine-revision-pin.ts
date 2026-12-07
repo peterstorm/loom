@@ -21,6 +21,7 @@
  */
 
 import type { DomainResult } from "./orchestration-contract";
+import { isTrimmedText } from "./plain-record";
 import type { EngineRevision, EngineRevisionAdoption, EngineRevisionPin, TaskGraph } from "../types";
 
 export const MAX_ENGINE_REVISION_REASON_LENGTH = 500;
@@ -43,7 +44,7 @@ export function engineRevisionOf(revision: string): EngineRevision {
 
 /** An adoption reason: trimmed, non-blank, at most `MAX_ENGINE_REVISION_REASON_LENGTH` characters. */
 export const isAdoptionReason = (raw: unknown): raw is string =>
-  typeof raw === "string" && raw.trim() === raw && raw.length > 0 && raw.length <= MAX_ENGINE_REVISION_REASON_LENGTH;
+  isTrimmedText(raw) && raw.length <= MAX_ENGINE_REVISION_REASON_LENGTH;
 
 /**
  * Whether the orchestrated repository holds the engine package itself: the

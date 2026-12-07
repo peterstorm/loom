@@ -56,6 +56,9 @@ file (loom#300).
   - a file whose own local or member shares the name is a false reference, answered by a waiver;
   - a caller that never spells the name (a dynamic lookup, a wildcard import) is missed, as it was before this
     ADR.
+
+  A removed name is an ASCII identifier (`[A-Za-z_$][A-Za-z0-9_$]*`). A non-ASCII name is refused at parse, so it
+  cannot be declared rather than being scanned with the wrong word boundaries.
 - **Admission refuses** (`symbolRemovalProblems`, in Task order, then removal order, then waiver order):
   - a defining file that does not exist, or that does not spell the symbol, so a misspelt name is refused instead
     of scanning for nothing;

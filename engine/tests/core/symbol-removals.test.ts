@@ -163,6 +163,21 @@ describe("symbolRemovalProblems", () => {
     ]);
   });
 
+  it("refuses a waiver for a caller a depended-on Task already holds, transitively", () => {
+    const waived = removal("hysteresis", "src/catalogue/hysteresis.ts", [
+      { path: "src/alerts/router.ts", reason: "T10 rewrites the import" },
+      { path: "src/alerts/router.test.ts", reason: "T20 rewrites the test" },
+    ]);
+    expect(symbolRemovalProblems([
+      task("T10", ["src/alerts/router.ts"]),
+      task("T20", ["src/alerts/router.test.ts"], [], ["T10"]),
+      task("T39", ["src/catalogue/hysteresis.ts"], [waived], ["T20"]),
+    ], CATALOGUE)).toEqual([
+      { kind: "waiver-moot", taskId: "T39", symbol: "hysteresis", path: "src/catalogue/hysteresis.ts", waived: "src/alerts/router.ts" },
+      { kind: "waiver-moot", taskId: "T39", symbol: "hysteresis", path: "src/catalogue/hysteresis.ts", waived: "src/alerts/router.test.ts" },
+    ]);
+  });
+
   it("refuses a declaration that names an absent file or a symbol its file does not spell", () => {
     const problems = symbolRemovalProblems([task("T39", ["src/catalogue/gone.ts", "src/catalogue/ids.ts"], [
       removal("hysteresis", "src/catalogue/gone.ts"),

@@ -28,7 +28,7 @@
  */
 
 import { match } from "ts-pattern";
-import { isRecord } from "./plain-record";
+import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
 import { parseReviewPath } from "./review-path";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
@@ -42,18 +42,15 @@ export type SymbolRemovalParse =
   | Readonly<{ ok: true; value: readonly SymbolRemoval[] }>
   | Readonly<{ ok: false; errors: NonEmpty<string> }>;
 
-/** An identifier as every supported language spells one: what a removed name must be. */
+/**
+ * An ASCII identifier: the shape a removed name must have. Non-ASCII
+ * identifiers (legal in Java, Kotlin, Scala and JavaScript) are not
+ * supported; such a name is refused at parse, never scanned for.
+ */
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
 const IDENTIFIER_CHARACTER = /[A-Za-z0-9_$]/u;
 const REMOVAL_KEYS = ["symbol", "path", "waivers"] as const;
 const WAIVER_KEYS = ["path", "reason"] as const;
-
-const isSentence = (value: unknown): value is string =>
-  typeof value === "string" && value.trim() !== "" && value.trim() === value;
-
-/** The first key of `entry` outside `keys`, or undefined. */
-const surplusKey = (entry: Readonly<Record<string, unknown>>, keys: readonly string[]): string | undefined =>
-  Object.keys(entry).find((key) => !keys.includes(key));
 
 /** One removal's waivers, each `{path, reason}`, none for the defining file itself, no path twice. */
 function parseWaivers(raw: unknown, at: string, definingPath: string): Readonly<{ waivers: readonly ReferenceWaiver[]; errors: readonly string[] }> {
@@ -68,7 +65,7 @@ function parseWaivers(raw: unknown, at: string, definingPath: string): Readonly<
       errors.push(`${where} must be an object {path, reason}, got ${JSON.stringify(entry)}`);
       continue;
     }
-    const surplus = surplusKey(entry, WAIVER_KEYS);
+    const surplus = surplusKeyOf(entry, WAIVER_KEYS);
     if (surplus !== undefined) {
       errors.push(`${where} carries exactly path and reason; found '${surplus}'`);
       continue;
@@ -78,7 +75,7 @@ function parseWaivers(raw: unknown, at: string, definingPath: string): Readonly<
       errors.push(...(nonEmpty(path.errors) ?? [`${where}.path is not a repository path`]));
       continue;
     }
-    if (!isSentence(entry.reason)) {
+    if (!isTrimmedText(entry.reason)) {
       errors.push(`${where}.reason must be a non-empty trimmed sentence saying why the change cannot break the file`);
       continue;
     }
@@ -114,7 +111,7 @@ export function parseSymbolRemovals(raw: unknown, label: string, fileList: reado
       errors.push(`${at} must be an object {symbol, path, waivers}, got ${JSON.stringify(entry)}`);
       continue;
     }
-    const surplus = surplusKey(entry, REMOVAL_KEYS);
+    const surplus = surplusKeyOf(entry, REMOVAL_KEYS);
     if (surplus !== undefined) {
       errors.push(`${at} carries exactly symbol, path and waivers; found '${surplus}'`);
       continue;
@@ -153,12 +150,14 @@ export function parseSymbolRemovals(raw: unknown, label: string, fileList: reado
  * family is its extension. A document or ADR is never in a source file's
  * family, so a name it mentions is never a reference.
  */
-export type ReferenceFamily = string;
+export type ReferenceFamily = NamedFamily | `extension:${string}`;
 
-const FAMILIES: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  ecmascript: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"],
-  jvm: [".java", ".kt", ".kts", ".scala", ".groovy"],
-});
+type NamedFamily = "ecmascript" | "jvm";
+
+const FAMILIES: ReadonlyArray<readonly [NamedFamily, readonly string[]]> = Object.freeze([
+  ["ecmascript", [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"]],
+  ["jvm", [".java", ".kt", ".kts", ".scala", ".groovy"]],
+]);
 
 /** A path's extension: its basename's text from the last dot, when that dot is not the basename's first character. */
 function extensionOf(path: string): string {
@@ -170,7 +169,7 @@ function extensionOf(path: string): string {
 /** The Reference Family of a repository path. */
 export function referenceFamilyOf(path: string): ReferenceFamily {
   const extension = extensionOf(path);
-  const family = Object.entries(FAMILIES).find(([, extensions]) => extensions.includes(extension));
+  const family = FAMILIES.find(([, extensions]) => extensions.includes(extension));
   return family === undefined ? `extension:${extension}` : family[0];
 }
 
@@ -194,8 +193,10 @@ export type RemovalTaskView = Readonly<{
 
 /**
  * The shell's read: every repository file of each family `symbolRemovalFamilies`
- * names, path → text. A path of such a family that is absent here is absent
- * from the repository.
+ * names, path → text. That coverage is the contract `symbolRemovalProblems`
+ * relies on: a defining file is always of a named family, so one absent here
+ * is absent from the repository. The map may hold several families; the rule
+ * keeps only each removal's own.
  */
 export type RepositorySources = ReadonlyMap<string, string>;
 
@@ -212,8 +213,7 @@ export type SymbolRemovalProblem =
   | Readonly<{ kind: "waiver-moot"; taskId: string; symbol: string; path: string; waived: string }>;
 
 /** The Tasks `holder` depends on, directly or transitively; a cycle (refused elsewhere) ends the walk. */
-function dependencyClosure(roster: readonly RemovalTaskView[], holder: RemovalTaskView): readonly RemovalTaskView[] {
-  const byId = new Map(roster.map((task) => [task.id, task] as const));
+function dependencyClosure(byId: ReadonlyMap<string, RemovalTaskView>, holder: RemovalTaskView): readonly RemovalTaskView[] {
   const seen = new Set<string>([holder.id]);
   const pending = [...holder.dependsOn];
   const closure: RemovalTaskView[] = [];
@@ -243,8 +243,9 @@ function referencesOf(removal: SymbolRemoval, sources: RepositorySources): reado
  * is in scope (the Task's or a dependency's `file_list`) or waived.
  */
 export function symbolRemovalProblems(roster: readonly RemovalTaskView[], sources: RepositorySources): readonly SymbolRemovalProblem[] {
-  return Object.freeze(roster.flatMap((holder) => {
-    const scope = new Set([holder, ...dependencyClosure(roster, holder)].flatMap(({ fileList }) => fileList));
+  const byId = new Map(roster.map((task) => [task.id, task] as const));
+  return Object.freeze(roster.filter(({ removals }) => removals.length > 0).flatMap((holder) => {
+    const scope = new Set([holder, ...dependencyClosure(byId, holder)].flatMap(({ fileList }) => fileList));
     return holder.removals.flatMap((removal): SymbolRemovalProblem[] => {
       const { symbol, path } = removal;
       const defining = sources.get(path);

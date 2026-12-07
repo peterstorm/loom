@@ -9,6 +9,10 @@
  * - `isPlainRecord` — additionally requires a `null` or `Object.prototype`
  *   prototype, so class instances, `Map`s and foreign-realm objects refuse.
  *
+ * Two small wire predicates, for parsers that word every refusal themselves:
+ * `surplusKeyOf` names the first key outside an exact field set, and
+ * `isTrimmedText` admits a non-empty string with no surrounding whitespace.
+ *
  * Two exact-key predicates, for parsers that word one refusal of their own,
  * mirror the two guards: `hasExactKeys` is the lax guard's (string keys only,
  * any prototype) and `hasExactPlainKeys` the strict guard's (a plain record
@@ -63,6 +67,17 @@ export function hasExactKeys(record: Readonly<UnknownRecord>, keys: readonly str
   const own = Object.getOwnPropertyNames(record);
   return own.length === expected.size && own.every((key) => expected.has(key));
 }
+
+/**
+ * The first own enumerable key of `record` outside `keys`, or undefined: the
+ * key a parser that words its own exact-shape refusal names.
+ */
+export const surplusKeyOf = (record: Readonly<UnknownRecord>, keys: readonly string[]): string | undefined =>
+  Object.keys(record).find((key) => !keys.includes(key));
+
+/** A non-empty string with no leading or trailing whitespace: a reason or a name as the wire must spell it. */
+export const isTrimmedText = (value: unknown): value is string =>
+  typeof value === "string" && value !== "" && value.trim() === value;
 
 /** The lax guard and its exact-key predicate together, as one type guard. */
 export const isExactRecord = (value: unknown, keys: readonly string[]): value is Readonly<UnknownRecord> =>
