@@ -41,8 +41,11 @@ One review kind per run; omit it for `all`:
 
 `--files` is a comma-separated explicit scope. Without it the engine freezes
 the sorted union of branch-committed, staged, unstaged tracked and untracked
-non-ignored paths, excluding Loom run and state evidence. An empty scope is a
-hard stop. `--dry-run` is recorded in the review authority; it does not weaken
+non-ignored paths. That union excludes Loom run and state evidence, and the
+Orchestration Records under `.claude/specs`, `.claude/plans` and the retro tree
+([ADR-0135](../docs/adr/ADR-0135-a-derived-review-scope-leaves-out-orchestration-records.md)).
+To review a spec or plan, name it with `--files`. An empty scope is a hard
+stop; when only records changed, the refusal names them. `--dry-run` is recorded in the review authority; it does not weaken
 review or adjudication.
 
 ## 3. Start one fresh run

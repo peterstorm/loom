@@ -13,13 +13,30 @@ export const TYPE_EXTENSIONS = new Set([".ts", ".tsx", ".d.ts", ".java", ".rs"])
 
 /**
  * Changed-path discovery omits paths this repository cannot canonicalize and
- * excludes orchestration evidence from the derived review scope. Callers that
- * require explicit complete coverage must supply and parse that scope instead
- * of treating this filter as rejection authority.
+ * Loom's engine evidence (run directories, harness state, Git metadata). Callers
+ * that require explicit complete coverage must supply and parse that scope
+ * instead of treating this filter as rejection authority.
  */
 export function reviewablePath(path: string): boolean {
   const parsed = parseCanonicalRepositoryRelativePath(path, "standalone review scope path");
   return parsed.ok && !isExcludedRemediationPath(parsed.value);
+}
+
+/** How many left-out records a refusal names before it summarizes the rest. */
+const NAMED_RECORDS = 5;
+
+/**
+ * Why a derived scope cannot start, when it is empty only because every
+ * reviewable changed path was an Orchestration Record; otherwise null, so an
+ * empty change keeps the scope parser's own refusal. `records` are the records
+ * the derivation left out.
+ */
+export function recordsOnlyDerivedScopeRefusal(scope: readonly string[], records: readonly string[]): string | null {
+  if (scope.length > 0 || records.length === 0) return null;
+  const named = records.slice(0, NAMED_RECORDS).join(", ");
+  const rest = records.length > NAMED_RECORDS ? ` and ${records.length - NAMED_RECORDS} more` : "";
+  return `every changed path is an Orchestration Record, which a derived review scope leaves out (ADR-0135): ${named}${rest}. ` +
+    "Name the records with --files to review them";
 }
 
 /** Sum the additions column of `git diff --numstat` output; binary rows ("-") count zero. */

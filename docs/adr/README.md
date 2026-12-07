@@ -148,3 +148,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0132](ADR-0132-an-added-task-traces-through-its-plan-edit-and-decompose-refuses-a-wave-that-traces-nowhere.md) | An added Task traces through its plan edit, and decompose refuses a Wave that traces nowhere | Accepted (2026-12-07) | closes loom#345; amends ADR-0086 |
 | [ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md) | A Task that removes a symbol holds its callers | Accepted (2026-12-07) | closes loom#346; amends ADR-0129 |
 | [ADR-0134](ADR-0134-a-task-declares-the-files-it-deletes.md) | A Task declares the files it deletes | Accepted (2026-12-07) | closes loom#340; amends ADR-0129 and ADR-0130 |
+| [ADR-0135](ADR-0135-a-derived-review-scope-leaves-out-orchestration-records.md) | A derived review scope leaves out Orchestration Records | Accepted (2026-12-07) | amends the derived scope of ADR-0022 |

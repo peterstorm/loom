@@ -70,6 +70,10 @@ _Avoid_: Config, manifest, plan file
 A document a phase agent wrote that the TaskGraph records by path (`spec_file`, `plan_file`, a `phase_artifacts` entry). Always project-relative and resolved against the TaskGraph Project Boundary, so a run never binds to one checkout's location (ADR-0107).
 _Avoid_: Output file, plan path (bare), deliverable
 
+**Orchestration Record**:
+A document a Loom run writes into the project to steer and account for its own work: anything under the spec, plan or retro tree (`core/orchestration-records.ts`). It is project content, not engine evidence: Git tracks it, remediation stages it and the workspace digest hashes it. A review reads the code a run produced, not the run's own records, so a derived review scope leaves them out and only `--files` reviews one (ADR-0135).
+_Avoid_: Engine evidence (that is the run directories, harness state and Git metadata), review artifact, planning file
+
 **TaskGraph Population**:
 The transition that replaces a TaskGraph's Tasks with the roster decompose authored, freezing the **Verification Manifest** and adding each Wave's **Distill Task**. It installs only the **Decompose Capture**'s admitted reply.
 _Avoid_: Populate hook policy, task merge, graph initializer

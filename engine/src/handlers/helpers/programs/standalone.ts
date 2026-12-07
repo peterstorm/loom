@@ -40,6 +40,7 @@ import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
 import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, reviewBaseline } from './changed-paths';
+import { recordsOnlyDerivedScopeRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, durableRefutationRequests, publicationResolver } from './durable-requests';
@@ -169,6 +170,8 @@ export async function startStandaloneFacade(
       ...changed.authority.staged,
       ...changed.authority.committed,
     ])].sort();
+    const recordsOnly = input.files === null ? recordsOnlyDerivedScopeRefusal(union, changed.orchestrationRecords) : null;
+    if (recordsOnly !== null) return failed(recordsOnly);
     const parsedScope = parseStandaloneReviewScope(input.files ?? union);
     if (!parsedScope.ok) return failed(parsedScope.errors.join("; "));
     const scope = parsedScope.value;
