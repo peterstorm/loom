@@ -132,7 +132,7 @@ deferred unit stores it as `deferral_cause`. The run's incomplete reason is the 
 order. A ledger written before causes existed still loads: a unit whose reason is itself a token reports that token.
 One with no cause and no token among its reasons gives the run no incomplete reason. `runStatusOf` then returns no
 status at all but the refusal naming those units, so an `incomplete` status always carries its reason: `publish`
-refuses and names the units, `start` refuses a seed whose deferred unit names none, and `status` shows the run
+refuses and names the units, `start` refuses a wholly settled or deferred seed whose deferred unit names none, and `status` shows the run
 incomplete with no reason. Nothing infers `validation_budget_exhausted`. `defer --unit <id> --cause <token>` on such a
 unit records its cause; a unit that already has one cannot be deferred again.
 

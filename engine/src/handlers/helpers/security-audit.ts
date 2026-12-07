@@ -96,6 +96,7 @@ import {
   parseHunterResult,
   parseLedger,
   recordUnitResult,
+  reportedRunStatus,
   runStatusOf,
   summarizeCoverage,
   type CoverageLedger,
@@ -945,8 +946,10 @@ async function runFindings(store: Store, args: readonly string[]): Promise<Domai
 
 /**
  * A deferral that names no cause (a ledger written before causes were typed,
- * ADR-0131) leaves the run without a reason, and none is inferred: publish
- * refuses, naming each such unit and how to record its cause.
+ * or a seed that gives prose only, ADR-0131) leaves settled coverage without an
+ * incomplete reason, and none is inferred: `publish` and `start` refuse, naming
+ * each such unit. `publish` says to record its cause with `defer`; `start` says
+ * to seed the cause among the unit's `unresolved` facts.
  */
 function unattributedRefusal(command: "start" | "publish", { coverageIds }: UnattributedDeferrals): string {
   const remedy = command === "publish"
@@ -1088,15 +1091,12 @@ async function verificationStatus(snapshot: AuditSnapshot): Promise<DomainResult
 
 /** The status document: one projection of the snapshot and its adjudication, so
  *  the JSON and the prose cannot describe different runs. The run's status is
- *  DERIVED from the ledger (`runStatusOf`), never read back from `run.json`'s
+ *  DERIVED from the ledger (`reportedRunStatus`), never read back from `run.json`'s
  *  copy, which is only as current as the last `start` or `publish`. */
 function statusDocument(snapshot: AuditSnapshot, adjudicated: Adjudicated, verification: VerificationStatus) {
   const { run, ledger } = snapshot;
   const summary = summarizeCoverage(ledger);
-  // A deferral that names no cause leaves no status to record; `status` reports the
-  // run incomplete with no reason, as it stands until `defer` records each cause.
-  const derived = runStatusOf(ledger);
-  const status = derived.ok ? derived.value : { runStatus: "incomplete" as const, incompleteReason: null };
+  const status = reportedRunStatus(ledger);
   const count = (verdict: SecurityFinding["verdict"]): number =>
     adjudicated.findings.filter((finding) => finding.verdict === verdict).length;
   return {

@@ -444,8 +444,8 @@ reason is itself a token reports that token. A deferred unit that names no
 cause leaves the run's reason unknown, so `publish` refuses, naming each such
 unit, until `defer --unit <id> --cause <token> --reason <text>` records one;
 `status` shows such a run `incomplete` with no reason meanwhile. `start` refuses
-a seed whose `deferred` unit names no cause: seed it with the token among its
-`unresolved` facts.
+a seed that is wholly settled or deferred when one of its `deferred` units names
+no cause: seed it with the token among its `unresolved` facts.
 Two runs are comparable only when their profiles and budgets are.
 
 ## Profiles and lens breadth

@@ -242,8 +242,9 @@ export type SealedSubjectDigest = string & { readonly [SEALED_SUBJECT_DIGEST]: t
 
 /**
  * How many `advisory_dispositions` records a Review Run's packets were rendered
- * over (ADR-0131): a positive count. Minted only by `dispositionCountOf` and
- * read back only through `parseDispositionCount` (core/disposition-count).
+ * over (ADR-0131): a positive count. Minted only in core/disposition-count: by
+ * `dispositionCountOf` when a run is installed, and by `parseDispositionCount`
+ * when a stored run is read back.
  */
 export type DispositionCount = number & { readonly [DISPOSITION_COUNT]: true };
 

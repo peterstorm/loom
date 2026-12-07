@@ -38,6 +38,7 @@ import {
   parseOwnedArtifactPath,
   parseUnitResults,
   recordUnitResult,
+  reportedRunStatus,
   runStatusOf,
   seedCoverageUnit,
   sortLedger,
@@ -904,6 +905,25 @@ describe("the coverage lifecycle has one definition", () => {
     expect(runStatusOf(recaused)).toEqual(success({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" }));
     expect(deferUnit(recaused, unit.coverage_id, { cause: "critic_budget_exhausted", reason: "again" }))
       .toMatchObject({ ok: false, error: { kind: "unit-not-planned" } });
+  });
+
+  it("takes the reason from the first deferred unit in ledger order, and names exactly the uncaused units in ledger order (ADR-0131)", () => {
+    const ledger = ok(parseCoverageSeeds(nSeeds(4)));
+    const ids = ledger.map((unit) => unit.coverage_id);
+    // The first cause is neither the last nor the most frequent one.
+    const causes = ["validation_budget_exhausted", "critic_budget_exhausted", "critic_budget_exhausted", "critic_budget_exhausted"] as const;
+    const caused = ids.reduce((current, id, index) => ok(deferUnit(current, id, { cause: causes[index]!, reason: `gap ${index}` })), ledger);
+    expect(runStatusOf(caused)).toEqual(success({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" }));
+    // Units 1 and 3 lose their cause, as a ledger written before causes were typed.
+    const uncaused = ok(parseLedger(JSON.parse(JSON.stringify(caused.map((unit, index) => {
+      if (index % 2 === 0) return unit;
+      const { deferral_cause: _cause, ...rest } = unit as Extract<CoverageUnit, { status: "deferred" }>;
+      return rest;
+    })))));
+    expect(runStatusOf(uncaused)).toEqual(failure({ kind: "unattributed-deferrals", coverageIds: [ids[1], ids[3]] }));
+    // `status` still reports such a run: incomplete, with no reason yet.
+    expect(reportedRunStatus(uncaused)).toEqual({ runStatus: "incomplete", incompleteReason: null });
+    expect(reportedRunStatus(caused)).toEqual(ok(runStatusOf(caused)));
   });
 
   it("refuses a deferral cause outside the closed tokens on a stored ledger", () => {

@@ -4,11 +4,12 @@
  * version 1 record's exact bytes and builds a version 2 record through it.
  */
 import { describe, expect, it } from "vitest";
+import { MAX_ANCHOR_LINES, dispositionAnchor } from "../../src/core/advisory-anchor";
 import { advisoryDisposition, parseAdvisoryDispositions, type AdvisoryDispositionInput } from "../../src/core/advisory-disposition-wire";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import { graphFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
-import { ADVISORY, DIGEST, FINDING_REF, LEGACY, LINES_ANCHOR, disposition, fixed, input, task } from "../fixtures/advisory-disposition";
+import { ADVISORY, DIGEST, FINDING_REF, LEGACY, LINES_ANCHOR, artifacts, disposition, fixed, input, task } from "../fixtures/advisory-disposition";
 
 describe("advisoryDisposition: the one constructor of a current record", () => {
   it("builds each arm in the State File field order", () => {
@@ -44,9 +45,20 @@ describe("advisoryDisposition: the one constructor of a current record", () => {
     ["a fixed decision with an anchor", { decision: "fixed", target: null }],
     ["a malformed anchor digest", { anchor: { ...LINES_ANCHOR, digest: "A".repeat(64) } }],
     ["a lines anchor wider than five lines", { anchor: { ...LINES_ANCHOR, lineCount: 6 } }],
+    ["a lines anchor of no lines", { anchor: { ...LINES_ANCHOR, lineCount: 0 } }],
     ["an unknown anchor kind", { anchor: { kind: "region", digest: DIGEST } }],
   ])("refuses %s", (_label, overrides) => {
     expect(advisoryDisposition(input(overrides)).ok).toBe(false);
+  });
+
+  it("admits every lines anchor dispositionAnchor can produce, through the constructor and back from a State File", () => {
+    for (let lineCount = 1; lineCount <= MAX_ANCHOR_LINES; lineCount += 1) {
+      const record = value(advisoryDisposition(input({ anchor: { ...LINES_ANCHOR, lineCount } })));
+      expect(value(parseAdvisoryDispositions(JSON.parse(JSON.stringify([record]))))).toEqual([record]);
+    }
+    const widest = dispositionAnchor({ file: "src/t1.ts", line: 4 }, artifacts({ "src/t1.ts": "l1\nl2\nl3\nl4\nl5\nl6\nl7" }));
+    expect(widest).toMatchObject({ kind: "lines", lineCount: MAX_ANCHOR_LINES });
+    expect(advisoryDisposition(input({ anchor: widest })).ok).toBe(true);
   });
 });
 

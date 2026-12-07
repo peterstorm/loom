@@ -21,7 +21,7 @@
  */
 
 import { match } from "ts-pattern";
-import { anchorDigest, anchorHolds } from "./advisory-anchor";
+import { decisionAnchorHolds } from "./advisory-anchor";
 import type {
   AdvisoryDisposition,
   AdvisoryRef,
@@ -295,13 +295,6 @@ export function openAdvisories(
 
 // --- Reissue and routing ----------------------------------------------------
 
-/** Whether a deferral or dismissal still suppresses `finding`'s reissue over `artifacts`. */
-function stillSuppressed(disposition: AdvisoryDisposition, finding: Finding, artifacts: readonly ReviewedArtifact[]): boolean {
-  if (disposition.decision === "fixed") return false;
-  if (disposition.schemaVersion === 1) return disposition.anchor === anchorDigest(finding.file, artifacts);
-  return disposition.anchor !== null && anchorHolds(disposition.anchor, artifacts);
-}
-
 /**
  * The prior Findings a fresh review of `task` is issued over `artifacts`, its
  * reviewed bytes: every active Finding but an advisory whose governing
@@ -319,7 +312,7 @@ export function issuedPriorFindings(
   return freeze((task.findings ?? []).filter((finding) => {
     if (finding.severity !== "advisory") return true;
     const decided = effectiveDisposition(task, finding, standing);
-    return decided === undefined || !stillSuppressed(decided, finding, artifacts);
+    return decided === undefined || !decisionAnchorHolds(decided, finding.file, artifacts);
   }));
 }
 

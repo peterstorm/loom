@@ -1248,6 +1248,16 @@ export function runStatusOf(ledger: CoverageLedger): DomainResult<RunStatus, Una
     : success({ runStatus: "incomplete", incompleteReason: reason });
 }
 
+/** What `status` reports: the run's status, or, while a deferred unit names no
+ *  cause, the run incomplete with no reason yet (ADR-0131). Only `status` shows
+ *  this state; `start` and `publish` record `RunStatus` and refuse it. */
+export type ReportedRunStatus = RunStatus | Readonly<{ runStatus: "incomplete"; incompleteReason: null }>;
+
+export function reportedRunStatus(ledger: CoverageLedger): ReportedRunStatus {
+  const status = runStatusOf(ledger);
+  return status.ok ? status.value : { runStatus: "incomplete", incompleteReason: null };
+}
+
 /** A run may claim COMPLETE coverage only when every unit is `settled` — not
  *  awaiting a hunt or a decision, not in flight, not a disclosed gap. An empty
  *  ledger claims nothing: `every` over `[]` would call it complete. */

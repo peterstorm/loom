@@ -5,8 +5,9 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { anchorDigest, anchorHolds, dispositionAnchor } from "../../src/core/advisory-anchor";
-import { artifacts } from "../fixtures/advisory-disposition";
+import { anchorDigest, anchorHolds, decisionAnchorHolds, dispositionAnchor } from "../../src/core/advisory-anchor";
+import { artifacts, disposition, fixed, LEGACY } from "../fixtures/advisory-disposition";
+import { storedDisposition } from "../fixtures/stored-disposition";
 import { expectBrandMintedOnlyBy } from "../fixtures/brand-minting";
 
 describe("dispositionAnchor and anchorHolds: the region a decision was made over", () => {
@@ -65,5 +66,26 @@ describe("anchorDigest: the version 1 anchor", () => {
 describe("AnchorDigest", () => {
   it("is minted only by core/advisory-anchor", () => {
     expectBrandMintedOnlyBy("AnchorDigest", "src/core/advisory-anchor.ts");
+  });
+});
+
+describe("decisionAnchorHolds: one rule for whether a decision still covers the reviewed bytes, whatever its version", () => {
+  const reviewed = artifacts({ "src/t1.ts": "l1\nl2\nl3\nl4\nl5\nl6", "src/t1.test.ts": "t" });
+  const edited = artifacts({ "src/t1.ts": "l1\nl2\nl3\nL4\nl5\nl6", "src/t1.test.ts": "t" });
+
+  it("holds a version 1 record while the advisory's file digest is unchanged (ADR-0090)", () => {
+    const legacy = storedDisposition({ ...LEGACY, anchor: anchorDigest("src/t1.ts", reviewed) });
+    expect(decisionAnchorHolds(legacy, "src/t1.ts", reviewed)).toBe(true);
+    expect(decisionAnchorHolds(legacy, "src/t1.ts", edited)).toBe(false);
+    // A version 1 record named no file of the Task: its anchor was the Task's whole reviewed set.
+    expect(decisionAnchorHolds(legacy, null, reviewed)).toBe(false);
+  });
+
+  it("holds a current record while its anchor holds, and never a record with no anchor", () => {
+    const anchor = dispositionAnchor({ file: "src/t1.ts", line: 4 }, reviewed);
+    const deferred = disposition({ anchor });
+    expect(decisionAnchorHolds(deferred, "src/t1.ts", reviewed)).toBe(true);
+    expect(decisionAnchorHolds(deferred, "src/t1.ts", edited)).toBe(false);
+    expect(decisionAnchorHolds(fixed(), "src/t1.ts", reviewed)).toBe(false);
   });
 });

@@ -7,7 +7,7 @@
  * Pure.
  */
 
-import type { AnchorDigest, DispositionAnchor } from "./advisory-disposition-shape";
+import type { AdvisoryDisposition, AnchorDigest, DispositionAnchor } from "./advisory-disposition-shape";
 import { sha256Bytes, sha256Hex } from "./digest";
 import type { ReviewedArtifact } from "./reviewed-workspace";
 import type { Finding } from "../types";
@@ -93,4 +93,16 @@ export function anchorHolds(anchor: DispositionAnchor, artifacts: readonly Revie
   if (anchor.kind === "file") return fileMaterial(own) === anchor.digest;
   const lines = textLines(own);
   return lines !== null && windowOccurrences(anchor.file, lines, anchor.lineCount, anchor.digest) > 0;
+}
+
+/**
+ * Whether a decision's anchor still holds over `artifacts`, whatever its
+ * version: a version 1 record holds while its digest equals the file (or
+ * Task) digest of the advisory's `file` now (ADR-0090), a current one while
+ * `anchorHolds`. A record with no anchor (`fixed`, or a spec-check HIGH
+ * decision) never holds.
+ */
+export function decisionAnchorHolds(record: AdvisoryDisposition, file: string | null, artifacts: readonly ReviewedArtifact[]): boolean {
+  if (record.anchor === null) return false;
+  return record.schemaVersion === 1 ? record.anchor === anchorDigest(file, artifacts) : anchorHolds(record.anchor, artifacts);
 }
