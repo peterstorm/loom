@@ -45,6 +45,7 @@ const decomposeTask: fc.Arbitrary<DecomposeTask> = fc.record({
   judged_paths: fc.constant([]),
   plan_obligations: fc.constant([]),
   pinning_waivers: fc.constant([]),
+  removed_symbols: fc.constant([]),
 });
 
 const decomposeInput: fc.Arbitrary<DecomposeInput> = fc.record(
@@ -177,7 +178,7 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
   });
 
   it("admits an explicit empty answer for every list field and an empty plan_context", () => {
-    const empties = { depends_on: [], judged_paths: [], file_list: [], plan_obligations: [], pinning_waivers: [], spec_anchors: [], spec_contributions: [], plan_context: "" };
+    const empties = { depends_on: [], judged_paths: [], file_list: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], spec_anchors: [], spec_contributions: [], plan_context: "" };
     fc.assert(fc.property(decomposeInput, (input) => {
       expect(decode(withFirstTask(input, empties)).ok).toBe(true);
     }));
@@ -220,6 +221,8 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
       ["judged_paths", "src/a.ts"],
       ["plan_obligations", ["AD-1"]],
       ["pinning_waivers", ["src/a.ts"]],
+      ["removed_symbols", "hysteresis"],
+      ["removed_symbols", [{ symbol: "hysteresis", path: "src/a.ts" }]],
     );
     fc.assert(fc.property(decomposeInput, wrongField, (input, [field, value]) => {
       expect(decode(withFirstTask(input, { [field]: value })).ok).toBe(false);
@@ -278,7 +281,7 @@ describe("parseDecomposeInput — a waiver must agree with each declared path's 
   });
 });
 
-describe("parseDecomposeInput — plan obligations and pinning waivers are typed answers", () => {
+describe("parseDecomposeInput — plan obligations, pinning waivers and symbol removals are typed answers", () => {
   it("binds a decision to the ADR writer", () => {
     fc.assert(fc.property(decomposeInput, (input) => {
       const adr = { agent: "adr-writer-agent", verification_policy: documentationOnly, file_list: ["docs/adr/0001-x.md"] };
@@ -295,6 +298,18 @@ describe("parseDecomposeInput — plan obligations and pinning waivers are typed
       const decoded = decode(withFirstTask(input, { file_list: [path], pinning_waivers: [waiver] }));
       expect(decoded.ok && decoded.value.tasks[0].pinning_waivers).toEqual([waiver]);
       expect(decode(withFirstTask(input, { file_list: [], pinning_waivers: [waiver] })).ok).toBe(false);
+    }));
+  });
+
+  it("reads a symbol removal only from a file the Task declares (loom#346)", () => {
+    const symbol = fc.stringMatching(/^[A-Za-z_$][A-Za-z0-9_$]{0,8}$/);
+    fc.assert(fc.property(decomposeInput, sourcePath, symbol, sourcePath, (input, path, name, caller) => {
+      const removal = { symbol: name, path, waivers: caller === path ? [] : [{ path: caller, reason: "shadowed by a local" }] };
+      const decoded = decode(withFirstTask(input, { file_list: [path], removed_symbols: [removal] }));
+      expect(decoded.ok && decoded.value.tasks[0].removed_symbols).toEqual([removal]);
+      expect(errorsOf(decode(withFirstTask(input, { file_list: [], removed_symbols: [removal] })))).toContain(
+        `Task ${input.tasks[0].id}: removed_symbols[0].path '${path}' is not in this Task's file_list; a Task removes a symbol only from a file it declares`,
+      );
     }));
   });
 });

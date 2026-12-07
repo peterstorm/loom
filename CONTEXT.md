@@ -75,7 +75,7 @@ The transition that replaces a TaskGraph's Tasks with the roster decompose autho
 _Avoid_: Populate hook policy, task merge, graph initializer
 
 **Decompose Admission**:
-The one judgement of a decompose agent's reply, run when the agent stops, again at **TaskGraph Population**, and read-only by `validate-task-graph --decompose-payload`: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Pinning Test** in scope. It judges the run's recorded plan, names every defect at once and never fills, strips or repairs. A recorded plan or a repository it cannot read makes it unavailable, the engine's failure rather than a defect (ADR-0129).
+The one judgement of a decompose agent's reply, run when the agent stops, again at **TaskGraph Population**, and read-only by `validate-task-graph --decompose-payload`: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Pinning Test** in scope, every file that spells a **Symbol Removal** in scope. It judges the run's recorded plan, names every defect at once and never fills, strips or repairs. A recorded plan or a repository it cannot read makes it unavailable, the engine's failure rather than a defect (ADR-0129).
 _Avoid_: Validation (bare), fix-up, normalization
 
 **Decompose Capture**:
@@ -89,6 +89,14 @@ _Avoid_: Plan requirement (a Requirement is the spec's), deliverable
 **Pinning Test**:
 A test file that references a declared, existing non-test file (by import, path, or Java/Rust module name), so a Task cannot change the file without the test noticing. One of a file's pinning tests is in its Task's `file_list` or an earlier Wave's, or the pair is waived in `pinning_waivers` with a reason (loom#300).
 _Avoid_: Covering test, related test
+
+**Symbol Removal**:
+A symbol a Task deletes or renames, declared in its `removed_symbols` as `{symbol, path, waivers}`: the name callers spell (for a rename, the old name) and the declared file that defines it. Every other file of the defining file's **Reference Family** that spells the name as a whole identifier is in the Task's `file_list`, in the `file_list` of a Task it depends on (directly or transitively), or waived with a reason; never in a later Task, whose edit would land after the Task's own proof broke (loom#346, ADR-0133).
+_Avoid_: Breaking change, deleted API, rename (bare)
+
+**Reference Family**:
+The files that can spell a symbol another file defines: TypeScript, JavaScript and their component files are one; Java, Kotlin, Scala and Groovy are one; any other file's family is its extension. A document is never in a source file's family, so a name it mentions is not a reference.
+_Avoid_: Language (bare), file type
 
 **Run Directory**:
 The uniquely named directory holding one registered program run (a panel, a Standalone Review Run, a Wave Gate, a remediation, a security audit): its event journal, packets, transcripts and results. Never deleted; a run whose directory is missing is orphaned, not fresh.

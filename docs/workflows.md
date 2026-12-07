@@ -116,7 +116,8 @@ It is a gate, not a phase: `current_phase` does not change. Skip it with `--skip
 - spec anchors;
 - executable lifecycle/pipeline/invariant bindings from the plan;
 - one ADR Task per plan `AD-N`, the pipeline codegen Task and one Task per pipeline node;
-- for each declared file a test references, one of those tests in the same Task or an earlier Wave, or a typed `pinning_waivers` pair.
+- for each declared file a test references, one of those tests in the same Task or an earlier Wave, or a typed `pinning_waivers` pair;
+- for each symbol a Task deletes or renames (`removed_symbols`), every other file of its language family that spells it in the Task or a Task it depends on, or a typed waiver ([ADR-0133](adr/ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md)).
 
 An admitted reply is recorded by digest as the TaskGraph's `decompose_capture`. A refused one is sent back to the agent with every defect; once the agent cannot answer again, the re-spawn must carry that list verbatim, for as long as the run's plan is the one the refusal judged. Nothing is defaulted or repaired: `--fix` is refused for a decompose payload. `validate-task-graph --decompose-payload` runs the same admission read-only and prints the digest the stop captures.
 

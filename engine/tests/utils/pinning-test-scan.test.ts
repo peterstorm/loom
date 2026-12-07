@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isWalkSkippedDirectory, scanPinningTests, WALK_SKIPPED_DIRECTORIES } from "../../src/utils/pinning-test-scan";
+import { scanPinningTests } from "../../src/utils/pinning-test-scan";
+import { isWalkSkippedDirectory, WALK_SKIPPED_DIRECTORIES } from "../../src/utils/repository-files";
 import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 

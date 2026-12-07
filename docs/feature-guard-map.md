@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 702 src files / ~191.3k lines TS; `engine/tests/` holds 1092 TS files / ~298.5k lines (fixtures and helpers included), of which 943 test files are executed (919 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 705 src files / ~191.7k lines TS; `engine/tests/` holds 1094 TS files / ~298.9k lines (fixtures and helpers included), of which 945 test files are executed (921 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 160 docs incl. **131 ADRs** (index test-enforced) | — |
+| `docs/` | 161 docs incl. **132 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1039,7 +1039,7 @@ lifecycles, pipelines, invariants **with ownership**, contracts), and specs
 parsers. `plain-record.ts` is the shared exact-parse kernel for untrusted JSON wire
 input. Proven non-empty lists (`nonEmptyOf`) replace every `as NonEmpty` cast.
 
-**Decompose Admission (ADR-0129, loom#328, loom#300).** The decompose payload is admitted
+**Decompose Admission (ADR-0129, ADR-0133, loom#328, loom#300, loom#346).** The decompose payload is admitted
 where it is produced: the decompose agent's stop (Claude `advance-phase` → `decompose-capture-stop`;
 Pi `applyDecomposePiResult`) runs `admitDecomposition` and records the outcome as the TaskGraph's
 `decompose_capture`. Admission parses the reply once, observes the run's recorded plan and the
@@ -1047,7 +1047,9 @@ pinning scan in the shell, and decides in the pure `decompose-admission.ts`. Eve
 Task is required and no other is admitted (`DECOMPOSE_TASK_FIELDS`); a verification waiver must
 agree with each path's class; every plan `AD-N` needs its ADR Task and every pipeline node its Task
 (`plan-obligations.ts`); each declared file a test references travels with one of those tests or a
-typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). A refused reply blocks a
+typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`); a Task that deletes or renames a symbol
+(`removed_symbols`) holds every file of its Reference Family that spells it, in its own `file_list` or a
+dependency's, or a typed waiver (`symbol-removals.ts` over `symbol-removal-scan`, ADR-0133). A refused reply blocks a
 live Claude agent with every defect (dispatch returns the block before cleanup); a settled refusal,
 bound to the digest of the plan it judged, must reach the re-spawn verbatim while that plan stands.
 `populate-task-graph` installs only a payload whose digest is the admitted capture, re-checks it
@@ -1204,9 +1206,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **943 executed test files / ~298.5k lines** — 919 under `engine/tests/` (1092 TS files there
-  including fixtures and helpers; core 375 test files, handlers 209, pi 58,
-  linter 47, orchestration 41, utils 35, machine 33, acceptance 20, security 20, …)
+- **945 executed test files / ~298.9k lines** — 921 under `engine/tests/` (1094 TS files there
+  including fixtures and helpers; core 376 test files, handlers 209, pi 58,
+  linter 47, orchestration 41, utils 36, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1214,7 +1216,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (131 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (132 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1610,6 +1612,7 @@ standalone-* (19 modules) — the standalone review program: kinds, scope, roste
 stop-check-*.ts — the stop-check planner and note surface ·
 structured-test-report.ts — one test file as its structured report lists it ·
 subagent-authority.ts — which Bash a subagent may not run (ADR-0067 D6) ·
+symbol-removals.ts — a Task that deletes or renames a symbol holds every file of its Reference Family that spells it, or a typed waiver (loom#346, ADR-0133) ·
 task-* (artifact-expectation/attribution/dependencies/graph-population/id/implementation-dispatch/mutation-check/reopening/revalidation) — task lifecycle machinery ·
 test-evidence.ts/test-file-classification.ts — evidence precedence; the one test-file classifier (INV-2) ·
 test-reference.ts — the lexical rule for whether a test file references a path (imports, paths, Java/Rust module names) ·
@@ -1710,7 +1713,8 @@ claude-config-dir, emission-environment, find-file, frontmatter, hook-diagnostic
 loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,
 secret-json-file, served-model-probe, strip-namespace, describe-cause, extract-task-id,
-file-absence, runtime-baseline-restore, pinning-test-scan (the repository's tests that reference each declared file).
+file-absence, runtime-baseline-restore, repository-files (the repository listing and the fail-closed text read the two admission scans share),
+pinning-test-scan (the repository's tests that reference each declared file), symbol-removal-scan (the source files a declared Symbol Removal can break).
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
