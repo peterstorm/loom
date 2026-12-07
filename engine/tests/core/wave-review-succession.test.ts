@@ -11,7 +11,8 @@ import {
   BASE_WAVE_REVIEW_AGENTS,
   DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS,
 } from "../../src/core/agent-catalog-projections";
-import { advisoryDisposition, dispositionAnchor } from "../../src/core/advisory-disposition";
+import { advisoryDisposition } from "../../src/core/advisory-disposition-wire";
+import { dispositionAnchor } from "../../src/core/advisory-anchor";
 import { attributeFindings, reviewRunError } from "../../src/core/findings";
 import { parseRegisteredFacadeProgram } from "../../src/handlers/helpers/programs/registration";
 import type { CurrentAcceptedReviewAuthority, Finding } from "../../src/core/findings-shape";

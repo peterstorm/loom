@@ -27,6 +27,7 @@ import { waveReviewerSlotProblem } from "./wave-gate-membership";
 import { carriedAcceptanceProblem, rebindCarriedReviewRun } from "./wave-review-carry";
 import { issuedRoles, issuedTaskReview, registeredCarry, registeredIssuance, waveReviewCarryOf } from "./wave-review-carry-plan";
 import { narrowingOf } from "./review-narrowing";
+import { dispositionCountOf } from "./disposition-count";
 import type { RegisteredWaveGateProgram } from "./wave-gate-program";
 import {
   decideWaveReviewEpochReplay,
@@ -157,7 +158,7 @@ export function installWaveReviewRunsTransition(
   const registered = registeredCarry(registration);
   // The disposition records a freshly installed run's packets render over
   // (ADR-0131): absent when there are none, so the run keeps its prior shape.
-  const dispositionsSeen = (locked.advisory_dispositions ?? []).length;
+  const dispositionsSeen = dispositionCountOf(locked.advisory_dispositions);
   const tasks: TaskGraph["tasks"][number][] = [];
   for (const task of locked.tasks) {
     if (!registration.taskIds.includes(task.id)) {
@@ -289,7 +290,7 @@ export function installWaveReviewRunsTransition(
             }
           : { slot_authority: slotAuthority }),
         ...(subject === null ? {} : { subject_digest: subject }),
-        ...(dispositionsSeen === 0 ? {} : { dispositions_seen: dispositionsSeen }),
+        ...(dispositionsSeen === null ? {} : { dispositions_seen: dispositionsSeen }),
         workspace_scope: bytes.scope,
         workspace_head_sha: taskRun.workspaceHeadSha ?? taskRun.headSha,
         wave_gate_run_id: specCheckAuthority.runId,

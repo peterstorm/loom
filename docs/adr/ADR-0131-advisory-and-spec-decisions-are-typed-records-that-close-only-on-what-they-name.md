@@ -130,9 +130,11 @@ disposition never stops a review from carrying (ADR-0091).
 `security-audit defer` takes `--cause <token>`, one of the closed incomplete-reason tokens, as well as `--reason`. A
 deferred unit stores it as `deferral_cause`. The run's incomplete reason is the first deferred unit's cause, in ledger
 order. A ledger written before causes existed still loads: a unit whose reason is itself a token reports that token.
-One with no cause and no token among its reasons gives the run no incomplete reason, and `publish` refuses it and names
-the units, instead of inferring `validation_budget_exhausted`. `defer --unit <id> --cause <token>` on such a unit
-records its cause; a unit that already has one cannot be deferred again.
+One with no cause and no token among its reasons gives the run no incomplete reason. `runStatusOf` then returns no
+status at all but the refusal naming those units, so an `incomplete` status always carries its reason: `publish`
+refuses and names the units, `start` refuses a wholly settled or deferred seed whose deferred unit names none, and `status` shows the run
+incomplete with no reason. Nothing infers `validation_budget_exhausted`. `defer --unit <id> --cause <token>` on such a
+unit records its cause; a unit that already has one cannot be deferred again.
 
 ## Consequences
 - Approval can no longer pass over an unfixed `fixed` advisory, a phantom or prose deferral target, or an undecided

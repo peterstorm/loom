@@ -6,7 +6,8 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { BASE_WAVE_REVIEW_AGENTS, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS } from "../../src/core/agent-catalog-projections";
-import { advisoryDisposition, dispositionAnchor } from "../../src/core/advisory-disposition";
+import { advisoryDisposition } from "../../src/core/advisory-disposition-wire";
+import { dispositionAnchor } from "../../src/core/advisory-anchor";
 import { preserveAcceptedReviewRunFindings, reviewRunError } from "../../src/core/findings";
 import type {
   CurrentAcceptedReviewAuthority,
@@ -38,6 +39,7 @@ import { findingFixture } from "../fixtures/finding";
 import { activeWaveGateFixture, graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
 import { withOrigin } from "../fixtures/wave-gate-origin";
+import { dispositionCount } from "../fixtures/disposition-count";
 
 const DIGEST_A = "a".repeat(64);
 const EPOCH_A = "e".repeat(64);
@@ -469,7 +471,7 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
   });
 
   it("keeps the disposition count its packets were rendered over (ADR-0131), and adds none to a run without one", () => {
-    const seen = { ...task(), review_run: { ...(task().review_run as CurrentReviewRun), dispositions_seen: 3 } };
+    const seen = { ...task(), review_run: { ...(task().review_run as CurrentReviewRun), dispositions_seen: dispositionCount(3) } };
     expect(value(rebindCarriedReviewRun(seen, carry, binding)).dispositions_seen).toBe(3);
     expect(value(rebindCarriedReviewRun(task(), carry, binding))).not.toHaveProperty("dispositions_seen");
   });

@@ -14,9 +14,10 @@ export function advisoryPlace(file: string | null, line: number | null): string 
 }
 
 /** One deferral routed to a Task, as its brief and its reviewers read it: where it came from, and why. */
-export function routedDeferralLine({ identity, subject, deferral }: InboundDeferral): string {
-  const source = subject.kind === "finding"
-    ? `${subject.taskId}, ${advisoryPlace(subject.finding.file, subject.finding.line)}: ${subject.finding.claim}`
-    : `Wave ${deferral.wave}'s spec-check: ${subject.claim}`;
+export function routedDeferralLine(inbound: InboundDeferral): string {
+  const { identity, deferral } = inbound;
+  const source = inbound.kind === "finding"
+    ? `${inbound.deferral.advisory.taskId}, ${advisoryPlace(inbound.finding.file, inbound.finding.line)}: ${inbound.finding.claim}`
+    : `Wave ${deferral.wave}'s spec-check: ${inbound.deferral.advisory.claim}`;
   return `- ${identity} (deferred in Wave ${deferral.wave}) from ${source}\n  Deferred because: ${deferral.reason}`;
 }

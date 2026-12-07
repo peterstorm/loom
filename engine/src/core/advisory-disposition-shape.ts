@@ -1,8 +1,9 @@
 /**
  * The advisory disposition record's shape (ADR-0090, ADR-0131): a leaf with
  * type-only imports, so the schema-root TaskGraph in `types.ts` can declare
- * the field without an import cycle. Its constructor, parser and rules live in
- * `advisory-disposition.ts`, which re-exports this shape.
+ * the field without an import cycle. Its constructor and parser live in
+ * `advisory-disposition-wire.ts`, its anchor in `advisory-anchor.ts`, and what
+ * the records mean in `advisory-disposition.ts`.
  */
 
 import type { FindingId } from "./findings-shape";
@@ -14,7 +15,8 @@ export type AdvisoryDecision = (typeof ADVISORY_DECISIONS)[number];
 declare const ANCHOR_DIGEST: unique symbol;
 /**
  * The sha256 of the reviewed bytes an advisory was decided over. Minted only
- * by the anchor functions and the anchor parser in `advisory-disposition.ts`.
+ * in `advisory-anchor.ts`: by its anchor functions, and by `parseAnchorDigest`
+ * when a record is read back.
  * The brand is type-only, so persisted JSON is byte-identical to the plain
  * string.
  */

@@ -38,8 +38,8 @@ import {
   parseOwnedArtifactPath,
   parseUnitResults,
   recordUnitResult,
+  reportedRunStatus,
   runStatusOf,
-  unattributedDeferrals,
   seedCoverageUnit,
   sortLedger,
   summarizeCoverage,
@@ -55,9 +55,9 @@ import {
   type TerminalDisposition,
   type UnitResult,
 } from "../../src/core/security-coverage";
-import type { DomainResult } from "../../src/core/orchestration-contract/identity";
+import { failure, success, type DomainResult } from "../../src/core/orchestration-contract/identity";
 import { AGENT_POLICIES } from "../../src/core/model-profiles";
-import { isSecurityAgentId, SECURITY_AUDIT_LIMITS, type SecurityAgentId } from "../../src/core/security-audit-contract";
+import { isSecurityAgentId, SECURITY_AUDIT_LIMITS, SECURITY_INCOMPLETE_REASONS, type SecurityAgentId } from "../../src/core/security-audit-contract";
 import { HUNTER_AGENT as HUNTER, HUNTER_ENVELOPE, aConfirmedFinding, anAgentId, aRefs, aSeed, aUnitResult, ledgerViolations, nSeeds, ok } from "./fixtures";
 
 const require = createRequire(import.meta.url);
@@ -884,34 +884,52 @@ describe("the coverage lifecycle has one definition", () => {
     const blocked = blockedLedger();
     expect(coverageSettled(blocked)).toBe(false);
     expect(coverageComplete(blocked)).toBe(false);
-    expect(runStatusOf(blocked)).toEqual({ runStatus: "in_progress", incompleteReason: null });
+    expect(runStatusOf(blocked)).toEqual(success({ runStatus: "in_progress", incompleteReason: null }));
   });
 
   it("takes an incomplete run's reason from the cause its first deferred unit recorded, never inferring one (ADR-0131)", () => {
-    const [unit] = [seed()];
+    const unit = seed();
     const recorded = ok(deferPlannedUnits([unit], { cause: "critic_budget_exhausted", reason: "the admin surface was unreachable" }));
     expect(recorded[0]).toMatchObject({ status: "deferred", deferral_cause: "critic_budget_exhausted", unresolved: ["the admin surface was unreachable"] });
-    expect(runStatusOf(recorded)).toEqual({ runStatus: "incomplete", incompleteReason: "critic_budget_exhausted" });
-    expect(unattributedDeferrals(recorded)).toEqual([]);
+    expect(runStatusOf(recorded)).toEqual(success({ runStatus: "incomplete", incompleteReason: "critic_budget_exhausted" }));
     // A ledger written before causes were typed: a token among the reasons
     // still names the cause; prose alone names none, and nothing is inferred.
     const { deferral_cause: _cause, ...uncaused } = recorded[0] as Extract<CoverageUnit, { status: "deferred" }>;
-    const legacyToken: CoverageLedger = [{ ...uncaused, unresolved: ["validation_budget_exhausted"] }];
-    expect(parseLedger(JSON.parse(JSON.stringify(legacyToken))).ok).toBe(true);
-    expect(runStatusOf(legacyToken)).toEqual({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" });
-    const legacyProse: CoverageLedger = [uncaused];
-    expect(runStatusOf(legacyProse)).toEqual({ runStatus: "incomplete", incompleteReason: null });
-    expect(unattributedDeferrals(legacyProse)).toEqual([unit!.coverage_id]);
+    const stored = (units: readonly unknown[]): CoverageLedger => ok(parseLedger(JSON.parse(JSON.stringify(units))));
+    const legacyToken = stored([{ ...uncaused, unresolved: ["validation_budget_exhausted"] }]);
+    expect(runStatusOf(legacyToken)).toEqual(success({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" }));
+    const legacyProse = stored([uncaused]);
+    expect(runStatusOf(legacyProse)).toEqual(failure({ kind: "unattributed-deferrals", coverageIds: [unit.coverage_id] }));
     // Deferring that unit again records its cause; a caused deferral stays settled.
-    const recaused = ok(deferUnit(legacyProse, unit!.coverage_id, { cause: "validation_budget_exhausted", reason: "out of validation budget" }));
-    expect(runStatusOf(recaused)).toEqual({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" });
-    expect(deferUnit(recaused, unit!.coverage_id, { cause: "critic_budget_exhausted", reason: "again" }))
+    const recaused = ok(deferUnit(legacyProse, unit.coverage_id, { cause: "validation_budget_exhausted", reason: "out of validation budget" }));
+    expect(runStatusOf(recaused)).toEqual(success({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" }));
+    expect(deferUnit(recaused, unit.coverage_id, { cause: "critic_budget_exhausted", reason: "again" }))
       .toMatchObject({ ok: false, error: { kind: "unit-not-planned" } });
+  });
+
+  it("takes the reason from the first deferred unit in ledger order, and names exactly the uncaused units in ledger order (ADR-0131)", () => {
+    const ledger = ok(parseCoverageSeeds(nSeeds(4)));
+    const ids = ledger.map((unit) => unit.coverage_id);
+    // The first cause is neither the last nor the most frequent one.
+    const causes = ["validation_budget_exhausted", "critic_budget_exhausted", "critic_budget_exhausted", "critic_budget_exhausted"] as const;
+    const caused = ids.reduce((current, id, index) => ok(deferUnit(current, id, { cause: causes[index]!, reason: `gap ${index}` })), ledger);
+    expect(runStatusOf(caused)).toEqual(success({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" }));
+    // Units 1 and 3 lose their cause, as a ledger written before causes were typed.
+    const uncaused = ok(parseLedger(JSON.parse(JSON.stringify(caused.map((unit, index) => {
+      if (index % 2 === 0) return unit;
+      const { deferral_cause: _cause, ...rest } = unit as Extract<CoverageUnit, { status: "deferred" }>;
+      return rest;
+    })))));
+    expect(runStatusOf(uncaused)).toEqual(failure({ kind: "unattributed-deferrals", coverageIds: [ids[1], ids[3]] }));
+    // `status` still reports such a run: incomplete, with no reason yet.
+    expect(reportedRunStatus(uncaused)).toEqual({ runStatus: "incomplete", incompleteReason: null });
+    expect(reportedRunStatus(caused)).toEqual(ok(runStatusOf(caused)));
   });
 
   it("refuses a deferral cause outside the closed tokens on a stored ledger", () => {
     const deferred = ok(deferPlannedUnits([seed()], { cause: "critic_budget_exhausted", reason: "r" }));
-    expect(parseLedger(JSON.parse(JSON.stringify([{ ...deferred[0], deferral_cause: "ran_out_of_time" }]))).ok).toBe(false);
+    expect(ledgerViolations(JSON.parse(JSON.stringify([{ ...deferred[0], deferral_cause: "ran_out_of_time" }]))))
+      .toEqual([{ path: "$[0].deferral_cause", message: `expected one of ${SECURITY_INCOMPLETE_REASONS.join(", ")}` }]);
   });
 });
 
@@ -1139,6 +1157,20 @@ describe("transitions refuse what the next read would refuse", () => {
       );
       // Not vacuous: every kind of transition landed at least once.
       expect([...landed].sort()).toEqual(["assign", "defer", "merge", "settle"]);
+    });
+
+    it("derives the run status the lifecycle states, for any run: in progress until settled, complete exactly when no gap remains (ADR-0131)", () => {
+      fc.assert(
+        fc.property(fc.integer({ min: 1, max: 4 }), fc.array(step, { maxLength: 12 }), (units, steps) => {
+          const ledger = steps.reduce((current, next) => applied(current, next) ?? current, ok(parseCoverageSeeds(nSeeds(units))));
+          const status = ok(runStatusOf(ledger));
+          expect(status.runStatus === "in_progress").toBe(!coverageSettled(ledger));
+          expect(status.runStatus === "complete").toBe(coverageComplete(ledger));
+          // Every deferral these steps make names its cause, so an incomplete run has it.
+          if (status.runStatus === "incomplete") expect(status.incompleteReason).toBe("critic_budget_exhausted");
+        }),
+        { numRuns: 200 },
+      );
     });
   });
 });

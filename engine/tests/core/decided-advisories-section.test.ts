@@ -6,12 +6,9 @@
  * carries the routed deferrals and the Task's own `fixed` advisories.
  */
 import { describe, expect, it } from "vitest";
-import {
-  advisoryDisposition,
-  taskAdvisoryObligations,
-  type AdvisoryDisposition,
-  type AdvisoryDispositionInput,
-} from "../../src/core/advisory-disposition";
+import { taskAdvisoryObligations } from "../../src/core/advisory-disposition";
+import { advisoryDisposition, type AdvisoryDispositionInput } from "../../src/core/advisory-disposition-wire";
+import type { AdvisoryDisposition } from "../../src/core/advisory-disposition-shape";
 import { packetDispositions, renderDecidedAdvisories } from "../../src/core/decided-advisories-section";
 import { NO_DEFERRED_ADVISORIES, renderTaskAdvisories } from "../../src/core/implementation-brief";
 import type { CurrentReviewRun } from "../../src/core/findings-shape";
@@ -21,6 +18,7 @@ import { findingFixture } from "../fixtures/finding";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 import { value } from "../fixtures/parse-result";
+import { dispositionCount } from "../fixtures/disposition-count";
 
 const DISMISSED = findingFixture("code-reviewer-1", "advisory", "src/codec.ts");
 const DEFERRED = findingFixture("code-reviewer-2", "advisory", null);
@@ -85,7 +83,7 @@ describe("packetDispositions: a packet is bound to the records its Review Run wa
   };
   const withRun = (seen: number | undefined): Task => ({
     ...byId(graph(), "T1"),
-    review_run: seen === undefined ? CURRENT_RUN : { ...CURRENT_RUN, dispositions_seen: seen },
+    review_run: seen === undefined ? CURRENT_RUN : { ...CURRENT_RUN, dispositions_seen: dispositionCount(seen) },
   });
 
   it("reads every record with no run installed, only the first dispositions_seen with one, and none on a run installed before the count", () => {

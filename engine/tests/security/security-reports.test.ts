@@ -187,7 +187,7 @@ describe("report derivation", () => {
 
   it("names the recorded cause, and lists each deferral's cause beside its reason (ADR-0131)", () => {
     const render = (deferred: CoverageLedger) =>
-      reportOf({ metadata: { ...metadata, ...runStatusOf(deferred) }, ledger: deferred, findings: [] });
+      reportOf({ metadata: { ...metadata, ...ok(runStatusOf(deferred)) }, ledger: deferred, findings: [] });
     const recorded = render(ok(deferPlannedUnits(planned(), { cause: deferReason, reason: "the export endpoint was unreachable" })));
     expect(recorded).toContain(`\`${deferReason}\`.**`);
     expect(recorded).toContain(`(deferred, \`${deferReason}\`): the export endpoint was unreachable`);

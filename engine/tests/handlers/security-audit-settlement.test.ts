@@ -5,7 +5,7 @@
  * end to end. Driven through the CLI seam (`security-audit-harness.ts`).
  */
 
-import { chmodSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HUNTER_ENVELOPE, aConfirmedFinding, aUnitResult, nSeeds } from "../security/fixtures";
@@ -21,6 +21,7 @@ import {
   readPublished,
   removeRuns,
   seedFor,
+  startInvocation,
   startRun,
   unitIdFor,
 } from "./security-audit-harness";
@@ -70,6 +71,9 @@ describe("coverage settlement", () => {
       return rest;
     });
     writeArtifact(run, SECURITY_AUDIT_RUN_FILES.ledger, `${JSON.stringify(legacy, null, 2)}\n`);
+    // `status` still reads the run: settled, a gap with no cause, so no reason yet.
+    expect((await run.invoke(["status", "--json"])).error).toBeNull();
+    expect(JSON.parse(run.stdout())).toMatchObject({ runStatus: "incomplete", incompleteReason: null });
     const refused = await run.invoke(["publish"]);
     expect(refused.ok).toBe(false);
     expect(refused.error).toContain("1 deferred unit(s) name no cause");
@@ -79,6 +83,16 @@ describe("coverage settlement", () => {
     const published = await run.invoke(["publish"]);
     expect(published.error).toBeNull();
     expect(published.ok).toBe(true);
+  });
+
+  it("refuses to start a run seeded with a gap that names no cause, and writes nothing (ADR-0131)", async () => {
+    const run = aRun();
+    const { args, stdin } = startInvocation(run, { units: [{ ...seedFor(0), status: "deferred", unresolved: ["the admin surface was unreachable"] }] });
+    const refused = await run.invoke(args, stdin);
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain("start refused: 1 deferred unit(s) name no cause");
+    expect(refused.error).toContain(unitIdFor(0));
+    expect(existsSync(join(run.out, SECURITY_AUDIT_RUN_FILES.ledger))).toBe(false);
   });
 
   it("refuses to defer a unit that is already owned", async () => {

@@ -10,7 +10,9 @@
  * exact bytes and removes the live graph under the TaskGraph lock.
  */
 
-import { AFTER_RUN_TARGET, standingDispositions, type AdvisoryDisposition } from "./advisory-disposition";
+import { standingDispositions } from "./advisory-disposition";
+import { AFTER_RUN_TARGET } from "./advisory-disposition-wire";
+import type { AdvisoryDisposition } from "./advisory-disposition-shape";
 import { advisoryPlace } from "./advisory-lines";
 import { runRetroRecorded } from "./retro-record";
 import type { TaskGraph } from "../types";

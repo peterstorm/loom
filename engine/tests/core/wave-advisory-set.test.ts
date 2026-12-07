@@ -6,7 +6,8 @@
  * a Task's own advisory.
  */
 import { describe, expect, it } from "vitest";
-import { advisoryDisposition, specCheckHighIdentity, type AdvisoryDisposition } from "../../src/core/advisory-disposition";
+import { advisoryDisposition, specCheckHighIdentity } from "../../src/core/advisory-disposition-wire";
+import type { AdvisoryDisposition } from "../../src/core/advisory-disposition-shape";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { capturedSpecCheck } from "../../src/core/spec-check";
 import { waveAdvisoryApprovalRefusal } from "../../src/core/wave-gate-membership";

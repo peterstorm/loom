@@ -11,7 +11,8 @@
  * Pure: it reads a parsed graph, live or archived, and never the disk.
  */
 
-import { standingDispositions, type AdvisoryDecision } from "./advisory-disposition";
+import { standingDispositions } from "./advisory-disposition";
+import type { AdvisoryDecision } from "./advisory-disposition-shape";
 import { isDistillTask } from "./distill-task";
 import { reopeningNeedsOf } from "./reopen-scope";
 import { recordedReclaimOf, type RecordedReclaim } from "./reclaim-reason";

@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { specCheckFooter } from "../fixtures/spec-check-footer";
 import { resolveBaseDirectory, type ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { describe, expect, it } from "vitest";
 import type { TaskGraph } from "../../src/types";
@@ -1288,21 +1289,14 @@ describe("applyReviewPiResult", () => {
 });
 
 describe("applySpecCheckPiResult", () => {
-  const specCheckText = (critical: number, wave: number | null = 1) => [
-    ...(wave === null ? [] : [`SPEC_CHECK_WAVE: ${wave}`]),
-    ...(critical > 0 ? ["CRITICAL: requirement R1 is unimplemented"] : []),
-    `SPEC_CHECK_CRITICAL_COUNT: ${critical}`,
-    "SPEC_CHECK_HIGH_COUNT: 0",
-    "SPEC_CHECK_MEDIUM_COUNT: 0",
-    `SPEC_CHECK_VERDICT: ${critical > 0 ? "BLOCKED" : "PASSED"}`,
-  ].join("\n");
+  const BLOCKER = ["requirement R1 is unimplemented"];
 
   it("derives blocked from the stored spec-check rather than asserting it", async () => {
     const fixture = graphWithSpecCheckAuthority();
     const store = fakeStore(fixture.state);
     await applySpecCheckPiResult({
       store,
-      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(1)) }),
+      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter({ critical: BLOCKER })) }),
       reservedSlot: fixture.reservedSlot,
       now: NOW,
     });
@@ -1315,7 +1309,7 @@ describe("applySpecCheckPiResult", () => {
     const store = fakeStore(fixture.state);
     await applySpecCheckPiResult({
       store,
-      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(0)) }),
+      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter()) }),
       reservedSlot: fixture.reservedSlot,
       now: NOW,
     });
@@ -1328,7 +1322,7 @@ describe("applySpecCheckPiResult", () => {
     const store = fakeStore(fixture.state);
     await applySpecCheckPiResult({
       store,
-      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(0)) }),
+      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter()) }),
       reservedSlot: fixture.reservedSlot,
       now: NOW,
     });
@@ -1390,7 +1384,7 @@ describe("applySpecCheckPiResult", () => {
 
     await applySpecCheckPiResult({
       store,
-      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(1, null)) }),
+      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter({ wave: null, critical: BLOCKER })) }),
       reservedSlot: currentFixture.reservedSlot,
       now: NOW,
     });
@@ -1439,7 +1433,7 @@ describe("applySpecCheckPiResult", () => {
     try {
       const applied = await applySpecCheckPiResult({
         store,
-        result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(0)) }),
+        result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter()) }),
         reservedSlot: slot({ agentType: "spec-check-invoker", taskId: null, specCheckAuthority: authority }),
         now: NOW,
         projectBoundary: projectBoundaryAt(root),
@@ -1461,7 +1455,7 @@ describe("applySpecCheckPiResult", () => {
 
     const applied = await applySpecCheckPiResult({
       store,
-      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(1, 2)) }),
+      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter({ wave: 2, critical: BLOCKER })) }),
       reservedSlot: stale.reservedSlot,
       now: NOW,
     });
@@ -1480,7 +1474,7 @@ describe("applySpecCheckPiResult", () => {
     const store = fakeStore(fixture.state);
     await applySpecCheckPiResult({
       store,
-      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(0)) }),
+      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter()) }),
       reservedSlot: fixture.reservedSlot,
       now: NOW,
     });
@@ -1498,7 +1492,7 @@ describe("applySpecCheckPiResult", () => {
     const store = fakeStore(fixture.state);
     await applySpecCheckPiResult({
       store,
-      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(1)) }),
+      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter({ critical: BLOCKER })) }),
       reservedSlot: fixture.reservedSlot,
       now: NOW,
     });
@@ -1512,7 +1506,7 @@ describe("applySpecCheckPiResult", () => {
 
     const applied = await applySpecCheckPiResult({
       store,
-      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckText(0)) }),
+      result: result({ agent: "spec-check-invoker", messages: assistantText(specCheckFooter()) }),
       reservedSlot: undefined,
       now: NOW,
     });

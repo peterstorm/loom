@@ -1,5 +1,6 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { specCheckFooter } from "../../fixtures/spec-check-footer";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -11,14 +12,7 @@ import { parseClaudeTranscript } from "../../../src/core/claude-transcript-proje
 import { parseSpecCheckOutput } from "../../../src/core/spec-check";
 import { parseTranscript } from "../../../src/parsers/parse-transcript";
 
-const REPORT = [
-  "SPEC_CHECK_WAVE: 8",
-  "HIGH: the pilot recorded 0 observations",
-  "SPEC_CHECK_CRITICAL_COUNT: 0",
-  "SPEC_CHECK_HIGH_COUNT: 1",
-  "SPEC_CHECK_MEDIUM_COUNT: 0",
-  "SPEC_CHECK_VERDICT: PASSED",
-].join("\n");
+const REPORT = specCheckFooter({ wave: 8, high: ["the pilot recorded 0 observations"] });
 
 const dirs: string[] = [];
 afterEach(() => {

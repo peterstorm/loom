@@ -15,6 +15,7 @@ import { runUpdateTaskStatus } from "../../../src/handlers/subagent-stop/update-
 import { SUBAGENT_DIR } from "../../../src/config";
 import type { EvidenceRecord } from "../../../src/machine";
 import { agentRequestAuthority } from "../../fixtures/agent-request-authority";
+import { specCheckFooter } from "../../fixtures/spec-check-footer";
 import { openRunDirectory } from "../../../src/orchestration/run-directory-handle";
 import { buildContextPacket, encodeByteSection } from "../../../src/core/context-packets";
 import { reportSummary } from "../../machine/report-summary";
@@ -239,13 +240,7 @@ describe("request-bound capture gates legacy dispatch", () => {
     writeFileSync(statePath, JSON.stringify(state));
 
     const transcriptPath = join(dir, "wave-gate-spec-check.jsonl");
-    const capturedBytes = [
-      "SPEC_CHECK_WAVE: 1",
-      "SPEC_CHECK_CRITICAL_COUNT: 0",
-      "SPEC_CHECK_HIGH_COUNT: 0",
-      "SPEC_CHECK_MEDIUM_COUNT: 0",
-      "SPEC_CHECK_VERDICT: PASSED",
-    ].join("\n");
+    const capturedBytes = specCheckFooter();
     writeFileSync(transcriptPath, JSON.stringify({
       message: { role: "assistant", content: [{ type: "text", text: capturedBytes }] },
     }));
