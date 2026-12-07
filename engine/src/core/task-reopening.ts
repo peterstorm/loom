@@ -31,6 +31,7 @@
 
 import { match } from "ts-pattern";
 import { isFlagToken } from "./cli-flag-token";
+import { declaredDeletions } from "./declared-deletions";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult, NonEmpty } from "./orchestration-contract";
 import { redThenGreenScope, writtenContract, type TestsOnlyScope } from "./proof-obligations";
@@ -282,7 +283,7 @@ function testsOnlyScopes(graph: TaskGraph, request: TaskReopeningRequest): Domai
     if (contract !== undefined) {
       return refuse("tests-only-contract-task", `${id} writes Acceptance Contract ${contract}, whose tests stay red by contract; reopen it without --needs tests`);
     }
-    const scope = classifyTestsOnlyScope(task.file_list ?? [], graph.verification_manifest, reopening);
+    const scope = classifyTestsOnlyScope(task.file_list ?? [], graph.verification_manifest, reopening, declaredDeletions(task));
     if (!scope.ok) {
       return scope.error.kind === "classification-unfrozen"
         ? refuse("tests-only-unclassified", "this TaskGraph froze no Test-File Classification, so a tests-only Proof cannot tell test files from implementation files; reopen without --needs tests")

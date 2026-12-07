@@ -7,7 +7,9 @@
  * exactly as settlement does.
  */
 
-import { describe, expect, it } from "vitest";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { claudePendingToolCall } from "../../src/core/harness-tool-call";
 import type { ImplementationBinding } from "../../src/core/implementation-binding";
 import {
@@ -28,6 +30,7 @@ import { epochOf, type SessionRegistry } from "../../src/machine";
 import type { MachineBinding } from "../../src/machine/evidence";
 import type { Evidence } from "../../src/machine/types";
 import type { TaskGraph } from "../../src/types";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { IMPLEMENTER_TYPE, agentIdOf, agentTypeOf, sessionIdOf } from "../fixtures/machine-identities";
 import { IMPL, ROOT, TEST_A, TEST_B, render, renderAll, type Step } from "../fixtures/red-then-green-epochs";
@@ -253,6 +256,54 @@ describe("claudeCallerRedThenGreenAttempt: the recorder's attribution", () => {
     for (const caller of [agent, undefined]) {
       expect(claudeCallerRedThenGreenAttempt(session, caller, registry, claudePorts(null)))
         .toEqual({ kind: "stand-down", reason: expect.stringContaining("lists it in no implementation role") });
+    }
+  });
+});
+
+describe("observeRedThenGreenContext over Declared Deletions (loom#340, ADR-0134)", () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+  /** A repository root holding `present` and nothing else. */
+  function rootHolding(present: readonly string[]): string {
+    const root = canonicalTempDir("loom-i6-feedback-deleted-");
+    roots.push(root);
+    for (const path of present) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), "it('legacy', () => {});\n");
+    }
+    return root;
+  }
+  /** The owed graph with T1 declaring TEST_B deleted. */
+  const deletingGraph = (): TaskGraph => {
+    const graph = owedGraph(true);
+    return { ...graph, tasks: graph.tasks.map((task) => task.id === "T1" ? { ...task, deleted_files: [TEST_B] } : task) };
+  };
+  const observeAt = (root: string) =>
+    observeRedThenGreenContext(ATTEMPT, ports([], { loadGraph: deletingGraph, repositoryRoot: () => ({ ok: true, root }) }));
+
+  it("leaves a gone deletion out of the run it holds, as settlement does", () => {
+    expect(observeAt(rootHolding([TEST_A]))).toMatchObject({
+      kind: "owed",
+      context: { classification: { testFiles: [TEST_A], deletedTestFiles: [TEST_B] }, trustedRun: { command: COMMANDS.runTests([TEST_A]) } },
+    });
+  });
+
+  it("keeps a declared deletion still on disk a test file the green owes", () => {
+    expect(observeAt(rootHolding([TEST_A, TEST_B]))).toMatchObject({
+      kind: "owed", context: { classification: { testFiles: [TEST_A, TEST_B], deletedTestFiles: [] } },
+    });
+  });
+
+  it.skipIf(process.getuid?.() === 0)("stands down, naming the path, when the deletion cannot be observed", () => {
+    const root = rootHolding([TEST_A]);
+    const parent = dirname(join(root, TEST_B));
+    chmodSync(parent, 0o000);
+    try {
+      expect(observeAt(root)).toEqual({ kind: "stand-down", reason: expect.stringContaining(`Declared Deletion ${TEST_B} could not be observed`) });
+    } finally {
+      chmodSync(parent, 0o700);
     }
   });
 });

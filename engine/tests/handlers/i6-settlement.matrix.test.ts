@@ -18,7 +18,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   environmentBlockDetail,
@@ -72,7 +72,7 @@ import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
 import { SUBAGENT_DIR } from "../../src/config";
 import type { ImplementationAuthorityObservation } from "../../src/implementation-attempt-sidecar";
 import { recordedTaskGraphPath } from "../fixtures/claude-implementation-attempt";
-import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import { manifestedGraphFixture } from "../fixtures/task-lifecycle";
 import {
   epochOf,
@@ -86,6 +86,7 @@ import {
 } from "../../src/machine";
 import { parseEvidenceLine } from "../../src/machine/evidence";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
+import { quoteShellArgument } from "../../src/core/shell-quoting";
 import { guardDecision } from "../fixtures/guard-decision";
 import type { Task, TaskGraph, TaskTestResult } from "../../src/types";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
@@ -1066,5 +1067,115 @@ describe("I6 settlement in an engine-run graph (loom#198)", () => {
   it("an engine run bound to another manifest is not admitted", () => {
     const foreign = (event: RawEvent): RawEvent => ({ ...event, origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "0".repeat(64) } });
     expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), foreign(red()), write(LEDGER_IMPL), foreign(green())], { kind: "red-missing", untrustedOnly: true });
+  });
+});
+
+// --- Declared Deletions (loom#340, ADR-0134) ---
+
+describe("a deleted test file is a Declared Deletion, not a test the green must pass (loom#340)", () => {
+  const LEGACY_TEST = "engine/tests/core/legacy-ledger.test.ts";
+  const FILES = [LEDGER_TEST, LEGACY_TEST, LEDGER_IMPL] as const;
+  /** The alert-bridge T38 shape: the Task deletes a legacy test file and proves its new behavior with another. */
+  const deletingGraph = (deleted: readonly string[] = [LEGACY_TEST]): TaskGraph =>
+    populate([{ ...authoredTask("T1", FILES), deleted_files: deleted }], i6RunnerManifest());
+  /** Red on the kept test, the implementation write, then green on the kept test alone: the deleted file is in no run. */
+  const EPOCH = [write(LEDGER_TEST), red(), write(LEDGER_IMPL), green(REPORTED_LEDGER_TEST)];
+
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) {
+      chmodSync(root, 0o700);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  /** A repository root, holding `present` (relative paths) and nothing else. */
+  function repositoryHolding(present: readonly string[]): string {
+    const root = canonicalTempDir("loom-i6-deleted-");
+    roots.push(root);
+    for (const path of present) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), "it('legacy', () => {});\n");
+    }
+    return root;
+  }
+  const settleAt = (root: string, graph: TaskGraph = deletingGraph()) => {
+    const { graph: state, attempt } = reserved(graph, "T1");
+    const ports = declaredFilesChangedPorts(FILES);
+    return settleExactImplementation(state, {
+      transport: "Claude", authority: attempt, observedAt: "2026-10-16T00:05:00.000Z" as never,
+      parserModifiedPaths: [], parserPathLabel: "Claude fixture paths", taskCompleted: true,
+      test: { result: { verdict: "trusted-pass" }, evidence: "Claude test evidence" },
+      proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY, ledger: harnessLedgers(EPOCH).claude,
+    }, { ...ports, repository: { ...ports.repository, root: fakeResolvedBase(root) } });
+  };
+
+  it("population keeps the declaration, and the scope rule counts the kept test file", () => {
+    expect(taskOf(deletingGraph(), "T1").deleted_files).toEqual([LEGACY_TEST]);
+    expect(() => populate([{ ...authoredTask("T1", [LEGACY_TEST, LEDGER_IMPL]), deleted_files: [LEGACY_TEST] }], i6RunnerManifest()))
+      .toThrow(/requires new tests but its file_list holds no test file/);
+  });
+
+  it("settles I6 shown when the deleted test file is gone: no run owes it", () => {
+    const settled = settleAt(repositoryHolding([LEDGER_TEST]));
+    expect(transitionOf(settled)).toBe("implemented");
+    expect(i6Result(settled, "T1")).toMatchObject({
+      state: "satisfied",
+      evidence: { kind: "red-then-green", red: { index: 1 }, implementationWrite: LEDGER_IMPL, green: { index: 3 } },
+    });
+  });
+
+  it("the same epoch without the declaration is the T38 escalation: green-missing", () => {
+    const settled = settleAt(repositoryHolding([LEDGER_TEST]), populate([authoredTask("T1", FILES)], i6RunnerManifest()));
+    expect(i6Result(settled, "T1")).toMatchObject({ state: "failed", failure: { gap: { kind: "green-missing", untrustedOnly: false } } });
+  });
+
+  it("owes the green over a declared deletion still on disk: the declaration alone excuses nothing", () => {
+    const settled = settleAt(repositoryHolding([LEDGER_TEST, LEGACY_TEST]));
+    expect(transitionOf(settled)).toBe("retry-required");
+    expect(i6Result(settled, "T1")).toMatchObject({ state: "failed", failure: { gap: { kind: "green-missing", untrustedOnly: false } } });
+  });
+
+  it.skipIf(process.getuid?.() === 0)("blocks on the environment, consuming no attempt, when the deletion cannot be observed", () => {
+    const root = repositoryHolding([LEDGER_TEST]);
+    const parent = join(root, "engine/tests/core");
+    chmodSync(parent, 0o000);
+    try {
+      const settled = settleAt(root);
+      expect(transitionOf(settled)).toBe("infrastructure-blocked");
+      expect(environmentBlockDetail(settled.application)).toContain(`Declared Deletion ${LEGACY_TEST} could not be observed`);
+      if (settled.application.kind === "applied") expectInfrastructureBlocked(taskOf(settled.application.state, "T1"));
+    } finally {
+      chmodSync(parent, 0o700);
+    }
+  });
+
+  it("the brief lists the deleted test file apart, marks it in the file list, and never asks a run to pass it", () => {
+    const graph = deletingGraph();
+    const prompt = renderedPrompt(briefInput(graph, taskOf(graph, "T1")));
+    const section = i6Section(prompt);
+    expect(section).toContain(`Test files:\n- ${LEDGER_TEST}\n`);
+    expect(section).toContain(`Deleted test files (Declared Deletions): delete each one, and never name it in a run.`);
+    expect(section).toContain(`- ${LEGACY_TEST}`);
+    expect(prompt).toContain(`${LEGACY_TEST} — delete this file (Declared Deletion: the Task removes it from the repository)`);
+  });
+});
+
+describe("the engine-run command never names a Declared Deletion (loom#340: run-tests counted a deleted file as a failure)", () => {
+  const LEGACY_TEST = "engine/tests/core/legacy-ledger.test.ts";
+
+  it("names the kept test files and leaves the deleted one out", () => {
+    const graph = populate([{ ...authoredTask("T1", [LEDGER_TEST, LEGACY_TEST, LEDGER_IMPL]), deleted_files: [LEGACY_TEST] }], mutationManifest(), "frozen");
+    const prompt = renderedPrompt(briefInput(graph, taskOf(graph, "T1"), { testEvidence: graph.test_evidence }));
+    const command = prompt.split("**Test evidence: engine runs only (BINDING).**")[1]?.split("\n")[1] ?? "";
+    expect(command).toContain(`--files ${quoteShellArgument(LEDGER_TEST)}`);
+    expect(command).not.toContain(LEGACY_TEST);
+  });
+
+  it("names every declared test file when none is deleted", () => {
+    const graph = populate([authoredTask("T1", [LEDGER_TEST, LEGACY_TEST, LEDGER_IMPL])], mutationManifest(), "frozen");
+    const prompt = renderedPrompt(briefInput(graph, taskOf(graph, "T1"), { testEvidence: graph.test_evidence }));
+    const command = prompt.split("**Test evidence: engine runs only (BINDING).**")[1]?.split("\n")[1] ?? "";
+    expect(command).toContain(LEDGER_TEST);
+    expect(command).toContain(LEGACY_TEST);
   });
 });

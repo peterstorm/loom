@@ -29,10 +29,11 @@ export function decomposeAgentId(raw: string): DecomposeAgentId {
 export const CAPTURING_AGENT_ID = decomposeAgentId("a0decompose");
 
 /**
- * A decompose Task's four decompose-time answers when it judges no path,
- * answers no plan obligation, waives no pinning test and removes no symbol.
+ * A decompose Task's five decompose-time answers when it judges no path,
+ * answers no plan obligation, waives no pinning test, removes no symbol and
+ * deletes no file.
  */
-export const NO_OBLIGATIONS = Object.freeze({ judged_paths: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [] });
+export const NO_OBLIGATIONS = Object.freeze({ judged_paths: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], deleted_files: [] });
 
 /**
  * A payload value parsed as decompose admission parses it (every field, then

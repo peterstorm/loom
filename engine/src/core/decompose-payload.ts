@@ -12,8 +12,9 @@
  * A Task is admitted only when it answers every field (ADR-0129, loom#328):
  *
  * - **Nothing is defaulted.** An omitted `depends_on`, `plan_context`,
- *   `judged_paths`, `plan_obligations`, `pinning_waivers` or `removed_symbols`
- *   is refused; an explicit `[]` (or `""`) is the answer "none".
+ *   `judged_paths`, `plan_obligations`, `pinning_waivers`, `removed_symbols`
+ *   or `deleted_files` is refused; an explicit `[]` (or `""`) is the answer
+ *   "none".
  * - **Nothing is dropped.** A key outside the field set is refused by name, so
  *   a misspelled dependency list is never read as an omitted one, and a
  *   payload that pre-stamps execution state (`status`, `test_result`) is
@@ -31,6 +32,7 @@
 
 import { KNOWN_AGENTS } from "./agent-catalog-projections";
 import { isProtectedVerificationPath } from "./completion-suite";
+import { parseDeletedFiles } from "./declared-deletions";
 import { authoredDistillTaskRefusal, taskRolePolicy } from "./distill-task";
 import { parseJudgedPaths } from "./judged-paths";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
@@ -108,6 +110,7 @@ export const DECOMPOSE_TASK_FIELDS = Object.freeze([
   "plan_obligations",
   "pinning_waivers",
   "removed_symbols",
+  "deleted_files",
 ] as const);
 
 /** A decompose payload whose top-level shape is admitted; its field values are still unread. */
@@ -115,11 +118,12 @@ export type DecomposeEnvelope = Readonly<Record<string, unknown>> & Readonly<{ t
 
 /**
  * One admitted decompose Task: the authored Task population installs, with
- * every field answered, plus the decompose-time answers population checks but
- * does not persist (judged paths, plan obligations, pinning waivers, symbol
- * removals).
+ * every field answered (its Declared Deletions included, `[]` for none), plus
+ * the decompose-time answers population checks but does not persist (judged
+ * paths, plan obligations, pinning waivers, symbol removals).
  */
 export type DecomposeTask = AuthoredTask & Readonly<{
+  deleted_files: readonly string[];
   depends_on: readonly string[];
   spec_anchors: readonly string[];
   spec_contributions: readonly string[];
@@ -362,6 +366,7 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
     plan_obligations: planObligations,
     pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, fileList.ok ? fileList.value : [], context.testFileSuffixes),
     removed_symbols: parseSymbolRemovals(raw.removed_symbols, label, fileList.ok ? fileList.value : []),
+    deleted_files: parseDeletedFiles(raw.deleted_files, label, fileList.ok ? fileList.value : []),
   }, { before: unknownFields, after: [...roleErrors, ...classErrors] });
   if (!fields.ok) return fields;
   return parsed(Object.freeze({ ...fields.value, verification_policy: serializeVerificationPolicy(fields.value.verification_policy) }));

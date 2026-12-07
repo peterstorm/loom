@@ -111,6 +111,7 @@ import {
   reopeningNeedsOf,
 } from "./core/reopen-scope";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
+import { declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
 import {
   parseSettledFloor,
   parseSpecIndexObservation,
@@ -1271,7 +1272,7 @@ function parseTaskRescopedEdit(
   label: string,
   roster: PlanEditRoster,
 ): ParseResult<WavePlanEdit> {
-  const header = parsePlanEditHeader(record, TASK_RESCOPED_EDIT_FIELDS, ["sealed"], label, roster);
+  const header = parsePlanEditHeader(record, TASK_RESCOPED_EDIT_FIELDS, ["sealed", "deleted"], label, roster);
   if (!header.ok) return header;
   const { wave, taskId } = header.value;
   if (!isStringArray(record.added) || !isStringArray(record.removed)) return parseErr(`${label}.added and .removed must be arrays of paths`);
@@ -1280,10 +1281,13 @@ function parseTaskRescopedEdit(
   const sealed = record.sealed ?? [];
   if (!isStringArray(sealed)) return parseErr(`${label}.sealed must be an array of paths when present`);
   if (record.sealed !== undefined && sealed.length === 0) return parseErr(`${label}.sealed is omitted, not empty, when nothing sealed was added`);
+  const deleted = record.deleted ?? [];
+  if (!isStringArray(deleted)) return parseErr(`${label}.deleted must be an array of paths when present`);
+  if (record.deleted !== undefined && deleted.length === 0) return parseErr(`${label}.deleted is omitted, not empty, when no deletion was declared`);
   const reason = parsePlanEditReason(record.reason);
   if (!reason.ok) return parseErr(`${label}.reason ${reason.error}`);
   const edit = taskRescopedEdit({
-    wave, taskId, added: record.added, removed: record.removed, baselineRevision: revision, sealed, reason: reason.value,
+    wave, taskId, added: record.added, removed: record.removed, baselineRevision: revision, sealed, deleted, reason: reason.value,
   });
   return edit.ok ? parseOk(edit.value) : parseErr(`${label} ${edit.error}`);
 }
@@ -1913,7 +1917,7 @@ function loadedTask(
 const STORED_TASK_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   id: true, description: true, agent: true, wave: true, depends_on: true, spec_anchors: true,
   spec_contributions: true, spec_anchor_hashes: true, verification_policy: true, new_tests_required: true,
-  plan_context: true, file_list: true, test_result: true, test_evidence: true, new_test_observation: true,
+  plan_context: true, file_list: true, deleted_files: true, test_result: true, test_evidence: true, new_test_observation: true,
   files_modified: true, review_status: true, review_generation: true, review_run: true,
   accepted_review_authority: true, review_basis: true, review_error: true, review_evidence_failures: true,
   review_prior_unassessed: true, findings: true, critical_findings: true, advisory_findings: true, refuted_findings: true,
@@ -1985,8 +1989,8 @@ function parseStoredString(raw: unknown, field: string, label: string): ParseRes
     : parseErr(`${label}: ${field} must be a string when present, got ${JSON.stringify(raw)}`);
 }
 
-/** A stored Task's names, Wave, dependencies and files. */
-type StoredTaskShape = Pick<Task, "description" | "agent" | "wave" | "depends_on" | "file_list" | "files_modified">;
+/** A stored Task's names, Wave, dependencies and files, its Declared Deletions among them. */
+type StoredTaskShape = Pick<Task, "description" | "agent" | "wave" | "depends_on" | "file_list" | "deleted_files" | "files_modified">;
 
 /** Structural fields: a drifted or hand-edited graph fails here, not inside typed gate logic. */
 function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: string): ParseResult<StoredTaskShape> {
@@ -2004,6 +2008,8 @@ function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: strin
   if (!isStringArray(dependsOn)) return parseErr(`${label}: depends_on must be an array of strings`);
   const fileList = parseStoredFileList(t.file_list, label);
   if (!fileList.ok) return fileList;
+  const deletedFiles = parseStoredDeletedFiles(t.deleted_files, fileList.value ?? [], label);
+  if (!deletedFiles.ok) return parseErr(deletedFiles.error);
   if (filesModified !== undefined && !isStringArray(filesModified)) {
     return parseErr(`${label}: files_modified must be an array of strings when present`);
   }
@@ -2013,6 +2019,7 @@ function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: strin
     wave,
     depends_on: dependsOn,
     ...present("file_list", fileList.value),
+    ...present("deleted_files", deletedFiles.value),
     ...present("files_modified", filesModified),
   });
 }
@@ -2632,14 +2639,14 @@ function distillTaskPerWaveError(tasks: readonly ParsedTask[]): string | null {
 function taskTestsOnlyScope(
   t: Readonly<Record<string, unknown>>,
   proof: TaskProof,
-  task: Readonly<{ id: TaskId; status: TaskStatus; fileList: readonly string[] }>,
+  task: Readonly<{ id: TaskId; status: TaskStatus; fileList: readonly string[]; deleted: readonly string[] }>,
   scope: RedThenGreenScope,
   label: string,
 ): ParseResult<TestsOnlyReading> {
   const refused = (problem: string): ParseResult<TestsOnlyReading> => parseErr(`${label}: ${problem}`);
   const reading = t.reopen_scope !== undefined
-    ? liveTestsOnlyScope(t, task.status, task.fileList)
-    : settledTestsOnlyScope(task.status, proof, task.fileList);
+    ? liveTestsOnlyScope(t, task.status, task.fileList, task.deleted)
+    : settledTestsOnlyScope(task.status, proof, task.fileList, task.deleted);
   if (!reading.ok) return refused(reading.error);
   if (reading.value.scope === null) return reading;
   if (t.implementation_attestation === true) return refused("a tests-only Task cannot be in attestation mode");
@@ -2659,8 +2666,9 @@ function liveTestsOnlyScope(
   t: Readonly<Record<string, unknown>>,
   status: TaskStatus,
   fileList: readonly string[],
+  deleted: readonly string[],
 ): ParseResult<TestsOnlyReading> {
-  const parsed = toParseResult(parseTestsOnlyScope(t.reopen_scope, fileList, "reopen_scope"));
+  const parsed = toParseResult(parseTestsOnlyScope(t.reopen_scope, fileList, deleted, "reopen_scope"));
   if (!parsed.ok) return parsed;
   if (status !== "pending") return parseErr("a tests-only reopen_scope requires pending status; its lineage's settlement ends it");
   const baseline = t.reopen_baseline === undefined ? parseOk(undefined) : toParseResult(parseReopenBaseline(t.reopen_baseline, fileList));
@@ -2675,11 +2683,16 @@ function liveTestsOnlyScope(
 }
 
 /** The scope an implemented or completed Task's settled tests-only Proof records, or null. */
-function settledTestsOnlyScope(status: TaskStatus, proof: TaskProof, fileList: readonly string[]): ParseResult<TestsOnlyReading> {
+function settledTestsOnlyScope(
+  status: TaskStatus,
+  proof: TaskProof,
+  fileList: readonly string[],
+  deleted: readonly string[],
+): ParseResult<TestsOnlyReading> {
   const settled = status === "implemented" || status === "completed" ? testsOnlyScopeOfProof(proof.obligations) : null;
-  return settled === null || partitionsFileList(settled.testFiles, settled.implementationFiles, fileList)
+  return settled === null || partitionsFileList(settled.testFiles, settled.implementationFiles, fileList, deleted)
     ? parseOk({ scope: settled, reopening: {} })
-    : parseErr("a settled tests-only Proof's test and implementation files must partition file_list in its order");
+    : parseErr("a settled tests-only Proof's test and implementation files must partition file_list, less its deleted test files, in its order");
 }
 
 /**
@@ -2707,7 +2720,7 @@ function testsOnlyLinkError(
     if (audit.wave !== parsed.wave || !named(audit.reopenedTaskIds) || named(sweptDistillTaskIdsOf(audit))) {
       return `${label} names a reopening that did not name this Task`;
     }
-    const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening);
+    const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredDeletions(parsed));
     if (!frozen.ok || !canonicalStructuralEquals(frozen.value, claimed)) {
       return `${label}'s test and implementation files are not the frozen Test-File Classification of its file_list`;
     }
@@ -2755,7 +2768,7 @@ function parseStoredLifecycle(
   }
   const proof = toParseResult(parseTaskProof(t.proof));
   if (!proof.ok) return parseErr(`${label}: invalid proof: ${proof.error}`);
-  const testsOnly = taskTestsOnlyScope(t, proof.value, { id, status, fileList }, scope, label);
+  const testsOnly = taskTestsOnlyScope(t, proof.value, { id, status, fileList, deleted: declaredDeletions(shape) }, scope, label);
   if (!testsOnly.ok) return testsOnly;
   // The one expectation rule (`taskArtifactScope`): a Distill Task's stored
   // Proof must be exactly task-completed and behaviour-preserved, and a

@@ -402,6 +402,14 @@ interface TaskCommonMetadataBase {
   readonly plan_context?: string;
   /** Files this task creates/modifies (decompose contract); older graphs may lack it */
   readonly file_list?: readonly string[];
+  /**
+   * Declared Deletions (loom#340, ADR-0134): the `file_list` paths this Task
+   * removes from the repository, distinct, in `file_list` order. A deleted
+   * test file is no test file a run must pass once settlement observes it
+   * absent (`classifyTaskFiles`). Present only when non-empty; absent is none,
+   * as on every graph stored before the field existed.
+   */
+  readonly deleted_files?: readonly string[];
   /** Test outcome + trust provenance; absent until an impl agent completes. */
   readonly test_result?: TaskTestResult;
   readonly test_evidence?: string;
@@ -1048,8 +1056,12 @@ export type TaskRescopedEdit = Readonly<{
   taskId: string;
   /** Paths added, in file-list order; disjoint from `removed`. */
   added: readonly string[];
-  /** Paths removed, in their former file-list order. At least one of the two is non-empty. */
+  /** Paths removed, in their former file-list order. At least one of `added`, `removed` and `deleted` is non-empty. */
   removed: readonly string[];
+  /** Paths newly declared as Declared Deletions (`--delete-file`, loom#340), in
+   *  file-list order. Omitted, never empty, when none was (including audits
+   *  written before this field existed). */
+  deleted?: OrchestrationNonEmpty<string>;
   /** The added paths a completed Wave's Task lists, named explicitly with `--add-sealed-file`
    *  (ADR-0081); a subset of `added`. Omitted, never empty, when no added path was sealed
    *  (including audits written before this field existed). */

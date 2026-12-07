@@ -66,6 +66,10 @@ export const ATTEMPT_FAULT_TABLE = Object.freeze({
     party: "environment",
     fix: "the Acceptance Contracts could not be read; check the frozen contract files",
   },
+  "deletion-observation-unavailable": {
+    party: "environment",
+    fix: "whether the Task's Declared Deletions are gone could not be observed (permission or I/O error); check the filesystem",
+  },
   "distill-restore-failed": {
     party: "environment",
     fix: "the distill snapshot could not be written back; restore the scope from refs/loom/distill/<authority digest>",

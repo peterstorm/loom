@@ -26,15 +26,19 @@ export type { TestFileResult, TestReportFiles } from "./structured-test-report";
 
 /**
  * A Task's `file_list`, partitioned by the frozen test-file pattern. Every
- * entry is in exactly one list, in `file_list` order: a test file matches the
+ * entry is in exactly one of `testFiles`, `deletedTestFiles` and
+ * `implementationFiles`, in `file_list` order: a test file matches the
  * pattern, and every other entry (fixtures, helpers, type files included) is
- * an implementation file. `createdImplementationFiles` are the implementation
- * files the Task creates (FR-007a): those its Task-level `artifact_baseline`
- * records as missing, in `file_list` order. `classifyTaskFiles` builds the
- * three lists together, so the created files are always implementation files.
+ * an implementation file. `deletedTestFiles` are the test files that are
+ * Declared Deletions the caller reads as gone (loom#340): no run must pass
+ * them. `createdImplementationFiles` are the implementation files the Task
+ * creates (FR-007a): those its Task-level `artifact_baseline` records as
+ * missing, in `file_list` order. `classifyTaskFiles` builds the lists
+ * together, so the created files are always implementation files.
  */
 export type TestFileClassification = Readonly<{
   testFiles: readonly string[];
+  deletedTestFiles: readonly string[];
   implementationFiles: readonly string[];
   createdImplementationFiles: readonly string[];
 }>;

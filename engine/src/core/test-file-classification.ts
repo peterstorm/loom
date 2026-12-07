@@ -60,19 +60,31 @@ export function isTestFileBySuffixes(path: string, suffixes: readonly string[]):
  * compare normalized. A Task with no baseline (populated before baselines
  * existed) creates nothing as far as I6 knows, so strict FR-007 holds for it
  * and red fails closed.
+ *
+ * `deleted` names the Declared Deletions the caller reads as gone (loom#340):
+ * every one the Task declares where nothing is observed yet (the brief), and
+ * only the ones the shell observed absent where a run is judged (settlement).
+ * A deleted test file is no test file a run must pass: it leaves `testFiles`
+ * for `deletedTestFiles`. A deleted implementation file stays an
+ * implementation file, since removing code is writing it.
  */
 export function classifyTaskFiles(
   fileList: readonly string[],
   testFiles: FrozenTestFiles,
   baseline: readonly DeclaredArtifactBaseline[] | undefined,
+  deleted: readonly string[],
 ): TestFileClassification {
   const isTest = (file: string): boolean => isTestFileBySuffixes(file, testFiles.suffixes);
   const missing = new Set(
     (baseline ?? []).filter(({ snapshot }) => snapshot.kind === "missing").map(({ artifact }) => normalizePlanPath(artifact)),
   );
+  const gone = new Set(deleted.map(normalizePlanPath));
+  const isGone = (file: string): boolean => gone.has(normalizePlanPath(file));
   const implementationFiles = Object.freeze(fileList.filter((file) => !isTest(file)));
+  const declaredTests = fileList.filter(isTest);
   return Object.freeze({
-    testFiles: Object.freeze(fileList.filter(isTest)),
+    testFiles: Object.freeze(declaredTests.filter((file) => !isGone(file))),
+    deletedTestFiles: Object.freeze(declaredTests.filter(isGone)),
     implementationFiles,
     createdImplementationFiles: Object.freeze(implementationFiles.filter((file) => missing.has(normalizePlanPath(file)))),
   });

@@ -69,11 +69,11 @@ A pending Task that owes red-then-green but lists no test file can only fail I6 
 
 ```bash
 bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-task \
-  --task <task-id> --add-file <test path> [--add-file <path>]... [--add-sealed-file <path>]... [--remove-file <path>]... \
+  --task <task-id> --add-file <test path> [--add-file <path>]... [--add-sealed-file <path>]... [--remove-file <path>]... [--delete-file <path>]... \
   --reason "<why the Task's file list changes>"
 ```
 
-A file a completed Wave sealed joins only through `--add-sealed-file`. A package manifest and its lockfile belong to one Task: move a member off the Task that holds it first, then add the whole set to the Task that takes it. Then dispatch the Task from its brief. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending Task).
+A file a completed Wave sealed joins only through `--add-sealed-file`. A Task whose attempt deletes a test file the plan retires declares it with `--delete-file` (a Declared Deletion, ADR-0134): once the file is gone, no run owes it. A package manifest and its lockfile belong to one Task: move a member off the Task that holds it first, then add the whole set to the Task that takes it. Then dispatch the Task from its brief. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending Task).
 
 ## One Task of the Wave must run after another
 

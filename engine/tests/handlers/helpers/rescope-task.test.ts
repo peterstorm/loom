@@ -149,7 +149,7 @@ describe("rescope-task shell", () => {
 
   it("refuses malformed arguments before reading any graph", async () => {
     const result = await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T1", "--reason", "r"]);
-    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("name at least one --add-file, --add-sealed-file or --remove-file") });
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("name at least one --add-file, --add-sealed-file, --remove-file or --delete-file") });
   });
 
   it("refuses without writing while a subagent is active", async () => {
@@ -176,5 +176,28 @@ describe("rescope-task shell", () => {
     const result = await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T2", "--remove-file", "src/t2.test.ts", "--reason", "r"]);
     expect(result).toMatchObject({ kind: "error", message: expect.stringMatching(/^rescope-task refused without changing state: Task T2 requires new tests/) });
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+});
+
+describe("rescope-task --delete-file (loom#340, ADR-0134)", () => {
+  it("commits a Declared Deletion, audits it and says so", async () => {
+    const statePath = installState(pendingTask("T1", ["src/t1.ts", "src/t1.test.ts", "src/t1-legacy.test.ts"]));
+    const stdout: string[] = [];
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string) => { stdout.push(String(chunk)); return true; }) as typeof process.stdout.write;
+    try {
+      expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
+        "--task", "T1", "--delete-file", "src/t1-legacy.test.ts", "--reason", "the rewrite retires the legacy test",
+      ])).toEqual({ kind: "allow" });
+    } finally {
+      process.stdout.write = write;
+    }
+    const graph = written(statePath);
+    expect(graph.tasks.find(({ id }) => id === "T1")?.deleted_files).toEqual(["src/t1-legacy.test.ts"]);
+    expect(graph.wave_plan_edits).toEqual([{
+      schemaVersion: 1, kind: "task-rescoped", wave: 1, taskId: "T1",
+      added: [], removed: [], deleted: ["src/t1-legacy.test.ts"], baselineRevision: null, reason: "the rewrite retires the legacy test",
+    }]);
+    expect(stdout.join("")).toContain("T1 re-scoped: declared deleted src/t1-legacy.test.ts.");
   });
 });

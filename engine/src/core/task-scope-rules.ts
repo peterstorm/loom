@@ -23,7 +23,11 @@ import { isTestFileBySuffixes } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { VerificationPolicy } from "./verification-policy";
 
-/** The parts of a Task its evidence scope is judged from. */
+/**
+ * The parts of a Task its evidence scope is judged from. `fileList` is the
+ * declared files the Task keeps (`retainedFiles`): a Declared Deletion is no
+ * test file a run can prove I6 with (loom#340).
+ */
 export type ScopedTask = Readonly<{ id: string; fileList: readonly string[]; policy: VerificationPolicy }>;
 
 /** What a scope is judged under: the frozen manifest and the contracts whose writers owe no I6. */
@@ -81,8 +85,9 @@ export function rosterScopeProblems(tasks: readonly ScopedTask[], authority: Sco
 export function renderTaskScopeProblem(problem: TaskScopeProblem): string {
   switch (problem.kind) {
     case "no-test-file":
-      return `Task ${problem.taskId} requires new tests but its file_list holds no test file (frozen suffixes: ` +
-        `${problem.suffixes.join(", ")}), so I6 could only fail with no-test-files; add its test file, or waive new tests`;
+      return `Task ${problem.taskId} requires new tests but its file_list holds no test file it keeps (frozen suffixes: ` +
+        `${problem.suffixes.join(", ")}; a file in deleted_files is not one), so I6 could only fail with no-test-files; ` +
+        "add its test file, or waive new tests";
     case "no-engine-runner":
       return `Tasks ${problem.taskIds.join(", ")} owe red-then-green, but the verification manifest declares no affectedRunner, ` +
         "so no engine run (`helper run-tests`) can prove it; declare an affectedRunner that writes a JUnit or Vitest JSON report";

@@ -34,6 +34,7 @@ export const REPORTED_UNRELATED = "tests/core/audit.test.ts";
 /** The Task edits only files that existed at its first artifact baseline (FR-007). */
 export const CLASSIFIED: TestFileClassification = Object.freeze({
   testFiles: Object.freeze([TEST_A, TEST_B]),
+  deletedTestFiles: Object.freeze([]),
   implementationFiles: Object.freeze([IMPL, FIXTURE]),
   createdImplementationFiles: Object.freeze([]),
 });

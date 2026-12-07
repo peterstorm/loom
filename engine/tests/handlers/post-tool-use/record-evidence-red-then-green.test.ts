@@ -66,7 +66,7 @@ function vitestJson(failed: boolean): string {
 const session = sessionIdOf("i6-claude-session");
 const agent = agentIdOf("claude-impl-i6");
 /** A Task that edits `src/feature.ts`, which existed at its first artifact baseline (FR-007). */
-const classification = { testFiles: ["tests/feature.test.ts"], implementationFiles: ["src/feature.ts"], createdImplementationFiles: [] };
+const classification = { testFiles: ["tests/feature.test.ts"], deletedTestFiles: [], implementationFiles: ["src/feature.ts"], createdImplementationFiles: [] };
 /** The same Task, creating `src/feature.ts` (FR-007a). */
 const creating = { ...classification, createdImplementationFiles: ["src/feature.ts"] };
 

@@ -221,7 +221,7 @@ GOOD_DECOMPOSE='{
   "plan_file": ".claude/plans/test.md",
   "spec_file": ".claude/specs/test/spec.md",
   "tasks": [
-    {"id": "T1", "description": "Impl", "agent": "code-implementer-agent", "wave": 1, "depends_on": [], "spec_anchors": ["FR-001", "AS-001"], "spec_contributions": [], "verification_policy": {"regression": {"kind": "required"}, "new_tests": {"kind": "waived", "reason": "existing-tests-sufficient"}}, "plan_context": "", "file_list": [], "judged_paths": [], "plan_obligations": [], "pinning_waivers": [], "removed_symbols": []}
+    {"id": "T1", "description": "Impl", "agent": "code-implementer-agent", "wave": 1, "depends_on": [], "spec_anchors": ["FR-001", "AS-001"], "spec_contributions": [], "verification_policy": {"regression": {"kind": "required"}, "new_tests": {"kind": "waived", "reason": "existing-tests-sufficient"}}, "plan_context": "", "file_list": [], "judged_paths": [], "plan_obligations": [], "pinning_waivers": [], "removed_symbols": [], "deleted_files": []}
   ]
 }'
 # populate-task-graph installs only the decompose agent's admitted capture

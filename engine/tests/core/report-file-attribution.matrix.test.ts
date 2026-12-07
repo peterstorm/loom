@@ -107,7 +107,7 @@ function failingRun(reported: string): Evidence {
 function judgeRedStep(reported: string): string {
   const observation = judgeRedThenGreen(
     [failingRun(reported), { kind: "FileWrite", path: IMPLEMENTATION, via: "tool" }],
-    { testFiles: DECLARED, implementationFiles: [IMPLEMENTATION], createdImplementationFiles: [] },
+    { testFiles: DECLARED, deletedTestFiles: [], implementationFiles: [IMPLEMENTATION], createdImplementationFiles: [] },
     ROOT,
     false, AGENT_COMMAND_EVIDENCE,
   );
@@ -179,7 +179,7 @@ describe("I6 over a jqwik suite that Surefire reports by its simple class name",
         { kind: "FileWrite", path: IMPLEMENTATION_FILE, via: "tool" },
         run("PerBrandTest", 0, 12, 0, false),
       ],
-      { testFiles: [TEST_FILE], implementationFiles: [IMPLEMENTATION_FILE], createdImplementationFiles: [IMPLEMENTATION_FILE] },
+      { testFiles: [TEST_FILE], deletedTestFiles: [], implementationFiles: [IMPLEMENTATION_FILE], createdImplementationFiles: [IMPLEMENTATION_FILE] },
       ROOT,
       false, AGENT_COMMAND_EVIDENCE,
     );

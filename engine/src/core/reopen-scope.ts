@@ -58,15 +58,21 @@ export type TestsOnlyClassificationRefusal =
  * The tests-only scope of `fileList` for the reopening audited at
  * `reopening`: the list split by the TaskGraph's frozen Test-File
  * Classification (INV-2's one classifier), or why it cannot be one.
+ *
+ * `deleted` are the Task's Declared Deletions (ADR-0134). A deleted test file
+ * is in neither list: it is gone, so there is nothing in it to change or run.
+ * A deleted implementation file stays an implementation file, off limits like
+ * the rest, so the attempt cannot bring it back.
  */
 export function classifyTestsOnlyScope(
   fileList: readonly string[],
   manifest: FrozenVerificationManifest | undefined,
   reopening: number,
+  deleted: readonly string[],
 ): DomainResult<TestsOnlyScope, TestsOnlyClassificationRefusal> {
   const era = frozenRedThenGreenEra(manifest);
   if (era.kind === "not-owed") return Object.freeze({ ok: false as const, error: Object.freeze({ kind: "classification-unfrozen" as const }) });
-  const classification = classifyTaskFiles(fileList, era.testFiles, undefined);
+  const classification = classifyTaskFiles(fileList, era.testFiles, undefined, deleted);
   const tests = nonEmpty(classification.testFiles);
   if (tests === null) return Object.freeze({ ok: false as const, error: Object.freeze({ kind: "no-test-files" as const }) });
   return Object.freeze({
@@ -165,14 +171,16 @@ export function testsOnlyDispatchAppendix(scope: TestsOnlyScope, passProof: Test
 }
 
 /**
- * Parse a stored `reopen_scope` against the Task's `file_list`: the two lists
- * partition `file_list` in its order, at least one test file, and a
+ * Parse a stored `reopen_scope` against the Task's `file_list` and Declared
+ * Deletions: the two lists partition `file_list` in its order, less its
+ * deleted test files (`partitionsFileList`), at least one test file, and a
  * `task_reopening_history` position. Whether that position audits a
  * tests-only reopening of this Task is the TaskGraph's to prove.
  */
 export function parseTestsOnlyScope(
   raw: unknown,
   fileList: readonly string[],
+  deleted: readonly string[],
   path = "reopen_scope",
 ): ParseResult<TestsOnlyScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
@@ -185,8 +193,8 @@ export function parseTestsOnlyScope(
   }
   const provenTests = nonEmpty(tests);
   if (provenTests === null) return fail([`${path}.testFiles must name at least one test file`]);
-  if (!partitionsFileList(tests, implementations, fileList)) {
-    return fail([`${path}.testFiles and ${path}.implementationFiles must partition file_list in its order`]);
+  if (!partitionsFileList(tests, implementations, fileList, deleted)) {
+    return fail([`${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files, in its order`]);
   }
   const reopening = raw.reopening;
   if (typeof reopening !== "number" || !Number.isSafeInteger(reopening) || reopening < 0) {
@@ -215,18 +223,25 @@ const stringList = (raw: unknown): readonly string[] | null =>
     : null;
 
 /**
- * Whether `tests` and `implementations` split `fileList` exactly: every entry
- * in one of them, none in both, each list in `fileList`'s order.
+ * Whether `tests` and `implementations` split `fileList` exactly, less its
+ * deleted test files: every other entry in one of them, none in both, each
+ * list in `fileList`'s order. A Declared Deletion `implementations` does not
+ * hold may be in neither list. This is the shape only: which deletions are
+ * test files is the frozen classification's to say, so whether a deleted
+ * implementation file was left out is proven against the TaskGraph
+ * (`classifyTestsOnlyScope`, through the State File's tests-only link check).
  */
 export function partitionsFileList(
   tests: readonly string[],
   implementations: readonly string[],
   fileList: readonly string[],
+  deleted: readonly string[],
 ): boolean {
+  const scoped = fileList.filter((file) => !deleted.includes(file) || implementations.includes(file));
   const listed = new Set([...tests, ...implementations]);
   return listed.size === tests.length + implementations.length &&
-    listed.size === fileList.length && fileList.every((file) => listed.has(file)) &&
-    inOrderOf(tests, fileList) && inOrderOf(implementations, fileList);
+    listed.size === scoped.length && scoped.every((file) => listed.has(file)) &&
+    inOrderOf(tests, scoped) && inOrderOf(implementations, scoped);
 }
 
 /** Whether `subset`'s entries appear in `ordered` in the same relative order. */

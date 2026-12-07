@@ -605,3 +605,20 @@ describe("what the implementer reads", () => {
     expect(TASK_RECORD_CHECK_BASH_TIMEOUT_MS).toBeGreaterThan(TASK_RECORD_CHECK_DEADLINE_MS);
   });
 });
+
+describe("taskMutationDuty over Declared Deletions (loom#340, ADR-0134)", () => {
+  const LEGACY = "src/legacy.ts";
+  const OLD_TEST = "src/legacy.test.ts";
+  const deleting = taskFixture({ ...task("T2", 2, [IMPL, LEGACY, TEST, OLD_TEST]), deleted_files: [LEGACY, OLD_TEST] });
+
+  it("mutates no deleted file and runs no deleted test, yet digests every declared file", () => {
+    expect(taskMutationDuty(graphOf([deleting]), "T2")).toMatchObject({
+      kind: "owed", mutable: [IMPL], tests: [TEST], declared: [IMPL, LEGACY, TEST, OLD_TEST],
+    });
+  });
+
+  it("is off when the only mutable file is deleted", () => {
+    const onlyDeletions = taskFixture({ ...task("T2", 2, [LEGACY, TEST]), deleted_files: [LEGACY] });
+    expect(taskMutationDuty(graphOf([onlyDeletions]), "T2")).toEqual({ kind: "off", reason: "no-mutable-files" });
+  });
+});

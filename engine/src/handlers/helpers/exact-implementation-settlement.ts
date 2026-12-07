@@ -33,6 +33,8 @@ import type { NewTestRunEvidence } from "../../core/new-test-observation";
 import { judgeRedThenGreen } from "../../core/red-then-green";
 import type { LedgerObservation, RedThenGreenObservation } from "../../core/red-then-green-types";
 import { classifyTaskFiles } from "../../core/test-file-classification";
+import { declaredDeletions } from "../../core/declared-deletions";
+import { observeDeclaredDeletions } from "../../utils/declared-deletion-observation";
 import { judgeTestFilesPass, type TestFilesPassObservation } from "../../core/test-files-pass";
 import { testEvidencePolicyAt } from "../../utils/test-evidence-policy-at";
 import { taskVerificationPolicy, type NewTestWaiverReason, type VerificationRequirement } from "../../core/verification-policy";
@@ -189,10 +191,12 @@ const piStructuredTestResult = (facts: ExactImplementationTransportFacts): boole
 /**
  * The one place both harnesses split a Task's `file_list` for I6 (INV-2):
  * `classifyTaskFiles` against the frozen classification the `owed` duty
- * carries and the Task's first artifact baseline (which names the files it
- * creates, FR-007a), handed ready to the pure judge. Only an `owed` Task
- * consults the ledger; the epoch it judges is the one this attempt's transport observed
- * (I6 is judged per attempt epoch).
+ * carries, the Task's first artifact baseline (which names the files it
+ * creates, FR-007a) and the Declared Deletions observed gone (ADR-0134),
+ * handed ready to the pure judge. Only an `owed` Task consults the ledger;
+ * the epoch it judges is the one this attempt's transport observed (I6 is
+ * judged per attempt epoch). A deletion whose absence cannot be observed is
+ * infrastructure, never a semantic failure.
  */
 function judgeAttemptRedThenGreen(
   task: Task,
@@ -209,7 +213,11 @@ function judgeAttemptRedThenGreen(
     case "owed": {
       const { ledger } = facts;
       if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
-      const classification = classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline);
+      const gone = observeDeclaredDeletions(repositoryRoot, declaredDeletions(task));
+      if (!gone.ok) {
+        return { kind: "unavailable", fault: environmentFault("deletion-observation-unavailable", `${facts.transport} ${gone.error}`) };
+      }
+      const classification = classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline, gone.absent);
       return { kind: "judged", observation: judgeRedThenGreen(ledger.events, classification, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot, task)) };
     }
     default: {

@@ -94,6 +94,10 @@ _Avoid_: Covering test, related test
 A symbol a Task deletes or renames, declared in its `removed_symbols` as `{symbol, path, waivers}`: the name callers spell (for a rename, the old name) and the declared file that defines it. Every other file of the defining file's **Reference Family** that spells the name as a whole identifier is in the Task's `file_list`, in the `file_list` of a Task it depends on (directly or transitively), or waived with a reason; never in a later Task, whose edit would land after the Task's own proof broke (loom#346, ADR-0133).
 _Avoid_: Breaking change, deleted API, rename (bare)
 
+**Declared Deletion**:
+A file a Task removes from the repository, declared in its `deleted_files`: a path of its own `file_list`, recorded in `file_list` order. A deleted test file is no test file a run must pass. Where a run is judged (red-then-green settlement and its in-flight feedback) the declaration and the observation must agree: a deleted test file still on disk is a test file like any other, an undeclared absent test file still fails, and a deletion whose absence cannot be observed blocks on the environment. What only instructs or plans (the brief, its engine-run command, status, the mutation check) reads every declaration as gone. A deleted implementation file stays an implementation file (loom#340, ADR-0134).
+_Avoid_: Removed file (a `--remove-file` takes a path off the list; it does not delete it), missing file
+
 **Reference Family**:
 The files that can spell a symbol another file defines: TypeScript, JavaScript and their component files are one; Java, Kotlin, Scala and Groovy are one; any other file's family is its extension. A document is never in a source file's family, so a name it mentions is not a reference.
 _Avoid_: Language (bare), file type

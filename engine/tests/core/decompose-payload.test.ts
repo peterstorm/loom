@@ -46,6 +46,7 @@ const decomposeTask: fc.Arbitrary<DecomposeTask> = fc.record({
   plan_obligations: fc.constant([]),
   pinning_waivers: fc.constant([]),
   removed_symbols: fc.constant([]),
+  deleted_files: fc.constant([]),
 });
 
 const decomposeInput: fc.Arbitrary<DecomposeInput> = fc.record(
@@ -178,7 +179,7 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
   });
 
   it("admits an explicit empty answer for every list field and an empty plan_context", () => {
-    const empties = { depends_on: [], judged_paths: [], file_list: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], spec_anchors: [], spec_contributions: [], plan_context: "" };
+    const empties = { depends_on: [], judged_paths: [], file_list: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], deleted_files: [], spec_anchors: [], spec_contributions: [], plan_context: "" };
     fc.assert(fc.property(decomposeInput, (input) => {
       expect(decode(withFirstTask(input, empties)).ok).toBe(true);
     }));
@@ -223,6 +224,9 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
       ["pinning_waivers", ["src/a.ts"]],
       ["removed_symbols", "hysteresis"],
       ["removed_symbols", [{ symbol: "hysteresis", path: "src/a.ts" }]],
+      ["deleted_files", "src/a.ts"],
+      ["deleted_files", null],
+      ["deleted_files", [7]],
     );
     fc.assert(fc.property(decomposeInput, wrongField, (input, [field, value]) => {
       expect(decode(withFirstTask(input, { [field]: value })).ok).toBe(false);
@@ -309,6 +313,56 @@ describe("parseDecomposeInput — plan obligations, pinning waivers and symbol r
       expect(decoded.ok && decoded.value.tasks[0].removed_symbols).toEqual([removal]);
       expect(errorsOf(decode(withFirstTask(input, { file_list: [], removed_symbols: [removal] })))).toContain(
         `Task ${input.tasks[0].id}: removed_symbols[0].path '${path}' is not in this Task's file_list; a Task removes a symbol only from a file it declares`,
+      );
+    }));
+  });
+});
+
+describe("parseDecomposeInput — Declared Deletions are declared files, in file_list order (loom#340, ADR-0134)", () => {
+  const fileList = fc.uniqueArray(fc.oneof(sourcePath, testPath, docPath), { minLength: 1, maxLength: 5 });
+  /** A file list and a subset of it, the subset shuffled: what a payload may name in any order. */
+  const listAndDeletions = fileList.chain((files) => fc.tuple(fc.constant(files), fc.shuffledSubarray(files)));
+
+  it("admits any subset of file_list in any order, and reads it back in file_list order", () => {
+    fc.assert(fc.property(decomposeInput, listAndDeletions, (input, [files, deleted]) => {
+      const decoded = decode(withFirstTask(input, { file_list: files, deleted_files: deleted }));
+      expect(decoded.ok && decoded.value.tasks[0].deleted_files).toEqual(files.filter((path) => deleted.includes(path)));
+    }));
+  });
+
+  it("is idempotent: reading its own answer back changes nothing", () => {
+    fc.assert(fc.property(decomposeInput, listAndDeletions, (input, [files, deleted]) => {
+      const once = decode(withFirstTask(input, { file_list: files, deleted_files: deleted }));
+      if (!once.ok) throw new Error("a subset of file_list is admitted");
+      const twice = decode(withFirstTask(input, { file_list: files, deleted_files: once.value.tasks[0].deleted_files }));
+      expect(twice.ok && twice.value.tasks[0].deleted_files).toEqual(once.value.tasks[0].deleted_files);
+    }));
+  });
+
+  it("refuses a deletion outside file_list, naming the path and the Task", () => {
+    fc.assert(fc.property(decomposeInput, fileList, sourcePath, (input, files, stray) => {
+      fc.pre(!files.includes(stray));
+      expect(errorsOf(decode(withFirstTask(input, { file_list: files, deleted_files: [stray] })))).toEqual([
+        `Task ${input.tasks[0].id}: deleted_files[0] '${stray}' is not in this Task's file_list; ` +
+          "a Task deletes only a file it declares, so add it to file_list too",
+      ]);
+    }));
+  });
+
+  it("refuses a path named twice", () => {
+    fc.assert(fc.property(decomposeInput, fileList, (input, files) => {
+      const [first] = files;
+      expect(errorsOf(decode(withFirstTask(input, { file_list: files, deleted_files: [first, first] })))).toEqual([
+        `Task ${input.tasks[0].id}: deleted_files repeats '${first}'`,
+      ]);
+    }));
+  });
+
+  it("never reads an omission as none", () => {
+    fc.assert(fc.property(decomposeInput, (input) => {
+      const { deleted_files: _omitted, ...rest } = input.tasks[0];
+      expect(errorsOf(decode(wireOf({ ...input, tasks: [rest, ...input.tasks.slice(1)] })))).toContain(
+        `Task ${input.tasks[0].id}: missing required 'deleted_files' (use [] when the Task deletes no file)`,
       );
     }));
   });
