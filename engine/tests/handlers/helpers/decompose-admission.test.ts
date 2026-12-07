@@ -134,6 +134,18 @@ describe("admitDecomposition", () => {
     });
   });
 
+  it("admits a final Wave made only of ADR Tasks after a traced implementation Wave", () => {
+    const { plan, authority } = repository("# Plan\n\n## Architectural Decisions\n\n### AD-1: One parser\n");
+    const base = singleTaskPayload(plan);
+    const adr = {
+      ...base.tasks[0], id: "T2", wave: 2, agent: "adr-writer-agent", depends_on: ["T1"], spec_anchors: [],
+      file_list: ["docs/adr/ADR-0001-one-parser.md"], plan_obligations: [{ kind: "decision", id: "AD-1" }],
+    };
+    const admission = admit({ ...base, tasks: [...base.tasks, adr] }, authority);
+    expect(admission.kind === "refused" ? admission.defects : []).toEqual([]);
+    expect(admission.kind).toBe("admitted");
+  });
+
   it("reports a repository it cannot scan as unavailable", () => {
     const { plan, authority } = repository(MODEL_FREE, { "tests/huge.test.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority)).toEqual({

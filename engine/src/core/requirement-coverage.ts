@@ -190,11 +190,14 @@ export type CoverageTask = Readonly<{
  */
 export type TaskTraceRole = "authored" | "decision-record" | "operator-added" | "distill";
 
-/** A Task's trace role from its Agent and whether an audited `task-added` edit added it. */
-export function traceRoleOf(agent: string, operatorAdded: boolean): TaskTraceRole {
+/** Where a Task came from: decompose authored it, or an audited `task-added` Wave Plan Edit appended it. */
+export type TaskOrigin = "decomposed" | "plan-edit";
+
+/** A Task's trace role from its Agent and its origin. */
+export function traceRoleOf(agent: string, origin: TaskOrigin): TaskTraceRole {
   if (agent === DECISION_RECORD_AGENT) return "decision-record";
   if (agent === DISTILL_AGENT) return "distill";
-  return operatorAdded ? "operator-added" : "authored";
+  return origin === "plan-edit" ? "operator-added" : "authored";
 }
 
 /**
@@ -211,20 +214,29 @@ export function traceRoleOf(agent: string, operatorAdded: boolean): TaskTraceRol
  */
 export type UnclaimedWaveTrace = "contributions" | "decision-records" | "operator-additions" | "nowhere";
 
+/** What the unclaimed-Wave trace reads of one Task: its Contributions and its trace role. */
+export type WaveTraceMember = Readonly<{ contributions: readonly string[]; traceRole: TaskTraceRole }>;
+
 /**
- * How a Wave whose Tasks make no Completion Claim and no Contribution traces,
- * from its Tasks' roles alone. The Distill Task is set aside; a Wave left with
- * no Task to decide it traces nowhere. Shared by the Wave Gate's projection and
- * decompose admission, so a decomposition is refused for exactly the Wave the
- * gate would settle CRITICAL.
+ * How a Wave whose Tasks make no Completion Claim traces: through a
+ * Contribution to a completable Requirement, else by its Tasks' roles. The
+ * Distill Task is set aside; a Wave left with no Task to decide it, or holding
+ * an `authored` Task, traces nowhere. The one owner of this decision for the
+ * Wave Gate's projection, which passes the Spec Index's completable ids, and
+ * decompose admission, which has no Spec Index and counts every named id
+ * (population refuses an id the Spec Index does not define).
  */
-export function roleTraceOf(roles: readonly TaskTraceRole[]): Exclude<UnclaimedWaveTrace, "contributions"> {
-  const deciding = roles.filter((role) => role !== "distill");
+export function unclaimedWaveTrace(
+  members: readonly WaveTraceMember[],
+  isCompletable: (id: string) => boolean,
+): UnclaimedWaveTrace {
+  if (members.some(({ contributions }) => contributions.some(isCompletable))) return "contributions";
+  const deciding = members.map(({ traceRole }) => traceRole).filter((role) => role !== "distill");
   if (deciding.length === 0 || deciding.includes("authored")) return "nowhere";
   return deciding.includes("operator-added") ? "operator-additions" : "decision-records";
 }
 
-/** What decompose admission reads of one authored Task to decide its Wave's trace. */
+/** What decompose admission reads of one authored Task to decide its Wave's trace. Every one is `decomposed`. */
 export type AuthoredTraceTask = Readonly<{
   id: string;
   wave: number;
@@ -234,17 +246,21 @@ export type AuthoredTraceTask = Readonly<{
 }>;
 
 /**
- * Every authored Wave that would trace nowhere: no Task claims completion of a
- * Requirement or contributes to one, and `roleTraceOf` finds no other trace.
- * The Wave Gate settles exactly such a Wave CRITICAL, a finding no work in the
- * Wave can remedy, so decompose refuses it before any Wave runs (#345).
+ * Every authored Wave that would trace nowhere: none of its Tasks makes a
+ * Completion Claim, and `unclaimedWaveTrace` finds no Contribution and no role
+ * trace. Its Wave Gate would settle that Wave CRITICAL for want of any trace, a
+ * finding no work in the Wave can remedy, so decompose refuses it before any
+ * Wave runs (#345). Whether each named id is defined is population's check.
  */
 export function untracedWaveErrors(tasks: readonly AuthoredTraceTask[]): readonly string[] {
-  const waves = [...new Set(tasks.map(({ wave }) => wave))].sort((left, right) => left - right);
-  return waves.flatMap((wave) => {
-    const members = tasks.filter((task) => task.wave === wave);
-    if (members.some((task) => task.spec_anchors.length > 0 || task.spec_contributions.length > 0)) return [];
-    if (roleTraceOf(members.map(({ agent }) => traceRoleOf(agent, false))) !== "nowhere") return [];
+  const byWave = Map.groupBy(tasks, ({ wave }) => wave);
+  return [...byWave].sort(([left], [right]) => left - right).flatMap(([wave, members]) => {
+    if (members.some(({ spec_anchors }) => spec_anchors.length > 0)) return [];
+    const trace = unclaimedWaveTrace(members.map(({ agent, spec_contributions }) => ({
+      contributions: spec_contributions,
+      traceRole: traceRoleOf(agent, "decomposed"),
+    })), () => true);
+    if (trace !== "nowhere") return [];
     return [
       `Wave ${wave} traces to no Requirement: none of its Tasks (${members.map(({ id }) => id).join(", ")}) ` +
         "claims completion of a Requirement in spec_anchors or contributes to one in spec_contributions, so its " +
@@ -378,16 +394,6 @@ function classify(
   });
 }
 
-function unclaimedTraceOf(
-  tasks: readonly CoverageTask[],
-  byId: ReadonlyMap<string, IndexedEntry>,
-): UnclaimedWaveTrace {
-  const current = tasks.filter(({ inCurrentWave }) => inCurrentWave);
-  if (current.some(({ contributions }) => contributions.some((claim) =>
-    byId.get(claim)?.family === "completable"))) return "contributions";
-  return roleTraceOf(current.map(({ traceRole }) => traceRole));
-}
-
 /**
  * One completed earlier-Wave claim against the current Spec Index. The hash
  * comparison is `driftOf`'s, so a completed claim and a current one can never
@@ -474,7 +480,10 @@ export function projectRequirementCoverage(
   return Object.freeze({
     kind: "projected",
     rows: Object.freeze(rows),
-    unclaimedTrace: unclaimedTraceOf(tasks, byId),
+    unclaimedTrace: unclaimedWaveTrace(
+      tasks.filter(({ inCurrentWave }) => inCurrentWave),
+      (claim) => byId.get(claim)?.family === "completable",
+    ),
     unclaimed: unclaimedOf(specIndex.index.frs),
     unclaimedScenarios: unclaimedOf(specIndex.index.scenarios),
     completedDrift: Object.freeze(completedDrift),

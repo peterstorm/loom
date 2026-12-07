@@ -26,6 +26,8 @@ import {
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../src/core/spec-check";
 import { parseArtifactDigest } from "../../src/core/orchestration-contract";
 import { DECISION_RECORD_AGENT } from "../../src/core/model-profiles";
+import { coverageTasks } from "../../src/core/wave-review-authority";
+import type { TaskGraph } from "../../src/types";
 import { specCheckFooter } from "../fixtures/spec-check-footer";
 
 const RUN_AT = "2026-09-06T00:00:00.000Z";
@@ -416,6 +418,25 @@ describe("Waves that trace through decision records and operator additions", () 
     expect(rendered).toContain("were added by the operator through audited Wave Plan Edits");
     expect(rendered).not.toContain("| engine | CRITICAL |");
     expect(reconcileSpecCheck(report(0), 1, RUN_AT, settledFloorOf(coverage)).kind).toBe("captured");
+  });
+
+  it("lifts an added Task's role from the graph's task-added edit into a NONE row", () => {
+    const graph = {
+      tasks: [
+        { id: "W1", wave: 1, agent: "code-implementer-agent", status: "completed", spec_anchors: ["FR-001", "FR-002", "AS-001", "AS-002"] },
+        { id: "T14", wave: 2, agent: DECISION_RECORD_AGENT, file_list: ["docs/adr/0011.md"] },
+        { id: "T15", wave: 2, agent: "code-implementer-agent", file_list: ["src/hardening.ts"] },
+      ],
+      wave_plan_edits: [
+        { schemaVersion: 1, kind: "task-added", wave: 2, taskId: "T15", files: ["src/hardening.ts"], dependsOn: [], dependents: [] },
+      ],
+    } as unknown as TaskGraph;
+    const coverage = projectRequirementCoverage(indexed, coverageTasks(graph, 2));
+    expect(coverage.kind === "projected" && coverage.unclaimedTrace).toBe("operator-additions");
+    expect(settledCriticalFindings(coverage)).toEqual([]);
+    // The same Task, never added by an edit, is authored work that traces nowhere.
+    const authored = projectRequirementCoverage(indexed, coverageTasks({ ...graph, wave_plan_edits: [] }, 2));
+    expect(authored.kind === "projected" && authored.unclaimedTrace).toBe("nowhere");
   });
 
   it("still floors a Wave where an operator-added Task sits beside an untraced authored Task", () => {

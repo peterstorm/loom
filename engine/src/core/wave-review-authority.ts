@@ -1230,7 +1230,7 @@ export function coverageTasks(graph: TaskGraph, currentWave: number): readonly C
     id: task.id,
     inCurrentWave: task.wave === currentWave,
     completed: task.status === "completed",
-    traceRole: traceRoleOf(task.agent, added.has(task.id)),
+    traceRole: traceRoleOf(task.agent, added.has(task.id) ? "plan-edit" : "decomposed"),
     ...taskRowFields(task),
     anchorHashes: parsedAnchorHashes(task.spec_anchor_hashes),
     rejudgeClaims: rejudgeClaimsOf(graph, task),

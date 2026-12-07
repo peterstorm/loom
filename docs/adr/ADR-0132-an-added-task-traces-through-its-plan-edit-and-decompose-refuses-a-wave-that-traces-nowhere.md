@@ -51,15 +51,17 @@ Option 4 was chosen.
   - `distill`: the engine's Distill Task;
   - `operator-added`: a `task-added` edit in `wave_plan_edits` names it;
   - `authored`: every other Task.
-- **A Wave that claims and contributes nothing traces by its roles** (`roleTraceOf`). The Distill Task decides
+- **A Wave that claims and contributes nothing traces by its roles** (`unclaimedWaveTrace`). The Distill Task decides
   nothing: it traces through the Tasks it distills. If no other Task remains, or any remaining Task is `authored`, the
   Wave traces `nowhere`. Otherwise it traces through `decision-records` when every remaining Task is an ADR Task, and
   through the new `operator-additions` when at least one was added by the operator. `operator-additions` renders a NONE
   row naming the audited edits. Only `nowhere` settles a CRITICAL.
 - **Decompose admission refuses a Wave that traces nowhere** (`untracedWaveErrors`). This covers every authored Wave
   in which no Task has a `spec_anchors` or `spec_contributions` entry, unless the Wave is ADR Tasks only. The refusal
-  names the Wave and its Tasks. The gate and admission share `roleTraceOf`, so admission refuses exactly the Wave the
-  gate would settle CRITICAL. The rule reads only fresh decompositions; it does not check a stored graph on load.
+  names the Wave and its Tasks. The gate and admission share `unclaimedWaveTrace`: the gate passes the Spec Index's
+  completable ids, while admission has no Spec Index and counts every named id, because population refuses an id the
+  Spec Index does not define. Together they refuse the Wave the gate would settle CRITICAL for want of any trace. The
+  rule reads only fresh decompositions; it does not check a stored graph on load.
 
 ## Consequences
 - A Wave of ADR Tasks plus Tasks added through `add-task` passes its trace check, so a hardening Task added after
