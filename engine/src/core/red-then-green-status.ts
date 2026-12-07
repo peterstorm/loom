@@ -11,7 +11,7 @@
  * Nothing here re-derives settlement's answers (FR-005):
  * - whether the Task owes I6 is `redThenGreenDuty`, the one function
  *   settlement, the stored-evidence reconcile and the brief ask;
- * - the test/implementation split is `classifyTaskFiles` (INV-2), handed the
+ * - the test/implementation split is `classifyDeclaredTaskFiles` (INV-2), handed the
  *   classification only the `owed` duty arm carries (INV-6);
  * - the live judgment is `judgeRedThenGreen`, called exactly as settlement
  *   calls it for a Claude Code attempt (never Pi-structured evidence);
@@ -39,7 +39,7 @@ import type {
   TestFileClassification,
 } from "./red-then-green-types";
 import { UNKNOWN_TASK_PREFIX } from "./stop-check-plan-types";
-import { classifyTaskFiles } from "./test-file-classification";
+import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 import { taskVerificationPolicy } from "./verification-policy";
 
@@ -138,6 +138,8 @@ export const TEST_FILES_HEADING = "test files:";
 export const IMPLEMENTATION_FILES_HEADING = "implementation files:";
 export const NO_TEST_FILES = "test files: none";
 export const NO_IMPLEMENTATION_FILES = "implementation files: none";
+/** Shown only when the Task declares a test file deleted (ADR-0134). */
+export const DELETED_TEST_FILES_HEADING = "deleted test files (no run must pass them):";
 
 export const LIVE_PREFIX = "live attempt:";
 export const LIVE_NONE = `${LIVE_PREFIX} none`;
@@ -181,7 +183,12 @@ function dutyView(task: Task, graph: TaskGraph): DutyView {
     .returnType<DutyView>()
     .with({ kind: "owed" }, (owed) =>
       // The same arguments settlement classifies by, so a Task that creates its module is judged by FR-007a.
-      freeze({ kind: "owed", classification: classifyTaskFiles(task.file_list ?? [], owed.testFiles, task.artifact_baseline) }))
+      // Status observes no file: it reads every Declared Deletion as gone, as
+      // the brief does; settlement drops only those the shell observed absent.
+      freeze({
+        kind: "owed",
+        classification: classifyDeclaredTaskFiles(task, owed.testFiles),
+      }))
     .with({ kind: "not-owed" }, () => freeze({ kind: "not-owed", reason: notOwedReason(task, graph) }))
     .with({ kind: "classification-unfrozen" }, ({ reason }) =>
       freeze({ kind: "undeterminable", reason }))
@@ -256,15 +263,17 @@ const headerLine = ({ taskId, wave, status, duty }: KnownTaskView): string =>
     .with({ kind: "undeterminable" }, ({ reason }) => `${RTG_UNDETERMINABLE}${DETAIL}${reason}`)
     .exhaustive()}`;
 
-const fileSection = (heading: string, none: string, files: readonly string[]): readonly string[] =>
-  files.length === 0 ? [none] : [heading, ...files.map((file) => `${INDENT}${file}`)];
+/** A heading over `files`, or the `none` lines when there are no files. */
+const fileSection = (heading: string, none: readonly string[], files: readonly string[]): readonly string[] =>
+  files.length === 0 ? none : [heading, ...files.map((file) => `${INDENT}${file}`)];
 
-/** The files section appears only when the duty is owed. */
+/** The files section appears only when the duty is owed; its deleted test files only when there are any. */
 const fileLines = (duty: DutyView): readonly string[] =>
   duty.kind === "owed"
     ? [
-        ...fileSection(TEST_FILES_HEADING, NO_TEST_FILES, duty.classification.testFiles),
-        ...fileSection(IMPLEMENTATION_FILES_HEADING, NO_IMPLEMENTATION_FILES, duty.classification.implementationFiles),
+        ...fileSection(TEST_FILES_HEADING, [NO_TEST_FILES], duty.classification.testFiles),
+        ...fileSection(DELETED_TEST_FILES_HEADING, [], duty.classification.deletedTestFiles),
+        ...fileSection(IMPLEMENTATION_FILES_HEADING, [NO_IMPLEMENTATION_FILES], duty.classification.implementationFiles),
       ]
     : [];
 

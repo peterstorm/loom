@@ -17,6 +17,7 @@ import { judgeRedThenGreen, redThenGreenFailureKind } from "../../src/core/red-t
 import type { RedThenGreenGap, TestFileResult } from "../../src/core/red-then-green-types";
 import {
   GREEN_STEP,
+  DELETED_TEST_FILES_HEADING,
   IMPLEMENTATION_FILES_HEADING,
   IMPLEMENTATION_WRITE_STEP,
   LIVE_NONE,
@@ -44,6 +45,7 @@ import {
   type RedThenGreenStatusInput,
 } from "../../src/core/red-then-green-status";
 import { UNKNOWN_TASK_PREFIX } from "../../src/core/stop-check-plan-types";
+import { declaredAsGone } from "../../src/core/declared-deletions";
 import { classifyTaskFiles } from "../../src/core/test-file-classification";
 import { preI6DefaultVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
 import { COVERED_BY_ACCEPTANCE_CONTRACT } from "../../src/core/verification-policy";
@@ -132,7 +134,7 @@ const settlementClassification = (graph: TaskGraph, id: string) => {
   const target = taskOf(graph, id);
   const duty = redThenGreenDuty(target, graph.verification_manifest);
   if (duty.kind !== "owed") throw new Error(`fixture ${id} owes no I6`);
-  return classifyTaskFiles(target.file_list ?? [], duty.testFiles, target.artifact_baseline);
+  return classifyTaskFiles(target.file_list ?? [], duty.testFiles, target.artifact_baseline, declaredAsGone(target));
 };
 
 /** T1 owing I6 and creating IMPL: its frozen artifact baseline records IMPL missing. */
@@ -509,5 +511,24 @@ describe("renderRedThenGreenStatus", () => {
       const storedStart = lines.findIndex((line) => line.startsWith(STORED_PREFIX));
       expect(lines.slice(storedStart)).toEqual(expected);
     }
+  });
+});
+
+describe("renderRedThenGreenStatus over Declared Deletions (loom#340, ADR-0134)", () => {
+  it("lists a declared deleted test file apart from the test files a run must pass", () => {
+    const graph = graphOf([{ ...requiredTask("T1", OWED_ERA), deleted_files: [TEST_B] }], I6_MANIFEST);
+    expect(linesOf(input(graph, "T1")).slice(1, 8)).toEqual([
+      TEST_FILES_HEADING,
+      `  ${TEST_A}`,
+      DELETED_TEST_FILES_HEADING,
+      `  ${TEST_B}`,
+      IMPLEMENTATION_FILES_HEADING,
+      `  ${IMPL}`,
+      `  ${FIXTURE}`,
+    ]);
+  });
+
+  it("prints no deleted section for a Task that deletes no test file", () => {
+    expect(linesOf(input(OWED_GRAPH, "T1"))).not.toContain(DELETED_TEST_FILES_HEADING);
   });
 });

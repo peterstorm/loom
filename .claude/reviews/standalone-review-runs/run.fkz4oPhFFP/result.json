@@ -1,0 +1,361 @@
+{
+  "schema_version": 2,
+  "reviewer_protocol": {
+    "protocol": "loom-reviewer",
+    "version": 2,
+    "rubricVersion": 1,
+    "schemaDigest": "3ac3395301c1d38f41cd93accb19b942e832d7ebced990976335208259f40c37",
+    "rubricDigest": "4f36c09cc1e7c27e2d8ff36c86ad22c7723c1a4715bd9c198bbed40e2c2f3a6b"
+  },
+  "run_id": "run.fkz4oPhFFP",
+  "subject_id": "standalone-review",
+  "scope": [
+    "CONTEXT.md",
+    "agents/decompose-agent.md",
+    "artifacts/tests/test-validate-task-graph.sh",
+    "commands/templates/phase-decompose.md",
+    "docs/adr/ADR-0130-exhausting-environment-blocks-escalates-and-an-agents-own-fault-is-a-semantic-failure.md",
+    "docs/adr/ADR-0134-a-task-declares-the-files-it-deletes.md",
+    "docs/adr/README.md",
+    "docs/architecture.md",
+    "docs/feature-guard-map.md",
+    "docs/reference/recovery.md",
+    "docs/workflows.md",
+    "engine/src/core/attempt-fault.ts",
+    "engine/src/core/declared-deletions.ts",
+    "engine/src/core/decompose-payload.ts",
+    "engine/src/core/implementation-brief.ts",
+    "engine/src/core/red-then-green-status.ts",
+    "engine/src/core/red-then-green-types.ts",
+    "engine/src/core/reopen-scope.ts",
+    "engine/src/core/skeleton/graph-view.ts",
+    "engine/src/core/task-graph-population.ts",
+    "engine/src/core/task-mutation-check.ts",
+    "engine/src/core/task-reopening.ts",
+    "engine/src/core/task-rescope.ts",
+    "engine/src/core/task-scope-rules.ts",
+    "engine/src/core/test-file-classification.ts",
+    "engine/src/core/wave-plan-edit.ts",
+    "engine/src/handlers/helpers/exact-implementation-settlement.ts",
+    "engine/src/handlers/helpers/rescope-task.ts",
+    "engine/src/handlers/red-then-green-feedback.ts",
+    "engine/src/state-file-wire.ts",
+    "engine/src/types.ts",
+    "engine/src/utils/declared-deletion-observation.ts",
+    "engine/tests/core/declared-deletions.test.ts",
+    "engine/tests/core/decompose-payload.test.ts",
+    "engine/tests/core/engine-run-test-evidence.test.ts",
+    "engine/tests/core/i6-restore-scope.test.ts",
+    "engine/tests/core/ledger-epoch-view.test.ts",
+    "engine/tests/core/red-then-green-status.test.ts",
+    "engine/tests/core/red-then-green.property.test.ts",
+    "engine/tests/core/report-file-attribution.matrix.test.ts",
+    "engine/tests/core/task-mutation-check.test.ts",
+    "engine/tests/core/task-rescope.test.ts",
+    "engine/tests/core/test-file-classification.test.ts",
+    "engine/tests/core/tests-only-reopening.test.ts",
+    "engine/tests/fixtures/decompose-capture.ts",
+    "engine/tests/fixtures/red-then-green-epochs.ts",
+    "engine/tests/handlers/helpers/rescope-task.test.ts",
+    "engine/tests/handlers/i6-settlement.matrix.test.ts",
+    "engine/tests/handlers/post-tool-use/record-evidence-red-then-green.test.ts",
+    "engine/tests/handlers/red-then-green-feedback.test.ts",
+    "engine/tests/handlers/subagent-stop/decompose-capture-stop.test.ts",
+    "engine/tests/handlers/validate-task-graph.test.ts",
+    "engine/tests/utils/declared-deletion-observation.test.ts",
+    "references/loom/recovery-runbook.md"
+  ],
+  "reviewer_evidence": [
+    {
+      "authority_kind": "request-bound",
+      "agent": "code-reviewer",
+      "slot_id": "standalone-slot:1:code-reviewer",
+      "request_id": "request:3e3c9bb33bd55c5a3f4acf6073b16c6f79c0543ab1048c5ccb67cfc8e13eb189",
+      "attempt": 2,
+      "model_profile": "general-review",
+      "context_digest": "1f3631c7c2d4f1d8d85440cbe1d5e1951bdc76faa8aa973b1d0409677c499f80",
+      "artifact": {
+        "runId": "run.fkz4oPhFFP",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:1:code-reviewer/attempt-2.raw"
+        },
+        "digest": "c2b03974e6ad309efa96a412972b088036e45c854dbcee43c03d603912f5c497",
+        "byteLength": 60
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "silent-failure-hunter",
+      "slot_id": "standalone-slot:2:silent-failure-hunter",
+      "request_id": "request:670f353a752fc5d2f96fcfd6c6ece16f83737d931b8eefcba340319e1eb4acc9",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "f3a7478e72d09ba1c68ab531a4fed6b1b56cb2282b23018ded4afefb7317ec3b",
+      "artifact": {
+        "runId": "run.fkz4oPhFFP",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:2:silent-failure-hunter/attempt-1.raw"
+        },
+        "digest": "c2b03974e6ad309efa96a412972b088036e45c854dbcee43c03d603912f5c497",
+        "byteLength": 60
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "pr-test-analyzer",
+      "slot_id": "standalone-slot:3:pr-test-analyzer",
+      "request_id": "request:58805f60d79db2e7a1c1cd775702b156af04d68a9827dc9dcd128fa60734e0a4",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "781986cf2f4cba29d8b490ed5df19afceacaccd543d0a74bb4f8f4f40129eec0",
+      "artifact": {
+        "runId": "run.fkz4oPhFFP",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:3:pr-test-analyzer/attempt-1.raw"
+        },
+        "digest": "5918bb0116c61caf4d07ea0d2cf767fb9d0134dbcbb2d57f83aae72cfb7e8f87",
+        "byteLength": 3027
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "type-design-analyzer",
+      "slot_id": "standalone-slot:4:type-design-analyzer",
+      "request_id": "request:01b2f598b47918070a9eae1f49fe134d290e398d738d8e9d638ca467802c8c89",
+      "attempt": 2,
+      "model_profile": "focused-review",
+      "context_digest": "3eba8efabebbf5d3208d680e5dd43fb2aa249b262e199b9eafd5620277b199c1",
+      "artifact": {
+        "runId": "run.fkz4oPhFFP",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:4:type-design-analyzer/attempt-2.raw"
+        },
+        "digest": "a87a7da702386921ab04bb2061ae2c0344fa3f056a045d83671bc11a2435f704",
+        "byteLength": 3206
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "comment-analyzer",
+      "slot_id": "standalone-slot:5:comment-analyzer",
+      "request_id": "request:3adb9b0b4b68f2158ff523791d4c3b69d3592cad36af133e2ca820edf74f624d",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "b84ee239d681ea5dcd0b47e5848141c841c07a01cf9994af01777ee2f2fc1218",
+      "artifact": {
+        "runId": "run.fkz4oPhFFP",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:5:comment-analyzer/attempt-1.raw"
+        },
+        "digest": "1bcebc05756573217f4ad5dcdc2e39eeeba771f400832601b048c37ff341d9db",
+        "byteLength": 1783
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "architecture-tech-lead",
+      "slot_id": "standalone-slot:6:architecture-tech-lead",
+      "request_id": "request:69d1cd1fc324ccd24c0c41aa2cb235982078c414b345617bc4bb4080872f4b34",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "1fd99f34d6e5c52c48fde151473942d218a91453f7f2a5e1b6305968f799f041",
+      "artifact": {
+        "runId": "run.fkz4oPhFFP",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:6:architecture-tech-lead/attempt-1.raw"
+        },
+        "digest": "cc3763a895e94bdf1a935f187735f8163b1d5954c1bd99707caca2ad275588e7",
+        "byteLength": 3841
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "code-simplifier",
+      "slot_id": "standalone-slot:7:code-simplifier",
+      "request_id": "request:14fe8dfc4c0cd60fe2613efe07b29a404436d579eabb34bf425120878e6d12ff",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "1c7f08529c6998bf9e6e66f848dfc533625f00b3124aee7c49fe3dd572b3d3de",
+      "artifact": {
+        "runId": "run.fkz4oPhFFP",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:7:code-simplifier/attempt-1.raw"
+        },
+        "digest": "9e62fafa307fccf29dd268e0e54199d700fb7e543ff7799cc8effbb7c290865d",
+        "byteLength": 3162
+      }
+    }
+  ],
+  "surviving_critical_findings": [],
+  "advisory_findings": [
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/task-rescope.ts",
+      "line": 333,
+      "claim": "No test covers `rescope-task --delete-file` on a Task that carries a tests-only `reopen_scope`. That is the one path where `rescopedReopenScope` hands `files.deleted` to `classifyTestsOnlyScope`.",
+      "reason": "The new `rescopeTask --delete-file` describe block in task-rescope.test.ts uses a plain pending Task, never one with `reopen_scope`. If the `deleted` argument were dropped, the re-classified scope would list the deleted test file, and the State File load would later refuse the graph as not partitioning `file_list`. Suggested test: `re-scopes a tests-only Task that declares one of its test files deleted`. It would reopen T with `--needs tests`, rescope with `--add-file new.test.ts --delete-file old.test.ts`, and assert `reopen_scope.testFiles` omits the old file and keeps the new one, and that `old.test.ts` is not in `implementationFiles`. It would also assert the committed graph round-trips through the State File parser. The same test would pin that deleting the Task's only live test file returns `tests-only-no-test-files`.",
+      "id": "pr-test-analyzer-1",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/state-file-wire.ts",
+      "line": 2011,
+      "claim": "The State File load path for `deleted_files` has no test of its own. Only the pure `parseStoredDeletedFiles` is tested, plus one happy-path round-trip in tests-only-reopening.test.ts.",
+      "reason": "`parseStoredTaskShape` could stop calling `parseStoredDeletedFiles`, and a hand-edited graph with `deleted_files: []`, a path outside `file_list`, or out-of-order paths would load silently. The unit tests and the round-trip would still pass. ADR-0134 states that load refuses exactly these inputs. Suggested test: a table of malformed stored Tasks (empty list, stray path, duplicated path, wrong order, non-array) run through the real State File parser. Each would assert `ok: false` and an error containing `deleted_files`. A paired case with a valid declaration would assert it loads with the field preserved.",
+      "id": "pr-test-analyzer-2",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/handlers/i6-settlement.matrix.test.ts",
+      "line": 1110,
+      "claim": "The settlement tests cover a deleted test file observed gone, a declared deletion still on disk, an undeclared absent file, and an unobservable deletion. They do not cover a declared deletion of an implementation file at settlement.",
+      "reason": "ADR-0134 says a deleted implementation file stays an implementation file and that its `declared-artifact-changed` obligation is satisfied by the deletion. Only the pure `classifyTaskFiles` and tests-only scope tests check the stays-an-implementation-file half. Suggested test: add a `LEGACY_IMPL` entry to `deletingGraph`'s `deleted_files`, with the file absent on disk and the epoch's implementation write present. Assert I6 settles `satisfied` and the legacy file is not in the test-file set. That would catch a regression that treats every observed-absent declared file as a deleted test file.",
+      "id": "pr-test-analyzer-3",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/test-file-classification.ts",
+      "line": 72,
+      "claim": "classifyTaskFiles takes one `deleted: readonly string[]` parameter for two different facts: the Declared Deletions read as gone without observation (brief, status, graph-view, reopen scope) and the deletions observed absent (settlement, in-flight feedback).",
+      "reason": "Both are plain string lists, so a caller can pass the declared list where the observed-absent list is required and silently excuse a test file that is still on disk. That is the fail-open case ADR-0134 rejects, and only per-call-site comments guard against it. Two branded types, for example `DeclaredAsGone` and `ObservedAbsent`, would make the choice explicit at each call and keep the settlement path from taking an unobserved list.",
+      "id": "type-design-analyzer-1",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/reopen-scope.ts",
+      "line": 238,
+      "claim": "partitionsFileList lets a stored TestsOnlyScope omit any file listed in `deleted` from both its test and implementation lists. The shape check cannot tell a deleted test file, which is correctly omitted, from a deleted implementation file, which must stay off limits.",
+      "reason": "The shape check alone accepts a scope that drops a deleted implementation file from the off-limits list. The doc comment concedes this and defers the proof to the State File's classifyTestsOnlyScope link check. Parsing and validity are therefore split across two places, and any other caller of parseTestsOnlyScope or partitionsFileList gets the weaker check. Passing the frozen classification into the parse, or having the scope carry its deleted test files, would make the invalid state unrepresentable.",
+      "id": "type-design-analyzer-2",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/types.ts",
+      "line": 412,
+      "claim": "Task.deleted_files is typed `readonly string[]`, but its invariants are non-empty when present, distinct, a subset of file_list, and in file_list order. These hold only because parseDeletedFiles, parseStoredDeletedFiles and deletedFilesField are used. Any code that builds a Task record can violate them.",
+      "reason": "The invariants live in comments and in the parsers. Tests and fixtures already build Tasks with `{ ...task, deleted_files: [...] }`, and the Task type does not stop a stale, empty or out-of-list value. A branded or non-empty type, or a constructor that is the only way to produce the field, would move the enforcement into the type.",
+      "id": "type-design-analyzer-3",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/task-rescope.ts",
+      "line": 63,
+      "claim": "TaskRescopeRequest, parseTaskRescopeArgs and the taskRescopedEdit audit constructor accept `delete` paths that are not in the resulting file list. The subset invariant is checked only inside rescopeTask, and the audit constructor leaves it to the caller.",
+      "reason": "A request or audit with a path outside the file list is a representable value. rescopeTask rejects it as path-not-deletable, but another construction path, such as the stored audit parse in state-file-wire, can admit an audit naming a deletion that no Task could have declared. Making the subset check part of request construction, or documenting the stored audit as unchecked, would remove the gap.",
+      "id": "type-design-analyzer-4",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/declared-deletions.ts",
+      "line": 6,
+      "claim": "The module header explains the feature through a past state: \"Nothing used to tell a declared file the Task deletes from one it keeps: the engine test command ran the deleted test files...\". It also cites a one-off incident (alert-bridge T38).",
+      "reason": "A reader months later does not know what the code \"used to\" do. The sentence describes the change that produced the module, not the module, and will be stale once merged. Rewrite it as a standing rule: \"A Task may write only its declared files, so a Task that deletes files declares them. Without a declaration, a deleted test file would be run by the engine test command and owed by the I6 green, so a cutover that deletes its legacy tests could never settle.\" Keep the incident reference in ADR-0134, which already carries it.",
+      "id": "comment-analyzer-1",
+      "agent": "comment-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/fixtures/decompose-capture.ts",
+      "line": 32,
+      "claim": "The updated comment calls `deleted_files` one of a Task's \"five decompose-time answers\" that are not persisted. In the engine, `deleted_files` is persisted: it is stored on the Task through `deletedFilesField` and `STORED_TASK_FIELDS`. The other four (judged_paths, plan_obligations, pinning_waivers, removed_symbols) are not.",
+      "reason": "`decompose-payload.ts` defines the decompose-time answers as those \"population checks but does not persist\". `deleted_files` is not one of them, so a reader would infer wrong storage behaviour. Reword the fixture comment to \"the four decompose-time answers ... plus `deleted_files`, the Declared Deletions the Task stores\", or to \"a decompose Task's fields beyond the authored ones, answered as none\".",
+      "id": "comment-analyzer-2",
+      "agent": "comment-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/handlers/helpers/exact-implementation-settlement.ts",
+      "line": 216,
+      "claim": "The rule 'observe the Declared Deletions, then classify with only the absent ones' is written twice, once in the settlement shell and once in the in-flight feedback shell. Nothing makes the two copies agree.",
+      "reason": "Deepening: settlement (judgeAttemptRedThenGreen) and red-then-green-feedback.ts (observeRedThenGreenContext) each call observeDeclaredDeletions and then classifyTaskFiles. They differ only in how a failed observation is mapped: an environment fault in one, a stand-down in the other. ADR-0134 and CONTEXT.md require the feedback to see the same test files settlement will judge, but that holds only by convention. Proposed deepening: add one shell-level function in utils/declared-deletion-observation.ts, for example observeTaskClassification(root, task, testFiles), returning Result<TestFileClassification, string>. Both callers would map its error to their own outcome. Benefits: locality, because the settlement-versus-feedback agreement lives in one place and one test pins it. It also makes the pure core easier to test without a filesystem, since the function composes the existing pure classifier with a single observation.",
+      "id": "architecture-tech-lead-1",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/test-file-classification.ts",
+      "line": 74,
+      "claim": "classifyTaskFiles takes a bare positional string[] `deleted`. The type cannot say whether the paths were observed absent (settlement, feedback) or merely assumed gone because declared (brief, status, graph-view, reopen-scope, task-reopening, state-file link check). A caller can pass the wrong one without the compiler noticing.",
+      "reason": "Depth and leverage: the key distinction in ADR-0134 is that observed deletions are judged and declared deletions only instruct. It is carried by the call-site argument (`declaredDeletions(task)` against `gone.absent`) and by prose in comments, not by a type. About ten call sites now repeat the same extra argument. Passing `declaredDeletions(task)` where `gone.absent` belongs would silently make settlement fail-open, because a declared test file still on disk would stop being owed. Proposed deepening: make the parameter a small tagged value, such as { kind: 'assumed-gone', declared } or { kind: 'observed', absent }, or a branded ObservedAbsent type. The instruct-only callers could use a helper that takes the Task. Benefits: the fail-open mistake becomes visible in the types and the call sites get shorter. The settlement-only invariant moves out of comments and into the interface.",
+      "id": "architecture-tech-lead-2",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/task-scope-rules.ts",
+      "line": 26,
+      "claim": "ScopedTask.fileList now means 'the files the Task keeps', and that meaning is kept only by each caller remembering to apply retainedFiles first. Task-rescope and task-graph-population both do this by hand, and task-mutation-check does a third, separately normalized version of the same filter.",
+      "reason": "Locality: the rule 'a Declared Deletion is no test file that can satisfy the I6 scope' is enforced at the callers. A future caller of taskTestFileProblem or rosterScopeProblems that passes the raw file_list would count a deleted test file as the Task's test file, and the Task would then fail only at settlement. That is the late failure ADR-0134 set out to remove. Proposed deepening: let ScopedTask carry fileList and deleted (or the Task itself), with taskTestFileProblem applying retainedFiles internally. The mutation check can then reuse the same retained-files function, so path normalization is decided in one place. Benefits: the invariant is held in one module, the two call sites lose their pre-filtering step, and the scope rule is testable by passing a Task with deleted_files.",
+      "id": "architecture-tech-lead-3",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/skeleton/graph-view.ts",
+      "line": 25,
+      "claim": "productionFiles threads declaredDeletions(task) into classifyTaskFiles, but it reads only .implementationFiles, which a deletion never changes.",
+      "reason": "classifyTaskFiles builds implementationFiles from the non-test files alone. Deletions only move test files from testFiles to deletedTestFiles. The new import and argument therefore cannot affect this function's result. Passing [] with a short note, or dropping the import, would stop a reader from assuming deletions matter here. This is the 'dead and speculative' move, and behavior is unchanged.",
+      "id": "code-simplifier-1",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/implementation-brief.ts",
+      "line": 1000,
+      "claim": "The call classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline, declaredDeletions(task)) now appears in four places that all read every declaration as gone. These are the I6 brief section here, namedEngineRunFiles around line 1123, the status duty view in red-then-green-status.ts around line 190, and graph-view.ts.",
+      "reason": "All four callers are in scope and agree on the contract: read the task's own file_list, baseline and declarations. A single helper such as classifyDeclaredFiles(task, testFiles) next to classifyTaskFiles would hold the 'the brief and status read every declaration as gone' policy in one place. The ADR-0134 comment is currently repeated per site. The settlement and feedback shells call it differently, because they observe the deletions. Adding a helper keeps every existing signature, so this is a reuse move and not a deepening.",
+      "id": "code-simplifier-2",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/state-file-wire.ts",
+      "line": 1284,
+      "claim": "parseTaskRescopedEdit now holds two near-identical blocks for the optional path lists. Each defaults the field to [], checks isStringArray, and refuses an explicitly empty list as 'omitted, not empty'. One is for `sealed`, the other for `deleted`.",
+      "reason": "A small local helper, for example optionalPathList(record, 'sealed', 'nothing sealed was added') and the same for 'deleted', would replace the four copied lines with two calls. Any future optional list would then be a one-line addition. The error strings stay the same, so behavior is unchanged.",
+      "id": "code-simplifier-3",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/utils/declared-deletion-observation.test.ts",
+      "line": 21,
+      "claim": "Three new test files each define a near-identical helper that builds a temporary repository root holding only the given files: repository() here, rootHolding() in handlers/red-then-green-feedback.test.ts, and repositoryHolding() in handlers/i6-settlement.matrix.test.ts. Each also repeats the same afterEach chmod and rm cleanup.",
+      "reason": "Each helper makes a canonicalTempDir, writes files with mkdir -p, tracks the root, and removes it after the test. One shared fixture in engine/tests/fixtures/, next to canonical-temp-dir, would give the three suites a single definition. It would also keep the chmod-restore cleanup, which matters for the permission-denied cases, correct everywhere. Test-only, and no assertion changes.",
+      "id": "code-simplifier-4",
+      "agent": "code-simplifier"
+    }
+  ],
+  "refuted_critical_findings": [],
+  "panel": null
+}

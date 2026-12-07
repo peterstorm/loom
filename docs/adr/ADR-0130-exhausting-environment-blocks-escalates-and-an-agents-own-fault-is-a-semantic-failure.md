@@ -60,6 +60,7 @@ one semantic attempt escalate at a fixed cap. The count is derived from the rece
   | `byte-observation-unavailable` | environment | the attempt's bytes cannot be compared with its baselines |
   | `new-test-observation-unavailable` | environment | the new-test diff cannot be observed |
   | `red-then-green-classification-unfrozen` | environment | the Proof owes I6 but the TaskGraph froze no classification |
+  | `deletion-observation-unavailable` | environment | whether a Task's Declared Deletions are gone cannot be observed (permission or I/O error; ADR-0134) |
   | `evidence-ledger-unreadable` | environment | the attempt epoch's ledger cannot be read |
   | `contract-observation-unavailable` | environment | the Acceptance Contracts cannot be read |
   | `distill-restore-failed` | environment | a Distill snapshot cannot be written back |

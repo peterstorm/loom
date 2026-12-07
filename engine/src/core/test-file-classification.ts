@@ -11,6 +11,7 @@
  */
 
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
+import { declaredAsGone, type DeletionsReadAsGone } from "./declared-deletions";
 import type { NonEmpty } from "./orchestration-contract";
 import { normalizePlanPath } from "./plan-path-match";
 import type { TestFileClassification } from "./red-then-green-types";
@@ -60,20 +61,49 @@ export function isTestFileBySuffixes(path: string, suffixes: readonly string[]):
  * compare normalized. A Task with no baseline (populated before baselines
  * existed) creates nothing as far as I6 knows, so strict FR-007 holds for it
  * and red fails closed.
+ *
+ * `gone` is the Declared Deletions the caller reads as gone (loom#340), in one
+ * of the two readings `DeletionsReadAsGone` keeps apart: every declaration
+ * where nothing is observed (`DeclaredAsGone`: the brief, status, the graph
+ * view, the tests-only scope), and only those the shell observed absent where
+ * a run is judged (`ObservedAbsent`: settlement and the in-flight feedback,
+ * through `observeTaskFiles`). A deleted test file is no test file a run must
+ * pass: it leaves `testFiles` for `deletedTestFiles`. A deleted implementation
+ * file stays an implementation file, since removing code is writing it.
  */
 export function classifyTaskFiles(
   fileList: readonly string[],
   testFiles: FrozenTestFiles,
   baseline: readonly DeclaredArtifactBaseline[] | undefined,
+  deleted: DeletionsReadAsGone,
 ): TestFileClassification {
   const isTest = (file: string): boolean => isTestFileBySuffixes(file, testFiles.suffixes);
   const missing = new Set(
     (baseline ?? []).filter(({ snapshot }) => snapshot.kind === "missing").map(({ artifact }) => normalizePlanPath(artifact)),
   );
+  const gone = new Set(deleted.paths.map(normalizePlanPath));
+  const isGone = (file: string): boolean => gone.has(normalizePlanPath(file));
   const implementationFiles = Object.freeze(fileList.filter((file) => !isTest(file)));
+  const declaredTests = fileList.filter(isTest);
   return Object.freeze({
-    testFiles: Object.freeze(fileList.filter(isTest)),
+    testFiles: Object.freeze(declaredTests.filter((file) => !isGone(file))),
+    deletedTestFiles: Object.freeze(declaredTests.filter(isGone)),
     implementationFiles,
     createdImplementationFiles: Object.freeze(implementationFiles.filter((file) => missing.has(normalizePlanPath(file)))),
   });
 }
+
+/** The parts of a Task its file classification reads. */
+export type ClassifiedTask = Readonly<{
+  file_list?: readonly string[];
+  artifact_baseline?: readonly DeclaredArtifactBaseline[];
+  deleted_files?: readonly string[];
+}>;
+
+/**
+ * A Task's files as the instruction surfaces read them (the brief, status, the
+ * graph view): nothing is observed there, so every Declared Deletion reads as
+ * gone (ADR-0134). A judged run classifies through `observeTaskFiles` instead.
+ */
+export const classifyDeclaredTaskFiles = (task: ClassifiedTask, testFiles: FrozenTestFiles): TestFileClassification =>
+  classifyTaskFiles(task.file_list ?? [], testFiles, task.artifact_baseline, declaredAsGone(task));

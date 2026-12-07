@@ -52,7 +52,8 @@ import { createdFilesRed, TESTCASE_RED } from "./red-then-green-wording";
 import type { RedThenGreenFailureKind, TestFileClassification } from "./red-then-green-types";
 import { restoreScope, type RestoreScope } from "./i6-restore-scope";
 import { quoteShellArgument } from "./shell-quoting";
-import { classifyTaskFiles } from "./test-file-classification";
+import { classifyDeclaredTaskFiles } from "./test-file-classification";
+import { declaredDeletions } from "./declared-deletions";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { EngineRunTestEvidence } from "./test-evidence-authority";
 import { samePlanPath } from "./plan-path-match";
@@ -938,6 +939,32 @@ export function redThenGreenRemedy(
   ];
 }
 
+/**
+ * The I6 section's Declared Deletions among the test files (ADR-0134): none
+ * when the Task deletes no test file. Settlement drops a deleted test file
+ * from the green only once it observes the file gone, so one left on disk is
+ * still owed.
+ */
+function deletedTestFilesLines(deleted: readonly string[]): readonly string[] {
+  if (deleted.length === 0) return [];
+  return [
+    "",
+    "Deleted test files (Declared Deletions): delete each one, and never name it in a run. Once it is gone, no run owes it; " +
+      "a deleted test file still on disk when the attempt settles is a test file like any other, and the green must pass it.",
+    bulleted(deleted, "None."),
+  ];
+}
+
+/** The `{file_list}` section: each declared path, a Declared Deletion marked as one (ADR-0134). */
+function fileListSection(task: Task): string {
+  const deleted = declaredDeletions(task);
+  return bulleted(
+    (task.file_list ?? []).map((path) =>
+      deleted.includes(path) ? `${path} — delete this file (Declared Deletion: the Task removes it from the repository)` : path),
+    "None declared.",
+  );
+}
+
 /** Why a brief cannot state I6: the duty's own named disagreement. */
 type RedThenGreenSectionRefusal = Readonly<{
   kind: Extract<ImplementationBriefError["kind"], "test-file-classification-unavailable">;
@@ -970,7 +997,8 @@ function redThenGreenSection(
       return unreachable;
     }
   }
-  const classification = classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline);
+  // Nothing is observed at dispatch: every Declared Deletion is read as gone (ADR-0134).
+  const classification = classifyDeclaredTaskFiles(task, duty.testFiles);
   const created = classification.createdImplementationFiles;
   return {
     ok: true,
@@ -984,6 +1012,7 @@ function redThenGreenSection(
       "",
       "Test files:",
       bulleted(classification.testFiles, "None — your file list matches no test file, so I6 fails with `no-test-files`; report it instead of finishing, naming the test file the Task needs (the orchestrator adds it with `helper orchestration rescope-task`)."),
+      ...deletedTestFilesLines(classification.deletedTestFiles),
       "",
       "Implementation files:",
       bulleted(classification.implementationFiles, "None."),
@@ -1091,7 +1120,9 @@ export const ENGINE_RUN_FILE_PLACEHOLDER = "<test file>";
 function namedEngineRunFiles(task: Task, manifest: FrozenVerificationManifest | undefined): readonly string[] {
   if (task.reopen_scope !== undefined) return task.reopen_scope.testFiles;
   const duty = redThenGreenDuty(task, manifest);
-  return duty.kind === "owed" ? classifyTaskFiles(task.file_list ?? [], duty.testFiles, task.artifact_baseline).testFiles : [];
+  return duty.kind === "owed"
+    ? classifyDeclaredTaskFiles(task, duty.testFiles).testFiles
+    : [];
 }
 
 /**
@@ -1219,7 +1250,7 @@ export function renderImplementationBrief(
     invariant_ownership: invariantOwnership(task, input.roster, input.contracts, input.ownership),
     acceptance_contract: acceptanceContractSection(task, input.contracts, input.roster, input.frozenSignatures.graph.export_bindings),
     frozen_signatures: renderFrozenSignatures(task, input.frozenSignatures),
-    file_list: bulleted(task.file_list ?? [], "None declared."),
+    file_list: fileListSection(task),
     plan_file_path: input.planFile ?? "none recorded",
   };
   // One pass over the TEMPLATE only: the variables check above proved every

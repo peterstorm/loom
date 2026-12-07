@@ -1,7 +1,8 @@
 /**
  * `helper orchestration rescope-task` (loom#198, Cause 3): add files to, or
- * remove files from, one pending Task's `file_list`, audited as a
- * `WavePlanEdit`. A thin shell over the pure `rescopeTask`:
+ * remove files from, one pending Task's `file_list`, or declare listed files
+ * deleted (ADR-0134), audited as a `WavePlanEdit`. A thin shell over the pure
+ * `rescopeTask`:
  *
  * 1. refuse while a subagent is active;
  * 2. read the added files at the Task's `start_sha` when its population
@@ -46,12 +47,13 @@ const readAtRevision: BaselineReader = (statePath, duty) => {
 };
 
 function outcomeMessage(outcome: TaskRescope): string {
-  if (outcome.kind === "unchanged") return `${outcome.taskId}'s file_list already matches; nothing changed.\n`;
-  const { taskId, added, removed, sealed = [] } = outcome.audit;
+  if (outcome.kind === "unchanged") return `${outcome.taskId}'s file_list and Declared Deletions already match; nothing changed.\n`;
+  const { taskId, added, removed, sealed = [], deleted = [] } = outcome.audit;
   const changes = [
     ...(added.length === 0 ? [] : [`added ${added.join(", ")}`]),
     ...(sealed.length === 0 ? [] : [`sealed by a completed Wave: ${sealed.join(", ")}`]),
     ...(removed.length === 0 ? [] : [`removed ${removed.join(", ")}`]),
+    ...(deleted.length === 0 ? [] : [`declared deleted ${deleted.join(", ")}`]),
   ].join("; ");
   return `${taskId} re-scoped: ${changes}. Dispatch it from helper orchestration brief --task ${taskId}.\n`;
 }

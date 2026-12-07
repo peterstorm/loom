@@ -502,6 +502,45 @@ describe("the State File proves a tests-only Task", () => {
     expect(misclassified).toMatchObject({ ok: false, error: expect.stringContaining("not the frozen Test-File Classification") });
   });
 
+  describe("a Task that declared a deleted test file (loom#340, ADR-0134)", () => {
+    const OLD_TEST = "src/order-legacy.test.ts";
+    const LEGACY = "src/order-legacy.ts";
+    const DELETING = [IMPL, LEGACY, TEST, OLD_TEST] as const;
+    const deleting = () => graph([
+      i6PlanTask("T1", 1, DELETING, {
+        status: "implemented", proof: satisfiedProof(DELETING, "owed-if-new-tests"), review_status: "passed", review_generation: 2,
+        deleted_files: [LEGACY, OLD_TEST],
+      }),
+    ]);
+
+    it("scopes the reopening to its live test files, keeps the deleted implementation file off limits, and round-trips", () => {
+      const state = committed(deleting());
+      expect(byId(state, "T1").reopen_scope).toEqual({ testFiles: [TEST], implementationFiles: [IMPL, LEGACY], reopening: 0 });
+      const parsed = roundTrip(state);
+      expect(parsed.ok, parsed.ok ? "" : parsed.error).toBe(true);
+      if (parsed.ok) expect(byId(parsed.value, "T1").deleted_files).toEqual([LEGACY, OLD_TEST]);
+    });
+
+    it("refuses a stored scope that drops the deleted implementation file from the off-limits files", () => {
+      const swapped = (obligation: Record<string, unknown>) =>
+        obligation.kind === "implementation-files-unchanged" ? { ...obligation, implementationFiles: [IMPL] } : obligation;
+      const dropped = editT1((task) => {
+        const proof = task.proof as { obligations: Record<string, unknown>[]; results: { obligation: Record<string, unknown> }[] };
+        return {
+          ...task,
+          reopen_scope: { testFiles: [TEST], implementationFiles: [IMPL], reopening: 0 },
+          proof: { ...proof, obligations: proof.obligations.map(swapped), results: proof.results.map((result) => ({ ...result, obligation: swapped(result.obligation) })) },
+        };
+      }, committed(deleting()));
+      expect(dropped).toMatchObject({ ok: false, error: expect.stringContaining("not the frozen Test-File Classification") });
+    });
+
+    it("refuses a stored scope that still names the deleted test file", () => {
+      const stale = editT1((task) => ({ ...task, reopen_scope: { ...scopeOf(task), testFiles: [TEST, OLD_TEST] } }), committed(deleting()));
+      expect(stale).toMatchObject({ ok: false, error: expect.stringContaining("less its deleted test files") });
+    });
+  });
+
   it("refuses an Acceptance Contract writer's tests-only scope", () => {
     const t1 = (raw().tasks as Record<string, unknown>[]).find((task) => task.id === "T1");
     const writers = redThenGreenScope(i6RunnerManifest(), [{ id: "CT-1", contractTask: "T1" }]);
@@ -901,6 +940,32 @@ describe("operations beside a tests-only Task", () => {
     const before = JSON.stringify(state);
     const remove = value(parseTaskRescopeArgs(["--task", "T1", "--remove-file", TEST, "--reason", "drop the test"]));
     expect(rescopeTask(state, remove, null)).toMatchObject({ ok: false, error: { kind: "tests-only-no-test-files" } });
+    expect(JSON.stringify(state)).toBe(before);
+  });
+
+  it("re-scopes it with a Declared Deletion, re-classifying without the deleted test file (loom#340, ADR-0134)", () => {
+    const state = committed(graph());
+    const req = value(parseTaskRescopeArgs([
+      "--task", "T1", "--add-file", "src/order-edge.test.ts", "--delete-file", TEST, "--reason", "the edge test replaces the old one",
+    ]));
+    const rescoped = rescopeTask(state, req, null);
+    if (!rescoped.ok || rescoped.value.kind !== "rescoped") throw new Error(`expected a re-scope, got ${JSON.stringify(rescoped)}`);
+    const t1 = byId(rescoped.value.graph, "T1");
+    expect(t1.deleted_files).toEqual([TEST]);
+    expect(t1.reopen_scope).toEqual({ testFiles: ["src/order-edge.test.ts"], implementationFiles: [IMPL], reopening: 0 });
+    expect(t1.proof?.obligations).toContainEqual({ kind: "test-files-changed", testFiles: ["src/order-edge.test.ts"], reopening: 0 });
+    expect(roundTrip(rescoped.value.graph).ok).toBe(true);
+  });
+
+  it("refuses to declare its only test file deleted, changing nothing", () => {
+    // New tests waived, so only the tests-only scope (not I6) needs a test file it keeps.
+    const waived = i6PlanTask("T1", 1, FILES, {
+      status: "implemented", verification_policy: NEW_TESTS_WAIVED, review_status: "passed", proof: satisfiedUnder(NEW_TESTS_WAIVED, FILES),
+    });
+    const state = committed(graph([waived]));
+    const before = JSON.stringify(state);
+    const deleting = value(parseTaskRescopeArgs(["--task", "T1", "--delete-file", TEST, "--reason", "retire the test"]));
+    expect(rescopeTask(state, deleting, null)).toMatchObject({ ok: false, error: { kind: "tests-only-no-test-files" } });
     expect(JSON.stringify(state)).toBe(before);
   });
 });

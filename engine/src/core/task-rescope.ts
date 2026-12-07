@@ -20,6 +20,11 @@
  * that baseline gains the added files as Git held them at the Task's
  * `start_sha`, so Proof judges them from the same boundary as the rest.
  *
+ * `--delete-file` declares a path of the resulting file list a Declared
+ * Deletion (ADR-0134): the Task removes it from the repository, so a deleted
+ * test file is no longer one its runs must pass once settlement sees it gone.
+ * A removed path's declaration goes with it.
+ *
  * Pure: the shell observes the added files' baselines (`rescopeBaselineDuty`
  * says which, at which revision) and commits the result.
  */
@@ -29,6 +34,7 @@ import { isProtectedVerificationPath } from "./completion-suite";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
 import { contractWriter, frozenPaths } from "./acceptance-contract";
 import { coupledSetGaps, coupledSetKey, describeCoupledSetGap } from "./coupled-file-sets";
+import { declaredAsGone, declaredDeletions, deletedFilesField } from "./declared-deletions";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, type TestsOnlyScope } from "./proof-obligations";
@@ -44,7 +50,7 @@ import type { Task, TaskGraph, TaskRescopedEdit } from "../types";
 
 export const TASK_RESCOPE_USAGE =
   "Usage: helper orchestration rescope-task --task <id> [--add-file <path>]... [--add-sealed-file <path>]... " +
-  "[--remove-file <path>]... --reason <text>";
+  "[--remove-file <path>]... [--delete-file <path>]... --reason <text>";
 
 /** One path to add, and whether it was named with `--add-sealed-file` (it must then be one a completed Wave sealed). */
 export type RescopeAddition = Readonly<{ path: string; sealed: boolean }>;
@@ -54,6 +60,8 @@ export type TaskRescopeRequest = Readonly<{
   /** Every path to add, plain and sealed, in the order named. */
   add: readonly RescopeAddition[];
   remove: readonly string[];
+  /** Paths to declare as Declared Deletions (ADR-0134); each must be in the resulting file list. */
+  delete: readonly string[];
   reason: string;
 }>;
 
@@ -73,6 +81,8 @@ export type TaskRescopeRefusal = Readonly<{
     | "tests-only-no-test-files"
     | "path-not-addable"
     | "path-not-removable"
+    /** A `--delete-file` path the resulting file list does not hold (ADR-0134). */
+    | "path-not-deletable"
     | "empty-file-list"
     | "unprovable-scope"
     | "contract-writer"
@@ -97,10 +107,17 @@ const freeze = Object.freeze;
 const refuse = (kind: TaskRescopeRefusal["kind"], message: string): DomainResult<never, TaskRescopeRefusal> =>
   freeze({ ok: false as const, error: freeze({ kind, message }) });
 
+/** Every flag `rescope-task` takes. */
+const RESCOPE_TASK_FLAGS: ReadonlySet<string> = new Set([
+  "--task", "--reason", "--add-file", "--add-sealed-file", "--remove-file", "--delete-file",
+]);
+
 /**
  * Exactly one `--task`, one non-blank `--reason`, and any number of distinct
- * repository-relative `--add-file`, `--add-sealed-file` and `--remove-file`
- * paths, at least one in all, none named twice or on both sides.
+ * repository-relative `--add-file`, `--add-sealed-file`, `--remove-file` and
+ * `--delete-file` paths, at least one in all. No path is named twice among the
+ * additions and removals, none twice among the deletions, and none is both
+ * removed and declared deleted; a path may be added and declared deleted.
  */
 export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<TaskRescopeRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${TASK_RESCOPE_USAGE}` });
@@ -108,12 +125,11 @@ export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<Task
   let reason: string | undefined;
   const add: RescopeAddition[] = [];
   const remove: string[] = [];
+  const deletions: string[] = [];
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index];
     const value = args[index + 1];
-    if (flag !== "--task" && flag !== "--reason" && flag !== "--add-file" && flag !== "--add-sealed-file" && flag !== "--remove-file") {
-      return fail(`unknown argument '${flag}'`);
-    }
+    if (flag === undefined || !RESCOPE_TASK_FLAGS.has(flag)) return fail(`unknown argument '${flag}'`);
     if (value === undefined || isFlagToken(value)) return fail(`${flag} needs a value`);
     if (flag === "--task") {
       if (task !== undefined) return fail("--task is given twice");
@@ -125,6 +141,7 @@ export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<Task
       const path = parseReviewPath(value, flag);
       if (!path.ok) return fail(path.errors.join("; "));
       if (flag === "--remove-file") remove.push(path.value);
+      else if (flag === "--delete-file") deletions.push(path.value);
       else add.push(freeze({ path: path.value, sealed: flag === "--add-sealed-file" }));
     }
   }
@@ -132,13 +149,21 @@ export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<Task
   const taskId = parseTaskId(task, "--task");
   if (!taskId.ok) return fail(taskId.error.errors.join("; "));
   const named = [...add.map(({ path }) => path), ...remove];
-  if (named.length === 0) return fail("name at least one --add-file, --add-sealed-file or --remove-file");
-  const repeated = named.find((path, index) => named.indexOf(path) !== index);
+  if (named.length + deletions.length === 0) {
+    return fail("name at least one --add-file, --add-sealed-file, --remove-file or --delete-file");
+  }
+  const repeated = named.find((path, index) => named.indexOf(path) !== index) ??
+    deletions.find((path, index) => deletions.indexOf(path) !== index);
   if (repeated !== undefined) return fail(`${repeated} is named twice`);
+  const removedDeletion = deletions.find((path) => remove.includes(path));
+  if (removedDeletion !== undefined) return fail(`${removedDeletion} is both removed and declared deleted`);
   if (reason === undefined) return fail("--reason must say why the plan changes");
   const parsedReason = parsePlanEditReason(reason);
   if (!parsedReason.ok) return fail(`--reason ${parsedReason.error}`);
-  return freeze({ ok: true as const, value: freeze({ taskId: taskId.value, add: freeze(add), remove: freeze(remove), reason: parsedReason.value }) });
+  return freeze({
+    ok: true as const,
+    value: freeze({ taskId: taskId.value, add: freeze(add), remove: freeze(remove), delete: freeze(deletions), reason: parsedReason.value }),
+  });
 }
 
 /** The request's additions `task` does not list yet, in request order. */
@@ -252,19 +277,21 @@ function baselineRefusal(task: PendingTask, added: readonly string[], observed: 
 }
 
 /**
- * The Task with its new file list: a Proof re-derived for it, the population
- * baseline extended by `observed` (absent when the Task had none), the attempt
- * baseline cleared, and recorded skeleton outcomes of removed paths dropped.
- * A tests-only Task (ADR-0093) carries `reopenScope`, its scope re-classified
- * over the new file list, and its Proof is derived from that scope.
+ * The Task with its new file list and Declared Deletions: a Proof re-derived
+ * for it, the population baseline extended by `observed` (absent when the
+ * Task had none), the attempt baseline cleared, and recorded skeleton
+ * outcomes of removed paths dropped. A tests-only Task (ADR-0093) carries
+ * `reopenScope`, its scope re-classified over the new file list, and its Proof
+ * is derived from that scope.
  */
 function rescopedTask(
   graph: TaskGraph,
   task: PendingTask,
-  fileList: readonly string[],
+  files: Readonly<{ fileList: readonly string[]; deleted: readonly string[] }>,
   observed: ObservedBaselines | null,
   reopenScope: TestsOnlyScope | undefined,
 ): Task {
+  const { fileList, deleted } = files;
   const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
   const baselineOf = new Map([...(task.artifact_baseline ?? []), ...(observed?.entries ?? [])].map((entry) => [entry.artifact, entry] as const));
   const artifactBaseline = task.artifact_baseline === undefined
@@ -273,10 +300,13 @@ function rescopedTask(
       const entry = baselineOf.get(path);
       return entry === undefined ? [] : [entry];
     }));
-  const { attempt_artifact_baseline: _staleAttemptBaseline, reopen_scope: _staleScope, ...rest } = task;
+  const {
+    attempt_artifact_baseline: _staleAttemptBaseline, reopen_scope: _staleScope, deleted_files: _staleDeletions, ...rest
+  } = task;
   return freeze({
     ...rest,
     file_list: freeze(fileList),
+    ...deletedFilesField(deleted),
     ...(artifactBaseline === undefined ? {} : { artifact_baseline: artifactBaseline }),
     ...(task.skeleton_outcomes === undefined
       ? {}
@@ -299,10 +329,11 @@ function rescopedTask(
 function rescopedReopenScope(
   graph: TaskGraph,
   task: Task,
-  fileList: readonly string[],
+  files: Readonly<{ fileList: readonly string[]; deleted: readonly string[] }>,
 ): DomainResult<TestsOnlyScope | undefined, TaskRescopeRefusal> {
   if (task.reopen_scope === undefined) return freeze({ ok: true as const, value: undefined });
-  const scope = classifyTestsOnlyScope(fileList, graph.verification_manifest, task.reopen_scope.reopening);
+  const deletions = declaredAsGone({ deleted_files: files.deleted });
+  const scope = classifyTestsOnlyScope(files.fileList, graph.verification_manifest, task.reopen_scope.reopening, deletions);
   return scope.ok
     ? freeze({ ok: true as const, value: scope.value })
     : refuse("tests-only-no-test-files", `${task.id} is reopened for tests only, and its new file list would leave it no test file to change ` +
@@ -313,8 +344,9 @@ function rescopedReopenScope(
  * Re-scope one pending Task. `observed` are the added files as the shell read
  * them at the revision `rescopeBaselineDuty` named; they must be read at the
  * Task's `start_sha` and cover every added path when the Task carries a
- * population baseline. Idempotent: a request whose additions are all present
- * and whose removals are all absent changes nothing.
+ * population baseline. Idempotent: a request whose additions are all present,
+ * whose removals are all absent and whose deletions are all declared changes
+ * nothing.
  */
 export function rescopeTask(
   graph: TaskGraph,
@@ -331,7 +363,9 @@ export function rescopeTask(
   const additions = newAdditions(task, request);
   const added = additions.map(({ path }) => path);
   const removed = current.filter((path) => request.remove.includes(path));
-  if (added.length === 0 && removed.length === 0) {
+  const alreadyDeleted = declaredDeletions(task);
+  const declaring = request.delete.filter((path) => !alreadyDeleted.includes(path));
+  if (added.length === 0 && removed.length === 0 && declaring.length === 0) {
     return freeze({ ok: true as const, value: freeze({ kind: "unchanged" as const, taskId: request.taskId }) });
   }
   if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task is re-scoped (reopen it first)`);
@@ -356,17 +390,25 @@ export function rescopeTask(
   }
   const fileList = [...current.filter((path) => !removed.includes(path)), ...added];
   if (fileList.length === 0) return refuse("empty-file-list", `${task.id} would list no file`);
+  const undeclarable = declaring.filter((path) => !fileList.includes(path));
+  if (undeclarable.length > 0) {
+    return refuse("path-not-deletable", `${undeclarable.join(", ")} ${undeclarable.length === 1 ? "is" : "are"} not in ${task.id}'s file_list; ` +
+      "a Task deletes only a file it declares, so add it with --add-file in the same re-scope");
+  }
+  // A removed path leaves the file list, and its declaration with it.
+  const deleted = fileList.filter((path) => alreadyDeleted.includes(path) || declaring.includes(path));
+  const files = freeze({ fileList, deleted });
   const scopeProblem = taskTestFileProblem(
-    { id: task.id, fileList, policy: taskVerificationPolicy(task) },
+    { id: task.id, fileList, deleted, policy: taskVerificationPolicy(task) },
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
   );
   if (scopeProblem !== null) return refuse("unprovable-scope", renderTaskScopeProblem(scopeProblem));
   const unobserved = baselineRefusal(task, added, observed);
   if (unobserved !== null) return refuse("baseline-unobserved", unobserved);
-  const reopenScope = rescopedReopenScope(graph, task, fileList);
+  const reopenScope = rescopedReopenScope(graph, task, files);
   if (!reopenScope.ok) return reopenScope;
   const tasks = graph.tasks.map((candidate) =>
-    (candidate.id === task.id ? rescopedTask(graph, task, fileList, observed, reopenScope.value) : candidate));
+    (candidate.id === task.id ? rescopedTask(graph, task, files, observed, reopenScope.value) : candidate));
   // Only a set this edit touches: a live graph may predate ADR-0082, and an
   // unrelated re-scope must not have to repair a split it did not make.
   const touched = new Set([...added, ...removed].flatMap((path) => coupledSetKey(path) ?? []));
@@ -383,7 +425,8 @@ export function rescopeTask(
   }
   const audit = taskRescopedEdit({
     wave: task.wave, taskId: task.id, added, removed, baselineRevision: baselineRevisionFor(task, added),
-    sealed: additions.flatMap(({ path, sealed }) => (sealed ? [path] : [])), reason: request.reason,
+    sealed: additions.flatMap(({ path, sealed }) => (sealed ? [path] : [])),
+    deleted: deleted.filter((path) => declaring.includes(path)), reason: request.reason,
   });
   // Every input was proven above (parsed paths, a change, the reason); a refusal here is a broken invariant.
   if (!audit.ok) throw new Error(`rescope-task built an invalid audit: ${audit.error}`);

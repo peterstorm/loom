@@ -2,6 +2,7 @@ import type { OwnerObligation, Phase, PlanContract, PlanInvariant, Task, TaskGra
 import { populationEngineRevision, type EngineRevisionObservation } from "./engine-revision-pin";
 import { acceptanceContractsFromPlan, frozenPaths, redWindowTaskIds, type AcceptanceContract } from "./acceptance-contract";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
+import { declaredDeletions, deletedFilesField } from "./declared-deletions";
 import { match } from "ts-pattern";
 import {
   authoredDistillTaskRefusal,
@@ -64,6 +65,8 @@ export type AuthoredTask = Readonly<
   > & {
     verification_policy: NonNullable<Task["verification_policy"]>;
     file_list: readonly string[];
+    /** The Declared Deletions it authored (ADR-0134), `[]` or absent for none; population stores them only when non-empty. */
+    deleted_files?: readonly string[];
   }
 >;
 
@@ -298,7 +301,12 @@ function ownerRunnerRefusal(
  */
 function taskScopeRefusal(command: TaskGraphPopulationCommand, contracts: readonly AcceptanceContract[]): TaskGraphPopulationResult | null {
   const scopeProblems = rosterScopeProblems(
-    command.tasks.map((task) => ({ id: task.id, fileList: task.file_list, policy: taskVerificationPolicy(task) })),
+    command.tasks.map((task) => ({
+      id: task.id,
+      fileList: task.file_list,
+      deleted: declaredDeletions(task),
+      policy: taskVerificationPolicy(task),
+    })),
     { manifest: command.verificationManifest, contracts },
   );
   const unowned = command.specIndex.kind === "indexed"
@@ -404,6 +412,8 @@ type RoleTaskFields = Readonly<{
   verificationPolicy: VerificationPolicy;
   planContext: string | undefined;
   fileList: readonly string[];
+  /** The Declared Deletions among `fileList` (loom#340); none for a Distill Task. */
+  deletedFiles: readonly string[];
   /** The declared-artifact baseline captured at population; undefined leaves the first registration to stamp it. */
   proofBaseline: readonly DeclaredArtifactBaseline[] | undefined;
 }>;
@@ -426,6 +436,7 @@ function authoredTaskFields(
     verificationPolicy: windowPolicy(taskVerificationPolicy(task), inRedWindow),
     planContext: task.plan_context,
     fileList: task.file_list,
+    deletedFiles: declaredDeletions(task),
     proofBaseline: proofBoundary.kind === "captured" ? proofBoundary.baselines.get(task.id) : undefined,
   };
 }
@@ -452,6 +463,7 @@ function distillTaskFields({ plan }: PopulationInputs["distill"]): RoleTaskField
     verificationPolicy: DISTILL_VERIFICATION_POLICY,
     planContext: undefined,
     fileList: plan.scope,
+    deletedFiles: [],
     proofBaseline: undefined,
   };
 }
@@ -483,6 +495,7 @@ function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationPro
     verification_policy: serializeVerificationPolicy(verificationPolicy),
     ...(fields.planContext === undefined ? {} : { plan_context: fields.planContext }),
     file_list: Object.freeze([...fields.fileList]),
+    ...deletedFilesField(fields.deletedFiles),
     ...(proofBaseline === undefined ? {} : { artifact_baseline: proofBaseline }),
     ...(proofBoundary.kind === "captured" ? { start_sha: proofBoundary.revision } : {}),
     proof: derivePendingTaskProof({
@@ -551,6 +564,7 @@ export const JOINED_TASK_FIELDS = Object.freeze({
   new_tests_required: "joined",
   plan_context: "joined",
   file_list: "joined",
+  deleted_files: "joined",
   proof: "joined",
   status: "pending",
   revalidation_required: "absent",

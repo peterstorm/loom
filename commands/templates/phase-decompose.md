@@ -115,7 +115,14 @@ Use only these agents; validation rejects any other name. Never assign `distill-
     - Only for a file the change cannot break (its own local or member happens to share the name), waive it in that entry's `waivers`: `{"path": "<the file>", "reason": "<why it stays correct>"}`.
 
     Admission (when you stop, and again at population) reads the repository and refuses a removal whose callers are out of scope, naming them; a defining file that does not exist or does not spell the symbol; and a waiver for a file that does not spell it or is already in scope.
-16. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
+16. **A deleted file is declared, not left to fail.** When a task deletes a file from the repository (a retired module, the legacy test a rewrite replaces), list it in the task's `file_list` and name it in `deleted_files`. Emit `deleted_files: []` when the task deletes no file.
+    - A deleted test file is no test the task's runs must pass: once it is gone, red-then-green, the brief's engine-run command and the mutation check leave it out. A deleted test file still on disk when the attempt settles is a test file like any other, so the declaration alone excuses nothing.
+    - A deleted implementation file stays an implementation file: removing code is still a change the task's tests must cover.
+    - A task that owes new tests must keep a test file it does not delete. When a test file is replaced, list both: the old one in `deleted_files`, the new one beside it.
+    - Remove the symbols the deleted file defined in `removed_symbols` (rule 15) when other files use them.
+
+    Admission (when you stop, and again at population) refuses a `deleted_files` path outside the task's `file_list`, a path named twice, and an omitted field; it records the list in `file_list` order.
+17. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
 
 ---
 
@@ -152,7 +159,8 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
       "judged_paths": [],
       "plan_obligations": [],
       "pinning_waivers": [],
-      "removed_symbols": []
+      "removed_symbols": [],
+      "deleted_files": []
     }
   ]
 }
@@ -185,5 +193,6 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
 | `plan_obligations` | yes | object[] | The plan obligations this task answers: `{"kind":"decision","id":"AD-N"}` (rule 6), `{"kind":"pipeline-codegen"}` or `{"kind":"pipeline-node","node":"…"}` (rule 8); can be empty `[]` |
 | `pinning_waivers` | yes | object[] | `{"path","test","reason"}` pairs waiving a pinning test of a declared file (rule 14); can be empty `[]` |
 | `removed_symbols` | yes | object[] | `{"symbol","path","waivers"}`: a symbol this task deletes or renames (the old name), the declared file defining it, and `{"path","reason"}` waivers for files it cannot break (rule 15); can be empty `[]` |
+| `deleted_files` | yes | string[] | Paths of this task's `file_list` it deletes from the repository (rule 16); can be empty `[]` |
 
-No other field is admitted on a task (rule 16).
+No other field is admitted on a task (rule 17).

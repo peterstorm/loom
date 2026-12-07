@@ -411,7 +411,8 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
     pathRefusal(graph, request, { id: taskId, wave });
   if (refusal !== null) return refusal;
   const scopeProblem = taskTestFileProblem(
-    { id: taskId, fileList: request.files, policy: addedTaskPolicy(request) },
+    // An added Task declares no deletion: it can only be given one by a later re-scope (ADR-0134).
+    { id: taskId, fileList: request.files, deleted: [], policy: addedTaskPolicy(request) },
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
   );
   if (scopeProblem !== null) return refuse("unprovable-scope", renderTaskScopeProblem(scopeProblem));

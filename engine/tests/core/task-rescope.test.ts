@@ -105,19 +105,33 @@ describe("parseTaskRescopeArgs", () => {
   it("accepts a task, additions, removals and a trimmed reason, in any order", () => {
     expect(parseTaskRescopeArgs(["--reason", "  scope ", "--remove-file", "src/a.ts", "--task", "T1", "--add-file", "src/a.test.ts"])).toEqual({
       ok: true,
-      value: { taskId: "T1", add: [{ path: "src/a.test.ts", sealed: false }], remove: ["src/a.ts"], reason: "scope" },
+      value: { taskId: "T1", add: [{ path: "src/a.test.ts", sealed: false }], remove: ["src/a.ts"], delete: [], reason: "scope" },
+    });
+  });
+
+  it("declares a deletion named with --delete-file, alone or beside an addition of the same path", () => {
+    expect(parseTaskRescopeArgs(["--task", "T1", "--delete-file", "src/old.test.ts", "--reason", "r"])).toEqual({
+      ok: true,
+      value: { taskId: "T1", add: [], remove: [], delete: ["src/old.test.ts"], reason: "r" },
+    });
+    expect(parseTaskRescopeArgs(["--task", "T1", "--add-file", "src/old.ts", "--delete-file", "src/old.ts", "--reason", "r"])).toMatchObject({
+      ok: true,
+      value: { add: [{ path: "src/old.ts", sealed: false }], delete: ["src/old.ts"] },
     });
   });
 
   it("adds a path named with --add-sealed-file and records it as sealed", () => {
     expect(parseTaskRescopeArgs(["--task", "T1", "--add-file", "src/a.ts", "--add-sealed-file", "src/sealed.ts", "--reason", "r"])).toEqual({
       ok: true,
-      value: { taskId: "T1", add: [{ path: "src/a.ts", sealed: false }, { path: "src/sealed.ts", sealed: true }], remove: [], reason: "r" },
+      value: { taskId: "T1", add: [{ path: "src/a.ts", sealed: false }, { path: "src/sealed.ts", sealed: true }], remove: [], delete: [], reason: "r" },
     });
   });
 
   it.each([
-    [["--task", "T1", "--reason", "r"], "name at least one --add-file, --add-sealed-file or --remove-file"],
+    [["--task", "T1", "--reason", "r"], "name at least one --add-file, --add-sealed-file, --remove-file or --delete-file"],
+    [["--task", "T1", "--delete-file", "src/a.ts", "--delete-file", "src/a.ts", "--reason", "r"], "src/a.ts is named twice"],
+    [["--task", "T1", "--remove-file", "src/a.ts", "--delete-file", "src/a.ts", "--reason", "r"], "src/a.ts is both removed and declared deleted"],
+    [["--task", "T1", "--delete-file", "../out.ts", "--reason", "r"], "--delete-file"],
     [["--task", "T1", "--add-file", "src/a.ts", "--add-sealed-file", "src/a.ts", "--reason", "r"], "src/a.ts is named twice"],
     [["--add-file", "src/a.ts", "--reason", "r"], "--task must name the Task"],
     [["--task", "T1", "--task", "T2", "--add-file", "src/a.ts", "--reason", "r"], "--task is given twice"],
@@ -343,13 +357,21 @@ describe("wave_plan_edits on the State File", () => {
     expect(loaded(EDIT)).toMatchObject({ ok: true, value: { wave_plan_edits: [EDIT] } });
   });
 
+  it("loads an edit that declares a deletion and nothing else", () => {
+    const deleting = { ...EDIT, added: [], deleted: ["src/t1.ts"] };
+    expect(loaded(deleting)).toMatchObject({ ok: true, value: { wave_plan_edits: [deleting] } });
+  });
+
   it.each<[string, Readonly<Record<string, unknown>>, string]>([
     ["an unknown field", { ...EDIT, extra: 1 }, "unknown field(s): extra"],
     ["a wrong kind", { ...EDIT, kind: "task-renamed" }, "invalid schema or kind"],
     ["a Task of another Wave", { ...EDIT, wave: 2 }, "T1 is not a Task of Wave 2"],
     ["an unknown Task", { ...EDIT, taskId: "T9" }, "T9 is not a Task of Wave 1"],
-    ["no change", { ...EDIT, added: [] }, "adds and removes nothing"],
+    ["no change", { ...EDIT, added: [] }, "adds, removes and deletes nothing"],
     ["a path on both sides", { ...EDIT, removed: ["src/t1.test.ts"] }, "both adds and removes src/t1.test.ts"],
+    ["an empty deleted list", { ...EDIT, deleted: [] }, "deleted is omitted, not empty"],
+    ["a deleted list that is no array", { ...EDIT, deleted: "src/t1.test.ts" }, "deleted must be an array of paths"],
+    ["a removed path declared deleted", { ...EDIT, removed: ["src/t1.ts"], deleted: ["src/t1.ts"] }, "both removes src/t1.ts and declares its deletion"],
     ["a repeated path", { ...EDIT, added: ["src/a.ts", "src/a.ts"] }, "names src/a.ts twice"],
     ["an absolute path", { ...EDIT, added: ["/etc/passwd"] }, "added[0]"],
     ["paths that are not strings", { ...EDIT, added: [1] }, "must be arrays of paths"],
@@ -487,22 +509,107 @@ describe("rescopeTask: contracts, export bindings and the Distill Task, on a pop
 });
 
 describe("taskRescopedEdit: the one constructor of the audit", () => {
-  const VALID: TaskRescopedEditInput = { wave: 1, taskId: "T1", added: ["src/a.ts"], removed: [], baselineRevision: null, sealed: [], reason: "why" };
+  const VALID: TaskRescopedEditInput = { wave: 1, taskId: "T1", added: ["src/a.ts"], removed: [], baselineRevision: null, sealed: [], deleted: [], reason: "why" };
   it("builds a valid edit, omitting an empty sealed list", () => {
-    const { sealed: _none, ...expected } = VALID;
+    const { sealed: _none, deleted: _noDeletions, ...expected } = VALID;
     expect(taskRescopedEdit(VALID)).toEqual({ ok: true, value: { schemaVersion: 1, kind: "task-rescoped", ...expected } });
     expect(taskRescopedEdit({ ...VALID, sealed: ["src/a.ts"] })).toMatchObject({ ok: true, value: { sealed: ["src/a.ts"] } });
   });
+  it("builds an edit that only declares deletions, and records them", () => {
+    expect(taskRescopedEdit({ ...VALID, added: [], deleted: ["src/old.test.ts"] }))
+      .toMatchObject({ ok: true, value: { added: [], removed: [], deleted: ["src/old.test.ts"] } });
+  });
   it.each<[string, Partial<TaskRescopedEditInput>, string]>([
     ["wave 0", { wave: 0 }, "wave must be an integer >= 1"],
-    ["no change", { added: [] }, "adds and removes nothing"],
+    ["no change", { added: [] }, "adds, removes and deletes nothing"],
     ["an overlap", { removed: ["src/a.ts"] }, "both adds and removes src/a.ts"],
+    ["a removed path declared deleted", { added: [], removed: ["src/b.ts"], deleted: ["src/b.ts"] }, "both removes src/b.ts and declares its deletion"],
+    ["a repeated deletion", { deleted: ["src/a.ts", "src/a.ts"] }, "names src/a.ts twice"],
     ["a revision with nothing added", { added: [], removed: ["src/a.ts"], baselineRevision: START }, "must be null when nothing was added"],
     ["a revision that is no commit id", { baselineRevision: "HEAD" }, "exact Git commit id or null"],
     ["a blank reason", { reason: "" }, "reason must say why the plan changes"],
     ["a sealed path that is not added", { sealed: ["src/b.ts"] }, "sealed names src/b.ts, which is not added"],
   ])("refuses %s", (_label, overrides, problem) => {
     expect(taskRescopedEdit({ ...VALID, ...overrides })).toMatchObject({ ok: false, error: expect.stringContaining(problem) });
+  });
+});
+
+describe("rescopeTask: --delete-file declares a Declared Deletion (loom#340, ADR-0134)", () => {
+  const deleting = (taskId: string, del: readonly string[], add: readonly string[] = [], remove: readonly string[] = []): TaskRescopeRequest => {
+    const parsed = parseTaskRescopeArgs([
+      "--task", taskId,
+      ...add.flatMap((path) => ["--add-file", path]),
+      ...remove.flatMap((path) => ["--remove-file", path]),
+      ...del.flatMap((path) => ["--delete-file", path]),
+      "--reason", "the cutover deletes the legacy test",
+    ]);
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.value;
+  };
+
+  it("declares a listed test file deleted, keeps it in file_list, audits the deletion and loads back", () => {
+    const { graph: after, audit } = rescoped(graph(), deleting("T3", ["src/t3.test.ts"], ["src/t3-new.test.ts"]));
+    expect(byId(after, "T3").file_list).toEqual(["src/t3.ts", "src/t3.test.ts", "src/t3-new.test.ts"]);
+    expect(byId(after, "T3").deleted_files).toEqual(["src/t3.test.ts"]);
+    expect(audit).toMatchObject({ added: ["src/t3-new.test.ts"], removed: [], deleted: ["src/t3.test.ts"] });
+  });
+
+  it("is idempotent: declaring a deletion already declared changes nothing", () => {
+    const req = deleting("T3", ["src/t3.test.ts"], ["src/t3-new.test.ts"]);
+    expect(decided(committed(graph(), req), req)).toEqual({ kind: "unchanged", taskId: "T3" });
+  });
+
+  it("declares a deletion of a path added in the same re-scope", () => {
+    expect(byId(committed(graph(), deleting("T3", ["src/t3-gone.ts"], ["src/t3-gone.ts"])), "T3").deleted_files).toEqual(["src/t3-gone.ts"]);
+  });
+
+  it("refuses a deletion of a path the resulting file list does not hold", () => {
+    expect(refusal(graph(), deleting("T3", ["src/elsewhere.ts"]))).toMatchObject({
+      kind: "path-not-deletable", message: expect.stringContaining("src/elsewhere.ts is not in T3's file_list"),
+    });
+  });
+
+  it("judges the scope rule over the files the Task keeps: deleting a new-tests Task's only test file is refused", () => {
+    expect(refusal(graph(), deleting("T3", ["src/t3.test.ts"]))).toMatchObject({ kind: "unprovable-scope", message: expect.stringContaining("no test file") });
+  });
+
+  it("drops a removed path's declaration with it", () => {
+    const declared = committed(graph(), deleting("T3", ["src/t3-gone.ts"], ["src/t3-gone.ts"]));
+    const after = committed(declared, deleting("T3", [], [], ["src/t3-gone.ts"]));
+    expect(byId(after, "T3").file_list).toEqual(["src/t3.ts", "src/t3.test.ts"]);
+    expect(byId(after, "T3").deleted_files).toBeUndefined();
+  });
+});
+
+describe("the State File load admits a stored deleted_files only as deletedFilesField writes it (loom#340, ADR-0134)", () => {
+  /** The fixture graph with T2 (file_list src/t2.ts, src/t2.test.ts) storing `deleted`, loaded through the real parser. */
+  const loaded = (deleted: unknown) => parseTaskGraph(JSON.parse(JSON.stringify({
+    ...graph(), tasks: graph().tasks.map((stored) => (stored.id === "T2" ? { ...stored, deleted_files: deleted } : stored)),
+  })));
+
+  it.each<[string, unknown, string]>([
+    ["an empty list", [], "must be a non-empty array of file_list paths when present"],
+    ["a list that is no array", "src/t2.ts", "must be a non-empty array of file_list paths when present"],
+    ["a path that is no string", [7], "must be a non-empty array of file_list paths when present"],
+    ["a path outside file_list", ["src/elsewhere.ts"], "names 'src/elsewhere.ts', which is not in file_list"],
+    ["a path named twice", ["src/t2.ts", "src/t2.ts"], "must name each path once, in file_list order"],
+    ["paths out of file_list order", ["src/t2.test.ts", "src/t2.ts"], "must name each path once, in file_list order"],
+  ])("refuses %s", (_label, raw, problem) => {
+    const result = loaded(raw);
+    if (result.ok) throw new Error("expected the load to refuse");
+    expect(result.error).toContain(`deleted_files ${problem}`);
+  });
+
+  it("loads a declaration in file_list order and keeps it", () => {
+    const result = loaded(["src/t2.ts", "src/t2.test.ts"]);
+    if (!result.ok) throw new Error(`expected the load to admit it: ${result.error}`);
+    expect(byId(result.value, "T2").deleted_files).toEqual(["src/t2.ts", "src/t2.test.ts"]);
+  });
+
+  it("reads an absent field as no deletion, as on every graph stored before it existed", () => {
+    const result = loaded(undefined);
+    if (!result.ok) throw new Error(`expected the load to admit it: ${result.error}`);
+    expect(byId(result.value, "T2").deleted_files).toBeUndefined();
   });
 });
 

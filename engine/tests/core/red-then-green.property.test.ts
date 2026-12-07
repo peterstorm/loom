@@ -273,7 +273,7 @@ describe("judgeRedThenGreen: worked cases", () => {
   it("AS-018: JVM class identities attribute to the Task's JVM test file", () => {
     const test = "src/test/java/com/example/LedgerTest.java";
     const main = "src/main/java/com/example/Ledger.java";
-    const jvm: TestFileClassification = { testFiles: [test], implementationFiles: [main], createdImplementationFiles: [] };
+    const jvm: TestFileClassification = { testFiles: [test], deletedTestFiles: [], implementationFiles: [main], createdImplementationFiles: [] };
     const events: readonly Evidence[] = [
       testRun("mvn test", 1, [failing("com.example.LedgerTest")]),
       { kind: "FileWrite", path: main, via: "tool" },

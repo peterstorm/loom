@@ -10,7 +10,7 @@
 
 import { taskRolePolicy } from "../distill-task";
 import { frozenRedThenGreenEra } from "../proof-obligations";
-import { classifyTaskFiles, ENGINE_DEFAULT_TEST_FILES } from "../test-file-classification";
+import { classifyDeclaredTaskFiles, ENGINE_DEFAULT_TEST_FILES } from "../test-file-classification";
 import type { Task, TaskGraph } from "../../types";
 
 /**
@@ -21,7 +21,7 @@ import type { Task, TaskGraph } from "../../types";
 export function productionFiles(graph: TaskGraph, task: Task): readonly string[] {
   const era = frozenRedThenGreenEra(graph.verification_manifest);
   const testFiles = era.kind === "owed-if-new-tests" ? era.testFiles : ENGINE_DEFAULT_TEST_FILES;
-  return classifyTaskFiles(task.file_list ?? [], testFiles, task.artifact_baseline).implementationFiles;
+  return classifyDeclaredTaskFiles(task, testFiles).implementationFiles;
 }
 
 /**

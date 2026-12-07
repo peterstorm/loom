@@ -29,10 +29,13 @@ export function decomposeAgentId(raw: string): DecomposeAgentId {
 export const CAPTURING_AGENT_ID = decomposeAgentId("a0decompose");
 
 /**
- * A decompose Task's four decompose-time answers when it judges no path,
- * answers no plan obligation, waives no pinning test and removes no symbol.
+ * The decompose answers beyond the authored Task fields, each answered none:
+ * the four population checks but does not store (it judges no path, answers
+ * no plan obligation, waives no pinning test, removes no symbol), and
+ * `deleted_files`, the Declared Deletions it would store, when it deletes no
+ * file.
  */
-export const NO_OBLIGATIONS = Object.freeze({ judged_paths: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [] });
+export const NO_OBLIGATIONS = Object.freeze({ judged_paths: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], deleted_files: [] });
 
 /**
  * A payload value parsed as decompose admission parses it (every field, then

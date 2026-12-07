@@ -37,6 +37,7 @@ const AUTHORED_ANSWERS = {
   plan_obligations: [],
   pinning_waivers: [],
   removed_symbols: [],
+  deleted_files: [],
 } as const;
 
 /** Execution state a stored Task carries and an authored one never does. */

@@ -42,7 +42,7 @@ describe("restoreScope", () => {
 
 describe("the I6 repair of a retry", () => {
   const classification = (implementationFiles: readonly string[]) =>
-    ({ testFiles: ["a.test.ts"], implementationFiles, createdImplementationFiles: [] });
+    ({ testFiles: ["a.test.ts"], deletedTestFiles: [], implementationFiles, createdImplementationFiles: [] });
   const remedy = (roster: readonly Task[], files: readonly string[]): string =>
     redThenGreenRemedy(roster[0] as Task, classification(files), ["proof:red-then-green-unproven:implementation-write-missing"], ROOT, roster).join("\n");
 

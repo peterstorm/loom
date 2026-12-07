@@ -36,6 +36,7 @@ import { match } from "ts-pattern";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
 import { judgeAffectedRun, renderBlockingAffectedFinding } from "./affected-stop-check";
 import type { AffectedRunVerdict } from "./affected-stop-check-types";
+import { declaredDeletions, retainedFiles } from "./declared-deletions";
 import { taskRolePolicy } from "./distill-task";
 import { DECISION_RECORD_AGENT } from "./model-profiles";
 import { failure, isNonEmpty, mapNonEmpty, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
@@ -122,12 +123,13 @@ export type OwedTaskMutation = Readonly<{
   /** The Task's base commit, or null when the Task records none. */
   startSha: string | null;
   runner: AffectedRunner;
-  /** The declared implementation files the operators can read, in `file_list` order. */
+  /** The declared implementation files the operators can read, in `file_list` order, Declared Deletions left out. */
   mutable: NonEmpty<string>;
   /** Every declared file, tests included, in `file_list` order: what the digest covers. */
   declared: NonEmpty<string>;
   /**
-   * The declared test files beneath the runner's cwd, in `file_list` order:
+   * The declared test files beneath the runner's cwd, in `file_list` order,
+   * Declared Deletions left out:
    * every run hands the runner these after the mutated file, as the affected
    * stop check hands it a Task's changed files, so a runner that runs exactly
    * the files it is given (mocha, a plain `vitest run`) runs the Task's own
@@ -179,10 +181,13 @@ export function taskMutationDuty(
   if (contractTaskIdsOf(graph).has(task.id)) return off("contract-task");
   const { suffixes } = era.testFiles;
   const declared = nonEmpty([...new Set((task.file_list ?? []).map(normalizePlanPath).filter(isRepoRelativePlanPath))]);
-  const mutable = nonEmpty((declared ?? []).filter((path) =>
+  // A Declared Deletion (ADR-0134) is digested, since its absence is part of
+  // the bytes judged, but never mutated or handed to the runner: it is gone.
+  const kept = retainedFiles(declared ?? [], declaredDeletions(task));
+  const mutable = nonEmpty(kept.filter((path) =>
     isMutableSource(path) && !isTestFileBySuffixes(path, suffixes) && beneath(runner.cwd, path)));
   if (declared === null || mutable === null) return off("no-mutable-files");
-  const tests = Object.freeze(declared.filter((path) => isTestFileBySuffixes(path, suffixes) && beneath(runner.cwd, path)));
+  const tests = Object.freeze(kept.filter((path) => isTestFileBySuffixes(path, suffixes) && beneath(runner.cwd, path)));
   const startSha = task.start_sha === undefined || task.start_sha === "" ? null : task.start_sha;
   return Object.freeze({ kind: "owed", taskId: task.id, wave: task.wave, startSha, runner, mutable, declared, tests });
 }

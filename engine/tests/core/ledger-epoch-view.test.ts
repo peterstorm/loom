@@ -308,7 +308,7 @@ describe("positions agree with I6 settlement", () => {
     const events = eventsForEpoch(records, IMPL);
     const verdict = judgeRedThenGreen(
       events,
-      { testFiles: [testFile], implementationFiles: ["src/feature.ts"], createdImplementationFiles: [] },
+      { testFiles: [testFile], deletedTestFiles: [], implementationFiles: ["src/feature.ts"], createdImplementationFiles: [] },
       repo,
       false, AGENT_COMMAND_EVIDENCE,
     );

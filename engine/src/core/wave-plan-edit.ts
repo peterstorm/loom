@@ -66,16 +66,22 @@ export type TaskRescopedEditInput = Readonly<{
   baselineRevision: string | null;
   /** The added paths that a completed Wave sealed, named explicitly; a subset of `added`. */
   sealed: readonly string[];
+  /** Paths newly declared as Declared Deletions (ADR-0134); an added path may be one, a removed path may not. */
+  deleted: readonly string[];
   reason: string;
 }>;
 
 /**
  * A `task-rescoped` edit, or why it is not one: a Wave of at least 1,
- * distinct and disjoint review paths with at least one change, a baseline
- * revision that is an exact Git commit id when something was added to a
- * baselined Task and null otherwise, sealed paths that are distinct added
- * paths, and a reason `parsePlanEditReason` admits. Whether the Task exists in
- * that Wave, and whether a sealed path is sealed, are the caller's to check.
+ * distinct review paths with at least one change, none both added and removed
+ * and none both removed and declared deleted, a baseline revision that is an
+ * exact Git commit id when something was added to a baselined Task and null
+ * otherwise, sealed paths that are distinct added paths, and a reason
+ * `parsePlanEditReason` admits. Whether the Task exists in that Wave, whether
+ * a sealed path is sealed and whether a deleted path is in the Task's file
+ * list are the caller's to check: `rescopeTask` decides them against the file
+ * list of the moment (refusing `path-not-deletable`), and the State File parse
+ * reads the stored edit as history, checking its shape only.
  */
 export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<TaskRescopedEdit, string> {
   if (!Number.isSafeInteger(input.wave) || input.wave < 1) return fail("wave must be an integer >= 1");
@@ -83,9 +89,13 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
   if (!added.ok) return added;
   const removed = distinctPaths(input.removed, "removed");
   if (!removed.ok) return removed;
-  if (added.value.length + removed.value.length === 0) return fail("adds and removes nothing");
+  const deleted = distinctPaths(input.deleted, "deleted");
+  if (!deleted.ok) return deleted;
+  if (added.value.length + removed.value.length + deleted.value.length === 0) return fail("adds, removes and deletes nothing");
   const both = added.value.find((path) => removed.value.includes(path));
   if (both !== undefined) return fail(`both adds and removes ${both}`);
+  const removedDeletion = deleted.value.find((path) => removed.value.includes(path));
+  if (removedDeletion !== undefined) return fail(`both removes ${removedDeletion} and declares its deletion`);
   const revision = input.baselineRevision;
   if (revision !== null && !isExactGitSha(revision)) return fail("baselineRevision must be an exact Git commit id or null");
   if (revision !== null && added.value.length === 0) return fail("baselineRevision must be null when nothing was added");
@@ -94,6 +104,7 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
   const unadded = sealed.value.find((path) => !added.value.includes(path));
   if (unadded !== undefined) return fail(`sealed names ${unadded}, which is not added`);
   const sealedPaths = nonEmpty(sealed.value);
+  const deletedPaths = nonEmpty(deleted.value);
   const reason = parsePlanEditReason(input.reason);
   if (!reason.ok) return fail(`reason ${reason.error}`);
   return freeze({
@@ -105,6 +116,7 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
       taskId: input.taskId,
       added: added.value,
       removed: removed.value,
+      ...(deletedPaths === null ? {} : { deleted: deletedPaths }),
       baselineRevision: revision,
       ...(sealedPaths === null ? {} : { sealed: sealedPaths }),
       reason: reason.value,

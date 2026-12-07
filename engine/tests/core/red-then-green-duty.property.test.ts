@@ -93,6 +93,7 @@ const contracts = fc.array(
 const scopedTask: fc.Arbitrary<ScopedTask> = fc.record({
   id: fc.constantFrom(...TASK_IDS),
   fileList: fc.subarray([...FILES]),
+  deleted: fc.constant([]),
   policy,
 });
 
