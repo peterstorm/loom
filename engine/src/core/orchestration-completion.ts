@@ -10,6 +10,8 @@
  * exact bytes and removes the live graph under the TaskGraph lock.
  */
 
+import { AFTER_RUN_TARGET, standingDispositions, type AdvisoryDisposition } from "./advisory-disposition";
+import { advisoryPlace } from "./decided-advisories-section";
 import { runRetroRecorded } from "./retro-record";
 import type { TaskGraph } from "../types";
 
@@ -90,4 +92,77 @@ export function completedGraphArchiveLeaf(graph: Pick<TaskGraph, "github_issue">
   const stamp = new Date(nowMs).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
   const issue = graph.github_issue === undefined ? "no-issue" : `issue-${graph.github_issue}`;
   return `completed_task_graph-${issue}-${stamp}.json`;
+}
+
+/** A file `complete-orchestration` publishes beside the archived graph, under the same lock. */
+export type CompletionCompanion = Readonly<{ leaf: string; text: string }>;
+
+/** What retiring a finished graph publishes: the archive leaf of its exact bytes, then its companions. */
+export type CompletionArchive = Readonly<{ archiveLeaf: string; companions: readonly CompletionCompanion[] }>;
+
+/** A deferral that outlives the run: one deferred past it, or one written as free text before typed targets (ADR-0131). */
+export type LeftoverDeferral = Readonly<{ identity: string; target: string; wave: number; reason: string; claim: string }>;
+
+/** What a standing deferral still names, or null when no reviewer will ever see it again because it was resolved. */
+function leftoverClaim(graph: Pick<TaskGraph, "tasks">, record: AdvisoryDisposition): string | null {
+  const ref = record.schemaVersion === 1
+    ? { kind: "finding" as const, taskId: record.taskId, findingId: record.findingId }
+    : record.advisory;
+  if (ref.kind === "spec-check-high") return ref.claim;
+  const task = graph.tasks.find(({ id }) => id === ref.taskId);
+  const finding = task?.findings?.find(({ id }) => id === ref.findingId);
+  if (finding !== undefined) return `${advisoryPlace(finding.file, finding.line)}: ${finding.claim}`;
+  const legacy = /^legacy-advisory-(\d+)$/.exec(ref.findingId);
+  return task?.findings === undefined && legacy !== null ? task?.advisory_findings?.[Number(legacy[1]) - 1] ?? null : null;
+}
+
+/**
+ * The standing deferrals a finished run leaves behind (ADR-0131): those
+ * deferred past the run, and version 1 deferrals whose target was free text,
+ * while the advisory is still active. A deferral to a Task was carried by that
+ * Task's brief, reviewers and Wave decision, so it is not left over.
+ */
+export function leftoverDeferrals(graph: Pick<TaskGraph, "tasks" | "advisory_dispositions">): readonly LeftoverDeferral[] {
+  return Object.freeze([...standingDispositions(graph.advisory_dispositions).entries()].flatMap(([identity, record]) => {
+    if (record.decision !== "deferred") return [];
+    if (record.schemaVersion === 2 && record.target.kind !== AFTER_RUN_TARGET) return [];
+    const target = record.schemaVersion === 1 ? record.target ?? "no target named" : AFTER_RUN_TARGET;
+    const claim = leftoverClaim(graph, record);
+    return claim === null ? [] : [Object.freeze({ identity, target, wave: record.wave, reason: record.reason, claim })];
+  }));
+}
+
+/** The leftover deferrals as Markdown, grouped by target in first-seen order. */
+export function renderLeftoverDeferrals(issue: number | undefined, deferrals: readonly LeftoverDeferral[]): string {
+  const targets = [...new Set(deferrals.map(({ target }) => target))];
+  return [
+    `# Deferred advisories left by ${issue === undefined ? "this orchestration" : `issue #${issue}`}`,
+    "",
+    "Advisories the operator deferred past the run (ADR-0131), still active when it completed. Each needs a home:",
+    "a follow-up issue, a later orchestration, or a recorded dismissal.",
+    ...targets.flatMap((target) => [
+      "",
+      `## ${target === AFTER_RUN_TARGET ? "After the run" : `Free-text target: ${target}`}`,
+      "",
+      ...deferrals.filter((deferral) => deferral.target === target).flatMap(({ identity, wave, reason, claim }) => [
+        `- **${identity}** (deferred in Wave ${wave}) ${claim}`,
+        `  - Deferred because: ${reason}`,
+      ]),
+    ]),
+    "",
+  ].join("\n");
+}
+
+/**
+ * What retiring `graph` publishes at `nowMs`: its archive, and, when any
+ * deferral outlives the run, `deferred_advisories-<issue>-<stamp>.md` beside it.
+ */
+export function completionArchive(graph: Pick<TaskGraph, "github_issue" | "tasks" | "advisory_dispositions">, nowMs: number): CompletionArchive {
+  const archiveLeaf = completedGraphArchiveLeaf(graph, nowMs);
+  const leftover = leftoverDeferrals(graph);
+  const companions = leftover.length === 0 ? [] : [Object.freeze({
+    leaf: archiveLeaf.replace(/^completed_task_graph-/, "deferred_advisories-").replace(/\.json$/, ".md"),
+    text: renderLeftoverDeferrals(graph.github_issue, leftover),
+  })];
+  return Object.freeze({ archiveLeaf, companions: Object.freeze(companions) });
 }

@@ -21,7 +21,7 @@ import { buildFindingBrief } from "./review-panel";
 import { parseWaveRetryDiagnosticSection } from "./reviewer-retry";
 import { settleSpecCheck } from "./spec-check";
 import { deriveWaveAdvisoryDecisionRequest } from "./wave-gate-preparation";
-import { advisoryDecisionTasks, undispositionedAdvisories } from "./advisory-disposition";
+import { advisoryDecisionTasks, openAdvisories, type OpenAdvisoryReason } from "./advisory-disposition";
 import type { RegisteredWaveGateProgram } from "./wave-gate-program";
 import { runIssuance } from "./wave-review-carry-plan";
 import {
@@ -32,22 +32,32 @@ import {
   type WaveReviewContextAuthority,
 } from "./wave-review-authority";
 
+/** What each open reason asks of the operator before approval (ADR-0131). */
+const OPEN_REASON_REMEDY: Readonly<Record<OpenAdvisoryReason, string>> = Object.freeze({
+  "undecided": "no disposition: record it fixed, deferred or dismissed",
+  "fixed-unresolved": "recorded fixed but still active: fix it through Acting on a Finding so a reviewer resolves it, or record it deferred or dismissed",
+  "legacy-deferral": "deferred to free text before typed targets: record it again, deferred to a pending Task of a later Wave or after-run, or dismissed",
+  "awaiting-redecision": "deferred to a Task of this Wave: record it again in this Wave, dismissed (naming what resolved it) or deferred",
+});
+
 /**
- * Why approving a Wave Gate's advisories is refused, or null (ADR-0090): an
- * advisory the pending decision request issues has no standing disposition.
- * It reads the same Tasks (`advisoryDecisionTasks`) and the same advisory
- * derivation (`waveAdvisories`) as the request and the disposition
- * operation, so it names exactly the advisories the request issued and the
- * operation accepts.
+ * Why approving a Wave Gate's advisories is refused, or null (ADR-0090,
+ * ADR-0131): an advisory the pending decision request issues has no standing
+ * decision that closes it (`openAdvisories`). It reads the same advisory
+ * derivation (`waveAdvisories`) as the request and the disposition operation,
+ * so it names exactly the advisories the request issued and the operation
+ * accepts, each with what it still needs.
  */
 export function waveAdvisoryApprovalRefusal(graph: TaskGraph, registration: RegisteredWaveGateProgram): string | null {
   const wave = registration.input.wave;
   if (wave === null) return "approval refused: the Wave Gate registration names no Wave";
-  const undecided = undispositionedAdvisories(advisoryDecisionTasks(graph, wave), graph.advisory_dispositions);
-  return undecided.length === 0
-    ? null
-    : `approval refused: ${undecided.length} advisor${undecided.length === 1 ? "y has" : "ies have"} no disposition ` +
-      `(${undecided.join(", ")}); record each as fixed, deferred or dismissed with helper orchestration disposition, then approve`;
+  const open = openAdvisories(graph, wave);
+  if (open.length === 0) return null;
+  return [
+    `approval refused: ${open.length} advisor${open.length === 1 ? "y is" : "ies are"} still open; ` +
+      "decide each with helper orchestration disposition, then approve:",
+    ...open.map(({ advisory, reason }) => `  - ${advisory.identity}: ${OPEN_REASON_REMEDY[reason]}`),
+  ].join("\n");
 }
 
 /**
@@ -78,7 +88,7 @@ export function waveGateDecisionMismatch(
   if (!canonicalStructuralEquals(tasks.map(({ id }) => id), registration.taskIds)) {
     return "registered Wave Gate Tasks differ from the current Wave's Tasks";
   }
-  const pending = deriveWaveAdvisoryDecisionRequest(runId, tasks);
+  const pending = deriveWaveAdvisoryDecisionRequest(runId, graph, active.wave);
   if (!pending.ok) {
     return `decision request ${decisionId} is not the exact pending advisory request: ${pending.error.message}`;
   }

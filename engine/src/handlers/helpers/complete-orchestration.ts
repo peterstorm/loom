@@ -5,8 +5,10 @@
  * Refuses unless every Task is completed and no Wave Gate run is active. Then,
  * under the TaskGraph lock, it archives the exact graph bytes beside the live
  * graph (`completed_task_graph-<issue>-<stamp>.json`) and removes the live one,
- * which lifts every Loom guard keyed on it. Use `cleanup-state` only to abort
- * an unfinished orchestration; it keeps no copy.
+ * which lifts every Loom guard keyed on it. Deferrals that outlive the run
+ * (ADR-0131) are written beside the archive as
+ * `deferred_advisories-<issue>-<stamp>.md`. Use `cleanup-state` only to
+ * abort an unfinished orchestration; it keeps no copy.
  */
 
 import { basename, dirname, join } from "node:path";
@@ -14,7 +16,7 @@ import type { HookHandler, HookResult } from "../../types";
 import { TASK_GRAPH_PATH } from "../../config";
 import { StateManager } from "../../state-manager";
 import {
-  completedGraphArchiveLeaf,
+  completionArchive,
   judgeOrchestrationCompletion,
   renderCompletionRefusal,
 } from "../../core/orchestration-completion";
@@ -25,12 +27,14 @@ export async function completeOrchestration(graphPath: string, nowMs: number): P
   const archived = await manager.archiveAndRemove((graph) => {
     const completion = judgeOrchestrationCompletion(graph);
     return completion.kind === "complete"
-      ? { ok: true, value: completedGraphArchiveLeaf(graph, nowMs) }
+      ? { ok: true, value: completionArchive(graph, nowMs) }
       : { ok: false, error: renderCompletionRefusal(basename(graphPath), completion.shortfalls) };
   });
   if (!archived.ok) return { kind: "error", message: archived.error };
+  const beside = (leaf: string): string => join(dirname(graphPath), leaf);
+  const exported = archived.value.companions.map(({ leaf }) => ` Wrote the deferrals that outlive the run to ${beside(leaf)}.`).join("");
   process.stderr.write(
-    `Orchestration complete. Archived ${join(dirname(graphPath), archived.value)}; removed ${graphPath}.\n`,
+    `Orchestration complete. Archived ${beside(archived.value.archiveLeaf)}; removed ${graphPath}.${exported}\n`,
   );
   return { kind: "allow" };
 }

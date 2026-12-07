@@ -434,6 +434,7 @@ describe("reducePiSpecCheckResult", () => {
     ...(critical > 0 ? ["CRITICAL: requirement R1 is unimplemented"] : []),
     `SPEC_CHECK_CRITICAL_COUNT: ${critical}`,
     "SPEC_CHECK_HIGH_COUNT: 0",
+    "SPEC_CHECK_MEDIUM_COUNT: 0",
     `SPEC_CHECK_VERDICT: ${critical > 0 ? "BLOCKED" : "PASSED"}`,
   ].join("\n"));
 

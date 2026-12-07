@@ -1,5 +1,5 @@
 /**
- * The `helper orchestration disposition` shell (ADR-0090): route traits, the
+ * The `helper orchestration disposition` shell (ADR-0090, ADR-0131): route traits, the
  * quiescence protocol, the anchor bytes it observes, and refusals that leave
  * the State File untouched. The decision itself is pinned in
  * tests/core/advisory-disposition.test.ts.
@@ -7,7 +7,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { anchorDigest } from "../../../src/core/advisory-disposition";
+import { dispositionAnchor } from "../../../src/core/advisory-disposition";
 import { reviewedWorkspaceObservation } from "../../../src/core/reviewed-workspace";
 import { taskReviewScope } from "../../../src/core/wave-review-authority";
 import { newWaveGate } from "../../../src/core/wave-gate-model";
@@ -34,7 +34,7 @@ afterEach(() => {
 
 const ADVICE = findingFixture("code-reviewer-1", "advisory", "src/t1.ts");
 
-/** Wave 1 current: T1 carries one advisory, T2 none. */
+/** Wave 1 current: T1 carries one advisory, T2 none; T3 is a pending Task of Wave 2. */
 function installState(): string {
   previousStatePath = process.env.LOOM_STATE_PATH;
   const root = canonicalTempDir("loom-advisory-disposition-");
@@ -57,6 +57,7 @@ function installState(): string {
         findings: [ADVICE], critical_findings: [], advisory_findings: [ADVICE.claim],
       }),
       i6PlanTask("T2", 1, ["src/t2.ts", "src/t2.test.ts"]),
+      i6PlanTask("T3", 2, ["src/t3.ts", "src/t3.test.ts"]),
     ],
   });
   writeFileSync(statePath, JSON.stringify(graph));
@@ -70,7 +71,7 @@ const observer = (content: string): ReviewedWorkspaceObserver => (tasks) => task
   return value(reviewedWorkspaceObservation(task.id, scope, scope.map((path) => ({ path, bytes: Buffer.from(`${path}:${content}`) }))));
 });
 
-const STDIN = JSON.stringify({ dispositions: [{ finding: "T1:code-reviewer-1", decision: "deferred", reason: "next Wave owns it", target: "Wave 2" }] });
+const STDIN = JSON.stringify({ dispositions: [{ finding: "T1:code-reviewer-1", decision: "deferred", reason: "next Wave owns it", target: "T3" }] });
 type Written = Readonly<{ advisory_dispositions?: readonly Readonly<Record<string, unknown>>[] }>;
 const written = (statePath: string): Written => JSON.parse(readFileSync(statePath, "utf8")) as Written;
 
@@ -91,8 +92,8 @@ describe("disposition shell", () => {
     const [t1] = JSON.parse(readFileSync(statePath, "utf8")).tasks;
     const [workspace] = observe([t1]);
     expect(written(statePath).advisory_dispositions).toEqual([{
-      schemaVersion: 1, wave: 1, taskId: "T1", findingId: "code-reviewer-1", decision: "deferred",
-      reason: "next Wave owns it", target: "Wave 2", anchor: anchorDigest("src/t1.ts", workspace!.artifacts),
+      schemaVersion: 2, wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: "code-reviewer-1" }, decision: "deferred",
+      reason: "next Wave owns it", target: { kind: "task", taskId: "T3" }, anchor: dispositionAnchor(ADVICE, workspace!.artifacts),
     }]);
     const before = readFileSync(statePath, "utf8");
     expect(await createAdvisoryDispositionOperation(quiescentActivity, observe)(STDIN)).toEqual({ kind: "allow" });
@@ -128,7 +129,19 @@ describe("disposition shell", () => {
     const before = readFileSync(statePath, "utf8");
     const stdin = JSON.stringify({ dispositions: [{ finding: "T2:code-reviewer-1", decision: "fixed", reason: "done" }] });
     const result = await createAdvisoryDispositionOperation(quiescentActivity, observer("v1"))(stdin);
-    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("is not an advisory of a Task in the active Wave 1") });
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("is not an advisory the active Wave 1's gate decides") });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("refuses a deferral to a target that is not a pending Task of a later Wave, without writing", async () => {
+    const statePath = installState();
+    const before = readFileSync(statePath, "utf8");
+    for (const target of ["Wave 2", "T9", "T2"]) {
+      const stdin = JSON.stringify({ dispositions: [{ finding: "T1:code-reviewer-1", decision: "deferred", reason: "later", target }] });
+      expect(await createAdvisoryDispositionOperation(quiescentActivity, observer("v1"))(stdin)).toMatchObject({
+        kind: "error", message: expect.stringContaining("target"),
+      });
+    }
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 

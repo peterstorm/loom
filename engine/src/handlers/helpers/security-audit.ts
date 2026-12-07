@@ -71,7 +71,9 @@ import {
 } from "../../utils/no-follow-fs";
 import { describeCause } from "../../utils/describe-cause";
 import {
+  SECURITY_INCOMPLETE_REASONS,
   admitWave,
+  isOneOf,
   isWireRecord,
   parseSecurityProfile,
   parseSecurityRunMetadata,
@@ -96,6 +98,7 @@ import {
   recordUnitResult,
   runStatusOf,
   summarizeCoverage,
+  unattributedDeferrals,
   type CoverageLedger,
   type UnitResult,
 } from "../../core/security-coverage";
@@ -150,7 +153,7 @@ const FILES = SECURITY_AUDIT_RUN_FILES;
 const RUN_DOCUMENTS: readonly string[] = Object.freeze(Object.values(FILES));
 
 const VALUE_FLAGS: ReadonlySet<string> = new Set([
-  "--out", "--repo", "--source", "--profile", "--budget", "--run-id", "--unit", "--agent", "--wave", "--reason", "--artifact", "--from",
+  "--out", "--repo", "--source", "--profile", "--budget", "--run-id", "--unit", "--agent", "--wave", "--cause", "--reason", "--artifact", "--from",
 ]);
 
 /** Every stdin payload's first step: strict JSON, or a refusal naming the
@@ -744,10 +747,17 @@ function settleUnits(
 }
 
 function runDefer(store: Store, args: readonly string[]): DomainResult<string, string> {
-  const flags = parseFlags(args, ["--out", "--unit", "--reason"]);
+  const flags = parseFlags(args, ["--out", "--unit", "--cause", "--reason"]);
   if (!flags.ok) return flags;
   const reason = required(flags.value, "--reason");
   if (!reason.ok) return reason;
+  const rawCause = required(flags.value, "--cause");
+  if (!rawCause.ok) return rawCause;
+  const cause = rawCause.value;
+  if (!isOneOf(SECURITY_INCOMPLETE_REASONS, cause)) {
+    return failure(`--cause must be one of ${SECURITY_INCOMPLETE_REASONS.join(", ")}; got ${JSON.stringify(cause)}`);
+  }
+  const deferral = { cause, reason: reason.value };
   const run = openRun(store, "defer");
   if (!run.ok) return run;
   const ledger = readLedger(store);
@@ -755,17 +765,17 @@ function runDefer(store: Store, args: readonly string[]): DomainResult<string, s
 
   const unit = flags.value["--unit"];
   if (unit === null || unit === undefined) {
-    const deferred = deferPlannedUnits(ledger.value, reason.value);
+    const deferred = deferPlannedUnits(ledger.value, deferral);
     if (!deferred.ok) return failure(describeAuditRefusal(deferred.error));
     const written = store.write(FILES.ledger, json(deferred.value));
     if (!written.ok) return written;
-    return success(`deferred ${deferred.value.filter((entry) => entry.status === "deferred").length} planned unit(s): ${reason.value}`);
+    return success(`deferred ${deferred.value.filter((entry) => entry.status === "deferred").length} planned unit(s) (${cause}): ${reason.value}`);
   }
-  const deferred = deferUnit(ledger.value, unit, reason.value);
+  const deferred = deferUnit(ledger.value, unit, deferral);
   if (!deferred.ok) return failure(describeAuditRefusal(deferred.error));
   const written = store.write(FILES.ledger, json(deferred.value));
   if (!written.ok) return written;
-  return success(`deferred ${unit}: ${reason.value}`);
+  return success(`deferred ${unit} (${cause}): ${reason.value}`);
 }
 
 /** The keys a WRAPPED critic payload may carry: the critic document and the two
@@ -931,7 +941,24 @@ async function runFindings(store: Store, args: readonly string[]): Promise<Domai
   ].join("\n"));
 }
 
-async function runPublish(store: Store, args: readonly string[]): Promise<DomainResult<string, string>> {
+/**
+ * A deferral that names no cause (a ledger written before causes were typed,
+ * ADR-0131) leaves the run without a reason, and none is inferred: publish
+ * refuses, naming each such unit and how to record its cause.
+ */
+function unattributedRefusal(ledger: CoverageLedger): string | null {
+  const unattributed = unattributedDeferrals(ledger);
+  if (unattributed.length === 0) return null;
+  return [
+    `publish refused: ${unattributed.length} deferred unit(s) name no cause, so the run has no incomplete reason:`,
+    ...unattributed.map((unit) => `  - ${unit}`),
+    "Record each one's cause with `security-audit defer --unit <id> --cause <token> --reason <text>`; " +
+      `the tokens are ${SECURITY_INCOMPLETE_REASONS.join(", ")}.`,
+  ].join("\n");
+}
+
+async function runPublish(
+store: Store, args: readonly string[]): Promise<DomainResult<string, string>> {
   const flags = parseFlags(args, ["--out"]);
   if (!flags.ok) return flags;
   const snapshot = readAuditSnapshot(store.out);
@@ -945,6 +972,8 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   // One derivation from the ledger, and no invented reason: `runStatusOf` owns
   // both fields (`start` and `status` read the same function).
   const { run, ledger } = snapshot.value;
+  const unattributed = unattributedRefusal(ledger);
+  if (unattributed !== null) return failure(unattributed);
   const status = runStatusOf(ledger);
   const metadata: SecurityRunMetadata = { ...run, ...status, published: true };
   // Parse what we are about to write. Every reader parses these records, so a

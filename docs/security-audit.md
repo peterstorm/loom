@@ -110,7 +110,7 @@ This is the authoritative operations table. Every operation takes `--out
 | `assign` | flags `--unit --agent [--wave]` | the run is published, the unit is not `planned`, the Agent Catalog cannot place `--agent` |
 | `nonce` | flags `--artifact` | the path is not `agents/<owner-id>/artifacts/<file>`, no `in_progress` unit is owned by that owner, an archived attempt already cited the artifact, the run directory lies inside the target |
 | `submit` | stdin (`security-hunter-result`: `units`, optional `findings`) | the run is published, the envelope is not `{schemaVersion: 1, kind: "security-hunter-result"}` or carries an unknown key, a unit is not the named owner's or not the current wave, a check is malformed, a `local` check names no receipt or a receipt that does not prove a bounded run, a filed fingerprint the run already holds arrives with different content |
-| `defer` | flags `--reason [--unit]` | the run is published, the reason is missing, the unit is not `planned` |
+| `defer` | flags `--cause <token> --reason <text> [--unit]` | the run is published, the cause is not one of the closed tokens, the reason is missing, the unit is not `planned` (or a deferred unit that recorded no cause) |
 | `merge-critic` | stdin (critic result) | the run is published, a proposal is malformed, a reassigned unit has no evidence to archive (`reassign-unit-has-no-evidence`), a reassignment carries no reason of its own (`missing-reassignment-reason`), a resolution would leave a unit without the facts its status requires, a resolution names a lead the engine cannot place (`unplaceable-resolution`) |
 | `verify` | flags (`--from <verification-run>`) | stdin ballots; the run is published; the verification run is not a `security-verification` run under this audit, is unfinished, was issued against an older ledger or findings, or its `result.json` differs from the replay of its captured evidence |
 | `findings` | flags `[--json]` | the ledger or records do not parse |
@@ -390,7 +390,7 @@ A proposed unit enters as `planned` at the wave merged (`--wave`, default the
 run's latest), unless its cell is already in the ledger. A reassigned unit
 archives its attempt, returns to `planned` one wave on, and its next `assign`
 mints a fresh owner id. A `blocked` unit keeps the ledger unsettled until a
-critic reassigns it: `defer` accepts only a `planned` unit.
+critic reassigns it: `defer` accepts only a `planned` unit, or a `deferred` unit written before causes were typed that recorded none.
 
 ### Receipt nonces
 
@@ -434,12 +434,16 @@ afterwards: the parent session keeps the count and stops assigning hunters
 before it spends the critic and validation reserve.
 
 Budget exhaustion is not cleanliness: an unreached unit becomes `deferred` with
-its reason, and the run reports `incomplete`. `defer --reason` takes any visible
-text. When a deferred unit's reason is one of the upstream tokens
-(`critic_budget_exhausted`, `validation_budget_exhausted`, and the two `start`
-refusal tokens) the run reports that token; otherwise it reports
-`validation_budget_exhausted` and marks it inferred. Two runs are comparable
-only when their profiles and budgets are.
+its cause and reason, and the run reports `incomplete`. `defer` takes the cause
+as `--cause`, one of the closed upstream tokens (`critic_budget_exhausted`,
+`validation_budget_exhausted`, and the two `start` refusal tokens), and the
+prose as `--reason`; the unit records both (`deferral_cause`, `unresolved`).
+The run reports the first deferred unit's cause, never an inferred one
+(ADR-0131). A ledger written before causes were typed still loads: a unit whose
+reason is itself a token reports that token. A deferred unit that names no
+cause leaves the run's reason unknown, so `publish` refuses, naming each such
+unit, until `defer --unit <id> --cause <token> --reason <text>` records one.
+Two runs are comparable only when their profiles and budgets are.
 
 ## Profiles and lens breadth
 

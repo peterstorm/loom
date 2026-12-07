@@ -243,6 +243,7 @@ describe("request-bound capture gates legacy dispatch", () => {
       "SPEC_CHECK_WAVE: 1",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n");
     writeFileSync(transcriptPath, JSON.stringify({

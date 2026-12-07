@@ -82,7 +82,7 @@ const render = (task: Task, overrides: Partial<ImplementationBriefInput> = {}): 
     contracts: [],
     repositoryRoot: "/repo",
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [],
+    operatorNotes: [], advisories: { deferred: [], fixed: [] },
     frozenSignatures: unobservedSkeletons(graphFixture(ROSTER)),
     ...overrides,
   });

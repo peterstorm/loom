@@ -119,7 +119,7 @@ const registration = (
   ...overrides,
 });
 
-const pendingDecisionId = (): string => waveAdvisoryDecisionRequestId(RUN_ID, TASKS);
+const pendingDecisionId = (): string => waveAdvisoryDecisionRequestId(RUN_ID, { tasks: TASKS }, 1);
 
 describe("Wave Gate start effect ordering", () => {
   it("leaves protected bytes unchanged when Run Directory program publication is refused", async () => {
@@ -779,7 +779,7 @@ describe("waveGateDecisionMismatch", () => {
   });
 
   it("uses the same core-owned request identity as lifecycle status", () => {
-    const core = deriveWaveAdvisoryDecisionRequest(RUN_ID, TASKS);
+    const core = deriveWaveAdvisoryDecisionRequest(RUN_ID, { tasks: TASKS }, 1);
 
     expect(core.ok).toBe(true);
     if (core.ok) expect(pendingDecisionId()).toBe(core.value.requestId);
@@ -837,7 +837,7 @@ describe("waveGateDecisionMismatch", () => {
       const opened = openRunDirectory(runsRoot, runDirectory);
       expect(opened.ok).toBe(true);
       if (!opened.ok) return;
-      const material = deriveWaveAdvisoryDecisionRequest(RUN_ID, TASKS);
+      const material = deriveWaveAdvisoryDecisionRequest(RUN_ID, { tasks: TASKS }, 1);
       expect(material.ok).toBe(true);
       if (!material.ok) return;
 
@@ -864,7 +864,7 @@ describe("waveGateDecisionMismatch", () => {
       const opened = openRunDirectory(runsRoot, runDirectory);
       expect(opened.ok).toBe(true);
       if (!opened.ok) return;
-      const material = deriveWaveAdvisoryDecisionRequest(RUN_ID, TASKS);
+      const material = deriveWaveAdvisoryDecisionRequest(RUN_ID, { tasks: TASKS }, 1);
       expect(material.ok).toBe(true);
       if (!material.ok) return;
       const published = await publishWaveAdvisoryDecisionRequest(opened.value, material.value);
@@ -917,7 +917,7 @@ describe("waveGateDecisionMismatch", () => {
    */
   it("refuses a registration whose Tasks differ from the Wave's, whichever id it names", () => {
     const subset = registration({ taskIds: ["T1"] });
-    for (const decisionId of [pendingDecisionId(), waveAdvisoryDecisionRequestId(RUN_ID, [TASKS[0]!])]) {
+    for (const decisionId of [pendingDecisionId(), waveAdvisoryDecisionRequestId(RUN_ID, { tasks: [TASKS[0]!] }, 1)]) {
       expect(waveGateDecisionMismatch(graph(), subset, RUN_ID, decisionId))
         .toBe("registered Wave Gate Tasks differ from the current Wave's Tasks");
     }

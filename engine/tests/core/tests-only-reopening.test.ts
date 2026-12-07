@@ -932,7 +932,7 @@ describe("the brief for a tests-only attempt", () => {
       template: TEMPLATE, task, dispatch: derivation.dispatch, verificationManifest: i6RunnerManifest(),
       planFile: null, spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules: RULES, roster: [task],
       ownership: planOwnership(), contracts: [], repositoryRoot: "/repo", commands: loomCommandsAt("/loom"),
-      operatorNotes: [], frozenSignatures: unobservedSkeletons(graphFixture([task])),
+      operatorNotes: [], advisories: { deferred: [], fixed: [] }, frozenSignatures: unobservedSkeletons(graphFixture([task])),
     });
     if (!rendered.ok) throw new Error(rendered.error.message);
     return rendered.value.prompt;

@@ -1,7 +1,7 @@
 # ADR-0090: Advisory decisions are recorded on the TaskGraph and suppress reissue while their bytes hold
 
 ## Status
-Accepted (2026-11-18). Issue #213, Cause 4.
+Accepted (2026-11-18). Issue #213, Cause 4. Amended by [ADR-0131](ADR-0131-advisory-and-spec-decisions-are-typed-records-that-close-only-on-what-they-name.md) (2026-12-07): `fixed` closes nothing, a deferral names a pending Task of a later Wave or `after-run`, and a decision is anchored to the Finding's lines.
 
 ## Context
 At a Wave Gate's advisory pause the only decision `decide` accepted was `{"kind":"approve"}`, and

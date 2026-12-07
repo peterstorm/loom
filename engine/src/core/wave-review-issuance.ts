@@ -286,6 +286,7 @@ export function installWaveReviewRunsTransition(
             }
           : { slot_authority: slotAuthority }),
         ...(subject === null ? {} : { subject_digest: subject }),
+        ...((locked.advisory_dispositions ?? []).length === 0 ? {} : { dispositions_seen: (locked.advisory_dispositions ?? []).length }),
         workspace_scope: bytes.scope,
         workspace_head_sha: taskRun.workspaceHeadSha ?? taskRun.headSha,
         wave_gate_run_id: specCheckAuthority.runId,

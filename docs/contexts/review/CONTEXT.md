@@ -80,6 +80,18 @@ _Avoid_: Log line, success flag, checkpoint
 The immutable identity of one originally attributed Finding: its originating Standalone Review Run, issued request, accepted transcript and original result publication. A bare Finding id is only local identity; a successor review preserves the original assertion, severity, location and evidence rather than reminting it.
 _Avoid_: Similar claim, deduplicated Finding, global ordinal
 
+**Advisory Disposition**:
+The operator's typed decision on one advisory a Wave Gate issues (a Task's advisory Finding, a deferral routed to the Wave, or a HIGH line of its spec-check), recorded on the TaskGraph: `fixed`, `deferred` to a pending Task of a later Wave or `after-run`, or `dismissed`, each with a reason. Only `deferred` and `dismissed` close an advisory for approval; `fixed` is intent, and the advisory stays open until a reviewer resolves it. The latest record per advisory stands (ADR-0090, ADR-0131).
+_Avoid_: Triage note, resolved advisory, free-text target
+
+**Inbound Deferral**:
+An advisory an earlier Wave deferred to a Task of this Wave. It reaches the target Task's brief and reviewers, and the target Wave's gate issues it again: it closes only on a decision recorded in that Wave, never on `fixed`, because its source Task is never reviewed again.
+_Avoid_: Carried advisory, operator note, `--note` ledger
+
+**Decided Advisory**:
+An advisory of a Task with a standing `deferred` or `dismissed` Advisory Disposition whose anchor (the Finding's lines, else its file, else the Task's reviewed set) still holds. It is not reissued to reviewers; every reviewer of the Task reads it, with its reason, in the packet's decided-advisories section, and a new Finding of the same Task, file and claim takes its decision.
+_Avoid_: Suppressed finding, ignored advisory
+
 **Standalone Disposition Record**:
 An immutable, independently published record of the parent's policy decisions (accepted, deferred or dismissed, each with a reason) on every advisory of one completed Standalone Review result. The decisions are declared, not proven; a correction names the earlier revision instead of editing it. It is neither Refutation Panel authority nor repair evidence.
 _Avoid_: Resolved Finding, policy proof, mutable triage ledger
@@ -141,3 +153,4 @@ _Avoid_: Proven closed, Resolved Finding, semantic proof
 - A **Standalone Resolution Assessment** needs the full current roster; **Repair-Checked** alone creates none
 - A critical **Standalone Reopening Proposal** gets one fresh Refutation Panel; unchanged upheld criticals get none
 - **Defect-Family Accounting** places every surviving critical in exactly one **Declared Repair Group** or blocking disposition
+- An advisory has at most one standing **Advisory Disposition**; an **Inbound Deferral** has one target Task

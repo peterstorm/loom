@@ -82,6 +82,7 @@ import {
   reviewedContractSurfaces,
   type ReviewedContractSurface,
 } from "./contract-surface-section";
+import { DECIDED_ADVISORIES_SECTION, renderDecidedAdvisories } from "./decided-advisories-section";
 import {
   projectRequirementCoverage,
   renderRequirementCoverage,
@@ -1537,11 +1538,16 @@ export function prepareWaveReviewBatch(
     const contractSurfaceSection = subject.taskId !== null && isContractSurfaceRole(subject.role)
       ? contractSurfaceByTask.get(subject.taskId) ?? null
       : null;
+    // Added only when a decision concerns the Task, so a packet with none keeps its bytes.
+    const decidedText = task === null ? null : renderDecidedAdvisories(graph, task);
+    const decidedSection = decidedText === null ? null : encodeByteSection(DECIDED_ADVISORIES_SECTION, decidedText);
+    if (decidedSection !== null && !decidedSection.ok) return failure(decidedSection.error.message);
     const fixedContext = [
       section.value,
       ...(sourceSection === null ? [] : [sourceSection]),
       ...(ownerMapSection === null ? [] : [ownerMapSection]),
       ...(contractSurfaceSection === null ? [] : [contractSurfaceSection]),
+      ...(decidedSection === null ? [] : [decidedSection.value]),
       ...(coverageSection === null ? [] : [coverageSection.value]),
     ];
     const packetInput = {

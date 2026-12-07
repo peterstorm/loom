@@ -8,7 +8,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { advisoryDisposition, anchorDigest } from "../../src/core/advisory-disposition";
+import { advisoryDisposition, dispositionAnchor } from "../../src/core/advisory-disposition";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
@@ -77,8 +77,8 @@ const workspaceOf = (content: string) => {
 
 /** The dismissal of T1's advisory over the bytes holding `content`. */
 const dismissedOver = (content: string) => value(advisoryDisposition({
-  wave: 1, taskId: "T1", findingId: ADVISORY.id, decision: "dismissed", reason: "false positive", target: null,
-  anchor: anchorDigest(ADVISORY.file, workspaceOf(content).artifacts),
+  wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: ADVISORY.id }, decision: "dismissed", reason: "false positive", target: null,
+  anchor: dispositionAnchor(ADVISORY, workspaceOf(content).artifacts),
 }));
 
 const graphOf = (stamps: Record<string, unknown> = {}): TaskGraph => protectedGraphFixture({

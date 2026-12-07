@@ -35,6 +35,7 @@ export const LOOM_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
   "candidate_output_path",
   "criterion",
   "date_slug",
+  "deferred_advisories",
   "dependencies",
   "feature_description",
   "file_list",

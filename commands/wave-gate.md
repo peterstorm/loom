@@ -88,9 +88,11 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   reviewer: the other Tasks' packets read the distilled bytes. Never infer the
   count; spawn exactly the requests returned.
 - `await-user`: present the advisory findings the request references exactly as
-  supplied, record the operator's disposition of each, and ask whether to
-  approve them. The only decision a Wave Gate accepts is approval (below), and
-  it is refused until every advisory has a disposition.
+  supplied (each Task advisory, each deferral an earlier Wave routed here, and
+  each HIGH line of the Wave's spec-check), record the operator's disposition
+  of each, and ask whether to approve them. The only decision a Wave Gate
+  accepts is approval (below), and it is refused until every advisory has a
+  disposition that closes it.
 - `blocked`: stop and report the diagnostic. Do not bypass or reconstruct it.
 - `done`: report the completion receipt and newly protected Wave state, alongside the canonical Project Verification Coverage described below. The receipt alone does not claim every project verification category passed. Also relay the completed Wave's line of the status `retro` report (its friction digest), and when status lists `suggested: /retro --wave <N>` for it, tell the user and offer to run `/retro --wave <N>` now; a suggestion never blocks the next Wave (ADR-0083). After the final Wave, run `/retro` for the whole run (or record a deliberate skip), then retire the orchestration with `bun ${LOOM_DIR}/engine/src/cli.ts helper complete-orchestration`, which refuses until a whole-run retro is recorded. Until then, Loom's guards stay on.
 
@@ -120,32 +122,64 @@ lint and completion. To act on an advisory (or a surviving critical) instead, do
 not decide: follow [Acting on a Finding](#acting-on-a-finding).
 
 Classify every advisory before approving, and record each classification with
-`helper orchestration disposition` (ADR-0090). Relevant (in scope for the Task,
-actionable, consistent with project conventions): record it `fixed` and fix it
-through Acting on a Finding. Not relevant: record it `deferred` (deliberately
-left for later, optionally with the Wave or Task that takes it as `target`) or
-`dismissed` (out-of-scope refactor, contradicts a project convention, false
-positive), each with a one-line reason. `finding` is `<task>:<finding-id>`, the
-identity the request's advisory artifact names:
+`helper orchestration disposition` (ADR-0090, ADR-0131). Relevant (in scope for
+the Task, actionable, consistent with project conventions): record it `fixed`
+and fix it through Acting on a Finding. Not relevant: record it `deferred` to
+the Task that takes it, or `dismissed` (out-of-scope refactor, contradicts a
+project convention, false positive), each with a one-line reason. `finding` is
+the identity the request's advisory artifact names: `<task>:<finding-id>` for a
+Task's advisory, or `spec-check:high-<hex>` for a HIGH line of the Wave's
+spec-check. A deferral's `target` is required: the id of a pending Task in a
+later Wave (`"T9"`), or `"after-run"` for work past this orchestration. A
+phantom Task, a Task of this Wave or an earlier one, a Task already dispatched,
+or prose such as `"Wave 5"` is refused:
 
 <!-- wire-example: advisory-disposition -->
 ```bash
 bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
-{"dispositions":[{"finding":"T3:code-reviewer-2","decision":"deferred","reason":"the retry policy is Wave 5's scope","target":"Wave 5"},{"finding":"T3:comment-analyzer-1","decision":"dismissed","reason":"the comment matches the project convention"},{"finding":"T4:silent-failure-hunter-1","decision":"fixed","reason":"fixing it before the next gate"}]}
+{"dispositions":[{"finding":"T3:code-reviewer-2","decision":"deferred","reason":"the retry policy is T9's scope","target":"T9"},{"finding":"T3:comment-analyzer-1","decision":"dismissed","reason":"the comment matches the project convention"},{"finding":"T4:silent-failure-hunter-1","decision":"fixed","reason":"fixing it before the next gate"}]}
 JSON
 ```
 
-Approval is refused, naming each advisory, until every advisory the request
-issued has a disposition. A disposition lives on the TaskGraph, not in the run:
-it survives abandoning the run and reopening Tasks, and a decision from an
-earlier gate of the Wave keeps counting. The latest disposition of an advisory
-stands, and repeating one changes nothing. Record dispositions at the pause or
-after abandoning the run; the operation refuses outside the execute Phase,
-while a subagent is active, and for anything but an advisory of the active
-Wave. A deferred or dismissed advisory is not reissued to later reviewers while
-the bytes it was decided over (its own file, or the Task's reviewed files when
-it names none) stay the same; once they change, reviewers assess it again. A
-fixed advisory is always reissued until its reviewer resolves it.
+Approval is refused until every advisory the request issued has a standing
+decision that closes it, and the refusal names each open one with what it
+still needs:
+
+- `deferred` (to a Task or `after-run`) and `dismissed` close an advisory.
+- `fixed` records intent and closes nothing: the advisory stays open until a
+  reviewer judges it resolved (for a spec-check HIGH, until a later spec-check
+  stops reporting it). Reopen the Task through Acting on a Finding; its brief
+  lists every advisory recorded `fixed` on it. If the fix will not happen in
+  this Wave, record it `deferred` or `dismissed` instead.
+- A deferral written before typed targets (free text) closes nothing; record
+  it again with a typed target.
+- An advisory an earlier Wave deferred to a Task of this Wave is issued again
+  here, with its source and reason. Its target Task's brief and reviewers
+  carried it. It closes only on a decision recorded in this Wave: `dismissed`
+  (naming what resolved it) or `deferred` again. `fixed` is refused for it,
+  because its source Task is never reviewed again.
+
+A disposition lives on the TaskGraph, not in the run: it survives abandoning
+the run and reopening Tasks, and a decision from an earlier gate of the Wave
+keeps counting. The latest disposition of an advisory stands, and repeating one
+changes nothing. Record dispositions at the pause or after abandoning the run;
+the operation refuses outside the execute Phase, while a subagent is active,
+and for anything but an advisory the active Wave's gate decides.
+
+A deferred or dismissed advisory is not reissued to later reviewers while the
+region it was decided over holds: its line and two lines either side, found
+anywhere in its file (its whole file when it names no line in it, the Task's
+reviewed files when it names no reviewed file). An edit elsewhere in the file
+keeps it decided. A new advisory of the same Task with the same file and claim
+takes the same decision. Every reviewer of the Task reads its decided
+advisories, with their reasons, in the packet's `decided-advisories` section,
+and is told not to raise one again without naming what changed. A fixed
+advisory is always reissued until its reviewer resolves it.
+
+`withdraw-task` refuses a Task a standing deferral targets until the deferral
+is decided again. `complete-orchestration` writes the deferrals still standing
+past the run (`after-run`, and free-text ones) to
+`deferred_advisories-<issue>-<stamp>.md` beside the archived graph.
 
 At a contract Wave's pause, read `helper orchestration status` before deciding.
 An `acceptance-freeze-pending` reason names every advisory on a file this
@@ -191,7 +225,7 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration brief \
 Reopening returns each named Task to revalidation, so status owes it a fresh
 dispatch (an `implemented` Task gets no brief, and the spawn gate refuses it).
 Its Findings stay as prior Findings for the next Review Run (less the advisories
-deferred or dismissed over bytes that did not change), the abandoned
+deferred or dismissed over a region that did not change), the abandoned
 run's review epoch, spec-check and suite authority are retired, and the Wave's
 other Tasks stay `implemented` with their accepted reviews, which the fresh
 start carries while their review subject is unchanged (ADR-0091); a

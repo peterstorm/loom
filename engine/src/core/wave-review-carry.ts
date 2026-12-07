@@ -600,6 +600,7 @@ export function rebindCarriedReviewRun(
     wave_gate_run_id: binding.runId,
     wave_gate_authority_digest: binding.authorityDigest,
     ...(run.subject_digest === undefined ? {} : { subject_digest: binding.subject }),
+    ...(run.dispositions_seen === undefined ? {} : { dispositions_seen: run.dispositions_seen }),
     ...(binding.narrowing === undefined ? {} : { narrowing: binding.narrowing }),
   }) };
 }

@@ -80,7 +80,7 @@ function ownership(fileList: readonly string[], stamp: readonly OwnerObligation[
     contracts: graph.contracts,
     repositoryRoot: "/repo",
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [],
+    operatorNotes: [], advisories: { deferred: [], fixed: [] },
     ownership: briefOwnership(stamp, INVARIANTS, value.file_list ?? []),
     frozenSignatures: unobservedSkeletons(graphFixture(graph.roster)),
   };

@@ -50,7 +50,7 @@ const specText = `# Feature: Distilled Wave fixture
 |------|------------|
 | Wave evidence | Exact issued evidence |
 `;
-const specPass = "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\n";
+const specPass = "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED\n";
 
 type Project = Readonly<{ root: string; statePath: string; runsRoot: string }>;
 type Action = Readonly<{ kind: string; requests?: readonly Readonly<{ authority: AgentRequestAuthority; task: string }>[];

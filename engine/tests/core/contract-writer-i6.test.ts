@@ -252,7 +252,7 @@ describe("the brief states no I6 duty to a contract writer", () => {
       contracts: graph.acceptance_contracts ?? [],
       repositoryRoot: "/repo",
       commands: loomCommandsAt("/loom"),
-      operatorNotes: [],
+      operatorNotes: [], advisories: { deferred: [], fixed: [] },
     });
     if (!rendered.ok) throw new Error(rendered.error.message);
     return rendered.value.prompt;

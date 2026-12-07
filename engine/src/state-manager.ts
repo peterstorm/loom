@@ -30,6 +30,7 @@ import {
 } from "./machine";
 import type { ActiveWaveGateRegistration, TaskGraph } from "./types";
 import type { DomainResult } from "./core/orchestration-contract";
+import type { CompletionArchive } from "./core/orchestration-completion";
 import type { WaveCompletionCommit, WaveCompletionCommitError } from "./core/wave-gate-machine";
 import {
   assertPiCliMutationCompatible,
@@ -387,16 +388,16 @@ export class StateManager {
 
   /**
    * Retire a finished graph: under the TaskGraph lock, load it, let the caller's
-   * pure decision name the archive leaf (or refuse), publish the exact bytes to
-   * that leaf beside the graph, then remove the live graph. The publish is
-   * exclusive and whole (prepared bytes hard-linked into place: an existing
-   * archive is never overwritten, and no partial archive is ever visible). The
-   * archive is published before the removal, so a failure in between leaves
-   * both, never neither.
+   * pure decision name the archive leaf and its companion files (or refuse),
+   * publish each companion and then the exact graph bytes beside the graph,
+   * then remove the live graph. Every publish is exclusive and whole (prepared
+   * bytes hard-linked into place: an existing file is never overwritten, and no
+   * partial file is ever visible). The archive is published before the
+   * removal, so a failure in between leaves both, never neither.
    */
   async archiveAndRemove(
-    decide: (graph: ParsedTaskGraph) => DomainResult<string, string>,
-  ): Promise<DomainResult<string, string>> {
+    decide: (graph: ParsedTaskGraph) => DomainResult<CompletionArchive, string>,
+  ): Promise<DomainResult<CompletionArchive, string>> {
     assertPiCliMutationCompatible(process.env, captureLoomRuntimeIdentityAt(PACKAGE_ROOT, this.writeBoundary));
     const directory = this.openAuthorityDirectory();
     return withStateDirectoryAsync(directory, `TaskGraph archive of ${this.path}`, () =>
@@ -405,7 +406,10 @@ export class StateManager {
         const bytes = readDirectoryFileNoFollow(directory, this.authority.leaf);
         const decision = decide(this.parseGraphBytes(bytes));
         if (!decision.ok) return decision;
-        publishDirectoryFileExclusiveNoFollow(directory, decision.value, bytes);
+        for (const companion of decision.value.companions) {
+          publishDirectoryFileExclusiveNoFollow(directory, companion.leaf, companion.text);
+        }
+        publishDirectoryFileExclusiveNoFollow(directory, decision.value.archiveLeaf, bytes);
         removeDirectoryRegularFileNoFollow(directory, this.authority.leaf);
         return decision;
       }));

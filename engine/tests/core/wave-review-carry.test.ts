@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { BASE_WAVE_REVIEW_AGENTS, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS } from "../../src/core/agent-catalog-projections";
-import { advisoryDisposition, anchorDigest } from "../../src/core/advisory-disposition";
+import { advisoryDisposition, dispositionAnchor } from "../../src/core/advisory-disposition";
 import { preserveAcceptedReviewRunFindings } from "../../src/core/findings";
 import type {
   CurrentAcceptedReviewAuthority,
@@ -313,8 +313,8 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
 
   describe("a carried run's priors are judged against a fresh issuance over the current bytes (ADR-0090)", () => {
     const advice = findingFixture("code-reviewer-9", "advisory", "src/t2.ts");
-    const dismissed = value(advisoryDisposition({ wave: 1, taskId: "T2", findingId: advice.id, decision: "dismissed",
-      reason: "false positive", target: null, anchor: anchorDigest(advice.file, observe("T2", ["src/t2.ts"]).artifacts) }));
+    const dismissed = value(advisoryDisposition({ wave: 1, advisory: { kind: "finding", taskId: "T2", findingId: advice.id }, decision: "dismissed",
+      reason: "false positive", target: null, anchor: dispositionAnchor(advice, observe("T2", ["src/t2.ts"]).artifacts) }));
     const withAdvice = (priorIds: readonly string[], dispositions?: TaskGraph["advisory_dispositions"]): TaskGraph => {
       const state = exhaustedWave({ run: predecessorRun(accepted, { prior_finding_ids: priorIds }) });
       const [first, t2] = state.tasks;
@@ -336,8 +336,8 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
       // T1 is issued to no reviewer, so no prior selection is presented to judge;
       // the disposition leaves its Findings, and so the acceptance, unchanged.
       const own = findingFixture("code-reviewer-8", "advisory", "src/t1.ts");
-      const ownDismissed = value(advisoryDisposition({ wave: 1, taskId: "T1", findingId: own.id, decision: "dismissed",
-        reason: "false positive", target: null, anchor: anchorDigest(own.file, observe("T1", ["src/t1.ts"]).artifacts) }));
+      const ownDismissed = value(advisoryDisposition({ wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: own.id }, decision: "dismissed",
+        reason: "false positive", target: null, anchor: dispositionAnchor(own, observe("T1", ["src/t1.ts"]).artifacts) }));
       const state = exhaustedWave({ t1: { findings: [own], advisory_findings: [own.claim] } });
       const prepared = restart({ ...state, advisory_dispositions: [ownDismissed] });
       expect(prepared.notCarried).toEqual([]);

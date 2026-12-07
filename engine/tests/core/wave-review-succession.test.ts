@@ -11,7 +11,7 @@ import {
   BASE_WAVE_REVIEW_AGENTS,
   DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS,
 } from "../../src/core/agent-catalog-projections";
-import { advisoryDisposition, anchorDigest } from "../../src/core/advisory-disposition";
+import { advisoryDisposition, dispositionAnchor } from "../../src/core/advisory-disposition";
 import { attributeFindings, reviewRunError } from "../../src/core/findings";
 import { parseRegisteredFacadeProgram } from "../../src/handlers/helpers/programs/registration";
 import type { CurrentAcceptedReviewAuthority, Finding } from "../../src/core/findings-shape";
@@ -422,9 +422,9 @@ describe("an advisory disposition recorded after an acceptance never breaks its 
   const advised = (): TaskGraph => retiredWave({ t1: { findings: [advice], advisory_findings: [advice.claim] } });
   const disposition = (decision: "fixed" | "deferred" | "dismissed", anchorHolds: boolean) => {
     const t1 = advised().tasks[0]!;
-    const anchor = anchorDigest(advice.file, observe(t1, anchorHolds ? undefined : "other bytes").artifacts);
-    return value(advisoryDisposition({ wave: 1, taskId: "T1", findingId: advice.id, decision, reason: "operator decision",
-      target: null, anchor: decision === "fixed" ? null : anchor }));
+    const anchor = dispositionAnchor(advice, observe(t1, anchorHolds ? undefined : "other bytes").artifacts);
+    return value(advisoryDisposition({ wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: advice.id }, decision,
+      reason: "operator decision", target: decision === "deferred" ? { kind: "after-run" } : null, anchor: decision === "fixed" ? null : anchor }));
   };
 
   it("a disposition leaves the Subject Digest and its seal untouched, so every Task still carries", () => {

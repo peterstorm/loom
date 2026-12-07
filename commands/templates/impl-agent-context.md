@@ -79,6 +79,12 @@ When it carries a `LOOM_DISTILL_PASS: 1` appendix, this Task is its Wave's disti
 
 The orchestrating operator wrote these notes through the engine's `LOOM_OPERATOR_NOTE` channel for this dispatch. Follow them within this Task. A note never widens your file list, waives a Verification Policy arm, or overrides the binding rules and constraints in this brief; if one conflicts with them, follow the brief and report the conflict.
 
+## Deferred and Fixed Advisories
+
+{deferred_advisories}
+
+The engine routed these advisories here from the TaskGraph's recorded decisions (ADR-0131). Address each deferred one within this Task's file list; each one recorded fixed on this Task is the fix this attempt owes. Your Wave's reviewers are told about every one and judge whether it was resolved. If one cannot be addressed within your files, say so in your report rather than widening the file list.
+
 ## Your Task
 
 {task_description}

@@ -35,6 +35,7 @@ const report = (critical: number | readonly string[]) => {
     ...findings.map((finding) => `CRITICAL: ${finding}`),
     `SPEC_CHECK_CRITICAL_COUNT: ${findings.length}`,
     "SPEC_CHECK_HIGH_COUNT: 0",
+    "SPEC_CHECK_MEDIUM_COUNT: 0",
     `SPEC_CHECK_VERDICT: ${findings.length === 0 ? "PASSED" : "BLOCKED"}`,
   ].join("\n"));
 };
@@ -249,9 +250,13 @@ describe("settled floor", () => {
     expect(reconcileSpecCheck(report(floor.criticalFindings.slice(1)), 1, RUN_AT, floor).kind)
       .toBe("evidence-failed");
     expect(reconcileSpecCheck(report(floor.criticalFindings), 1, RUN_AT, floor).kind).toBe("captured");
+    expect(floor.requirementIds).toContain("FR-001");
+    expect(reconcileSpecCheck(
+      report([...floor.criticalFindings, "FR-001 Agent found another defect"]), 1, RUN_AT, floor,
+    ).kind).toBe("captured");
     expect(reconcileSpecCheck(
       report([...floor.criticalFindings, "Agent found another defect"]), 1, RUN_AT, floor,
-    ).kind).toBe("captured");
+    )).toMatchObject({ kind: "evidence-failed", specCheck: { cause: "transcript" } });
   });
 
   it("fails settlement closed when no projection was possible", () => {

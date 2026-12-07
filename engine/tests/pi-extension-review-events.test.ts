@@ -5518,7 +5518,7 @@ describe("Pi extension review tool_result integration", () => {
             task: "spec check",
             exitCode: 0,
             stopReason: "aborted",
-            messages: [{ role: "assistant", content: [{ type: "text", text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED" }] }],
+            messages: [{ role: "assistant", content: [{ type: "text", text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED" }] }],
           },
         ],
       },
@@ -6550,7 +6550,7 @@ describe("Pi extension review tool_result integration", () => {
               role: "assistant",
               content: [{
                 type: "text",
-                text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
+                text: "SPEC_CHECK_WAVE: 1\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
               }],
             }],
           }],
@@ -6648,7 +6648,7 @@ describe("Pi extension review tool_result integration", () => {
             role: "assistant",
             content: [{
               type: "text",
-              text: "SPEC_CHECK_WAVE: 1\nCRITICAL: hidden drift\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
+              text: "SPEC_CHECK_WAVE: 1\nCRITICAL: hidden drift\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 0\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED",
             }],
           }],
         }],

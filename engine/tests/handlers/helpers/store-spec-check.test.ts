@@ -80,6 +80,7 @@ describe("store-spec-check helper", () => {
         "HIGH: missing error path for REQ-3",
         "SPEC_CHECK_CRITICAL_COUNT: 1",
         "SPEC_CHECK_HIGH_COUNT: 2",
+        "SPEC_CHECK_MEDIUM_COUNT: 0",
         "SPEC_CHECK_VERDICT: BLOCKED",
       ].join("\n"),
     );
@@ -109,6 +110,7 @@ describe("store-spec-check helper", () => {
       MANUAL_OVERRIDE,
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
 
@@ -125,6 +127,7 @@ describe("store-spec-check helper", () => {
         "CRITICAL: requirement REQ-1 not implemented",
         "SPEC_CHECK_CRITICAL_COUNT: 0",
         "SPEC_CHECK_HIGH_COUNT: 0",
+        "SPEC_CHECK_MEDIUM_COUNT: 0",
         "SPEC_CHECK_VERDICT: PASSED",
       ].join("\n"),
     );
@@ -141,6 +144,7 @@ describe("store-spec-check helper", () => {
         "HIGH: partial coverage of REQ-2",
         "SPEC_CHECK_CRITICAL_COUNT: 0",
         "SPEC_CHECK_HIGH_COUNT: 3",
+        "SPEC_CHECK_MEDIUM_COUNT: 0",
         "SPEC_CHECK_VERDICT: PASSED",
       ].join("\n"),
     );
@@ -156,6 +160,7 @@ describe("store-spec-check helper", () => {
       "SPEC_CHECK_WAVE: 1",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
 
@@ -172,6 +177,7 @@ describe("store-spec-check helper", () => {
       "SPEC_CHECK_OVERRIDE: FRs 12-14 are covered in wave 3",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
 
@@ -232,6 +238,7 @@ describe("store-spec-check helper", () => {
       "SPEC_CHECK_OVERRIDE: the structural verdict is wrong, human-judged",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 0",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
 

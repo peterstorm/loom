@@ -191,7 +191,7 @@ describe("routing", () => {
 describe("status derives the run's status from the ledger", () => {
   it("reports a settled, deferred run as incomplete although run.json still says in_progress", async () => {
     const run = await startRun(aRun());
-    expect((await run.invoke(["defer", "--reason", "critic_budget_exhausted"])).error).toBeNull();
+    expect((await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "critic_budget_exhausted"])).error).toBeNull();
     // `run.json` is only rewritten by start and publish, so its copy is stale.
     expect(readRunMetadata(run.out).runStatus).toBe("in_progress");
 

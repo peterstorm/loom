@@ -67,7 +67,7 @@ EOF
 # Create fake transcript with spec-check output
 cat > "$TEST_DIR/spec-check-transcript.jsonl" << 'EOF'
 {"message": {"content": "Running spec-check..."}}
-{"message": {"content": "SPEC_CHECK_WAVE: 1\n\nCRITICAL: FR-003 (email validation) has no implementation\nCRITICAL: New /api/admin endpoint not in spec\nHIGH: US1 error scenario has no test\nMEDIUM: Terminology drift: User vs Account\n\nSPEC_CHECK_CRITICAL_COUNT: 2\nSPEC_CHECK_HIGH_COUNT: 1\nSPEC_CHECK_VERDICT: BLOCKED"}}
+{"message": {"content": "SPEC_CHECK_WAVE: 1\n\nCRITICAL: FR-003 (email validation) has no implementation\nCRITICAL: New /api/admin endpoint not in spec\nHIGH: US1 error scenario has no test\nMEDIUM: Terminology drift: User vs Account\n\nSPEC_CHECK_CRITICAL_COUNT: 2\nSPEC_CHECK_HIGH_COUNT: 1\nSPEC_CHECK_MEDIUM_COUNT: 1\nSPEC_CHECK_VERDICT: BLOCKED"}}
 EOF
 
 # Setup agent type file (simulates SubagentStart)
@@ -113,7 +113,7 @@ EOF
 
 # Create passing transcript
 cat > "$TEST_DIR/spec-check-pass.jsonl" << 'EOF'
-{"message": {"content": "SPEC_CHECK_WAVE: 1\n\nHIGH: Minor terminology drift\n\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 1\nSPEC_CHECK_VERDICT: PASSED"}}
+{"message": {"content": "SPEC_CHECK_WAVE: 1\n\nHIGH: Minor terminology drift\n\nSPEC_CHECK_CRITICAL_COUNT: 0\nSPEC_CHECK_HIGH_COUNT: 1\nSPEC_CHECK_MEDIUM_COUNT: 0\nSPEC_CHECK_VERDICT: PASSED"}}
 EOF
 
 echo "spec-check-invoker" > /tmp/claude-subagents/pass-agent.type

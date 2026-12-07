@@ -26,6 +26,7 @@ describe("specCheckRetryAppendixFrame", () => {
       "HIGH: the pilot recorded 0 observations",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 1",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
     expect(compliant).toMatchObject({ high: ["the pilot recorded 0 observations"], highCount: 1 });
@@ -34,6 +35,7 @@ describe("specCheckRetryAppendixFrame", () => {
       "SPEC_CHECK_WAVE: 8",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
       "SPEC_CHECK_HIGH_COUNT: 1",
+      "SPEC_CHECK_MEDIUM_COUNT: 0",
       "SPEC_CHECK_VERDICT: PASSED",
     ].join("\n"));
     expect(rejected).toMatchObject({ high: [], highCount: 1 });

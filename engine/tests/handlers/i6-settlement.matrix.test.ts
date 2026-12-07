@@ -679,7 +679,7 @@ function briefInput(graph: TaskGraph, task: Task, overrides: Partial<Implementat
     verificationManifest: graph.verification_manifest,
     repositoryRoot: ROOT,
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [],
+    operatorNotes: [], advisories: { deferred: [], fixed: [] },
     frozenSignatures: unobservedSkeletons(graph),
     ...overrides,
   };

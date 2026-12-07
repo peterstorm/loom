@@ -18,6 +18,7 @@ import {
   type AddTaskRequest,
   type WithdrawTaskRefusal,
 } from "../../src/core/task-addition";
+import { advisoryDisposition, type AdvisoryDispositionInput } from "../../src/core/advisory-disposition";
 import { isUntouchedJoinedTask, JOINED_TASK_FIELDS, type JoinedFieldValue } from "../../src/core/task-graph-population";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { retireUnownedWaveReviewAuthority } from "../../src/core/wave-gate-registration";
@@ -535,6 +536,22 @@ describe("withdrawTask removes an added Task that was never dispatched", () => {
     }), [], "wave-completed"],
   ])("refuses %s", (_label, graph, overrides, kind) => {
     expect(withdrawalRefusal(graph(), overrides)).toBe(kind);
+  });
+
+  it("refuses a Task a standing deferral targets until the deferral is decided again (ADR-0131)", () => {
+    const deferral = (decision: "deferred" | "dismissed", target: AdvisoryDispositionInput["target"]) => {
+      const built = advisoryDisposition({
+        wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: "code-reviewer-1" }, decision, reason: "T5 owns it",
+        target, anchor: { kind: "task", digest: "b".repeat(64) },
+      });
+      if (!built.ok) throw new Error(built.error);
+      return built.value;
+    };
+    const targeted = withAdded({ advisory_dispositions: [deferral("deferred", { kind: "task", taskId: "T5" })] });
+    const refused = withdrawTask(targeted, withdrawal());
+    expect(refused).toMatchObject({ ok: false, error: { kind: "deferral-target", message: expect.stringContaining("T1:code-reviewer-1") } });
+    const redecided = { ...targeted, advisory_dispositions: [...(targeted.advisory_dispositions ?? []), deferral("dismissed", null)] };
+    expect(withdrawn(redecided).taskId).toBe("T5");
   });
 
   it("joins the Task untouched, so a never-dispatched Task is withdrawable", () => {

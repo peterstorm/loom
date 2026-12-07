@@ -60,6 +60,7 @@ import { judgeOrchestrationCompletion } from "./orchestration-completion";
 import { pendingFreezeAdvisories, renderPendingFreezeAdvisories } from "./acceptance-contract";
 import {
   deriveFindingCounts,
+  deriveWaveFindingCounts,
   deriveTestReadiness,
   deriveTestReadinessForTasks,
   failedProofs,
@@ -455,7 +456,7 @@ function waveScopedStatusFacts(
     reviewRuns: canonicalRecord({ kind: "known", value: reviews }),
     findingCounts: canonicalRecord({
       kind: "known",
-      value: deriveFindingCounts(graph.tasks.filter((task) => task.wave === wave)),
+      value: deriveWaveFindingCounts(graph, wave),
     }),
     refutationPanelNeed: canonicalRecord({ kind: "known", value: panelNeed(graph, wave) }),
     waveCompletionSuiteReadiness: canonicalRecord({

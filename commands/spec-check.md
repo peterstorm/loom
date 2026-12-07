@@ -284,19 +284,22 @@ The SubagentStop hook parses these exact patterns from the transcript. Emit them
 ```
 SPEC_CHECK_WAVE: {N}
 
-CRITICAL: {one-line description of critical finding}
-CRITICAL: {another critical finding}
+CRITICAL: {Requirement id} {one-line description of critical finding}
+CRITICAL: {Requirement id} {another critical finding}
 HIGH: {one-line description of high finding}
 MEDIUM: {one-line description of medium finding}
 
 SPEC_CHECK_CRITICAL_COUNT: {N}
 SPEC_CHECK_HIGH_COUNT: {N}
+SPEC_CHECK_MEDIUM_COUNT: {N}
 SPEC_CHECK_VERDICT: PASSED | BLOCKED
 ```
 
 - Each `CRITICAL:`, `HIGH:` and `MEDIUM:` line starts at column 0 and holds one finding with no line break.
-- `SPEC_CHECK_CRITICAL_COUNT` and `SPEC_CHECK_HIGH_COUNT` equal the number of `CRITICAL:` and `HIGH:` lines; `MEDIUM:` lines have no count marker.
-- `SPEC_CHECK_CRITICAL_COUNT`, `SPEC_CHECK_HIGH_COUNT` and `SPEC_CHECK_VERDICT` are all required, also when the counts are zero. A missing marker fails evidence capture; it is never read as zero.
+- Every `CRITICAL:` line names the Requirement it is about first: `CRITICAL: FR-039 query embeddings lack the metadata prefix`. Emit each engine-settled line exactly as the projection gives it. A `CRITICAL:` line you add yourself must begin with an `FR-`, `AS-` or `OOS-` id of the Spec Index; one that names no Requirement fails evidence capture (ADR-0131). A blocking concern you cannot tie to a Requirement is a HIGH.
+- `SPEC_CHECK_CRITICAL_COUNT`, `SPEC_CHECK_HIGH_COUNT` and `SPEC_CHECK_MEDIUM_COUNT` equal the number of `CRITICAL:`, `HIGH:` and `MEDIUM:` lines.
+- `SPEC_CHECK_CRITICAL_COUNT`, `SPEC_CHECK_HIGH_COUNT`, `SPEC_CHECK_MEDIUM_COUNT` and `SPEC_CHECK_VERDICT` are all required, also when the counts are zero. A missing marker fails evidence capture; it is never read as zero.
+- Each `HIGH:` line reaches the operator at the Wave Gate's advisory pause as its own advisory, which the operator decides (deferred to a later Task, dismissed, or fixed until a later spec-check stops reporting it) before the Wave can be approved. Write it so it can be decided on its own.
 - The footer comes after the human-readable report, as the last output.
 
 ---

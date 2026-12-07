@@ -257,8 +257,9 @@ export const SPEC_CHECK_RETRY_TAIL = [
   "Emit the spec-check footer in exactly this order:",
   "SPEC_CHECK_WAVE: <wave>",
   "then every CRITICAL:, HIGH: and MEDIUM: finding line,",
-  "then SPEC_CHECK_CRITICAL_COUNT, SPEC_CHECK_HIGH_COUNT and SPEC_CHECK_VERDICT last.",
+  "then SPEC_CHECK_CRITICAL_COUNT, SPEC_CHECK_HIGH_COUNT, SPEC_CHECK_MEDIUM_COUNT and SPEC_CHECK_VERDICT last.",
   "Finding lines above SPEC_CHECK_WAVE are not read, and each count must equal its finding lines.",
+  "Begin each CRITICAL: line you add yourself with the FR-, AS- or OOS- id it is about.",
 ].join("\n");
 
 /** The attempt-2 instruction a rejected spec-check sees. Like the reviewer
