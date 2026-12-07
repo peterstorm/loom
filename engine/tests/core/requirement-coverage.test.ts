@@ -17,12 +17,17 @@ import {
   specIndexDigest,
   specIndexPath,
   specIndexUnavailableMessage,
+  untracedWaveErrors,
+  type AuthoredTraceTask,
   type CoverageTask,
   type RecordedHash,
   type SpecIndexAvailability,
 } from "../../src/core/requirement-coverage";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../src/core/spec-check";
 import { parseArtifactDigest } from "../../src/core/orchestration-contract";
+import { DECISION_RECORD_AGENT } from "../../src/core/model-profiles";
+import { coverageTasks } from "../../src/core/wave-review-authority";
+import type { TaskGraph } from "../../src/types";
 import { specCheckFooter } from "../fixtures/spec-check-footer";
 
 const RUN_AT = "2026-09-06T00:00:00.000Z";
@@ -83,7 +88,7 @@ const task = (overrides: Partial<CoverageTask> = {}): CoverageTask => Object.fre
   id: "T1",
   inCurrentWave: true,
   completed: false,
-  decisionRecord: false,
+  traceRole: "authored",
   completionAnchors: ["FR-001"],
   contributions: [],
   declaredFiles: ["src/a.ts"],
@@ -366,7 +371,7 @@ describe("renderRequirementCoverage", () => {
   });
 });
 
-describe("decision-record Waves", () => {
+describe("Waves that trace through decision records and operator additions", () => {
   const earlier = task({ id: "W1", inCurrentWave: false, completionAnchors: ["FR-001", "FR-002", "AS-001", "AS-002"] });
 
   it("does not floor a closing Wave made only of Architecture Decision Records", () => {
@@ -374,8 +379,8 @@ describe("decision-record Waves", () => {
     // CRITICAL "no Requirement Completion Claims" no ADR could remedy.
     const coverage = projectRequirementCoverage(indexed, [
       earlier,
-      task({ id: "T14", completionAnchors: [], decisionRecord: true, declaredFiles: ["docs/adr/0011.md"] }),
-      task({ id: "T15", completionAnchors: [], decisionRecord: true, declaredFiles: ["docs/adr/0012.md"] }),
+      task({ id: "T14", completionAnchors: [], traceRole: "decision-record", declaredFiles: ["docs/adr/0011.md"] }),
+      task({ id: "T15", completionAnchors: [], traceRole: "decision-record", declaredFiles: ["docs/adr/0012.md"] }),
     ]);
     expect(coverage.kind === "projected" && coverage.unclaimedTrace).toBe("decision-records");
     expect(settledCriticalFindings(coverage).length).toBe(0);
@@ -388,12 +393,60 @@ describe("decision-record Waves", () => {
   it("still floors a Wave where any untraced Task is not a decision record", () => {
     const coverage = projectRequirementCoverage(indexed, [
       earlier,
-      task({ id: "T14", completionAnchors: [], decisionRecord: true }),
-      task({ id: "T15", completionAnchors: [], decisionRecord: false }),
+      task({ id: "T14", completionAnchors: [], traceRole: "decision-record" }),
+      task({ id: "T15", completionAnchors: [], traceRole: "authored" }),
     ]);
     expect(coverage.kind === "projected" && coverage.unclaimedTrace).toBe("nowhere");
     expect(settledCriticalFindings(coverage).length).toBe(1);
     expect(renderRequirementCoverage(coverage)).toContain("no work in this Wave traces to a Requirement");
+  });
+
+  it("does not floor a closing Wave of decision records joined by an operator-added Task and its Distill Task (#345)", () => {
+    // Production regression: alert-bridge's final Wave held ADR writers plus a
+    // hardening Task added by `add-task` for a Requirement completed Waves
+    // earlier. No Contribution may follow a Completion Wave, so nothing the
+    // trace amendment could write remedied the settled CRITICAL.
+    const coverage = projectRequirementCoverage(indexed, [
+      earlier,
+      task({ id: "T14", completionAnchors: [], traceRole: "decision-record", declaredFiles: ["docs/adr/0011.md"] }),
+      task({ id: "T15", completionAnchors: [], traceRole: "operator-added", declaredFiles: ["src/hardening.ts"] }),
+      task({ id: "T16", completionAnchors: [], traceRole: "distill", declaredFiles: ["src/hardening.ts"] }),
+    ]);
+    expect(coverage.kind === "projected" && coverage.unclaimedTrace).toBe("operator-additions");
+    expect(settledCriticalFindings(coverage).length).toBe(0);
+    const rendered = renderRequirementCoverage(coverage);
+    expect(rendered).toContain("were added by the operator through audited Wave Plan Edits");
+    expect(rendered).not.toContain("| engine | CRITICAL |");
+    expect(reconcileSpecCheck(report(0), 1, RUN_AT, settledFloorOf(coverage)).kind).toBe("captured");
+  });
+
+  it("lifts an added Task's role from the graph's task-added edit into a NONE row", () => {
+    const graph = {
+      tasks: [
+        { id: "W1", wave: 1, agent: "code-implementer-agent", status: "completed", spec_anchors: ["FR-001", "FR-002", "AS-001", "AS-002"] },
+        { id: "T14", wave: 2, agent: DECISION_RECORD_AGENT, file_list: ["docs/adr/0011.md"] },
+        { id: "T15", wave: 2, agent: "code-implementer-agent", file_list: ["src/hardening.ts"] },
+      ],
+      wave_plan_edits: [
+        { schemaVersion: 1, kind: "task-added", wave: 2, taskId: "T15", files: ["src/hardening.ts"], dependsOn: [], dependents: [] },
+      ],
+    } as unknown as TaskGraph;
+    const coverage = projectRequirementCoverage(indexed, coverageTasks(graph, 2));
+    expect(coverage.kind === "projected" && coverage.unclaimedTrace).toBe("operator-additions");
+    expect(settledCriticalFindings(coverage)).toEqual([]);
+    // The same Task, never added by an edit, is authored work that traces nowhere.
+    const authored = projectRequirementCoverage(indexed, coverageTasks({ ...graph, wave_plan_edits: [] }, 2));
+    expect(authored.kind === "projected" && authored.unclaimedTrace).toBe("nowhere");
+  });
+
+  it("still floors a Wave where an operator-added Task sits beside an untraced authored Task", () => {
+    const coverage = projectRequirementCoverage(indexed, [
+      earlier,
+      task({ id: "T14", completionAnchors: [], traceRole: "operator-added" }),
+      task({ id: "T15", completionAnchors: [], traceRole: "authored" }),
+    ]);
+    expect(coverage.kind === "projected" && coverage.unclaimedTrace).toBe("nowhere");
+    expect(settledCriticalFindings(coverage).length).toBe(1);
   });
 
   it("still floors a current Wave with no Tasks at all", () => {
@@ -403,9 +456,37 @@ describe("decision-record Waves", () => {
   });
 
   it("keeps a decision record's own Completion Claims as ordinary rows", () => {
-    const coverage = rowsOf([task({ decisionRecord: true, completionAnchors: ["FR-404"] })]);
+    const coverage = rowsOf([task({ traceRole: "decision-record", completionAnchors: ["FR-404"] })]);
     expect(coverage.rows[0]?.verdict).toEqual({ kind: "unknown-requirement" });
     expect(claimSeverity(coverage.rows[0]!.verdict)).toBe("CRITICAL");
+  });
+});
+
+describe("untracedWaveErrors: decompose refuses the Wave its gate would settle CRITICAL", () => {
+  const authored = (id: string, wave: number, fields: Partial<AuthoredTraceTask> = {}): AuthoredTraceTask => ({
+    id, wave, agent: "code-implementer-agent", spec_anchors: [], spec_contributions: [], ...fields,
+  });
+
+  it("admits a Wave in which any Task claims completion or contributes, and a closing Wave of decision records", () => {
+    expect(untracedWaveErrors([
+      authored("T1", 1, { spec_contributions: ["FR-001"] }),
+      authored("T2", 1),
+      authored("T3", 2, { spec_anchors: ["FR-001"] }),
+      authored("T4", 3, { agent: DECISION_RECORD_AGENT }),
+      authored("T5", 3, { agent: DECISION_RECORD_AGENT }),
+    ])).toEqual([]);
+  });
+
+  it("names each Wave that traces nowhere, with its Tasks, in Wave order", () => {
+    expect(untracedWaveErrors([
+      authored("T3", 3),
+      authored("T1", 1, { spec_anchors: ["FR-001"] }),
+      authored("T2", 2),
+      authored("T4", 3, { agent: DECISION_RECORD_AGENT }),
+    ])).toEqual([
+      expect.stringMatching(/^Wave 2 traces to no Requirement: none of its Tasks \(T2\) claims/u),
+      expect.stringMatching(/^Wave 3 traces to no Requirement: none of its Tasks \(T3, T4\) claims/u),
+    ]);
   });
 });
 

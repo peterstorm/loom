@@ -42,6 +42,7 @@ import { judgedPathProblems, renderJudgedPathProblem } from "../../core/judged-p
 import { nonEmptyOf, type ArtifactDigest, type NonEmpty } from "../../core/orchestration-contract/identity";
 import { isRecord } from "../../core/plain-record";
 import { adrWaveErrors, waveGapErrors } from "../../core/roster-waves";
+import { untracedWaveErrors } from "../../core/requirement-coverage";
 import { parseSpecTraceContract, specTraceDiagnosticMessages } from "../../core/spec-trace";
 import { taskDependencyErrors } from "../../state-manager";
 import { scanPinningTests } from "../../utils/pinning-test-scan";
@@ -117,6 +118,7 @@ export function decomposeRosterErrors(envelope: DecomposeEnvelope, tasks: readon
     ...files.flatMap((task) => coupledSetGaps(files, task).map((gap) => `Task ${task.id}: ${describeCoupledSetGap(gap)}`)),
     ...waveGapErrors(records),
     ...adrWaveErrors(records),
+    ...untracedWaveErrors(tasks),
   ];
 }
 

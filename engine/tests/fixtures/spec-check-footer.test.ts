@@ -6,9 +6,11 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { parseSpecCheckOutput } from "../../src/core/spec-check";
+import { isNoFindingSentinel } from "../../src/utils/no-finding-sentinel";
 import { specCheckFooter } from "./spec-check-footer";
 
-const claim = fc.stringMatching(/^[a-z][a-z0-9 ]{0,30}[a-z0-9]$/);
+// A claim the parser reads as "no finding" (`na`, `none`) is not a finding, so it is not generated as one.
+const claim = fc.stringMatching(/^[a-z][a-z0-9 ]{0,30}[a-z0-9]$/).filter((text) => !isNoFindingSentinel(text));
 
 describe("specCheckFooter", () => {
   it("parses back to exactly the findings, counts, Wave and verdict it was given", () => {

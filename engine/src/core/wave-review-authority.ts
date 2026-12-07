@@ -39,7 +39,6 @@ import {
 import type { RegisteredReviewerProtocol, WaveReviewIssuancePlan } from "./wave-gate-program";
 import type { SubjectDigest } from "./findings-shape";
 import { subjectDigestOf } from "./review-subject";
-import { DECISION_RECORD_AGENT } from "./model-profiles";
 import { taskRolePolicy, type TaskRolePolicy } from "./distill-task";
 import {
   BASE_WAVE_REVIEW_AGENTS,
@@ -90,6 +89,7 @@ import {
   unprojectedFloor,
   specIndexDigest,
   specIndexPath,
+  traceRoleOf,
   type CoverageTask,
   type RecordedHash,
   type SettledFloor,
@@ -1225,11 +1225,12 @@ const parsedAnchorHashes = (stored: Task["spec_anchor_hashes"]): ReadonlyMap<str
  * (`epochSettledFloor`). Exported as the lift's own test surface.
  */
 export function coverageTasks(graph: TaskGraph, currentWave: number): readonly CoverageTask[] {
+  const added = new Set((graph.wave_plan_edits ?? []).flatMap((edit) => (edit.kind === "task-added" ? [edit.taskId] : [])));
   return Object.freeze(graph.tasks.map((task) => Object.freeze({
     id: task.id,
     inCurrentWave: task.wave === currentWave,
     completed: task.status === "completed",
-    decisionRecord: task.agent === DECISION_RECORD_AGENT,
+    traceRole: traceRoleOf(task.agent, added.has(task.id) ? "plan-edit" : "decomposed"),
     ...taskRowFields(task),
     anchorHashes: parsedAnchorHashes(task.spec_anchor_hashes),
     rejudgeClaims: rejudgeClaimsOf(graph, task),

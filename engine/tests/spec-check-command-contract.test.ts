@@ -66,7 +66,7 @@ const task = (overrides: Partial<CoverageTask> = {}): CoverageTask => Object.fre
   id: "T1",
   inCurrentWave: true,
   completed: false,
-  decisionRecord: false,
+  traceRole: "authored",
   completionAnchors: ["FR-001"],
   contributions: [],
   declaredFiles: ["src/a.ts"],
