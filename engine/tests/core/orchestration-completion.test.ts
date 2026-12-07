@@ -17,6 +17,8 @@ import { RUN_RETRO_SKIPPED } from "../fixtures/retro-record";
 import { advisoryDisposition, type AdvisoryDisposition, type AdvisoryDispositionInput } from "../../src/core/advisory-disposition";
 import { findingFixture } from "../fixtures/finding";
 import type { Task, TaskGraph } from "../../src/types";
+import { value } from "../fixtures/parse-result";
+import { storedDisposition } from "../fixtures/stored-disposition";
 
 /** A graph whose run retro is recorded, so only the conditions under test decide. */
 const retroed = (tasks: readonly Task[]): TaskGraph => ({ ...graphFixture([...tasks]), retro_records: RUN_RETRO_SKIPPED });
@@ -92,18 +94,15 @@ describe("completionArchive exports the deferrals that outlive the run (ADR-0131
   const at = Date.UTC(2026, 11, 7, 10, 0, 0);
   const open = findingFixture("code-reviewer-1", "advisory", "src/codec.ts");
   const resolvedId = "code-reviewer-2";
-  const record = (overrides: Partial<AdvisoryDispositionInput>): AdvisoryDisposition => {
-    const built = advisoryDisposition({
+  const record = (overrides: Partial<AdvisoryDispositionInput>): AdvisoryDisposition =>
+    value(advisoryDisposition({
       wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: open.id }, decision: "deferred", reason: "past this run",
       target: { kind: "after-run" }, anchor: { kind: "task", digest: "c".repeat(64) }, ...overrides,
-    });
-    if (!built.ok) throw new Error(built.error);
-    return built.value;
-  };
-  const LEGACY = {
+    }));
+  const LEGACY = storedDisposition({
     schemaVersion: 1, wave: 1, taskId: "T2", findingId: "legacy-advisory-1", decision: "deferred",
     reason: "before typed targets", target: "Wave 9 codec follow-up", anchor: "d".repeat(64),
-  } as AdvisoryDisposition;
+  });
   const graph = (records: readonly AdvisoryDisposition[]): TaskGraph => ({
     ...retroed([
       { ...task("T1", "completed"), findings: [open], advisory_findings: [open.claim] },

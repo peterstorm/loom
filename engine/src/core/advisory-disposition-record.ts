@@ -25,7 +25,7 @@ import {
 import type { DomainResult } from "./orchestration-contract";
 import { hasExactKeys, isRecord } from "./plain-record";
 import { admitReviewedWorkspace, type ReviewedArtifact, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
-import { parseTaskId } from "./task-id";
+import { parseTaskId, type TaskId } from "./task-id";
 import { taskReviewScope } from "./wave-review-authority";
 import type { Finding, Task, TaskGraph } from "../types";
 
@@ -93,9 +93,23 @@ export function parseDispositionInput(stdin: string): DomainResult<readonly Disp
   return freeze({ ok: true as const, value: freeze(entries) });
 }
 
-/** The Task whose reviewed bytes anchor a decision on `advisory`, or null for a spec-check HIGH (never reissued). */
-const anchoringTaskId = (advisory: WaveAdvisory): string | null =>
-  advisory.ref.kind === "finding" ? advisory.ref.taskId : null;
+/** The Task whose reviewed bytes anchor a decision, and the Finding the anchor covers. */
+type AnchorSource = Readonly<{ taskId: TaskId; finding: Pick<Finding, "file" | "line"> }>;
+
+/**
+ * What a decision on `advisory` anchors to: its own Finding (a legacy claim
+ * names no file, so the Task's reviewed set), a routed deferral's source
+ * Finding, or nothing for a spec-check HIGH, which is never reissued.
+ */
+const anchorSource = (advisory: WaveAdvisory): AnchorSource | null =>
+  match(advisory)
+    .with({ subject: { kind: "finding" } }, ({ ref, subject }): AnchorSource => freeze({ taskId: ref.taskId, finding: subject.finding }))
+    .with({ subject: { kind: "legacy-claim" } }, ({ ref }) => freeze({ taskId: ref.taskId, finding: freeze({ file: null, line: null }) }))
+    .with({ subject: { kind: "inbound" } }, ({ subject: { inbound } }) => (inbound.subject.kind === "finding"
+      ? freeze({ taskId: inbound.subject.taskId, finding: inbound.subject.finding })
+      : null))
+    .with({ subject: { kind: "spec-check-high" } }, () => null)
+    .exhaustive();
 
 /**
  * The Tasks whose reviewed workspace a request needs observed: the Task of
@@ -105,11 +119,11 @@ const anchoringTaskId = (advisory: WaveAdvisory): string | null =>
 export function dispositionWorkspaceTasks(graph: TaskGraph, entries: readonly DispositionEntry[]): readonly Task[] {
   const wave = graph.current_wave;
   if (wave === undefined) return freeze([]);
-  const named = new Set(waveAdvisories(graph, wave)
+  const named: ReadonlySet<string> = new Set<string>(waveAdvisories(graph, wave)
     .filter(({ identity }) => entries.some((entry) => entry.identity === identity))
     .flatMap((advisory) => {
-      const taskId = anchoringTaskId(advisory);
-      return taskId === null ? [] : [taskId];
+      const source = anchorSource(advisory);
+      return source === null ? [] : [source.taskId];
     }));
   return freeze(graph.tasks.filter(({ id }) => named.has(id)));
 }
@@ -137,14 +151,22 @@ function resolveTarget(graph: TaskGraph, wave: number, raw: unknown): DomainResu
   return freeze({ ok: true as const, value: freeze({ kind: "task" as const, taskId: taskId.value }) });
 }
 
-/** The Finding a decision on `advisory` anchors to: its own, or a routed deferral's source Finding. */
-function anchoredFinding(advisory: WaveAdvisory): Pick<Finding, "file" | "line"> | null {
-  return match(advisory.subject)
-    .with({ kind: "finding" }, ({ finding }): Pick<Finding, "file" | "line"> | null => finding)
-    .with({ kind: "legacy-claim" }, () => freeze({ file: null, line: null }))
-    .with({ kind: "inbound" }, ({ inbound }) => (inbound.subject.kind === "finding" ? inbound.subject.finding : null))
-    .with({ kind: "spec-check-high" }, () => null)
-    .exhaustive();
+/**
+ * The refusal for a decision the engine could not carry out on `advisory`, or
+ * null: `fixed` on a deferral routed here (its source Task is never reviewed
+ * again), and a legacy claim deferred to a Task (it has no stored Finding to
+ * route).
+ */
+function unroutableDecision(advisory: WaveAdvisory, entry: DispositionEntry): DomainResult<never, DispositionRefusal> | null {
+  if (advisory.subject.kind === "inbound" && entry.decision === "fixed") {
+    return refuse("invalid-disposition", `${advisory.identity} was deferred to ${advisory.subject.inbound.targetTaskId}; ` +
+      "its source Task is never reviewed again, so record it dismissed (naming what resolved it) or deferred again");
+  }
+  if (advisory.subject.kind === "legacy-claim" && entry.decision === "deferred" && entry.target !== AFTER_RUN_TARGET) {
+    return refuse("invalid-target", `${advisory.identity} is a legacy claim with no stored Finding, so no Task can be routed it; ` +
+      `defer it "${AFTER_RUN_TARGET}" or dismiss it`);
+  }
+  return null;
 }
 
 /**
@@ -152,8 +174,8 @@ function anchoredFinding(advisory: WaveAdvisory): Pick<Finding, "file" | "line">
  * whole request: outside the execute phase; for an advisory the active Wave's
  * decision request would not issue (`waveAdvisories`: the set approval
  * counts); for a deferral whose target is not a pending Task of a later Wave
- * or `after-run`; for `fixed` on a deferral routed here (its source Task is
- * never reviewed again); for an invalid decision; or when an anchoring Task's
+ * or `after-run`; for a decision the engine could not carry out
+ * (`unroutableDecision`); for an invalid decision; or when an anchoring Task's
  * reviewed workspace was not observed over its current review scope. Allowed
  * while the Wave Gate is paused on its advisories and after it is abandoned.
  * Idempotent: a repeated request appends nothing.
@@ -176,10 +198,8 @@ export function recordAdvisoryDispositions(
     if (advisory === undefined) {
       return refuse("unknown-advisory", `${entry.identity} is not an advisory the active Wave ${wave}'s gate decides`);
     }
-    if (advisory.subject.kind === "inbound" && entry.decision === "fixed") {
-      return refuse("invalid-disposition", `${advisory.identity} was deferred to ${advisory.subject.inbound.targetTaskId}; ` +
-        "its source Task is never reviewed again, so record it dismissed (naming what resolved it) or deferred again");
-    }
+    const unroutable = unroutableDecision(advisory, entry);
+    if (unroutable !== null) return unroutable;
     const target = entry.decision === "deferred" ? resolveTarget(graph, wave, entry.target) : freeze({ ok: true as const, value: entry.target });
     if (!target.ok) return refuse(target.error.kind, `${advisory.identity}: ${target.error.message}`);
     const anchor = entry.decision === "fixed" ? freeze({ ok: true as const, value: null }) : anchorOf(graph, advisory, workspaces);
@@ -218,9 +238,9 @@ function anchorOf(
   advisory: WaveAdvisory,
   workspaces: readonly ReviewedWorkspaceObservation[],
 ): DomainResult<ReturnType<typeof dispositionAnchor> | null, DispositionRefusal> {
-  const finding = anchoredFinding(advisory);
-  const taskId = anchoringTaskId(advisory);
-  if (finding === null || taskId === null) return freeze({ ok: true as const, value: null });
+  const source = anchorSource(advisory);
+  if (source === null) return freeze({ ok: true as const, value: null });
+  const { taskId, finding } = source;
   const task = graph.tasks.find(({ id }) => id === taskId);
   const unobserved = `${taskId}'s reviewed workspace was not observed over its current review scope`;
   const observation = workspaces.find((candidate) => candidate.taskId === taskId);

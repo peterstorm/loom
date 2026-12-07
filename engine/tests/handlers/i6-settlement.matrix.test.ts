@@ -102,6 +102,7 @@ import { agentCommandGraph, i6RunnerManifest } from "../fixtures/i6-runner-manif
 import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { declaredFilesChangedPorts } from "../fixtures/declared-files-changed-ports";
 import { noAgentsNow } from "../fixtures/graph-agents";
+import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 
 // --- Identities ---
 
@@ -679,7 +680,7 @@ function briefInput(graph: TaskGraph, task: Task, overrides: Partial<Implementat
     verificationManifest: graph.verification_manifest,
     repositoryRoot: ROOT,
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [], advisories: { deferred: [], fixed: [] },
+    operatorNotes: [], advisories: NO_TASK_ADVISORIES,
     frozenSignatures: unobservedSkeletons(graph),
     ...overrides,
   };

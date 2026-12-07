@@ -11,7 +11,7 @@
  */
 
 import { AFTER_RUN_TARGET, standingDispositions, type AdvisoryDisposition } from "./advisory-disposition";
-import { advisoryPlace } from "./decided-advisories-section";
+import { advisoryPlace } from "./advisory-lines";
 import { runRetroRecorded } from "./retro-record";
 import type { TaskGraph } from "../types";
 
@@ -103,7 +103,11 @@ export type CompletionArchive = Readonly<{ archiveLeaf: string; companions: read
 /** A deferral that outlives the run: one deferred past it, or one written as free text before typed targets (ADR-0131). */
 export type LeftoverDeferral = Readonly<{ identity: string; target: string; wave: number; reason: string; claim: string }>;
 
-/** What a standing deferral still names, or null when no reviewer will ever see it again because it was resolved. */
+/**
+ * The claim a standing deferral still names, or null when its source Finding
+ * is no longer active on its Task (a reviewer resolved it), so nothing is left
+ * to export. A spec-check HIGH names its claim always: no Task Finding backs it.
+ */
 function leftoverClaim(graph: Pick<TaskGraph, "tasks">, record: AdvisoryDisposition): string | null {
   const ref = record.schemaVersion === 1
     ? { kind: "finding" as const, taskId: record.taskId, findingId: record.findingId }
@@ -118,9 +122,10 @@ function leftoverClaim(graph: Pick<TaskGraph, "tasks">, record: AdvisoryDisposit
 
 /**
  * The standing deferrals a finished run leaves behind (ADR-0131): those
- * deferred past the run, and version 1 deferrals whose target was free text,
- * while the advisory is still active. A deferral to a Task was carried by that
- * Task's brief, reviewers and Wave decision, so it is not left over.
+ * deferred past the run, and version 1 deferrals whose target was free text.
+ * A deferred Finding is left over while it is still active on its Task; a
+ * spec-check HIGH always is. A deferral to a Task was carried by that Task's
+ * brief, reviewers and Wave decision, so it is not left over.
  */
 export function leftoverDeferrals(graph: Pick<TaskGraph, "tasks" | "advisory_dispositions">): readonly LeftoverDeferral[] {
   return Object.freeze([...standingDispositions(graph.advisory_dispositions).entries()].flatMap(([identity, record]) => {

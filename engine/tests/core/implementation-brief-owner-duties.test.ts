@@ -45,6 +45,7 @@ import {
   paragraphs,
   someParagraph,
 } from "../fixtures/owner-families";
+import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 
 const TEMPLATE = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
 const RULES: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
@@ -80,7 +81,7 @@ function ownership(fileList: readonly string[], stamp: readonly OwnerObligation[
     contracts: graph.contracts,
     repositoryRoot: "/repo",
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [], advisories: { deferred: [], fixed: [] },
+    operatorNotes: [], advisories: NO_TASK_ADVISORIES,
     ownership: briefOwnership(stamp, INVARIANTS, value.file_list ?? []),
     frozenSignatures: unobservedSkeletons(graphFixture(graph.roster)),
   };

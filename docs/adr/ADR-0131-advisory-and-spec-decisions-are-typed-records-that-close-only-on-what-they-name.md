@@ -62,7 +62,9 @@ its `fixed` advisories gets them in its brief, so the fix no longer depends on a
 ### A deferral names a pending Task of a later Wave, or `after-run` (loom#249)
 On the wire, `target` is a Task id (`"T17"`) or the literal `"after-run"`, and it is required for a deferral. The
 operation refuses a Task that does not exist, is not `pending`, or is not in a later Wave than the active one. A
-target in a later Wave keeps the active Wave's set of inbound deferrals fixed while its gate is live.
+target in a later Wave keeps the active Wave's set of inbound deferrals fixed while its gate is live. A legacy
+advisory claim (`legacy-advisory-<n>`, a Task that predates stored Findings) can only be deferred `after-run`: it has
+no stored Finding, so no Task's brief, reviewers or decision could be routed it.
 
 A deferral then reaches its target three ways:
 
@@ -84,11 +86,18 @@ later Wave), so the refusal is the guard for any future path that could.
 The anchor of a finding advisory is the narrowest region that identifies it:
 
 - `lines`: the Finding's line and two lines either side in its file, located anywhere in that file, so an edit
-  elsewhere and a shift of the region keep it;
-- `file`: the whole file, when the Finding names a file but no line within it;
+  elsewhere and a shift of the region keep it. Taken only when that window occurs exactly once in the file: a window
+  that recurs (blank or punctuation-only lines, repeated boilerplate) would keep holding after the region itself
+  changed;
+- `file`: the whole file, when the Finding names a file but no line within it, or its window recurs;
 - `task`: the Task's reviewed artifact set, when it names no reviewed file.
 
 A version 1 anchor keeps its version 1 meaning.
+
+The anchor governs reissue, not closure. A standing version 2 `deferred` or `dismissed` decision closes its advisory
+for approval whether or not its anchor still holds; when the anchor lapses, the advisory goes back to its reviewers,
+and a reviewer who still finds it raises it as a new Finding, which needs its own decision. Closure is the operator's
+recorded judgment; the anchor only decides whether reviewers see the point again.
 
 A new advisory Finding of the same Task, with the same file and the same claim as an advisory with a standing
 `deferred` or `dismissed` decision, takes that decision: it is suppressed from reissue and counts as decided.

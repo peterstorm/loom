@@ -153,12 +153,11 @@ export function waveAdvisoryDecisionActionRequest(
  * its identity; a routed deferral names where it came from and why, and a
  * spec-check HIGH its claim (ADR-0131).
  */
-function advisoryArtifactBody({ ref, subject }: WaveAdvisory): unknown {
-  const taskId = ref.kind === "finding" ? ref.taskId : null;
-  return match(subject)
-    .with({ kind: "finding" }, ({ finding }): unknown => ({ taskId, finding }))
-    .with({ kind: "legacy-claim" }, ({ claim }) => ({ taskId, claim }))
-    .with({ kind: "inbound" }, ({ inbound }) => ({
+function advisoryArtifactBody(advisory: WaveAdvisory): unknown {
+  return match(advisory)
+    .with({ subject: { kind: "finding" } }, ({ ref, subject: { finding } }): unknown => ({ taskId: ref.taskId, finding }))
+    .with({ subject: { kind: "legacy-claim" } }, ({ ref, subject: { claim } }) => ({ taskId: ref.taskId, claim }))
+    .with({ subject: { kind: "inbound" } }, ({ subject: { inbound } }) => ({
       deferredTo: inbound.targetTaskId,
       deferredInWave: inbound.deferral.wave,
       reason: inbound.deferral.reason,
@@ -166,14 +165,17 @@ function advisoryArtifactBody({ ref, subject }: WaveAdvisory): unknown {
         ? { taskId: inbound.subject.taskId, finding: inbound.subject.finding }
         : { specCheckHigh: inbound.subject.claim }),
     }))
-    .with({ kind: "spec-check-high" }, ({ claim }) => ({ specCheckHigh: claim }))
+    .with({ subject: { kind: "spec-check-high" } }, ({ ref }) => ({ specCheckHigh: ref.claim }))
     .exhaustive();
 }
+
+/** What a Wave's advisory decision request is derived from (ADR-0131). */
+export type AdvisoryDecisionGraph = Pick<TaskGraph, "tasks" | "advisory_dispositions" | "spec_check">;
 
 /** One pure source for advisory bytes, references, and request identity. */
 export function deriveWaveAdvisoryDecisionRequest(
   rawRunId: string,
-  graph: Pick<TaskGraph, "tasks" | "advisory_dispositions" | "spec_check">,
+  graph: AdvisoryDecisionGraph,
   wave: number,
 ): DomainResult<WaveAdvisoryDecisionRequest, WavePreparationError> {
   const runId = parseOrchestrationRunId(rawRunId);

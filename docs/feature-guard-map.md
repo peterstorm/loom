@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 698 src files / ~191.1k lines TS; `engine/tests/` holds 1081 TS files / ~298.0k lines (fixtures and helpers included), of which 937 test files are executed (913 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 699 src files / ~191.2k lines TS; `engine/tests/` holds 1084 TS files / ~298.1k lines (fixtures and helpers included), of which 938 test files are executed (914 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -712,12 +712,13 @@ security-hunter). Key mechanics:
   turns records into a review's prior Findings: a `deferred`/`dismissed` advisory is omitted from a
   fresh review's priors exactly while its anchor equals the anchor of the bytes now reviewed, so an
   edited file puts the advisory back in front of reviewers. Approval is refused, naming each advisory,
-  while any advisory the pending decision request issues has no standing disposition.
+  while any advisory the pending decision request issues has no closing decision (see the ADR-0131 bullet below).
 - **Typed advisory decisions (ADR-0131, #330 A1/A6/A7/D7, #249, #319).** Version 2 of the record
   types every reference: `advisory` is a Task Finding or a spec-check HIGH claim, a deferral's `target`
   is a pending Task of a later Wave or `after-run` (resolved under the lock; prose and phantom Tasks are
-  refused), and the anchor of a Task Finding is its line and two lines either side, held while that
-  region appears anywhere in its file. `waveAdvisories` is the one derivation the decision request, the
+  refused), and the anchor of a Task Finding is its line and two lines either side when that window is
+  unique in its file (else the whole file), held while the window appears anywhere in its file; a legacy
+  claim defers only `after-run`. `waveAdvisories` is the one derivation the decision request, the
   operation, approval and the counts read: own advisories, then deferrals routed to the Wave's Tasks,
   then the Wave's spec-check HIGH lines. `openAdvisories` is the closure rule approval refuses on:
   undecided, `fixed` but still active, a version 1 deferral, or a routed deferral not yet decided again in
@@ -1201,8 +1202,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **937 executed test files / ~298.0k lines** — 913 under `engine/tests/` (1081 TS files there
-  including fixtures and helpers; core 370 test files, handlers 209, pi 58,
+- **938 executed test files / ~298.1k lines** — 914 under `engine/tests/` (1084 TS files there
+  including fixtures and helpers; core 371 test files, handlers 209, pi 58,
   linter 47, orchestration 41, utils 35, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).

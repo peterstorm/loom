@@ -77,7 +77,8 @@ describe("coverage settlement", () => {
     expect((await run.invoke(["defer", "--unit", unitIdFor(0), "--cause", "critic_budget_exhausted", "--reason", "re-caused"])).error).toBeNull();
     expect(readLedger(run.out)[0]).toMatchObject({ status: "deferred", deferral_cause: "critic_budget_exhausted" });
     const published = await run.invoke(["publish"]);
-    expect(published.error ?? "").not.toContain("name no cause");
+    expect(published.error).toBeNull();
+    expect(published.ok).toBe(true);
   });
 
   it("refuses to defer a unit that is already owned", async () => {

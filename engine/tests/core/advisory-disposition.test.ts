@@ -36,6 +36,7 @@ import type { Finding, Task, TaskGraph } from "../../src/types";
 import { findingFixture as finding } from "../fixtures/finding";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
+import { storedDisposition } from "../fixtures/stored-disposition";
 
 const DIGEST = "a".repeat(64);
 
@@ -77,6 +78,8 @@ const LEGACY = {
   schemaVersion: 1, wave: 1, taskId: "T1", findingId: "code-reviewer-1", decision: "deferred",
   reason: "later", target: "Wave 3 codec follow-up", anchor: DIGEST,
 } as const;
+
+const LEGACY_RECORD = storedDisposition(LEGACY);
 
 describe("advisoryDisposition: the one constructor of a current record", () => {
   it("builds each arm in the State File field order", () => {
@@ -190,6 +193,11 @@ describe("waveAdvisories: the one advisory derivation", () => {
     const failed = { ...graph, spec_check: { wave: 2, run_at: "x", verdict: "EVIDENCE_CAPTURE_FAILED" as const, error: "e", cause: "transcript" as const } };
     expect(waveAdvisories(failed, 2).some(({ subject }) => subject.kind === "spec-check-high")).toBe(false);
   });
+
+  it("decides over every Task of the Wave, in graph order (advisoryDecisionTasks)", () => {
+    const tasks = [task("T1", []), task("T2", [], { wave: 2 }), task("T3", [])];
+    expect(advisoryDecisionTasks({ tasks }, 1).map(({ id }) => id)).toEqual(["T1", "T3"]);
+  });
 });
 
 describe("inboundDeferrals: what an earlier Wave routed here", () => {
@@ -197,7 +205,7 @@ describe("inboundDeferrals: what an earlier Wave routed here", () => {
     expect(inboundDeferrals(twoWaves({ advisory_dispositions: [deferredTo("T4")] }), 2).map(({ targetTaskId }) => targetTaskId)).toEqual(["T4"]);
     expect(inboundDeferrals(twoWaves({ advisory_dispositions: [deferredTo("T4", FINDING_REF, 2)] }), 2)).toEqual([]);
     expect(inboundDeferrals(twoWaves({ advisory_dispositions: [deferredTo("T4"), fixed()] }), 2)).toEqual([]);
-    expect(inboundDeferrals(twoWaves({ advisory_dispositions: [LEGACY as AdvisoryDisposition] }), 2)).toEqual([]);
+    expect(inboundDeferrals(twoWaves({ advisory_dispositions: [LEGACY_RECORD] }), 2)).toEqual([]);
     const resolved = twoWaves({ advisory_dispositions: [deferredTo("T4")] });
     const withoutFinding = { ...resolved, tasks: resolved.tasks.map((t) => (t.id === "T1" ? { ...t, findings: [CRITICAL] } : t)) };
     expect(inboundDeferrals(withoutFinding, 2)).toEqual([]);
@@ -222,7 +230,7 @@ describe("openAdvisories: what still holds approval", () => {
   it("closes on a current deferral or a dismissal, but not on a version 1 deferral", () => {
     const other = { ...FINDING_REF, findingId: "code-reviewer-2" };
     expect(wave1([deferredTo("T4"), disposition({ advisory: other, decision: "dismissed", target: null })])).toEqual([]);
-    expect(wave1([LEGACY as AdvisoryDisposition, disposition({ advisory: other, decision: "dismissed", target: null })]))
+    expect(wave1([LEGACY_RECORD, disposition({ advisory: other, decision: "dismissed", target: null })]))
       .toEqual([["T1:code-reviewer-1", "legacy-deferral"]]);
   });
 
@@ -257,6 +265,16 @@ describe("dispositionAnchor and anchorHolds: the region a decision was made over
     expect(dispositionAnchor(at(1, "README.md"), base)).toEqual({ kind: "task", digest: anchorDigest(null, base) });
     expect(anchorHolds(dispositionAnchor(at(null), base), artifacts({ "src/t1.ts": "a", "src/t1.test.ts": "B" }))).toBe(true);
     expect(anchorHolds(dispositionAnchor(at(null, null), base), artifacts({ "src/t1.ts": "a", "src/t1.test.ts": "B" }))).toBe(false);
+  });
+
+  it("anchors the whole file when the Finding's window recurs in it, so an edit to the region itself lapses it", () => {
+    const lines = ["}", "", "}", "", "}", "", "}", "", "}", "", "const x = 1;"];
+    const anchor = dispositionAnchor(at(3), artifacts({ "src/t1.ts": lines.join("\n") }));
+    expect(anchor).toMatchObject({ kind: "file", file: "src/t1.ts" });
+    // Line 3 edited: its old window still occurs at lines 5-9, so a lines anchor would have held.
+    const edited = lines.map((line, index) => (index === 2 ? "};" : line)).join("\n");
+    expect(anchorHolds(anchor, artifacts({ "src/t1.ts": edited }))).toBe(false);
+    expect(dispositionAnchor(at(11), artifacts({ "src/t1.ts": lines.join("\n") }))).toMatchObject({ kind: "lines", lineCount: 3 });
   });
 
   it("always holds over the bytes it was taken from (property)", () => {
@@ -303,7 +321,7 @@ describe("issuedPriorFindings and effectiveDisposition: the one prior selector",
   });
 
   it("keeps a version 1 record's whole-file meaning", () => {
-    const legacy = { ...LEGACY, decision: "dismissed", target: null, anchor: anchorDigest("src/t1.ts", bytes) } as AdvisoryDisposition;
+    const legacy = storedDisposition({ ...LEGACY, decision: "dismissed", target: null, anchor: anchorDigest("src/t1.ts", bytes) });
     expect(issuedPriorFindings(t1, [legacy], bytes)).toEqual([CRITICAL, ELSEWHERE]);
     expect(issuedPriorFindings(t1, [legacy], artifacts({ "src/t1.ts": "line one\nline two\nmore" }))).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
   });
@@ -386,13 +404,6 @@ describe("waveAdvisoryApprovalRefusal: approval needs a closing decision on ever
       }))), workspaces));
       expect(waveAdvisoryApprovalRefusal(dismissed.graph, registration(1, []))).toBeNull();
     }));
-  });
-});
-
-describe("advisoryDecisionTasks", () => {
-  it("is every Task of the Wave, in graph order", () => {
-    const tasks = [task("T1", []), task("T2", [], { wave: 2 }), task("T3", [])];
-    expect(advisoryDecisionTasks({ tasks }, 1).map(({ id }) => id)).toEqual(["T1", "T3"]);
   });
 });
 
@@ -492,6 +503,7 @@ describe("recordAdvisoryDispositions: the pure operation", () => {
     ["a workspace observed over another scope", () => recordAdvisoryDispositions(twoWaves(), entries({ finding: "T1:code-reviewer-1", decision: "dismissed" }),
       [observe("T1", { "src/t1.ts": "a", "src/other.ts": "c" })]), "workspace-unobserved"],
     ["a target on a dismissal", () => run(twoWaves(), { finding: "T1:code-reviewer-1", decision: "dismissed", target: "T4" }), "invalid-disposition"],
+    ["a legacy claim deferred to a Task", () => run(twoWaves(), { finding: "T2:legacy-advisory-1", decision: "deferred", target: "T4" }), "invalid-target"],
   ])("refuses %s, recording nothing", (_label, attempt, kind) => {
     const outcome = attempt();
     expect(outcome.ok).toBe(false);

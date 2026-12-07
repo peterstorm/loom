@@ -1,0 +1,1 @@
+{"kind":"artifact-set-published","effectId":"effect:standalone-result:465c616f095598c8d621ecf7da4855ff6566a100ce97ad9ef10eab2b67c759e4","runId":"run.slice-tests","artifacts":[{"runId":"run.slice-tests","slot":{"kind":"fixed-artifact-slot","path":"result.json"},"digest":"e63e0cb130cc42a060a4128f60513039a8e4658f7611666750f74001b2152c9d","byteLength":19828}]}

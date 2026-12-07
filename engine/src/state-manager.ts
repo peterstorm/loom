@@ -389,11 +389,13 @@ export class StateManager {
   /**
    * Retire a finished graph: under the TaskGraph lock, load it, let the caller's
    * pure decision name the archive leaf and its companion files (or refuse),
-   * publish each companion and then the exact graph bytes beside the graph,
-   * then remove the live graph. Every publish is exclusive and whole (prepared
+   * publish the exact graph bytes beside the graph, then each companion, then
+   * remove the live graph. Every publish is exclusive and whole (prepared
    * bytes hard-linked into place: an existing file is never overwritten, and no
-   * partial file is ever visible). The archive is published before the
-   * removal, so a failure in between leaves both, never neither.
+   * partial file is ever visible). The archive goes first, so a refused
+   * archive leaves no companion naming a run that was not retired; it and its
+   * companions are published before the removal, so a failure in between
+   * leaves both, never neither.
    */
   async archiveAndRemove(
     decide: (graph: ParsedTaskGraph) => DomainResult<CompletionArchive, string>,
@@ -406,10 +408,10 @@ export class StateManager {
         const bytes = readDirectoryFileNoFollow(directory, this.authority.leaf);
         const decision = decide(this.parseGraphBytes(bytes));
         if (!decision.ok) return decision;
+        publishDirectoryFileExclusiveNoFollow(directory, decision.value.archiveLeaf, bytes);
         for (const companion of decision.value.companions) {
           publishDirectoryFileExclusiveNoFollow(directory, companion.leaf, companion.text);
         }
-        publishDirectoryFileExclusiveNoFollow(directory, decision.value.archiveLeaf, bytes);
         removeDirectoryRegularFileNoFollow(directory, this.authority.leaf);
         return decision;
       }));

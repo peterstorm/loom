@@ -1231,9 +1231,14 @@ export function unattributedDeferrals(ledger: CoverageLedger): readonly string[]
 export function runStatusOf(ledger: CoverageLedger): RunStatusProjection {
   if (!coverageSettled(ledger)) return { runStatus: "in_progress", incompleteReason: null };
   if (coverageComplete(ledger)) return { runStatus: "complete", incompleteReason: null };
-  if (unattributedDeferrals(ledger).length > 0) return { runStatus: "incomplete", incompleteReason: null };
-  const first = ledger.map(deferralCauseOf).find((cause) => cause !== null);
-  return { runStatus: "incomplete", incompleteReason: first ?? null };
+  let first: SecurityIncompleteReason | null = null;
+  for (const unit of ledger) {
+    if (unit.status !== "deferred") continue;
+    const cause = deferralCauseOf(unit);
+    if (cause === null) return { runStatus: "incomplete", incompleteReason: null };
+    first ??= cause;
+  }
+  return { runStatus: "incomplete", incompleteReason: first };
 }
 
 /** A run may claim COMPLETE coverage only when every unit is `settled` — not

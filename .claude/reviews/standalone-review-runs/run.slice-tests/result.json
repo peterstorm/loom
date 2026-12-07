@@ -1,0 +1,303 @@
+{
+  "schema_version": 2,
+  "reviewer_protocol": {
+    "protocol": "loom-reviewer",
+    "version": 2,
+    "rubricVersion": 1,
+    "schemaDigest": "3ac3395301c1d38f41cd93accb19b942e832d7ebced990976335208259f40c37",
+    "rubricDigest": "4f36c09cc1e7c27e2d8ff36c86ad22c7723c1a4715bd9c198bbed40e2c2f3a6b"
+  },
+  "run_id": "run.slice-tests",
+  "subject_id": "standalone-review",
+  "scope": [
+    "engine/tests/core/advisory-disposition-issuance.test.ts",
+    "engine/tests/core/advisory-disposition.test.ts",
+    "engine/tests/core/contract-writer-i6.test.ts",
+    "engine/tests/core/decided-advisories-section.test.ts",
+    "engine/tests/core/implementation-brief-distill.test.ts",
+    "engine/tests/core/implementation-brief-owner-duties.test.ts",
+    "engine/tests/core/implementation-brief.test.ts",
+    "engine/tests/core/orchestration-completion.test.ts",
+    "engine/tests/core/owner-obligations.matrix.test.ts",
+    "engine/tests/core/requirement-coverage.property.test.ts",
+    "engine/tests/core/requirement-coverage.test.ts",
+    "engine/tests/core/spec-authority-load-contract.test.ts",
+    "engine/tests/core/spec-check-floor.test.ts",
+    "engine/tests/core/spec-check-manual-override.test.ts",
+    "engine/tests/core/spec-parser-coverage-contract.test.ts",
+    "engine/tests/core/task-addition.test.ts",
+    "engine/tests/core/tests-only-reopening.test.ts",
+    "engine/tests/core/wave-gate.test.ts",
+    "engine/tests/core/wave-review-carry.test.ts",
+    "engine/tests/core/wave-review-succession.test.ts",
+    "engine/tests/handlers/helpers/advisory-disposition.test.ts",
+    "engine/tests/handlers/helpers/orchestration.test.ts",
+    "engine/tests/handlers/helpers/programs/distill-task-wave-gate.integration.test.ts",
+    "engine/tests/handlers/helpers/programs/reviewer-protocol-native.integration.test.ts",
+    "engine/tests/handlers/helpers/programs/reviewer-protocol-wave.integration.test.ts",
+    "engine/tests/handlers/helpers/programs/wave-gate-decision-authority.test.ts",
+    "engine/tests/handlers/helpers/spec-check-retry-diagnostic.test.ts",
+    "engine/tests/handlers/helpers/store-spec-check.test.ts",
+    "engine/tests/handlers/i6-settlement.matrix.test.ts",
+    "engine/tests/handlers/retry-appendix-observation.test.ts",
+    "engine/tests/handlers/security-audit-publication.test.ts",
+    "engine/tests/handlers/security-audit-run-authority.test.ts",
+    "engine/tests/handlers/security-audit-settlement.test.ts",
+    "engine/tests/handlers/security-audit.test.ts",
+    "engine/tests/handlers/store-spec-check-findings.test.ts",
+    "engine/tests/handlers/subagent-stop/dispatch-resilience.test.ts",
+    "engine/tests/handlers/subagent-stop/spec-check-handback.test.ts",
+    "engine/tests/impl-agent-skill-contract.test.ts",
+    "engine/tests/pi-extension-review-events.test.ts",
+    "engine/tests/pi/subagent-result.test.ts",
+    "engine/tests/pi/subagent-settlement.test.ts",
+    "engine/tests/review-round6-core-regressions.test.ts",
+    "engine/tests/security/security-coverage.test.ts",
+    "engine/tests/security/security-reports.test.ts"
+  ],
+  "reviewer_evidence": [
+    {
+      "authority_kind": "request-bound",
+      "agent": "code-reviewer",
+      "slot_id": "standalone-slot:1:code-reviewer",
+      "request_id": "request:efb68eaa806ff184ef1d5629bc5184c297f9a9a65c628182239447b3b81723d9",
+      "attempt": 1,
+      "model_profile": "general-review",
+      "context_digest": "52fb6b60125c3f209364d341b645834685c25683b8c7c0238f0fab725e84cadf",
+      "artifact": {
+        "runId": "run.slice-tests",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:1:code-reviewer/attempt-1.raw"
+        },
+        "digest": "c2b03974e6ad309efa96a412972b088036e45c854dbcee43c03d603912f5c497",
+        "byteLength": 60
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "silent-failure-hunter",
+      "slot_id": "standalone-slot:2:silent-failure-hunter",
+      "request_id": "request:a26961312ace51aef87748b9f1b8f3f5b8fbdfc4560bba471932c98e3a8d6bf9",
+      "attempt": 2,
+      "model_profile": "focused-review",
+      "context_digest": "10c84bb3b71b7b50d5fc2294c16302ef8332e6f2cce8534a1d5ad1990679b6d6",
+      "artifact": {
+        "runId": "run.slice-tests",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:2:silent-failure-hunter/attempt-2.raw"
+        },
+        "digest": "1be5f6fbfc6deb40ca7977bd1d2641e3c9b73cce877bccd1f8f19461d8d84bb7",
+        "byteLength": 697
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "pr-test-analyzer",
+      "slot_id": "standalone-slot:3:pr-test-analyzer",
+      "request_id": "request:2a3a9357ba1af66f383f1f83cbe86fdab16ed87f8b4ceb8d27df37fd85692f85",
+      "attempt": 2,
+      "model_profile": "focused-review",
+      "context_digest": "28afbbb349199844b083faa46bd0c0c586c507731f194cf00aae1871208eb4eb",
+      "artifact": {
+        "runId": "run.slice-tests",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:3:pr-test-analyzer/attempt-2.raw"
+        },
+        "digest": "f0173ab0780e21441d91aa418655fa3e06403974a4c46eb42e337f0266e48492",
+        "byteLength": 2098
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "type-design-analyzer",
+      "slot_id": "standalone-slot:4:type-design-analyzer",
+      "request_id": "request:68e623bdebea30b457b09aeeb315708d238aaf1f140b427519b616cd3b534cc4",
+      "attempt": 2,
+      "model_profile": "focused-review",
+      "context_digest": "1fffe33532438796147d16d6f8591ede820b68d972137948a21fbb4f88928e4d",
+      "artifact": {
+        "runId": "run.slice-tests",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:4:type-design-analyzer/attempt-2.raw"
+        },
+        "digest": "f8a699031bc250fdb26388ec403899fbf496c5c8280538d3351d0494793f575f",
+        "byteLength": 816
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "architecture-tech-lead",
+      "slot_id": "standalone-slot:5:architecture-tech-lead",
+      "request_id": "request:0b83771ec48b857dc42a6c6a96fb6a87030fe56641dcab6ca050005cac70ab28",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "e5c6152f9dee770ff5c94889bfda1409564a19b693698db30f5ee82cf125603d",
+      "artifact": {
+        "runId": "run.slice-tests",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:5:architecture-tech-lead/attempt-1.raw"
+        },
+        "digest": "b8c81c0d7add4870b8c4bfea4187b77c04de00d33ccbef5d75edbea4aa162387",
+        "byteLength": 3408
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "code-simplifier",
+      "slot_id": "standalone-slot:6:code-simplifier",
+      "request_id": "request:e727b2bd43f66d6df055b5d2198cc3365e6c081eb50f13767360070272a486d0",
+      "attempt": 2,
+      "model_profile": "focused-review",
+      "context_digest": "0c2a30e82b71fbedc7ef02058cfa3540945c97701a07a0678a1cec46bdd6e691",
+      "artifact": {
+        "runId": "run.slice-tests",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:6:code-simplifier/attempt-2.raw"
+        },
+        "digest": "b51670e448275466e5a1614864855255a9e96046e3f9dd3c6748c523ef0336bd",
+        "byteLength": 3567
+      }
+    }
+  ],
+  "surviving_critical_findings": [],
+  "advisory_findings": [
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/handlers/security-audit-settlement.test.ts",
+      "line": 79,
+      "claim": "The last assertion in the 'refuses to publish a run whose deferred unit names no cause' test cannot tell a successful publish from any other failure.",
+      "reason": "It only checks that `published.error ?? \"\"` does not contain \"name no cause\". A publish that fails for an unrelated reason still passes, and so does one that never ran. That would hide a regression in which re-causing the unit does not unblock publish. Assert `published.ok === true`, or `published.error` is null, so the post-repair success is actually verified.",
+      "id": "silent-failure-hunter-1",
+      "agent": "silent-failure-hunter"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/decided-advisories-section.test.ts",
+      "line": 84,
+      "claim": "The dispositions_seen stamp has no test where it is written or carried. Only the reader packetDispositions is tested, and it is fed a hand-built CURRENT_RUN.",
+      "reason": "If the install path stopped stamping the count, or stamped a stale one, every run would read as 'installed before the count' and show no dispositions. Both tests here would still pass. A test over the real install path would assert the count equals advisory_dispositions.length at install time.",
+      "id": "pr-test-analyzer-1",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/wave-gate.test.ts",
+      "line": 1866,
+      "claim": "deriveWaveAdvisoryDecisionRequest now takes the whole graph and the wave, but the only change in this file is the call signature. No test shows the request identity or its advisory list changing when an inbound routed deferral or a captured spec-check HIGH is present.",
+      "reason": "wave-gate-decision-authority.test.ts only passes { tasks: TASKS }, so the new inputs are never exercised there either. A test with a routed deferral and a spec-check HIGH in the graph would assert that the request lists them and that its requestId differs from the tasks-only id. Without it, the request could drop them and approval could skip them without any test failing.",
+      "id": "pr-test-analyzer-2",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/advisory-disposition.test.ts",
+      "line": 376,
+      "claim": "No test shows approval refused on an undecided spec-check HIGH. The approval-refusal property test generates only Task-owned advisories, and the example tests cover Finding, legacy-claim and routed-deferral reasons only.",
+      "reason": "waveAdvisories and recordAdvisoryDispositions are tested with a spec-check HIGH. openAdvisories and waveAdvisoryApprovalRefusal are not. A regression could let a Wave be approved with an undecided HIGH. A test with a captured spec-check HIGH in the graph would assert that the refusal names specCheckHighIdentity(...) as 'no disposition', and that a deferred or dismissed record clears it.",
+      "id": "pr-test-analyzer-3",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/orchestration-completion.test.ts",
+      "line": 108,
+      "claim": "The version 1 LEGACY disposition fixture is built as a bare object literal and forced into the AdvisoryDisposition type with an `as` cast, so it skips the State File parser that owns the version 1 shape.",
+      "reason": "The same cast pattern appears in advisory-disposition.test.ts, where LEGACY is cast to AdvisoryDisposition. If the version 1 arm later gains or changes a field, these fixtures still compile and can drift from what parseAdvisoryDispositions accepts. Loading the fixture through parseAdvisoryDispositions, or exporting one parsed legacy fixture, would keep the legacy arm tied to the parser. This is test-only and does not block delivery.",
+      "id": "type-design-analyzer-1",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/spec-check-floor.test.ts",
+      "line": 45,
+      "claim": "The SPEC_CHECK footer wire format is hand-assembled as string literals in about 25 test files. Adding the MEDIUM_COUNT marker therefore touched every one of them.",
+      "reason": "Files: spec-check-floor, requirement-coverage(.property), store-spec-check(-findings), orchestration, reviewer-protocol-wave and -native, distill-task-wave-gate, subagent-result, subagent-settlement, pi-extension-review-events, dispatch-resilience, spec-check-handback, review-round6 and others. Each re-implements the footer, so the format has no locality. A shared test fixture such as specCheckTranscript({critical, high, medium, verdict, wave}) would give the next marker change one edit site. It would also let the fail-closed cases (missing or disagreeing counts) be stated as deliberate mutations of a valid footer. Deepening is fixture-level only and the production parser interface is unchanged. Not blocking: the new MEDIUM_COUNT fail-closed behaviour is covered explicitly in store-spec-check-findings.test.ts.",
+      "id": "architecture-tech-lead-1",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/implementation-brief.test.ts",
+      "line": 146,
+      "claim": "renderImplementationBrief input fixtures each inline `operatorNotes: [], advisories: { deferred: [], fixed: [] }`. That is about 9 copies across brief, owner-duties, distill, contract-writer-i6, tests-only-reopening, owner-obligations.matrix, impl-agent-skill-contract and i6-settlement.",
+      "reason": "Files: engine/tests/core/implementation-brief.test.ts, implementation-brief-owner-duties.test.ts, implementation-brief-distill.test.ts, contract-writer-i6.test.ts, tests-only-reopening.test.ts, owner-obligations.matrix.test.ts, engine/tests/impl-agent-skill-contract.test.ts, engine/tests/handlers/i6-settlement.matrix.test.ts. Each file builds its own near-identical input record, and the new required field forced a lockstep edit in all of them. The render seam has several test-side adapters that must all track its input shape. A shared briefInputFixture(overrides) in tests/fixtures, defaulting the empty advisories, would collapse this. The new advisories section is already well covered in decided-advisories-section.test.ts, so this concerns maintainability only.",
+      "id": "architecture-tech-lead-2",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/advisory-disposition.test.ts",
+      "line": 1,
+      "claim": "This file now pins about eight distinct units: the record constructor and parser, waveAdvisories/inboundDeferrals/openAdvisories, anchors, the prior selector, approval refusal, input parsing and the recording operation. Some tests cast legacy records with `as AdvisoryDisposition`.",
+      "reason": "A file of roughly 46k diff units, with a locally defined twoWaves/deferredTo fixture world, is hard to navigate. The `LEGACY as AdvisoryDisposition` casts (in inboundDeferrals, openAdvisories and the issuance tests) suggest the exported union does not cleanly express a legacy-v1 arm, or no constructor for it is exposed to tests. Splitting by unit (record, derivation/closure, anchors, operation) would match the module seams that core/advisory-disposition and advisory-disposition-record already expose. A typed legacyDisposition fixture would remove the casts. Test-organisation only; behavioural coverage of the ADR-0131 closure rules, routing, anchors and the pure operation is thorough.",
+      "id": "architecture-tech-lead-3",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/decided-advisories-section.test.ts",
+      "line": 38,
+      "claim": "The `record` helper hand-rolls the advisoryDisposition builder and unwraps with `if (!built.ok) throw new Error(built.error)`. The same shape is repeated in orchestration-completion.test.ts and task-addition.test.ts.",
+      "reason": "The shared `value()` fixture (engine/tests/fixtures/parse-result.ts) is already used for this unwrap in advisory-disposition.test.ts and elsewhere. `record` could be `value(advisoryDisposition({...}))`, which removes three hand-written unwrap blocks and keeps the failure message in one place. Behavior is unchanged.",
+      "id": "code-simplifier-1",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/implementation-brief.test.ts",
+      "line": 146,
+      "claim": "The literal `advisories: { deferred: [], fixed: [] }` is pasted into the render input of about nine test files: contract-writer-i6, implementation-brief, implementation-brief-distill, implementation-brief-owner-duties, owner-obligations.matrix, tests-only-reopening, impl-agent-skill-contract, i6-settlement.matrix, and decided-advisories-section.",
+      "reason": "Each file's render-input builder repeats the same empty value. One exported fixture constant, for example NO_ADVISORIES in tests/fixtures, would remove the duplication, and a later change to the obligations shape would then touch one site. It is advisory because it needs a shared fixture, not a source change.",
+      "id": "code-simplifier-2",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/spec-check-floor.test.ts",
+      "line": 42,
+      "claim": "The spec-check footer (SPEC_CHECK_CRITICAL_COUNT, HIGH_COUNT, now MEDIUM_COUNT, then VERDICT) is rebuilt by hand in about 15 test files. Adding the MEDIUM line meant editing roughly 60 literal sites, including inline `\\n`-joined strings.",
+      "reason": "A single footer builder fixture, `footer({ critical, high, medium, verdict })`, would let the next marker change touch one place. Several files already define a local copy, such as `transcript(findings)` in spec-check-floor, requirement-coverage and spec-authority-load-contract. Those local copies are the easiest first step. Test inputs stay byte-identical.",
+      "id": "code-simplifier-3",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/advisory-disposition.test.ts",
+      "line": 76,
+      "claim": "The version-1 `LEGACY` record is declared `as const` and then cast with `as AdvisoryDisposition` at each use site. The same cast appears in orchestration-completion.test.ts, and the spread-with-override variants cast again.",
+      "reason": "Declaring `LEGACY` once as `const LEGACY: AdvisoryDisposition = {...}`, or exporting a `legacyRecord()` fixture, removes the repeated casts. The casts also hide whether the record still matches the version-1 shape, because the cast silences the type check. Parser coverage of the legacy arm is unaffected.",
+      "id": "code-simplifier-4",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/tests/core/advisory-disposition.test.ts",
+      "line": 388,
+      "claim": "The `describe(\"advisoryDecisionTasks\")` block was reduced to a single one-line test. The property test that used to justify it was folded into the `waveAdvisoryApprovalRefusal` block, where it no longer exercises advisoryDecisionTasks.",
+      "reason": "A describe block holding one trivial assertion, with its original rationale gone, is noise. Either fold the check into the `waveAdvisories` describe, which covers Wave membership, or keep it only if advisoryDecisionTasks still has non-test callers. If the function is now only a Wave filter, that is a dead-code or deepening question for the source, which is outside this test-only scope.",
+      "id": "code-simplifier-5",
+      "agent": "code-simplifier"
+    }
+  ],
+  "refuted_critical_findings": [],
+  "panel": null
+}

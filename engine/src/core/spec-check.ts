@@ -444,9 +444,10 @@ export function reconcileSpecCheck(
     }
     // The Agent's own CRITICAL lines, the ones the floor did not settle, each
     // name the Requirement they are about (ADR-0131).
-    const untyped = floorAuthority.requirementIds === undefined
+    const requirementIds = floorAuthority.requirementIds;
+    const untyped = requirementIds === undefined
       ? []
-      : remaining.filter((line) => !namesRequirement(line, floorAuthority.requirementIds ?? []));
+      : remaining.filter((line) => !namesRequirement(line, requirementIds));
     if (untyped.length > 0) {
       return evidenceFailure(
         wave,

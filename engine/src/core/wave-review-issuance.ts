@@ -155,6 +155,9 @@ export function installWaveReviewRunsTransition(
     return refuse("Wave review batch differs from the exact installed Wave review epoch");
   }
   const registered = registeredCarry(registration);
+  // The disposition records a freshly installed run's packets render over
+  // (ADR-0131): absent when there are none, so the run keeps its prior shape.
+  const dispositionsSeen = (locked.advisory_dispositions ?? []).length;
   const tasks: TaskGraph["tasks"][number][] = [];
   for (const task of locked.tasks) {
     if (!registration.taskIds.includes(task.id)) {
@@ -286,7 +289,7 @@ export function installWaveReviewRunsTransition(
             }
           : { slot_authority: slotAuthority }),
         ...(subject === null ? {} : { subject_digest: subject }),
-        ...((locked.advisory_dispositions ?? []).length === 0 ? {} : { dispositions_seen: (locked.advisory_dispositions ?? []).length }),
+        ...(dispositionsSeen === 0 ? {} : { dispositions_seen: dispositionsSeen }),
         workspace_scope: bytes.scope,
         workspace_head_sha: taskRun.workspaceHeadSha ?? taskRun.headSha,
         wave_gate_run_id: specCheckAuthority.runId,

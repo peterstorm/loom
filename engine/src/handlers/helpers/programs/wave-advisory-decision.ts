@@ -8,6 +8,7 @@ import {
   deriveWaveAdvisoryDecisionRequest,
   deriveWaveGateDriveStep,
   waveAdvisoryDecisionActionRequest,
+  type AdvisoryDecisionGraph,
   type WaveAdvisoryDecisionRequest,
 } from '../../../core/wave-gate-preparation';
 import { advisoryDecisionApproved } from '../../../core/wave-gate-membership';
@@ -19,7 +20,7 @@ type WaveGateDriveStep = Extract<ReturnType<typeof deriveWaveGateDriveStep>, { o
 
 export function waveAdvisoryDecisionRequestId(
   runId: string,
-  graph: Parameters<typeof deriveWaveAdvisoryDecisionRequest>[1],
+  graph: AdvisoryDecisionGraph,
   wave: number,
 ): string {
   const request = deriveWaveAdvisoryDecisionRequest(runId, graph, wave);

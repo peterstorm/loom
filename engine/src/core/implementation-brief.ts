@@ -26,7 +26,7 @@ import type { LoomCommands } from "./loom-cli-command";
 import { AGENT_CATALOG, type LoomAgentName } from "./model-profiles";
 import { canonicalRecord, type DomainResult } from "./orchestration-contract";
 import type { TaskAdvisoryObligations } from "./advisory-disposition";
-import { advisoryPlace, routedDeferralLine } from "./decided-advisories-section";
+import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
 import type { ParsedSpec } from "./parse-spec";
 import { predecessorOutputErrorMessage, predecessorOutputs, renderPredecessorOutputs } from "./predecessor-output";
 import { specIndexUnavailableMessage, type SpecIndexAvailability } from "./requirement-coverage";

@@ -612,5 +612,5 @@ Determinism is scoped to what Loom can observe and own ([Architecture §Honest l
 | Type diagnostics | `handlers/type-diagnostics-edit.ts`, `handlers/type-diagnostics-runner.ts` |
 | Model calibration | `core/model-calibration.ts`, `calibration/corpus.json` |
 | Distill pass | `core/distill-task.ts`, `core/distill-snapshot.ts`, `machines/distill-agent.machine.json` |
-| Advisory dispositions | `core/advisory-disposition.ts`, `core/advisory-disposition-record.ts`, `core/decided-advisories-section.ts` |
+| Advisory dispositions | `core/advisory-disposition.ts`, `core/advisory-disposition-record.ts`, `core/decided-advisories-section.ts`, `core/advisory-lines.ts` |
 | Reopening/plan edits | `core/task-revalidation.ts`, `core/task-reopening.ts`, `core/reopen-scope.ts`, `core/task-rescope.ts`, `core/task-addition.ts`, `core/task-dependency-edit.ts`, `core/coupled-file-sets.ts` |

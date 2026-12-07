@@ -19,9 +19,9 @@ import {
   standingDispositions,
   taskAdvisories,
   type AdvisoryDisposition,
-  type InboundDeferral,
   type OwnAdvisory,
 } from "./advisory-disposition";
+import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
 import type { Task, TaskGraph } from "../types";
 
 /** The packet section label. */
@@ -45,12 +45,6 @@ function decisionLabel(record: AdvisoryDisposition): string {
   if (record.decision !== "deferred") return record.decision;
   if (record.schemaVersion === 1) return record.target === null ? "deferred" : `deferred to "${record.target}"`;
   return record.target.kind === AFTER_RUN_TARGET ? "deferred past this run" : `deferred to ${record.target.taskId}`;
-}
-
-/** Where an advisory Finding points: `file:line`, its file, or that it names none. */
-export function advisoryPlace(file: string | null, line: number | null): string {
-  if (file === null) return "no file named";
-  return line === null ? file : `${file}:${line}`;
 }
 
 const ownClaim = (advisory: OwnAdvisory): string =>
@@ -94,12 +88,4 @@ export function renderDecidedAdvisories(
       ...routed,
     ]),
   ].join("\n");
-}
-
-/** One deferral routed to a Task, as its brief and its reviewers read it: where it came from, and why. */
-export function routedDeferralLine({ identity, subject, deferral }: InboundDeferral): string {
-  const source = subject.kind === "finding"
-    ? `${subject.taskId}, ${advisoryPlace(subject.finding.file, subject.finding.line)}: ${subject.finding.claim}`
-    : `Wave ${deferral.wave}'s spec-check: ${subject.claim}`;
-  return `- ${identity} (deferred in Wave ${deferral.wave}) from ${source}\n  Deferred because: ${deferral.reason}`;
 }

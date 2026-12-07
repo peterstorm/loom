@@ -957,8 +957,7 @@ function unattributedRefusal(ledger: CoverageLedger): string | null {
   ].join("\n");
 }
 
-async function runPublish(
-store: Store, args: readonly string[]): Promise<DomainResult<string, string>> {
+async function runPublish(store: Store, args: readonly string[]): Promise<DomainResult<string, string>> {
   const flags = parseFlags(args, ["--out"]);
   if (!flags.ok) return flags;
   const snapshot = readAuditSnapshot(store.out);

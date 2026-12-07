@@ -30,10 +30,12 @@ import {
   type DispositionAnchor,
   type FindingAdvisoryRef,
   type LegacyAdvisoryDisposition,
+  type SpecCheckHighRef,
 } from "./advisory-disposition-shape";
 import { match } from "ts-pattern";
 import { sha256Bytes, sha256Hex } from "./digest";
 import { parseFindingId } from "./findings";
+import type { FindingId } from "./findings-shape";
 import type { DomainResult } from "./orchestration-contract";
 import { hasExactKeys, isRecord } from "./plain-record";
 import type { ReviewedArtifact } from "./reviewed-workspace";
@@ -103,10 +105,8 @@ export function dispositionIdentity(disposition: AdvisoryDisposition): string {
     : advisoryIdentity(disposition.advisory);
 }
 
-const findingRef = (taskId: TaskId, findingId: string): FindingAdvisoryRef | null => {
-  const id = parseFindingId(findingId);
-  return id === null ? null : freeze({ kind: "finding" as const, taskId, findingId: id });
-};
+const findingRef = (taskId: TaskId, findingId: FindingId): FindingAdvisoryRef =>
+  freeze({ kind: "finding" as const, taskId, findingId });
 
 // --- Wire parsers of the typed references ---------------------------------
 
@@ -116,8 +116,10 @@ function parseAdvisoryRef(raw: unknown): DomainResult<AdvisoryRef, string> {
     if (!hasExactKeys(raw, ["kind", "taskId", "findingId"])) return fail("a finding advisory has exactly kind, taskId, findingId");
     const taskId = parseTaskId(raw.taskId, "advisory.taskId");
     if (!taskId.ok) return fail(taskId.error.errors.join("; "));
-    const ref = findingRef(taskId.value, typeof raw.findingId === "string" ? raw.findingId : "");
-    return ref === null ? fail("advisory.findingId must be a Finding id (no colon or whitespace)") : succeed(ref);
+    const findingId = parseFindingId(raw.findingId);
+    return findingId === null
+      ? fail("advisory.findingId must be a Finding id (no colon or whitespace)")
+      : succeed(findingRef(taskId.value, findingId));
   }
   if (raw.kind === "spec-check-high") {
     if (!hasExactKeys(raw, ["kind", "claim"])) return fail("a spec-check HIGH advisory has exactly kind, claim");
@@ -351,32 +353,47 @@ export type InboundDeferral = Readonly<{
   deferral: RoutingDeferral;
 }>;
 
+/** An advisory a Task raised itself: one of its advisory Findings, or a legacy claim of a Task that predates stored Findings. */
+export type OwnAdvisory = Readonly<{
+  identity: string;
+  ref: FindingAdvisoryRef;
+  /** The file the advisory names, or null when it names none. */
+  file: string | null;
+  subject: Readonly<{ kind: "finding"; finding: Finding }> | Readonly<{ kind: "legacy-claim"; claim: string }>;
+}>;
+
+/** An advisory an earlier Wave deferred to one of this Wave's Tasks. */
+export type InboundAdvisory = Readonly<{
+  identity: string;
+  ref: AdvisoryRef;
+  file: string | null;
+  subject: Readonly<{ kind: "inbound"; inbound: InboundDeferral }>;
+}>;
+
+/** A HIGH line of the Wave's captured spec-check: its claim is its reference. */
+export type SpecCheckHighAdvisory = Readonly<{
+  identity: string;
+  ref: SpecCheckHighRef;
+  file: null;
+  subject: Readonly<{ kind: "spec-check-high" }>;
+}>;
+
 /**
  * One advisory a Wave Gate's decision request issues (ADR-0090, ADR-0131): an
  * advisory Finding of one of its Tasks, a Task's legacy advisory claim (a Task
  * that predates stored Findings, named `legacy-advisory-<n>`), an advisory an
  * earlier Wave deferred to one of its Tasks, or a HIGH line of its captured
- * spec-check.
+ * spec-check. Each arm pairs its subject with the reference it can have.
  */
-export type WaveAdvisory = Readonly<{
-  identity: string;
-  ref: AdvisoryRef;
-  /** The file the advisory names, or null when it names none. */
-  file: string | null;
-  subject: OwnAdvisory["subject"]
-    | Readonly<{ kind: "inbound"; inbound: InboundDeferral }>
-    | Readonly<{ kind: "spec-check-high"; claim: string }>;
-}>;
+export type WaveAdvisory = OwnAdvisory | InboundAdvisory | SpecCheckHighAdvisory;
 
-/** An advisory a Task raised itself: one of its advisory Findings, or a legacy claim of a Task that predates stored Findings. */
-export type OwnAdvisory = Readonly<{
-  identity: string;
-  ref: FindingAdvisoryRef;
-  file: string | null;
-  subject: Readonly<{ kind: "finding"; finding: Finding }> | Readonly<{ kind: "legacy-claim"; claim: string }>;
-}>;
-
-/** The advisories `tasks` raised themselves, in Task order: stored advisory Findings, else non-blank legacy claims. */
+/**
+ * The advisories `tasks` raised themselves, in Task order: stored advisory
+ * Findings, else non-blank legacy claims. A stored Finding's id is a parsed
+ * `FindingId` and `legacy-advisory-<n>` always parses; a Task id is canonical
+ * once the State File parser admits the graph (`tasks[i].id` must match
+ * T<n>), so the guards below drop nothing a loaded graph holds.
+ */
 export function taskAdvisories(
   tasks: readonly Pick<Task, "id" | "findings" | "advisory_findings">[],
 ): readonly OwnAdvisory[] {
@@ -384,31 +401,27 @@ export function taskAdvisories(
     const taskId = parseTaskId(task.id);
     if (!taskId.ok) return [];
     if (task.findings !== undefined) {
-      return task.findings.filter((finding) => finding.severity === "advisory").flatMap((finding) => {
+      return task.findings.filter((finding) => finding.severity === "advisory").map((finding) => {
         const ref = findingRef(taskId.value, finding.id);
-        return ref === null ? [] : [freeze({
-          identity: advisoryIdentity(ref), ref, file: finding.file,
-          subject: freeze({ kind: "finding" as const, finding }),
-        })];
+        return freeze({ identity: advisoryIdentity(ref), ref, file: finding.file, subject: freeze({ kind: "finding" as const, finding }) });
       });
     }
     return (task.advisory_findings ?? []).filter((claim) => claim.trim() !== "").flatMap((claim, index) => {
-      const ref = findingRef(taskId.value, `legacy-advisory-${index + 1}`);
-      return ref === null ? [] : [freeze({
-        identity: advisoryIdentity(ref), ref, file: null,
-        subject: freeze({ kind: "legacy-claim" as const, claim }),
-      })];
+      const id = parseFindingId(`legacy-advisory-${index + 1}`);
+      if (id === null) return [];
+      const ref = findingRef(taskId.value, id);
+      return [freeze({ identity: advisoryIdentity(ref), ref, file: null, subject: freeze({ kind: "legacy-claim" as const, claim }) })];
     });
   }));
 }
 
 /** The HIGH lines of Wave `wave`'s captured spec-check, once each, in report order. */
-function specCheckHighAdvisories(graph: Pick<TaskGraph, "spec_check">, wave: number): readonly WaveAdvisory[] {
+function specCheckHighAdvisories(graph: Pick<TaskGraph, "spec_check">, wave: number): readonly SpecCheckHighAdvisory[] {
   const specCheck = graph.spec_check;
   if (specCheck === undefined || specCheck.wave !== wave || specCheck.verdict === "EVIDENCE_CAPTURE_FAILED") return freeze([]);
   return freeze([...new Set(specCheck.high_findings)].map((claim) => {
     const ref = freeze({ kind: "spec-check-high" as const, claim });
-    return freeze({ identity: advisoryIdentity(ref), ref, file: null, subject: freeze({ kind: "spec-check-high" as const, claim }) });
+    return freeze({ identity: advisoryIdentity(ref), ref, file: null, subject: freeze({ kind: "spec-check-high" as const }) });
   }));
 }
 
@@ -465,7 +478,7 @@ export function waveAdvisories(
   const seen = new Set(own.map(({ identity }) => identity));
   const inbound = inboundDeferrals(graph, wave)
     .filter(({ identity }) => !seen.has(identity))
-    .map((routed): WaveAdvisory => freeze({
+    .map((routed): InboundAdvisory => freeze({
       identity: routed.identity,
       ref: routed.ref,
       file: routed.subject.kind === "finding" ? routed.subject.finding.file : null,
@@ -497,10 +510,12 @@ export function governingDisposition(
   advisory: WaveAdvisory,
   standing: ReadonlyMap<string, AdvisoryDisposition>,
 ): AdvisoryDisposition | undefined {
-  if (advisory.subject.kind !== "finding" || advisory.ref.kind !== "finding") return standing.get(advisory.identity);
-  const { taskId } = advisory.ref;
-  const task = graph.tasks.find(({ id }) => id === taskId);
-  return task === undefined ? standing.get(advisory.identity) : effectiveDisposition(task, advisory.subject.finding, standing);
+  return match(advisory)
+    .with({ subject: { kind: "finding" } }, ({ identity, ref, subject }) => {
+      const task = graph.tasks.find(({ id }) => id === ref.taskId);
+      return task === undefined ? standing.get(identity) : effectiveDisposition(task, subject.finding, standing);
+    })
+    .otherwise(({ identity }) => standing.get(identity));
 }
 
 /** Why `advisory` still holds Wave `wave`'s approval, or null when a standing decision closes it. */
@@ -560,11 +575,22 @@ export function anchorDigest(file: string | null, artifacts: readonly ReviewedAr
   return own === undefined ? taskMaterial(artifacts) : fileMaterial(own);
 }
 
+/** How many windows of `lineCount` lines of `file` hash to `digest`. */
+function windowOccurrences(file: string, lines: readonly string[], lineCount: number, digest: AnchorDigest): number {
+  let count = 0;
+  for (let start = 0; start + lineCount <= lines.length; start += 1) {
+    if (linesMaterial(file, lines.slice(start, start + lineCount)) === digest) count += 1;
+  }
+  return count;
+}
+
 /**
  * The anchor of a decision on `finding` over `artifacts` (ADR-0131): its line
- * and two lines either side when its file is reviewed and holds that line,
- * the whole file when it is reviewed but names no line within it, else the
- * Task's reviewed set.
+ * and two lines either side when its file is reviewed, holds that line and
+ * holds that window nowhere else; the whole file when it is reviewed but
+ * names no line within it, or the window recurs elsewhere in it (blank or
+ * punctuation-only lines that recur would keep holding after the region
+ * itself changed); else the Task's reviewed set.
  */
 export function dispositionAnchor(
   finding: Pick<Finding, "file" | "line">,
@@ -574,11 +600,13 @@ export function dispositionAnchor(
   if (own === undefined) return freeze({ kind: "task" as const, digest: taskMaterial(artifacts) });
   const lines = textLines(own);
   const line = finding.line;
-  if (lines === null || line === null || line > lines.length) {
-    return freeze({ kind: "file" as const, file: own.path, digest: fileMaterial(own) });
-  }
+  const fileAnchor = freeze({ kind: "file" as const, file: own.path, digest: fileMaterial(own) });
+  if (lines === null || line === null || line > lines.length) return fileAnchor;
   const window = lines.slice(Math.max(0, line - 1 - ANCHOR_CONTEXT_LINES), Math.min(lines.length, line + ANCHOR_CONTEXT_LINES));
-  return freeze({ kind: "lines" as const, file: own.path, lineCount: window.length, digest: linesMaterial(own.path, window) });
+  const digest = linesMaterial(own.path, window);
+  return windowOccurrences(own.path, lines, window.length, digest) === 1
+    ? freeze({ kind: "lines" as const, file: own.path, lineCount: window.length, digest })
+    : fileAnchor;
 }
 
 /** Whether `anchor` still holds over `artifacts`: a `lines` anchor holds while its window appears anywhere in its file. */
@@ -588,11 +616,7 @@ export function anchorHolds(anchor: DispositionAnchor, artifacts: readonly Revie
   if (own === undefined) return false;
   if (anchor.kind === "file") return fileMaterial(own) === anchor.digest;
   const lines = textLines(own);
-  if (lines === null) return false;
-  for (let start = 0; start + anchor.lineCount <= lines.length; start += 1) {
-    if (linesMaterial(anchor.file, lines.slice(start, start + anchor.lineCount)) === anchor.digest) return true;
-  }
-  return false;
+  return lines !== null && windowOccurrences(anchor.file, lines, anchor.lineCount, anchor.digest) > 0;
 }
 
 /** Whether a deferral or dismissal still suppresses `finding`'s reissue over `artifacts`. */

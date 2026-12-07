@@ -44,6 +44,7 @@ import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { trustedPassEvidence } from "../fixtures/task-lifecycle";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { authoredTask as task, loadContract } from "../fixtures/load-contract";
+import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 
 // --- Fixtures ---
 
@@ -252,7 +253,7 @@ describe("the brief states no I6 duty to a contract writer", () => {
       contracts: graph.acceptance_contracts ?? [],
       repositoryRoot: "/repo",
       commands: loomCommandsAt("/loom"),
-      operatorNotes: [], advisories: { deferred: [], fixed: [] },
+      operatorNotes: [], advisories: NO_TASK_ADVISORIES,
     });
     if (!rendered.ok) throw new Error(rendered.error.message);
     return rendered.value.prompt;

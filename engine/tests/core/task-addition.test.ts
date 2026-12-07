@@ -50,6 +50,7 @@ import {
   executingGraphFixture,
 } from "../fixtures/task-lifecycle";
 import { graphObservedAt } from "../fixtures/graph-agents";
+import { value } from "../fixtures/parse-result";
 
 const NOW = Date.parse("2026-11-18T09:00:00.000Z");
 const observed = () => graphObservedAt(NOW);
@@ -539,14 +540,11 @@ describe("withdrawTask removes an added Task that was never dispatched", () => {
   });
 
   it("refuses a Task a standing deferral targets until the deferral is decided again (ADR-0131)", () => {
-    const deferral = (decision: "deferred" | "dismissed", target: AdvisoryDispositionInput["target"]) => {
-      const built = advisoryDisposition({
+    const deferral = (decision: "deferred" | "dismissed", target: AdvisoryDispositionInput["target"]) =>
+      value(advisoryDisposition({
         wave: 1, advisory: { kind: "finding", taskId: "T1", findingId: "code-reviewer-1" }, decision, reason: "T5 owns it",
         target, anchor: { kind: "task", digest: "b".repeat(64) },
-      });
-      if (!built.ok) throw new Error(built.error);
-      return built.value;
-    };
+      }));
     const targeted = withAdded({ advisory_dispositions: [deferral("deferred", { kind: "task", taskId: "T5" })] });
     const refused = withdrawTask(targeted, withdrawal());
     expect(refused).toMatchObject({ ok: false, error: { kind: "deferral-target", message: expect.stringContaining("T1:code-reviewer-1") } });

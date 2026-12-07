@@ -19,6 +19,8 @@ import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import type { Finding, Task, TaskGraph } from "../../src/types";
 import { findingFixture } from "../fixtures/finding";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
+import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
+import { value } from "../fixtures/parse-result";
 
 const DISMISSED = findingFixture("code-reviewer-1", "advisory", "src/codec.ts");
 const DEFERRED = findingFixture("code-reviewer-2", "advisory", null);
@@ -30,14 +32,11 @@ const task = (id: string, wave: number, findings: readonly Finding[], extra: Par
   findings, advisory_findings: findings.map(({ claim }) => claim), ...extra,
 });
 
-const record = (findingId: string, overrides: Partial<AdvisoryDispositionInput> = {}): AdvisoryDisposition => {
-  const built = advisoryDisposition({
+const record = (findingId: string, overrides: Partial<AdvisoryDispositionInput> = {}): AdvisoryDisposition =>
+  value(advisoryDisposition({
     wave: 1, advisory: { kind: "finding", taskId: "T1", findingId }, decision: "dismissed", reason: `${findingId} reason`,
     target: null, anchor: { kind: "task", digest: "e".repeat(64) }, ...overrides,
-  });
-  if (!built.ok) throw new Error(built.error);
-  return built.value;
-};
+  }));
 
 const RECORDS = [
   record(DISMISSED.id),
@@ -120,7 +119,7 @@ describe("renderTaskAdvisories: the brief's {deferred_advisories} section", () =
 
   it("says so when nothing is routed to the Task", () => {
     expect(renderTaskAdvisories(taskAdvisoryObligations(graph(), byId(graph(), "T3")))).toBe(NO_DEFERRED_ADVISORIES);
-    expect(renderTaskAdvisories({ deferred: [], fixed: [] })).toBe(NO_DEFERRED_ADVISORIES);
+    expect(renderTaskAdvisories(NO_TASK_ADVISORIES)).toBe(NO_DEFERRED_ADVISORIES);
   });
 
   it("drops a fixed advisory once a reviewer resolved it", () => {

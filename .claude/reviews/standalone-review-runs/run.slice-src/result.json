@@ -1,0 +1,465 @@
+{
+  "schema_version": 2,
+  "reviewer_protocol": {
+    "protocol": "loom-reviewer",
+    "version": 2,
+    "rubricVersion": 1,
+    "schemaDigest": "3ac3395301c1d38f41cd93accb19b942e832d7ebced990976335208259f40c37",
+    "rubricDigest": "4f36c09cc1e7c27e2d8ff36c86ad22c7723c1a4715bd9c198bbed40e2c2f3a6b"
+  },
+  "run_id": "run.slice-src",
+  "subject_id": "standalone-review",
+  "scope": [
+    "artifacts/tests/test-spec-check.sh",
+    "commands/loom.md",
+    "commands/spec-check.md",
+    "commands/templates/impl-agent-context.md",
+    "commands/wave-gate.md",
+    "docs/adr/ADR-0090-advisory-decisions-are-recorded-on-the-taskgraph.md",
+    "docs/adr/ADR-0131-advisory-and-spec-decisions-are-typed-records-that-close-only-on-what-they-name.md",
+    "docs/adr/README.md",
+    "docs/architecture.md",
+    "docs/contexts/review/CONTEXT.md",
+    "docs/engine-internals.md",
+    "docs/feature-guard-map.md",
+    "docs/operations.md",
+    "docs/reference/recovery.md",
+    "docs/security-audit.md",
+    "engine/src/core/advisory-disposition-record.ts",
+    "engine/src/core/advisory-disposition-shape.ts",
+    "engine/src/core/advisory-disposition.ts",
+    "engine/src/core/decided-advisories-section.ts",
+    "engine/src/core/findings-shape.ts",
+    "engine/src/core/findings.ts",
+    "engine/src/core/implementation-brief.ts",
+    "engine/src/core/loom-status.ts",
+    "engine/src/core/orchestration-completion.ts",
+    "engine/src/core/requirement-coverage.ts",
+    "engine/src/core/reviewer-retry.ts",
+    "engine/src/core/security-coverage.ts",
+    "engine/src/core/security-reports.ts",
+    "engine/src/core/spec-check.ts",
+    "engine/src/core/task-addition.ts",
+    "engine/src/core/validate-template-substitution.ts",
+    "engine/src/core/wave-gate-machine.ts",
+    "engine/src/core/wave-gate-membership.ts",
+    "engine/src/core/wave-gate-preparation.ts",
+    "engine/src/core/wave-review-authority.ts",
+    "engine/src/core/wave-review-carry.ts",
+    "engine/src/core/wave-review-issuance.ts",
+    "engine/src/core/wave-status-facts.ts",
+    "engine/src/handlers/helpers/advisory-disposition.ts",
+    "engine/src/handlers/helpers/complete-orchestration.ts",
+    "engine/src/handlers/helpers/orchestration.ts",
+    "engine/src/handlers/helpers/programs/wave-advisory-decision.ts",
+    "engine/src/handlers/helpers/security-audit.ts",
+    "engine/src/orchestration/implementation-brief.ts",
+    "engine/src/state-manager.ts",
+    "references/loom/recovery-runbook.md",
+    "scripts/smoke-orchestration-facades.ts",
+    "skills/security-audit/SKILL.md"
+  ],
+  "reviewer_evidence": [
+    {
+      "authority_kind": "request-bound",
+      "agent": "code-reviewer",
+      "slot_id": "standalone-slot:1:code-reviewer",
+      "request_id": "request:ee7c4f300b13b6f28d5efd9aed78259d6d63b3bbae5f03adf9f1114034a52e02",
+      "attempt": 1,
+      "model_profile": "general-review",
+      "context_digest": "75cdce2332e01fb103127d163bca6ca7c0f754bd1fa31eb710d6dfc83b1d56a6",
+      "artifact": {
+        "runId": "run.slice-src",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:1:code-reviewer/attempt-1.raw"
+        },
+        "digest": "00fc3cdae7f5086237b507ad69f674eb68d572e05055c00956f5d08b0b71a13d",
+        "byteLength": 1087
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "silent-failure-hunter",
+      "slot_id": "standalone-slot:2:silent-failure-hunter",
+      "request_id": "request:9c9b6ef66f2da18f6cc4e0b7da5dbb43669e1eb5f4e0b9e4b278c28ac93e32e1",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "a13670779fa9cb748a8924b4e9bd64f9a502586777654d5fd2b637cc2174a798",
+      "artifact": {
+        "runId": "run.slice-src",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:2:silent-failure-hunter/attempt-1.raw"
+        },
+        "digest": "a1131a8975bc27783069d1211b977a0c97e087b23ef95823145a7aeafcd225d3",
+        "byteLength": 1896
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "pr-test-analyzer",
+      "slot_id": "standalone-slot:3:pr-test-analyzer",
+      "request_id": "request:9ee27c2ce5f94cb86a44b91064c09e7e2a15d84eb60d76e9ad2875f71b5b31fb",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "6a411a3b3245213bcc6d85aee65776391d33d401a93ae2e4913d6f004d62e9db",
+      "artifact": {
+        "runId": "run.slice-src",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:3:pr-test-analyzer/attempt-1.raw"
+        },
+        "digest": "164c0e912a9f1683a7d265051e2f73a3155e48620d98466cbff17a667072c151",
+        "byteLength": 3149
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "type-design-analyzer",
+      "slot_id": "standalone-slot:4:type-design-analyzer",
+      "request_id": "request:c35bd222e3d931b4416755ff890b594ce8ff07ce117b2a9f1f45844a0175b1dc",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "5ced81af73b10436c844c14b07d31e1b21224344357b48b5a89dd776704e3278",
+      "artifact": {
+        "runId": "run.slice-src",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:4:type-design-analyzer/attempt-1.raw"
+        },
+        "digest": "95157e17d3cd36f398fac2c6bcff2fa20640ac43ab9c8e7e1cde22ef0f39eb5d",
+        "byteLength": 3289
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "comment-analyzer",
+      "slot_id": "standalone-slot:5:comment-analyzer",
+      "request_id": "request:d78145543adb9a3211f3f3301cf4b642bff74900b3fc1cebae9e057fccc72a21",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "7951302f683820c92fe9894cfd453fa5296db0f7e749585cd39fbd9c39f741f1",
+      "artifact": {
+        "runId": "run.slice-src",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:5:comment-analyzer/attempt-1.raw"
+        },
+        "digest": "243958212872b570127bbe2faa54f6dcd4e358aaafb27e38a41ae11f39d84757",
+        "byteLength": 2232
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "architecture-tech-lead",
+      "slot_id": "standalone-slot:6:architecture-tech-lead",
+      "request_id": "request:5da3f1eb019125662fe5950cd631bd85a29a45c3248df2db0f8e29379d00cc3f",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "62f7e0889897400ca8229fbedbe64320a4845ed4931a1a73c1e0147a7863e3d4",
+      "artifact": {
+        "runId": "run.slice-src",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:6:architecture-tech-lead/attempt-1.raw"
+        },
+        "digest": "bb7814cc9ed89daf0e2bb682f2a27e2fab22e0d804cffafb27743bbc8151524e",
+        "byteLength": 5623
+      }
+    },
+    {
+      "authority_kind": "request-bound",
+      "agent": "code-simplifier",
+      "slot_id": "standalone-slot:7:code-simplifier",
+      "request_id": "request:032c1b5a87d62039e8ef70cbfc0269e870ad2eb4faed449d0f2572e6501d1508",
+      "attempt": 1,
+      "model_profile": "focused-review",
+      "context_digest": "3ce8c4d5e26f7fa526b130166ed16340266e5c7244b4ee8ad6c6bd6818ec5fca",
+      "artifact": {
+        "runId": "run.slice-src",
+        "slot": {
+          "kind": "fixed-artifact-slot",
+          "path": "transcripts/standalone-slot:7:code-simplifier/attempt-1.raw"
+        },
+        "digest": "72a02aca2c57fd8f4b789b6a3855973a98e0c232ed69cb6e00a254d005b0c70e",
+        "byteLength": 5489
+      }
+    }
+  ],
+  "surviving_critical_findings": [],
+  "advisory_findings": [
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition.ts",
+      "line": 1,
+      "claim": "The `lines` anchor holds whenever its 5-line window appears anywhere in the file, so a window of generic lines can keep a dismissal alive after the real region has changed.",
+      "reason": "`anchorHolds` scans every window of `lineCount` lines for a digest match, and `dispositionAnchor` hashes the raw lines. If a Finding's line and its two neighbours either side are blank lines, `}` or `);`, the same window can occur elsewhere in the file. A dismissal or deferral would then still suppress reissue after the code at the Finding's own line was rewritten. ADR-0131 accepts the shift-tolerance trade-off, so this only narrows the case. One fix is to fall back to a `file` anchor when the window is trivial, for example when it is mostly blank or punctuation-only lines, or when it occurs more than once in the file at decision time. This is advisory because the effect is that a decided advisory goes unreissued; it does not block anything.",
+      "id": "code-reviewer-1",
+      "agent": "code-reviewer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition.ts",
+      "line": 389,
+      "claim": "taskAdvisories drops an advisory Finding or legacy claim without any signal when its Task id or Finding id fails the parser (`if (!taskId.ok) return []` at line 385, `ref === null ? []` at lines 389 and 397). The advisory then leaves the Wave's decision request, the approval gate, the advisory count and the disposition operation together, so approval can pass while that advisory was never put to the operator.",
+      "reason": "Before this change `waveAdvisories` included every advisory Finding whatever its id. Now the typed ref constructor filters them out and nothing records the omission. Normal reviewer ids (`code-reviewer-1`) and Task ids (`T<n>`) parse, so reachability is low and I could not confirm any supported path that produces an id containing a colon or whitespace. Make the drop a visible refusal or status reason, or prove at Finding ingestion that every stored id parses.",
+      "id": "silent-failure-hunter-1",
+      "agent": "silent-failure-hunter"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/decided-advisories-section.ts",
+      "line": 41,
+      "claim": "packetDispositions treats a Review Run installed without `dispositions_seen` as having seen zero records (`records.slice(0, \"dispositions_seen\" in run ? run.dispositions_seen ?? 0 : 0)`). A run installed before the count existed, over a graph that already had dispositions, gets no decided-advisories section, and nothing tells the operator or the reviewers.",
+      "reason": "Reviewers of such a run are not told that points were decided or why, so they can re-raise them under new ids, which is the loom#319 symptom this section exists to prevent. The behavior is documented in the function's comment and applies only to runs that were already in flight across the upgrade. A one-line note in the packet or in status for that case would make the gap visible.",
+      "id": "silent-failure-hunter-2",
+      "agent": "silent-failure-hunter"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/wave-review-issuance.ts",
+      "line": 289,
+      "claim": "The shell stamping of dispositions_seen at Review Run installation, its preservation in wave-review-carry.ts, and the findings.ts validation rule (positive safe integer, current reviews only) have no test, so the freeze guarantee behind decided-advisories packets is unpinned.",
+      "reason": "engine/tests/core/decided-advisories-section.test.ts only exercises packetDispositions over a hand-built review_run. Nothing asserts that issuance records the record count, that a carried run keeps it, or that a malformed value (0, negative, non-integer, or on a non-current run) is refused. If the stamp is dropped or the carry omits it, every packet silently falls back to rendering zero records, or all records. A decision recorded mid-collection would then change an already-issued packet and its Subject Digest context. Proposed tests: (1) issuance with N standing records installs a run with dispositions_seen === N, and none when N is 0; (2) a carried run keeps its dispositions_seen; (3) a state-file parse test refusing dispositions_seen of 0 and -1, a float, and a value on a legacy run.",
+      "id": "pr-test-analyzer-1",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/wave-review-authority.ts",
+      "line": 1541,
+      "claim": "Wiring of the decided-advisories section into reviewer packets is untested: no test builds a Task reviewer packet and asserts the section is present when a decision concerns the Task, and absent (packet bytes unchanged) when none does.",
+      "reason": "Section rendering is covered in decided-advisories-section.test.ts, but the integration point (renderDecidedAdvisories result encoded into fixedContext, null for a non-Task subject) is not. The \"a packet with none keeps its bytes\" claim could regress and perturb packet identity for every existing review. Proposed test: build the packet for a Task with a standing dismissal and assert a byte section labelled decided-advisories carrying the reason, then for an undecided Task and a null-task subject assert no such section and byte-identical output to the prior fixture.",
+      "id": "pr-test-analyzer-2",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/wave-status-facts.ts",
+      "line": 199,
+      "claim": "deriveWaveFindingCounts, which makes the Wave Gate pause count and status findingCounts.advisory include routed deferrals and spec-check HIGH lines, has no direct or integration test adding those advisory kinds.",
+      "reason": "The only existing assertions on findingCounts (engine/tests/core/wave-gate.test.ts lines 1022 and 1653) use Task advisories only. If the count regressed to the Task-only derivation, a Wave whose only advisory is a spec-check HIGH or an inbound deferral would skip the await-advisory-decision pause and complete without the operator deciding it. That is exactly the loom#330 A6 gap this change closes. Proposed test: a graph with zero Task advisories, one HIGH line in the captured spec_check for the Wave and one inbound deferral, asserting deriveWaveFindingCounts(...).advisory === 2 and that status facts agree. Add a second case where an earlier Wave's spec_check is ignored.",
+      "id": "pr-test-analyzer-3",
+      "agent": "pr-test-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition.ts",
+      "line": 415,
+      "claim": "A legacy advisory claim (`<task>:legacy-advisory-<n>`) can be recorded as deferred to a Task, but `deferredSubject` only looks in `source.findings`, so the deferral is never routed to its target.",
+      "reason": "`resolveTarget` accepts a pending later-Wave Task for any advisory, and `waveAdvisories` includes legacy claims in the decision request, so that record is accepted and closes the source Wave's approval. `inboundDeferrals` then drops it because `deferredSubject` returns null. The target Task's brief, its reviewers and the target Wave's gate never see it, and `leftoverDeferrals` skips it because its target is a Task. `withdraw-task` still treats it as targeting the Task. The record states a routing the engine will not perform. Either route legacy claims (add a `legacy-claim` variant to `DeferredSubject`) or have `recordAdvisoryDispositions` refuse a Task target for a legacy claim. Only Tasks that predate stored Findings can reach it.",
+      "id": "type-design-analyzer-1",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition.ts",
+      "line": 361,
+      "claim": "`WaveAdvisory` does not correlate `ref` with `subject`: `ref` is any `AdvisoryRef`, while `subject` is a separate union of five kinds, and `spec-check-high` appears in both `DeferredSubject` and `WaveAdvisory.subject`.",
+      "reason": "The type allows a finding `ref` paired with a spec-check subject, or the reverse. Code compensates with runtime guards (`governingDisposition` checks `subject.kind` and `ref.kind`; `anchoringTaskId` and `advisoryArtifactBody` re-derive the Task from `ref`). A discriminated union such as `OwnAdvisory | InboundAdvisory | SpecCheckAdvisory`, each carrying its matching `ref`, would make those guards unnecessary and keep the constructors in step. The restructuring is optional; nothing is broken today.",
+      "id": "type-design-analyzer-2",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/security-coverage.ts",
+      "line": 294,
+      "claim": "The `deferred` unit variant makes `deferral_cause` optional, so a deferred unit with no cause is a representable state.",
+      "reason": "The optionality exists for ledgers written before causes were typed, and the code compensates with `unattributedDeferrals`, a null `incompleteReason` and a refusing `publish`. A separate legacy variant, or parsing old units into an explicit `uncaused` shape at the load boundary, would keep new code from ever building an uncaused deferral. The `asDeferred` constructor already always sets the cause, so the exposure is limited to the parse path.",
+      "id": "type-design-analyzer-3",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/findings-shape.ts",
+      "line": 290,
+      "claim": "`dispositions_seen` is a bare `number` that is an index into the append-only `advisory_dispositions` list; the absent-versus-positive convention is enforced only by the validator and by the readers `packetDispositions`, `wave-review-carry.ts` and `wave-review-issuance.ts`.",
+      "reason": "A branded `DispositionCount` (or a non-empty-only `number | undefined` helper) would stop callers from writing 0 or a count larger than the list, which `packetDispositions` silently clamps via `slice`. The invariant now lives in `findings.ts` validation and in how callers skip a zero count. This is a small hardening.",
+      "id": "type-design-analyzer-4",
+      "agent": "type-design-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "docs/feature-guard-map.md",
+      "line": 715,
+      "claim": "The ADR-0090 bullet kept just above the new ADR-0131 bullet still says approval is refused only while an advisory 'has no standing disposition'. That contradicts the new bullet beneath it, and it describes a rule ADR-0131 replaced.",
+      "reason": "Under ADR-0131 a standing `fixed` record or a version 1 deferral does not close an advisory. Only `openAdvisories` decides closure. A reader who stops at the first bullet will conclude that any record, including `fixed`, lets approval through. Reword the sentence to 'approval is refused while any advisory has no closing decision (see the ADR-0131 bullet)', or drop the 'no standing disposition' clause. The same applies to the neighbouring 'while its anchor equals the anchor of the bytes now reviewed' clause, which is now the line anchor.",
+      "id": "comment-analyzer-1",
+      "agent": "comment-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/orchestration-completion.ts",
+      "line": 117,
+      "claim": "The `leftoverDeferrals` doc says it returns deferrals 'while the advisory is still active'. `leftoverClaim` never checks that for a spec-check HIGH. It always returns the claim, so a HIGH deferred `after-run` is exported even though no Task Finding backs it.",
+      "reason": "Say that the active check applies only to Finding advisories, for example 'a Finding is exported while it is still active; a spec-check HIGH always is'. The current text promises a filter the code does not apply to HIGH deferrals.",
+      "id": "comment-analyzer-2",
+      "agent": "comment-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/orchestration-completion.ts",
+      "line": 106,
+      "claim": "The `leftoverClaim` doc reads 'null when no reviewer will ever see it again because it was resolved'. It is muddled and partly wrong. The function returns null when the source Finding is gone from the Task's active Findings (or is an unresolvable legacy claim). 'No reviewer will see it again' is not the criterion, and not seeing it does not mean it was resolved.",
+      "reason": "Rewrite as 'The claim a standing deferral still names, or null when its source Finding is no longer active on the Task (resolved), so nothing is left to export.' That states the real condition and removes the confusing causal clause.",
+      "id": "comment-analyzer-3",
+      "agent": "comment-analyzer"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition.ts",
+      "line": 569,
+      "claim": "advisory-disposition.ts is now about 650 lines and holds five jobs behind one wide export surface: wire parsers, identity, the advisory derivation (waveAdvisories, inboundDeferrals), the closure rule (openAdvisories) and the anchor digest and region logic (taskMaterial, linesMaterial, dispositionAnchor, anchorHolds, stillSuppressed).",
+      "reason": "Deepening opportunity (locality). The anchor logic is byte and digest math with no dependency on Wave or Task derivation, and it needs its own property tests (window shift, edit elsewhere, absent file). Moving the anchor functions into a disposition-anchor module and the wire parsers into the record parser module would leave a small derivation and closure core. The AnchorDigest mint stays inside the anchor module. Behaviour is unchanged and the test surface narrows to one seam per concern.",
+      "id": "architecture-tech-lead-1",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition.ts",
+      "line": 425,
+      "claim": "The WaveAdvisory subject union (finding, legacy-claim, inbound, spec-check-high) is re-matched in at least six places to extract the same facts of file, line and claim: advisoryArtifactBody (wave-gate-preparation.ts:156), anchoredFinding (advisory-disposition-record.ts:141), ownClaim (decided-advisories-section.ts:56), taskAdvisoryObligations (advisory-disposition.ts:653), leftoverClaim (orchestration-completion.ts:107) and deferredSubject.",
+      "reason": "Deepening opportunity (leverage). Adding one subject variant means touching every match. One projection in the core, for example advisoryFacts(subject) returning {file, line, claim, sourceTaskId | null}, would let each consumer read the facts instead of re-deriving them. leftoverClaim also rebuilds a ref from a version 1 record by hand, a second copy of the mapping inside dispositionIdentity. Callers would stay thin and the extraction would have one test.",
+      "id": "architecture-tech-lead-2",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/decided-advisories-section.ts",
+      "line": 51,
+      "claim": "decided-advisories-section.ts is a Review-packet renderer, but implementation-brief.ts (line 29) and orchestration-completion.ts (line 14) import advisoryPlace and routedDeferralLine from it. The brief and the completion export now depend on the reviewer-packet module for shared presentation helpers.",
+      "reason": "Deepening opportunity (dependency direction). By the deletion test, the helpers advisoryPlace, routedDeferralLine and decisionLabel earn their keep across three callers, but their home is the wrong module. Moving them into a small advisory-rendering module next to advisory-disposition.ts would make the packet section, the brief and the completion export siblings. It would also keep a change to the packet section from rippling into the brief or completion code.",
+      "id": "architecture-tech-lead-3",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition.ts",
+      "line": 507,
+      "claim": "Closure (openReason) and suppression (issuedPriorFindings via stillSuppressed) apply different rules to one decision. A version 2 deferral or dismissal closes approval unconditionally, while the same record stops suppressing reissue once its anchor no longer holds. A Finding can therefore be reissued to reviewers and still count as decided at the gate.",
+      "reason": "Deepening opportunity (locality of the decided-or-not invariant). ADR-0131 does not state whether a lapsed anchor should reopen the advisory. Pre-existing ADR-0090 behaviour is the same, so this is not a regression. One governing predicate, for example decisionStands(record, finding, artifacts), would keep closure and suppression from drifting. The cost is that openAdvisories would then need the observed artifacts, so the shell would have to supply them. If the divergence is deliberate, record it in ADR-0131.",
+      "id": "architecture-tech-lead-4",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/state-manager.ts",
+      "line": 410,
+      "claim": "archiveAndRemove publishes each companion file before the graph archive. If the archive publish then fails (for example the exclusive link collides), the deferred_advisories file is left behind with no archive and the live graph still present. A retry stamps a different leaf and writes a second companion.",
+      "reason": "Orchestration ordering in the imperative shell. Publishing the archive first, then the companions, then removing the live graph keeps the comment's guarantee that a failure leaves both graphs. It would also never leave an orphaned export that points at an archive that does not exist. A related simplification: the decide callback already returns CompletionArchive, so companion leaf derivation could be one pure function in orchestration-completion.ts rather than a string replace on the archive leaf.",
+      "id": "architecture-tech-lead-5",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/security-coverage.ts",
+      "line": 1231,
+      "claim": "runStatusOf can return {runStatus:'incomplete', incompleteReason:null}, a state the SecurityRunMetadata contract forbids (security-audit-contract.ts:483). The invariant is enforced only by the caller-side guard unattributedRefusal in runPublish. status, and any future caller that builds metadata from runStatusOf, can still produce the illegal pair.",
+      "reason": "Illegal state representable in the type, with the invariant held in one caller. Returning a union such as complete | in_progress | incomplete{reason} | incomplete-unattributed{units} would move the publish refusal to the type. publish would then handle one variant and status would render the others. This is advisory because publish does refuse today and the metadata parser still rejects the pair at write.",
+      "id": "architecture-tech-lead-6",
+      "agent": "architecture-tech-lead"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/handlers/helpers/security-audit.ts",
+      "line": 960,
+      "claim": "The `runPublish` signature was split mid-parameter-list with the first parameter unindented: `async function runPublish(\\nstore: Store, args: ...)`.",
+      "reason": "Formatting noise left by the edit; restoring the single-line signature `async function runPublish(store: Store, args: readonly string[]): Promise<DomainResult<string, string>> {` makes the diff of this function empty and removes the visual oddity. No behavior change.",
+      "id": "code-simplifier-1",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/spec-check.ts",
+      "line": 447,
+      "claim": "The typed-CRITICAL check tests `floorAuthority.requirementIds === undefined` and then, inside the false branch, still writes `floorAuthority.requirementIds ?? []`.",
+      "reason": "The `?? []` is unreachable and only exists because TS does not narrow the property across the closure. Bind `const ids = floorAuthority.requirementIds;` first, then `ids === undefined ? [] : remaining.filter((line) => !namesRequirement(line, ids))`. Same behavior, one fewer dead fallback and no doubt about the undefined case.",
+      "id": "code-simplifier-2",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/security-coverage.ts",
+      "line": 1235,
+      "claim": "`runStatusOf` computes `deferralCauseOf` for every unit twice (once inside `unattributedDeferrals`, once in `ledger.map(deferralCauseOf).find(...)`) and ends with an unreachable `first ?? null`.",
+      "reason": "After the `unattributedDeferrals(...).length > 0` early return, an incomplete ledger always holds a deferred unit with a cause, so `first` is never null; the `?? null` is there only to satisfy the type. Resolve causes once (e.g. `const causes = ledger.map(deferralCauseOf)`; an early return if any deferred unit maps to null; then take the first non-null) so the 'no unattributed deferral' fact is established by the same pass that picks the reason, and the dead fallback goes.",
+      "id": "code-simplifier-3",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/wave-status-facts.ts",
+      "line": 203,
+      "claim": "`deriveWaveFindingCounts` re-spells the Wave's Task set as `graph.tasks.filter((task) => task.wave === wave)` although `advisoryDecisionTasks(graph, wave)` is documented as the one derivation of exactly that set and `waveAdvisories` (called on the next line) already goes through it.",
+      "reason": "Reuse before rewrite: calling `advisoryDecisionTasks` keeps the counts and the advisory list tied to the same Task set by construction, and the doc comment's claim that the gate pauses on exactly the advisories the request issues no longer depends on two filters staying equal. Needs only a one-line import from the module already imported here.",
+      "id": "code-simplifier-4",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/wave-review-issuance.ts",
+      "line": 289,
+      "claim": "`(locked.advisory_dispositions ?? []).length` is evaluated twice in one spread expression: once for the zero test and once for the value.",
+      "reason": "Bind it once (`const dispositionsSeen = (locked.advisory_dispositions ?? []).length;` then `...(dispositionsSeen === 0 ? {} : { dispositions_seen: dispositionsSeen })`). Removes the repeated null-coalesce and makes it obvious the stored count is the one tested. Behavior identical.",
+      "id": "code-simplifier-5",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition-record.ts",
+      "line": 106,
+      "claim": "`anchoringTaskId` (ref-based) and `anchoredFinding` (subject-based) are two parallel decisions about the same question, 'does this advisory anchor to a Task's bytes, and to which Finding'; `anchorOf` then has to null-check both (`finding === null || taskId === null`).",
+      "reason": "The two nullable answers always agree except for the legacy-claim arm, where `anchoredFinding` synthesizes `{file:null,line:null}`. A single helper returning `{ taskId, finding } | null` from one match on `advisory.subject` (inbound spec-check and spec-check-high giving null) removes one function, one null-check and the possibility of the two disagreeing. All callers (`dispositionWorkspaceTasks`, `anchorOf`) are inside this file, so it is a pure distill move.",
+      "id": "code-simplifier-6",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/core/advisory-disposition.ts",
+      "line": 380,
+      "claim": "A spec-check HIGH claim is stored twice on the same advisory: in `ref.claim` and again in `subject.claim` (`specCheckHighAdvisories`, `deferredSubject`/`DeferredSubject`, `advisoryArtifactBody` reads the subject copy).",
+      "reason": "The identity is already a function of the claim, and every consumer could read it from `ref`. Dropping the duplicate `subject` payload for the spec-check arms would shrink the state space (two fields that must agree become one). Because `WaveAdvisory`, `InboundDeferral` and `DeferredSubject` are exported and read from several modules (decided-advisories-section, wave-gate-preparation, implementation-brief), this changes a shared type: treat it as a candidate for a `deepen` session, not a distill move.",
+      "id": "code-simplifier-7",
+      "agent": "code-simplifier"
+    },
+    {
+      "protocolVersion": 2,
+      "severity": "advisory",
+      "file": "engine/src/handlers/helpers/programs/wave-advisory-decision.ts",
+      "line": 22,
+      "claim": "`waveAdvisoryDecisionRequestId` types its graph parameter as `Parameters<typeof deriveWaveAdvisoryDecisionRequest>[1]`.",
+      "reason": "An indirect type-level lookup hides the real contract (`Pick<TaskGraph, \"tasks\" | \"advisory_dispositions\" | \"spec_check\">`). Exporting a named alias from wave-gate-preparation (or importing `TaskGraph` and repeating the Pick) lets the reader see what the function needs without resolving a `Parameters<>` expression. Only callers in this slice use it.",
+      "id": "code-simplifier-8",
+      "agent": "code-simplifier"
+    }
+  ],
+  "refuted_critical_findings": [],
+  "panel": null
+}
