@@ -109,7 +109,13 @@ Use only these agents; validation rejects any other name. Never assign `distill-
     - Only when the change provably leaves every pinning test green (a comment, a rename the test does not see), waive each pair in the task's `pinning_waivers`: `{"path": "<the declared file>", "test": "<the pinning test>", "reason": "<why the test stays green>"}`. Emit `pinning_waivers: []` when the task waives none.
 
     Admission (when you stop, and again at population) scans the repository and refuses a declared file whose pinning tests are all out of scope, naming them, and refuses a waiver for a file that does not exist, a test that does not reference the file, or a pair already in scope.
-15. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
+15. **A removed symbol travels with its callers.** When a task deletes or renames a symbol other files use (a function, type, constant, class or other export), declare it in the task's `removed_symbols`: `{"symbol": "<the name callers spell; for a rename, the old name>", "path": "<the declared file that defines it>", "waivers": []}`. Emit `removed_symbols: []` when the task removes or renames nothing.
+    - Grep the repository for the symbol as a whole word, in the files of the defining file's language family: TypeScript, JavaScript and their component files (`.vue`, `.svelte`) are one family; Java, Kotlin, Scala and Groovy are one; any other file's family is its extension. A document never counts.
+    - Put every file that spells it in the same task's `file_list`, or in the `file_list` of a task it depends on, directly or transitively. A later task cannot hold a caller: the removing task's own build and tests would break against a file it cannot change.
+    - Only for a file the change cannot break (its own local or member happens to share the name), waive it in that entry's `waivers`: `{"path": "<the file>", "reason": "<why it stays correct>"}`.
+
+    Admission (when you stop, and again at population) reads the repository and refuses a removal whose callers are out of scope, naming them; a defining file that does not exist or does not spell the symbol; and a waiver for a file that does not spell it or is already in scope.
+16. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
 
 ---
 
@@ -145,7 +151,8 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
       "file_list": ["src/models/User.ts", "src/models/User.test.ts"],
       "judged_paths": [],
       "plan_obligations": [],
-      "pinning_waivers": []
+      "pinning_waivers": [],
+      "removed_symbols": []
     }
   ]
 }
@@ -177,5 +184,6 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
 | `judged_paths` | yes | string[] | Paths whose behavior this task's tests judge but another task writes, in this Wave or a later one (rule 13; can be empty `[]`) |
 | `plan_obligations` | yes | object[] | The plan obligations this task answers: `{"kind":"decision","id":"AD-N"}` (rule 6), `{"kind":"pipeline-codegen"}` or `{"kind":"pipeline-node","node":"…"}` (rule 8); can be empty `[]` |
 | `pinning_waivers` | yes | object[] | `{"path","test","reason"}` pairs waiving a pinning test of a declared file (rule 14); can be empty `[]` |
+| `removed_symbols` | yes | object[] | `{"symbol","path","waivers"}`: a symbol this task deletes or renames (the old name), the declared file defining it, and `{"path","reason"}` waivers for files it cannot break (rule 15); can be empty `[]` |
 
-No other field is admitted on a task (rule 15).
+No other field is admitted on a task (rule 16).

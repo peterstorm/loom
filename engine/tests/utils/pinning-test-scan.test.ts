@@ -6,9 +6,10 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isWalkSkippedDirectory, scanPinningTests, WALK_SKIPPED_DIRECTORIES } from "../../src/utils/pinning-test-scan";
+import { scanPinningTests } from "../../src/utils/pinning-test-scan";
+import { isWalkSkippedDirectory, WALK_SKIPPED_DIRECTORIES } from "../../src/utils/repository-files";
 import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
@@ -59,6 +60,21 @@ describe("scanPinningTests", () => {
   it("observes nothing and reads nothing when no file is declared", () => {
     expect(scanPinningTests("/nonexistent-root", [], DEFAULT_TEST_FILE_SUFFIXES))
       .toEqual({ ok: true, value: { pinningTests: new Map(), presentPaths: new Set() } });
+  });
+
+  it("reads a test Git lists but the working tree no longer holds as pinning nothing, without failing the scan", () => {
+    const root = tree({ ...FILES, "scripts/gone.test.ts": "readFileSync(\"scripts/verify.sh\");\n" }, true);
+    writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+    execFileSync("git", ["add", "scripts"], { cwd: root });
+    unlinkSync(join(root, "scripts/gone.test.ts"));
+
+    expect(scanPinningTests(root, ["scripts/verify.sh"], DEFAULT_TEST_FILE_SUFFIXES)).toEqual({
+      ok: true,
+      value: {
+        pinningTests: new Map([["scripts/verify.sh", ["scripts/__tests__/verify-shell.test.ts"]]]),
+        presentPaths: new Set(["scripts/verify.sh"]),
+      },
+    });
   });
 
   it("refuses a test file too large to read, never treating it as pinning nothing", () => {

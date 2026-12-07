@@ -21,7 +21,7 @@
 
 import { match } from "ts-pattern";
 import { isTestFileBySuffixes } from "./test-file-classification";
-import { isRecord } from "./plain-record";
+import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
 import { parseReviewPath } from "./review-path";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
@@ -58,7 +58,7 @@ export function parsePinningWaivers(
       errors.push(`${at} must be an object {path, test, reason}, got ${JSON.stringify(entry)}`);
       continue;
     }
-    const surplus = Object.keys(entry).find((key) => !(WAIVER_KEYS as readonly string[]).includes(key));
+    const surplus = surplusKeyOf(entry, WAIVER_KEYS);
     if (surplus !== undefined) {
       errors.push(`${at} carries exactly path, test and reason; found '${surplus}'`);
       continue;
@@ -72,11 +72,9 @@ export function parsePinningWaivers(
         ? [`${at}.path '${path.value}' is not in this Task's file_list; a waiver answers only a file the Task declares`]
         : []),
       ...(test.ok && !isTestFileBySuffixes(test.value, testFileSuffixes) ? [`${at}.test '${test.value}' is not a test file`] : []),
-      ...(typeof entry.reason !== "string" || entry.reason.trim() === "" || entry.reason.trim() !== entry.reason
-        ? [`${at}.reason must be a non-empty trimmed sentence saying why the test stays green`]
-        : []),
+      ...(isTrimmedText(entry.reason) ? [] : [`${at}.reason must be a non-empty trimmed sentence saying why the test stays green`]),
     ];
-    if (entryErrors.length > 0 || !path.ok || !test.ok || typeof entry.reason !== "string") {
+    if (entryErrors.length > 0 || !path.ok || !test.ok || !isTrimmedText(entry.reason)) {
       errors.push(...entryErrors);
       continue;
     }

@@ -146,6 +146,31 @@ describe("admitDecomposition", () => {
     expect(admission.kind).toBe("admitted");
   });
 
+  it("refuses a rename whose callers are in no Task's scope, and admits it once they are (#346)", () => {
+    const { plan, authority } = repository(MODEL_FREE, {
+      "src/t1.ts": "export function hysteresis(): number { return 3; }\n",
+      "src/router.ts": "import { hysteresis } from \"./t1\";\nexport const route = hysteresis;\n",
+      "docs/notes.md": "hysteresis stays until the cutover\n",
+    });
+    const renaming = { depends_on: [], removed_symbols: [{ symbol: "hysteresis", path: "src/t1.ts", waivers: [] }] };
+
+    expect(admit(singleTaskPayload(plan, renaming), authority)).toEqual({
+      kind: "refused",
+      defects: [expect.stringMatching(/^Task T1 removes 'hysteresis' from 'src\/t1\.ts', but src\/router\.ts spells it and is in no file_list/u)],
+    });
+    expect(admit(singleTaskPayload(plan, { ...renaming, file_list: ["src/t1.ts", "src/router.ts"] }), authority).kind).toBe("admitted");
+  });
+
+  it("reads no source file for a roster that removes no symbol", () => {
+    const { plan, authority } = repository(MODEL_FREE, { "src/generated.ts": "x".repeat(4 * 1024 * 1024 + 1) });
+    expect(admit(singleTaskPayload(plan), authority).kind).toBe("admitted");
+    const removing = { depends_on: [], removed_symbols: [{ symbol: "hysteresis", path: "src/t1.ts", waivers: [] }] };
+    expect(admit(singleTaskPayload(plan, removing), authority)).toEqual({
+      kind: "unavailable",
+      cause: "symbol-removal scan failed: file src/generated.ts is larger than 4194304 bytes and cannot be scanned",
+    });
+  });
+
   it("reports a repository it cannot scan as unavailable", () => {
     const { plan, authority } = repository(MODEL_FREE, { "tests/huge.test.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority)).toEqual({

@@ -1,7 +1,8 @@
 # ADR-0129: A decomposition is admitted only when every obligation is answered
 
 ## Status
-Accepted (2026-12-06). Applies ADR-0128's rule to decomposition; closes loom#328 and loom#300.
+Accepted (2026-12-06). Applies ADR-0128's rule to decomposition; closes loom#328 and loom#300. Amended by
+[ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md): a fourteenth Task field, `removed_symbols`.
 
 ## Context
 The decompose agent's task graph is the engine's most consequential LLM answer: every later Task, Wave and gate

@@ -12,8 +12,8 @@
  * A Task is admitted only when it answers every field (ADR-0129, loom#328):
  *
  * - **Nothing is defaulted.** An omitted `depends_on`, `plan_context`,
- *   `judged_paths`, `plan_obligations` or `pinning_waivers` is refused; an
- *   explicit `[]` (or `""`) is the answer "none".
+ *   `judged_paths`, `plan_obligations`, `pinning_waivers` or `removed_symbols`
+ *   is refused; an explicit `[]` (or `""`) is the answer "none".
  * - **Nothing is dropped.** A key outside the field set is refused by name, so
  *   a misspelled dependency list is never read as an omitted one, and a
  *   payload that pre-stamps execution state (`status`, `test_result`) is
@@ -39,6 +39,7 @@ import { parsePinningWaivers, type PinningWaiver } from "./pinning-tests";
 import { isRecord } from "./plain-record";
 import { DOC_SUFFIXES, reviewedFileClass } from "./review-change";
 import { parseReviewPath } from "./review-path";
+import { parseSymbolRemovals, type SymbolRemoval } from "./symbol-removals";
 import type { AuthoredTask } from "./task-graph-population";
 import { parseTaskId } from "./task-id";
 import {
@@ -106,6 +107,7 @@ export const DECOMPOSE_TASK_FIELDS = Object.freeze([
   "judged_paths",
   "plan_obligations",
   "pinning_waivers",
+  "removed_symbols",
 ] as const);
 
 /** A decompose payload whose top-level shape is admitted; its field values are still unread. */
@@ -114,7 +116,8 @@ export type DecomposeEnvelope = Readonly<Record<string, unknown>> & Readonly<{ t
 /**
  * One admitted decompose Task: the authored Task population installs, with
  * every field answered, plus the decompose-time answers population checks but
- * does not persist (judged paths, plan obligations, pinning waivers).
+ * does not persist (judged paths, plan obligations, pinning waivers, symbol
+ * removals).
  */
 export type DecomposeTask = AuthoredTask & Readonly<{
   depends_on: readonly string[];
@@ -124,6 +127,7 @@ export type DecomposeTask = AuthoredTask & Readonly<{
   judged_paths: readonly string[];
   plan_obligations: readonly PlanObligationRef[];
   pinning_waivers: readonly PinningWaiver[];
+  removed_symbols: readonly SymbolRemoval[];
 }>;
 
 /** The typed decompose input: what TaskGraph Population reads of an admitted payload. */
@@ -357,6 +361,7 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
     judged_paths: parseJudgedPaths(raw.judged_paths, taskId),
     plan_obligations: planObligations,
     pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, fileList.ok ? fileList.value : [], context.testFileSuffixes),
+    removed_symbols: parseSymbolRemovals(raw.removed_symbols, label, fileList.ok ? fileList.value : []),
   }, { before: unknownFields, after: [...roleErrors, ...classErrors] });
   if (!fields.ok) return fields;
   return parsed(Object.freeze({ ...fields.value, verification_policy: serializeVerificationPolicy(fields.value.verification_policy) }));
