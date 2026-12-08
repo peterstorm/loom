@@ -96,7 +96,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0079](ADR-0079-a-word-that-lives-outside-the-source-is-listed-as-an-external-name.md) | A word that lives outside the source is listed as an external name | Accepted (2026-11-16) | amends ADR-0074 |
 | [ADR-0080](ADR-0080-a-failure-in-another-in-flight-tasks-test-file-is-that-tasks-to-fix.md) | A failure in another in-flight Task's test file is that Task's to fix | Accepted (2026-11-17) | — |
 | [ADR-0081](ADR-0081-the-active-wave-plan-is-edited-by-audited-operations.md) | The active Wave's plan is edited by audited operations | Accepted (2026-11-17) | — |
-| [ADR-0082](ADR-0082-a-package-manifest-and-its-lockfile-belong-to-one-task.md) | A package manifest and its lockfile belong to one Task | Accepted (2026-11-17) | — |
+| [ADR-0082](ADR-0082-a-package-manifest-and-its-lockfile-belong-to-one-task.md) | A package manifest and its lockfile belong to one Task | Accepted (2026-11-17) | amended by ADR-0137 |
 | [ADR-0083](ADR-0083-a-run-records-its-friction-and-a-retro-reads-it-first.md) | A run records its friction, and a retro reads it first | Accepted (2026-11-17) | — |
 | [ADR-0084](ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md) | Wave reviewer payloads carry no packet identity; the issued subject binds it | Accepted (2026-11-17) | partly supersedes ADR-0009; restart reissue bullet superseded by ADR-0089; prior roster bullet amended by ADR-0110 |
 | [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | amended by ADR-0127 |
@@ -117,7 +117,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0101](ADR-0101-the-stale-sweep-keeps-a-session-while-its-bound-run-is-open.md) | The stale sweep keeps a session while its bound run is open | Accepted (2026-11-22) | — |
 | [ADR-0102](ADR-0102-owner-verification-reads-java-through-one-lazy-grammar-seam.md) | Owner verification reads Java through one lazy grammar seam | Accepted (2026-11-23) | extends ADR-0036 and ADR-0071 to Java; leaves ADR-0054 as it is |
 | [ADR-0103](ADR-0103-a-junit-suite-is-counted-from-its-testcases.md) | A JUnit suite is counted from its testcases | Accepted (2026-11-26) | amends ADR-0100 |
-| [ADR-0104](ADR-0104-a-contract-writer-may-hold-frozen-bytes.md) | A contract writer may hold frozen bytes | Accepted (2026-11-26) | amends ADR-0052 |
+| [ADR-0104](ADR-0104-a-contract-writer-may-hold-frozen-bytes.md) | A contract writer may hold frozen bytes | Accepted (2026-11-26) | amends ADR-0052; amended by ADR-0137 |
 | [ADR-0105](ADR-0105-an-export-binding-is-amended-in-place-by-an-audited-plan-edit.md) | An Export Binding is amended in place by an audited plan edit | Accepted (2026-11-28) | amends ADR-0051 |
 | [ADR-0106](ADR-0106-a-tests-only-reopening-under-a-waived-regression-owes-a-passing-run-of-its-test-files.md) | A tests-only reopening under a waived regression owes a passing run of its test files | Accepted (2026-11-29) | amends ADR-0093 |
 | [ADR-0107](ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md) | Phase Artifacts are stored project-relative, and relocated by an audited edit | Accepted (2026-11-29) | — |
@@ -149,3 +149,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md) | A Task that removes a symbol holds its callers | Accepted (2026-12-07) | closes loom#346; amends ADR-0129 |
 | [ADR-0134](ADR-0134-a-task-declares-the-files-it-deletes.md) | A Task declares the files it deletes | Accepted (2026-12-07) | closes loom#340; amends ADR-0129 and ADR-0130 |
 | [ADR-0136](ADR-0136-a-frozen-java-type-is-shadowed-only-at-its-own-place.md) | A frozen Java type is shadowed only at its own place | Accepted (2026-12-08) | closes loom#341; amends ADR-0058 |
+| [ADR-0137](ADR-0137-a-coupled-file-set-owes-one-change-not-one-per-member.md) | A coupled file set owes one change, not one per member | Accepted (2026-12-08) | amends ADR-0082, ADR-0104 |

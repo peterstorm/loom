@@ -3,6 +3,10 @@
 ## Status
 Accepted (2026-11-17). Implements loom#199, Cause 3.
 
+Amended by [ADR-0137](ADR-0137-a-coupled-file-set-owes-one-change-not-one-per-member.md) (2026-12-08): the set owes one change, not one per member. A Task's Proof satisfies
+an unchanged member when another member of the same set that the Task declares changed, so a Task that only
+edits `package.json` scripts does not fail on its byte-identical lockfile.
+
 ## Context
 Every file in a TaskGraph has one owner per Wave, and nothing related files that must change together. In a
 live run, `package.json` belonged to T12 (Wave 5, open) and `bun.lock` to T28 (the same Wave). The lockfile had
