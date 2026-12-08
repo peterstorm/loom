@@ -48,6 +48,7 @@ import type {
   ReadJavaImplementationSurfaceFn,
   ReadJavaTypesSurfaceFn,
   SurfaceProblem,
+  TypePath,
 } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -999,17 +1000,27 @@ const readSource = (text: string): Read<CompilationUnit> => {
 // Declaration queries (pure)
 // ---------------------------------------------------------------------------
 
+/** A declaration with the simple names of the types it is declared in, outermost first. */
+type Placed = Readonly<{ declaration: TypeDeclaration; enclosing: readonly string[] }>;
+
+/** `declaration` and every type it declares, at any depth, each with its enclosing names below `enclosing`. */
+const placedIn = (declaration: TypeDeclaration, enclosing: readonly string[], withLocals: boolean): readonly Placed[] => {
+  const inside = [...enclosing, declaration.name];
+  return [
+    { declaration, enclosing },
+    ...declaration.members.flatMap((member) =>
+      match(member)
+        .with({ kind: "member-type" }, ({ declaration: nested }) => placedIn(nested, inside, withLocals))
+        .with({ kind: "local-types" }, ({ declarations }) => (withLocals ? declarations.flatMap((local) => placedIn(local, inside, withLocals)) : []))
+        .with({ kind: "method" }, { kind: "field" }, () => [])
+        .exhaustive(),
+    ),
+  ];
+};
+
 /** `declaration` and every type nested in it, pre-order; local types too when asked. */
-const declarationsIn = (declaration: TypeDeclaration, withLocals: boolean): readonly TypeDeclaration[] => [
-  declaration,
-  ...declaration.members.flatMap((member) =>
-    match(member)
-      .with({ kind: "member-type" }, ({ declaration: nested }) => declarationsIn(nested, withLocals))
-      .with({ kind: "local-types" }, ({ declarations }) => (withLocals ? declarations.flatMap((local) => declarationsIn(local, withLocals)) : []))
-      .with({ kind: "method" }, { kind: "field" }, () => [])
-      .exhaustive(),
-  ),
-];
+const declarationsIn = (declaration: TypeDeclaration, withLocals: boolean): readonly TypeDeclaration[] =>
+  placedIn(declaration, [], withLocals).map((placed) => placed.declaration);
 
 const memberTypes = (declaration: TypeDeclaration): readonly TypeDeclaration[] =>
   declaration.members.flatMap((member) => (member.kind === "member-type" ? [member.declaration] : []));
@@ -1177,8 +1188,9 @@ const fieldsOf = (declaration: TypeDeclaration): readonly JavaField[] => {
       : [{ ...member.field, modifiers: [...member.field.modifiers, ...implicit.filter((modifier) => !member.field.modifiers.includes(modifier))] }]);
 };
 
-const localType = (declaration: TypeDeclaration, all: readonly TypeDeclaration[]): JavaLocalType => ({
+const localType = ({ declaration, enclosing }: Placed, all: readonly TypeDeclaration[]): JavaLocalType => ({
   name: declaration.name,
+  enclosing,
   kind: declaration.kind === "annotation" ? "interface" : declaration.kind,
   sealed: isSealed(declaration),
   permits: permittedNames(declaration, all),
@@ -1210,10 +1222,12 @@ export const readJavaTypesSurface: ReadJavaTypesSurfaceFn = (path, text) => {
     [...all].reverse().filter((declaration) => declaration.kind === "interface").map((declaration) => [declaration.name, declaration] as const),
   );
   const aliases: readonly DeclaredAlias[] = nested.map((declaration) => ({ name: declaration.name, shape: aliasShape(declaration, interfaces) }));
-  const adts = nested.flatMap((declaration) => declarationsIn(declaration, false)).flatMap((declaration) => frozenAdt(declaration, all));
+  const placed = nested.flatMap((declaration) => placedIn(declaration, [], false));
+  const adts = placed.flatMap(({ declaration }) => frozenAdt(declaration, all));
+  const nestedTypes = placed.map(({ declaration, enclosing }): TypePath => [...enclosing, declaration.name]);
   return {
     ok: true,
-    value: { language: "java", path, package: unit.value.package, holder: holder.value.name, aliases, adts },
+    value: { language: "java", path, package: unit.value.package, holder: holder.value.name, aliases, adts, nestedTypes },
   };
 };
 
@@ -1223,7 +1237,8 @@ export const readJavaTypesSurface: ReadJavaTypesSurfaceFn = (path, text) => {
 export const readJavaImplementationSurface: ReadJavaImplementationSurfaceFn = (path, text) => {
   const unit = readSource(text);
   if (!unit.ok) return unparseable(path, unit.error);
-  const all = unit.value.types.flatMap((declaration) => declarationsIn(declaration, true));
+  const placed = unit.value.types.flatMap((declaration) => placedIn(declaration, [], true));
+  const all = placed.map(({ declaration }) => declaration);
   const named = unit.value.types.find((declaration) => declaration.name === classNameOf(path));
   return {
     ok: true,
@@ -1233,7 +1248,7 @@ export const readJavaImplementationSurface: ReadJavaImplementationSurfaceFn = (p
       package: unit.value.package,
       imports: unit.value.imports,
       fields: named === undefined ? [] : fieldsOf(named),
-      localTypes: all.map((declaration) => localType(declaration, all)),
+      localTypes: placed.map((type) => localType(type, all)),
     },
   };
 };

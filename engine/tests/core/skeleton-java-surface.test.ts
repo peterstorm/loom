@@ -88,6 +88,7 @@ public interface OrderContract {
           { kind: "record", name: "Order" },
           { kind: "record", name: "Price" },
         ],
+        nestedTypes: [["PriceOrderFn"], ["ParseOrderFn"], ["Ledger"], ["MapFn"], ["Order"], ["Price"]],
       },
     });
   });
@@ -115,6 +116,7 @@ public final class OrderContract {
       holder: "OrderContract",
       aliases: [{ name: "PriceOrderFn", shape: fn(1) }],
       adts: [],
+      nestedTypes: [["PriceOrderFn"]],
     });
   });
 
@@ -410,7 +412,7 @@ describe("readJavaImplementationSurface", () => {
           { name: "priceOrder", modifiers: ["public", "static", "final"], typeToken: "PriceOrderFn", initializerStrings: ["unimplemented: priceOrder"] },
           { name: "parseOrder", modifiers: ["public", "static", "final"], typeToken: "ParseOrderFn", initializerStrings: ["unimplemented: parseOrder"] },
         ],
-        localTypes: [{ name: "Pricing", kind: "class", sealed: false, permits: [] }],
+        localTypes: [{ name: "Pricing", enclosing: [], kind: "class", sealed: false, permits: [] }],
       },
     });
   });
@@ -485,18 +487,18 @@ public final class Pricing {
 }
 `);
     expect(surface.localTypes).toEqual([
-      { name: "Pricing", kind: "class", sealed: false, permits: [] },
-      { name: "Outcome", kind: "interface", sealed: true, permits: ["Ok", "Bad"] },
-      { name: "Ok", kind: "record", sealed: false, permits: [] },
-      { name: "Bad", kind: "record", sealed: false, permits: [] },
-      { name: "Shape", kind: "interface", sealed: true, permits: ["Circle", "Polygon"] },
-      { name: "Circle", kind: "class", sealed: false, permits: [] },
-      { name: "Polygon", kind: "interface", sealed: false, permits: [] },
-      { name: "Mode", kind: "enum", sealed: false, permits: [] },
-      { name: "Line", kind: "record", sealed: false, permits: [] },
-      { name: "Inside", kind: "class", sealed: false, permits: [] },
-      { name: "Deep", kind: "interface", sealed: false, permits: [] },
-      { name: "Tag", kind: "interface", sealed: false, permits: [] },
+      { name: "Pricing", enclosing: [], kind: "class", sealed: false, permits: [] },
+      { name: "Outcome", enclosing: ["Pricing"], kind: "interface", sealed: true, permits: ["Ok", "Bad"] },
+      { name: "Ok", enclosing: ["Pricing"], kind: "record", sealed: false, permits: [] },
+      { name: "Bad", enclosing: ["Pricing"], kind: "record", sealed: false, permits: [] },
+      { name: "Shape", enclosing: ["Pricing"], kind: "interface", sealed: true, permits: ["Circle", "Polygon"] },
+      { name: "Circle", enclosing: ["Pricing"], kind: "class", sealed: false, permits: [] },
+      { name: "Polygon", enclosing: ["Pricing"], kind: "interface", sealed: false, permits: [] },
+      { name: "Mode", enclosing: ["Pricing"], kind: "enum", sealed: false, permits: [] },
+      { name: "Line", enclosing: ["Pricing"], kind: "record", sealed: false, permits: [] },
+      { name: "Inside", enclosing: ["Pricing"], kind: "class", sealed: false, permits: [] },
+      { name: "Deep", enclosing: ["Pricing"], kind: "interface", sealed: false, permits: [] },
+      { name: "Tag", enclosing: ["Pricing"], kind: "interface", sealed: false, permits: [] },
     ]);
   });
 
@@ -521,14 +523,14 @@ public final class Pricing {
 }
 `);
     expect(surface.localTypes).toEqual([
-      { name: "Pricing", kind: "class", sealed: false, permits: [] },
-      { name: "Outcome", kind: "interface", sealed: true, permits: ["Ok", "Bad"] },
-      { name: "Ok", kind: "record", sealed: false, permits: [] },
-      { name: "Bad", kind: "record", sealed: false, permits: [] },
-      { name: "Mode", kind: "enum", sealed: false, permits: [] },
-      { name: "Shape", kind: "interface", sealed: true, permits: ["Circle", "Polygon"] },
-      { name: "Circle", kind: "class", sealed: false, permits: [] },
-      { name: "Polygon", kind: "interface", sealed: false, permits: [] },
+      { name: "Pricing", enclosing: [], kind: "class", sealed: false, permits: [] },
+      { name: "Outcome", enclosing: ["Pricing"], kind: "interface", sealed: true, permits: ["Ok", "Bad"] },
+      { name: "Ok", enclosing: ["Pricing"], kind: "record", sealed: false, permits: [] },
+      { name: "Bad", enclosing: ["Pricing"], kind: "record", sealed: false, permits: [] },
+      { name: "Mode", enclosing: ["Pricing"], kind: "enum", sealed: false, permits: [] },
+      { name: "Shape", enclosing: ["Pricing", "Mode"], kind: "interface", sealed: true, permits: ["Circle", "Polygon"] },
+      { name: "Circle", enclosing: ["Pricing", "Mode"], kind: "class", sealed: false, permits: [] },
+      { name: "Polygon", enclosing: ["Pricing", "Mode"], kind: "interface", sealed: false, permits: [] },
     ]);
   });
 

@@ -387,13 +387,8 @@ describe("CT-2 frozen ADT conformance", () => {
   it("AS-036: a local Java sealed hierarchy re-listing the full set of frozen variants is refused, and the remedy names the frozen and the local hierarchy", () => {
     const conformance = judge({ [JAVA_GEOMETRY_PATH]: JAVA_GEOMETRY.relistsImplicitPermits });
 
-    expectViolations(
-      conformance,
-      relisted(JAVA_GEOMETRY_PATH, "Shape"),
-      plain(JAVA_GEOMETRY_PATH, "Circle", "shadows-frozen-adt"),
-      plain(JAVA_GEOMETRY_PATH, "Square", "shadows-frozen-adt"),
-      plain(JAVA_GEOMETRY_PATH, "Triangle", "shadows-frozen-adt"),
-    );
+    // The re-listed variants sit inside Figure, not at the frozen variants' place: re-listing, not shadowing (ADR-0136).
+    expectViolations(conformance, relisted(JAVA_GEOMETRY_PATH, "Shape"));
     const remedy = remedyOf(conformance, JAVA_GEOMETRY_PATH, "Shape");
     expect(remedy).toContain("Shape");
     expect(remedy).toContain("Figure");
@@ -433,7 +428,7 @@ describe("CT-2 frozen ADT conformance", () => {
       path: JAVA_GEOMETRY_PATH,
       text: JAVA_GEOMETRY.relistsImplicitPermits,
       subject: "Shape",
-      shadowed: ["Circle", "Square", "Triangle"],
+      shadowed: [],
     },
   ])("FR-016: $what — a local union or sealed hierarchy re-lists frozen variants", ({ path, text, subject, shadowed }) => {
     expectViolations(

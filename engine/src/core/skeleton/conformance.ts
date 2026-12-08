@@ -18,8 +18,12 @@
  *   exactly `unimplemented: <name>`. Any other throw passes (AS-025).
  *
  * Per frozen ADT of a surface of the file's own language (FR-015..FR-017):
- * - `shadows frozen ADT` — a local type, interface, class, enum or record,
- *   at any depth, named as a frozen ADT or one of its named variants.
+ * - `shadows frozen ADT` — a local type, interface, class, enum or record
+ *   named as a frozen ADT or one of its named variants, at its place
+ *   (ADR-0136): in TypeScript, which nests no type in a type, at any depth;
+ *   in Java, a top-level type of the name, or a nested one whose path below
+ *   its file's top-level type is the frozen type's path below the holder. A
+ *   variant nested in a different sealed parent is a different type.
  * - `re-lists frozen variants` — a local union whose object-shaped members
  *   carry the frozen discriminant key with two or more distinct frozen tags,
  *   or a local sealed type permitting two or more frozen variant names. The
@@ -46,6 +50,7 @@ import type {
   FrozenAdt,
   FrozenSurface,
   JavaImplementationSurface,
+  JavaLocalType,
   JavaTypesSurface,
   JudgeConformanceFn,
   SurfaceProblem,
@@ -103,11 +108,9 @@ const frozenNamesOf = (adt: FrozenAdt): readonly string[] =>
     .with({ kind: "brand" }, { kind: "record" }, ({ name }) => [name])
     .exhaustive();
 
-/** One `shadows frozen ADT` per local name that a frozen ADT or variant carries, in declaration order. */
-const judgeShadowing = (localNames: readonly string[], adts: readonly FrozenAdt[]): Violations => {
-  const frozen = new Set(adts.flatMap(frozenNamesOf));
-  return unique(localNames.filter((name) => frozen.has(name))).map((name) => violation(name, "shadows-frozen-adt"));
-};
+/** One `shadows frozen ADT` per local name its language's rule finds shadowing, in declaration order. */
+const judgeShadowing = (shadowing: readonly string[]): Violations =>
+  unique(shadowing).map((name) => violation(name, "shadows-frozen-adt"));
 
 type DiscriminatedUnion = Extract<FrozenAdt, { kind: "discriminated-union" }>;
 type SealedInterface = Extract<FrozenAdt, { kind: "sealed-interface" }>;
@@ -208,6 +211,25 @@ const frozenJavaAlias = (implementation: JavaImplementationSurface, token: strin
   return proven ? alias : null;
 };
 
+/** A Java local type's place below its file's top-level type: `Geometry.Figure.Circle` sits at
+ *  `Figure.Circle`, `Geometry.Circle` and a top-level `Circle` at `Circle`. */
+const placeBelowTopLevel = ({ name, enclosing }: JavaLocalType): string => [...enclosing.slice(1), name].join(".");
+
+/**
+ * The Java local types that shadow a frozen type (ADR-0136): a top-level type
+ * of a frozen name, or a type of a frozen name at a frozen type's place, its
+ * path below its file's top-level type being that type's path below the holder.
+ * `Geometry.Circle` sits at `OrderContract.Circle`'s place; a variant nested in
+ * another sealed parent (`Geometry.Figure.Circle` beside a frozen
+ * `OrderContract.Circle`) is a different type and shadows nothing.
+ */
+const javaShadowing = (implementation: JavaImplementationSurface, surfaces: readonly JavaTypesSurface[], frozen: ReadonlySet<string>): readonly string[] => {
+  const places = new Set(surfaces.flatMap(({ nestedTypes }) => nestedTypes.map((path) => path.join("."))));
+  return implementation.localTypes
+    .filter((local) => frozen.has(local.name) && (local.enclosing.length === 0 || places.has(placeBelowTopLevel(local))))
+    .map(({ name }) => name);
+};
+
 const javaMembers = (implementation: JavaImplementationSurface, surface: JavaTypesSurface | undefined): readonly Member[] =>
   implementation.fields.map(({ name, modifiers, typeToken, initializerStrings }) => ({
     name,
@@ -227,21 +249,23 @@ const javaMembers = (implementation: JavaImplementationSurface, surface: JavaTyp
 type LanguageReading<I, S> = Readonly<{
   read: (path: string, text: string) => DomainResult<I, SurfaceProblem>;
   members: (implementation: I, surface: S | undefined) => readonly Member[];
-  localNames: (implementation: I) => readonly string[];
+  /** The names of the local types that shadow a frozen ADT or variant named in `frozen`. */
+  shadowing: (implementation: I, surfaces: readonly S[], frozen: ReadonlySet<string>) => readonly string[];
   relisting: (implementation: I, adts: readonly FrozenAdt[]) => Violations;
 }>;
 
 const TYPESCRIPT: LanguageReading<TsImplementationSurface, TsTypesSurface> = {
   read: readTsImplementationSurface,
   members: tsMembers,
-  localNames: ({ localDeclarations }) => localDeclarations.map(({ name }) => name),
+  // TypeScript nests no type in a type, so a local type of a frozen name shadows it wherever it is declared.
+  shadowing: ({ localDeclarations }, _surfaces, frozen) => localDeclarations.map(({ name }) => name).filter((name) => frozen.has(name)),
   relisting: judgeTsRelisting,
 };
 
 const JAVA: LanguageReading<JavaImplementationSurface, JavaTypesSurface> = {
   read: readJavaImplementationSurface,
   members: javaMembers,
-  localNames: ({ localTypes }) => localTypes.map(({ name }) => name),
+  shadowing: javaShadowing,
   relisting: judgeJavaRelisting,
 };
 
@@ -273,7 +297,9 @@ const judgeWith = <I, S extends FrozenSurface>(
     reading.members(implementation, surfaces.find(({ contract }) => contract === binding.contract)?.surface),
   ));
   const adts = surfaces.flatMap(({ surface }) => surface.adts);
-  return [...signature, ...judgeShadowing(reading.localNames(implementation), adts), ...reading.relisting(implementation, adts)];
+  const frozen = new Set(adts.flatMap(frozenNamesOf));
+  const shadowing = reading.shadowing(implementation, surfaces.map(({ surface }) => surface), frozen);
+  return [...signature, ...judgeShadowing(shadowing), ...reading.relisting(implementation, adts)];
 };
 
 // ---------------------------------------------------------------------------

@@ -507,6 +507,116 @@ describe("frozen ADT conformance", () => {
 });
 
 // ---------------------------------------------------------------------------
+// A frozen Java type is shadowed only at its own place (loom#341, ADR-0136)
+// ---------------------------------------------------------------------------
+
+describe("a frozen Java type is shadowed only at its own place (loom#341, ADR-0136)", () => {
+  // alert-bridge's shape: the frozen variants are nested in their sealed parents.
+  const LEVEL_TYPES = `package com.acme.level;
+
+public interface LevelContract {
+    sealed interface ProbeStreak {
+        record Reachable() implements ProbeStreak {}
+        record Unreachable() implements ProbeStreak {}
+    }
+
+    sealed interface Routing {
+        record Noc() implements Routing {}
+        record Team() implements Routing {}
+    }
+
+    sealed interface WatchdogMemory {
+        record Observed() implements WatchdogMemory {}
+        record Unseen() implements WatchdogMemory {}
+    }
+}
+`;
+  const LEVEL: ContractSurface = {
+    contract: "CT-9",
+    surface: unwrap(readJavaTypesSurface("src/main/java/com/acme/level/LevelContract.java", LEVEL_TYPES)),
+  };
+  /** Every frozen type's place below the holder: the oracle the judge's places are checked against. */
+  const FROZEN_PLACES: ReadonlySet<string> = new Set([
+    "ProbeStreak", "ProbeStreak.Reachable", "ProbeStreak.Unreachable",
+    "Routing", "Routing.Noc", "Routing.Team",
+    "WatchdogMemory", "WatchdogMemory.Observed", "WatchdogMemory.Unseen",
+  ]);
+  const at = (name: string) => `src/main/java/com/acme/level/${name}.java`;
+  const judgeLevel = (files: Readonly<Record<string, string>>) => rows(judge({ files, bindings: [], surfaces: [LEVEL] }));
+  const shadowing = (path: string, ...subjects: readonly string[]) =>
+    subjects.map((subject) => ({ file: path, subject, reason: "shadows-frozen-adt" as const }));
+
+  it("reads each frozen type's place below the holder", () => {
+    if (LEVEL.surface.language !== "java") throw new Error("a Java surface");
+    expect(LEVEL.surface.nestedTypes.map((path) => path.join("."))).toEqual([...FROZEN_PLACES]);
+  });
+
+  it("a variant of the same name nested in a different sealed parent shadows nothing (the T38 false positives)", () => {
+    const observation = `package com.acme.level;
+
+public final class ObservationContract {
+    interface OracleProbe {
+        record Reachable() implements OracleProbe {}
+        record Unreachable() implements OracleProbe {}
+    }
+
+    sealed interface RecipientGroup {
+        record Noc() implements RecipientGroup {}
+        record Pager() implements RecipientGroup {}
+    }
+}
+`;
+    const conditionRuns = `package com.acme.level;
+
+public final class ConditionRuns {
+    sealed interface Observed permits Seen, Missed {}
+    record Seen() implements Observed {}
+    record Missed() implements Observed {}
+}
+`;
+    expect(judgeLevel({ [at("ObservationContract")]: observation, [at("ConditionRuns")]: conditionRuns })).toEqual([]);
+  });
+
+  it("a sealed hierarchy elsewhere permitting two frozen variant names still re-lists them, and shadows nothing (ADR-0058 unchanged)", () => {
+    const text = `package com.acme.level;\n\npublic final class Probes {\n    sealed interface OracleProbe {\n        record Reachable() implements OracleProbe {}\n        record Unreachable() implements OracleProbe {}\n    }\n}\n`;
+    expect(judgeLevel({ [at("Probes")]: text })).toEqual([{ file: at("Probes"), subject: "ProbeStreak", reason: "re-lists-frozen-variants" }]);
+  });
+
+  it("a type redeclared at the frozen type's place shadows it: the parent and its variant", () => {
+    const text = `package com.acme.level;\n\npublic final class Probes {\n    sealed interface ProbeStreak {\n        record Reachable() implements ProbeStreak {}\n    }\n}\n`;
+    expect(judgeLevel({ [at("Probes")]: text })).toEqual(shadowing(at("Probes"), "ProbeStreak", "Reachable"));
+  });
+
+  it("a top-level type named as a nested frozen variant shadows it", () => {
+    expect(judgeLevel({ [at("Reachable")]: "package com.acme.level;\n\npublic final class Reachable {}\n" }))
+      .toEqual(shadowing(at("Reachable"), "Reachable"));
+  });
+
+  it("a member of the file's class named as a nested frozen variant sits at another place and shadows nothing", () => {
+    expect(judgeLevel({ [at("Probes")]: "package com.acme.level;\n\npublic final class Probes {\n    record Reachable() {}\n}\n" })).toEqual([]);
+  });
+
+  it("a type local to a method sits at the place of a member of its type", () => {
+    const text = `package com.acme.level;\n\npublic final class Probes {\n    static Object make() {\n        record ProbeStreak() {}\n        return new ProbeStreak();\n    }\n}\n`;
+    expect(judgeLevel({ [at("Probes")]: text })).toEqual(shadowing(at("Probes"), "ProbeStreak"));
+  });
+
+  it("property: a nested type shadows exactly when its path below the file's class is a frozen type's path below the holder", () => {
+    const pool = ["ProbeStreak", "Routing", "WatchdogMemory", "Reachable", "Noc", "Observed", "OracleProbe", "Local"];
+    fc.assert(
+      fc.property(fc.uniqueArray(fc.constantFrom(...pool), { minLength: 1, maxLength: 4 }), (chain) => {
+        // Probes { interface chain[0] { interface chain[1] { … } } }
+        const body = chain.reduceRight((inner, name) => `interface ${name} {\n${inner}}\n`, "");
+        const text = `package com.acme.level;\n\npublic final class Probes {\n${body}}\n`;
+        const expected = chain.filter((_, depth) => FROZEN_PLACES.has(chain.slice(0, depth + 1).join(".")));
+        expect(judgeLevel({ [at("Probes")]: text })).toEqual(shadowing(at("Probes"), ...expected));
+      }),
+      { numRuns: 200 },
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Listing every violation, and the diagnostic
 // ---------------------------------------------------------------------------
 

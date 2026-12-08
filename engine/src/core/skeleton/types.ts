@@ -200,7 +200,17 @@ export type JavaTypesSurface = Readonly<{
   holder: string;
   aliases: readonly DeclaredAlias[];
   adts: readonly FrozenAdt[];
+  /**
+   * Every type the holder nests, at any depth, as its path below the holder,
+   * in source order: `Shape` for a member of the holder, `Shape.Circle` for a
+   * type nested in `Shape`. A frozen type is shadowed only at its own place
+   * (ADR-0136).
+   */
+  nestedTypes: readonly TypePath[];
 }>;
+
+/** A type's place: the simple names of the types it is declared in, outermost first, then its own. */
+export type TypePath = readonly [...enclosing: string[], name: string];
 
 export type FrozenSurface = TsTypesSurface | JavaTypesSurface;
 
@@ -260,6 +270,13 @@ export type JavaField = Readonly<{
 
 export type JavaLocalType = Readonly<{
   name: string;
+  /**
+   * The simple names of the types it is declared in, outermost first: empty
+   * for a top-level type, `["Geometry", "Figure"]` for `Geometry.Figure.Circle`.
+   * A type local to a method, or declared in an anonymous class or an enum
+   * constant body, counts as declared in the named type around it.
+   */
+  enclosing: readonly string[];
   kind: "class" | "interface" | "record" | "enum";
   sealed: boolean;
   /** Permitted simple names: explicit `permits`, or the implicit nested subtypes. */
