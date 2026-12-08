@@ -581,8 +581,9 @@ ${JAVA_CLASS_END}`,
 
   /**
    * A local sealed interface whose implicit (nested) permitted subtypes
-   * re-list every frozen variant. → Shape re-lists frozen variants; Circle,
-   * Square and Triangle each shadow frozen ADT.
+   * re-list every frozen variant. → Shape re-lists frozen variants. Circle,
+   * Square and Triangle sit inside Figure, not at the frozen variants' place,
+   * so they shadow nothing (ADR-0136).
    */
   relistsImplicitPermits: `${JAVA_GEOMETRY_HEAD}
     sealed interface Figure {
