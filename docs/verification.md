@@ -111,7 +111,7 @@ These run inside the Decompose Admission ([ADR-0129](adr/ADR-0129-a-decompositio
 
 `helper run-tests` likewise refuses a named file the frozen classification does not call a test file.
 
-A pending Task whose list turns out wrong after population is repaired in place with `helper orchestration rescope-task`, which applies the same file-list rules and audits the edit in `wave_plan_edits` ([Re-scoping a pending Task](reference/recovery.md#re-scoping-a-pending-task)). A package manifest and the lockfiles beside it are one coupled file set (ADR-0082): population refuses a payload in which one Task lists part of a set another Task lists, and every plan edit refuses to leave a Task holding part of one.
+A pending Task whose list turns out wrong after population is repaired in place with `helper orchestration rescope-task`, which applies the same file-list rules and audits the edit in `wave_plan_edits` ([Re-scoping a pending Task](reference/recovery.md#re-scoping-a-pending-task)). A package manifest and the lockfiles beside it are one coupled file set (ADR-0082): population refuses a payload in which one Task lists part of a set another Task lists, and every plan edit refuses to leave a Task holding part of one. The set owes one change, not one per member: the Task's Proof satisfies an unchanged member when another member of the same set that the Task declares changed, so a Task that only edits `package.json` scripts does not fail on a byte-identical lockfile ([ADR-0137](adr/ADR-0137-a-coupled-file-set-owes-one-change-not-one-per-member.md)).
 
 ## Enrolling a critical-repair check
 

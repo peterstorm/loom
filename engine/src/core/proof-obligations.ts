@@ -1,4 +1,5 @@
 import { match, P } from "ts-pattern";
+import { coupledWith } from "./coupled-file-sets";
 import { canonicalStructuralEquals, concatNonEmpty, mapNonEmpty, nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract";
 import { samePlanPath } from "./plan-path-match";
 import type { RedThenGreenGap, RedThenGreenObservation, RunRef } from "./red-then-green-types";
@@ -564,10 +565,12 @@ export type ProofEvidence =
   | Readonly<{ kind: "new-tests"; detail: string | null }>
   | Readonly<{ kind: "red-then-green"; red: RunRef; implementationWrite: string; green: RunRef }>
   | Readonly<{ kind: "attempt-scope-attested" }>
-  /** The artifact's bytes changed, or, with `basis`, it is a frozen path of a
-   *  contract the Task writes, left byte-identical (ADR-0104). Every record
-   *  written before ADR-0104 carries no `basis`. */
-  | Readonly<{ kind: "declared-artifact-changed"; artifact: string; basis?: FreezeHoldBasis }>
+  /** The artifact's bytes changed, or, with `basis`, it was left byte-identical
+   *  for a reason the basis names: a frozen path of a contract the Task writes
+   *  (ADR-0104), or a member of a coupled file set another declared member of
+   *  which changed (ADR-0137). Every record written before ADR-0104 carries no
+   *  `basis`. */
+  | Readonly<{ kind: "declared-artifact-changed"; artifact: string; basis?: DeclaredArtifactChangedBasis }>
   | Readonly<{ kind: "declared-artifact-attested"; artifact: string }>
   | Readonly<{ kind: "behaviour-preserved"; basis: BehaviourPreservedBasis }>
   /** The declared test files that changed since the reopening, in obligation order. */
@@ -597,6 +600,19 @@ export type BehaviourPreservedBasis =
  * Acceptance Freeze judges its bytes; this Proof does not.
  */
 export type FreezeHoldBasis = Readonly<{ kind: "held-for-freeze"; contract: string }>;
+
+/**
+ * Why an unchanged declared artifact still satisfies `declared-artifact-changed`
+ * (ADR-0137): it is a member of a coupled file set (ADR-0082), and `changed`,
+ * another member of the same set that the Task also declares, changed. The
+ * coupling puts the whole set on one Task; it owes a change to the set, not to
+ * each member, so a script-only `package.json` edit may leave its lockfile
+ * byte-identical.
+ */
+export type CoupledSetChangeBasis = Readonly<{ kind: "coupled-set-changed"; changed: string }>;
+
+/** Every reason an unchanged declared artifact is still satisfied. */
+export type DeclaredArtifactChangedBasis = FreezeHoldBasis | CoupledSetChangeBasis;
 
 export type PendingProofResult = Readonly<{
   state: "pending";
@@ -830,16 +846,35 @@ const holdingContract = (observed: ObservedProofEvidence, artifact: string): str
   observed.contractTask.heldForFreeze.find((held) => samePlanPath(held.artifact, artifact))?.contract;
 
 /**
+ * Unchanged, the basis that still satisfies `artifact`: a freeze hold first
+ * (ADR-0104), then the first of `declared` that is another member of its
+ * coupled file set and changed (ADR-0137).
+ */
+const unchangedBasis = (
+  observed: ObservedProofEvidence,
+  artifact: string,
+  declared: readonly string[],
+): DeclaredArtifactChangedBasis | undefined => {
+  const contract = holdingContract(observed, artifact);
+  if (contract !== undefined) return Object.freeze({ kind: "held-for-freeze", contract });
+  const changed = declared.find((member) => coupledWith(artifact, member) && changedPaths(observed).includes(member));
+  return changed === undefined ? undefined : Object.freeze({ kind: "coupled-set-changed", changed });
+};
+
+/**
  * The `declared-artifact-changed` arm (AD-5): a contract violation is
  * reported ahead of the changed test, so an untouched engine skeleton is
  * refused as `still unimplemented` rather than as `not-changed`. Then the
  * artifact is satisfied when it changed (engine bytes were already
  * subtracted from `filesModified`, FR-012), or, unchanged, when it is a
- * frozen path its contract writer holds for the freeze (ADR-0104).
+ * frozen path its contract writer holds for the freeze (ADR-0104), or a
+ * member of a coupled file set another member of which, among `declared`
+ * (every artifact the Proof owes a change), changed (ADR-0137).
  */
 const evaluateDeclaredArtifactChanged = (
   obligation: Extract<ProofObligation, { kind: "declared-artifact-changed" }>,
   observed: ObservedProofEvidence,
+  declared: readonly string[],
 ): EvaluatedProofResult => {
   const { artifact } = obligation;
   const violations = violationsOf(observed.contractTask.conformance, artifact);
@@ -857,19 +892,15 @@ const evaluateDeclaredArtifactChanged = (
   if (changedPaths(observed).includes(artifact)) {
     return Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "declared-artifact-changed", artifact }) });
   }
-  const contract = holdingContract(observed, artifact);
-  return contract === undefined
+  const basis = unchangedBasis(observed, artifact, declared);
+  return basis === undefined
     ? Object.freeze({ state: "failed", obligation, failure: Object.freeze({ kind: "declared-artifact-not-changed", artifact }) })
-    : Object.freeze({
-        state: "satisfied",
-        obligation,
-        evidence: Object.freeze({
-          kind: "declared-artifact-changed",
-          artifact,
-          basis: Object.freeze({ kind: "held-for-freeze", contract }),
-        }),
-      });
+    : Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "declared-artifact-changed", artifact, basis }) });
 };
+
+/** The artifacts a Proof owes a change, in obligation order: what a coupled member may be rescued by (ADR-0137). */
+const declaredChangedArtifacts = (obligations: readonly ProofObligation[]): readonly string[] =>
+  Object.freeze(obligations.flatMap((obligation) => obligation.kind === "declared-artifact-changed" ? [obligation.artifact] : []));
 
 const REGRESSION_OBLIGATION = Object.freeze({ kind: "regression-test-pass" as const });
 
@@ -991,6 +1022,7 @@ const evaluateOne = (
   obligation: ProofObligation,
   observed: ObservedProofEvidence,
   policy: ProofEvaluationPolicy,
+  declared: readonly string[],
 ): EvaluatedProofResult => {
   switch (obligation.kind) {
     case "task-completed":
@@ -1037,7 +1069,7 @@ const evaluateOne = (
             failure: Object.freeze({ kind: "attempt-scope-drifted" }),
           });
     case "declared-artifact-changed":
-      return evaluateDeclaredArtifactChanged(obligation, observed);
+      return evaluateDeclaredArtifactChanged(obligation, observed, declared);
     case "declared-artifact-attested":
       // The attested arm reads the same write observation as the changed arm,
       // inverted: a verify-only child leaves the declared bytes untouched, so
@@ -1136,9 +1168,10 @@ export function evaluateProofObligations(
   const normalizedObserved: ObservedProofEvidence = observed.restoredAfter === undefined
     ? { ...observed, filesModified: normalizedPaths(observed.filesModified) }
     : { ...observed, restoredAfter: concatNonEmpty([], observed.restoredAfter) };
+  const declared = declaredChangedArtifacts(authoredObligations);
   const results = mapNonEmpty(
     authoredObligations,
-    (obligation) => evaluateOne(obligation, normalizedObserved, policy),
+    (obligation) => evaluateOne(obligation, normalizedObserved, policy, declared),
   );
   const failures = results.flatMap((result) => result.state === "failed" ? [result.failure] : []);
   if (failures.length > 0) {
@@ -1822,23 +1855,34 @@ function parseBehaviourPreservedBasis(raw: unknown, path: string): ProofParseRes
   return fail([`${path}.kind must be unchanged, restored, or tests-passed`]);
 }
 
-function parseFreezeHoldBasis(raw: unknown, path: string): ProofParseResult<FreezeHoldBasis> {
+/** A `declared-artifact-changed` basis, each arm exactly: a freeze hold (ADR-0104) or a changed coupled member (ADR-0137). */
+function parseDeclaredArtifactChangedBasis(raw: unknown, path: string): ProofParseResult<DeclaredArtifactChangedBasis> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
-  if (raw.kind !== "held-for-freeze") return fail([`${path}.kind must be held-for-freeze`]);
-  return parseExactRecordArm<FreezeHoldBasis>(raw, path, ["kind", "contract"], () => {
-    const contract = parseNonEmptyString(raw.contract, `${path}.contract`);
-    return contract.ok ? ok(Object.freeze({ kind: "held-for-freeze", contract: contract.value })) : contract;
-  });
+  // `raw.kind` is wire data, an open domain: `.otherwise` names the unknown kind.
+  return match(raw.kind)
+    .with("held-for-freeze", () => parseExactRecordArm<DeclaredArtifactChangedBasis>(raw, path, ["kind", "contract"], () => {
+      const contract = parseNonEmptyString(raw.contract, `${path}.contract`);
+      return contract.ok ? ok(Object.freeze({ kind: "held-for-freeze", contract: contract.value })) : contract;
+    }))
+    .with("coupled-set-changed", () => parseExactRecordArm<DeclaredArtifactChangedBasis>(raw, path, ["kind", "changed"], () => {
+      const changed = parseNonEmptyString(raw.changed, `${path}.changed`);
+      return changed.ok ? ok(Object.freeze({ kind: "coupled-set-changed", changed: changed.value })) : changed;
+    }))
+    .otherwise(() => fail([`${path}.kind must be held-for-freeze or coupled-set-changed`]));
 }
 
 /** The `declared-artifact-changed` arm: plain when the bytes changed (every
- *  record before ADR-0104), or with the freeze-hold `basis`, exactly. */
+ *  record before ADR-0104), or with a `basis`, exactly. */
 function parseDeclaredArtifactChangedEvidence(raw: Record<string, unknown>, path: string): ProofParseResult<ProofEvidence> {
   return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "artifact", "basis"], () => {
     const artifact = parseNonEmptyString(raw.artifact, `${path}.artifact`);
-    const basis = raw.basis === undefined ? undefined : parseFreezeHoldBasis(raw.basis, `${path}.basis`);
+    const basis = raw.basis === undefined ? undefined : parseDeclaredArtifactChangedBasis(raw.basis, `${path}.basis`);
     if (!artifact.ok || basis?.ok === false) {
       return fail([...(artifact.ok ? [] : artifact.errors), ...(basis === undefined || basis.ok ? [] : basis.errors)]);
+    }
+    // A coupled member is rescued only by another member of its own set.
+    if (basis?.value.kind === "coupled-set-changed" && !coupledWith(artifact.value, basis.value.changed)) {
+      return fail([`${path}.basis.changed must be another member of the coupled file set of ${artifact.value}`]);
     }
     // No `basis` key at all for a changed artifact, so earlier records stay byte-identical.
     return ok(Object.freeze({
@@ -2045,6 +2089,34 @@ type ParsedProofParts = {
   readonly results: NonEmpty<ProofObligationResult>;
 };
 
+/**
+ * Whether a result's record shows its declared artifact changed: plain
+ * evidence, or a contract violation, which the evaluator reports ahead of the
+ * changed test and so may hide a change. Never a rescued result or a
+ * `declared-artifact-not-changed` failure.
+ */
+const showsChange = (result: ProofObligationResult): boolean =>
+  (result.state === "satisfied" && result.evidence.kind === "declared-artifact-changed" && result.evidence.basis === undefined) ||
+  (result.state === "failed" && result.failure.kind === "declared-artifact-contract-violated");
+
+/**
+ * Every `coupled-set-changed` basis (ADR-0137) names the artifact of another
+ * `declared-artifact-changed` obligation of the same Proof whose result shows
+ * a change, so no stored Proof rescues a member by a sibling it does not
+ * declare, or by one that did not change.
+ */
+function coupledSetBasisErrors(results: readonly ProofObligationResult[]): readonly string[] {
+  return results.flatMap((result, index) => {
+    if (result.state !== "satisfied" || result.evidence.kind !== "declared-artifact-changed" ||
+        result.evidence.basis?.kind !== "coupled-set-changed") return [];
+    const { changed } = result.evidence.basis;
+    const sibling = results.find(({ obligation }) => obligation.kind === "declared-artifact-changed" && obligation.artifact === changed);
+    return sibling !== undefined && showsChange(sibling)
+      ? []
+      : [`proof.results[${index}].evidence.basis.changed must name a declared artifact of the proof that changed`];
+  });
+}
+
 function parseProofParts(raw: Record<string, unknown>): ProofParseResult<ParsedProofParts> {
   const obligations = parseNonEmptyArray(raw.obligations, "proof.obligations", parseProofObligation);
   const results = parseNonEmptyArray(raw.results, "proof.results", parseProofObligationResult);
@@ -2058,6 +2130,7 @@ function parseProofParts(raw: Record<string, unknown>): ProofParseResult<ParsedP
       errors.push(`proof.results[${index}] must correspond to proof.obligations[${index}]`);
     }
   });
+  errors.push(...coupledSetBasisErrors(results.value));
   return errors.length > 0
     ? fail(errors)
     : ok({ obligations: obligations.value, results: results.value });

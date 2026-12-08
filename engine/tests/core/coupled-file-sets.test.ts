@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { coupledSetGaps, coupledSetKey, describeCoupledSetGap, PACKAGE_LOCKFILES } from "../../src/core/coupled-file-sets";
+import { coupledSetGaps, coupledSetKey, coupledWith, describeCoupledSetGap, PACKAGE_LOCKFILES } from "../../src/core/coupled-file-sets";
 
 describe("coupledSetKey", () => {
   it.each([
@@ -60,6 +60,38 @@ describe("coupledSetGaps", () => {
           expect(gap.listed.every((path) => coupledSetKey(path) === coupledSetKey(gap.missing[0]))).toBe(true);
         }
       }
+    }));
+  });
+});
+
+describe("coupledWith (ADR-0137)", () => {
+  it.each([
+    ["package.json", "bun.lock"],
+    ["bun.lock", "package.json"],
+    ["web/package.json", "web/pnpm-lock.yaml"],
+    ["bun.lock", "package-lock.json"],
+  ])("couples %s with %s", (path, other) => {
+    expect(coupledWith(path, other)).toBe(true);
+  });
+
+  it.each([
+    ["package.json", "package.json", "the path itself"],
+    ["package.json", "web/bun.lock", "a member of another directory's set"],
+    ["src/a.ts", "src/a.ts", "an uncoupled path with itself"],
+    ["src/a.ts", "package.json", "an uncoupled path with a member"],
+    ["package.json", "src/a.ts", "a member with an uncoupled path"],
+  ])("does not couple %s with %s (%s)", (path, other) => {
+    expect(coupledWith(path, other)).toBe(false);
+  });
+
+  it("is symmetric, irreflexive and transitive over distinct paths (property)", () => {
+    const path: fc.Arbitrary<string> = fc.constantFrom(
+      "package.json", "bun.lock", "yarn.lock", "web/package.json", "web/bun.lock", "src/a.ts", "src/b.ts",
+    );
+    fc.assert(fc.property(path, path, path, (a, b, c) => {
+      expect(coupledWith(a, b)).toBe(coupledWith(b, a));
+      expect(coupledWith(a, a)).toBe(false);
+      if (coupledWith(a, b) && coupledWith(b, c) && a !== c) expect(coupledWith(a, c)).toBe(true);
     }));
   });
 });

@@ -533,6 +533,7 @@ describe("proof properties", () => {
         { kind: "new-tests", detail: null },
         { kind: "declared-artifact-changed", artifact: "src/a.ts" },
         { kind: "declared-artifact-changed", artifact: "src/a.ts", basis: { kind: "held-for-freeze", contract: "CT-1" } },
+        { kind: "declared-artifact-changed", artifact: "bun.lock", basis: { kind: "coupled-set-changed", changed: "package.json" } },
       ].map((value) => ({ parser: parseProofEvidence, value })),
       { parser: parseProofObligationResult, value: pending.results[0] },
       { parser: parseProofObligationResult, value: failed.results[0] },

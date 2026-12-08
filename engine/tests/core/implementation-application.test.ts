@@ -26,7 +26,10 @@ import {
   TRUSTED_LEDGER_ONLY_POLICY,
   derivePendingTaskProof,
   parseContractViolatedFailureKind,
+  parseTaskProof,
   type ContractTaskObservation,
+  type FailedTaskProof,
+  type PendingTaskProof,
 } from "../../src/core/proof-obligations";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { capturedSpecCheck } from "../../src/core/spec-check";
@@ -1188,6 +1191,97 @@ describe("contract conformance at settlement (AD-5, FR-021)", () => {
       observedBytes(),
     ));
     expect(result.transition.kind).toBe("implemented");
+  });
+});
+
+describe("a coupled file set owes one change (ADR-0137)", () => {
+  const MANIFEST = "package.json";
+  const LOCKFILE = "bun.lock";
+  const scope = (manifest: string, lockfile: string) => [...baseline(MANIFEST, manifest), ...baseline(LOCKFILE, lockfile)];
+  const pairAuthority = (semanticAttempt: 1 | 2, reservationId: string): ImplementationAttemptAuthority => {
+    const created = createImplementationAttemptAuthority({
+      taskId: "T1",
+      wave: 1,
+      semanticAttempt,
+      reservationId,
+      headSha: "a".repeat(40),
+      reservedAt: `2026-08-24T00:00:0${semanticAttempt}.000Z`,
+      taskScopeBaseline: scope(digest("c"), digest("d")),
+      dirtySetBaseline: [],
+    });
+    if (!created.ok) throw new Error(created.error.errors.join("; "));
+    return created.value;
+  };
+  const pairTask = (
+    attempt: ImplementationAttemptAuthority,
+    proof: PendingTaskProof | FailedTaskProof = derivePendingTaskProof({
+      declaredArtifactExpectation: "changed", newTestsRequired: false, declaredArtifacts: [MANIFEST, LOCKFILE],
+    }),
+  ) => pendingTask(attempt, {
+    file_list: [MANIFEST, LOCKFILE],
+    proof,
+    attempt_artifact_baseline: scope(digest("c"), digest("d")),
+    artifact_baseline: scope(digest("c"), digest("d")),
+    implementation_retry_protocol: 2,
+    implementation_retry_history_start: 0,
+  });
+  /** The attempt's bytes: the manifest edited (a new script), the lockfile byte-identical. */
+  const scriptOnlyEdit = observedBytes({
+    attemptBaseline: scope(digest("c"), digest("d")),
+    currentAttemptScope: scope(digest("e"), digest("d")),
+    proofBaseline: scope(digest("c"), digest("d")),
+    currentProofScope: scope(digest("e"), digest("d")),
+    parserModifiedPaths: [MANIFEST],
+  });
+  const settle = (task: Task, attempt: ImplementationAttemptAuthority) => expectApplied(settleObservedImplementation(
+    graph(task),
+    attempt,
+    "2026-08-24T00:05:05.000Z" as never,
+    completedEvidence,
+    TRUSTED_LEDGER_ONLY_POLICY,
+    scriptOnlyEdit,
+  ));
+
+  it("a script-only manifest edit settles implemented, its unchanged lockfile satisfied by the manifest's change", () => {
+    const attempt = pairAuthority(1, "coupled-script-only");
+    const result = settle(pairTask(attempt), attempt);
+    expect(result.transition.kind).toBe("implemented");
+    expect(result.state.tasks[0]?.proof).toMatchObject({
+      state: "satisfied",
+      evidence: [
+        { kind: "task-completed" },
+        { kind: "declared-artifact-changed", artifact: MANIFEST },
+        { kind: "declared-artifact-changed", artifact: LOCKFILE, basis: { kind: "coupled-set-changed", changed: MANIFEST } },
+      ],
+    });
+  });
+
+  it("the retry of an attempt that failed declared-artifact-not-changed on the lockfile settles implemented", () => {
+    // Attempt 1 settled before ADR-0137: the manifest changed, the lockfile failed as not changed.
+    const notChanged = { kind: "declared-artifact-not-changed" as const, artifact: LOCKFILE };
+    const stored = parseTaskProof({
+      state: "failed",
+      obligations: [
+        { kind: "task-completed" },
+        { kind: "declared-artifact-changed", artifact: MANIFEST },
+        { kind: "declared-artifact-changed", artifact: LOCKFILE },
+      ],
+      results: [
+        { state: "satisfied", obligation: { kind: "task-completed" }, evidence: { kind: "task-completed" } },
+        {
+          state: "satisfied",
+          obligation: { kind: "declared-artifact-changed", artifact: MANIFEST },
+          evidence: { kind: "declared-artifact-changed", artifact: MANIFEST },
+        },
+        { state: "failed", obligation: { kind: "declared-artifact-changed", artifact: LOCKFILE }, failure: notChanged },
+      ],
+      failures: [notChanged],
+    });
+    if (!stored.ok || stored.value.state !== "failed") throw new Error(stored.ok ? stored.value.state : stored.errors.join("; "));
+    const retry = pairAuthority(2, "coupled-retry");
+    const result = settle(pairTask(retry, stored.value), retry);
+    expect(result.transition.kind).toBe("implemented");
+    expect(result.state.tasks[0]?.proof.state).toBe("satisfied");
   });
 });
 
