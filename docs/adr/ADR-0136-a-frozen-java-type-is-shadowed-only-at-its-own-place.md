@@ -33,16 +33,19 @@ operator removed the files from the Task with `rescope-task --remove-file`, so c
    sits below the holder, or when it is itself a top-level type of the frozen name.
 
 ## Decision
-- **The frozen side records places.** `readJavaTypesSurface` reads `nestedTypes`: every type the holder nests, at any
-  depth, as its path below the holder (`ProbeStreak`, `ProbeStreak.Reachable`). The type is `TypePath`, a non-empty
-  tuple ending in the type's own name.
+- **The frozen side records the frozen types' places.** `readJavaTypesSurface` reads `frozenPlaces`: the place of
+  every frozen type the holder nests, at any depth, as its path below the holder (`ProbeStreak`,
+  `ProbeStreak.Reachable`). A frozen type is a frozen ADT, or a variant of a frozen sealed interface that names it in
+  `permits` and that it directly extends. A nested type that is not frozen has no place, so a local type that merely
+  shares its name with one shadows nothing. The type is `TypePath`, a non-empty tuple ending in the type's own name;
+  the judge compares places as tuples.
 - **The implementation side records enclosing names.** Each `JavaLocalType` carries `enclosing`, the simple names of
   the types it is declared in, outermost first, empty for a top-level type. A type local to a method, or declared in an
   anonymous class or an enum constant body, counts as declared in the named type around it.
-- **A Java local type shadows a frozen ADT or variant** (`javaShadowing` in `core/skeleton/conformance.ts`) when it
-  carries a frozen name and either:
-  - it is a top-level type of its file; or
-  - its path below its file's top-level type is a frozen type's path below the holder: `Geometry.Circle` sits at
+- **A Java local type shadows a frozen ADT or variant** (`javaShadowing` in `core/skeleton/conformance.ts`) when
+  either:
+  - it is a top-level type of its file and carries a frozen name; or
+  - its path below its own top-level type is a frozen type's path below the holder: `Geometry.Circle` sits at
     `OrderContract.Circle`'s place, and a `ProbeStreak` nesting `Reachable` inside the file's top-level class
     sits at `LevelContract.ProbeStreak.Reachable`'s.
 - **A type of a frozen name at any other place is a different type** and shadows nothing:

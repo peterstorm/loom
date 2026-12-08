@@ -56,6 +56,7 @@ import type {
   SurfaceProblem,
   TsImplementationSurface,
   TsTypesSurface,
+  TypePath,
   ViolationReason,
 } from "./types";
 
@@ -107,10 +108,6 @@ const frozenNamesOf = (adt: FrozenAdt): readonly string[] =>
     .with({ kind: "discriminated-union" }, { kind: "sealed-interface" }, ({ name, variants }) => [name, ...variants])
     .with({ kind: "brand" }, { kind: "record" }, ({ name }) => [name])
     .exhaustive();
-
-/** One `shadows frozen ADT` per local name its language's rule finds shadowing, in declaration order. */
-const judgeShadowing = (shadowing: readonly string[]): Violations =>
-  unique(shadowing).map((name) => violation(name, "shadows-frozen-adt"));
 
 type DiscriminatedUnion = Extract<FrozenAdt, { kind: "discriminated-union" }>;
 type SealedInterface = Extract<FrozenAdt, { kind: "sealed-interface" }>;
@@ -211,22 +208,27 @@ const frozenJavaAlias = (implementation: JavaImplementationSurface, token: strin
   return proven ? alias : null;
 };
 
-/** A Java local type's place below its file's top-level type: `Geometry.Figure.Circle` sits at
- *  `Figure.Circle`, `Geometry.Circle` and a top-level `Circle` at `Circle`. */
-const placeBelowTopLevel = ({ name, enclosing }: JavaLocalType): string => [...enclosing.slice(1), name].join(".");
+/** A Java local type's place below its own top-level type (`enclosing[0]`): `Geometry.Figure.Circle`
+ *  sits at `Figure.Circle`, `Geometry.Circle` and a top-level `Circle` at `Circle`. */
+const placeBelowTopLevel = ({ name, enclosing }: JavaLocalType): TypePath => [...enclosing.slice(1), name];
+
+const samePlace = (a: TypePath, b: TypePath): boolean => a.length === b.length && a.every((name, i) => name === b[i]);
 
 /**
  * The Java local types that shadow a frozen type (ADR-0136): a top-level type
- * of a frozen name, or a type of a frozen name at a frozen type's place, its
- * path below its file's top-level type being that type's path below the holder.
+ * of a frozen name, or a nested type at a frozen type's place, its path below
+ * its file's top-level type being that frozen type's path below the holder.
  * `Geometry.Circle` sits at `OrderContract.Circle`'s place; a variant nested in
  * another sealed parent (`Geometry.Figure.Circle` beside a frozen
  * `OrderContract.Circle`) is a different type and shadows nothing.
  */
 const javaShadowing = (implementation: JavaImplementationSurface, surfaces: readonly JavaTypesSurface[], frozen: ReadonlySet<string>): readonly string[] => {
-  const places = new Set(surfaces.flatMap(({ nestedTypes }) => nestedTypes.map((path) => path.join("."))));
+  const frozenPlaces = surfaces.flatMap(({ frozenPlaces }) => frozenPlaces);
   return implementation.localTypes
-    .filter((local) => frozen.has(local.name) && (local.enclosing.length === 0 || places.has(placeBelowTopLevel(local))))
+    .filter((local) =>
+      local.enclosing.length === 0
+        ? frozen.has(local.name)
+        : frozenPlaces.some((place) => samePlace(place, placeBelowTopLevel(local))))
     .map(({ name }) => name);
 };
 
@@ -299,7 +301,11 @@ const judgeWith = <I, S extends FrozenSurface>(
   const adts = surfaces.flatMap(({ surface }) => surface.adts);
   const frozen = new Set(adts.flatMap(frozenNamesOf));
   const shadowing = reading.shadowing(implementation, surfaces.map(({ surface }) => surface), frozen);
-  return [...signature, ...judgeShadowing(shadowing), ...reading.relisting(implementation, adts)];
+  return [
+    ...signature,
+    ...unique(shadowing).map((name) => violation(name, "shadows-frozen-adt")),
+    ...reading.relisting(implementation, adts),
+  ];
 };
 
 // ---------------------------------------------------------------------------

@@ -201,12 +201,14 @@ export type JavaTypesSurface = Readonly<{
   aliases: readonly DeclaredAlias[];
   adts: readonly FrozenAdt[];
   /**
-   * Every type the holder nests, at any depth, as its path below the holder,
-   * in source order: `Shape` for a member of the holder, `Shape.Circle` for a
-   * type nested in `Shape`. A frozen type is shadowed only at its own place
-   * (ADR-0136).
+   * The place of every frozen type the holder nests, at any depth, as its
+   * path below the holder, in source order: each frozen ADT and each variant
+   * of a frozen sealed interface. `Shape` for a sealed interface the holder
+   * declares, `Shape.Circle` for a variant nested in it; a nested type that
+   * is not frozen has no place here. A frozen type is shadowed only at its own
+   * place (ADR-0136).
    */
-  nestedTypes: readonly TypePath[];
+  frozenPlaces: readonly TypePath[];
 }>;
 
 /** A type's place: the simple names of the types it is declared in, outermost first, then its own. */

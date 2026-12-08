@@ -548,7 +548,7 @@ public interface LevelContract {
 
   it("reads each frozen type's place below the holder", () => {
     if (LEVEL.surface.language !== "java") throw new Error("a Java surface");
-    expect(LEVEL.surface.nestedTypes.map((path) => path.join("."))).toEqual([...FROZEN_PLACES]);
+    expect(LEVEL.surface.frozenPlaces.map((path) => path.join("."))).toEqual([...FROZEN_PLACES]);
   });
 
   it("a variant of the same name nested in a different sealed parent shadows nothing (the T38 false positives)", () => {
@@ -599,6 +599,22 @@ public final class ConditionRuns {
   it("a type local to a method sits at the place of a member of its type", () => {
     const text = `package com.acme.level;\n\npublic final class Probes {\n    static Object make() {\n        record ProbeStreak() {}\n        return new ProbeStreak();\n    }\n}\n`;
     expect(judgeLevel({ [at("Probes")]: text })).toEqual(shadowing(at("Probes"), "ProbeStreak"));
+  });
+
+  it("a type at the place of a nested type that is not frozen shadows nothing, though a frozen type elsewhere shares its name", () => {
+    const shapes: ContractSurface = {
+      contract: "CT-8",
+      surface: unwrap(readJavaTypesSurface(
+        "src/main/java/com/acme/level/ShapeContract.java",
+        `package com.acme.level;\n\npublic interface ShapeContract {\n    sealed interface Shape {\n        record Circle() implements Shape {}\n        record Square() implements Shape {}\n    }\n    interface Plain {\n        final class Circle {}\n    }\n}\n`,
+      )),
+    };
+    const judgeShapes = (text: string) => rows(judge({ files: { [at("Geometry")]: text }, bindings: [], surfaces: [shapes] }));
+    // `Plain.Circle` is not frozen, so `Geometry.Plain.Circle` copies no frozen type.
+    expect(judgeShapes("package com.acme.level;\n\npublic final class Geometry {\n    interface Plain {\n        final class Circle {}\n    }\n}\n")).toEqual([]);
+    // At the frozen `Shape.Circle`'s own place it shadows.
+    expect(judgeShapes("package com.acme.level;\n\npublic final class Geometry {\n    interface Shape {\n        final class Circle {}\n    }\n}\n"))
+      .toEqual(shadowing(at("Geometry"), "Shape", "Circle"));
   });
 
   it("property: a nested type shadows exactly when its path below the file's class is a frozen type's path below the holder", () => {

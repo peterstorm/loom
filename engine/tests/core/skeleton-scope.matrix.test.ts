@@ -574,7 +574,7 @@ const SURFACES: ReadonlyMap<string, DomainResult<FrozenSurface, string>> = new M
   if (entry.types.kind !== "file") return [];
   const adts = [{ kind: "brand", name: `${entry.id.replace("-", "")}Id` }] as const;
   const surface: FrozenSurface = entry.types.path.endsWith(".java")
-    ? { language: "java", path: entry.types.path, package: "com.acme", holder: "OrderContract", aliases: [], adts, nestedTypes: [[adts[0].name]] }
+    ? { language: "java", path: entry.types.path, package: "com.acme", holder: "OrderContract", aliases: [], adts, frozenPlaces: [[adts[0].name]] }
     : { language: "typescript", path: entry.types.path, aliases: [], adts };
   return [[entry.id, { ok: true, value: surface }] as const];
 }));

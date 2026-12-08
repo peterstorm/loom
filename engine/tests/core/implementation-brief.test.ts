@@ -775,7 +775,7 @@ describe("the brief's Frozen Signatures section", () => {
     holder: "OrderContract",
     aliases: [],
     adts: [{ kind: "sealed-interface", name: "OrderState", variants: ["Draft", "Paid"] }, { kind: "record", name: "Order" }],
-    nestedTypes: [["OrderState"], ["OrderState", "Draft"], ["OrderState", "Paid"], ["Order"]],
+    frozenPlaces: [["OrderState"], ["OrderState", "Draft"], ["OrderState", "Paid"], ["Order"]],
   };
 
   const BINDINGS: readonly ExportBinding[] = [

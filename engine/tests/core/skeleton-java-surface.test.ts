@@ -88,7 +88,7 @@ public interface OrderContract {
           { kind: "record", name: "Order" },
           { kind: "record", name: "Price" },
         ],
-        nestedTypes: [["PriceOrderFn"], ["ParseOrderFn"], ["Ledger"], ["MapFn"], ["Order"], ["Price"]],
+        frozenPlaces: [["Order"], ["Price"]],
       },
     });
   });
@@ -116,8 +116,27 @@ public final class OrderContract {
       holder: "OrderContract",
       aliases: [{ name: "PriceOrderFn", shape: fn(1) }],
       adts: [],
-      nestedTypes: [["PriceOrderFn"]],
+      frozenPlaces: [],
     });
+  });
+
+  it("records the places of frozen types only: frozen ADTs and the variants their sealed parents permit (ADR-0136)", () => {
+    const surface = types(`package com.acme.order;
+
+public interface OrderContract {
+    sealed interface Shape permits Circle, Square {}
+    final class Circle implements Shape {}
+    final class Square implements Shape {}
+    interface Plain {
+        final class Circle {}
+    }
+    sealed interface Event {
+        record Placed() implements Event {}
+    }
+    interface PriceOrderFn { long apply(int quantity); }
+}
+`);
+    expect(surface.frozenPlaces).toEqual([["Shape"], ["Circle"], ["Square"], ["Event"], ["Event", "Placed"]]);
   });
 
   it("reads a holder in the default package with a null package", () => {

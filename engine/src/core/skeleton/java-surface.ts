@@ -1155,6 +1155,15 @@ const frozenAdt = (declaration: TypeDeclaration, all: readonly TypeDeclaration[]
   return declaration.kind === "record" ? [{ kind: "record", name: declaration.name }] : [];
 };
 
+/** A frozen type: a frozen ADT, or a variant of a frozen sealed interface,
+ *  which it names in its `permits` and which the variant directly extends
+ *  (JLS 8.1.6). */
+const isFrozenType = (declaration: TypeDeclaration, all: readonly TypeDeclaration[]): boolean =>
+  frozenAdt(declaration, all).length > 0 ||
+  all.some((parent) =>
+    declaration.supertypes.some((ref) => ref.simpleName === parent.name) &&
+    frozenAdt(parent, all).some((adt) => adt.kind === "sealed-interface" && adt.variants.includes(declaration.name)));
+
 const HOLDER_RULE = "a frozen Java types file declares exactly one top-level public interface or public final class (the holder)";
 
 const describeDeclaration = (declaration: TypeDeclaration): string =>
@@ -1224,10 +1233,12 @@ export const readJavaTypesSurface: ReadJavaTypesSurfaceFn = (path, text) => {
   const aliases: readonly DeclaredAlias[] = nested.map((declaration) => ({ name: declaration.name, shape: aliasShape(declaration, interfaces) }));
   const placed = nested.flatMap((declaration) => placedIn(declaration, [], false));
   const adts = placed.flatMap(({ declaration }) => frozenAdt(declaration, all));
-  const nestedTypes = placed.map(({ declaration, enclosing }): TypePath => [...enclosing, declaration.name]);
+  const frozenPlaces = placed
+    .filter(({ declaration }) => isFrozenType(declaration, all))
+    .map(({ declaration, enclosing }): TypePath => [...enclosing, declaration.name]);
   return {
     ok: true,
-    value: { language: "java", path, package: unit.value.package, holder: holder.value.name, aliases, adts, nestedTypes },
+    value: { language: "java", path, package: unit.value.package, holder: holder.value.name, aliases, adts, frozenPlaces },
   };
 };
 
