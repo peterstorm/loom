@@ -11,6 +11,7 @@
  * Git adapter. Pure.
  */
 import { match } from "ts-pattern";
+import { observableEntries } from "./file-list-entry";
 import { distillSnapshotRef, isDistillTask } from "./distill-task";
 import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import { receiptFaultOf, type FaultRecordingReceipt } from "./attempt-fault";
@@ -66,11 +67,13 @@ export const describeDistillSnapshotFailure = (failure: DistillSnapshotFailure):
  * The paths one attempt's snapshot covers: exactly the artifacts of its
  * attempt baseline, which are the paths `behaviour-preserved` judges
  * (`attemptScopeChangedPaths`). Registration captures them and settlement
- * restores them, so the two cannot name different scopes.
+ * restores them, so the two cannot name different scopes. A glob a graph
+ * populated before ADR-0142 inherited (`unobservableGlobOf`) names no file
+ * to snapshot or restore, and is left out.
  */
 export const distillSnapshotScope = (
   attemptBaseline: readonly Readonly<{ artifact: string }>[] | undefined,
-): readonly string[] => Object.freeze((attemptBaseline ?? []).map(({ artifact }) => artifact));
+): readonly string[] => observableEntries((attemptBaseline ?? []).map(({ artifact }) => artifact));
 
 // ---------------------------------------------------------------------------
 // The snapshot tree

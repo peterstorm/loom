@@ -13,6 +13,7 @@ import {
   type DistillTaskPlan,
   type TaskRole,
 } from "./distill-task";
+import { fileListEntryRefusal, patternEntries } from "./file-list-entry";
 import { DISTILL_AGENT } from "./model-profiles";
 import { contractTaskIdsOf, obligationsFromInvariants, renderObligationsError, verifyOwed } from "./owner-verification/obligations";
 import type { ProofBoundaryObservation } from "./proof-boundary-observation";
@@ -109,11 +110,22 @@ function authoredDistillTaskError(tasks: readonly AuthoredTask[]): string | null
   return engineOnly === undefined ? null : authoredDistillTaskRefusal(engineOnly.id);
 }
 
+/**
+ * The refusal of an authored file_list entry that is not a repository path (a
+ * glob or a directory, ADR-0142): stored, it would reach every reader that
+ * observes the Task's files, and a Distill Task would inherit it. Names the
+ * first such Task and entry.
+ */
+function notPathEntryError(tasks: readonly AuthoredTask[]): string | null {
+  const [first] = patternEntries(tasks);
+  return first === undefined ? null : fileListEntryRefusal(first.taskId, first.entry, first.reason);
+}
+
 /** Parse the authored roster topology before it can become population authority. */
 export function parseAuthoredTaskRoster(tasks: readonly AuthoredTask[]): AuthoredTaskRosterParseResult {
   const [first, ...rest] = tasks;
   if (first === undefined) return Object.freeze({ ok: false, error: "TaskGraph population requires at least one authored Task" });
-  const error = taskWaveRosterError(tasks) ?? authoredDistillTaskError(tasks);
+  const error = taskWaveRosterError(tasks) ?? authoredDistillTaskError(tasks) ?? notPathEntryError(tasks);
   if (error !== null) return Object.freeze({ ok: false, error });
   return Object.freeze({
     ok: true,
@@ -179,6 +191,7 @@ export type TaskGraphPopulationError = Readonly<{
     | "no-tasks"
     | "invalid-task-waves"
     | "authored-distill-task"
+    | "not-a-path-entry"
     | "phase-not-populatable"
     | "non-pending-tasks"
     | "spec-authority-changed"
@@ -674,6 +687,8 @@ export function populateTaskGraph(
   if (waveError !== null) return reject("invalid-task-waves", waveError);
   const authoredDistill = authoredDistillTaskError(command.tasks);
   if (authoredDistill !== null) return reject("authored-distill-task", authoredDistill);
+  const notPath = notPathEntryError(command.tasks);
+  if (notPath !== null) return reject("not-a-path-entry", notPath);
   if (!POPULATABLE_PHASES.has(existing.current_phase)) {
     return reject(
       "phase-not-populatable",

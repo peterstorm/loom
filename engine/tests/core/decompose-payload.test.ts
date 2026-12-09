@@ -367,3 +367,30 @@ describe("parseDecomposeInput — Declared Deletions are declared files, in file
     }));
   });
 });
+
+describe("parseDecomposeInput — a file_list entry is a repository path, never a glob or directory (ADR-0142)", () => {
+  const patterns = fc.constantFrom(
+    ["src/core/{garmin-*,instagram-*}.ts", "a glob: brace, star"],
+    ["src/core/__fixtures__/{instagram,learning}.ts", "a glob: brace"],
+    ["scripts/*", "a glob: star"],
+    ["src/infra/agent-backends/", "a directory"],
+  );
+
+  it("refuses a plan's pattern line, naming the Task, the entry and its shape, beside the Task's real paths", () => {
+    fc.assert(fc.property(decomposeInput, patterns, (input, [entry, shape]) => {
+      const task = input.tasks[0];
+      const errors = errorsOf(decode(withFirstTask(input, { file_list: [...task.file_list, entry] })));
+      expect(errors).toContain(
+        `Task ${task.id}: file_list entry '${entry}' is not a repository path (${shape}); list each file it names as its own file_list entry`,
+      );
+    }));
+  });
+
+  it("admits the same files listed one by one", () => {
+    fc.assert(fc.property(decomposeInput, (input) => {
+      const listed = ["src/core/garmin-sync.ts", "src/core/instagram-feed.ts"];
+      const files = [...input.tasks[0].file_list.filter((path) => !listed.includes(path)), ...listed];
+      expect(decode(withFirstTask(input, { file_list: files })).ok).toBe(true);
+    }));
+  });
+});

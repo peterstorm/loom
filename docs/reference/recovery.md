@@ -193,6 +193,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-task \
 - the Task, after the edit, to list every member of a coupled file set it lists any member of, as far as any Task of the graph lists them: a package manifest and the lockfiles beside it change together (ADR-0082). To move a set onto one Task, first remove the member from the Task that holds it, then add the whole set to the Task that takes it;
 - every removed path to be one the Task lists (or one an earlier re-scope of it already removed, so a repeat is a no-op), none the plan's export bindings name, and the list never to become empty;
 - every `--delete-file` path to be in the resulting list (`path-not-deletable` otherwise), and none also removed; a removed path loses its declaration with it;
+- every `--add-file`, `--add-sealed-file` and `--delete-file` path to be a repository path: a glob (`*`, `?`, a brace list, a bracket class) or a directory (a trailing `/`) is refused at argument parsing, naming the flag and the shape (ADR-0142). `--remove-file` takes any stored entry, so a glob an older TaskGraph holds is removed by naming it exactly, single-quoted: `--remove-file 'src/core/{garmin-*,instagram-*}.ts'`. The state guard reads a quoted argument of an engine helper as the literal it spells, so the call passes it like one naming plain paths;
 - a Task that owes red-then-green to keep a test file under the frozen classification, counting only the files it keeps: a declared deletion is no test file it keeps;
 - a non-blank `--reason` of at most 500 characters.
 
@@ -261,7 +262,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration add-task \
 
 Under the TaskGraph lock it requires the Wave-reopening precondition `reopen-task` uses (execute Phase, no completed history for the active Wave, no live Wave Gate or a tombstone naming no successor, no executing Task, attempt or subagent), and:
 
-- at least one path, each named once: `--file` for a path no completed Wave wrote, `--sealed-file` for one a Task of a completed Wave lists. A sealed path named with `--file` is refused, and so is an open path named with `--sealed-file`;
+- at least one path, each named once: `--file` for a path no completed Wave wrote, `--sealed-file` for one a Task of a completed Wave lists. A sealed path named with `--file` is refused, and so is an open path named with `--sealed-file`. A glob or directory is no path and is refused (ADR-0142): name each file it covers;
 - no path in another Task's file list in the active Wave, no frozen Acceptance Contract path and no protected verification infrastructure, as for `rescope-task`; every member of a coupled file set the Task touches (a package manifest and its lockfile, ADR-0082); and a test file when its policy owes one;
 - every `--depends-on` Task exists, sits in the active Wave or an earlier one, and is not a Distill Task: the new Task waits for each;
 - every `--before` Task is a pending Task of the active Wave, not a Distill Task and not armed for attestation: each now waits for the new Task. It need not have failed first;

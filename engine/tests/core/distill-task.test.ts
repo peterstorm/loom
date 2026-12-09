@@ -59,6 +59,17 @@ describe("planDistillTasks", () => {
     ]);
   });
 
+  it("takes no entry that is not a repository path: a glob or directory names nothing to distill (ADR-0142)", () => {
+    const tasks = [
+      source("T1", 1, ["src/a.ts", "src/core/{garmin-*,instagram-*}.ts", "scripts/*"]),
+      source("T2", 1, ["src/infra/agent-backends/", "src/b.ts"]),
+      source("T3", 2, ["src/orchestration/{garmin.ts,__fixtures__/research.ts}"]),
+    ];
+    expect(plan(tasks)).toEqual([
+      { id: "T4", wave: 1, scope: ["src/a.ts", "src/b.ts"], sourceTaskIds: ["T1", "T2"], description: expect.stringContaining("Wave 1") },
+    ]);
+  });
+
   it.each<[string, readonly DistillSourceTask[], Partial<DistillPlanInput>]>([
     ["only test files", [source("T1", 1, ["tests/a.test.ts", "tests/b.spec.tsx"])], {}],
     ["only a Contract Task", [source("T1", 1, ["src/types.ts"])], { contractTaskIds: new Set(["T1"]) }],
@@ -146,6 +157,11 @@ describe("distillPromptAppendix", () => {
     expect(appendix.split("\n")[0]).toBe(DISTILL_APPENDIX_HEADER);
     expect(appendix).toContain("- src/a.ts\n- src/b.ts");
     expect(distillPromptAppendix({ id: "T9", file_list: ["src/a.ts", "src/b.ts"] })).toBe(appendix);
+  });
+
+  it("lists no entry an older graph inherited as a glob: it names no file to edit (ADR-0142)", () => {
+    const appendix = distillPromptAppendix({ id: "T9", file_list: ["src/b.ts", "scripts/*", "src/core/{a,b}.ts", "src/a.ts"] });
+    expect(appendix).toBe(distillPromptAppendix({ id: "T9", file_list: ["src/a.ts", "src/b.ts"] }));
   });
 });
 

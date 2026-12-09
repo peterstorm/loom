@@ -13,6 +13,10 @@
  * Task's outcomes through `taskSkeletonOutcomes` too, so status and brief
  * never disagree on a path.
  *
+ * A glob file_list entry a graph populated before ADR-0142 may hold
+ * (`unobservableGlobOf`) has no outcome: it is never observed, and the report
+ * lists it as such without blocking the Wave.
+ *
  * Pure: the shell observes the paths and resolves the bindings, and passes
  * both in. A stage-two problem arrives with its rendered line
  * (`renderSkeletonProblem`), so status, brief and window quote one string.
@@ -22,6 +26,7 @@ import { match } from "ts-pattern";
 import type { DomainResult } from "../orchestration-contract";
 import { samePlanPath } from "../plan-path-match";
 import type { Task, TaskGraph } from "../../types";
+import { notPathEntries, renderNotPathEntry, type NotPathEntry } from "../file-list-entry";
 import { renderSkeletonOutcome, skeletonOutcomesOf } from "./outcomes";
 import { renderLeftPreparedName, renderSkeletonProblem, type LeftPreparedName, type SkeletonProblem } from "./problems";
 import type { PathObservation, SkeletonOutcome, UnknownTask } from "./types";
@@ -53,6 +58,8 @@ export type SkeletonStatusReport =
       stale: readonly StaleSkeleton[];
       /** Every stage-two problem of the Wave's outstanding Tasks. */
       unresolved: readonly UnresolvedSkeletonBinding[];
+      /** Every glob file_list entry of the Wave's Tasks (ADR-0142, `notPathEntries`): not observed, never blocking. */
+      notPaths: readonly NotPathEntry[];
     }>;
 
 /** Which Tasks a report covers, and whose bindings must resolve before the Wave spawns. */
@@ -142,6 +149,7 @@ export function skeletonStatusReport(
     tasks: Object.freeze(tasks),
     stale: staleSkeletons(graph),
     unresolved: Object.freeze([...unresolved]),
+    notPaths: notPathEntries(scope.tasks),
   });
 }
 
@@ -184,10 +192,11 @@ export function renderSkeletonStatus(report: SkeletonStatusReport): readonly str
   return match(report)
     .with({ kind: "not-applicable" }, ({ reason }) => [`- skeletons: not applicable (${reason})`])
     .with({ kind: "unobserved" }, ({ reason }) => [`- skeletons: unobserved (${reason})`])
-    .with({ kind: "reported" }, ({ wave, tasks, stale, unresolved }) => [
+    .with({ kind: "reported" }, ({ wave, tasks, stale, unresolved, notPaths }) => [
       `- skeletons: Wave ${wave}`,
       ...tasks.flatMap(({ taskId, files }) =>
         files.map(({ path, outcome, basis }) => `  - ${taskId} ${path}: ${renderSkeletonOutcome(outcome)} (${basis})`)),
+      ...notPaths.map((entry) => `  - ${renderNotPathEntry(entry)}`),
       ...stale.map((entry) => `  - ${entry.path}: ${renderStaleSkeleton(entry)}`),
       ...unresolved.map(({ message }) => `  - unresolved: ${message}`),
     ])

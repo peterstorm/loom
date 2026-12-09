@@ -181,6 +181,7 @@ describe("skeletonStatusReport", () => {
       ],
       stale: [{ path: "src/legacy.ts", contract: "CT-1", stale: { revision: 1 } }],
       unresolved: [],
+      notPaths: [],
     });
     const projected = knownSkeletonOutcomes(GRAPH, "T2", OBSERVATIONS);
     if (report.kind === "reported") {

@@ -13,6 +13,7 @@
  * every observation arrives as a parameter.
  */
 import type { DistillPassSetting } from "./distill-pass-setting";
+import { isPatternEntry, observableEntries } from "./file-list-entry";
 import { DECISION_RECORD_AGENT, DISTILL_AGENT } from "./model-profiles";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { compareStrings } from "./ordering";
@@ -182,6 +183,8 @@ const describeDistillTask = (wave: number, sources: NonEmpty<string>): string =>
  *
  * A Wave's sources are its Tasks other than Contract Tasks and ADR Tasks. Its
  * scope is their implementation files (the frozen classification decides),
+ * minus every entry that is not a repository path (a glob or directory a
+ * graph populated before ADR-0142 may hold: nothing can distill a pattern),
  * minus every frozen contract path: a test file in scope would let the
  * distiller weaken its own oracle, and a frozen path listed by a second Task
  * makes the State File refuse to load. A Wave with an empty scope gets no
@@ -194,7 +197,7 @@ export function planDistillTasks(input: DistillPlanInput): DistillPlan {
   if (era.kind === "not-owed") return NO_FROZEN_CLASSIFICATION;
   const { suffixes } = era.testFiles;
   const inScope = (path: string): boolean =>
-    !isTestFileBySuffixes(path, suffixes) && !input.frozenPaths.some((frozen) => samePlanPath(frozen, path));
+    !isPatternEntry(path) && !isTestFileBySuffixes(path, suffixes) && !input.frozenPaths.some((frozen) => samePlanPath(frozen, path));
   const firstId = Math.max(0, ...input.tasks.map(({ id }) => taskNumber(id))) + 1;
   const waves = [...new Set(input.tasks.map(({ wave }) => wave))].sort((left, right) => left - right);
   const scoped = waves.flatMap((wave) => {
@@ -281,10 +284,11 @@ export const DISTILL_APPENDIX_HEADER = `${DISTILL_APPENDIX_LABEL}: 1`;
  * The fixed appendix a Distill Task's dispatch carries, derived from its
  * protected `file_list` alone so status, the brief and the spawn gate render
  * the same bytes. It replaces the implementation workflow for this Task: the
- * agent implements nothing.
+ * agent implements nothing. It leaves out a glob a graph populated before
+ * ADR-0142 inherited (`unobservableGlobOf`): it names no file to edit.
  */
 export function distillPromptAppendix(task: Readonly<{ id: string; file_list?: readonly string[] }>): string {
-  const scope = [...(task.file_list ?? [])].sort(compareStrings);
+  const scope = [...observableEntries(task.file_list ?? [])].sort(compareStrings);
   return [
     DISTILL_APPENDIX_HEADER,
     `Task ${task.id} is this Wave's distill pass. You implement nothing and add no feature, test or file.`,
