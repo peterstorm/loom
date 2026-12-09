@@ -571,6 +571,8 @@ Because the bytes exist before the baselines, engine bytes are never the impleme
 
 **Status.** `helper orchestration status` (and `--json`, field `skeletons`) lists, per current-Wave Task and path, the outcome marked recorded (written at that Task's spawn) or projected (not spawned yet), every skeleton flagged `stale against revised contract`, and every stage-two problem.
 
+**A file_list entry that is not a path.** Decompose and population refuse a glob or directory entry ([ADR-0142](adr/ADR-0142-a-file-list-entry-is-a-repository-path-never-a-glob.md)), but a TaskGraph populated earlier may hold one, and its Distill Task inherited it. A stored glob using a brace, star or question shape has no skeleton outcome and is never read from disk: registration, the declared-artifact snapshot (it snapshots as `missing`) and the distill snapshot skip it. Status lists it under `notPaths` (`--json`) and as `  - T159 scripts/*: not a repository path (a glob: star), not observed`; the brief's Frozen Signatures section lists it the same way. Neither blocks the dispatch. A new Distill Scope never takes one. A stored directory (trailing `/`) or bracket-class entry is still read literally, as it always was: lstat reads it as the directory or file it spells. An authored Task's `declared-artifact-changed` obligation still owes a stored glob a change it can never show, so remove it with `rescope-task --remove-file '<entry>'` before that Task settles.
+
 **Completion.** For a Task binding or claiming a frozen contract, the `declared-artifact-changed` obligation fails `declared-artifact-contract-violated`, listing every violation, when a bound export is:
 
 - `deleted` — not exported, or the file is missing;

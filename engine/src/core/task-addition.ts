@@ -32,7 +32,7 @@ import { coupledSetGaps, describeCoupledSetGap } from "./coupled-file-sets";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult } from "./orchestration-contract";
 import { redThenGreenScope, taskRedThenGreenEra } from "./proof-obligations";
-import { parseReviewPath } from "./review-packet";
+import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import { waitRelation } from "./dispatch-holds";
 import { cycleClosedBy } from "./task-dependencies";
 import { isUntouchedJoinedTask, pendingAuthoredTask } from "./task-graph-population";
@@ -190,8 +190,9 @@ export function parseAddTaskArgs(args: readonly string[]): DomainResult<AddTaskR
   const files: string[] = [];
   const sealed: string[] = [];
   for (const { raw, sealed: isSealed } of flags.files) {
-    const path = parseReviewPath(raw, isSealed ? "--sealed-file" : "--file");
-    if (!path.ok) return fail(path.errors.join("; "));
+    const flag = isSealed ? "--sealed-file" : "--file";
+    const path = parseFileListEntry(raw, flag);
+    if (!path.ok) return fail(flagEntryRefusal(flag, raw, path.error));
     if (files.includes(path.value)) return fail(`${path.value} is named twice`);
     files.push(path.value);
     if (isSealed) sealed.push(path.value);

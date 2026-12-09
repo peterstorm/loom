@@ -15,6 +15,7 @@ import {
   type TreeEntry,
 } from "../core/artifact-baseline";
 import { sha256Bytes } from "../core/digest";
+import { isObservableEntry } from "../core/file-list-entry";
 import type { ReviewPath } from "../core/review-packet";
 import { runGit } from "./git-execution-policy";
 import { gitOutput, revisionTreeLeaves, worktreeLeafBytes, worktreeVisibleLeaves } from "./git-leaves";
@@ -54,12 +55,17 @@ const symlinkSnapshot = (target: Uint8Array): ArtifactSnapshot =>
   Object.freeze({ kind: "symlink", digest: sha256Bytes(target) });
 
 /**
- * One declared artifact as the worktree holds it. A symlink is admitted only
+ * One declared artifact as the worktree holds it. A glob a graph populated
+ * before ADR-0142 may hold (`unobservableGlobOf`) names no file, so it is
+ * `missing` and never inspected: an lstat of an over-long brace list fails,
+ * and Git would read the pathspec as a pattern. A
+ * symlink is admitted only
  * as the path's last component (`allowLeafSymlink`) and is read with
  * `readlink`, so a dangling link or one pointing outside the repository is
  * never dereferenced; a symlink in any parent component is still refused.
  */
 function snapshotArtifact(root: ResolvedBaseDirectory, artifact: string): ArtifactSnapshot {
+  if (!isObservableEntry(artifact)) return MISSING;
   const inspected = inspectRepositoryPath(root, artifact, "declared artifact", { allowLeafSymlink: true });
   if (!inspected.exists) return MISSING;
   const stat = lstatSync(inspected.absolute);
@@ -112,6 +118,8 @@ function snapshotArtifactAtRevision(
   revision: string,
   artifact: string,
 ): ArtifactSnapshot {
+  // A glob is no path: as a pathspec, Git would match the files it names (ADR-0142).
+  if (!isObservableEntry(artifact)) return MISSING;
   const leaves = revisionTreeLeaves(root, revision, artifact);
   if (leaves.length === 0) return MISSING;
   if (leaves.length === 1 && leaves[0].path === artifact) {

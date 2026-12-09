@@ -62,6 +62,7 @@ import { MUTANT_CAP_PER_INVARIANT, MUTANT_CAP_PER_TASK } from "./owner-verificat
 import { taskMutationDuty } from "./task-mutation-check";
 import { ANSWER_OWNER_FINDINGS, taskOwnerCheckDuty, type StopObligation } from "./task-owner-check";
 import { TASK_RECORD_CHECK_BASH_TIMEOUT_MS } from "./task-record";
+import { notObservedOutcome, notPathEntries } from "./file-list-entry";
 import { renderSkeletonOutcome } from "./skeleton/outcomes";
 import { conformanceScope } from "./skeleton/scope";
 import { renderStaleSkeleton, staleSkeletons, taskSkeletonOutcomes, type UnresolvedSkeletonBinding } from "./skeleton/status";
@@ -833,8 +834,10 @@ const unresolvedBindingsParagraph = (unresolved: readonly UnresolvedSkeletonBind
  * rules when the scope binds an export, and each in-scope contract's frozen
  * ADTs to import. A Task the scope exempts owes no duty, and is shown only
  * its outcomes. Then every stage-two problem of the Task's bindings, the
- * same lines `helper orchestration status` blocks the spawn on. Last, on a
- * stamped graph whose plan could not be checked against the stamp, that note.
+ * same lines `helper orchestration status` blocks the spawn on. A file_list
+ * entry that is not a repository path (ADR-0142) is listed as not observed.
+ * Last, on a stamped graph whose plan could not be checked against the stamp,
+ * that note.
  */
 export function renderFrozenSignatures(task: Task, input: FrozenSignaturesInput): string {
   if (input.graph.export_bindings === undefined) return NO_EXPORT_BINDING_STAMP;
@@ -871,7 +874,9 @@ function stampedFrozenSignatures(task: Task, { graph, observations, surfaces, un
   const outcomes = taskSkeletonOutcomes(graph, task.id, observations);
   if (!outcomes.ok) return TASK_NOT_OBSERVED;
   const files = outcomes.value;
-  if (files.length === 0) return NO_PRODUCTION_FILES;
+  // An entry that is not a repository path (ADR-0142) was never observed; it is stated, never a refusal.
+  const notPathLines = notPathEntries([task]).map(({ entry, reason }) => `- ${quoted(entry)} — ${notObservedOutcome(reason)}`);
+  if (files.length === 0) return [NO_PRODUCTION_FILES, ...notPathLines].join("\n");
   const { bindings, paragraphs } = frozenDuties(graph, task, surfaces);
   const stale = staleSkeletons(graph);
   const fileLines = files.flatMap(({ path, outcome }) => {
@@ -882,7 +887,7 @@ function stampedFrozenSignatures(task: Task, { graph, observations, surfaces, un
   });
   return [
     FROZEN_SIGNATURES_LEADS[taskRoleOf(task)],
-    fileLines.join("\n"),
+    [...fileLines, ...notPathLines].join("\n"),
     ...paragraphs,
     ...(unresolved.length === 0 ? [] : [unresolvedBindingsParagraph(unresolved)]),
   ].join("\n\n");
