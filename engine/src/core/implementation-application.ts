@@ -187,7 +187,9 @@ function compareExactBaselines(
 }
 
 
-/** The current declared-artifact digest of `path`, or null when it is missing. */
+/** The current declared-artifact digest of `path`, or null when it holds no
+ *  file bytes: it is missing, or it is a symlink (ADR-0141), whose target-text
+ *  digest can never be the engine's skeleton bytes. */
 const currentDigestOf = (scope: readonly DeclaredArtifactBaseline[], path: string): string | null => {
   const snapshot = scope.find(({ artifact }) => artifact === path)?.snapshot;
   return snapshot?.kind === "sha256" ? snapshot.digest : null;

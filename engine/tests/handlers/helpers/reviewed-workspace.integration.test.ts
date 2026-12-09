@@ -65,10 +65,36 @@ describe("observeReviewedWorkspace", () => {
     expect(observed?.artifacts).toEqual([{ path: "empty", contentBase64: null }]);
   });
 
-  it("refuses a declared path that is neither a file nor a directory", () => {
+  it("observes a declared path that is itself a symlink as its target text, never followed (ADR-0141)", () => {
     const root = repository();
+    const outside = canonicalTempDir("loom-reviewed-workspace-target-");
+    roots.push(outside);
+    writeFileSync(join(outside, "secret.ts"), "export const secret = 1;\n");
     symlinkSync("src.ts", join(root, "alias.ts"));
-    expect(() => observeReviewedWorkspace([task(["alias.ts"])], root)).toThrow("must not traverse a symlink");
+    symlinkSync(join(outside, "secret.ts"), join(root, "external.ts"));
+    symlinkSync("missing.ts", join(root, "dangling.ts"));
+    const [observed] = observeReviewedWorkspace([task(["alias.ts", "dangling.ts", "external.ts"])], root);
+    expect(waveFrozenSource(observed!).files.map(({ path, kind, ...rest }) => [path, kind, "content" in rest ? rest.content : null]))
+      .toEqual([
+        ["alias.ts", "text", "src.ts"],
+        ["dangling.ts", "text", "missing.ts"],
+        ["external.ts", "text", join(outside, "secret.ts")],
+      ]);
+
+    // Retargeting and deleting the link both move the reviewed identity.
+    unlinkSync(join(root, "alias.ts"));
+    symlinkSync("calibration/run/a.ts", join(root, "alias.ts"));
+    const [retargeted] = observeReviewedWorkspace([task(["alias.ts", "dangling.ts", "external.ts"])], root);
+    expect(retargeted?.headSha).not.toBe(observed?.headSha);
+    unlinkSync(join(root, "alias.ts"));
+    const [deleted] = observeReviewedWorkspace([task(["alias.ts", "dangling.ts", "external.ts"])], root);
+    expect(deleted?.artifacts[0]).toEqual({ path: "alias.ts", contentBase64: null });
+  });
+
+  it("still refuses a declared path below a symlinked directory", () => {
+    const root = repository();
+    symlinkSync("calibration", join(root, "linked"), "dir");
+    expect(() => observeReviewedWorkspace([task(["linked/run/a.ts"])], root)).toThrow("must not traverse a symlink");
   });
 
   it("reads a declared file named through a symlink to the repository as the repository's own (ADR-0116)", () => {

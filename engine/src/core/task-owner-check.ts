@@ -60,7 +60,7 @@ import {
   taskRecordDigest,
   taskRecordJson,
   type RecordedTask,
-  type TaskFileBytes,
+  type ObservedTaskFile,
   type TaskRecord,
   type TaskRecordDigest,
   type TaskRecordObservation,
@@ -202,7 +202,7 @@ export function taskOwnerCheckDuty(graph: TaskOwnerCheckGraph, taskId: string): 
  * matrix test must reach and whether the Task answers it) and the bytes of
  * the files given, by the shared rule (`taskRecordDigest`).
  */
-export function taskOwnerCheckDigest(duty: OwedTaskOwnerCheck, files: readonly TaskFileBytes[]): TaskRecordDigest {
+export function taskOwnerCheckDigest(duty: OwedTaskOwnerCheck, files: readonly ObservedTaskFile[]): TaskRecordDigest {
   const obligations = duty.obligations.map(({ obligation, due, answers }) => [obligation.invariant, due, answers]);
   const stamp = obligationsDigest(duty.obligations.map(({ obligation }) => obligation));
   return taskRecordDigest("loom-task-owner-check-digest-v1", [duty.startSha, stamp, obligations], files);

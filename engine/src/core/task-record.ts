@@ -4,9 +4,10 @@
  * stop reads, and everything about that record except its result is decided
  * here, once, generic over the result:
  *
- * - `TaskFileBytes` and `taskRecordDigest`: the identity of what one run
+ * - `ObservedTaskFile` and `taskRecordDigest`: the identity of what one run
  *   judged, over a check-specific head (its version label, base and duty) and
- *   the bytes or absence of every file it read, independent of file order.
+ *   the bytes or absence of every file it read (a symlink's target text,
+ *   never followed), independent of file order.
  *   `TaskRecordDigest` is minted only here.
  * - `TaskRecord`, `taskRecordJson` and `parseTaskRecord`: the wire envelope
  *   (`schemaVersion`, `kind`, `taskId`, `digest`, `result`), its fixed key
@@ -44,16 +45,30 @@ const mintDigest = (hex: string): TaskRecordDigest => hex as TaskRecordDigest;
 /** One file as a run saw it: its bytes, or null when it does not exist. */
 export type TaskFileBytes = Readonly<{ path: string; bytes: Uint8Array | null }>;
 
+/** A path that is itself a symlink, as a run saw it: its target text, never
+ *  the bytes it points at (ADR-0141). */
+export type TaskFileSymlink = Readonly<{ path: string; symlinkTarget: Uint8Array }>;
+
+/** One path a run read: a file or its absence, or a symlink. */
+export type ObservedTaskFile = TaskFileBytes | TaskFileSymlink;
+
+/** One path's digest entry: a file's bytes digest or null, exactly as before
+ *  symlinks were told apart, so a record over files and absences keeps its
+ *  digest; a symlink is `{symlink: <target digest>}`, which no file entry can
+ *  equal. */
+const digestEntry = (file: ObservedTaskFile): readonly [string, string | null | Readonly<{ symlink: string }>] =>
+  "symlinkTarget" in file
+    ? [file.path, { symlink: sha256Bytes(file.symlinkTarget) }]
+    : [file.path, file.bytes === null ? null : sha256Bytes(file.bytes)];
+
 /**
  * sha256 over `[label, ...head, files]`, the files sorted by path with each
- * one's bytes digested (null for an absent file). It changes when the head,
- * the set of paths, a file's presence or a single byte changes, and not with
- * the order the files are given in.
+ * one's bytes digested (null for an absent file, a tagged target digest for a
+ * symlink). It changes when the head, the set of paths, a file's presence or
+ * kind or a single byte changes, and not with the order the files are given in.
  */
-export function taskRecordDigest(label: string, head: readonly unknown[], files: readonly TaskFileBytes[]): TaskRecordDigest {
-  const entries = files
-    .map(({ path, bytes }): readonly [string, string | null] => [path, bytes === null ? null : sha256Bytes(bytes)])
-    .sort(([left], [right]) => compareStrings(left, right));
+export function taskRecordDigest(label: string, head: readonly unknown[], files: readonly ObservedTaskFile[]): TaskRecordDigest {
+  const entries = files.map(digestEntry).sort(([left], [right]) => compareStrings(left, right));
   return mintDigest(sha256Hex(JSON.stringify([label, ...head, entries])));
 }
 

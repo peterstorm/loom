@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { git, write } from "../fixtures/git-repository";
@@ -76,7 +77,7 @@ function project(repository: boolean): Readonly<{ dir: string; statePath: string
 }
 
 /** A decompose payload over a canonical specification written beside the plan. */
-const decompose = (planFile: string): string => JSON.stringify({
+const decompose = (planFile: string, fileList: readonly string[] = ["src/other.ts"]): string => JSON.stringify({
   spec_trace_version: 2,
   plan_title: "t",
   spec_file: canonicalSpecBeside(planFile),
@@ -87,7 +88,7 @@ const decompose = (planFile: string): string => JSON.stringify({
     // reaches the proof boundary under test (loom#198, Cause 3).
     spec_anchors: ["FR-001", "FR-002", "AS-001", "AS-002"], spec_contributions: [],
     verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
-    plan_context: "", file_list: ["src/other.ts"], ...NO_OBLIGATIONS,
+    plan_context: "", file_list: fileList, ...NO_OBLIGATIONS,
   }],
 });
 
@@ -119,6 +120,22 @@ describe("populate-task-graph proof boundary", () => {
     const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf-8" }).trim();
     expect(persistedObservation(statePath)).toEqual({ kind: "captured", revision: head });
     expect(populatedTask(statePath)?.start_sha).toBe(head);
+  });
+
+  it("captures a declared tracked symlink as the link itself instead of degrading every Task's boundary (ADR-0141)", async () => {
+    const { dir, planFile, statePath } = project(true);
+    mkdirSync(join(dir, "skills"));
+    symlinkSync("/nonexistent/outside/coach", join(dir, "skills", "coach"));
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "link"]);
+    const result = await populate(decompose(planFile, ["skills/coach"]), []);
+    expect(result.kind).toBe("passthrough");
+    if (result.kind !== "passthrough") return;
+    expect(result.systemMessage).not.toContain("NOT captured");
+    expect(populatedTask(statePath)?.artifact_baseline).toEqual([{
+      artifact: "skills/coach",
+      snapshot: { kind: "symlink", digest: createHash("sha256").update("/nonexistent/outside/coach").digest("hex") },
+    }]);
   });
 
   it("degrades an unreadable capture source to an absent boundary it reports and persists", async () => {

@@ -127,9 +127,10 @@ export function readReviewPacketPostimage(
   return inspected.exists ? read(inspected.absolute) : null;
 }
 
-/** One file the packet reviews. A scoped path names a regular file; a leaf
- * below a scoped directory may also be a symlink, which a directory artifact
- * snapshot already hashes by its target. */
+/** One file the packet reviews. A scoped path names a regular file or is
+ * itself a symlink (ADR-0141); a leaf below a scoped directory may also be a
+ * symlink, which a directory artifact snapshot already hashes by its target.
+ * A symlink's postimage is its target text, never the bytes it points at. */
 type PacketLeaf = Readonly<
   | { origin: "scoped-file"; path: string }
   | { origin: "directory-leaf"; path: string }
@@ -144,7 +145,8 @@ function nulSeparated(output: string): readonly string[] {
  * observation — or null when the path names no directory now or at the
  * packet base. */
 function directoryLeaves(root: ResolvedBaseDirectory, baseSha: BaseSha, path: string): readonly string[] | null {
-  const inspected = inspectRepositoryPath(root, path, "review packet path");
+  // A scoped path that is itself a symlink is no directory; it is never followed.
+  const inspected = inspectRepositoryPath(root, path, "review packet path", { allowLeafSymlink: true });
   const directoryNow = inspected.exists && lstatSync(inspected.absolute).isDirectory();
   const directoryAtBase = nulSeparated(git(["ls-tree", "-z", "--full-tree", baseSha, "--", path], root))
     .some((entry) => entry.split("\t")[0].split(" ")[1] === "tree");
@@ -168,10 +170,12 @@ function packetLeaves(root: ResolvedBaseDirectory, baseSha: BaseSha, scope: read
 
 function artifact(root: ResolvedBaseDirectory, baseSha: BaseSha, leaf: PacketLeaf): ReviewPacketArtifactInput {
   const { path } = leaf;
-  const inspected = leaf.origin === "scoped-file"
-    ? inspectRepositoryPath(root, path, "review packet path", { mustBeFile: true })
-    : inspectRepositoryPath(root, path, "review packet path", { allowLeafSymlink: true });
-  const symlink = inspected.exists && lstatSync(inspected.absolute).isSymbolicLink();
+  const inspected = inspectRepositoryPath(root, path, "review packet path", { allowLeafSymlink: true });
+  const node = inspected.exists ? lstatSync(inspected.absolute) : null;
+  const symlink = node?.isSymbolicLink() === true;
+  if (leaf.origin === "scoped-file" && node !== null && !symlink && !node.isFile()) {
+    throw new Error(`review packet path must be a regular file or a symlink: ${path}`);
+  }
   const present = inspected.exists;
   const trackedResult = isTrackedAt(root, path);
   if (!trackedResult.ok) throw new Error(trackedResult.error);

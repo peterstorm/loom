@@ -55,7 +55,7 @@ import {
   taskRecordDigest,
   taskRecordJson,
   type RecordedTask,
-  type TaskFileBytes,
+  type ObservedTaskFile,
   type TaskRecord,
   type TaskRecordDigest,
   type TaskRecordObservation,
@@ -202,7 +202,7 @@ export function taskMutationDuty(
  * changes when the base, the set of paths, a file's presence or a single byte
  * of a file changes.
  */
-export const taskMutationDigest = (startSha: string | null, files: readonly TaskFileBytes[]): TaskRecordDigest =>
+export const taskMutationDigest = (startSha: string | null, files: readonly ObservedTaskFile[]): TaskRecordDigest =>
   taskRecordDigest("loom-task-mutation-digest-v1", [startSha], files);
 
 // ---------------------------------------------------------------------------

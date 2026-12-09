@@ -390,6 +390,69 @@ describe("Task-local completion observation shell", () => {
     expect(observed.unresolvedRepositoryPaths).toEqual([]);
   });
 
+  it("proves a declared tracked symlink changed when the Task deletes it, never reading its target (ADR-0141)", () => {
+    const root = canonicalTempDir("loom-task-local-leaf-symlink-");
+    const outside = canonicalTempDir("loom-task-local-leaf-target-");
+    roots.push(root, outside);
+    mkdirSync(join(outside, "coach"));
+    writeFileSync(join(outside, "coach", "SKILL.md"), "outside\n");
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "loom@example.test"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Loom Test"], { cwd: root });
+    mkdirSync(join(root, "skills"));
+    symlinkSync(join(outside, "coach"), join(root, "skills", "coach"));
+    execFileSync("git", ["add", "."], { cwd: root });
+    execFileSync("git", ["commit", "--quiet", "-m", "seed"], { cwd: root });
+    const declared = ["skills/coach"];
+    const attemptBaseline = captureDeclaredArtifactBaseline(root, declared);
+    expect(attemptBaseline[0]?.snapshot).toEqual({ kind: "symlink", digest: sha256Bytes(Buffer.from(join(outside, "coach"))) });
+    const repositoryBaseline = captureRepositoryChangeBaseline(root);
+    const created = createImplementationAttemptAuthority({
+      taskId: "T9",
+      wave: 1,
+      semanticAttempt: 1,
+      reservationId: "task-local-leaf-symlink",
+      headSha: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
+      reservedAt: "2026-08-24T00:00:00.000Z",
+      taskScopeBaseline: attemptBaseline,
+      dirtySetBaseline: repositoryBaseline,
+    });
+    if (!created.ok) throw new Error(created.error.errors.join("; "));
+    const task = taskFixture({
+      id: "T9",
+      description: "remove the coach skill link",
+      agent: "code-implementer-agent",
+      wave: 1,
+      status: "pending",
+      depends_on: [],
+      file_list: declared,
+      new_tests_required: false,
+      proof: derivePendingTaskProof({ declaredArtifactExpectation: "changed", newTestsRequired: false, declaredArtifacts: declared }),
+      artifact_baseline: attemptBaseline,
+      attempt_artifact_baseline: attemptBaseline,
+      attempt_repository_baseline: repositoryBaseline,
+      repository_baseline: repositoryBaseline,
+      active_implementation_attempt: created.value,
+      reserved_at: created.value.reservedAt,
+    });
+
+    rmSync(join(root, "skills", "coach"));
+
+    const observed = observeTaskLocalCompletion({
+      repositoryRoot: root,
+      task,
+      authority: created.value,
+      parserModifiedPaths: [join(root, "skills", "coach")],
+      parserPathLabel: "test transcript paths",
+      siblingOwnedPaths: [],
+      engineSkeletons: [],
+    });
+
+    expect(observed.byteScope).toEqual({ kind: "accepted" });
+    expect(observed.attributedAttemptChangedPaths).toEqual(["skills/coach"]);
+    expect(observed.cumulativeProofArtifactChanges).toEqual(["skills/coach"]);
+  });
+
   it.each([
     ["missing baseline", { attempt_artifact_baseline: undefined }],
     ["unsafe parser path", null],
