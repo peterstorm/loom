@@ -3,7 +3,10 @@
 ## Status
 Accepted (2026-11-18). Implements loom#199, Cause 5. Amended by
 [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) (2026-11-29): an acceptance
-file is read together with its Acceptance Support Modules, and a Contract Revision is checked too.
+file is read together with its Acceptance Support Modules, and a Contract Revision is checked too. Amended by
+[ADR-0140](ADR-0140-a-runtime-seam-a-later-wave-writes-is-checked-at-the-first-green-judgement.md) (2026-12-09): a
+seam a later Wave's support module will name is deferred to the first GREEN judgement, and the Wave Gate start
+runs the check.
 
 ## Context
 In the fugue-dags host-memory run, a DAG change put a symbol-keyed value in the output one node hands to the next.

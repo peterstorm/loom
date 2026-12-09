@@ -59,6 +59,7 @@ It takes no arguments. For each Acceptance Contract, in TaskGraph order, it prin
 
 - `CT-n  <title>  (contract Task Tn)`;
 - the freeze state: `awaiting RED`, `frozen at Wave N` followed by every roster testcase as `<file> › <name> — <anchors>`, or `revised (k revisions); roster cleared until the next Wave Gate re-records it` followed by the re-stamped paths;
+- when the contract owes a deferred runtime-seam check ([ADR-0140](../adr/ADR-0140-a-runtime-seam-a-later-wave-writes-is-checked-at-the-first-green-judgement.md)), `runtime seams deferred at Wave N; checked at the first GREEN judgement` followed by each deferred acceptance file as `<file>: <seams> — owed by Tn (Wave N, <support module>), …`;
 - each covered Requirement as `AS-00n due Wave N` (the latest Wave of a Task that claims it) or `AS-00n unclaimed`;
 - `revisions: k` when the contract has any Contract Revision.
 

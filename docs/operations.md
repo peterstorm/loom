@@ -306,6 +306,10 @@ This is the Runtime Revision design working as intended: infrastructure the gate
 
 The refusal names this case itself. When the full-tier lint fails, the gate's diagnostic carries the lint's refusal (`loom:full-tier-lint: …`). If the gated repository is a Loom checkout whose `lint-rules/` or `engine/src/linter/` files differ from the loaded runtime's, the refusal opens with a `⚠` sentence naming the loaded runtime and the differing rule files. A plain project carries no lint rules of its own and never gets the sentence. A replayed rejection keeps only the lint's exit code, so its diagnostic tells you to run `helper lint-wave-gate`, which prints the same refusal and the same skew sentence.
 
+### Wave Gate start refuses on a runtime seam
+
+`wave-gate-start` also runs the runtime-seam check the gate's completion would run, over the repository's current bytes, and refuses to start with `wave N's Wave Gate would refuse its completion for runtime seams, so it cannot start: CT-n: …`. No Run Directory is claimed and no reviewer spawns. The sentence after the colon is the one the completion would print, so fix what it names: make the acceptance file, or a support module it imports from its own test directory, name the seam in code. If the world that reaches the seam is a later Wave's work and this is the contract Wave, import a stub support module that exists now and that the later Task lists in its file_list. The freeze then defers the seam to the contract's first GREEN judgement ([Runtime seams](verification.md#runtime-seams-when-the-engine-checks-them), ADR-0140). The Task that writes the stub must list it too: add it with `helper orchestration rescope-task --add-file` ([Re-scoping a pending Task](reference/recovery.md#re-scoping-a-pending-task); reopen an `implemented` Task first). Then start a fresh Wave Gate.
+
 ### Population refuses the spec or a Requirement id
 
 `populate-task-graph` proves the authored trace against the Spec Index before writing anything. It refuses, naming the cause:

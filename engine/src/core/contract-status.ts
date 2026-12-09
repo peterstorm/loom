@@ -50,6 +50,7 @@ export const contractStatusView: ContractStatusViewFn = (graph) =>
     freeze: freezeStatus(contract),
     covered: coveredStatus(contract, graph.tasks),
     revisions: contract.revisions.length,
+    seamDeferral: contract.runtimeSeamDeferral ?? null,
   })));
 
 const revisionCount = (count: number): string => `${count} ${count === 1 ? "revision" : "revisions"}`;
@@ -74,10 +75,20 @@ const coveredLine = ({ anchor, due }: CoveredAnchorStatus): string =>
     .with({ kind: "unclaimed" }, () => `${anchor} unclaimed`)
     .exhaustive();
 
+/** A deferred runtime-seam check (ADR-0140): when it was granted, then per
+ *  acceptance file the seams still owed and the later Tasks writing its
+ *  support modules. */
+const seamDeferralLines = ({ seamDeferral }: ContractStatusView): readonly string[] => seamDeferral === null ? [] : [
+  `runtime seams deferred at Wave ${seamDeferral.wave}; checked at the first GREEN judgement`,
+  ...seamDeferral.files.map(({ path, seams, owners }) =>
+    `${path}: ${seams.join(", ")} — owed by ${owners.map(({ task, wave, module }) => `${task} (Wave ${wave}, ${module})`).join(", ")}`),
+];
+
 function contractLines(view: ContractStatusView): readonly string[] {
   return [
     `${view.id}  ${view.title}  (contract Task ${view.contractTask})`,
     ...freezeLines(view),
+    ...seamDeferralLines(view),
     ...view.covered.map(coveredLine),
     ...(view.revisions > 0 ? [`revisions: ${view.revisions}`] : []),
   ];

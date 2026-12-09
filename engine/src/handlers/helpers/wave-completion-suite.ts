@@ -14,16 +14,19 @@ import {
 import {
   acceptanceObservation,
   frozenPathDrift,
+  gateRuntimeSeamJudgements,
   graphAcceptanceExpectation,
   frozenPathsToObserve,
   observeAcceptanceFacts,
   owesAcceptance,
   renderAcceptanceFailure,
   renderFrozenPathDrift,
+  runtimeSeamPreflight,
   unprojectableFacts,
   type AcceptanceExpectation,
   type AcceptanceObservation,
   type FrozenPathObservations,
+  type RuntimeSeamPreflight,
 } from "../../core/acceptance-contract";
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import type { JunitTestcasesResult } from "../../core/structured-test-report";
@@ -564,6 +567,22 @@ export function observeCompletionFrozenPaths(graph: TaskGraph, authorityStartPat
   if (repository.ok) return observeAcceptanceContracts(repository.value, contracts);
   const reason = `repository authority is unavailable: ${workspaceFailureMessage(repository.error)}`;
   return new Map(paths.map((path) => [path, freeze({ kind: "unreadable" as const, reason })]));
+}
+
+/**
+ * The Wave Gate start's runtime-seam preflight (ADR-0140): what the gate's
+ * completion would decide about every contract's runtime seams, judged now,
+ * over the same observation the completion stamps from and the same
+ * per-contract judgement, so a refusal surfaces before any reviewer spawns.
+ * The completion judges again at its commit, because the bytes may change in
+ * between.
+ */
+export function preflightWaveGateRuntimeSeams(graph: TaskGraph, wave: number, authorityStartPath: string): RuntimeSeamPreflight {
+  const contracts = graph.acceptance_contracts ?? [];
+  const judgements = contracts.length === 0
+    ? []
+    : gateRuntimeSeamJudgements(contracts, graphAcceptanceExpectation(graph, wave), graph.tasks, observeCompletionFrozenPaths(graph, authorityStartPath));
+  return runtimeSeamPreflight(wave, judgements);
 }
 
 /**

@@ -27,9 +27,10 @@ import {
   type ReviewRolesPlan,
   type TaskRosterChoice,
 } from '../../../core/wave-review-roles';
-import type { RetiredWaveReviewRun, TaskGraph } from '../../../types';
+import type { RetiredWaveReviewRun, Task, TaskGraph } from '../../../types';
 import { observeReviewedWorkspace } from '../reviewed-workspace';
 import { runFullTierWaveLint } from '../lint-wave-gate';
+import { preflightWaveGateRuntimeSeams } from '../wave-completion-suite';
 import { failed, type FacadeDriveResult } from './program-result';
 import { parseRegisteredFacadeProgram } from './registration';
 import { reportUncaughtWaveGateFailure, waveBlocked } from './wave-gate-outcome';
@@ -45,6 +46,9 @@ export type PreparedWaveGateStart = Readonly<{
   notCarried: readonly TaskNotCarried[];
   /** The roster each reviewed Task is issued, and why (ADR-0094). */
   rosters: readonly TaskRosterChoice[];
+  /** Each runtime-seam deferral the gate's completion would record, as the
+   *  preflight judged it (ADR-0140). */
+  seamDeferrals: readonly string[];
 }>;
 
 /** How a start treats the accepted reviews of the run it succeeds. */
@@ -157,13 +161,29 @@ function reviewRolesOf(
 }
 
 /**
+ * What the gate's own completion would refuse in this Wave's code, judged
+ * before a Run Directory is claimed: full-tier lint, then the runtime-seam
+ * check over the repository's current bytes (ADR-0140). On a pass, the seam
+ * deferrals the completion would record.
+ */
+function preflightWaveCode(graph: TaskGraph, wave: number, waveTasks: readonly Task[]): DomainResult<readonly string[], string> {
+  const lint = runFullTierWaveLint(waveTasks);
+  if (lint.kind !== "allow") {
+    return { ok: false, error: `wave ${wave} fails full-tier lint before its Wave Gate can start: ${"message" in lint ? lint.message : lint.kind}` };
+  }
+  const seams = preflightWaveGateRuntimeSeams(graph, wave, process.cwd());
+  return seams.kind === "refused" ? { ok: false, error: seams.message } : { ok: true, value: seams.deferrals };
+}
+
+/**
  * Preflight one `start wave-gate` WITHOUT touching the runs root: the start
  * claims a Run Directory only after every refusal it can know in advance has
  * been ruled out — protected execute/current-Wave authority, a registration
  * the locked install would refuse (an active gate already owning the Wave, a
  * completed Wave, a mismatched abandoned successor), unmet start prerequisites
  * (executing Tasks, implementation proof, test evidence, new tests), a graph
- * without a frozen Verification Manifest, and full-tier lint. Every one of these
+ * without a frozen Verification Manifest, full-tier lint, and a runtime-seam
+ * check the gate's completion would refuse (ADR-0140). Every one of these
  * used to surface only after registration, leaving a run to abandon.
  *
  * It also plans the start's Successor Carry from the same snapshot, so the
@@ -203,10 +223,8 @@ export function prepareWaveGateFacadeStart(
     }
     const manifested = parseManifestedTaskGraph(graph);
     if (!manifested.ok) return { ok: false, message: manifested.error };
-    const lint = runFullTierWaveLint(waveTasks);
-    if (lint.kind !== "allow") {
-      return { ok: false, message: `wave ${wave} fails full-tier lint before its Wave Gate can start: ${"message" in lint ? lint.message : lint.kind}` };
-    }
+    const code = preflightWaveCode(graph, wave, waveTasks);
+    if (!code.ok) return { ok: false, message: code.error };
     const { succession, notCarried } = successorCarryOf(graph, wave, taskIds, destination.value.runsRoot, options);
     const rosters = reviewRolesOf(graph, taskIds, destination.value.runsRoot, succession, options);
     const narrowedReviews = narrowedReviewsOf(rosters);
@@ -220,6 +238,7 @@ export function prepareWaveGateFacadeStart(
       registration: Object.freeze(narrowedReviews === undefined ? originated : { ...originated, narrowedReviews }),
       notCarried,
       rosters,
+      seamDeferrals: code.value,
     });
     preparedWaveGateStarts.add(prepared);
     return { ok: true, value: prepared };
@@ -258,6 +277,16 @@ function reportRosters(runId: string, rosters: readonly TaskRosterChoice[]): voi
   process.stderr.write(`${JSON.stringify({ kind: "wave-gate-start-roster", runId, rosters })}\n`);
 }
 
+/**
+ * Name each runtime-seam deferral the gate's completion would record
+ * (ADR-0140) as one JSON line on the start's diagnostic output, so the
+ * operator sees which later Tasks owe which seams before the review runs.
+ */
+function reportSeamDeferrals(runId: string, deferrals: readonly string[]): void {
+  if (deferrals.length === 0) return;
+  process.stderr.write(`${JSON.stringify({ kind: "wave-gate-start-runtime-seams-deferred", runId, deferrals })}\n`);
+}
+
 export async function startWaveGateFacade(
   handle: RunDirHandle,
   prepared: PreparedWaveGateStart,
@@ -289,6 +318,7 @@ export async function startWaveGateFacade(
     await registerActiveWaveGate(manager, active.value, registration);
     reportNotCarried(handle.runId, prepared.notCarried);
     reportRosters(handle.runId, prepared.rosters);
+    reportSeamDeferrals(handle.runId, prepared.seamDeferrals);
     return resumeWaveGateFacade(handle, registration);
   } catch (error) {
     return waveBlocked(handle, reportUncaughtWaveGateFailure(handle.runId, error));

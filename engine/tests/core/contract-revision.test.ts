@@ -279,6 +279,48 @@ describe("reviseAcceptanceContract", () => {
     });
   });
 
+  describe("a contract still owing a deferred seam check (ADR-0140)", () => {
+    const WORLD = "tests/support/world.ts";
+    const SEAMS = [{ symbol: "proxyToWorker", source: "uds-proxy" }] as const;
+    const DEFERRAL: NonNullable<AcceptanceContract["runtimeSeamDeferral"]> = {
+      wave: 1,
+      files: [{ path: ACCEPTANCE, seams: ["proxyToWorker"], owners: [{ task: "T4", wave: 3, module: WORLD }] }],
+    };
+    const throughStub = (world: string): Observations => new Map([
+      [TYPES, seen(digest("c"))],
+      [ACCEPTANCE, seen(digest("b"), 'import { buildWorld } from "./support/world.js";\nbuildWorld();')],
+      [WORLD, seen(digest("e"), world)],
+    ]);
+    /** T4 (Wave 3, pending) writes the world the acceptance file imports. */
+    const owning = (contract: AcceptanceContract) => populated({
+      acceptance_contracts: [contract],
+      tasks: [
+        ...populated().tasks.filter(({ id }) => id !== "T4"),
+        task("T4", 3, "pending", ["FR-001"], ["src/second.ts", WORLD]),
+      ],
+    });
+
+    it("defers again to a pending Task of a later Wave, recording the new deferral at the current Wave", () => {
+      const graph = owning({ ...CONTRACT, runtimeSeams: SEAMS, runtimeSeamDeferral: DEFERRAL });
+      const contract = revised(graph, throughStub("export const buildWorld = () => { throw new Error('unimplemented'); };"))
+        .graph.acceptance_contracts?.[0];
+      expect(contract?.freeze.state).toBe("revised");
+      expect(contract?.runtimeSeamDeferral).toEqual({ ...DEFERRAL, wave: 2 });
+    });
+
+    it("drops the deferral when the revised world already names every seam", () => {
+      const graph = owning({ ...CONTRACT, runtimeSeams: SEAMS, runtimeSeamDeferral: DEFERRAL });
+      const contract = revised(graph, throughStub("export const buildWorld = () => proxyToWorker(request);")).graph.acceptance_contracts?.[0];
+      expect(contract).not.toHaveProperty("runtimeSeamDeferral");
+    });
+
+    it("holds a contract that owes no deferral to the strict rule, even when a later Task owns its world", () => {
+      expect(refusal(owning({ ...CONTRACT, runtimeSeams: SEAMS }), throughStub("export const buildWorld = () => 1;"))).toMatchObject({
+        kind: "runtime-seam-bypassed",
+      });
+    });
+  });
+
   it("refuses when the bytes did not change", () => {
     const digests = observed(seen(digest("a")), seen(digest("b")));
     expect(refusal(populated(), digests)).toMatchObject({ kind: "unchanged" });

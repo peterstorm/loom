@@ -197,6 +197,31 @@ describe("renderContractStatus", () => {
     expect(out.at(-1)).toBe("revisions: 1");
   });
 
+  it("ADR-0140: a contract owing a deferred seam check shows each file's seams and owners; one owing none shows nothing", () => {
+    const frozen: AcceptanceContract["freeze"] = {
+      state: "frozen", wave: 1, paths: PATHS, roster: [{ file: ACCEPTANCE, name: "AS-001: x", anchors: ["AS-001"] }],
+    };
+    const owing: AcceptanceContract = {
+      ...contract({ id: "CT-1", title: "Ingress", freeze: frozen }),
+      runtimeSeams: [{ symbol: "serveRequest", source: null }, { symbol: "encode", source: null }],
+      runtimeSeamDeferral: {
+        wave: 1,
+        files: [{ path: ACCEPTANCE, seams: ["serveRequest", "encode"], owners: [{ task: "T7", wave: 4, module: "tests/support/world.ts" }] }],
+      },
+    };
+    const tasks = [task("T1", 1), task("T5", 5, ["AS-001"])];
+    expect(renderContractStatus(graph(tasks, [owing]))).toEqual([
+      "CT-1  Ingress  (contract Task T1)",
+      "frozen at Wave 1",
+      `${ACCEPTANCE} › AS-001: x — AS-001`,
+      "runtime seams deferred at Wave 1; checked at the first GREEN judgement",
+      `${ACCEPTANCE}: serveRequest, encode — owed by T7 (Wave 4, tests/support/world.ts)`,
+      "AS-001 due Wave 5",
+    ]);
+    expect(contractStatusView(graph(tasks, [owing]))[0]!.seamDeferral).toEqual(owing.runtimeSeamDeferral);
+    expect(contractStatusView(graph(tasks, [contract({ id: "CT-1", freeze: frozen })]))[0]!.seamDeferral).toBeNull();
+  });
+
   it("contracts render in TaskGraph order", () => {
     const out = renderContractStatus(graph([task("T1", 1)], [
       contract({ id: "CT-3", title: "C", freeze: { state: "awaiting-red" } }),

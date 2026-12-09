@@ -27,6 +27,7 @@ import {
   observeCompletionFrozenPaths,
   observeCurrentWaveWorkspace,
   observeWaveCompletionWorkspace,
+  preflightWaveGateRuntimeSeams,
   type RunCompletionCheck,
 } from "../../../src/handlers/helpers/wave-completion-suite";
 import { capturedSpecCheck } from "../../../src/core/spec-check";
@@ -970,6 +971,56 @@ describe("modern Wave completion suite shell", () => {
       }));
       expect(await ensure(f)).toMatchObject({ ok: true, value: { disposition: "reused" } });
       expect(commitCompletion(f).acceptance_contracts?.[0]?.freeze).toEqual(contractFreeze("claimant-wave"));
+    });
+
+    describe("runtime seams a later Wave writes (ADR-0140)", () => {
+      const WORLD = "tests/support/world.ts";
+      const SEAMED_SOURCE = `import { world } from "./support/world";\n${ACCEPTANCE_SOURCE}`;
+      /** CT-1 declares one seam; T3 (Wave 3, pending) lists the world when `owned`. */
+      const seamed = (graph: TaskGraph, owned: boolean): TaskGraph => ({
+        ...graph,
+        tasks: graph.tasks.map((task) => task.id === "T3" && owned ? { ...task, file_list: ["src/second.ts", WORLD] } : task),
+        acceptance_contracts: graph.acceptance_contracts?.map((entry) => ({ ...entry, runtimeSeams: [{ symbol: "serveRequest", source: "host" }] })),
+      });
+      const seamedFixture = (world: string): Fixture => {
+        const f = contractFixture("junit:AS-001=fail,AS-002=fail", "contract-wave");
+        write(f.root, ACCEPTANCE_FILE, SEAMED_SOURCE);
+        write(f.root, WORLD, world);
+        return f;
+      };
+
+      it("the start preflight refuses with the completion's sentence while no later Task owns the world", () => {
+        const f = seamedFixture("export const world = () => { throw new Error('unimplemented: world'); };\n");
+        const preflight = preflightWaveGateRuntimeSeams(seamed(f.manager.load(), false), 1, f.root);
+        expect(preflight).toEqual({ kind: "refused", message: expect.stringContaining(
+          "wave 1's Wave Gate would refuse its completion for runtime seams, so it cannot start: CT-1: acceptance tests must run " +
+          `through the production path; '${ACCEPTANCE_FILE}' and its support modules ('${WORLD}') do not reference runtime seam serveRequest (host)`) });
+      });
+
+      it("the start preflight clears with the deferral when a later Task owns the world, and clears plainly once the world names the seam", () => {
+        const stub = seamedFixture("export const world = () => { throw new Error('unimplemented: world'); };\n");
+        expect(preflightWaveGateRuntimeSeams(seamed(stub.manager.load(), true), 1, stub.root)).toEqual({
+          kind: "clear",
+          deferrals: [`CT-1: runtime seams deferred at Wave 1 to its first GREEN judgement (ADR-0140); '${ACCEPTANCE_FILE}' and its ` +
+            `support modules do not yet reference serveRequest; a later Wave writes '${WORLD}' (T3, Wave 3)`],
+        });
+        const named = seamedFixture("export const world = () => serveRequest();\n");
+        expect(preflightWaveGateRuntimeSeams(seamed(named.manager.load(), false), 1, named.root)).toEqual({ kind: "clear", deferrals: [] });
+      });
+
+      it("the contract Wave's completion freezes RED and records the deferral", async () => {
+        const f = seamedFixture("export const world = () => { throw new Error('unimplemented: world'); };\n");
+        expect(await ensure(f)).toMatchObject({ ok: true, value: { disposition: "installed" } });
+        const paused = atAdvisoryPause(seamed(f.manager.load(), true), []);
+        const readiness = deriveWaveReadiness(paused, { ...GATE_DEPS, ...observeWaveCompletionWorkspace(paused, f.handle.runDirectory) });
+        if (!readiness.ok) throw new Error(readiness.error.reasons.map(({ message }) => message).join("; "));
+        const committed = commitWaveGateCompletion(readiness.value);
+        if (!committed.ok) throw new Error(committed.error.message);
+        expect(committed.value.graph.acceptance_contracts?.[0]).toMatchObject({
+          freeze: { state: "frozen", wave: 1 },
+          runtimeSeamDeferral: { wave: 1, files: [{ path: ACCEPTANCE_FILE, seams: ["serveRequest"], owners: [{ task: "T3", wave: 3, module: WORLD }] }] },
+        });
+      });
     });
 
     it("refuses completion when the frozen paths cannot be observed to stamp", async () => {

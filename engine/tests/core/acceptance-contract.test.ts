@@ -100,6 +100,14 @@ const ROSTER = [
 ] as const;
 const FROZEN: AcceptanceContract["freeze"] = { state: "frozen", wave: 1, paths: FROZEN_PATHS, roster: ROSTER };
 
+/** Stamp against TASKS, none of which lists a support module, so no seam gap can defer. */
+const stamp = (
+  contracts: readonly AcceptanceContract[],
+  expectation: AcceptanceExpectation,
+  reported: readonly AcceptanceReportFacts[],
+  observed: ReadonlyMap<string, FrozenPathObservation>,
+) => stampAcceptanceFreezes(contracts, expectation, reported, observed, TASKS.map((task) => ({ ...task, status: "pending" })));
+
 describe("acceptanceContractsFromPlan — the contract the graph persists", () => {
   it("names the one Task that writes every frozen path as the contract Task", () => {
     const built = contract();
@@ -547,9 +555,9 @@ describe("stampAcceptanceFreezes — the Acceptance Freeze", () => {
 
   it("freezes the observed-red bytes and roster at the contract Wave's accepted gate, idempotently", () => {
     const expectation = acceptanceExpectation([contract()], TASKS, 1);
-    const stamped = stampAcceptanceFreezes([contract()], expectation, [facts(expectation, RED_REPORT)], digests);
+    const stamped = stamp([contract()], expectation, [facts(expectation, RED_REPORT)], digests);
     expect(stamped).toEqual({ ok: true, value: [contract(FROZEN)] });
-    const again = stampAcceptanceFreezes([contract(FROZEN)], expectation, [facts(expectation, RED_REPORT)], digests);
+    const again = stamp([contract(FROZEN)], expectation, [facts(expectation, RED_REPORT)], digests);
     expect(again).toEqual({ ok: true, value: [contract(FROZEN)] });
   });
 
@@ -557,13 +565,13 @@ describe("stampAcceptanceFreezes — the Acceptance Freeze", () => {
     const seamed = (): AcceptanceContract => ({ ...contract(), runtimeSeams: [{ symbol: "encodeNodeCheckpoint", source: "@fuguejs/host" }] });
     const expectation = acceptanceExpectation([seamed()], TASKS, 1);
     const bypassing = observations([[TYPES, seen(digest("a"))], [ACCEPTANCE, seen(digest("b"), "const out = dag.run(input);")]]);
-    expect(stampAcceptanceFreezes([seamed()], expectation, [facts(expectation, RED_REPORT)], bypassing)).toEqual({
+    expect(stamp([seamed()], expectation, [facts(expectation, RED_REPORT)], bypassing)).toEqual({
       ok: false,
       error: `CT-1: acceptance tests must run through the production path; '${ACCEPTANCE}' does not reference runtime seam ` +
         "encodeNodeCheckpoint (@fuguejs/host)",
     });
     const through = observations([[TYPES, seen(digest("a"))], [ACCEPTANCE, seen(digest("b"), "restore(encodeNodeCheckpoint(output))")]]);
-    const stamped = stampAcceptanceFreezes([seamed()], expectation, [facts(expectation, RED_REPORT)], through);
+    const stamped = stamp([seamed()], expectation, [facts(expectation, RED_REPORT)], through);
     expect(stamped.ok && stamped.value[0]?.freeze.state).toBe("frozen");
   });
 
@@ -579,13 +587,13 @@ describe("stampAcceptanceFreezes — the Acceptance Freeze", () => {
   it("refuses to restamp a frozen contract with different bytes", () => {
     const expectation = acceptanceExpectation([contract()], TASKS, 1);
     const changed = observations([[TYPES, seen(digest("c"))], [ACCEPTANCE, seen(digest("b"))]]);
-    expect(stampAcceptanceFreezes([contract(FROZEN)], expectation, [facts(expectation, RED_REPORT)], changed)).toMatchObject({ ok: false });
+    expect(stamp([contract(FROZEN)], expectation, [facts(expectation, RED_REPORT)], changed)).toMatchObject({ ok: false });
   });
 
   it("names each frozen path it could not read, and why, instead of stamping", () => {
     const expectation = acceptanceExpectation([contract()], TASKS, 1);
     const unreadable = observations([[TYPES, { kind: "unreadable", reason: "ELOOP: refusing to follow a link" }]]);
-    expect(stampAcceptanceFreezes([contract()], expectation, [facts(expectation, RED_REPORT)], unreadable)).toEqual({
+    expect(stamp([contract()], expectation, [facts(expectation, RED_REPORT)], unreadable)).toEqual({
       ok: false,
       error: `CT-1: frozen paths could not be read to stamp the freeze: '${TYPES}' (ELOOP: refusing to follow a link), ` +
         `'${ACCEPTANCE}' (not observed)`,
@@ -596,7 +604,7 @@ describe("stampAcceptanceFreezes — the Acceptance Freeze", () => {
     const revised = contract({ state: "revised", paths: FROZEN_PATHS });
     const expectation = acceptanceExpectation([revised], TASKS, 3);
     const green = [testcase(ROSTER[0].name, "passed"), testcase(ROSTER[1].name, "passed")];
-    expect(stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], digests)).toEqual({
+    expect(stamp([revised], expectation, [facts(expectation, green)], digests)).toEqual({
       ok: true,
       value: [contract({ state: "frozen", wave: 3, paths: FROZEN_PATHS, roster: ROSTER })],
     });
@@ -610,13 +618,13 @@ describe("stampAcceptanceFreezes — the Acceptance Freeze", () => {
     const expectation = acceptanceExpectation([revised], TASKS, 3);
     const green = [testcase(ROSTER[0].name, "passed"), testcase(ROSTER[1].name, "passed")];
     const bypassing = observations([[TYPES, seen(digest("a"))], [ACCEPTANCE, seen(digest("b"), "const out = dag.run(input);")]]);
-    expect(stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], bypassing)).toEqual({
+    expect(stamp([revised], expectation, [facts(expectation, green)], bypassing)).toEqual({
       ok: false,
       error: `CT-1: acceptance tests must run through the production path; '${ACCEPTANCE}' does not reference runtime seam ` +
         "encodeNodeCheckpoint",
     });
     const through = observations([[TYPES, seen(digest("a"))], [ACCEPTANCE, seen(digest("b"), "restore(encodeNodeCheckpoint(output))")]]);
-    const stamped = stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], through);
+    const stamped = stamp([revised], expectation, [facts(expectation, green)], through);
     expect(stamped.ok && stamped.value[0]?.freeze.state).toBe("frozen");
   });
 
@@ -633,9 +641,9 @@ describe("stampAcceptanceFreezes — the Acceptance Freeze", () => {
       [ACCEPTANCE, seen(digest("b"), 'import { runWorld } from "./support/world.js";\nrunWorld();')],
       [SUPPORT, seen(digest("f"), text)],
     ]);
-    const stamped = stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], world("restore(encodeNodeCheckpoint(output))"));
+    const stamped = stamp([revised], expectation, [facts(expectation, green)], world("restore(encodeNodeCheckpoint(output))"));
     expect(stamped.ok && stamped.value[0]?.freeze.state).toBe("frozen");
-    expect(stampAcceptanceFreezes([revised], expectation, [facts(expectation, green)], world("// encodeNodeCheckpoint\nrestore(output)"))).toEqual({
+    expect(stamp([revised], expectation, [facts(expectation, green)], world("// encodeNodeCheckpoint\nrestore(output)"))).toEqual({
       ok: false,
       error: `CT-1: acceptance tests must run through the production path; '${ACCEPTANCE}' and its support modules ('${SUPPORT}') ` +
         "do not reference runtime seam encodeNodeCheckpoint",

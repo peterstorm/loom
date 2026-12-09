@@ -43,7 +43,11 @@ export {
   type ContractTaskView,
   type ContractTypes,
   type FrozenPathDigest,
+  type FrozenPathObservation,
+  type FrozenPathObservations,
   type PlanContract,
+  type RuntimeSeam,
+  type RuntimeSeamDeferral,
 } from "./model";
 export {
   acceptanceContractsFromPlan,
@@ -96,12 +100,20 @@ export {
   frozenPathsToObserve,
   renderFrozenPathDrift,
   renderFrozenPathProblems,
+  stampAcceptanceFreezes,
+} from "./freeze";
+export {
+  applyRuntimeSeamDecision,
+  decideRuntimeSeams,
+  gateRuntimeSeamCheck,
+  gateRuntimeSeamJudgements,
   renderRuntimeSeamGaps,
   runtimeSeamGaps,
-  stampAcceptanceFreezes,
-  type FrozenPathObservation,
-  type FrozenPathObservations,
-} from "./freeze";
+  runtimeSeamPreflight,
+  type RuntimeSeamCheck,
+  type RuntimeSeamPreflight,
+  type SeamOwnerTaskView,
+} from "./runtime-seams";
 export { acceptanceSupportModules, type ModuleText } from "./support-modules";
 export { parseAcceptanceContracts, parseAcceptanceExpectation, parseAcceptanceReportFacts } from "./wire";
 export { contractBindingErrors, type ContractBindingTask } from "./binding";
