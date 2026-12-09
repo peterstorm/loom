@@ -7,10 +7,11 @@
  */
 import { createHash } from "node:crypto";
 import fc from "fast-check";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 import { parseIdentifier } from "../../src/core/skeleton/bindings";
-import { generateSkeleton } from "../../src/core/skeleton/generate";
+import { generateSkeleton, stringLiteral } from "../../src/core/skeleton/generate";
 import { readJavaImplementationSurface, readJavaTypesSurface } from "../../src/core/skeleton/java-surface";
 import { skeletonLanguageOf } from "../../src/core/skeleton/language";
 import { readTsImplementationSurface, readTsTypesSurface } from "../../src/core/skeleton/ts-surface";
@@ -20,6 +21,7 @@ import type {
   JavaTypesSurface,
   ResolvedExport,
   SpecifierStyle,
+  StringQuote,
   TsSkeletonTarget,
   TsTypesSurface,
 } from "../../src/core/skeleton/types";
@@ -72,12 +74,21 @@ const javaTarget = (path: string): JavaSkeletonTarget => {
   return target;
 };
 
+/** A skeleton in `specifierStyle` (null: no acceptance import) and, with a style, `quote`. */
 const generateTs = (
   path: string,
   exports: NonEmpty<ResolvedExport>,
   specifierStyle: SpecifierStyle | null = null,
   surface: TsTypesSurface = tsSurface(),
-): GeneratedSkeleton => generateSkeleton({ language: "typescript", target: tsTarget(path), surface, contract: "CT-1", exports, specifierStyle });
+  quote: StringQuote = "\"",
+): GeneratedSkeleton => generateSkeleton({
+  language: "typescript",
+  target: tsTarget(path),
+  surface,
+  contract: "CT-1",
+  exports,
+  importStyle: specifierStyle === null ? null : { specifier: specifierStyle, quote },
+});
 
 const generateJava = (path: string, exports: NonEmpty<ResolvedExport>, surface: JavaTypesSurface = javaSurface()): GeneratedSkeleton =>
   generateSkeleton({ language: "java", target: javaTarget(path), surface, contract: "CT-2", exports });
@@ -308,5 +319,98 @@ describe("generateSkeleton — laws", () => {
         expect(bytes).not.toMatch(/\d{4}-\d{2}-\d{2}/);
       }
     }));
+  });
+});
+
+const quoteArb = fc.constantFrom<StringQuote>("\"", "'");
+
+/** Every string literal of a TypeScript text: the delimiter it opens with, and the value it reads as. */
+const stringLiteralsOf = (path: string, text: string): readonly Readonly<{ delimiter: string; value: string }>[] => {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const literals: { delimiter: string; value: string }[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteral(node)) literals.push({ delimiter: node.getText(source).charAt(0), value: node.text });
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return literals;
+};
+
+describe("generateSkeleton — the acceptance tests' quote (ADR-0138)", () => {
+  it("ADR-0138: a single-quote import style writes the specifier and every message with single quotes", () => {
+    const skeleton = generateTs("src/order/pricing.ts", exportsOf(["priceOrder", "PriceOrderFn"], ["now", "NowFn"]), ".js", tsSurface(), "'");
+    expect(skeleton.bytes).toBe([
+      `// Skeleton written by Loom from ${TS_TYPES} (CT-1). ${HEADER_TAIL}`,
+      "import type { NowFn, PriceOrderFn } from './order-contract.js';",
+      "",
+      "export const priceOrder: PriceOrderFn = () => {",
+      "  throw new Error('unimplemented: priceOrder');",
+      "};",
+      "",
+      "export const now: NowFn = () => {",
+      "  throw new Error('unimplemented: now');",
+      "};",
+      "",
+    ].join("\n"));
+    expect(skeleton.sha256).toBe(sha256(skeleton.bytes));
+  });
+
+  it("ADR-0138: with no acceptance import, and in a double-quote style, the bytes are the ones written before ADR-0138", () => {
+    const exports = exportsOf(["priceOrder", "PriceOrderFn"]);
+    const legacy = `// Skeleton written by Loom from ${TS_TYPES} (CT-1). ${HEADER_TAIL}\nimport type { PriceOrderFn } from "./order-contract";\n\n${tsMember("priceOrder", "PriceOrderFn")}`;
+    expect(generateTs("src/order/pricing.ts", exports).bytes).toBe(legacy);
+    expect(generateTs("src/order/pricing.ts", exports, "extensionless", tsSurface(), "\"").bytes).toBe(legacy);
+  });
+
+  it("ADR-0138: for every quote, every string literal of a TypeScript skeleton is delimited by it and reads back as the double-quoted skeleton's value", () => {
+    fc.assert(fc.property(tsPathArb, exportsArb, fc.constantFrom<SpecifierStyle>("extensionless", ".js", ".ts"), quoteArb, (path, pairs, style, quote) => {
+      const quoted = generateTs(path, exportsOf(...pairs), style, tsSurface(), quote);
+      const doubled = generateTs(path, exportsOf(...pairs), style, tsSurface(), "\"");
+      const literals = stringLiteralsOf(path, quoted.bytes);
+      expect(literals.map(({ delimiter }) => delimiter)).toEqual(literals.map(() => quote));
+      expect(literals.map(({ value }) => value)).toEqual(stringLiteralsOf(path, doubled.bytes).map(({ value }) => value));
+      expect(literals).toHaveLength(1 + pairs.length);
+    }));
+  });
+
+  it("ADR-0138: TypeScript bytes stay a pure function of the input, the quote included", () => {
+    fc.assert(fc.property(tsPathArb, exportsArb, styleArb, quoteArb, (path, pairs, style, quote) => {
+      const first = generateTs(path, exportsOf(...pairs), style, tsSurface(), quote);
+      expect(generateTs(path, exportsOf(...pairs), style, tsSurface(), quote)).toEqual(first);
+      expect(first.sha256).toBe(sha256(first.bytes));
+    }));
+  });
+
+  it("ADR-0138: a Java skeleton has no quote to copy: its one string literal is always double-quoted", () => {
+    const { bytes } = generateJava("src/main/java/com/acme/order/pricing/Pricing.java", exportsOf(["now", "NowFn"]));
+    expect(bytes).toContain("throw new UnsupportedOperationException(\"unimplemented: now\");");
+  });
+});
+
+const awkwardCharacterArb = fc.constantFrom("a", "'", "\"", "\\", "\n", "\r", "\u2028", "\u2029", "`", "$", "{", "é", "\u{1F600}", "\t", "\0");
+
+describe("stringLiteral", () => {
+  it("ADR-0138: round trip: any value, in either quote, parses as one string literal that reads back as the value", () => {
+    const valueArb = fc.oneof(fc.string(), fc.string({ unit: awkwardCharacterArb }), fc.string({ unit: "binary" }));
+    fc.assert(fc.property(valueArb, quoteArb, (value, quote) => {
+      const literal = stringLiteral(value, quote);
+      const source = ts.createSourceFile("literal.ts", `const value = ${literal};\n`, ts.ScriptTarget.Latest, true);
+      const [statement] = source.statements;
+      const initializer = statement !== undefined && ts.isVariableStatement(statement)
+        ? statement.declarationList.declarations[0]?.initializer
+        : undefined;
+      expect(initializer !== undefined && ts.isStringLiteral(initializer)).toBe(true);
+      if (initializer === undefined || !ts.isStringLiteral(initializer)) return;
+      expect(initializer.text).toBe(value);
+      expect(literal.startsWith(quote) && literal.endsWith(quote)).toBe(true);
+      expect(literal).not.toMatch(/[\n\r\u2028\u2029]/);
+    }));
+  });
+
+  it("ADR-0138: a value with no quote, backslash or line terminator is written verbatim between the quotes", () => {
+    expect(stringLiteral("../order/order-contract.js", "'")).toBe("'../order/order-contract.js'");
+    expect(stringLiteral("unimplemented: now", "\"")).toBe("\"unimplemented: now\"");
+    expect(stringLiteral("it's", "'")).toBe("'it\\'s'");
+    expect(stringLiteral("it's", "\"")).toBe("\"it's\"");
   });
 });

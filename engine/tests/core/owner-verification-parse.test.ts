@@ -36,8 +36,18 @@ const OBSERVATION: OwnerVerificationObservation = {
       coverage: { kind: "infrastructure", failure: { kind: "coverage-bound-exceeded", detail: "too many files" } },
       mutation: { kind: "red-baseline", failures: ["matrix > case"] },
     },
+    {
+      invariant: invariantId("INV-4"), title: "t4", owner: "src/d.ts", matrixTest: "tests/d.test.ts",
+      coverage: { kind: "covered" },
+      mutation: { kind: "unproven", reason: "no-mutable-construct" },
+    },
   ],
 };
+
+/** A verified run of a changed owner with zero mutants, as an engine before ADR-0139 recorded it. */
+const LEGACY_ZERO_MUTANT_RUN = {
+  kind: "verified", generated: 0, killed: 0, timedOut: 0, invalid: 0, survivors: [], unmutated: 0, ownerChangedInWave: true,
+} as const;
 
 const refusal = (raw: unknown): readonly string[] => {
   const parsed = parseOwnerVerificationObservation(raw, "o");
@@ -50,6 +60,13 @@ describe("parseOwnerVerificationObservation", () => {
     expect(parseOwnerVerificationObservation(viaDisk(OBSERVATION), "o")).toEqual({ ok: true, value: OBSERVATION });
     const unavailable = { kind: "unavailable", failure: { kind: "plan-drift", detail: "stamp drifted" } };
     expect(parseOwnerVerificationObservation(unavailable, "o")).toEqual({ ok: true, value: unavailable });
+  });
+
+  it("ADR-0139: reads a legacy zero-mutant verified run of a changed owner back unchanged, so its recorded digest still verifies", () => {
+    const raw = { ...OBSERVATION, verdicts: [{ ...OBSERVATION.verdicts[0], mutation: LEGACY_ZERO_MUTANT_RUN }] };
+    const parsed = parseOwnerVerificationObservation(viaDisk(raw), "o");
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(viaDisk(parsed.value)).toEqual(viaDisk(raw));
   });
 
   /** Every infrastructure kind; keyed by the union, so a kind added without a row here fails to compile. */
@@ -89,6 +106,9 @@ describe("parseOwnerVerificationObservation", () => {
       verdicts: [{ ...OBSERVATION.verdicts[0], mutation: { ...run, survivors: [{ mutantId: "m", operator: "swap", line: 1, column: 1, original: "", replacement: "" }] } }],
     }, "o.verdicts[0].mutation.survivors[0].operator must be one of the fixed mutation operators"],
     ["an extra field", { ...OBSERVATION, extra: 1 }, "o.extra is not allowed"],
+    ["an unknown unproven reason", { ...OBSERVATION, verdicts: [{ ...OBSERVATION.verdicts[3], mutation: { kind: "unproven", reason: "lazy" } }] }, "o.verdicts[0].mutation.reason must be no-mutable-construct"],
+    ["an unproven verdict with an extra field", { ...OBSERVATION, verdicts: [{ ...OBSERVATION.verdicts[3], mutation: { kind: "unproven", reason: "no-mutable-construct", generated: 0 } }] }, "o.verdicts[0].mutation.generated is not allowed"],
+    ["an unknown mutation kind", { ...OBSERVATION, verdicts: [{ ...OBSERVATION.verdicts[3], mutation: { kind: "skipped" } }] }, "o.verdicts[0].mutation.kind must be exempt, red-baseline, verified, unproven or infrastructure"],
   ] as const)("refuses %s, naming the path", (_case, raw, message) => {
     expect(refusal(viaDisk(raw))).toContain(message);
   });

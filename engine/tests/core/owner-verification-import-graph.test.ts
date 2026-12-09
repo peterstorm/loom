@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { moduleEdges, parseModule, syntaxErrorsOf, type Edge, type EdgeKind } from "../../src/core/owner-verification/import-graph";
+import { moduleEdges, parseModule, specifierLiterals, syntaxErrorsOf, type Edge, type EdgeKind } from "../../src/core/owner-verification/import-graph";
 
 const loaded = (kind: EdgeKind, specifier: string): Edge => ({ kind, specifier, typeOnly: false });
 const erased = (kind: EdgeKind, specifier: string): Edge => ({ kind, specifier, typeOnly: true });
@@ -145,5 +145,34 @@ describe("parseModule and syntaxErrorsOf: the parse both INV-1 seams share", () 
     expect(errors).not.toBeNull();
     expect(errors!.length).toBeGreaterThan(0);
     expect(errors![0]).toMatch(/^2:\d+ \S/);
+  });
+});
+
+describe("specifierLiterals", () => {
+  it("ADR-0138: lists every edge occurrence in source order, unmerged, with its literal's delimiter", () => {
+    const text = [
+      "import { a } from './a';",
+      'import type { A } from "./a";',
+      "export * from './b';",
+      "import c = require('./c');",
+      "const d = await import(`./d`);",
+      'const e = require("./e");',
+      "// import { f } from './f';",
+      "",
+    ].join("\n");
+    expect(specifierLiterals("tests/x.test.ts", text)).toEqual([
+      { specifier: "./a", delimiter: "'" },
+      { specifier: "./a", delimiter: "\"" },
+      { specifier: "./b", delimiter: "'" },
+      { specifier: "./c", delimiter: "'" },
+      { specifier: "./d", delimiter: "`" },
+      { specifier: "./e", delimiter: "\"" },
+    ]);
+  });
+
+  it("ADR-0138: names the same specifiers, in the same first-seen order, as moduleEdges", () => {
+    const text = 'import { a } from "./a";\nexport { b } from \'./b\';\nimport type { A } from "./a";\n';
+    const firstSeen = [...new Set(specifierLiterals("src/x.ts", text).map(({ specifier }) => specifier))];
+    expect(firstSeen).toEqual(moduleEdges("src/x.ts", text).map(({ specifier }) => specifier));
   });
 });

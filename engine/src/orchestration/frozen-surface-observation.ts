@@ -21,8 +21,8 @@ import type { DomainResult } from "../core/orchestration-contract";
 import { samePlanPath } from "../core/plan-path-match";
 import { readJavaTypesSurface } from "../core/skeleton/java-surface";
 import { skeletonLanguageOf } from "../core/skeleton/language";
-import { readTsTypesSurface, typesImportSpecifier } from "../core/skeleton/ts-surface";
-import type { FrozenSurface, ResolutionProblem, SpecifierStyle, SurfaceProblem } from "../core/skeleton/types";
+import { readTsTypesSurface, typesImportStyle } from "../core/skeleton/ts-surface";
+import type { FrozenSurface, ResolutionProblem, SurfaceProblem, TsImportStyle } from "../core/skeleton/types";
 import { readRunBytesNoFollow, resolveBaseDirectory } from "../utils/no-follow-fs";
 import { describeCause } from "../utils/describe-cause";
 
@@ -83,11 +83,11 @@ export function observeFrozenSurface(
 }
 
 /**
- * The relative-specifier style the contract's TypeScript acceptance files
- * import its types file with (AD-8): the first file that imports it decides;
- * null when none does. Only TypeScript acceptance files are read.
+ * How the contract's TypeScript acceptance files import its types file (AD-8,
+ * ADR-0138): the specifier style and quote character of the first file that
+ * imports it; null when none does. Only TypeScript acceptance files are read.
  */
-export function observeSpecifierStyle(root: string, contract: TypedContract): DomainResult<SpecifierStyle | null, string> {
+export function observeImportStyle(root: string, contract: TypedContract): DomainResult<TsImportStyle | null, string> {
   for (const { path } of contract.acceptance) {
     const target = skeletonLanguageOf(path);
     if (target.kind === "unsupported" || target.language !== "typescript") continue;
@@ -97,7 +97,7 @@ export function observeSpecifierStyle(root: string, contract: TypedContract): Do
     } catch (error) {
       return { ok: false, error: `cannot read ${contract.id}'s acceptance file ${path}: ${describeCause(error)}` };
     }
-    const style = typesImportSpecifier(path, text, contract.types.path);
+    const style = typesImportStyle(path, text, contract.types.path);
     if (style !== null) return { ok: true, value: style };
   }
   return { ok: true, value: null };

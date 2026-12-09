@@ -21,6 +21,7 @@ import type {
   CoverageVerdict,
   InvariantVerdict,
   MutationOperator,
+  MutationUnprovenReason,
   MutationVerdict,
   OwnerInfrastructureFailure,
   OwnerInfrastructureFailureKind,
@@ -191,6 +192,10 @@ function parseVerifiedMutation(raw: unknown, path: string): Parsed<MutationVerdi
   return built.value.generated === generated ? parsed(built.value) : refused([`${path}.generated must equal the mutants its tallies count`]);
 }
 
+/** Why a mutation half is unproven (ADR-0139): one known reason. */
+const parseUnprovenReason = (raw: unknown, path: string): Parsed<MutationUnprovenReason> =>
+  raw === "no-mutable-construct" ? parsed(raw) : refused([`${path} must be no-mutable-construct`]);
+
 function parseMutationVerdict(raw: unknown, path: string): Parsed<MutationVerdict> {
   if (!isPlainRecord(raw)) return refused([`${path} must be an object`]);
   return match(raw.kind)
@@ -198,7 +203,8 @@ function parseMutationVerdict(raw: unknown, path: string): Parsed<MutationVerdic
     .with("red-baseline", () => parseTagged(raw, path, "failures", parseTexts, (failures): MutationVerdict => ({ kind: "red-baseline", failures })))
     .with("infrastructure", () => parseTagged(raw, path, "failure", parseOwnerInfrastructureFailure, (failure): MutationVerdict => ({ kind: "infrastructure", failure })))
     .with("verified", () => parseVerifiedMutation(raw, path))
-    .otherwise(() => refused([`${path}.kind must be exempt, red-baseline, verified or infrastructure`]));
+    .with("unproven", () => parseTagged(raw, path, "reason", parseUnprovenReason, (reason): MutationVerdict => ({ kind: "unproven", reason })))
+    .otherwise(() => refused([`${path}.kind must be exempt, red-baseline, verified, unproven or infrastructure`]));
 }
 
 function parseInvariantVerdict(raw: unknown, path: string): Parsed<InvariantVerdict> {

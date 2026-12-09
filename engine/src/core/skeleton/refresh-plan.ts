@@ -6,7 +6,7 @@
  * present file is `presentSkeletonOf`'s (INV-4 owner); this module only maps
  * it to an action. Pure.
  *
- * Two planners iterate differently over the same decision:
+ * Three planners iterate differently over the same decision:
  * - `planCandidateRefresh` (the contract Task's stop): one action per
  *   canonical skeleton, in candidate order. A missing file is created; a file
  *   anyone else wrote is left alone, unrecorded.
@@ -14,6 +14,11 @@
  *   record, in record order. A deleted file needs nothing (the next registration
  *   regenerates it); a modified one is flagged stale; an untouched one whose
  *   binding no longer resolves has no canonical bytes and is left as it is.
+ * - `planEngineRefresh` (`helper orchestration refresh-skeletons`, ADR-0138):
+ *   one step per skeleton record, in record order, bringing an untouched
+ *   skeleton to the running engine's canonical bytes for the types it was
+ *   written from. It never flags anything stale and never follows a types
+ *   change: that is the contract stop's, the revision's or registration's.
  *
  * Paths are matched by `samePlanPath` everywhere, the observations included:
  * an observation keyed `./src/a.ts` is the observation of `src/a.ts`.
@@ -96,5 +101,58 @@ export function planRecordRefresh(
     }
     const action = untouchedAction(record, observation.sha256, candidate);
     return [action ?? { kind: "stale", record }];
+  }));
+}
+
+/** Why an engine refresh leaves a recorded skeleton as it is. */
+export type EngineRefreshHold =
+  /** The file is gone; the next registration regenerates it. */
+  | "absent"
+  /** Someone else's bytes: never written over. */
+  | "modified"
+  /** Its binding has no canonical skeleton under the types file as it is now. */
+  | "unresolved"
+  /** Engine bytes, but the types file changed since they were written: the contract stop, a revision or registration follows that change. */
+  | "types-changed";
+
+/** What an engine refresh does at one recorded skeleton; every step names the record it acts on. */
+export type EngineRefreshStep =
+  /** The engine bytes the record names are not the running engine's: replace them. */
+  | (RefreshAction & Readonly<{ record: SkeletonRecord }>)
+  /** The file already holds the canonical bytes its record does not name: record them, write nothing. */
+  | (AdoptAction & Readonly<{ record: SkeletonRecord }>)
+  /** File and record already agree with the running engine. */
+  | Readonly<{ kind: "current"; record: SkeletonRecord }>
+  | Readonly<{ kind: "held"; record: SkeletonRecord; reason: EngineRefreshHold }>;
+
+/**
+ * The step each skeleton record needs, in record order, to bring every
+ * untouched skeleton to the bytes the running engine generates from the
+ * types it was written from (ADR-0138): the migration a change of canonical
+ * layout needs. A file is judged by `presentSkeletonOf` (INV-4) alone, so an
+ * edited skeleton is never touched.
+ */
+export function planEngineRefresh(
+  records: readonly SkeletonRecord[],
+  observations: ReadonlyMap<string, PathObservation>,
+  candidates: readonly SkeletonCandidate[],
+): readonly EngineRefreshStep[] {
+  const observed = observationAt(observations);
+  return Object.freeze(records.map((record): EngineRefreshStep => {
+    const held = (reason: EngineRefreshHold): EngineRefreshStep => ({ kind: "held", record, reason });
+    const observation = observed(record.path);
+    if (observation.kind === "absent") return held("absent");
+    const candidate = candidates.find(({ skeleton }) => samePlanPath(skeleton.path, record.path));
+    if (candidate === undefined) return held(presentSkeletonOf(record, observation.sha256, null) === "touched" ? "modified" : "unresolved");
+    const present = presentSkeletonOf(record, observation.sha256, candidate.skeleton.sha256);
+    if (present === "touched") return held("modified");
+    if (present === "canonical") {
+      return record.engineSha256 === candidate.skeleton.sha256 && record.typesSha256 === candidate.typesSha256
+        ? { kind: "current", record }
+        : { kind: "adopt", candidate, record };
+    }
+    return record.typesSha256 === candidate.typesSha256
+      ? { kind: "refresh", candidate, expectedSha256: observation.sha256, record }
+      : held("types-changed");
   }));
 }

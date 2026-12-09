@@ -193,6 +193,7 @@ rescope-task            # add, remove or declare deleted files of a pending Task
 add-dependency          # make a pending Task of the active Wave wait for others; cycles refused; audited in wave_plan_edits
 amend-export-binding    # drop or rename one export of a pending Task's Export Binding (ADR-0105); audited in wave_plan_edits
 relocate-phase-artifacts # re-anchor absolute Phase Artifact paths from a former checkout (ADR-0107); audited in phase_artifact_relocations
+refresh-skeletons       # rewrite untouched engine skeletons in the running engine's canonical bytes, re-stamping their records (ADR-0138); edited ones never touched
 add-task                # append a Task to the active Wave (sealed paths named explicitly); ordered by dependencies; audited in wave_plan_edits
 withdraw-task           # remove a never-dispatched added Task and every edge to it; audited in wave_plan_edits
 ```

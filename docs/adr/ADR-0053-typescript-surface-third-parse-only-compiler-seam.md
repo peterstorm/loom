@@ -92,14 +92,16 @@ such as an unparseable file, come back as values and are never thrown.
     comes from, and the string-literal values of its initializer or body. It also returns every local type,
     interface, class and enum name, and every local named union with the string-literal properties of its
     object-shaped members.
-  - `typesImportSpecifier(acceptancePath, acceptanceText, typesPath): SpecifierStyle | null` returns the style
+  - `typesImportStyle(acceptancePath, acceptanceText, typesPath): TsImportStyle | null` (named for the specifier
+    alone until ADR-0138 added the quote) returns the style
     of the first relative import, in declaration order, that resolves to the types file. It reads that list
-    through `import-graph.ts`'s `moduleEdges`, so it adds no second edge reader (AD-8).
+    through `import-graph.ts`'s `specifierLiterals`, the same edge walk as `moduleEdges`, so it adds no second
+    edge reader (AD-8).
   - "Object-shaped" means a type literal, `Readonly<…>` of one, an intersection with at least one
     object-shaped part, or a reference to an object-shaped top-level alias or interface in the same file. A
     reference to an imported type is never object-shaped, because its shape is not in the text.
   - The signatures are the frozen aliases `ReadTsTypesSurfaceFn`, `ReadTsImplementationSurfaceFn` and
-    `TypesImportSpecifierFn` in `engine/src/core/skeleton/types.ts`.
+    `TypesImportStyleFn` in `engine/src/core/skeleton/types.ts`.
 - **One parse.** The seam parses through `import-graph.ts`'s `parseModule` and checks `syntaxErrorsOf`. A
   file with syntax errors returns `{ kind: "unparseable", path, detail }`. A compiler that exposes no parse
   diagnostics also returns `unparseable`, so the check fails closed. Neither case throws (NFR-020).
@@ -108,9 +110,9 @@ such as an unparseable file, come back as values and are never thrown.
   language service. Its module header says so. Every reading is syntactic.
 - **Callers.** Outside tests, the seam has exactly two importers.
   - The shell `engine/src/orchestration/frozen-surface-observation.ts` reads the frozen types file and
-    acceptance texts, then calls `readTsTypesSurface` and `typesImportSpecifier`.
+    acceptance texts, then calls `readTsTypesSurface` and `typesImportStyle`.
   - The pure judge `engine/src/core/skeleton/conformance.ts` calls `readTsImplementationSurface` and
-    `typesImportSpecifier`.
+    `typesImportStyle`.
   - `engine/tests/core/skeleton-generate.test.ts` also reparses generated TypeScript through the seam, which
     proves the canonical bytes (AD-8) read back as the bindings they came from.
 - **Lockstep enforcement (amends ADR-0042's two-seam list).**

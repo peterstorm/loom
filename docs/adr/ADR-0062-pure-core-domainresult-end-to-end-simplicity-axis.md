@@ -99,7 +99,7 @@ Concretely:
   (`NonEmpty<ResolutionProblem>`, so the batch is refused with every problem named). The other CT-1 aliases
   are total and return plain values or discriminated unions. `ParseExportBindingsFn` returns an
   `ExportBindingsDeclaration` that carries its problems, `ValidateExportBindingsFn` returns the list of
-  `BindingProblem`s, `TypesImportSpecifierFn` returns a `SpecifierStyle` or null, `GenerateSkeletonFn`
+  `BindingProblem`s, `TypesImportStyleFn` (so named since ADR-0138) returns a `TsImportStyle` or null, `GenerateSkeletonFn`
   returns a `GeneratedSkeleton`, `JudgeConformanceFn` returns a `ContractConformance`, `SkeletonOutcomesFn`
   returns one `PathSkeletonOutcome` per path, and `SkeletonLanguageOfFn` returns
   `SkeletonTarget | UnsupportedTarget`. Conformance violations, unsupported languages and skeleton outcomes

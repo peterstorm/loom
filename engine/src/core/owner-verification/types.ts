@@ -415,6 +415,9 @@ declare const VERIFIED_MUTATION: unique symbol;
  * - `unmutated` counts the candidate sites the cap left out.
  * - `ownerChangedInWave` is false only when no Wave Task changed the owner;
  *   then zero mutants were generated or left unmutated, and the verdict says so.
+ *   A changed owner whose plan offers no mutant is `unproven`, never verified
+ *   (ADR-0139); a verified run of a changed owner with zero mutants is only
+ *   what an earlier engine recorded, still read so its digest verifies.
  * - when mutants were generated, at least one was killed, timed out or
  *   survived: a run whose every mutant is invalid carries no evidence and is
  *   the `no-valid-mutants` infrastructure failure, never a verified run.
@@ -436,11 +439,25 @@ export type VerifiedMutationError =
  */
 export type VerifiedMutationOfFn = (fields: VerifiedMutationFields) => DomainResult<VerifiedMutation, VerifiedMutationError>;
 
-/** The mutation half of one Invariant's verdict. */
+/**
+ * Why a mutation half is unproven (ADR-0139). `no-mutable-construct`: the
+ * owner changed in the Wave and its baseline was green, but none of its
+ * changed lines offers a site to the six operators, so no mutant ran and the
+ * matrix test's strength over those lines is unmeasured.
+ */
+export type MutationUnprovenReason = "no-mutable-construct";
+
+/**
+ * The mutation half of one Invariant's verdict.
+ * - `unproven` blocks nothing (its owner has no mutation site to strengthen a
+ *   test against), but it is never `verified`: status, the brief and the gate
+ *   evidence name it as unproven (ADR-0139).
+ */
 export type MutationVerdict =
   | Readonly<{ kind: "exempt"; reason: string }>
   | Readonly<{ kind: "red-baseline"; failures: NonEmpty<string> }>
   | VerifiedMutation
+  | Readonly<{ kind: "unproven"; reason: MutationUnprovenReason }>
   | Readonly<{ kind: "infrastructure"; failure: OwnerInfrastructureFailure }>;
 
 /** One owed Invariant's verdict: its coverage and its mutation halves. */

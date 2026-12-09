@@ -19,7 +19,7 @@ import { generateSkeleton } from "../../src/core/skeleton/generate";
 import { readJavaTypesSurface } from "../../src/core/skeleton/java-surface";
 import { skeletonLanguageOf } from "../../src/core/skeleton/language";
 import { resolveBindings } from "../../src/core/skeleton/resolve";
-import { readTsTypesSurface, typesImportSpecifier } from "../../src/core/skeleton/ts-surface";
+import { readTsTypesSurface, typesImportStyle } from "../../src/core/skeleton/ts-surface";
 import type {
   BindingProblem,
   BindingTaskView,
@@ -30,7 +30,7 @@ import type {
   JavaSkeletonInput,
   JavaTypesSurface,
   ResolvedBinding,
-  SpecifierStyle,
+  TsImportStyle,
   TsSkeletonInput,
   TsSkeletonTarget,
   TsTypesSurface,
@@ -118,10 +118,10 @@ const resolvedFor = (surface: FrozenSurface, bound: ExportBinding): ResolvedBind
 /** The spawn pipeline for one bound TypeScript path: types text → surface →
  *  resolution → target → canonical bytes. Every input is rebuilt from text on
  *  every call. */
-function generateTs(bound: ExportBinding, specifierStyle: SpecifierStyle | null = null): GeneratedSkeleton {
+function generateTs(bound: ExportBinding, importStyle: TsImportStyle | null = null): GeneratedSkeleton {
   const surface = tsSurface();
   const { contract, exports } = resolvedFor(surface, bound);
-  return generateSkeleton({ language: "typescript", target: tsTarget(bound.path), surface, contract, exports, specifierStyle });
+  return generateSkeleton({ language: "typescript", target: tsTarget(bound.path), surface, contract, exports, importStyle });
 }
 
 /** The same pipeline for one bound Java path. */
@@ -435,18 +435,31 @@ describe("canonical skeleton bytes", () => {
     const acceptanceJs = `import type { PriceOrderFn } from "../src/order/order-contract.js";\n`;
     const acceptanceBare = `import type { PriceOrderFn } from "../src/order/order-contract";\n`;
     const acceptanceTs = `import { type PriceOrderFn } from "../src/order/order-contract.ts";\n`;
-    expect(typesImportSpecifier(TS_ACCEPTANCE, acceptanceJs, TS_TYPES)).toBe(".js");
-    expect(typesImportSpecifier(TS_ACCEPTANCE, acceptanceBare, TS_TYPES)).toBe("extensionless");
-    expect(typesImportSpecifier(TS_ACCEPTANCE, acceptanceTs, TS_TYPES)).toBe(".ts");
-    expect(typesImportSpecifier(TS_ACCEPTANCE, `import { describe } from "vitest";\n`, TS_TYPES)).toBeNull();
+    expect(typesImportStyle(TS_ACCEPTANCE, acceptanceJs, TS_TYPES)?.specifier).toBe(".js");
+    expect(typesImportStyle(TS_ACCEPTANCE, acceptanceBare, TS_TYPES)?.specifier).toBe("extensionless");
+    expect(typesImportStyle(TS_ACCEPTANCE, acceptanceTs, TS_TYPES)?.specifier).toBe(".ts");
+    expect(typesImportStyle(TS_ACCEPTANCE, `import { describe } from "vitest";\n`, TS_TYPES)).toBeNull();
 
-    const style = typesImportSpecifier(TS_ACCEPTANCE, acceptanceJs, TS_TYPES);
+    const style = typesImportStyle(TS_ACCEPTANCE, acceptanceJs, TS_TYPES);
     expect(generateTs(binding("src/api/checkout.tsx", "CT-1", ["priceOrder", "PriceOrderFn"]), style).bytes).toBe(
       `// Skeleton written by Loom from ${TS_TYPES} (CT-1). ${HEADER_TAIL}
 import type { PriceOrderFn } from "../order/order-contract.js";
 
 export const priceOrder: PriceOrderFn = () => {
   throw new Error("unimplemented: priceOrder");
+};
+`,
+    );
+  });
+
+  it("ADR-0138: every string literal copies the quote of the acceptance tests' import of the types file", () => {
+    const style = typesImportStyle(TS_ACCEPTANCE, `import type { PriceOrderFn } from '../src/order/order-contract.js';\n`, TS_TYPES);
+    expect(generateTs(binding("src/api/checkout.tsx", "CT-1", ["priceOrder", "PriceOrderFn"]), style).bytes).toBe(
+      `// Skeleton written by Loom from ${TS_TYPES} (CT-1). ${HEADER_TAIL}
+import type { PriceOrderFn } from '../order/order-contract.js';
+
+export const priceOrder: PriceOrderFn = () => {
+  throw new Error('unimplemented: priceOrder');
 };
 `,
     );
@@ -479,7 +492,7 @@ export const priceOrder: PriceOrderFn = () => {
       surface: tsSurface(),
       contract: "CT-1",
       exports,
-      specifierStyle: null,
+      importStyle: null,
     });
     const secondPath = (exports: ResolvedBinding["exports"]): JavaSkeletonInput => ({
       language: "java",

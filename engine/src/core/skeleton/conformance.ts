@@ -40,7 +40,7 @@ import { match } from "ts-pattern";
 import type { DomainResult, NonEmpty } from "../orchestration-contract";
 import { samePlanPath } from "../plan-path-match";
 import { readJavaImplementationSurface } from "./java-surface";
-import { readTsImplementationSurface, typesImportSpecifier } from "./ts-surface";
+import { readTsImplementationSurface, typesImportStyle } from "./ts-surface";
 import type {
   BoundExport,
   ConformanceFile,
@@ -154,9 +154,9 @@ const judgeJavaRelisting = (implementation: JavaImplementationSurface, adts: rea
 type Judged<S> = Readonly<{ contract: string; surface: S }>;
 
 /** An annotation is frozen when it is imported from the types file; the one
- *  rule for whether a specifier names that file is `typesImportSpecifier`'s. */
+ *  rule for whether a specifier names that file is `typesImportStyle`'s. */
 const namesTypesFile = (path: string, specifier: string, typesPath: string): boolean =>
-  typesImportSpecifier(path, `import ${JSON.stringify(specifier)};\n`, typesPath) !== null;
+  typesImportStyle(path, `import ${JSON.stringify(specifier)};\n`, typesPath) !== null;
 
 const tsMembers = (implementation: TsImplementationSurface, surface: TsTypesSurface | undefined): readonly Member[] =>
   implementation.exports.map(({ name, declaration, annotation, annotationSource, initializerStrings }) => ({
