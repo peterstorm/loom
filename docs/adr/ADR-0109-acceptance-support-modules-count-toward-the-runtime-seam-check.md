@@ -1,7 +1,8 @@
 # ADR-0109: Acceptance support modules count toward the runtime-seam check
 
 ## Status
-Accepted (2026-11-29). Amends ADR-0088.
+Accepted (2026-11-29). Amends ADR-0088. Amended by
+[ADR-0140](ADR-0140-a-runtime-seam-a-later-wave-writes-is-checked-at-the-first-green-judgement.md) (2026-12-09).
 
 ## Context
 ADR-0088 refuses an Acceptance Freeze while an acceptance file does not reference a declared runtime seam, and it

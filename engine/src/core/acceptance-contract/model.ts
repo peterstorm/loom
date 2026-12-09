@@ -48,6 +48,27 @@ export type RuntimeSeam = Readonly<{ symbol: string; source: string | null }>;
 /** The one grammar of a runtime seam symbol, shared by the plan parser and the State File parser. */
 export const RUNTIME_SEAM_SYMBOL = /^[A-Za-z_$][\w$]*$/;
 
+/** A Task of a later Wave that lists an Acceptance Support Module of a
+ *  deferred acceptance file (ADR-0140): its id, its Wave when the deferral was
+ *  granted, and the support module it writes. */
+export type SeamOwner = Readonly<{ task: string; wave: number; module: string }>;
+
+/** One acceptance file whose runtime seams were deferred: the seam symbols
+ *  it and its support modules did not yet name, and the later Tasks writing
+ *  its support modules. */
+export type DeferredSeamFile = Readonly<{ path: string; seams: NonEmpty<string>; owners: NonEmpty<SeamOwner> }>;
+
+/**
+ * A runtime-seam check the engine still owes (ADR-0140). A freeze (or a
+ * Contract Revision of a contract that already carried one) found seams no
+ * acceptance file could name yet, and each such file imports a support module
+ * a pending Task of a later Wave writes. `wave` is the Wave whose freeze or
+ * revision granted it. The engine checks every seam again, strictly, at the
+ * first Wave Gate that judges the contract GREEN, and drops the deferral when
+ * that check passes.
+ */
+export type RuntimeSeamDeferral = Readonly<{ wave: number; files: NonEmpty<DeferredSeamFile> }>;
+
 /**
  * What a contract declares: the frozen types surface, the acceptance files and
  * the Requirements each decides, the file holding the supported/unsupported
@@ -86,6 +107,19 @@ export type AcceptanceTestcase = Readonly<{ file: string; name: string; anchors:
 /** One frozen path and the digest of the bytes observed red. */
 export type FrozenPathDigest = Readonly<{ path: string; sha256: ArtifactDigest }>;
 
+/** What the shell saw at one frozen path: its digest, or why it could not be
+ *  read without following a link. */
+export type FrozenPathObservation =
+  /** `text` is the bytes decoded as UTF-8, for the runtime-seam check (ADR-0088). */
+  | Readonly<{ kind: "digest"; sha256: ArtifactDigest; text: string }>
+  | Readonly<{ kind: "unreadable"; reason: string }>;
+
+/** The shell's observations, by path: every frozen path, and after them any
+ *  Acceptance Support Module the shell found (ADR-0109). A frozen path with
+ *  no entry was never observed — the contracts changed after the shell chose
+ *  what to read. */
+export type FrozenPathObservations = ReadonlyMap<string, FrozenPathObservation>;
+
 /**
  * The Acceptance Freeze. `awaiting-red` until the contract Wave's gate observes
  * RED; `frozen` with the observed bytes and roster from then on; `revised`
@@ -121,6 +155,10 @@ export type AcceptanceContract = Readonly<{
   /** The production runtime seams every acceptance file must reference (ADR-0088). Absent when the plan
    *  declared none, so a contract persisted before seams existed, or without any, keeps its exact bytes. */
   runtimeSeams?: NonEmpty<RuntimeSeam>;
+  /** The runtime-seam check still owed at the contract's first GREEN judgement (ADR-0140). Absent when none is
+   *  owed: a contract that declares no seams, one whose seams were all named when it froze, and one whose
+   *  deferred check has passed. A State File written before deferral existed has none, and loads unchanged. */
+  runtimeSeamDeferral?: RuntimeSeamDeferral;
   freeze: AcceptanceFreeze;
   revisions: readonly ContractRevision[];
 }>;

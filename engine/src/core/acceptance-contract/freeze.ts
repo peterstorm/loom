@@ -5,138 +5,78 @@
 
 import { canonicalStructuralEquals, type ArtifactDigest, type DomainResult, type NonEmpty } from "../orchestration-contract";
 import { allOk, err, freeze, mapNonEmpty, nonEmpty, ok } from "./kernel";
-import type { AcceptanceContract, AcceptanceFreeze, FrozenPathDigest, RuntimeSeam } from "./model";
-import { acceptanceSupportModules } from "./support-modules";
+import type { AcceptanceContract, AcceptanceFreeze, FrozenPathDigest, FrozenPathObservation, FrozenPathObservations } from "./model";
+import { judgeGateRuntimeSeams, settleRuntimeSeams, type SeamOwnerTaskView } from "./runtime-seams";
 import { frozenPaths } from "./tasks";
-import { observedRoster, recordsRoster, type AcceptanceExpectation, type AcceptanceReportFacts } from "./gate";
+import {
+  observedRoster,
+  recordsRoster,
+  type AcceptanceExpectation,
+  type AcceptanceReportFacts,
+  type ContractGateExpectation,
+} from "./gate";
 
 /**
  * Stamp what an ACCEPTED gate observed: the contract Wave freezes its bytes
  * and red roster; the first gate after a Contract Revision re-records the
  * roster green. Re-stamping an identical freeze is a no-op; a different one
  * is refused — only a Contract Revision changes a frozen contract.
+ *
+ * Every stamp that settles acceptance bytes runs the gate's runtime-seam
+ * check (ADR-0088, ADR-0109). At the RED freeze a gap whose file has a
+ * support module a pending later-Wave Task in `tasks` writes is deferred and
+ * recorded on the contract; the first gate that judges the contract GREEN
+ * then checks every seam strictly and drops the deferral (ADR-0140).
  */
 export function stampAcceptanceFreezes(
   contracts: readonly AcceptanceContract[],
   expectation: AcceptanceExpectation,
   facts: readonly AcceptanceReportFacts[],
   observations: FrozenPathObservations,
+  tasks: readonly SeamOwnerTaskView[],
 ): DomainResult<readonly AcceptanceContract[], string> {
   const errors: string[] = [];
   const stamped = contracts.map((contract): AcceptanceContract => {
     const expected = expectation.contracts.find(({ contract: id }) => id === contract.id);
-    if (expected === undefined || !recordsRoster(expected)) return contract;
-    const observed = facts.flatMap((fact) => fact.kind === "projected" ? fact.testcases : []);
-    const roster = nonEmpty(observedRoster(expected, observed));
-    if (roster === null) {
-      errors.push(`${contract.id}: no anchored acceptance testcase was observed to freeze`);
-      return contract;
-    }
-    if (expected.phase === "green") {
-      if (contract.freeze.state !== "revised") return contract;
-      // A support module may have changed since the revision checked it (ADR-0109).
-      const bypassed = runtimeSeamRefusal(contract, observations);
-      if (bypassed !== null) {
-        errors.push(bypassed);
-        return contract;
-      }
-      return freeze({ ...contract, freeze: freeze({ state: "frozen", wave: expectation.wave, paths: contract.freeze.paths, roster }) });
-    }
-    const paths = frozenPathDigests(contract, observations);
-    if (!paths.ok) {
-      errors.push(`${contract.id}: frozen paths could not be read to stamp the freeze: ${renderFrozenPathProblems(paths.error)}`);
-      return contract;
-    }
-    const bypassed = runtimeSeamRefusal(contract, observations);
-    if (bypassed !== null) {
-      errors.push(bypassed);
-      return contract;
-    }
-    const next: AcceptanceFreeze = freeze({ state: "frozen", wave: expectation.wave, paths: paths.value, roster });
-    if (contract.freeze.state === "awaiting-red") return freeze({ ...contract, freeze: next });
-    if (canonicalStructuralEquals(contract.freeze, next)) return contract;
-    errors.push(`${contract.id} is already frozen with different bytes or roster; only a Contract Revision changes a frozen contract`);
+    if (expected === undefined) return contract;
+    const result = stampContract(contract, expected, expectation.wave, facts, observations, tasks);
+    if (result.ok) return result.value;
+    errors.push(result.error);
     return contract;
   });
   return errors.length > 0 ? err(errors.join("; ")) : ok(Object.freeze(stamped));
 }
 
-/** The stamp's refusal of a contract whose acceptance tests bypass a declared seam, or null. */
-function runtimeSeamRefusal(contract: AcceptanceContract, observations: FrozenPathObservations): string | null {
-  const gaps = runtimeSeamGaps(contract, observations);
-  return gaps.length === 0 ? null : `${contract.id}: ${renderRuntimeSeamGaps(gaps)}`;
-}
-
-/** One acceptance file that, with the support modules read with it (ADR-0109),
- *  does not reference one declared runtime seam. */
-export type RuntimeSeamGap = Readonly<{ path: string; supportModules: readonly string[]; seam: RuntimeSeam }>;
-
-/**
- * `text` without its comments and string literals, so only code can reference
- * a seam: a `// encodeNodeCheckpoint` comment or a string naming it does not.
- * An approximation over C-family syntax (one-line quoted strings first, then
- * line and block comments), which is what acceptance tests are written in.
- */
-const codeOf = (text: string): string => text
-  .replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g, " ")
-  .replace(/\/\*[\s\S]*?\*\//g, " ")
-  .replace(/\/\/[^\n]*/g, " ");
-
-/** Whether the code of `text` names `symbol` as a whole identifier. */
-const mentions = (text: string, symbol: string): boolean =>
-  new RegExp(`(^|[^\\w$])${symbol.replace(/\$/g, "\\$")}(?![\\w$])`).test(codeOf(text));
-
-/**
- * Every (acceptance file, runtime seam) pair where neither the file's observed
- * code nor its observed Acceptance Support Modules' (ADR-0109) reference the
- * seam (ADR-0088), in declaration order. Comments and string literals do not
- * count. An acceptance test that never names the production seam cannot be
- * running through it, as the fugue-dags DAG test that skipped the host's
- * checkpoint encoding showed. A file the shell could not read is the
- * frozen-path check's to refuse.
- */
-export function runtimeSeamGaps(
-  contract: Pick<AcceptanceContract, "acceptance" | "runtimeSeams">,
+/** One contract's stamp at the gate that owes it `expected`. */
+function stampContract(
+  contract: AcceptanceContract,
+  expected: ContractGateExpectation,
+  wave: number,
+  facts: readonly AcceptanceReportFacts[],
   observations: FrozenPathObservations,
-): readonly RuntimeSeamGap[] {
-  const seams = contract.runtimeSeams ?? [];
-  const textOf = (path: string): string | null => {
-    const observation = observations.get(path);
-    return observation?.kind === "digest" ? observation.text : null;
-  };
-  return Object.freeze(contract.acceptance.flatMap(({ path }) => {
-    const text = textOf(path);
-    if (text === null) return [];
-    const supportModules = acceptanceSupportModules(path, textOf);
-    const texts = [text, ...supportModules.flatMap((module) => textOf(module) ?? [])];
-    return seams
-      .filter(({ symbol }) => !texts.some((read) => mentions(read, symbol)))
-      .map((seam) => freeze({ path, supportModules, seam }));
-  }));
+  tasks: readonly SeamOwnerTaskView[],
+): DomainResult<AcceptanceContract, string> {
+  const seams = judgeGateRuntimeSeams(contract, expected, wave, tasks, observations);
+  const settled = seams === null ? ok(contract) : settleRuntimeSeams(seams);
+  // Judged against a frozen roster: the only thing left to settle is a deferred seam check falling due.
+  if (!recordsRoster(expected)) return settled;
+  const observed = facts.flatMap((fact) => fact.kind === "projected" ? fact.testcases : []);
+  const roster = nonEmpty(observedRoster(expected, observed));
+  if (roster === null) return err(`${contract.id}: no anchored acceptance testcase was observed to freeze`);
+  if (expected.phase === "green") {
+    // A support module may have changed since the revision checked it (ADR-0109).
+    if (!settled.ok || contract.freeze.state !== "revised") return settled;
+    return ok(freeze({ ...settled.value, freeze: freeze({ state: "frozen", wave, paths: contract.freeze.paths, roster }) }));
+  }
+  const paths = frozenPathDigests(contract, observations);
+  if (!paths.ok) return err(`${contract.id}: frozen paths could not be read to stamp the freeze: ${renderFrozenPathProblems(paths.error)}`);
+  if (!settled.ok) return settled;
+  const next: AcceptanceFreeze = freeze({ state: "frozen", wave, paths: paths.value, roster });
+  if (contract.freeze.state === "awaiting-red" || canonicalStructuralEquals(contract.freeze, next)) {
+    return ok(freeze({ ...settled.value, freeze: next }));
+  }
+  return err(`${contract.id} is already frozen with different bytes or roster; only a Contract Revision changes a frozen contract`);
 }
-
-/** The operator sentence for runtime-seam gaps. */
-export const renderRuntimeSeamGaps = (gaps: readonly RuntimeSeamGap[]): string =>
-  "acceptance tests must run through the production path; " +
-  gaps.map(({ path, supportModules, seam }) => {
-    const reader = supportModules.length === 0
-      ? `'${path}' does not`
-      : `'${path}' and its support modules (${supportModules.map((module) => `'${module}'`).join(", ")}) do not`;
-    return `${reader} reference runtime seam ${seam.symbol}${seam.source === null ? "" : ` (${seam.source})`}`;
-  }).join("; ");
-
-/** What the shell saw at one frozen path: its digest, or why it could not be
- *  read without following a link. */
-export type FrozenPathObservation =
-  /** `text` is the bytes decoded as UTF-8, for the runtime-seam check (ADR-0088). */
-  | Readonly<{ kind: "digest"; sha256: ArtifactDigest; text: string }>
-  | Readonly<{ kind: "unreadable"; reason: string }>;
-
-/** The shell's observations, by path: every frozen path, and after them any
- *  Acceptance Support Module the shell found (ADR-0109). A frozen path with
- *  no entry was never observed — the contracts changed after the shell chose
- *  what to read. */
-export type FrozenPathObservations = ReadonlyMap<string, FrozenPathObservation>;
 
 /** A frozen path the core could not digest. */
 export type FrozenPathProblem =

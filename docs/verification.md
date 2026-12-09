@@ -476,6 +476,17 @@ The rule lives in one module (`engine/src/core/acceptance-contract/anchor-rule.t
 - **The contract Task's stop**, when an `affectedRunner` is declared, blocks for every testcase that breaks it (see [Affected-Test Stop Check](#affected-test-stop-check)).
 - **The Wave Gate** refuses such a testcase as `acceptance-testcase-unanchored`, and never counts its failure as expected RED, so it does not excuse the check's exit either. The diagnostic names the file's declared anchors and the required form: `CT-1: testcase '<name>' in <file> names none of its file's declared anchors (AS-003, AS-004): the name must hold one of them immediately followed by a colon, '<ANCHOR>: …' (e.g. 'AS-003: …')`.
 
+### Runtime seams: when the engine checks them
+
+A contract's `**Runtime seams:**` name production symbols that every acceptance file, read with its Acceptance Support Modules, must name in code (ADR-0088, ADR-0109; the plan grammar is in [executable models](../references/executable-models.md)). The engine checks them at these points, with one judgement (`judgeGateRuntimeSeams`), so they cannot disagree about the same bytes:
+
+- **The Wave Gate start.** Before it claims a Run Directory, `start wave-gate` observes every contract's acceptance files and support modules and refuses when the gate's completion would refuse: `wave N's Wave Gate would refuse its completion for runtime seams, so it cannot start: CT-n: acceptance tests must run through the production path; '<file>' … do not reference runtime seam <symbol> (<source>)`, followed by the remedy. A deferral the completion would record is printed as one `wave-gate-start-runtime-seams-deferred` JSON line on stderr. The completion judges again at its commit, because the bytes may change in between.
+- **The contract Wave's RED freeze.** A gap is refused with ADR-0109's sentence unless the file has an existing support module that a Task of a later Wave, not yet `completed`, lists in its file_list. Then the gap is deferred, and the contract records `runtimeSeamDeferral` with each file's seams and those owner Tasks (ADR-0140). Use this when the world that reaches the seams is written later: import a support module that exists now, such as a typed stub that throws until implemented, by a relative path inside the acceptance file's own directory. A static import of a module that does not exist yet is a collection error, which the RED freeze refuses.
+- **The first GREEN judgement.** At the completion of the first Wave Gate where a covered Requirement of a contract that owes a deferral is due, the engine checks every seam strictly and refuses that completion while one is missing: `CT-n: its deferred runtime-seam check is due at this first GREEN judgement (ADR-0140); acceptance tests must run through the production path; …`. When none is missing, it drops the deferral.
+- **A Contract Revision and the re-stamp after it.** Both are strict, except for a contract that still owes a deferral before its first GREEN judgement, which may defer again to a Task of a later Wave.
+
+A contract frozen with every seam named is never read again by the engine; spec-check judges its harness at every Wave Gate. `helper contract-status` lists any deferral a contract owes.
+
 ### The Contract Task's review judges the contract surface
 
 A Contract Task's Wave review is the last review before any dependent Task implements against the contract's types file. When the contract declares a types file (not `**Types file:** none`) and the Wave Gate runs the current reviewer protocol (schema 2), that review changes in two ways (ADR-0069):
@@ -509,6 +520,7 @@ The helper hashes the frozen paths as they are now, then commits under the TaskG
 - the contract Wave has not completed;
 - any Task claiming a covered Requirement sits in a completed Wave — that Wave was verified against the old bytes, so reopen it first ([`helper reopen-completed-wave`](reference/recovery.md#completed-wave-has-post-review-workspace-integrity-loss));
 - a frozen path is missing or unreadable (the refusal names the read error, e.g. a symlink the no-follow read refuses), or the bytes did not change;
+- the revised acceptance files, read with their support modules, do not name every declared runtime seam (`runtime-seam-bypassed`). A contract that still owes a deferred seam check may defer again ([Runtime seams](#runtime-seams-when-the-engine-checks-them));
 - the contracts changed between the helper's observation and its lock, so it never read a path the locked contract freezes (`observation-stale`) — retry.
 
 On success, one locked write:

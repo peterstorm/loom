@@ -32,11 +32,12 @@ import { match } from "ts-pattern";
 import {
   CONTRACT_ID,
   contractClaimants,
+  applyRuntimeSeamDecision,
   contractWave,
+  decideRuntimeSeams,
   frozenPathDigests,
   renderFrozenPathProblems,
   renderRuntimeSeamGaps,
-  runtimeSeamGaps,
   type AcceptanceContract,
   type ContractRevision,
   type FrozenPathObservations,
@@ -253,10 +254,15 @@ export function reviseAcceptanceContract(
     return refuse("unchanged", `${contract.id}'s frozen bytes are unchanged; edit them before recording a revision`);
   }
   // A revision settles acceptance bytes as the freeze does, so it is held to
-  // the same runtime seams (ADR-0109).
-  const bypassed = runtimeSeamGaps(contract, observations);
-  if (bypassed.length > 0) {
-    return refuse("runtime-seam-bypassed", `${contract.id}'s revised ${renderRuntimeSeamGaps(bypassed)}`);
+  // the same runtime seams (ADR-0109). A contract still owing a deferred seam
+  // check may defer again, to a pending Task of a Wave after this one; any
+  // other contract is held strictly (ADR-0140).
+  const seamSettled = applyRuntimeSeamDecision(contract, decideRuntimeSeams(contract, observations,
+    contract.runtimeSeamDeferral === undefined
+      ? { kind: "strict", occasion: "settle" }
+      : { kind: "deferrable", wave, tasks: graph.tasks }));
+  if (!seamSettled.ok) {
+    return refuse("runtime-seam-bypassed", `${contract.id}'s revised ${renderRuntimeSeamGaps(seamSettled.error)}`);
   }
 
   // The current Wave's suite receipt and reviews judged the old bytes, and its
@@ -275,7 +281,7 @@ export function reviseAcceptanceContract(
     revalidatedTaskIds: returnedTaskIds(revalidated.returned),
   });
   const revisedContract: AcceptanceContract = freeze({
-    ...contract,
+    ...seamSettled.value,
     freeze: freeze({ state: "revised", paths: observed.value }),
     revisions: Object.freeze([...contract.revisions, revision]),
   });

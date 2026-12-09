@@ -40,6 +40,10 @@ _Avoid_: Entry point (alone — collides with **Sibling Entry Point**)
 A module an acceptance file imports, directly or through another support module, by a relative path that resolves inside the acceptance file's own directory, when that directory lies under a test directory: a shared world builder, a fake. The runtime-seam check reads an acceptance file with its support modules, so a seam either names in code counts. A production module the acceptance file imports is never one. Support modules are not frozen paths (ADR-0109).
 _Avoid_: Helper, fixture (a fixture is data), harness (spec-check's word for the whole test path)
 
+**Runtime Seam Deferral**:
+The runtime-seam check a contract still owes because, at its RED freeze, an acceptance file could not yet name some declared seams and an existing **Acceptance Support Module** of that file is in the file list of a pending Task of a later Wave. It is recorded on the contract with the seams and those owner Tasks. The first Wave Gate that judges the contract GREEN checks every seam strictly, refuses its completion while one is missing, and drops the deferral when none is (ADR-0140). A contract that names every seam at its freeze never has one.
+_Avoid_: Seam waiver, seam exemption (nothing is waived: the check is moved, not skipped)
+
 ### Freeze and change
 
 **Acceptance Freeze**:
@@ -55,11 +59,11 @@ At a claimant's stop, the engine runs the frozen acceptance files that decide it
 _Avoid_: Stop gate, pre-gate (it gates nothing the Wave Gate owns)
 
 **Contract Revision**:
-The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. Refused while a Wave Gate is live, before the freeze, while any claimant sits in a completed Wave, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam.
+The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. Refused while a Wave Gate is live, before the freeze, while any claimant sits in a completed Wave, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam. A contract that carries a **Runtime Seam Deferral** may defer again, to a pending Task of a Wave after the current one.
 _Avoid_: Unfreeze, test fix, override
 
 **Contract Status**:
-The read-only view of every **Acceptance Contract** in a TaskGraph: its **Contract Task**, its **Acceptance Freeze** state, and the Wave by which each covered Requirement is due.
+The read-only view of every **Acceptance Contract** in a TaskGraph: its **Contract Task**, its **Acceptance Freeze** state, any **Runtime Seam Deferral** it owes, and the Wave by which each covered Requirement is due.
 _Avoid_: Contract report, freeze dump, contract list
 
 ## Relationships
@@ -72,4 +76,5 @@ _Avoid_: Contract report, freeze dump, contract list
 - An **Acceptance Contract** has exactly one **Acceptance Freeze** state and exactly one **Red Window**
 - Only an accepted Wave Gate stamps an **Acceptance Freeze**; only a **Contract Revision** changes one
 - A claimant in a completed Wave blocks a **Contract Revision** until that Wave is reopened
-- An acceptance file has zero or more **Acceptance Support Modules**; the freeze, a **Contract Revision** and the re-stamp after it each check runtime seams against the file and its support modules together
+- An acceptance file has zero or more **Acceptance Support Modules**; the Wave Gate start, the freeze, a **Contract Revision** and the re-stamp after it each check runtime seams against the file and its support modules together
+- An **Acceptance Contract** has at most one **Runtime Seam Deferral**; only a RED freeze grants one, and only the contract's first GREEN judgement settles it
