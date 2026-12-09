@@ -120,7 +120,7 @@ const unresolvedOf = (problem: SkeletonProblem): UnresolvedSkeletonBinding =>
  * One contract's frozen surface in `stamped` mode, and — when a resolving Task
  * binds it — the canonical skeletons and problems of those `bindings`. A
  * surface that cannot be read is that contract's one problem; failing to read
- * its acceptance files for the specifier style is the error.
+ * its acceptance files for the import style is the error.
  */
 function observeContract(root: string, contract: TypedContract, bindings: readonly ExportBinding[]): DomainResult<ContractObservation, string> {
   const stamped = observeFrozenSurface(root, contract, "stamped");

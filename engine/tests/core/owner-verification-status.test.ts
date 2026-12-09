@@ -157,7 +157,15 @@ describe("renderOwnerVerificationStatus", () => {
 
 
 describe("renderOwnerVerificationStatus: why a run generated no mutant, and an unresolvable tsconfig", () => {
-  it("says when a changed owner offered no mutable construct on its changed lines", () => {
+  it("ADR-0139: renders an unproven mutation half as unproven, with no survivor line and no remedy", () => {
+    const observation = observed([verdict("INV-9", { kind: "covered" }, { kind: "unproven", reason: "no-mutable-construct" })]);
+    const lines = renderOwnerVerificationStatus(observation);
+    expect(lines.join("\n")).toMatch(/INV-9.*mutation unproven: no construct the six operators rewrite on the owner's changed lines/);
+    expect(lines).toHaveLength(2);
+    expect(remediesOf(observation)).toEqual([]);
+  });
+
+  it("says when a legacy run of a changed owner offered no mutable construct on its changed lines", () => {
     const text = renderOwnerVerificationStatus(observed([
       verdict("INV-4", { kind: "covered" }, verifiedRun({ killed: 0, timedOut: 0, invalid: 0, survivors: [], unmutated: 0 })),
     ])).join("\n");

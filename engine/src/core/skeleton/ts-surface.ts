@@ -1,7 +1,7 @@
 /**
  * The third parse-only TypeScript compiler seam (AD-6, amending ADR-0042):
  * the declaration surfaces of frozen types files and of implementation files,
- * and the specifier style the frozen acceptance tests import a types file
+ * and the import style the frozen acceptance tests import a types file
  * with. One of the INV-1 seams allowed to import `typescript`; it parses
  * already-read text through `import-graph.ts`'s `parseModule` (the one
  * path-to-script-kind rule) and walks nodes only: no `ts.sys`, no Program, no
@@ -20,8 +20,9 @@
  *   and the string literal values of its initializer or body; every local
  *   type, interface, class and enum; every local named union with the
  *   string-literal properties of its object-shaped members.
- * - `typesImportSpecifier` — the style of the first relative import, in
- *   declaration order, that names the types file (AD-8).
+ * - `typesImportStyle` — the specifier style and quote character of the
+ *   first relative import, in declaration order, that names the types file
+ *   (AD-8, ADR-0138).
  *
  * "Object-shaped" means a type literal, `Readonly<…>` of one, an intersection
  * with at least one object-shaped part, or a reference to a top-level type
@@ -31,7 +32,7 @@
 
 import ts from "typescript";
 import { isNonEmpty, type DomainResult, type NonEmpty } from "../orchestration-contract";
-import { moduleEdges, parseModule, syntaxErrorsOf } from "../owner-verification/import-graph";
+import { parseModule, specifierLiterals, syntaxErrorsOf, type SpecifierDelimiter } from "../owner-verification/import-graph";
 import { directoryOf, within } from "../owner-verification/repo-path";
 import type {
   AliasShape,
@@ -41,11 +42,12 @@ import type {
   ReadTsImplementationSurfaceFn,
   ReadTsTypesSurfaceFn,
   SpecifierStyle,
+  StringQuote,
   SurfaceProblem,
   TsExportedBinding,
   TsLocalDeclaration,
   TsLocalUnion,
-  TypesImportSpecifierFn,
+  TypesImportStyleFn,
 } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -461,7 +463,7 @@ export const readTsImplementationSurface: ReadTsImplementationSurfaceFn = (path,
 };
 
 // ---------------------------------------------------------------------------
-// Specifier style (AD-8)
+// Import style (AD-8, ADR-0138)
 // ---------------------------------------------------------------------------
 
 /** Each TypeScript module extension and the runtime extension a `.js`-style specifier names it by. */
@@ -475,7 +477,10 @@ const RUNTIME_EXTENSIONS: readonly (readonly [string, string])[] = [
 const isRelativeSpecifier = (specifier: string): boolean =>
   specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../");
 
-export const typesImportSpecifier: TypesImportSpecifierFn = (acceptancePath, acceptanceText, typesPath) => {
+/** The quote a skeleton copies from a specifier's delimiter: a template's backtick has no string-literal twin, so it is the double quote. */
+const quoteOf = (delimiter: SpecifierDelimiter): StringQuote => (delimiter === "'" ? "'" : "\"");
+
+export const typesImportStyle: TypesImportStyleFn = (acceptancePath, acceptanceText, typesPath) => {
   const extensions = RUNTIME_EXTENSIONS.find(([extension]) => typesPath.endsWith(extension));
   if (extensions === undefined) return null;
   const [extension, runtimeExtension] = extensions;
@@ -487,10 +492,10 @@ export const typesImportSpecifier: TypesImportSpecifierFn = (acceptancePath, acc
     : resolved === stem || resolved === indexDirectory ? "extensionless"
     : null;
   const fromDirectory = directoryOf(acceptancePath);
-  for (const { specifier } of moduleEdges(acceptancePath, acceptanceText)) {
+  for (const { specifier, delimiter } of specifierLiterals(acceptancePath, acceptanceText)) {
     const resolved = isRelativeSpecifier(specifier) ? within(fromDirectory, specifier) : null;
     const style = resolved === null ? null : styleOf(resolved);
-    if (style !== null) return style;
+    if (style !== null) return Object.freeze({ specifier: style, quote: quoteOf(delimiter) });
   }
   return null;
 };

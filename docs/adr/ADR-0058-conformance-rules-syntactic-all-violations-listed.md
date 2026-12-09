@@ -101,7 +101,7 @@ Per bound export, against its contract's surface:
 |---|---|
 | `deleted` | No export (TypeScript) or field of the file's class (Java) has the name, or the file is missing or no longer parses. A file that cannot be read proves none of its bound exports (AS-027). |
 | `renamed` | The name is missing, and another export or field that is not a bound name of the binding has the same frozen alias annotation. |
-| `retyped` | The name exists, but not as `export const name: Alias` (TypeScript) or `static final Alias name` (Java), where `Alias` must be shown to come from the frozen types file or holder. TypeScript import provenance is decided by the single rule `typesImportSpecifier`. |
+| `retyped` | The name exists, but not as `export const name: Alias` (TypeScript) or `static final Alias name` (Java), where `Alias` must be shown to come from the frozen types file or holder. TypeScript import provenance is decided by the single rule `typesImportStyle` (so named since ADR-0138). |
 | `still-unimplemented` | A string literal in the initializer or body is exactly `unimplemented: <name>`. Any other throw passes (AS-025). |
 
 Per frozen ADT of a surface in the file's own language. Frozen ADTs are TypeScript discriminated

@@ -50,7 +50,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0033](ADR-0033-exemption-grammar-one-field-two-new-problems.md) | Exemption grammar: one field, two new problems | Accepted (2026-10-23) | — |
 | [ADR-0034](ADR-0034-family-scope-keeps-changesfamily-selection-has-one-owner.md) | Family scope keeps G5a's changesFamily; selection has one owner | Accepted (2026-10-23) | amended by ADR-0063 |
 | [ADR-0035](ADR-0035-sibling-coverage-is-direct-imports-closed-under-re-exports.md) | Sibling coverage is direct imports closed under re-exports | Accepted (2026-10-23) | amended by ADR-0063 |
-| [ADR-0036](ADR-0036-deterministic-mutation-plan-over-changed-owner-lines.md) | Deterministic mutation plan over changed owner lines | Accepted (2026-10-23) | — |
+| [ADR-0036](ADR-0036-deterministic-mutation-plan-over-changed-owner-lines.md) | Deterministic mutation plan over changed owner lines | Accepted (2026-10-23) | amended by ADR-0139 |
 | [ADR-0037](ADR-0037-outcome-classification-reads-only-the-structured-report.md) | Outcome classification reads only the structured report | Accepted (2026-10-23) | amended in place by the complexity trim (`reportTestcases`); amended by ADR-0111 |
 | [ADR-0038](ADR-0038-isolation-via-one-detached-worktree-per-invariant.md) | Isolation via one detached worktree per Invariant | Accepted (2026-10-23) | — |
 | [ADR-0039](ADR-0039-the-second-copy-lens-is-an-engine-issued-packet-section.md) | The second-copy lens is an engine-issued packet section | Accepted (2026-10-23) | amended by ADR-0047 |
@@ -69,7 +69,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0052](ADR-0052-completion-refusals-ride-declared-artifact-changed.md) | Completion refusals ride the existing declared-artifact-changed obligation | Accepted (2026-11-07) | amended by ADR-0098, ADR-0104 |
 | [ADR-0053](ADR-0053-typescript-surface-third-parse-only-compiler-seam.md) | TypeScript enters through a third parse-only compiler seam | Accepted (2026-11-07) | amends ADR-0042; amended by ADR-0108 |
 | [ADR-0054](ADR-0054-java-restricted-lexer-frozen-holder-and-static-final-constant.md) | Java restricted lexer, frozen holder shape and typed static final constant per binding | Accepted (2026-11-07) | — |
-| [ADR-0055](ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md) | Canonical skeleton bytes are deterministic and unformatted | Accepted (2026-11-07) | amended by ADR-0108 |
+| [ADR-0055](ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md) | Canonical skeleton bytes are deterministic and unformatted | Accepted (2026-11-07) | amended by ADR-0108, ADR-0138 |
 | [ADR-0056](ADR-0056-contract-stubs-at-the-contract-task-stop.md) | Contract stubs are written at the contract Task's SubagentStop | Accepted (2026-11-07) | — |
 | [ADR-0057](ADR-0057-contract-revision-refreshes-only-untouched-skeletons.md) | Contract Revision refreshes only untouched skeletons | Accepted (2026-11-07) | — |
 | [ADR-0058](ADR-0058-conformance-rules-syntactic-all-violations-listed.md) | Conformance rules are syntactic, list all violations and are scoped by production file and contract | Accepted (2026-11-07) | — |
@@ -150,3 +150,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0134](ADR-0134-a-task-declares-the-files-it-deletes.md) | A Task declares the files it deletes | Accepted (2026-12-07) | closes loom#340; amends ADR-0129 and ADR-0130 |
 | [ADR-0136](ADR-0136-a-frozen-java-type-is-shadowed-only-at-its-own-place.md) | A frozen Java type is shadowed only at its own place | Accepted (2026-12-08) | closes loom#341; amends ADR-0058 |
 | [ADR-0137](ADR-0137-a-coupled-file-set-owes-one-change-not-one-per-member.md) | A coupled file set owes one change, not one per member | Accepted (2026-12-08) | amends ADR-0082, ADR-0104 |
+| [ADR-0138](ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md) | A TypeScript skeleton quotes its strings as the acceptance tests do | Accepted (2026-12-09) | amends ADR-0055 |
+| [ADR-0139](ADR-0139-a-changed-owner-with-no-mutation-site-is-unproven-not-verified.md) | A changed owner with no mutation site is unproven, not verified | Accepted (2026-12-09) | amends ADR-0036 |

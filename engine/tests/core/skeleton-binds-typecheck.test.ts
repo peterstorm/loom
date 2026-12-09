@@ -16,7 +16,7 @@ import { generateSkeleton } from "../../src/core/skeleton/generate";
 import { skeletonLanguageOf } from "../../src/core/skeleton/language";
 import { resolveBindings } from "../../src/core/skeleton/resolve";
 import { readTsTypesSurface } from "../../src/core/skeleton/ts-surface";
-import type { ResolvedExport, TsSkeletonTarget, TsTypesSurface } from "../../src/core/skeleton/types";
+import type { ResolvedExport, TsImportStyle, TsSkeletonTarget, TsTypesSurface } from "../../src/core/skeleton/types";
 import { binding, identifier, unwrap } from "../fixtures/skeleton-builders";
 
 const TYPES = "src/order/order-contract.ts";
@@ -65,8 +65,8 @@ const target = (): TsSkeletonTarget => {
   return supported;
 };
 
-const skeletonOf = (exports: NonEmpty<ResolvedExport>): string =>
-  generateSkeleton({ language: "typescript", target: target(), surface: surface(), contract: "CT-1", exports, specifierStyle: null }).bytes;
+const skeletonOf = (exports: NonEmpty<ResolvedExport>, importStyle: TsImportStyle | null = null): string =>
+  generateSkeleton({ language: "typescript", target: target(), surface: surface(), contract: "CT-1", exports, importStyle }).bytes;
 
 /** Every diagnostic the compiler reports for the skeleton against the types file, as `TS<code>: <message>`. */
 const diagnosticsOf = (skeletonText: string): readonly string[] => {
@@ -102,6 +102,17 @@ describe("a resolvable TypeScript alias yields a skeleton the compiler accepts (
     expect(skeleton).toContain("export const classify: ClassifyFn = () => {");
     expect(skeleton).toContain("export const refusalOf: RefusalOfFn = () => {");
     expect(diagnosticsOf(skeleton)).toEqual([]);
+  });
+
+  it("ADR-0138: a single-quoted skeleton typechecks the same, in each specifier style that resolves here", () => {
+    const [resolved] = unwrap(resolveBindings(surface(), [binding(SKELETON, "CT-1", ["parseOrder", "ParseOrderFn"], ["now", "NowFn"])]));
+    if (resolved === undefined) throw new Error("expected one resolved binding");
+    for (const specifier of ["extensionless", ".js"] as const) {
+      const skeleton = skeletonOf(resolved.exports, { specifier, quote: "'" });
+      expect(skeleton).toContain("throw new Error('unimplemented: now');");
+      expect(skeleton).not.toContain("\"");
+      expect(diagnosticsOf(skeleton)).toEqual([]);
+    }
   });
 
   it("FR-003: an alias that declares type parameters itself stays refused, because the skeleton's bare annotation cannot name it", () => {

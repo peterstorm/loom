@@ -176,13 +176,16 @@ the brief refuses to render while the plan's bindings drift from the stamp.
    reads them again and is the authority. An existing file is never
    overwritten.
 3. **Canonical bytes.** TypeScript: a header comment, `import type` of exactly
-   the bound aliases (specifier style copied from the frozen acceptance tests),
-   and one `export const name: Alias = () => { throw new
+   the bound aliases (specifier style and quote copied from the frozen
+   acceptance tests' import of the types file; every string literal uses that
+   quote, ADR-0138), and one `export const name: Alias = () => { throw new
    Error("unimplemented: <name>"); };` per binding. Java: one `public final
    class` named after the file, with a private constructor and one
    `public static final Alias name = (p0, …) -> { throw new
    UnsupportedOperationException("unimplemented: <name>"); };` per binding.
-   Deterministic, never formatted.
+   Deterministic, never formatted. When an engine update changes these
+   bytes, `helper orchestration refresh-skeletons` rewrites every untouched
+   skeleton and re-stamps its record; an edited one is never touched.
 4. **Completion conformance.** The `declared-artifact-changed` obligation fails
    `declared-artifact-contract-violated` when a bound export is `deleted`,
    `renamed`, `retyped` (no longer `export const name: Alias` / `static final

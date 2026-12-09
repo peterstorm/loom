@@ -64,6 +64,33 @@ Adoption also materializes the engine it pins, so a repeat on a graph already pi
 
 A settlement refused for a revision mismatch leaves its attempt unsettled, but its SubagentStop cleanup still removes the agent's sidecar and roster line. Adopt (or restore the engine). Then its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` once its start window has passed and no implementation agent on the graph could still be serving it ([ADR-0123](../adr/ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md)); the reclaim records why. Then dispatch the Task again from its brief. A refused settlement is not replayed: it would judge the attempt by an engine it was not dispatched under, and adoption must wait until the agent that produced it is gone.
 
+## Rewriting skeletons after an engine update
+
+An engine update can change the canonical bytes of a skeleton. One example is [ADR-0138](../adr/ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md), where a TypeScript skeleton started quoting its strings as the acceptance tests do. Skeletons the earlier engine wrote keep its bytes, and a project formatter check in the Wave completion suite can reject them. Registration rewrites an untouched skeleton only when a Task that holds it registers, so a Wave whose gate already runs needs the rewrite now. Never rewrite a skeleton by hand: its record names the engine's bytes, and hand-written bytes read as an implementer's edit.
+
+1. Adopt the engine that writes the new bytes ([above](#the-engine-changed-under-a-live-orchestration)).
+2. If a Wave Gate run is live, end it (the refresh refuses while one is live, because the gate froze the workspace it judges):
+
+   ```bash
+   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
+     --run <runId> --runs-root .claude/reviews/wave-gate-runs \
+     --reason "skeletons rewritten in the adopted engine's canonical bytes"
+   ```
+
+3. Rewrite the skeletons:
+
+   ```bash
+   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration refresh-skeletons
+   ```
+
+   It takes no arguments and requires no active subagent (checked before and under the lock). It prints one line per skeleton:
+   - `refreshed <path> (<contract>)` — rewritten through the writer's digest-guarded replace, with its record re-stamped and its origin kept;
+   - `re-recorded <path> (<contract>)` — the file already held the canonical bytes, so only the record moved;
+   - `held <path> (<contract>): <why>` — never written. The reasons are edited bytes, a missing file, a binding that no longer resolves, or a types file that changed since the skeleton was written (a Contract Revision refreshes that one).
+
+   The last line gives the tally. A second run reports everything `already current` and changes nothing.
+4. Check that the formatter accepts the files, commit them if your workflow commits between Waves, and start a fresh Wave Gate with `/wave-gate`.
+
 ## A run moved to another checkout
 
 The TaskGraph names its Phase Artifacts (`spec_file`, `plan_file`, `phase_artifacts`) project-relative, resolved against the TaskGraph Project Boundary. A graph written before that rule may hold an absolute path from the checkout it was written in, for example an architecture agent that wrote its plan as `/Users/<user>/dev/<repo>/.claude/plans/….md` ([ADR-0107](../adr/ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md)). When the run moves to another worktree or machine, that path names nothing there, and `helper orchestration brief` refuses, naming the field and the relocation:

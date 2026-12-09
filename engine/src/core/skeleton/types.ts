@@ -228,6 +228,17 @@ export type SurfaceProblem =
  *  types file (AD-8). */
 export type SpecifierStyle = "extensionless" | ".js" | ".ts";
 
+/** The character that delimits a TypeScript string literal. */
+export type StringQuote = "\"" | "'";
+
+/**
+ * How the frozen acceptance tests import a types file (AD-8, ADR-0138): the
+ * specifier's style and the quote character of that same specifier literal.
+ * A TypeScript skeleton writes every string literal with `quote`, so a
+ * project whose formatter requires one quote style accepts the engine's bytes.
+ */
+export type TsImportStyle = Readonly<{ specifier: SpecifierStyle; quote: StringQuote }>
+
 // ---------------------------------------------------------------------------
 // Implementation surfaces (read for conformance, AD-11)
 // ---------------------------------------------------------------------------
@@ -340,10 +351,13 @@ export type TsSkeletonInput = Readonly<{
   surface: TsTypesSurface;
   contract: string;
   exports: NonEmpty<ResolvedExport>;
-  /** The acceptance tests' specifier style; null means extensionless. */
-  specifierStyle: SpecifierStyle | null;
+  /** How the acceptance tests import the types file; null when none does,
+   *  which means extensionless and double quotes. */
+  importStyle: TsImportStyle | null;
 }>;
 
+/** A Java skeleton carries no quote style: a Java string literal is always
+ *  double-quoted, so its bytes have nothing to copy from the project. */
 export type JavaSkeletonInput = Readonly<{
   language: "java";
   target: JavaSkeletonTarget;
@@ -418,9 +432,9 @@ export type ReadTsTypesSurfaceFn = (path: string, text: string) => DomainResult<
 
 export type ReadTsImplementationSurfaceFn = (path: string, text: string) => DomainResult<TsImplementationSurface, SurfaceProblem>;
 
-/** The specifier style an acceptance file uses to import the types file, or
- *  null when it does not import it. */
-export type TypesImportSpecifierFn = (acceptancePath: string, acceptanceText: string, typesPath: string) => SpecifierStyle | null;
+/** How an acceptance file imports the types file (its first relative import
+ *  that names it), or null when it does not import it. */
+export type TypesImportStyleFn = (acceptancePath: string, acceptanceText: string, typesPath: string) => TsImportStyle | null;
 
 /** Refuses any shape other than one top-level holder (`unsupported-holder-shape`). */
 export type ReadJavaTypesSurfaceFn = (path: string, text: string) => DomainResult<JavaTypesSurface, SurfaceProblem>;

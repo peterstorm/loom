@@ -101,6 +101,8 @@ function tally(plan: MutationPlan, results: readonly MutantResult[]): MutationVe
   }
   const [broken] = results.flatMap(({ outcome }) => outcome.kind === "infrastructure" ? [outcome.failure] : []);
   if (broken !== undefined) return infrastructureVerdict(broken);
+  // A changed owner whose plan offers no mutant proved nothing: unproven, never verified (ADR-0139).
+  if (plan.mutants.length === 0) return { kind: "unproven", reason: "no-mutable-construct" };
   const count = (kind: MutantOutcome["kind"]): number => results.filter((result) => result.outcome.kind === kind).length;
   return verified({
     killed: count("killed"),
@@ -154,6 +156,7 @@ export function invariantVerdictFailures(verdict: InvariantVerdict): readonly Ow
     .exhaustive();
   const mutation = match(verdict.mutation)
     .with({ kind: "exempt" }, (): readonly OwnerVerificationFailure[] => [])
+    .with({ kind: "unproven" }, (): readonly OwnerVerificationFailure[] => [])
     .with({ kind: "red-baseline" }, ({ failures }): readonly OwnerVerificationFailure[] => [{ kind: "red-baseline", invariant, matrixTest, failures }])
     .with({ kind: "verified" }, ({ survivors }): readonly OwnerVerificationFailure[] =>
       survivors.map((survivor) => ({ kind: "survivor", invariant, owner, matrixTest, survivor })))
@@ -193,7 +196,8 @@ export const renderOwnerVerificationFailure = (failure: OwnerVerificationFailure
       `${invariant === null ? "owner verification" : invariant}: infrastructure failure (${cause.kind}): ${cause.detail}`)
     .exhaustive();
 
-/** Why a verified run generated no mutant, when it generated none: the owner was unchanged, or no changed line offers a site. */
+/** Why a verified run generated no mutant, when it generated none: the owner was unchanged, or (a run an engine
+ *  before ADR-0139 recorded) no changed line offers a site. */
 const whyNoMutants = (run: VerifiedMutation): string =>
   !run.ownerChangedInWave ? " (owner unchanged in Wave)"
   : run.generated === 0 ? " (no mutable construct on the owner's changed lines)"
@@ -207,6 +211,9 @@ export const renderMutationVerdict = (verdict: MutationVerdict): string =>
   match(verdict)
     .with({ kind: "exempt" }, ({ reason }) => `mutation exempt: ${reason}`)
     .with({ kind: "red-baseline" }, ({ failures }) => `mutation baseline red: ${failures.join("; ")}`)
+    .with({ kind: "unproven", reason: "no-mutable-construct" }, () =>
+      "mutation unproven: no construct the six operators rewrite on the owner's changed lines, so no mutant ran; " +
+      "only coverage and the baseline speak for it")
     .with({ kind: "infrastructure" }, ({ failure }) => `mutation infrastructure failure (${failure.kind}): ${failure.detail}`)
     .with({ kind: "verified" }, (run) =>
       `mutation generated ${run.generated}, killed ${run.killed}, timed out ${run.timedOut}, invalid ${run.invalid}, ` +
