@@ -153,3 +153,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0138](ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md) | A TypeScript skeleton quotes its strings as the acceptance tests do | Accepted (2026-12-09) | amends ADR-0055 |
 | [ADR-0139](ADR-0139-a-changed-owner-with-no-mutation-site-is-unproven-not-verified.md) | A changed owner with no mutation site is unproven, not verified | Accepted (2026-12-09) | amends ADR-0036 |
 | [ADR-0140](ADR-0140-a-runtime-seam-a-later-wave-writes-is-checked-at-the-first-green-judgement.md) | A runtime seam a later Wave writes is checked at the first GREEN judgement | Accepted (2026-12-09) | amends ADR-0088, ADR-0109 |
+| [ADR-0141](ADR-0141-a-declared-leaf-symlink-is-snapshotted-as-the-link-never-followed.md) | A declared leaf symlink is snapshotted as the link, never followed | Accepted (2026-12-09) | — |

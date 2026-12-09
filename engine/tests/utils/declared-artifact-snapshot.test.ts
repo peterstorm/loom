@@ -18,6 +18,7 @@ import {
   changedDeclaredArtifactsSinceRevision,
 } from "../../src/utils/declared-artifact-snapshot";
 import { treeSnapshotDigest } from "../../src/core/artifact-baseline";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -58,6 +59,100 @@ describe("changedDeclaredArtifactsSinceRevision", () => {
     const { root } = repository();
     expect(() => changedDeclaredArtifactsSinceRevision(root, "0".repeat(40), ["unchanged.txt"]))
       .toThrow();
+  });
+});
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const git = (root: string, args: readonly string[]) =>
+  execFileSync("git", args, { cwd: root, encoding: "utf-8" }).trim();
+
+/** A repository whose `skills/coach` is a committed symlink to `target`. */
+function linkedRepository(target: string): ArtifactBaselineRepository {
+  const { root } = repository();
+  mkdirSync(join(root, "skills"));
+  symlinkSync(target, join(root, "skills", "coach"));
+  git(root, ["add", "."]);
+  git(root, ["commit", "--quiet", "-m", "link"]);
+  return { root, revision: git(root, ["rev-parse", "HEAD"]) };
+}
+
+describe("a declared artifact that is itself a symlink (ADR-0141)", () => {
+  it("snapshots the link by its target text, apart from a file holding the same bytes", () => {
+    const { root } = linkedRepository("../unchanged.txt");
+    writeFileSync(join(root, "same-bytes.txt"), "../unchanged.txt");
+    const [link, file] = captureDeclaredArtifactBaseline(root, ["skills/coach", "same-bytes.txt"]);
+    expect(link?.snapshot).toEqual({ kind: "symlink", digest: sha("../unchanged.txt") });
+    expect(file?.snapshot).toEqual({ kind: "sha256", digest: sha("../unchanged.txt") });
+  });
+
+  it("agrees across worktree and revision, so a population baseline matches the first dispatch", () => {
+    const { root, revision } = linkedRepository("../unchanged.txt");
+    expect(captureDeclaredArtifactBaselineAtRevision(root, revision, ["skills/coach"]))
+      .toEqual(captureDeclaredArtifactBaseline(root, ["skills/coach"]));
+    expect(changedDeclaredArtifactsSinceRevision(root, revision, ["skills/coach"])).toEqual([]);
+  });
+
+  it.each([
+    ["deleted", (root: string) => rmSync(join(root, "skills", "coach"))],
+    ["retargeted", (root: string) => {
+      rmSync(join(root, "skills", "coach"));
+      symlinkSync("../assets/icon.bin", join(root, "skills", "coach"));
+    }],
+    ["replaced by a file holding its target text", (root: string) => {
+      rmSync(join(root, "skills", "coach"));
+      writeFileSync(join(root, "skills", "coach"), "../unchanged.txt");
+    }],
+  ])("reports the link changed when it is %s", (_name, mutate) => {
+    const { root, revision } = linkedRepository("../unchanged.txt");
+    const baseline = captureDeclaredArtifactBaseline(root, ["skills/coach"]);
+    mutate(root);
+    expect(changedDeclaredArtifactsSince(root, baseline)).toEqual(["skills/coach"]);
+    expect(changedDeclaredArtifactsSinceRevision(root, revision, ["skills/coach"])).toEqual(["skills/coach"]);
+  });
+
+  it("does not report a link whose target's bytes change: the link itself did not", () => {
+    const { root } = linkedRepository("../unchanged.txt");
+    const baseline = captureDeclaredArtifactBaseline(root, ["skills/coach"]);
+    writeFileSync(join(root, "unchanged.txt"), "edited\n");
+    expect(changedDeclaredArtifactsSince(root, baseline)).toEqual([]);
+  });
+
+  it("snapshots a dangling link without following it", () => {
+    const { root, revision } = linkedRepository("does-not-exist");
+    expect(captureDeclaredArtifactBaseline(root, ["skills/coach"])[0]?.snapshot)
+      .toEqual({ kind: "symlink", digest: sha("does-not-exist") });
+    expect(changedDeclaredArtifactsSinceRevision(root, revision, ["skills/coach"])).toEqual([]);
+  });
+
+  it("never dereferences a link to a directory or an unreadable file outside the repository", () => {
+    const outside = canonicalTempDir("loom-artifact-outside-");
+    cleanup.push(outside);
+    mkdirSync(join(outside, "coach"));
+    writeFileSync(join(outside, "coach", "SKILL.md"), "outside\n");
+    writeFileSync(join(outside, "sealed.txt"), "secret\n");
+    chmodSync(join(outside, "sealed.txt"), 0o000);
+    const { root, revision } = linkedRepository(join(outside, "coach"));
+    symlinkSync(join(outside, "sealed.txt"), join(root, "sealed"));
+
+    expect(captureDeclaredArtifactBaseline(root, ["skills/coach", "sealed"]).map(({ snapshot }) => snapshot)).toEqual([
+      { kind: "symlink", digest: sha(join(outside, "coach")) },
+      { kind: "symlink", digest: sha(join(outside, "sealed.txt")) },
+    ]);
+    // The Task's job: delete the link. Its proof sees the deletion, from either baseline.
+    const baseline = captureDeclaredArtifactBaseline(root, ["skills/coach"]);
+    rmSync(join(root, "skills", "coach"));
+    expect(changedDeclaredArtifactsSince(root, baseline)).toEqual(["skills/coach"]);
+    expect(changedDeclaredArtifactsSinceRevision(root, revision, ["skills/coach"])).toEqual(["skills/coach"]);
+    chmodSync(join(outside, "sealed.txt"), 0o600);
+  });
+
+  it("still refuses a declared path below a symlinked directory", () => {
+    const { root } = repository();
+    symlinkSync("assets", join(root, "linked"), "dir");
+    expect(() => captureDeclaredArtifactBaseline(root, ["linked/icon.bin"]))
+      .toThrow("declared artifact must not traverse a symlink: linked/icon.bin");
+    expect(() => captureDeclaredArtifactBaselineAtRevision(root, git(root, ["rev-parse", "HEAD"]), ["linked/icon.bin"]))
+      .toThrow("declared artifact must not traverse a symlink: linked/icon.bin");
   });
 });
 

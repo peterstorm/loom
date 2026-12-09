@@ -668,6 +668,44 @@ describe("quality-program helper boundaries", () => {
     expect(cli(["helper", "review-packet", "verify", "--packet", packet], "", {}, root).trim()).toBe(id);
   });
 
+  it("reviews a scoped path that is itself a symlink as its target text, retargeted or deleted (ADR-0141)", () => {
+    const root = canonicalTempDir("loom-review-packet-leaf-symlink-");
+    const outside = canonicalTempDir("loom-review-packet-leaf-target-");
+    cleanup.push(root, outside);
+    writeFileSync(join(outside, "secret.md"), "never read\n");
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "loom@example.invalid"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Loom Test"], { cwd: root });
+    mkdirSync(join(root, "skills"), { recursive: true });
+    writeFileSync(join(root, ".gitignore"), "state.json\n.claude/\n");
+    symlinkSync(join(outside, "coach"), join(root, "skills", "coach"));
+    symlinkSync(join(outside, "secret.md"), join(root, "skills", "notes"));
+    execFileSync("git", ["add", "."], { cwd: root });
+    execFileSync("git", ["commit", "--quiet", "-m", "baseline"], { cwd: root });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf-8" }).trim();
+    rmSync(join(root, "skills", "coach"));
+    rmSync(join(root, "skills", "notes"));
+    symlinkSync(join(outside, "elsewhere.md"), join(root, "skills", "notes"));
+    const state = join(root, "state.json");
+    const packet = join(root, ".claude", "reviews", "packet.json");
+    writeReviewPacketTaskGraph(state, {
+      start_sha: head,
+      file_list: ["skills/coach", "skills/notes"],
+      files_modified: ["skills/coach", "skills/notes"],
+    });
+
+    const id = execFileSync("bun", [
+      CLI, "helper", "review-packet", "create", "--task", "T1", "--output", ".claude/reviews/packet.json",
+    ], { cwd: root, encoding: "utf-8", env: { ...admittedEnv(), LOOM_STATE_PATH: state } }).trim();
+
+    const written = JSON.parse(readFileSync(packet, "utf-8"));
+    const byPath = new Map(written.artifacts.map((artifact: { path: string }) => [artifact.path, artifact]));
+    expect(byPath.get("skills/coach")).toMatchObject({ postimage: null });
+    expect(byPath.get("skills/notes")).toMatchObject({ postimage: { content: join(outside, "elsewhere.md") } });
+    expect(JSON.stringify(written)).not.toContain("never read");
+    expect(cli(["helper", "review-packet", "verify", "--packet", packet], "", {}, root).trim()).toBe(id);
+  });
+
   it("preserves and byte-hashes a binary postimage through the real CLI", () => {
     const root = reviewPacketRepository();
     const dir = mkdtempSync(join(root, ".tmp-review-packet-binary-test-"));

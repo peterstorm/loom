@@ -1,9 +1,10 @@
 /**
  * Declared-artifact snapshots: the `declared-artifact` digest scheme (a file's
- * raw bytes, or a directory's tree digest), captured from the worktree or from
- * a Git revision, and the byte-change comparisons over them.
+ * raw bytes, a directory's tree digest, or a leaf symlink's target text),
+ * captured from the worktree or from a Git revision, and the byte-change
+ * comparisons over them.
  */
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import {
   DECLARED_ARTIFACT_BASELINE,
   changedDeclaredArtifacts,
@@ -42,13 +43,30 @@ function worktreeEntries(root: string, artifact: string): readonly TreeEntry[] {
   });
 }
 
+const MISSING: ArtifactSnapshot = Object.freeze({ kind: "missing" });
+
+const bytesSnapshot = (digest: string): ArtifactSnapshot => Object.freeze({ kind: "sha256", digest });
+
+/** A declared path that is itself a symlink: its target text, never followed
+ *  (ADR-0141). The worktree's `readlink` bytes and the revision's mode-120000
+ *  blob are the same bytes, so both captures agree. */
+const symlinkSnapshot = (target: Uint8Array): ArtifactSnapshot =>
+  Object.freeze({ kind: "symlink", digest: sha256Bytes(target) });
+
+/**
+ * One declared artifact as the worktree holds it. A symlink is admitted only
+ * as the path's last component (`allowLeafSymlink`) and is read with
+ * `readlink`, so a dangling link or one pointing outside the repository is
+ * never dereferenced; a symlink in any parent component is still refused.
+ */
 function snapshotArtifact(root: ResolvedBaseDirectory, artifact: string): ArtifactSnapshot {
-  const inspected = inspectRepositoryPath(root, artifact, "declared artifact");
-  if (!inspected.exists) return Object.freeze({ kind: "missing" });
-  const digested = lstatSync(inspected.absolute).isDirectory()
+  const inspected = inspectRepositoryPath(root, artifact, "declared artifact", { allowLeafSymlink: true });
+  if (!inspected.exists) return MISSING;
+  const stat = lstatSync(inspected.absolute);
+  if (stat.isSymbolicLink()) return symlinkSnapshot(readlinkSync(inspected.absolute, { encoding: "buffer" }));
+  return bytesSnapshot(stat.isDirectory()
     ? treeSnapshotDigest(worktreeEntries(root, artifact))
-    : sha256Bytes(readFileSync(inspected.absolute));
-  return Object.freeze({ kind: "sha256", digest: digested });
+    : sha256Bytes(readFileSync(inspected.absolute)));
 }
 
 function capture(artifacts: readonly string[], snapshot: (artifact: string) => ArtifactSnapshot): DeclaredBaseline {
@@ -95,10 +113,10 @@ function snapshotArtifactAtRevision(
   artifact: string,
 ): ArtifactSnapshot {
   const leaves = revisionTreeLeaves(root, revision, artifact);
-  if (leaves.length === 0) return Object.freeze({ kind: "missing" });
+  if (leaves.length === 0) return MISSING;
   if (leaves.length === 1 && leaves[0].path === artifact) {
     const bytes = readArtifactObject(root, revision, artifact, ["show", `${revision}:${artifact}`]);
-    return Object.freeze({ kind: "sha256", digest: sha256Bytes(bytes) });
+    return TREE_ENTRY_KIND_BY_MODE[leaves[0].mode] === "symlink" ? symlinkSnapshot(bytes) : bytesSnapshot(sha256Bytes(bytes));
   }
   const entries = leaves.map(({ mode, sha, path }): TreeEntry => {
     const kind = TREE_ENTRY_KIND_BY_MODE[mode];
@@ -113,7 +131,7 @@ function snapshotArtifactAtRevision(
       contentSha256: sha256Bytes(readArtifactObject(root, revision, artifact, ["cat-file", "blob", sha])),
     };
   });
-  return Object.freeze({ kind: "sha256", digest: treeSnapshotDigest(entries) });
+  return bytesSnapshot(treeSnapshotDigest(entries));
 }
 
 /** Capture exact artifact bytes from a validated historical Git commit. The

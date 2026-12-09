@@ -15,7 +15,8 @@
  *   failures. Written atomically, so a stop never reads half a record.
  * - `observeDeclaredFiles` reads the bytes (or absence) of the files a digest
  *   covers, under the same rule, so an unreadable file can never pass for a
- *   deleted one.
+ *   deleted one. A path that is itself a symlink is read as its target text
+ *   and never followed (ADR-0141).
  * - Like every unsessioned runtime file a record is swept once it is older
  *   than `SILENCE_HORIZON_MS`; a swept record reads as not run.
  *
@@ -23,14 +24,14 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { subagentDir } from "../config";
 import { sha256Hex } from "../core/digest";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
-import { TASK_RECORD_NOT_RUN, type RecordedTask, type TaskFileBytes, type TaskRecord } from "../core/task-record";
+import { TASK_RECORD_NOT_RUN, type RecordedTask, type ObservedTaskFile, type TaskRecord } from "../core/task-record";
 import { describeCause } from "../utils/describe-cause";
-import { readFileOrAbsence } from "../utils/file-absence";
+import { isAbsence, readFileOrAbsence } from "../utils/file-absence";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 
 const UTF8 = new TextEncoder();
@@ -97,13 +98,36 @@ export function writeTaskRecordFile(path: string, text: string, directory: strin
   }
 }
 
-/** The bytes of each path beneath `root`, null for one that is not there, in the order given, or why the filesystem refused one. */
-export function observeDeclaredFiles(root: CanonicalRepositoryRoot, paths: readonly string[]): DomainResult<readonly TaskFileBytes[], string> {
-  const files: TaskFileBytes[] = [];
+/** One path beneath `root`: a symlink's target text, never followed
+ *  (ADR-0141); else its bytes, or null when it is not there; or why the
+ *  filesystem refused it. */
+function observeDeclaredFile(root: CanonicalRepositoryRoot, path: string): DomainResult<ObservedTaskFile, string> {
+  const absolute = join(root, path);
+  try {
+    if (lstatSync(absolute).isSymbolicLink()) {
+      return success({ path, symlinkTarget: Uint8Array.from(readlinkSync(absolute, { encoding: "buffer" })) });
+    }
+  } catch (cause) {
+    // An absent path is the byte read's to report, under the same rule.
+    if (!isAbsence(cause)) return failure(`${path} cannot be observed: ${describeCause(cause)}`);
+  }
+  const read = readFileOrAbsence(absolute);
+  if (read.kind === "refused") return failure(`${path} cannot be read: ${describeCause(read.cause)}`);
+  return success({ path, bytes: read.kind === "bytes" ? read.bytes : null });
+}
+
+/**
+ * The bytes of each path beneath `root`, null for one that is not there, in
+ * the order given, or why the filesystem refused one. A path that is itself a
+ * symlink is its target text and is never followed (ADR-0141), so a link to
+ * a file outside the repository is never read.
+ */
+export function observeDeclaredFiles(root: CanonicalRepositoryRoot, paths: readonly string[]): DomainResult<readonly ObservedTaskFile[], string> {
+  const files: ObservedTaskFile[] = [];
   for (const path of paths) {
-    const read = readFileOrAbsence(join(root, path));
-    if (read.kind === "refused") return failure(`${path} cannot be read: ${describeCause(read.cause)}`);
-    files.push({ path, bytes: read.kind === "bytes" ? read.bytes : null });
+    const file = observeDeclaredFile(root, path);
+    if (!file.ok) return file;
+    files.push(file.value);
   }
   return success(files);
 }

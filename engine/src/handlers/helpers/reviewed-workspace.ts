@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import type { Task } from "../../types";
 import {
   reviewedWorkspaceObservation,
@@ -11,17 +11,19 @@ import { repositoryRootOrWorkingDirectory } from "../../utils/git";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { worktreeLeafBytes, worktreeVisibleLeaves } from "../../utils/git-leaves";
 
-/** A declared path's reviewed files: the file itself, or every Git-visible
- * leaf of a declared directory — the same leaves a directory artifact
- * snapshot hashes. A leaf is its bytes, a symlink's target bytes, or null
- * when an index entry has no worktree file; a directory with no visible leaf
- * is absent. */
+/** A declared path's reviewed files: the file itself, a declared path that is
+ * itself a symlink (ADR-0141), or every Git-visible leaf of a declared
+ * directory — the same leaves a directory artifact snapshot hashes. A leaf is
+ * its bytes, a symlink's target text (never followed, as a symlink leaf of a
+ * directory already reads), or null when an index entry has no worktree file;
+ * a directory with no visible leaf is absent. */
 function reviewedArtifacts(root: ResolvedBaseDirectory, taskId: string, path: string): readonly ObservedArtifact[] {
-  const inspected = inspectRepositoryPath(root, path, `Task ${taskId} reviewed artifact`);
+  const inspected = inspectRepositoryPath(root, path, `Task ${taskId} reviewed artifact`, { allowLeafSymlink: true });
   if (!inspected.exists) return [{ path, bytes: null }];
   const stat = lstatSync(inspected.absolute);
   if (stat.isFile()) return [{ path, bytes: readFileSync(inspected.absolute) }];
-  if (!stat.isDirectory()) throw new Error(`Task ${taskId} reviewed artifact must be a regular file or directory: ${path}`);
+  if (stat.isSymbolicLink()) return [{ path, bytes: readlinkSync(inspected.absolute, { encoding: "buffer" }) }];
+  if (!stat.isDirectory()) throw new Error(`Task ${taskId} reviewed artifact must be a regular file, symlink or directory: ${path}`);
   const leaves = worktreeVisibleLeaves(root, path);
   if (leaves.length === 0) return [{ path, bytes: null }];
   return leaves.map((leaf): ObservedArtifact => {
