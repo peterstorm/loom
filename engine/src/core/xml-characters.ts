@@ -35,9 +35,7 @@ export function firstIllegalXmlCharacter(text: string): IllegalXmlCharacter | nu
   }
   // `index` is a code-unit index; the column counts the characters before it on its line.
   const column = Array.from(before.slice(lineStart)).length + 1;
-  return Object.freeze({ codePoint: text.codePointAt(index) ?? 0, line, column });
+  // Every code point the production forbids is in the Basic Multilingual Plane (each astral one is an
+  // XML character), so the match is one code unit, and that unit is the code point.
+  return Object.freeze({ codePoint: text.charCodeAt(index), line, column });
 }
-
-/** `U+FFFF`, `U+0001`, `U+1F600`: a code point as Unicode writes it. */
-export const unicodeNotation = (codePoint: number): string =>
-  `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;

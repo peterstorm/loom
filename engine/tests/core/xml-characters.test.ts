@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { firstIllegalXmlCharacter, unicodeNotation } from "../../src/core/xml-characters";
+import { firstIllegalXmlCharacter } from "../../src/core/xml-characters";
 
 /** The XML 1.0 Char production, written out independently of the module's regular expression. */
 const isXmlCharacter = (codePoint: number): boolean =>
@@ -79,11 +79,5 @@ describe("firstIllegalXmlCharacter — the XML 1.0 Char production", () => {
       expect(found).toEqual(walk(text));
       expect(found?.codePoint).toBe(illegal.codePointAt(0));
     }));
-  });
-});
-
-describe("unicodeNotation", () => {
-  it("writes at least four upper-case hex digits", () => {
-    expect([0x1, 0xffff, 0xd800, 0x1f600].map(unicodeNotation)).toEqual(["U+0001", "U+FFFF", "U+D800", "U+1F600"]);
   });
 });
