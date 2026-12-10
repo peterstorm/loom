@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 718 src files / ~194.6k lines TS; `engine/tests/` holds 1110 TS files / ~303.7k lines (fixtures and helpers included), of which 960 test files are executed (936 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 718 src files / ~194.6k lines TS; `engine/tests/` holds 1110 TS files / ~303.8k lines (fixtures and helpers included), of which 960 test files are executed (936 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 170 docs incl. **141 ADRs** (index test-enforced) | — |
+| `docs/` | 171 docs incl. **142 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1050,7 +1050,7 @@ agree with each path's class; every plan `AD-N` needs its ADR Task and every pip
 typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Task answers
 `deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134). Every
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
-it, in its own `file_list`, a dependency's, or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
+it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
 a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). `rescope-task` and `withdraw-task`
 apply the same rule to the graph they would write, refusing only what the edit introduces
 (`plan-edit-removals.ts`). A refused reply blocks a
@@ -1212,7 +1212,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **960 executed test files / ~303.7k lines** — 936 under `engine/tests/` (1110 TS files there
+- **960 executed test files / ~303.8k lines** — 936 under `engine/tests/` (1110 TS files there
   including fixtures and helpers; core 386 test files, handlers 212, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
@@ -1222,7 +1222,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (141 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (142 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1576,7 +1576,7 @@ pi-agent-directory/-config-value/-spawn-input/-write-grant-plan.ts — Pi-side r
 pinning-tests.ts — a declared file travels with the test that pins it, or a typed waiver (loom#300) ·
 plain-record.ts — the shared exact-parse kernel for untrusted JSON ·
 plan-design-review.ts — ADR-0070 record + gate decision ·
-plan-edit-removals.ts — a plan edit keeps every Removal's references in scope, refusing only what it introduces (loom#365, ADR-0143) ·
+plan-edit-removals.ts — a plan edit keeps every Removal's references in scope, refusing only what it introduces; a dependency that ran answers nothing (loom#365, loom#373, ADR-0143, ADR-0145) ·
 plan-obligations.ts — every plan AD-N and pipeline node has its Task (ADR-0129) ·
 plan-path-match.ts/plan-paths.ts — plan-declared path roles and matching ·
 predecessor-archive/-output.ts — retained predecessor records ·
@@ -1589,7 +1589,7 @@ red-then-green*.ts — the I6 judge, its surface, its progress fold, the in-flig
 red-then-green-wording.ts, the one spelling of red the brief and the feedback share ·
 refutation-verifiers.ts — refutation panel verifier authority ·
 remediation-machine.ts — scope authority, exclusions, audit/stage/install lifecycle ·
-removals.ts — a Removal (symbol, string literal, Declared Deletion) travels with every file that references it, or a typed waiver for a named one (loom#346, loom#365, ADR-0133, ADR-0143) ·
+removals.ts — a Removal (symbol, string literal, Declared Deletion) travels with every file that references it, or a typed waiver for a named one (loom#346, loom#365, loom#373, ADR-0133, ADR-0143, ADR-0145) ·
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
