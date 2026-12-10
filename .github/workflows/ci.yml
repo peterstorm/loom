@@ -75,17 +75,18 @@ jobs:
           # review-run naming convention (`name:<hash>.json`); 78 carry two,
           # which NTFS cannot represent at all (a stream name cannot contain
           # ':'), so no config makes this checkout materialize them. Clone
-          # without a worktree, exclude exactly the colon paths (generated
-          # from the index — their absence on Windows is a known port finding
-          # this informational leg reports), and materialize the rest.
+          # without a worktree, exclude exactly the colon paths (their
+          # absence on Windows is a known port finding this informational
+          # leg reports), and materialize the rest. The exclusion list is
+          # read from the fetched tree, not ls-files: the index of a
+          # --no-checkout partial clone is empty, and the list must exist
+          # before sparse-checkout takes the index lock.
           git config --system core.protectNTFS false
           git config --system core.autocrlf false
           git clone --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
           git fetch --filter=blob:none origin "$GITHUB_REF"
-          git sparse-checkout set --no-cone --stdin < <(
-            echo '/**'
-            git -c core.quotePath=false ls-files | grep ':' | sed 's/^/!/'
-          )
+          { echo '/**'; git ls-tree -r --name-only FETCH_HEAD | grep ':' | sed 's/^/!/'; } > /tmp/loom-sparse-patterns
+          git sparse-checkout set --no-cone --stdin < /tmp/loom-sparse-patterns
           git checkout --force FETCH_HEAD
       - uses: actions/setup-node@v4
         with:

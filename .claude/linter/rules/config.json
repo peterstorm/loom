@@ -1549,6 +1549,7 @@
     "engine/src/utils/git-execution-policy.ts::core.excludesFile",
     "engine/src/utils/git-execution-policy.ts::core.excludesFile",
     "engine/src/utils/git-execution-policy.ts::core.excludesFile",
+    "engine/src/utils/git-execution-policy.ts::core.quotePath",
     "engine/src/utils/git-execution-policy.ts::includeIf",
     "engine/src/utils/git-execution-policy.ts::info/exclude",
     "engine/src/utils/git-leaves.ts::core.excludesFile",
