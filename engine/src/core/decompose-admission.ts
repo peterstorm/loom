@@ -1,9 +1,9 @@
 /**
  * Decompose admission's decision: given a parsed decomposition and what the
  * shell observed of the run (the plan's binding verdict and obligations, the
- * repository's pinning tests, the source files a declared Symbol Removal can
- * break), every defect that keeps it from being installed, or none (ADR-0129,
- * loom#328, loom#300, loom#346).
+ * repository's pinning tests, the files a declared Removal can break), every
+ * defect that keeps it from being installed, or none (ADR-0129, loom#328,
+ * loom#300, loom#346, loom#365).
  *
  * The shell (`handlers/helpers/decompose-admission.ts`) parses the reply once,
  * observes the plan and the repository for the Tasks that parsed, and hands
@@ -23,13 +23,14 @@ import {
   type PinningTaskView,
 } from "./pinning-tests";
 import {
-  renderSymbolRemovalProblem,
-  symbolRemovalFamilies,
-  symbolRemovalProblems,
-  type ReferenceFamily,
+  fileRemovals,
+  removalProblems,
+  removalReadScope,
+  renderRemovalProblem,
+  type RemovalReadScope,
+  type RemovalSources,
   type RemovalTaskView,
-  type RepositorySources,
-} from "./symbol-removals";
+} from "./removals";
 
 /** What the shell observed for one parsed decomposition. */
 export type AdmissionEvidence = Readonly<{
@@ -39,8 +40,8 @@ export type AdmissionEvidence = Readonly<{
   issued: IssuedPlanObligations;
   /** The repository's pinning tests of each declared non-test file, and which declared files exist. */
   pinning: PinningObservation;
-  /** Every repository file of the Reference Families `removalScanFamilies` names, path → text. */
-  removalSources: RepositorySources;
+  /** Every repository file `removalScanScope` names, path → text. */
+  removalSources: RemovalSources;
 }>;
 
 export type DecompositionVerdict =
@@ -54,17 +55,22 @@ const pinningView = (task: DecomposeTask): PinningTaskView =>
 export const pinningScanTargets = (decompose: DecomposeInput, testFileSuffixes: readonly string[]): readonly string[] =>
   declaredNonTestPaths(decompose.tasks.map(pinningView), testFileSuffixes);
 
-const removalView = (task: DecomposeTask): RemovalTaskView =>
-  ({ id: task.id, dependsOn: task.depends_on, fileList: task.file_list, removals: task.removed_symbols });
+/** A Task's Removals: the names it removes, then the files it deletes. */
+const removalView = (task: DecomposeTask): RemovalTaskView => ({
+  id: task.id,
+  dependsOn: task.depends_on,
+  fileList: task.file_list,
+  removals: [...task.removed_symbols, ...fileRemovals(task.deleted_files)],
+});
 
-/** The Reference Families whose files the shell reads for the roster's Symbol Removals. */
-export const removalScanFamilies = (decompose: DecomposeInput): ReadonlySet<ReferenceFamily> =>
-  symbolRemovalFamilies(decompose.tasks.map(removalView));
+/** The repository files the shell reads for the roster's Removals. */
+export const removalScanScope = (decompose: DecomposeInput): RemovalReadScope =>
+  removalReadScope(decompose.tasks.map(removalView));
 
 /**
  * Every defect of a parsed decomposition against its evidence: the binding
  * errors, then the unanswered, doubled or unissued plan obligations, then the
- * pinning problems, then the Symbol Removal problems. Each check reads one
+ * pinning problems, then the Removal problems. Each check reads one
  * source, so no defect is named twice.
  */
 export function decideDecomposition(decompose: DecomposeInput, evidence: AdmissionEvidence): DecompositionVerdict {
@@ -75,7 +81,7 @@ export function decideDecomposition(decompose: DecomposeInput, evidence: Admissi
       decompose.tasks.map((task) => ({ id: task.id, agent: task.agent, dependsOn: task.depends_on, answers: task.plan_obligations })),
     ).map(renderPlanObligationProblem),
     ...pinningTestProblems(decompose.tasks.map(pinningView), evidence.pinning).map(renderPinningProblem),
-    ...symbolRemovalProblems(decompose.tasks.map(removalView), evidence.removalSources).map(renderSymbolRemovalProblem),
+    ...removalProblems(decompose.tasks.map(removalView), evidence.removalSources).map(renderRemovalProblem),
   ]);
   return defects === null ? { ok: true } : { ok: false, defects };
 }

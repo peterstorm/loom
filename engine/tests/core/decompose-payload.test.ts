@@ -310,7 +310,7 @@ describe("parseDecomposeInput — plan obligations, pinning waivers and symbol r
     fc.assert(fc.property(decomposeInput, sourcePath, symbol, sourcePath, (input, path, name, caller) => {
       const removal = { symbol: name, path, waivers: caller === path ? [] : [{ path: caller, reason: "shadowed by a local" }] };
       const decoded = decode(withFirstTask(input, { file_list: [path], removed_symbols: [removal] }));
-      expect(decoded.ok && decoded.value.tasks[0].removed_symbols).toEqual([removal]);
+      expect(decoded.ok && decoded.value.tasks[0].removed_symbols).toEqual([{ kind: "symbol", ...removal }]);
       expect(errorsOf(decode(withFirstTask(input, { file_list: [], removed_symbols: [removal] })))).toContain(
         `Task ${input.tasks[0].id}: removed_symbols[0].path '${path}' is not in this Task's file_list; a Task removes a symbol only from a file it declares`,
       );

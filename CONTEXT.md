@@ -75,7 +75,7 @@ The transition that replaces a TaskGraph's Tasks with the roster decompose autho
 _Avoid_: Populate hook policy, task merge, graph initializer
 
 **Decompose Admission**:
-The one judgement of a decompose agent's reply, run when the agent stops, again at **TaskGraph Population**, and read-only by `validate-task-graph --decompose-payload`: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Pinning Test** in scope, every file that spells a **Symbol Removal** in scope. It judges the run's recorded plan, names every defect at once and never fills, strips or repairs. A recorded plan or a repository it cannot read makes it unavailable, the engine's failure rather than a defect (ADR-0129).
+The one judgement of a decompose agent's reply, run when the agent stops, again at **TaskGraph Population**, and read-only by `validate-task-graph --decompose-payload`: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Pinning Test** in scope, every file that references a **Removal** in scope. It judges the run's recorded plan, names every defect at once and never fills, strips or repairs. A recorded plan or a repository it cannot read makes it unavailable, the engine's failure rather than a defect (ADR-0129).
 _Avoid_: Validation (bare), fix-up, normalization
 
 **Decompose Capture**:
@@ -87,20 +87,32 @@ A Task the plan requires decompose to cut: one ADR Task per `AD-N` decision, the
 _Avoid_: Plan requirement (a Requirement is the spec's), deliverable
 
 **Pinning Test**:
-A test file that references a declared, existing non-test file (by import, path, or Java/Rust module name), so a Task cannot change the file without the test noticing. One of a file's pinning tests is in its Task's `file_list` or an earlier Wave's, or the pair is waived in `pinning_waivers` with a reason (loom#300).
+A test file that holds a **File Reference** to a declared, existing non-test file, so a Task cannot change the file without the test noticing. One of a file's pinning tests is in its Task's `file_list` or an earlier Wave's, or the pair is waived in `pinning_waivers` with a reason (loom#300).
 _Avoid_: Covering test, related test
 
+**Removal**:
+What a Task takes out of the repository, of three kinds: a **Symbol Removal**, a string literal (a `removed_symbols` entry `{literal, path, waivers}` for a member that is not an identifier, such as `"output-read"`, referenced where a file of its family quotes it), and a **Declared Deletion**. One rule judges all three: every other file that references the Removal is in the Task's `file_list`, in the `file_list` of a Task it depends on (directly or transitively), or declared deleted by some Task, since a file that leaves the repository cannot be left broken. A symbol or literal may also waive a reference with a reason; a deleted file has no waiver, since its references are resolved, not spelled. A later or unrelated Task is never scope: its edit could land after the Task's own proof broke. The rule runs at **Decompose Admission** and at every plan edit that can orphan a reference (`rescope-task`, `withdraw-task`), refusing only what the edit introduces, so no stored graph is refused retroactively (loom#365, ADR-0143).
+_Avoid_: Breaking change, impact (bare)
+
 **Symbol Removal**:
-A symbol a Task deletes or renames, declared in its `removed_symbols` as `{symbol, path, waivers}`: the name callers spell (for a rename, the old name) and the declared file that defines it. Every other file of the defining file's **Reference Family** that spells the name as a whole identifier is in the Task's `file_list`, in the `file_list` of a Task it depends on (directly or transitively), or waived with a reason; never in a later Task, whose edit would land after the Task's own proof broke (loom#346, ADR-0133).
+A symbol a Task deletes or renames, declared in its `removed_symbols` as `{symbol, path, waivers}`: the name callers spell (for a rename, the old name) and the declared file that defines it. A **Removal** whose references are the other files of the defining file's **Reference Family** that spell the name as a whole identifier (loom#346, ADR-0133).
 _Avoid_: Breaking change, deleted API, rename (bare)
 
 **Declared Deletion**:
-A file a Task removes from the repository, declared in its `deleted_files`: a path of its own `file_list`, recorded in `file_list` order. A deleted test file is no test file a run must pass. Where a run is judged (red-then-green settlement and its in-flight feedback) the declaration and the observation must agree: a deleted test file still on disk is a test file like any other, an undeclared absent test file still fails, and a deletion whose absence cannot be observed blocks on the environment. What only instructs or plans (the brief, its engine-run command, status, the mutation check) reads every declaration as gone. The two readings are distinct types, declared-as-gone and observed-absent, so a judged run is never handed a declaration nobody observed. A deleted implementation file stays an implementation file (loom#340, ADR-0134).
+A file a Task removes from the repository, declared in its `deleted_files`: a path of its own `file_list`, recorded in `file_list` order. A deleted test file is no test file a run must pass. Where a run is judged (red-then-green settlement and its in-flight feedback) the declaration and the observation must agree: a deleted test file still on disk is a test file like any other, an undeclared absent test file still fails, and a deletion whose absence cannot be observed blocks on the environment. What only instructs or plans (the brief, its engine-run command, status, the mutation check) reads every declaration as gone. The two readings are distinct types, declared-as-gone and observed-absent, so a judged run is never handed a declaration nobody observed. A deleted implementation file stays an implementation file (loom#340, ADR-0134). A Declared Deletion is a **Removal**: every file holding a **File Reference** to it travels with it (ADR-0143).
 _Avoid_: Removed file (a `--remove-file` takes a path off the list; it does not delete it), missing file
 
 **Reference Family**:
 The files that can spell a symbol another file defines: TypeScript, JavaScript and their component files are one; Java, Kotlin, Scala and Groovy are one; any other file's family is its extension. A document is never in a source file's family, so a name it mentions is not a reference.
 _Avoid_: Language (bare), file type
+
+**File Reference**:
+One repository file naming another, read from its text alone without a module graph: the target's repository path or relative path spelled as a whole path, in any text file; a TS/JS import specifier that resolves to it as TypeScript maps it (a `.js` specifier names the `.ts` source, a directory its `index`); a JVM class's fully qualified name, package import or same-package simple name; a Rust module path. The one detector behind **Pinning Test** and a deleted file's **Removal** references. It never reads an **Orchestration Record**, and it does not resolve `tsconfig` `paths` aliases beyond `@/` and `~/` (ADR-0143).
+_Avoid_: Import (bare), dependency, usage
+
+**Orchestration Record**:
+A file that describes a run rather than the product it changes: the engine's state, Run Directories and completion reports, and the specs, plans and retrospectives a run writes. It is never a reference to a **Removal**: every plan of a deletion names the file it deletes (ADR-0143).
+_Avoid_: Artifact (bare), state file (it is one kind)
 
 **Run Directory**:
 The uniquely named directory holding one registered program run (a panel, a Standalone Review Run, a Wave Gate, a remediation, a security audit): its event journal, packets, transcripts and results. Never deleted; a run whose directory is missing is orphaned, not fresh.

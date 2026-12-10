@@ -13,7 +13,7 @@ import { orchestrationHandler } from "../../../src/handlers/helpers/orchestratio
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
 import { parseTaskGraph } from "../../../src/state-file-wire";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { sealedWaveGraph } from "../../fixtures/sealed-wave";
+import { sealedWaveGraph, waveTask } from "../../fixtures/sealed-wave";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 
 const cleanup: string[] = [];
@@ -211,6 +211,71 @@ describe("withdraw-task", () => {
       message: expect.stringContaining("refused without changing state (subagent-active): A subagent became active before withdrawing a Task could commit"),
     });
     expect(observations()).toBe(2);
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+});
+
+describe("add-task and withdraw-task keep a Declared Deletion's references in scope (loom#365, ADR-0143)", () => {
+  /**
+   * Wave 2's T4 deletes src/legacy.ts, which the sealed src/serve.ts imports:
+   * a reference the stored graph already leaves out of scope, as a graph
+   * populated before the rule may. `files` are written to the repository.
+   */
+  function installDeletion(files: Readonly<Record<string, string>>): string {
+    const statePath = installState();
+    const root = join(statePath, "..", "..", "..");
+    writeFileSync(statePath, JSON.stringify(sealedWaveGraph({
+      tasks: [...sealedWaveGraph().tasks.slice(0, 3), waveTask("T4", 2, ["src/other.ts", "src/legacy.ts"], { deleted_files: ["src/legacy.ts"] })],
+    })));
+    for (const [path, text] of Object.entries({ "src/legacy.ts": "export const legacy = 1;\n", "src/serve.ts": "import { legacy } from \"./legacy.js\";\n", ...files })) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return statePath;
+  }
+
+  const ADD_BEFORE_T4 = [
+    "--sealed-file", "src/serve.ts", "--before", "T4",
+    "--description", "Drop the legacy import", "--reason", "T4 deletes src/legacy.ts, which src/serve.ts imports",
+  ] as const;
+  const WITHDRAW_T5 = ["--task", "T5", "--reason", "T4 takes the import itself"] as const;
+
+  it("adds a Task to a graph that already leaves a reference out of scope, reading nothing: an added Task only grows scopes", async () => {
+    // A repository the read would refuse proves add-task never reads it.
+    const statePath = installDeletion({ "src/generated.ts": "x".repeat(4 * 1024 * 1024 + 1) });
+    expect(await createAddTaskOperation(quiescentActivity)([...ADD_BEFORE_T4])).toEqual({ kind: "allow" });
+    expect(await createAddTaskOperation(quiescentActivity)([
+      "--file", "src/unrelated.ts", "--description", "Unrelated", "--reason", "an unrelated fix", "--new-tests", "existing-tests-sufficient",
+    ])).toEqual({ kind: "allow" });
+    const graph = loaded(statePath);
+    expect(graph.ok && graph.value.tasks.map(({ id }) => id)).toEqual(["T1", "T2", "T3", "T4", "T5", "T6"]);
+  });
+
+  it("refuses withdrawing the added Task that held the importer for the deleting Task, without writing", async () => {
+    const statePath = installDeletion({});
+    expect(await createAddTaskOperation(quiescentActivity)([...ADD_BEFORE_T4])).toEqual({ kind: "allow" });
+    const before = readFileSync(statePath, "utf8");
+    expect(await createWithdrawTaskOperation(quiescentActivity)([...WITHDRAW_T5])).toEqual({
+      kind: "error",
+      message: "withdraw-task refused without changing state (references-out-of-scope): the edit would leave a Removal's " +
+        "references out of scope: Task T4 deletes 'src/legacy.ts', but src/serve.ts references it and is in no file_list of " +
+        "T4 or a Task it depends on, and declared deleted by no Task: the Task would leave that file broken outside its scope. " +
+        "Add each to T4's file_list (or to a Task T4 depends on), or, when it goes too, declare it deleted in the deleted_files " +
+        "of a Task that lists it",
+    });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("fails closed without writing when the repository cannot be read for the withdrawal", async () => {
+    const statePath = installDeletion({});
+    expect(await createAddTaskOperation(quiescentActivity)([...ADD_BEFORE_T4])).toEqual({ kind: "allow" });
+    writeFileSync(join(statePath, "..", "..", "..", "src", "generated.ts"), "x".repeat(4 * 1024 * 1024 + 1));
+    const before = readFileSync(statePath, "utf8");
+    expect(await createWithdrawTaskOperation(quiescentActivity)([...WITHDRAW_T5])).toEqual({
+      kind: "error",
+      message: "withdraw-task could not run, and nothing changed: the repository cannot be read for the TaskGraph's Declared " +
+        "Deletions: file src/generated.ts is larger than 4194304 bytes and cannot be scanned",
+    });
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 });

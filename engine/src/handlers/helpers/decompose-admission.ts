@@ -14,8 +14,8 @@
  *    parsed (ids, dependencies, the Spec Trace, Judged Paths, coupled sets,
  *    Waves);
  * 2. observe what the parsed roster is judged against: the run's plan and its
- *    executable-model bindings, the repository's pinning tests, and the source
- *    files a declared Symbol Removal can break (loom#346);
+ *    executable-model bindings, the repository's pinning tests, and the files
+ *    a declared Removal can break (loom#346, loom#365);
  * 3. hand both to the pure `decideDecomposition` (core), which names every
  *    remaining defect.
  *
@@ -26,7 +26,7 @@
  */
 
 import { match } from "ts-pattern";
-import { decideDecomposition, pinningScanTargets, removalScanFamilies } from "../../core/decompose-admission";
+import { decideDecomposition, pinningScanTargets, removalScanScope } from "../../core/decompose-admission";
 import {
   parseDecomposeEnvelope,
   parseDecomposeInput,
@@ -47,7 +47,7 @@ import { untracedWaveErrors } from "../../core/requirement-coverage";
 import { parseSpecTraceContract, specTraceDiagnosticMessages } from "../../core/spec-trace";
 import { taskDependencyErrors } from "../../state-manager";
 import { scanPinningTests } from "../../utils/pinning-test-scan";
-import { readRemovalSources } from "../../utils/symbol-removal-scan";
+import { readRemovalSources } from "../../utils/removal-scan";
 import { checkPlanModelBindings, type ParsedPlan, type PlanBindingDeps, type PlanBindingCheck } from "./validate-model-bindings";
 
 export type DecompositionAdmission =
@@ -169,8 +169,8 @@ export function admitDecomposition(reply: DecomposeReply, authority: AdmissionAu
     authority.testFileSuffixes,
   );
   if (!scan.ok) return { kind: "unavailable", cause: `pinning-test scan failed: ${scan.error}` };
-  const sources = readRemovalSources(authority.projectRoot, removalScanFamilies(decompose));
-  if (!sources.ok) return { kind: "unavailable", cause: `symbol-removal scan failed: ${sources.error}` };
+  const sources = readRemovalSources(authority.projectRoot, removalScanScope(decompose));
+  if (!sources.ok) return { kind: "unavailable", cause: `removal scan failed: ${sources.error}` };
   const verdict = decideDecomposition(decompose, {
     bindingErrors: bindings.ok ? [] : bindings.errors,
     issued: { decisions: plan.decisions, pipeline: plan.models.pipeline === null ? null : { nodes: plan.models.pipeline.declaredNodes } },

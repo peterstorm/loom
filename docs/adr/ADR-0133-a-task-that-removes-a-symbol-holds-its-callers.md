@@ -5,6 +5,11 @@ Accepted (2026-12-07). Closes loom#346. Amends the Task field set of
 [ADR-0129](ADR-0129-a-decomposition-is-admitted-only-when-every-obligation-is-answered.md), from thirteen fields to
 fourteen.
 
+Amended by [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) (2026-12-10): a symbol is one
+of three kinds of Removal (with a string literal and a Declared Deletion), judged by one rule over one read. A file
+another Task deletes is in scope, and an Orchestration Record is never a reference. The modules below are now
+`core/removals.ts` (`parseRemovedSymbols`, `removalProblems`, `removalReadScope`) and `utils/removal-scan.ts`.
+
 ## Context
 alert-bridge's stateless-noc run (69 Tasks, 12 Waves) took 54 Wave Plan Edits. Several were the same repair:
 
@@ -45,8 +50,8 @@ file (loom#300).
   - `waivers` holds `{path, reason}` entries, `[]` for none. The reason is a non-empty trimmed sentence, the
     defining file cannot be waived, and no path is waived twice.
 
-  A pair `(path, symbol)` is declared at most once. The parse lives in `core/symbol-removals.ts`
-  (`parseSymbolRemovals`).
+  A pair `(path, symbol)` is declared at most once. The parse lives in `core/removals.ts`
+  (`parseRemovedSymbols`).
 - **A Reference Family bounds the search.** TypeScript, JavaScript and the component files that import them
   (`.ts .tsx .mts .cts .js .jsx .mjs .cjs .vue .svelte`) are one family. The JVM languages
   (`.java .kt .kts .scala .groovy`) are another. Any other file's family is its extension. A document is never in a
@@ -59,7 +64,7 @@ file (loom#300).
 
   A removed name is an ASCII identifier (`[A-Za-z_$][A-Za-z0-9_$]*`). A non-ASCII name is refused at parse, so it
   cannot be declared rather than being scanned with the wrong word boundaries.
-- **Admission refuses** (`symbolRemovalProblems`, in Task order, then removal order, then waiver order):
+- **Admission refuses** (`removalProblems`, in Task order, then removal order, then waiver order):
   - a defining file that does not exist, or that does not spell the symbol, so a misspelt name is refused instead
     of scanning for nothing;
   - every other file of the family that spells the symbol and is neither in scope nor waived, listing them all.
@@ -67,8 +72,8 @@ file (loom#300).
     later or unrelated Task is never scope (option 3). A dependency cycle ends the walk; the cycle itself is refused
     by the dependency rules;
   - a waiver for a file that does not spell the symbol, and a waiver for a file already in scope.
-- **The shell reads only what a removal needs.** `symbolRemovalFamilies` names the families of the declared defining
-  files. `utils/symbol-removal-scan.ts` reads every repository file of those families: Git's tracked and untracked
+- **The shell reads only what a removal needs.** `removalReadScope` names the families of the declared defining
+  files. `utils/removal-scan.ts` reads every repository file of those families: Git's tracked and untracked
   files, or a bounded walk outside Git. A roster that removes nothing reads nothing. The listing and the guarded read
   are shared with the pinning scan (`utils/repository-files.ts`). A file the scan cannot read makes admission
   unavailable, the engine's failure, and is never read as referencing nothing. That covers a file over 4 MiB, a

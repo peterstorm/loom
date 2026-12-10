@@ -4,7 +4,7 @@
  *
  * Shell: it lists the repository's files (`listRepositoryFiles`), keeps the
  * test files by the frozen suffixes, reads each once (`readRepositoryText`),
- * and asks the pure `testReferencesPath` about every declared path. The
+ * and asks the pure `referencesFile` about every declared path. The
  * decision over the result is `pinningTestProblems`, in the core.
  *
  * Fail closed: a listing or a test it cannot read is an error the caller
@@ -16,7 +16,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { PinningObservation } from "../core/pinning-tests";
 import { isTestFileBySuffixes } from "../core/test-file-classification";
-import { testReferencesPath, type ScannedTest } from "../core/test-reference";
+import { referencesFile, scanFile, type ScannedFile } from "../core/file-reference";
 import { listRepositoryFiles, readRepositoryText, type ScanSubject } from "./repository-files";
 
 export type PinningScan =
@@ -33,15 +33,15 @@ export function scanPinningTests(root: string, declared: readonly string[], test
   if (declared.length === 0) return { ok: true, value: { pinningTests: new Map(), presentPaths: new Set() } };
   const listing = listRepositoryFiles(root);
   if (!listing.ok) return listing;
-  const tests: ScannedTest[] = [];
+  const tests: ScannedFile[] = [];
   for (const path of listing.files.filter((file) => isTestFileBySuffixes(file, testFileSuffixes))) {
     const read = readRepositoryText(TEST_FILE, root, path);
     if (!read.ok) return read;
-    tests.push({ path, text: read.text ?? "" });
+    tests.push(scanFile(path, read.text ?? ""));
   }
   const pinningTests = new Map(declared.map((path) => [
     path,
-    Object.freeze(tests.filter((test) => testReferencesPath(test, path)).map((test) => test.path).sort()),
+    Object.freeze(tests.filter((test) => referencesFile(test, path)).map((test) => test.path).sort()),
   ] as const));
   const presentPaths = new Set(declared.filter((path) => existsSync(join(root, path))));
   return { ok: true, value: { pinningTests, presentPaths } };

@@ -6,6 +6,11 @@ Accepted (2026-12-07). Closes loom#340. Amends the Task field set of
 fifteen, and adds one environment fault kind to the table of
 [ADR-0130](ADR-0130-exhausting-environment-blocks-escalates-and-an-agents-own-fault-is-a-semantic-failure.md).
 
+Amended by [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) (2026-12-10): a Declared
+Deletion is a Removal. Every file that references it must be in the deleting Task's scope or declared deleted too,
+checked at Decompose Admission and at every plan edit that can orphan a reference (`rescope-task`,
+`withdraw-task`).
+
 ## Context
 alert-bridge's stateless-noc run, Wave 9, T38 (the cutover) had to delete the legacy test files its plan named, so
 it declared them in its `file_list`, the only way a Task may write a path.
