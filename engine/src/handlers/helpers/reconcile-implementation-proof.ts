@@ -268,8 +268,8 @@ function reconcileEra(task: Task, verificationManifest: FrozenVerificationManife
 }
 
 /**
- * Whether a Task's Proof can only be derived by settling one of its attempts,
- * so reconcile leaves the Task exactly as it is: a Distill Task (ADR-0068 §9).
+ * Why a Task's Proof can only be derived by settling one of its attempts, so
+ * reconcile leaves the Task exactly as it is: a Distill Task (ADR-0068 §9).
  *
  * Its one obligation beyond completion, `behaviour-preserved`, is a statement
  * about ONE attempt: what that attempt changed against its attempt baseline,
@@ -291,10 +291,37 @@ function reconcileEra(task: Task, verificationManifest: FrozenVerificationManife
  * So is any Task whose Proof owes `test-files-pass` (ADR-0106, ADR-0144):
  * that obligation is judged from the attempt epoch's ledger, which reconcile
  * never reads, so re-evaluating would fail a pass the attempt proved.
+ *
+ * The answer is why, or null for a Task reconcile may re-evaluate. Reconcile
+ * prints it beside each Task it left as it was (`reconciledTaskLine`), so an
+ * unchanged failed Task never reads as one reconcile judged and failed again.
  */
-const settledOnlyByAttempt = (task: Task): boolean =>
-  taskRolePolicy(task).proofSettlement === "attempt-only" || task.reopen_scope !== undefined ||
-  owedTestFilesPass(task.proof.obligations) !== null;
+export type AttemptOnlySettlement = "distill-task" | "tests-only-reopening" | "test-files-pass";
+
+export function attemptOnlySettlement(task: Task): AttemptOnlySettlement | null {
+  if (taskRolePolicy(task).proofSettlement === "attempt-only") return "distill-task";
+  if (task.reopen_scope !== undefined) return "tests-only-reopening";
+  return owedTestFilesPass(task.proof.obligations) === null ? null : "test-files-pass";
+}
+
+const ATTEMPT_ONLY_TEXT: Readonly<Record<AttemptOnlySettlement, string>> = Object.freeze({
+  "distill-task": "a Distill Task's behaviour-preserved is judged only by its attempt",
+  "tests-only-reopening": "a tests-only reopening is judged only by its attempt",
+  "test-files-pass": "test-files-pass is judged only from its attempt's ledger, which reconcile never reads",
+});
+
+/**
+ * The line reconcile prints for one Task of its Wave after the update: its
+ * status and Proof state, its failures, and, for an unresolved Task it left
+ * as it was because only an attempt settles it, why. Pure.
+ */
+export function reconciledTaskLine(task: Task): string {
+  const unresolved = task.status !== "completed" && task.proof.state !== "satisfied";
+  const skipped = unresolved ? attemptOnlySettlement(task) : null;
+  return `${task.id}: status=${task.status}, proof=${task.proof.state}` +
+    `${task.proof.state === "failed" ? `, failures=[${failureSummary(task)}]` : ""}` +
+    `${skipped === null ? "" : `, left to its next attempt: ${ATTEMPT_ONLY_TEXT[skipped]}`}`;
+}
 
 /** Re-evaluate a failed aggregate from already-persisted evidence. This does
  * not invent completion or test provenance: it keeps the prior completion
@@ -312,7 +339,7 @@ export function reconcileTaskFromStoredEvidence(
   verificationManifest: FrozenVerificationManifest,
   contractTask: ContractTaskObservation,
 ): Task {
-  if (task.status === "completed" || settledOnlyByAttempt(task)) return task;
+  if (task.status === "completed" || attemptOnlySettlement(task) !== null) return task;
   // The ADT arrives parsed; no legacy-pair re-coercion here.
   const newTestsWritten = collectedNewTests.written;
   const newTestEvidence = collectedNewTests.evidence;
@@ -441,7 +468,7 @@ const handler: HookHandler = async (_stdin, args) => {
       const tasks = state.tasks.map((task) => {
         if (task.wave !== wave || task.status === "completed" || task.proof.state === "satisfied") return task;
         // Before any byte is read: a Distill Task has no baseline to read against.
-        if (settledOnlyByAttempt(task)) return task;
+        if (attemptOnlySettlement(task) !== null) return task;
         const recoveredPaths = recoveredPackets.modifiedPathsByTask.get(task.id) ?? [];
         // Historical recovery may alter only Tasks carrying engine-issued,
         // registration-verified packet evidence. Ordinary reconciliation has
@@ -547,12 +574,7 @@ const handler: HookHandler = async (_stdin, args) => {
   }
 
   const tasks = published.tasks.filter((task) => task.wave === wave);
-  for (const task of tasks) {
-    process.stderr.write(
-      `${task.id}: status=${task.status}, proof=${task.proof.state}` +
-      `${task.proof.state === "failed" ? `, failures=[${failureSummary(task)}]` : ""}\n`,
-    );
-  }
+  for (const task of tasks) process.stderr.write(`${reconciledTaskLine(task)}\n`);
   const failed = tasks.filter((task) => task.proof.state !== "satisfied");
   return failed.length === 0
     ? { kind: "passthrough" }

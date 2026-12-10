@@ -23,10 +23,13 @@ import {
   DECLARED_ARTIFACT_EXPECTATIONS,
   deriveProofObligations,
   NO_CONTRACT_TASK_OBSERVATION,
+  redThenGreenScope,
+  testFileTaskFiles,
   TRUSTED_LEDGER_ONLY_POLICY,
   type DeclaredArtifactExpectation,
 } from "../../src/core/proof-obligations";
-import { proofArtifactChanges, taskArtifactExpectation, taskArtifactScope } from "../../src/core/task-artifact-expectation";
+import { declaredTaskFiles, proofArtifactChanges, taskArtifactExpectation, taskArtifactScope } from "../../src/core/task-artifact-expectation";
+import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { DISTILL_VERIFICATION_POLICY } from "../../src/core/verification-policy";
 import { renderImplementationLifecycleError } from "../../src/handlers/helpers/implementation-lifecycle-errors";
 import type { Task, TaskGraph } from "../../src/types";
@@ -115,10 +118,13 @@ describe("taskArtifactScope", () => {
 
   it("is the Test-File Task's test files for a changed-expectation Task, and never overrides attestation or a Distill Task (ADR-0144)", () => {
     const files = ["src/a.test.ts"] as const;
-    expect(taskArtifactScope({ agent: "code-implementer-agent" }, files)).toEqual({ testFileTask: files });
-    expect(taskArtifactScope({ agent: "code-implementer-agent", implementation_attestation: true }, files))
-      .toEqual({ declaredArtifactExpectation: "attested" });
-    expect(taskArtifactScope({ agent: DISTILL_AGENT }, files)).toEqual({ declaredArtifactExpectation: "preserved" });
+    const graphScope = redThenGreenScope(i6RunnerManifest(), []);
+    // The rule decides, from the same facts the duty rule reads; taskArtifactScope only folds its answer in.
+    const scoped = (source: Readonly<{ agent: string; implementation_attestation?: true }>) =>
+      taskArtifactScope(source, testFileTaskFiles(graphScope, declaredTaskFiles({ ...source, id: "T1", file_list: files })));
+    expect(scoped({ agent: "code-implementer-agent" })).toEqual({ testFileTask: files });
+    expect(scoped({ agent: "code-implementer-agent", implementation_attestation: true })).toEqual({ declaredArtifactExpectation: "attested" });
+    expect(scoped({ agent: DISTILL_AGENT })).toEqual({ declaredArtifactExpectation: "preserved" });
   });
 });
 

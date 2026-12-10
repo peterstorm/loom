@@ -34,6 +34,7 @@ import type { DomainResult } from "./orchestration-contract";
 import { redThenGreenScope } from "./proof-obligations";
 import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import { waitRelation } from "./dispatch-holds";
+import { declaredTaskFiles } from "./task-artifact-expectation";
 import { cycleClosedBy } from "./task-dependencies";
 import { isUntouchedJoinedTask, pendingAuthoredTask } from "./task-graph-population";
 import { parseTaskId, TASK_ID_PATTERN, type TaskId } from "./task-id";
@@ -414,7 +415,7 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
   if (refusal !== null) return refusal;
   const scopeProblem = taskTestFileProblem(
     // An added Task declares no deletion: it can only be given one by a later re-scope (ADR-0134).
-    { id: taskId, fileList: request.files, deleted: [], policy: addedTaskPolicy(request) },
+    { ...declaredTaskFiles({ id: taskId, agent: request.agent, file_list: request.files }), policy: addedTaskPolicy(request) },
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
   );
   if (scopeProblem !== null) return refuse("unprovable-scope", renderTaskScopeProblem(scopeProblem));

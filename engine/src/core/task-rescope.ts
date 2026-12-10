@@ -41,7 +41,7 @@ import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, testFileTaskFiles, type TestsOnlyScope } from "./proof-obligations";
 import { parseReviewPath } from "./review-packet";
 import { classifyTestsOnlyScope } from "./reopen-scope";
-import { taskArtifactScope } from "./task-artifact-expectation";
+import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
 import { renderTaskScopeProblem, taskTestFileProblem } from "./task-scope-rules";
@@ -324,7 +324,7 @@ function rescopedTask(
       declaredArtifacts: fileList,
       ...taskArtifactScope(
         { agent: task.agent, implementation_attestation: task.implementation_attestation, reopen_scope: reopenScope },
-        testFileTaskFiles(scope, { id: task.id, fileList, deleted }),
+        testFileTaskFiles(scope, declaredTaskFiles({ ...task, file_list: fileList, deleted_files: deleted })),
       ),
       redThenGreen: taskRedThenGreenEra(scope, task.id),
     }),
@@ -409,7 +409,7 @@ export function rescopeTask(
   const deleted = fileList.filter((path) => alreadyDeleted.includes(path) || declaring.includes(path));
   const files = freeze({ fileList, deleted });
   const scopeProblem = taskTestFileProblem(
-    { id: task.id, fileList, deleted, policy: taskVerificationPolicy(task) },
+    { ...declaredTaskFiles({ ...task, file_list: fileList, deleted_files: deleted }), policy: taskVerificationPolicy(task) },
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
   );
   if (scopeProblem !== null) return refuse("unprovable-scope", renderTaskScopeProblem(scopeProblem));

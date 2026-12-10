@@ -604,10 +604,12 @@ const RETIRED_ATTEMPT_BOUNDARY = Object.freeze({
 
 /**
  * The Task once its tests-only lineage settled terminally (ADR-0093): no
- * scope, and, after an escalation, a fresh pending Proof as its policy, era
- * and files derive it, so `remediate` dispatches a full re-implementation
- * instead of a third tests-only attempt (or, for a Test-File Task, its own
- * Test-File Task Proof, ADR-0144). The escalation receipt keeps what failed.
+ * scope, and, after an escalation, a fresh pending Proof derived from the
+ * Task's policy, era and files, so it owes I6 unless the Task is a Test-File
+ * Task, and `remediate` dispatches a full re-implementation instead of a
+ * third tests-only attempt. A Test-File Task instead gets its Test-File Task Proof
+ * (ADR-0144), which is not a reopening's: it names no reopening and owes no
+ * `implementation-files-unchanged`. The escalation receipt keeps what failed.
  */
 function withoutReopenScope(task: Task, scope: RedThenGreenScope): Task {
   if (task.reopen_scope === undefined) return task;
@@ -619,7 +621,7 @@ function withoutReopenScope(task: Task, scope: RedThenGreenScope): Task {
     proof: derivePendingTaskProof({
       verificationPolicy: taskVerificationPolicy(task),
       declaredArtifacts: task.file_list ?? [],
-      ...taskArtifactScope(rest, testFileTaskFiles(scope, declaredTaskFiles(task))),
+      ...taskArtifactScope(rest, testFileTaskFiles(scope, declaredTaskFiles(rest))),
       redThenGreen: taskRedThenGreenEra(scope, task.id),
     }),
     revalidation_required: true,

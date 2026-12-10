@@ -38,7 +38,7 @@ Amended by [ADR-0106](ADR-0106-a-tests-only-reopening-under-a-waived-regression-
 - *Attestation.* `attest` refuses a tests-only Task (`tests-only-not-attestable`): attestation owes no change, a tests-only attempt owes a test change. The State File refuses the two together.
 - *Retries (attempt 2).* Attempt 2 is still tests-only and is measured from the same baseline. A production write in attempt 1 fails attempt 2 unless it is reverted, so a retry cannot launder it.
 - *`rescope-task`.* Before the first attempt, a re-scope re-classifies the scope over the new list and refuses a list with no test file. After the baseline is captured, it is refused (`tests-only-attempted`): the baseline would no longer cover the list.
-- *Reconcile.* A tests-only Task is settled only by its attempt (`settledOnlyByAttempt`), as a Distill Task is. Re-reading the cumulative delta would count the original implementation as a production write.
+- *Reconcile.* A tests-only Task is settled only by its attempt (`attemptOnlySettlement`), as a Distill Task is. Re-reading the cumulative delta would count the original implementation as a production write.
 - *Wave Gate test readiness.* Unchanged. A tests-only Task always owes a trusted regression pass (a waived regression is refused), so it reaches the gate with the same test evidence as any Task.
 - *Task mutation check.* Unchanged. It mutates the Task's production lines since `start_sha`, so it checks that the new tests kill the mutants.
 

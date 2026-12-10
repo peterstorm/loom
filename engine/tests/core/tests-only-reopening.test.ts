@@ -980,10 +980,8 @@ describe("retro facts count tests-only reopenings apart", () => {
 });
 
 describe("the brief for a tests-only attempt", () => {
-  const render = renderI6Brief;
-
   it("states the tests-only obligations, lists the off-limits files and owes no I6 section", () => {
-    const prompt = render(byId(committed(graph()), "T1"));
+    const prompt = renderI6Brief(byId(committed(graph()), "T1"));
     expect(prompt).toContain("Reopened for tests only (ADR-0093) — BINDING.");
     expect(prompt).toContain("Tests-only reopening (BINDING, ADR-0093)");
     expect(prompt).not.toContain("I6 red-then-green — BINDING");
@@ -991,7 +989,7 @@ describe("the brief for a tests-only attempt", () => {
   });
 
   it("states the test-files-pass obligation in place of regression under a regression waiver (ADR-0106)", () => {
-    const prompt = render(byId(committed(waivedGraph()), "T1"));
+    const prompt = renderI6Brief(byId(committed(waivedGraph()), "T1"));
     expect(prompt).toContain("Reopened for tests only (ADR-0093) — BINDING.");
     expect(prompt).toContain("and your test files pass (`test-files-pass`): regression is waived (`acceptance-red-window`)");
     expect(prompt).toContain("The waiver never excuses that run.");
@@ -999,7 +997,7 @@ describe("the brief for a tests-only attempt", () => {
   });
 
   it("keeps the I6 section on a default reopening", () => {
-    const prompt = render(byId(committed(graph(), request()), "T1"));
+    const prompt = renderI6Brief(byId(committed(graph(), request()), "T1"));
     expect(prompt).toContain("I6 red-then-green — BINDING");
     expect(prompt).not.toContain("Reopened for tests only");
   });

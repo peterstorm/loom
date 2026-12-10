@@ -19,7 +19,7 @@
 
 import { retainedFiles } from "./declared-deletions";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract";
-import { frozenRedThenGreenEra, redThenGreenOwing, redThenGreenScope } from "./proof-obligations";
+import { frozenRedThenGreenEra, redThenGreenOwing, redThenGreenScope, type TaskFileScope } from "./proof-obligations";
 import { isTestFileBySuffixes } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { VerificationPolicy } from "./verification-policy";
@@ -28,9 +28,11 @@ import type { VerificationPolicy } from "./verification-policy";
  * The parts of a Task its evidence scope is judged from: its whole `file_list`
  * and its Declared Deletions (`deleted`, ADR-0134). The rules judge only the
  * files it keeps (`retainedFiles`): a Declared Deletion is no test file a run
- * can prove I6 with (loom#340).
+ * can prove I6 with (loom#340). Its `expectation` is what the Test-File Task
+ * rule reads with them (`TaskFileScope`), so the duty rule asked here answers
+ * as the Proof derivation does.
  */
-export type ScopedTask = Readonly<{ id: string; fileList: readonly string[]; deleted: readonly string[]; policy: VerificationPolicy }>;
+export type ScopedTask = TaskFileScope & Readonly<{ policy: VerificationPolicy }>;
 
 /** What a scope is judged under: the frozen manifest and the contracts whose writers owe no I6. */
 export type ScopeAuthority = Readonly<{

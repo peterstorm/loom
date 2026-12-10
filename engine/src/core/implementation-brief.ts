@@ -338,7 +338,8 @@ export const ATTESTATION_BRIEF_PARAGRAPH =
 
 /**
  * The Verification Policy section: each arm, then what an engine-only waiver,
- * a tests-only reopening or attestation means for this Task.
+ * a tests-only reopening, a Test-File Task (ADR-0144) or attestation means
+ * for this Task.
  */
 function verificationPolicyLines(policy: VerificationPolicy, testsOnly: TestsOnlyBrief, attesting: boolean): readonly string[] {
   const distillPass = policy.regression.kind === "waived" && policy.regression.reason === DISTILL_PASS;
@@ -1216,8 +1217,8 @@ function namedEngineRunFiles(task: Task, manifest: FrozenVerificationManifest | 
  * The Test evidence section of a TaskGraph that froze engine-run evidence
  * (loom#198): every run settlement counts (I6's red and green, the final
  * verification run, a distill pass's run) is the engine test run, as one bare
- * Bash call. An I6-owing Task, and a Task reopened for tests only, is given
- * the exact command over its classified test files; any other Task is given
+ * Bash call. An I6-owing Task, a Task reopened for tests only and a Test-File
+ * Task are given the exact command over their test files; any other Task is given
  * the form, to fill with the test files that cover its change.
  */
 function engineRunSection(

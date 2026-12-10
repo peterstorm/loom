@@ -6,7 +6,12 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderImplementationBrief, RULE_DOCUMENTS, type RuleDocument } from "../../src/core/implementation-brief";
+import {
+  renderImplementationBrief,
+  RULE_DOCUMENTS,
+  type ImplementationBriefInput,
+  type RuleDocument,
+} from "../../src/core/implementation-brief";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import { IMPLEMENTATION_BRIEF_TEMPLATE } from "../../src/orchestration/implementation-brief";
 import type { Task } from "../../src/types";
@@ -18,7 +23,8 @@ import { planOwnership } from "./owner-obligation";
 import { NO_TASK_ADVISORIES } from "./task-advisories";
 import { graphFixture } from "./task-lifecycle";
 
-export function renderI6Brief(task: Task): string {
+/** `overrides` replaces input fields, e.g. `testEvidence` for an engine-run graph. */
+export function renderI6Brief(task: Task, overrides: Partial<ImplementationBriefInput> = {}): string {
   const template = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
   const rules: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
     [name, readFileSync(join(LOOM_PACKAGE_ROOT, "rules", name), "utf8")] as const));
@@ -29,6 +35,7 @@ export function renderI6Brief(task: Task): string {
     planFile: null, spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules, roster: [task],
     ownership: planOwnership(), contracts: [], repositoryRoot: "/repo", commands: loomCommandsAt("/loom"),
     operatorNotes: [], advisories: NO_TASK_ADVISORIES, frozenSignatures: unobservedSkeletons(graphFixture([task])),
+    ...overrides,
   });
   if (!rendered.ok) throw new Error(rendered.error.message);
   return rendered.value.prompt;

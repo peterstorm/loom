@@ -30,7 +30,7 @@ import {
   type RedThenGreenScope,
 } from "./proof-obligations";
 import { renderTaskScopeProblem, rosterScopeProblems, type TaskScopeProblem } from "./task-scope-rules";
-import { taskArtifactScope } from "./task-artifact-expectation";
+import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import {
   ACCEPTANCE_RED_WINDOW,
   DISTILL_VERIFICATION_POLICY,
@@ -315,12 +315,7 @@ function ownerRunnerRefusal(
  */
 function taskScopeRefusal(command: TaskGraphPopulationCommand, contracts: readonly AcceptanceContract[]): TaskGraphPopulationResult | null {
   const scopeProblems = rosterScopeProblems(
-    command.tasks.map((task) => ({
-      id: task.id,
-      fileList: task.file_list,
-      deleted: declaredDeletions(task),
-      policy: taskVerificationPolicy(task),
-    })),
+    command.tasks.map((task) => ({ ...declaredTaskFiles(task), policy: taskVerificationPolicy(task) })),
     { manifest: command.verificationManifest, contracts },
   );
   const unowned = command.specIndex.kind === "indexed"
@@ -490,7 +485,7 @@ function distillTaskFields({ plan }: PopulationInputs["distill"]): RoleTaskField
  * review record. A caller names the role and passes that role's inputs, so it
  * cannot write a Distill Task with a dependency, a trace or a baseline.
  */
-function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationProofBoundary, redThenGreen: RedThenGreenScope): Task {
+function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationProofBoundary, scope: RedThenGreenScope): Task {
   const fields = match(source)
     .with({ role: "authored" }, (authored) => authoredTaskFields(authored, proofBoundary))
     .with({ role: "distill" }, distillTaskFields)
@@ -518,9 +513,9 @@ function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationPro
       // A Test-File Task owes the tests-only Proof (ADR-0144), the one rule `add-task` reaches too.
       ...taskArtifactScope(
         { agent },
-        testFileTaskFiles(redThenGreen, { id: fields.id, fileList: fields.fileList, deleted: fields.deletedFiles }),
+        testFileTaskFiles(scope, declaredTaskFiles({ id: fields.id, agent, file_list: fields.fileList, deleted_files: fields.deletedFiles })),
       ),
-      redThenGreen: taskRedThenGreenEra(redThenGreen, fields.id),
+      redThenGreen: taskRedThenGreenEra(scope, fields.id),
     }),
     review_status: "pending",
     review_generation: 0,
@@ -546,12 +541,12 @@ const NO_SPEC_TRACE_INDEX: SpecIndexAvailability = Object.freeze({
  */
 export function pendingAuthoredTask(
   task: Omit<AuthoredTask, "spec_anchors" | "spec_contributions">,
-  redThenGreen: RedThenGreenScope,
+  scope: RedThenGreenScope,
 ): Task {
   return populatedTask(
     { role: "authored", task: { ...task, spec_anchors: [], spec_contributions: [] }, specIndex: NO_SPEC_TRACE_INDEX, inRedWindow: false },
     Object.freeze({ kind: "absent", cause: "joined after population" }),
-    redThenGreen,
+    scope,
   );
 }
 

@@ -74,7 +74,8 @@ export function returnToRevalidation(
         verificationPolicy: taskVerificationPolicy(task),
         declaredArtifacts: task.file_list ?? [],
         ...(testsOnly === undefined
-          ? taskArtifactScope({ agent: task.agent }, testFileTaskFiles(scope, declaredTaskFiles(task)))
+          // Read without the attestation and reopening this return ends, so a Test-File Task leaves either for its own Proof.
+          ? taskArtifactScope(unscoped, testFileTaskFiles(scope, declaredTaskFiles(unscoped)))
           : { testsOnly }),
         redThenGreen: taskRedThenGreenEra(scope, task.id),
       })

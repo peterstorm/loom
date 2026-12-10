@@ -63,7 +63,7 @@ export type ProofObligation =
   /** A Test-File Task (ADR-0144): at least one of `testFiles`, its whole kept
    *  `file_list`, changed since its first baseline. No reopening backs it: the
    *  frozen Test-File Classification of `file_list` does. */
-  | Readonly<{ kind: "test-files-changed"; testFiles: NonEmpty<string> }>
+  | Readonly<{ kind: "test-file-task-changed"; testFiles: NonEmpty<string> }>
   /** A tests-only attempt (ADR-0093): none of `implementationFiles` changed since the reopening. */
   | Readonly<{ kind: "implementation-files-unchanged"; implementationFiles: readonly string[] }>
   /** A tests-only attempt whose policy waives regression (ADR-0106): a trusted
@@ -72,11 +72,7 @@ export type ProofObligation =
 
 type TestFilesPassObligation = Extract<ProofObligation, { kind: "test-files-pass" }>;
 type TestFilesChangedObligation = Extract<ProofObligation, { kind: "test-files-changed" }>;
-type ReopeningTestFilesChanged = Extract<TestFilesChangedObligation, { reopening: number }>;
-
-/** Whether a `test-files-changed` obligation names a tests-only reopening (ADR-0093), not a Test-File Task (ADR-0144). */
-const namesReopening = (obligation: ProofObligation): obligation is ReopeningTestFilesChanged =>
-  obligation.kind === "test-files-changed" && "reopening" in obligation;
+type TestFileTaskChangedObligation = Extract<ProofObligation, { kind: "test-file-task-changed" }>;
 
 /**
  * Which obligation proves that a tests-only attempt's tests pass (ADR-0093,
@@ -244,8 +240,17 @@ function eraExemption(scope: RedThenGreenScope, taskId: string): RedThenGreenExe
   return contract === undefined ? null : Object.freeze({ kind: "contract-writer", contract });
 }
 
-/** What the Test-File Task rule reads of a Task: its id, its whole `file_list` and its Declared Deletions. */
-export type TaskFileScope = Readonly<{ id: string; fileList: readonly string[]; deleted: readonly string[] }>;
+/**
+ * What the Test-File Task rule reads of a Task: its id, its whole
+ * `file_list`, its Declared Deletions, and the expectation its role and mode
+ * give its declared artifacts (`taskArtifactExpectation`).
+ */
+export type TaskFileScope = Readonly<{
+  id: string;
+  fileList: readonly string[];
+  deleted: readonly string[];
+  expectation: DeclaredArtifactExpectation;
+}>;
 
 /**
  * The Test-File Task rule (ADR-0144): the test files of a Task every declared
@@ -255,16 +260,19 @@ export type TaskFileScope = Readonly<{ id: string; fileList: readonly string[]; 
  * attempt; its Proof is the tests-only one (`deriveProofObligations`), as a
  * tests-only reopening's is (ADR-0093, ADR-0106).
  *
- * Null when its era owes no I6 (a TaskGraph that predates the classification,
- * or an Acceptance Contract writer, whose acceptance tests must stay red),
- * when any entry is an implementation file (a Declared Deletion of one
- * included: removing code is writing it), or when it keeps no test file (each
- * one is a Declared Deletion). The one place this is decided: the Proof
- * derivation's input (`taskArtifactScope`) and the duty rule
- * (`redThenGreenOwing`) both ask here.
+ * Null when its declared artifacts owe anything but `changed` (a Distill
+ * Task's `preserved`, an attesting Task's `attested`: each keeps the Proof of
+ * its own expectation), when its era owes no I6 (a TaskGraph that predates
+ * the classification, or an Acceptance Contract writer, whose acceptance
+ * tests must stay red), when any entry is an implementation file (a Declared
+ * Deletion of one included: removing code is writing it), or when it keeps
+ * no test file (each one is a Declared Deletion). The one place this is
+ * decided: the Proof derivation's input (`taskArtifactScope`) and the duty
+ * rule (`redThenGreenOwing`) both ask here, so they give every Task the same
+ * answer.
  */
 export function testFileTaskFiles(scope: RedThenGreenScope, task: TaskFileScope): NonEmpty<string> | null {
-  if (scope.era.kind === "not-owed" || writtenContract(scope, task.id) !== undefined) return null;
+  if (task.expectation !== "changed" || scope.era.kind === "not-owed" || writtenContract(scope, task.id) !== undefined) return null;
   const classification = classifyTaskFiles(task.fileList, scope.era.testFiles, undefined, declaredAsGone({ deleted_files: task.deleted }));
   return classification.implementationFiles.length === 0 ? nonEmpty(classification.testFiles) : null;
 }
@@ -624,6 +632,8 @@ export type ProofEvidence =
   | Readonly<{ kind: "behaviour-preserved"; basis: BehaviourPreservedBasis }>
   /** The declared test files that changed since the reopening, in obligation order. */
   | Readonly<{ kind: "test-files-changed"; changed: NonEmpty<string> }>
+  /** A Test-File Task's test files that changed since its first baseline, in obligation order (ADR-0144). */
+  | Readonly<{ kind: "test-file-task-changed"; changed: NonEmpty<string> }>
   | Readonly<{ kind: "implementation-files-unchanged" }>
   /** The first passing run after the epoch's last write to a scope test file,
    *  and that file, or null when the epoch wrote none (ADR-0106). */
@@ -773,7 +783,7 @@ function testFileTaskObligations(files: NonEmpty<string>, policy: VerificationPo
   return nonEmptyOf<ProofObligation>(
     Object.freeze({ kind: "task-completed" }),
     testsPassObligation(testFiles, policy),
-    Object.freeze({ kind: "test-files-changed", testFiles }),
+    Object.freeze({ kind: "test-file-task-changed", testFiles }),
   );
 }
 
@@ -1014,19 +1024,21 @@ const evaluateBehaviourPreserved = (
 };
 
 /**
- * The `test-files-changed` arm (ADR-0093): satisfied by the declared test
- * files whose bytes differ from the reopening's baseline, in obligation order.
- * Which tests were added is the Wave Gate's to judge; this proves only that
- * the attempt worked in its test files.
+ * The `test-files-changed` arm (ADR-0093) and the `test-file-task-changed`
+ * arm (ADR-0144): satisfied by the declared test files whose bytes differ
+ * from the baseline the Task's scope measures from (the reopening's, or a
+ * Test-File Task's first), in obligation order, as evidence of the
+ * obligation's own kind. Which tests were added is the Wave Gate's to judge;
+ * this proves only that the attempt worked in its test files.
  */
 const evaluateTestFilesChanged = (
-  obligation: Extract<ProofObligation, { kind: "test-files-changed" }>,
+  obligation: TestFilesChangedObligation | TestFileTaskChangedObligation,
   observed: ObservedProofEvidence,
 ): EvaluatedProofResult => {
   const changed = nonEmpty(obligation.testFiles.filter((file) => changedPaths(observed).includes(file)));
   return changed === null
     ? Object.freeze({ state: "failed", obligation, failure: Object.freeze({ kind: "test-files-not-changed" }) })
-    : Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "test-files-changed", changed }) });
+    : Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: obligation.kind, changed }) });
 };
 
 /**
@@ -1158,6 +1170,7 @@ const evaluateOne = (
     case "behaviour-preserved":
       return evaluateBehaviourPreserved(obligation, observed, policy);
     case "test-files-changed":
+    case "test-file-task-changed":
       return evaluateTestFilesChanged(obligation, observed);
     case "implementation-files-unchanged":
       return evaluateImplementationFilesUnchanged(obligation, observed);
@@ -1176,8 +1189,7 @@ const evaluateOne = (
  * data: the reopening audit it names and the frozen Test-File Classification.
  */
 export function testsOnlyScopeOfProof(obligations: readonly ProofObligation[]): TestsOnlyScope | null {
-  const tests = obligations.flatMap((obligation) =>
-    namesReopening(obligation) ? [obligation] : []).at(0);
+  const tests = obligations.find((obligation): obligation is TestFilesChangedObligation => obligation.kind === "test-files-changed");
   const implementations = obligations.flatMap((obligation) =>
     obligation.kind === "implementation-files-unchanged" ? [obligation.implementationFiles] : []).at(0);
   return tests === undefined || implementations === undefined
@@ -1187,13 +1199,13 @@ export function testsOnlyScopeOfProof(obligations: readonly ProofObligation[]): 
 
 /**
  * The test files a Test-File Task's Proof (ADR-0144) was derived over, read
- * back from its `test-files-changed` obligation that names no reopening, or
- * null for any other Proof. Settlement and reconcile judge a frozen Proof by
- * it, so neither re-classifies a Task whose Proof was frozen earlier.
+ * back from its `test-file-task-changed` obligation, or null for any other
+ * Proof. Settlement and reconcile judge a frozen Proof by it, so neither
+ * re-classifies a Task whose Proof was frozen earlier.
  */
 export function testFileTaskOfProof(obligations: readonly ProofObligation[]): NonEmpty<string> | null {
-  return obligations.flatMap((obligation) =>
-    obligation.kind === "test-files-changed" && !namesReopening(obligation) ? [obligation.testFiles] : []).at(0) ?? null;
+  return obligations.find((obligation): obligation is TestFileTaskChangedObligation =>
+    obligation.kind === "test-file-task-changed")?.testFiles ?? null;
 }
 
 /** The `test-files-pass` obligation a Proof owes (ADR-0106), or null: what the settlement shell judges the ledger for. */
@@ -1312,11 +1324,15 @@ export function parseProofObligation(raw: unknown, path = "obligation"): ProofPa
       const testFiles = parseNonEmptyDistinctPaths(raw.testFiles, `${path}.testFiles`);
       if (!testFiles.ok) return testFiles;
       const reopening = raw.reopening;
-      // Absent on a Test-File Task's (ADR-0144); a tests-only reopening's names its audit (ADR-0093).
-      if (reopening === undefined) return ok(Object.freeze({ kind: "test-files-changed", testFiles: testFiles.value }));
       return typeof reopening === "number" && Number.isSafeInteger(reopening) && reopening >= 0
         ? ok(Object.freeze({ kind: "test-files-changed", testFiles: testFiles.value, reopening }))
         : fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
+    });
+  }
+  if (raw.kind === "test-file-task-changed") {
+    return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "testFiles"], () => {
+      const testFiles = parseNonEmptyDistinctPaths(raw.testFiles, `${path}.testFiles`);
+      return testFiles.ok ? ok(Object.freeze({ kind: "test-file-task-changed", testFiles: testFiles.value })) : testFiles;
     });
   }
   if (raw.kind === "implementation-files-unchanged") {
@@ -1333,7 +1349,7 @@ export function parseProofObligation(raw: unknown, path = "obligation"): ProofPa
       return testFiles.ok ? ok(Object.freeze({ kind: "test-files-pass", testFiles: testFiles.value })) : testFiles;
     });
   }
-  return fail([`${path}.kind must be task-completed, regression-test-pass, new-tests, red-then-green, attempt-scope-attested, declared-artifact-changed, declared-artifact-attested, behaviour-preserved, test-files-changed, implementation-files-unchanged, or test-files-pass`]);
+  return fail([`${path}.kind must be task-completed, regression-test-pass, new-tests, red-then-green, attempt-scope-attested, declared-artifact-changed, declared-artifact-attested, behaviour-preserved, test-files-changed, test-file-task-changed, implementation-files-unchanged, or test-files-pass`]);
 }
 
 /** An array of distinct non-empty paths, in the order given (possibly empty). */
@@ -1982,10 +1998,11 @@ export function parseProofEvidence(raw: unknown, path = "evidence"): ProofParseR
     const kind = raw.kind;
     return parseExactRecordArm<ProofEvidence>(raw, path, ["kind"], () => ok(Object.freeze({ kind })));
   }
-  if (raw.kind === "test-files-changed") {
+  if (raw.kind === "test-files-changed" || raw.kind === "test-file-task-changed") {
+    const kind = raw.kind;
     return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "changed"], () => {
       const changed = parseNonEmptyDistinctPaths(raw.changed, `${path}.changed`);
-      return changed.ok ? ok(Object.freeze({ kind: "test-files-changed", changed: changed.value })) : changed;
+      return changed.ok ? ok(Object.freeze({ kind, changed: changed.value })) : changed;
     });
   }
   if (raw.kind === "regression-test-pass") return parseRegressionPassEvidence(raw, path);
@@ -2076,6 +2093,7 @@ function failureMatchesObligation(result: Extract<EvaluatedProofResult, { state:
       return REGRESSION_FAILURE_KINDS.includes(result.failure.kind) ||
         result.failure.kind === "declared-artifact-contract-violated";
     case "test-files-changed":
+    case "test-file-task-changed":
       return result.failure.kind === "test-files-not-changed";
     case "implementation-files-unchanged": {
       const { implementationFiles } = result.obligation;
@@ -2093,7 +2111,8 @@ function failureMatchesObligation(result: Extract<EvaluatedProofResult, { state:
 /** Whether a satisfied result's evidence is its obligation's kind, over that obligation's own files. */
 function evidenceMatchesObligation(result: Extract<EvaluatedProofResult, { state: "satisfied" }>): boolean {
   if (result.obligation.kind !== result.evidence.kind) return false;
-  if (result.obligation.kind === "test-files-changed" && result.evidence.kind === "test-files-changed") {
+  if ((result.obligation.kind === "test-files-changed" && result.evidence.kind === "test-files-changed") ||
+      (result.obligation.kind === "test-file-task-changed" && result.evidence.kind === "test-file-task-changed")) {
     const { testFiles } = result.obligation;
     return result.evidence.changed.every((file) => testFiles.includes(file));
   }
@@ -2221,20 +2240,21 @@ function parseProofParts(raw: Record<string, unknown>): ProofParseResult<ParsedP
 }
 
 /**
- * A Proof's tests-only shape. `implementation-files-unchanged` belongs to a
- * tests-only reopening (ADR-0093) and stands exactly beside a
- * `test-files-changed` that names the reopening; a Test-File Task's (ADR-0144)
- * names none and owes no such obligation. Each `test-files-changed` result
- * carries its obligation exactly, so a result cannot drop or invent the link.
+ * A Proof's tests-only shape. A tests-only reopening's (ADR-0093)
+ * `test-files-changed` and `implementation-files-unchanged` stand together or
+ * not at all; a Test-File Task's (ADR-0144) `test-file-task-changed` owes
+ * neither. Each changed-test-files result carries its obligation exactly, so a
+ * result cannot name other files or another reopening than its obligation.
  */
 function testsOnlyShapeErrors(obligations: readonly ProofObligation[], results: readonly ProofObligationResult[]): readonly string[] {
   const unchanged = obligations.some(({ kind }) => kind === "implementation-files-unchanged");
-  const linked = obligations.some(namesReopening);
+  const reopening = obligations.some(({ kind }) => kind === "test-files-changed");
   const drifted = obligations.some((obligation, index) =>
-    obligation.kind === "test-files-changed" && !canonicalStructuralEquals(results[index]?.obligation, obligation));
+    (obligation.kind === "test-files-changed" || obligation.kind === "test-file-task-changed") &&
+    !canonicalStructuralEquals(results[index]?.obligation, obligation));
   return [
-    ...(unchanged === linked ? [] : ["proof implementation-files-unchanged must stand exactly beside a test-files-changed that names its reopening"]),
-    ...(drifted ? ["proof test-files-changed results must carry their obligation exactly"] : []),
+    ...(unchanged === reopening ? [] : ["proof implementation-files-unchanged and test-files-changed must stand together"]),
+    ...(drifted ? ["proof changed-test-files results must carry their obligation exactly"] : []),
   ];
 }
 
