@@ -62,21 +62,31 @@ jobs:
     # room for the macOS leg, so each job's budget is generous.
     timeout-minutes: 60
     steps:
-      - name: Allow the ':' artifact names to check out (Windows)
+      - uses: actions/checkout@v4
+        if: runner.os != 'Windows'
+        with:
+          fetch-depth: 0
+      - name: Check out (Windows, colon-path tolerant)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          # 148 tracked files carry ':' in the name — the evidence and review
-          # run naming convention (`name:<hash>.json`). Legal on POSIX, an
-          # alternate-data-stream on NTFS, and refused by git's checkout
-          # protection. The informational leg checks out with the protection
-          # off: exact-path reads work, directory enumeration differs — a
-          # known port finding, not CI plumbing.
+          # 148 tracked files carry ':' in the name — the evidence and
+          # review-run naming convention (`name:<hash>.json`); 78 carry two,
+          # which NTFS cannot represent at all (a stream name cannot contain
+          # ':'), so no config makes this checkout materialize them. Clone
+          # without a worktree, exclude exactly the colon paths (generated
+          # from the index — their absence on Windows is a known port finding
+          # this informational leg reports), and materialize the rest.
           git config --system core.protectNTFS false
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+          git config --system core.autocrlf false
+          git clone --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git fetch --filter=blob:none origin "$GITHUB_REF"
+          git sparse-checkout set --no-cone --stdin < <(
+            echo '/**'
+            git -c core.quotePath=false ls-files | grep ':' | sed 's/^/!/'
+          )
+          git checkout --force FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: "22.23.2"

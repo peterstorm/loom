@@ -29,7 +29,9 @@ describe("CI verification contract", () => {
   });
 
   it("pins full Git history, the measured runtimes, and both existing frozen dependency graphs", () => {
-    expect(workflow).toMatch(/uses: actions\/checkout@v4\n\s+with:\n\s+fetch-depth: 0/);
+    expect(workflow).toMatch(/uses: actions\/checkout@v4\n(\s+if:[^\n]+\n)?\s+with:\n\s+fetch-depth: 0/);
+    expect(workflow).toContain("Check out (Windows, colon-path tolerant)");
+    expect(workflow).toContain("git sparse-checkout set --no-cone --stdin");
     expect(workflow).toContain('node-version: "22.23.2"');
     // .bun-version is the one Bun pin: CI installs it and asserts the installed Bun is it.
     expect(workflow).toContain("bun-version-file: .bun-version");
