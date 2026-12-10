@@ -1544,7 +1544,6 @@
     "engine/src/parsers/types.ts::api-request-blob",
     "engine/src/types.ts::TBD",
     "engine/src/utils/child-launch-route.ts::provider/model",
-    "engine/src/utils/git-execution-policy.ts::core.autocrlf",
     "engine/src/utils/git-execution-policy.ts::core.excludesFile",
     "engine/src/utils/git-execution-policy.ts::core.excludesFile",
     "engine/src/utils/git-execution-policy.ts::core.excludesFile",

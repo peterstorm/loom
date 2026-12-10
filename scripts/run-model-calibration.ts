@@ -30,6 +30,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseCalibrationCorpus } from "../engine/src/core/model-calibration";
 import { lowerModelProfile, resolveModelProfile, type LlmProfileId, type PiBinding } from "../engine/src/core/model-profiles";
 import { calibrationRevisionPaths } from "../engine/src/handlers/helpers/model-calibration";
@@ -70,7 +71,9 @@ const value = (flag: string, fallback: string): string => {
 };
 const values = (flag: string): readonly string[] =>
   args.flatMap((arg, index) => (arg === flag && args[index + 1] ? [args[index + 1]] : []));
-const REPO_ROOT = resolve(dirname(new URL(import.meta.url).pathname), "..");
+// fileURLToPath, not URL#pathname: on Windows the pathname is "/D:/…", which
+// resolve() re-roots under the current drive and doubles the drive letter.
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** Retained records name files relative to the checkout, never by machine path. */
 const repoRelative = (path: string): string => relative(REPO_ROOT, path);
 /** The shell boundary: a refused core Result becomes the CLI's error. */
