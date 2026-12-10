@@ -1,0 +1,150 @@
+/**
+ * A plan edit keeps every Removal's references in scope (loom#365, ADR-0143):
+ * the same rule as Decompose Admission, judged on the graph the edit writes,
+ * refusing only what the edit introduces, and reading nothing for an edit
+ * that cannot introduce anything.
+ */
+import { describe, expect, it } from "vitest";
+import fc from "fast-check";
+import { planEditReadScope, planEditRemovalRefusal } from "../../src/core/plan-edit-removals";
+import type { RemovalSources } from "../../src/core/removals";
+import { newWaveGate } from "../../src/core/wave-gate-model";
+import type { Task, TaskGraph } from "../../src/types";
+import { i6PlanTask } from "../fixtures/i6-plan-task";
+import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
+import { protectedGraphFixture } from "../fixtures/task-lifecycle";
+
+/** Wave 1 of a strip: T8 deletes the core module; `src/infra/b.ts` imports it and a doc names it. */
+const SOURCES: RemovalSources = {
+  scope: { kind: "every-text-file" },
+  texts: new Map([
+    ["src/core/a.ts", "export const a = 1;\n"],
+    ["src/infra/b.ts", "import { a } from '../core/a.js';\n"],
+    ["src/infra/c.ts", "import { a } from '../core/a.js';\n"],
+    ["src/legacy/old.ts", "export const old = 0;\n"],
+    ["src/legacy/user.ts", "import { old } from './old.js';\n"],
+    ["docs/architecture.md", "The `src/core/a.ts` module holds the counter.\n"],
+  ]),
+};
+const UNREAD: RemovalSources = { scope: { kind: "families", families: new Set() }, texts: new Map() };
+
+const graph = (tasks: readonly Task[]): TaskGraph => protectedGraphFixture({
+  spec_trace_version: 2,
+  current_phase: "execute",
+  phase_artifacts: {},
+  skipped_phases: [],
+  spec_file: null,
+  plan_file: null,
+  current_wave: 1,
+  executing_tasks: [],
+  verification_manifest: i6RunnerManifest(),
+  tasks: [...tasks],
+  wave_gates: { "1": newWaveGate(), "2": newWaveGate() },
+});
+
+/** A Task of Wave 1, or of Wave 2 when it depends on one: a stored dependency is on an earlier Wave. */
+const task = (id: string, fileList: readonly string[], deleted: readonly string[] = [], dependsOn: readonly string[] = []): Task =>
+  i6PlanTask(id, dependsOn.length === 0 ? 1 : 2, fileList, { depends_on: [...dependsOn], ...(deleted.length === 0 ? {} : { deleted_files: [deleted[0]!, ...deleted.slice(1)] }) });
+
+/** The strip as decompose admitted it: T8 deletes the module, holding every file that names it. */
+const ADMITTED = graph([
+  task("T8", ["src/core/a.ts", "src/infra/b.ts", "src/infra/c.ts", "docs/architecture.md"], ["src/core/a.ts"]),
+  task("T9", ["src/legacy/old.ts", "src/legacy/user.ts"]),
+]);
+
+describe("planEditRemovalRefusal", () => {
+  it("refuses a re-scope that takes a referencer off the deleting Task, naming it", () => {
+    const after = graph([task("T8", ["src/core/a.ts", "src/infra/c.ts", "docs/architecture.md"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
+    expect(planEditRemovalRefusal(ADMITTED, after, SOURCES)).toEqual({
+      kind: "references-out-of-scope",
+      message: "the edit would leave a Removal's references out of scope: Task T8 deletes 'src/core/a.ts', but src/infra/b.ts " +
+        "references it and is in no file_list of T8 or a Task it depends on, and deleted by no Task of Wave 1 or earlier: the " +
+        "Task would leave that file broken outside its scope. Add each to T8's file_list (or to a Task T8 depends on), or, when " +
+        "it goes too, declare it deleted in the deleted_files of a Task of Wave 1 or earlier that lists it",
+    });
+  });
+
+  it("refuses an edit that moves a deleting Task to a later Wave, where its deletion no longer answers a holder's reference", () => {
+    // T9 deletes both importers of T8's deleted module: in T8's Wave they integrate at its gate.
+    const deleter = (wave: number): Task => i6PlanTask("T9", wave, ["src/infra/b.ts", "src/infra/c.ts"], { deleted_files: ["src/infra/b.ts", "src/infra/c.ts"] });
+    const holder = task("T8", ["src/core/a.ts", "docs/architecture.md"], ["src/core/a.ts"]);
+    const before = graph([holder, deleter(1)]);
+    expect(planEditRemovalRefusal(before, before, SOURCES)).toBeNull();
+    const after = graph([holder, deleter(2)]);
+    expect(planEditReadScope(before, after)).toEqual({ kind: "every-text-file" });
+    expect(planEditRemovalRefusal(before, after, SOURCES)).toEqual({
+      kind: "references-out-of-scope",
+      message: "the edit would leave a Removal's references out of scope: Task T8 deletes 'src/core/a.ts', but src/infra/b.ts, " +
+        "src/infra/c.ts reference it and are in no file_list of T8 or a Task it depends on, and deleted by no Task of Wave 1 or " +
+        "earlier: the Task would leave those files broken outside its scope. Add each to T8's file_list (or to a Task T8 depends " +
+        "on), or, when it goes too, declare it deleted in the deleted_files of a Task of Wave 1 or earlier that lists it",
+    });
+    // Moved the other way, the deletion lands earlier still: nothing to refuse.
+    expect(planEditRemovalRefusal(after, before, SOURCES)).toBeNull();
+  });
+
+  it("refuses a re-scope that declares a deletion whose referencer no Task owns, and admits it once the referencer goes too", () => {
+    const declaring = graph([ADMITTED.tasks[0]!, task("T9", ["src/legacy/old.ts"], ["src/legacy/old.ts"])]);
+    expect(planEditRemovalRefusal(ADMITTED, declaring, SOURCES)).toMatchObject({
+      kind: "references-out-of-scope",
+      message: expect.stringContaining("Task T9 deletes 'src/legacy/old.ts', but src/legacy/user.ts references it"),
+    });
+    const both = graph([ADMITTED.tasks[0]!, task("T9", ["src/legacy/old.ts", "src/legacy/user.ts"], ["src/legacy/old.ts", "src/legacy/user.ts"])]);
+    expect(planEditRemovalRefusal(ADMITTED, both, SOURCES)).toBeNull();
+  });
+
+  it("refuses withdrawing the Task that held a referencer for its dependent", () => {
+    const before = graph([
+      task("T7", ["src/infra/b.ts", "src/infra/c.ts", "docs/architecture.md"]),
+      task("T8", ["src/core/a.ts"], ["src/core/a.ts"], ["T7"]),
+    ]);
+    const withdrawn = graph([task("T8", ["src/core/a.ts"], ["src/core/a.ts"])]);
+    expect(planEditRemovalRefusal(before, withdrawn, SOURCES)).toMatchObject({
+      kind: "references-out-of-scope",
+      message: expect.stringContaining("but docs/architecture.md, src/infra/b.ts, src/infra/c.ts reference it"),
+    });
+  });
+
+  it("reads nothing for an edit that only grows a scope: an added Task, an added file, a new dependency", () => {
+    const added = graph([...ADMITTED.tasks, task("T10", ["src/new.ts"])]);
+    const addedFile = graph([task("T8", ["src/core/a.ts", "src/infra/b.ts", "src/infra/c.ts", "docs/architecture.md", "src/x.ts"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
+    const dependency = graph([task("T8", ["src/core/a.ts", "src/infra/b.ts", "src/infra/c.ts", "docs/architecture.md"], ["src/core/a.ts"], ["T9"]), ADMITTED.tasks[1]!]);
+    for (const after of [added, addedFile, dependency]) {
+      expect(planEditReadScope(ADMITTED, after)).toEqual({ kind: "families", families: new Set() });
+      expect(planEditRemovalRefusal(ADMITTED, after, UNREAD)).toBeNull();
+    }
+  });
+
+  it("never refuses what the graph already left out of scope: a graph populated before the rule still takes edits", () => {
+    const legacy = graph([task("T8", ["src/core/a.ts", "docs/architecture.md"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
+    // An unrelated deletion with its referencer, and a removed path that references nothing, change nothing the rule judges.
+    const unrelated = graph([legacy.tasks[0]!, task("T9", ["src/legacy/old.ts", "src/legacy/user.ts"], ["src/legacy/old.ts", "src/legacy/user.ts"])]);
+    expect(planEditRemovalRefusal(legacy, unrelated, SOURCES)).toBeNull();
+    // Taking one more referencer off T8 names only that one, not the two it already missed.
+    const worse = graph([task("T8", ["src/core/a.ts"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
+    expect(planEditRemovalRefusal(legacy, worse, SOURCES)).toMatchObject({
+      message: expect.stringContaining("Task T8 deletes 'src/core/a.ts', but docs/architecture.md references it"),
+    });
+  });
+
+  it("refuses an edit whose read no longer covers the locked graph, never judging it on files it did not read", () => {
+    const after = graph([task("T8", ["src/core/a.ts", "src/infra/c.ts", "docs/architecture.md"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
+    expect(planEditRemovalRefusal(ADMITTED, after, UNREAD)).toEqual({
+      kind: "removal-read-stale",
+      message: "the TaskGraph gained a Declared Deletion while the repository was read for it, so the read does not cover the edit; retry",
+    });
+  });
+
+  it("admits the unchanged graph, and refuses only references the edit took out of scope", () => {
+    const paths = ["src/infra/b.ts", "src/infra/c.ts", "docs/architecture.md"] as const;
+    fc.assert(fc.property(fc.subarray([...paths]), fc.subarray([...paths]), (kept, keptAfter) => {
+      const holder = (held: readonly string[]) => graph([task("T8", ["src/core/a.ts", ...held], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
+      const before = holder(kept);
+      expect(planEditRemovalRefusal(before, before, SOURCES)).toBeNull();
+      const lost = kept.filter((path) => !keptAfter.includes(path)).sort();
+      const refusal = planEditRemovalRefusal(before, holder(keptAfter), SOURCES);
+      if (lost.length === 0) expect(refusal).toBeNull();
+      else expect(refusal?.message).toContain(`but ${lost.join(", ")} ${lost.length === 1 ? "references" : "reference"} it`);
+    }));
+  });
+});

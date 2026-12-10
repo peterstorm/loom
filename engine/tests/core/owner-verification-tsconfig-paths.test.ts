@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { failure, success } from "../../src/core/orchestration-contract/identity";
 import {
   extendedConfig,
+  moduleMappingOf,
   nearestTsconfig,
   pathAliasesOf,
   type ParseJsonc,
@@ -112,5 +113,25 @@ describe("config discovery", () => {
     expect(pathAliasesOf("a/b/t.test.ts", readerOf({ "tsconfig.json": "{}" }, new Set(["a/tsconfig.json"])), jsonc)).toEqual({ ok: false, error: refusal });
     const parentRefused = pathAliasesOf("t.test.ts", readerOf({ "tsconfig.json": '{ "extends": "./base.json" }' }, new Set(["base.json"])), jsonc);
     expect(parentRefused).toMatchObject({ ok: false, error: { kind: "unreadable", failure: { kind: "repository-file-unreadable" } } });
+  });
+});
+
+describe("moduleMappingOf (ADR-0143)", () => {
+  const mappingOver = (file: string, files: Readonly<Record<string, string>>) => moduleMappingOf(file, readerOf(files), jsonc);
+
+  it("reads the nearest tsconfig.json or jsconfig.json, TypeScript's first within a directory, with its paths and baseUrl", () => {
+    expect(mappingOver("web/src/main.js", {
+      "web/jsconfig.json": '{ "compilerOptions": { "baseUrl": "src", "paths": { "@/*": ["*"] } } }',
+      "tsconfig.json": '{ "compilerOptions": { "baseUrl": "." } }',
+    })).toEqual(success({ aliases: [{ pattern: "@/*", targets: ["web/src/*"] }], baseUrl: "web/src" }));
+    expect(mappingOver("src/main.ts", {
+      "src/jsconfig.json": '{ "compilerOptions": { "baseUrl": "js" } }',
+      "src/tsconfig.json": '{ "compilerOptions": { "baseUrl": "ts" } }',
+    })).toEqual(success({ aliases: [], baseUrl: "src/ts" }));
+  });
+
+  it("is null when no config governs the file, and refused when the governing chain does not resolve", () => {
+    expect(mappingOver("src/main.ts", {})).toEqual(success(null));
+    expect(mappingOver("src/main.ts", { "tsconfig.json": '{ "extends": "./missing.json" }' })).toMatchObject({ ok: false, error: { kind: "unresolvable" } });
   });
 });

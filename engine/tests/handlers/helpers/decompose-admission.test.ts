@@ -161,14 +161,36 @@ describe("admitDecomposition", () => {
     expect(admit(singleTaskPayload(plan, { ...renaming, file_list: ["src/t1.ts", "src/router.ts"] }), authority).kind).toBe("admitted");
   });
 
-  it("reads no source file for a roster that removes no symbol", () => {
+  it("reads no source file for a roster that removes nothing", () => {
     const { plan, authority } = repository(MODEL_FREE, { "src/generated.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority).kind).toBe("admitted");
     const removing = { depends_on: [], removed_symbols: [{ symbol: "hysteresis", path: "src/t1.ts", waivers: [] }] };
     expect(admit(singleTaskPayload(plan, removing), authority)).toEqual({
       kind: "unavailable",
-      cause: "symbol-removal scan failed: file src/generated.ts is larger than 4194304 bytes and cannot be scanned",
+      cause: "removal scan failed: file src/generated.ts is larger than 4194304 bytes and cannot be scanned",
     });
+  });
+
+  it("refuses a deletion whose kept importer no Task owns, naming the Task, the file and the importer (#365)", () => {
+    const { plan, authority } = repository(MODEL_FREE, {
+      "src/core/a.ts": "export const a = 1;\n",
+      "src/infra/b.ts": "import { a } from \"../core/a.js\";\nexport const b = a;\n",
+      "assets/logo.png": Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]), Buffer.alloc(5 * 1024 * 1024, 1)]).toString("latin1"),
+    });
+    const deleting = { depends_on: [], file_list: ["src/core/a.ts"], deleted_files: ["src/core/a.ts"] };
+
+    const refused = admit(singleTaskPayload(plan, deleting), authority);
+    expect(refused.kind === "refused" ? renderAdmissionFailure(refused) : refused).toBe(
+      "Decompose admission refused (1 defect):\n" +
+        "  - Task T1 deletes 'src/core/a.ts', but src/infra/b.ts references it and is in no file_list of T1 or a Task it " +
+        "depends on, and deleted by no Task of Wave 1 or earlier: the Task would leave that file broken outside its scope. Add " +
+        "each to T1's file_list (or to a Task T1 depends on), or, when it goes too, declare it deleted in the deleted_files of a " +
+        "Task of Wave 1 or earlier that lists it",
+    );
+    expect(admit(singleTaskPayload(plan, { ...deleting, file_list: ["src/core/a.ts", "src/infra/b.ts"] }), authority).kind).toBe("admitted");
+    expect(admit(singleTaskPayload(plan, {
+      ...deleting, file_list: ["src/core/a.ts", "src/infra/b.ts"], deleted_files: ["src/core/a.ts", "src/infra/b.ts"],
+    }), authority).kind).toBe("admitted");
   });
 
   it("reports a repository it cannot scan as unavailable", () => {

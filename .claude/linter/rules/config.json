@@ -171,11 +171,11 @@
           ],
           "reason": "pure path math: the project root and runs root beside a canonical State File"
         },
-        "engine/src/core/test-reference.ts": {
+        "engine/src/core/file-reference.ts": {
           "allow": [
             "node:path"
           ],
-          "reason": "resolves a test's import specifiers and relative path spellings with pure posix path math (dirname/join/normalize/relative over repository-relative strings); it reads no file"
+          "reason": "resolves a file's import specifiers and relative path spellings with pure posix path math (dirname/join/normalize/relative over repository-relative strings); it reads no file"
         },
         "engine/src/core/implementation-sidecar-scope.ts": {
           "allow": [
@@ -288,6 +288,12 @@
             "jsonc-parser"
           ],
           "reason": "the reviewer codec tokenizes JSONC with the audited jsonc-parser rather than a second tokenizer"
+        },
+        "engine/src/core/jsonc-text.ts": {
+          "allow": [
+            "jsonc-parser"
+          ],
+          "reason": "the one ParseJsonc adapter: a tsconfig or jsconfig text as a value through the audited jsonc-parser, shared by owner verification (ADR-0035) and the File Reference rule (ADR-0143)"
         },
         "engine/src/core/panel-contract.ts": {
           "allow": [
@@ -403,15 +409,7 @@
         "engine/src/linter/",
         "engine/src/handlers/",
         "engine/src/parsers/"
-      ],
-      "perFileExactAllow": {
-        "engine/src/orchestration/owner-verification-runner.ts": {
-          "allow": [
-            "jsonc-parser"
-          ],
-          "reason": "G5b AD-8: reads the matrix test's tsconfig paths (JSONC) with the audited jsonc-parser"
-        }
-      }
+      ]
     },
     {
       "module": "engine/src/handlers/",

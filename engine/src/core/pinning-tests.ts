@@ -1,7 +1,7 @@
 /**
  * Pinning tests: a declared file travels with the tests that pin it (loom#300).
  *
- * A test pins a file when it references it (`testReferencesPath`): it reads
+ * A test pins a file when it references it (`referencesFile`): it reads
  * the file's exact content, or imports it. A Task that declares such a file
  * but not one of its pinning tests cannot change the file without breaking a
  * test it may not edit, so it leaves the declared artifact unchanged and the
