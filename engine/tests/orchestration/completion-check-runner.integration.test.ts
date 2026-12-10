@@ -1010,7 +1010,13 @@ describe("standalone remediation check process/report seam", () => {
     writeFileSync(join(root, "mutate-report.mjs"), `
       import { appendFileSync, existsSync } from "node:fs";
       const path = process.argv[2];
+      // Self-limiting: a SIGKILLed or OOM-killed test runner never reaches the
+      // finally block below, which orphans this fixture (ppid changes). Unbounded,
+      // it appended forever and filled /tmp with 41 GB (2026-12-07).
+      const parent = process.ppid;
+      const deadline = Date.now() + 30_000;
       const mutate = () => {
+        if (process.ppid !== parent || Date.now() > deadline) process.exit(0);
         if (existsSync(path)) appendFileSync(path, " ");
         setImmediate(mutate);
       };
