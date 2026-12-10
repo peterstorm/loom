@@ -55,10 +55,11 @@ const pinningView = (task: DecomposeTask): PinningTaskView =>
 export const pinningScanTargets = (decompose: DecomposeInput, testFileSuffixes: readonly string[]): readonly string[] =>
   declaredNonTestPaths(decompose.tasks.map(pinningView), testFileSuffixes);
 
-/** A Task's Removals: the names it removes, then the files it deletes. */
+/** A Task's Removals: the names it removes, then the files it deletes. No Task of a decomposition has run, so each is pending. */
 const removalView = (task: DecomposeTask): RemovalTaskView => ({
   id: task.id,
   wave: task.wave,
+  progress: "pending",
   dependsOn: task.depends_on,
   fileList: task.file_list,
   removals: [...task.removed_symbols, ...fileRemovals(task.deleted_files)],
