@@ -49,8 +49,8 @@ In `engine/src/core/structured-test-report.ts`:
 - `executedTestCount(summary)` is the number of tests a summary proves ran. With per-file results it is
   the sum of `executed - skipped`; without them it is `total`.
 - `readTestRunSummary(read, format)` is the only projection TestRun capture uses (`findReport`'s three
-  report sources, the JUnit report-dir scan through `junitReportRead`, and, through its null projection
-  `testRunSummary`, `engineRunReport`). It replaces the declared-count projection, which is deleted. It
+  report sources, the JUnit report-dir scan through `junitReportRead`, and `readEngineRunReport`, which
+  reads an engine run's report as the format it is). It replaces the declared-count projection, which is deleted. It
   takes the declared summary and holds it to the executed-count rule wherever that rule reads the same
   bytes:
   - with per-file results, the summary is kept only when `executedTestCount` equals the executed-count

@@ -126,7 +126,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
 
   it.each([
     ["Vitest JSON", JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0 }), "unrecognized-format"],
-    ["malformed XML", "<testsuites><testsuite>", "malformed-counts"],
+    ["malformed XML", "<testsuites><testsuite>", "malformed-xml"],
     ["a claimed failure with no failing testcase", `<testsuite name="s" tests="1" failures="1"><testcase name="a" classname="c"/></testsuite>`, "malformed-counts"],
   ])("refuses %s with a named reason", (_name, text, reason) => {
     expect(reportTestcases(readTestReport(bytes(text)))).toMatchObject({ ok: false, error: { kind: "invalid-structured-test-report", reason } });

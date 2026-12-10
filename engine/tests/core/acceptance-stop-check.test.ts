@@ -12,7 +12,7 @@ import {
   type AcceptanceContract,
   type AcceptanceTestcase,
 } from "../../src/core/acceptance-contract";
-import { classifyTestcase, type ReportTestcase } from "../../src/core/structured-test-report";
+import { classifyTestcase, readTestReport, reportTestcases, type ReportTestcase } from "../../src/core/structured-test-report";
 import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
 import { digest } from "../fixtures/acceptance-fixtures";
 
@@ -93,6 +93,15 @@ describe("judgeStopCheck", () => {
     expect(judgeStopCheck(check, REPORT_DIGEST, report([elsewhere]))).toMatchObject({ kind: "unobservable" });
     expect(judgeStopCheck(check, REPORT_DIGEST, { ok: false, error: { kind: "malformed-report", message: "bad xml" } } as never))
       .toMatchObject({ kind: "unobservable", reason: expect.stringContaining("bad xml") });
+  });
+
+  it("names the XML defect of a report that is not well-formed, never a counts problem", () => {
+    const malformed = new TextEncoder().encode('<testsuite tests="1">\n<testcase classname="c" name="a\u001B"/>\n</testsuite>');
+    expect(judgeStopCheck(check, REPORT_DIGEST, reportTestcases(readTestReport(malformed)))).toEqual({
+      kind: "unobservable",
+      reason: "the runner's report could not be read: structured test report is not well-formed XML: " +
+        "U+001B at line 2, column 32 is not an XML 1.0 character",
+    });
   });
 
   it("fails exactly when some owed testcase did not pass, for any outcome mix", () => {
