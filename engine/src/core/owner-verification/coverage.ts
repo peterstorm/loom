@@ -5,7 +5,8 @@
  * function here is a function of file text already read, the matrix test's
  * tsconfig `paths` and the due paths.
  *
- * - Resolution: a relative specifier tries the extension ladder (TypeScript
+ * - Resolution: `specifier-resolution.ts`, shared with the File Reference
+ *   rule. A relative specifier tries the extension ladder (TypeScript
  *   sources, then JavaScript ones for an allowJs project) against the
  *   importing file's directory; a specifier matching a `paths` alias tries the
  *   same ladder on each substituted target, in order; a bare package or an
@@ -38,14 +39,14 @@ import { mapNonEmpty, success, type NonEmpty } from "../orchestration-contract/i
 import { moduleEdges, type EdgeKind, type ModuleEdges } from "./import-graph";
 import { javaReachedDue } from "./java-reach";
 import { obligationLanguageOf, type ObligationReading } from "./language";
-import { directoryOf, normalizeRepoPath, within } from "./repo-path";
+import { normalizeRepoPath } from "./repo-path";
+import { resolutionCandidates } from "./specifier-resolution";
 import type {
   CoverageOverFilesFn,
   CoverageVerdict,
   LoadAliases,
   ModuleRead,
   OwnerInfrastructureFailure,
-  PathAlias,
   PathAliases,
   ReadModule,
   SiblingCoverageFn,
@@ -53,87 +54,6 @@ import type {
 
 /** The most present files the coverage walk may read before it is an infrastructure failure. */
 export const COVERAGE_READ_BOUND = 512;
-
-// ---------------------------------------------------------------------------
-// Specifier resolution
-// ---------------------------------------------------------------------------
-
-/**
- * TypeScript sources first, then JavaScript ones: a project with allowJs
- * imports a `.js` module by an extensionless specifier, and TypeScript tries
- * them in this order, so a TypeScript file still wins over a JavaScript one.
- */
-const DIRECT_EXTENSIONS: readonly string[] = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
-/** A JavaScript extension names its TypeScript source, as TypeScript resolves it. */
-const SOURCE_FOR_EMITTED: readonly (readonly [string, readonly string[]])[] = [
-  [".js", [".ts", ".tsx"]],
-  [".jsx", [".tsx"]],
-  [".mjs", [".mts"]],
-  [".cjs", [".cts"]],
-];
-const INDEX_FILES: readonly string[] = ["index.ts", "index.tsx", "index.js", "index.jsx"];
-
-/**
- * The files a resolved base path may name, in the order they are tried. A
- * specifier spelled with an emitted extension tries its TypeScript source
- * before the file it spells, as TypeScript does.
- */
-const extensionLadder = (base: string): readonly string[] => {
-  if (base === "") return INDEX_FILES;
-  const sources = SOURCE_FOR_EMITTED.flatMap(([emitted, sourceExtensions]) =>
-    base.endsWith(emitted) ? sourceExtensions.map((source) => `${base.slice(0, -emitted.length)}${source}`) : []);
-  const direct = DIRECT_EXTENSIONS.map((extension) => `${base}${extension}`);
-  const indexes = INDEX_FILES.map((index) => `${base}/${index}`);
-  return [...new Set([...sources, ...direct, ...indexes])];
-};
-
-const isRelative = (specifier: string): boolean =>
-  specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../");
-
-type AliasMatch = Readonly<{ alias: PathAlias; captured: string; prefixLength: number }>;
-
-const matchAlias = (specifier: string, alias: PathAlias): AliasMatch | null => {
-  const star = alias.pattern.indexOf("*");
-  if (star < 0) return alias.pattern === specifier ? { alias, captured: "", prefixLength: Number.POSITIVE_INFINITY } : null;
-  const prefix = alias.pattern.slice(0, star);
-  const suffix = alias.pattern.slice(star + 1);
-  const fits = specifier.length >= prefix.length + suffix.length && specifier.startsWith(prefix) && specifier.endsWith(suffix);
-  return fits ? { alias, captured: specifier.slice(prefix.length, specifier.length - suffix.length), prefixLength: prefix.length } : null;
-};
-
-/** TypeScript's `paths` choice: an exact pattern wins, then the longest wildcard prefix, then declared order. */
-const bestAlias = (specifier: string, aliases: PathAliases): AliasMatch | null =>
-  aliases.reduce<AliasMatch | null>((best, alias) => {
-    const match = matchAlias(specifier, alias);
-    return match !== null && (best === null || match.prefixLength > best.prefixLength) ? match : best;
-  }, null);
-
-const substitute = (target: string, captured: string): string => {
-  const star = target.indexOf("*");
-  return star < 0 ? target : `${target.slice(0, star)}${captured}${target.slice(star + 1)}`;
-};
-
-/** Every file a specifier may resolve to, in resolution order; empty for an external specifier. */
-const resolutionCandidates = (from: string, specifier: string, aliases: PathAliases): readonly string[] => {
-  const bases = (): readonly (string | null)[] => {
-    if (isRelative(specifier)) return [within(directoryOf(from), specifier)];
-    if (specifier.startsWith("/")) return [];
-    const match = bestAlias(specifier, aliases);
-    return match === null ? [] : match.alias.targets.map((target) => normalizeRepoPath(substitute(target, match.captured)));
-  };
-  return [...new Set(bases().flatMap((base) => (base === null ? [] : extensionLadder(base))))];
-};
-
-/**
- * The repository file a specifier written in `from` names among the `known`
- * files, or null when it names none (external, escaping or unresolved).
- */
-export const resolveSpecifier = (
-  from: string,
-  specifier: string,
-  aliases: PathAliases,
-  known: ReadonlySet<string>,
-): string | null => resolutionCandidates(from, specifier, aliases).find((candidate) => known.has(candidate)) ?? null;
 
 // ---------------------------------------------------------------------------
 // Reach

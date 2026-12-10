@@ -41,7 +41,7 @@ jobs:
       # on both platforms; a run takes about as long as its slowest shard
       # instead of the whole suite.
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-15, windows-2025]
         slice:
           - { name: static, value: static }
           - { name: unit-1-of-4, value: "unit:1/4" }
@@ -50,6 +50,12 @@ jobs:
           - { name: unit-4-of-4, value: "unit:4/4" }
           - { name: smoke, value: smoke }
     runs-on: ${{ matrix.os }}
+    # The Windows leg is informational until the port lands: engine completion
+    # checks refuse win32 (POSIX process-group containment) and anchored run
+    # artifact writes refuse filesystems without O_NOFOLLOW/O_DIRECTORY. It
+    # reports red without blocking pull requests, so the port has a measurable
+    # target and Windows regressions still surface.
+    continue-on-error: ${{ matrix.os == 'windows-2025' }}
     name: verify (${{ matrix.os }}, ${{ matrix.slice.name }})
     # The engine unit suite alone runs ~8.5 minutes on a fast Linux box and
     # GitHub's macOS runners are materially slower; 30 minutes left no head
@@ -57,8 +63,39 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        if: runner.os != 'Windows'
         with:
           fetch-depth: 0
+      - name: Check out (Windows, colon-path tolerant)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 148 tracked files carry ':' in the name — the evidence and
+          # review-run naming convention (`name:<hash>.json`); 78 carry two,
+          # which NTFS cannot represent at all (a stream name cannot contain
+          # ':'), so no config makes this checkout materialize them. Clone
+          # without a worktree, exclude exactly the colon paths (their
+          # absence on Windows is a known port finding this informational
+          # leg reports), and materialize the rest. The exclusion list is
+          # read from the fetched tree, not ls-files: the index of a
+          # --no-checkout partial clone is empty, and the list must exist
+          # before sparse-checkout takes the index lock.
+          git config --system core.protectNTFS false
+          git config --system core.autocrlf false
+          # The runner token authenticates the clone and fetch, so the leg does
+          # not presume the repository is public: private would otherwise be a
+          # permanent red indistinguishable from a port failure. The per-command
+          # extraheader is actions/checkout's own technique — nothing persisted,
+          # no token in a URL or in .git/config.
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$AUTH" clone --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git -c "http.https://github.com/.extraheader=$AUTH" fetch --filter=blob:none origin "$GITHUB_REF"
+          { echo '/**'; git ls-tree -r --name-only FETCH_HEAD | grep ':' | sed 's/^/!/'; } > /tmp/loom-sparse-patterns
+          git sparse-checkout set --no-cone --stdin < /tmp/loom-sparse-patterns
+          git checkout --force FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: "22.23.2"
@@ -87,6 +124,12 @@ jobs:
               # No GNU coreutils required: the smoke scripts already degrade
               # gracefully when `timeout` is absent.
               ;;
+            MINGW*|MSYS*|CYGWIN*)
+              # Git Bash ships GNU coreutils, but `timeout` resolves to Windows
+              # timeout.exe — a different tool with a different grammar — so the
+              # smoke scripts' absence probe cannot tell them apart there. A
+              # known port finding, not CI plumbing; nothing to require yet.
+              ;;
             *)
               echo "unexpected platform: $(uname -s)" >&2
               exit 1
@@ -98,15 +141,37 @@ jobs:
           set -euo pipefail
           bun install --frozen-lockfile
           (cd engine && bun install --frozen-lockfile)
+      - name: npm script shell (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The engine's npm scripts are POSIX (`env -u`, `bash ../scripts/…`).
+          # npm's default script-shell on Windows is cmd.exe, which cannot run
+          # them; point this job's npm at Git Bash instead. Resolved through
+          # cygpath so no absolute Windows path is spelled out here — the
+          # doc-reference index harvests governed files' strings, and one
+          # stray token would silently resolve ADR references elsewhere.
+          npm config set script-shell "$(cygpath -w "$(command -v bash)")"
       - name: Require locked local compiler, Vitest, and Pi
         shell: bash
         run: |
           set -euo pipefail
           test -f engine/node_modules/typescript/lib/typescript.js
-          test -x engine/node_modules/.bin/vitest
-          test -x node_modules/.bin/pi
-          export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
-          test "$(command -v pi)" = "$GITHUB_WORKSPACE/node_modules/.bin/pi"
+          case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*)
+              # Bun's Windows shims are .exe files; the extensionless sh-shim
+              # checks and the PATH-equality assertion are POSIX-form.
+              test -e engine/node_modules/.bin/vitest.exe
+              test -e node_modules/.bin/pi.exe
+              ;;
+            *)
+              test -x engine/node_modules/.bin/vitest
+              test -x node_modules/.bin/pi
+              export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
+              test "$(command -v pi)" = "$GITHUB_WORKSPACE/node_modules/.bin/pi"
+              ;;
+          esac
           printf '%s\n' "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
           node -p 'require("./engine/node_modules/typescript/package.json").version'
           node -p 'require("./node_modules/@earendil-works/pi-coding-agent/package.json").version'

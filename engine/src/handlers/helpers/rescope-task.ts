@@ -6,12 +6,15 @@
  *
  * 1. refuse while a subagent is active;
  * 2. read the added files at the Task's `start_sha` when its population
- *    baseline must be extended (`rescopeBaselineDuty`), outside the lock,
- *    because Git reads are slow;
+ *    baseline must be extended (`rescopeBaselineDuty`), and the repository
+ *    files the previewed edit owes the Removal rule
+ *    (`observePlanEditRemovals`, ADR-0143), outside the lock, because both
+ *    reads are slow;
  * 3. decide and commit in one StateManager update that re-checks quiescence
  *    under the lock. The decision refuses baselines read at any revision but
  *    the locked Task's `start_sha`, so a Task re-registered in between never
- *    takes bytes from the wrong commit.
+ *    takes bytes from the wrong commit, and refuses an edit that leaves a
+ *    Declared Deletion's references out of scope (`planEditRemovalRefusal`).
  */
 
 import { observeTaskGraphProjectBoundary, taskGraphPath } from "../../config";
@@ -23,11 +26,13 @@ import {
   type RescopeBaselineDuty,
   type TaskRescope,
 } from "../../core/task-rescope";
+import { planEditRemovalRefusal } from "../../core/plan-edit-removals";
 import { StateManager } from "../../state-manager";
-import type { HookResult } from "../../types";
+import type { HookResult, TaskGraph } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
 import { resolveBaseDirectory } from "../../utils/no-follow-fs";
+import { observePlanEditRemovals } from "./plan-edit-removals";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "task re-scope";
@@ -45,6 +50,9 @@ const readAtRevision: BaselineReader = (statePath, duty) => {
     entries: captureDeclaredArtifactBaselineAtRevision(resolveBaseDirectory(boundary.root), duty.revision, duty.paths),
   });
 };
+
+/** The graph a re-scope writes, or null when it changes nothing. */
+const writtenGraph = (outcome: TaskRescope): TaskGraph | null => (outcome.kind === "rescoped" ? outcome.graph : null);
 
 function outcomeMessage(outcome: TaskRescope): string {
   if (outcome.kind === "unchanged") return `${outcome.taskId}'s file_list and Declared Deletions already match; nothing changed.\n`;
@@ -72,13 +80,20 @@ export function createRescopeTaskOperation(
     const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
     if (refusal !== null) return { kind: "error", message: `rescope-task: ${refusal}` };
     try {
-      const duty = rescopeBaselineDuty(manager.load(), request.value);
+      const loaded = manager.load();
+      const duty = rescopeBaselineDuty(loaded, request.value);
       const observed = duty === null ? null : readBaselines(manager.getPath(), duty);
+      const preview = rescopeTask(loaded, request.value, observed);
+      const sources = observePlanEditRemovals(manager.getPath(), loaded, preview.ok ? writtenGraph(preview.value) : null);
+      if (!sources.ok) return { kind: "error", message: `rescope-task could not run, and nothing changed: ${sources.error}` };
       const outcome = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const decided = rescopeTask(locked, request.value, observed);
         if (!decided.ok) throw new Error(decided.error.message);
-        return { state: decided.value.kind === "rescoped" ? decided.value.graph : locked, value: decided.value };
+        const written = writtenGraph(decided.value);
+        const orphaning = written === null ? null : planEditRemovalRefusal(locked, written, sources.value);
+        if (orphaning !== null) throw new Error(orphaning.message);
+        return { state: written ?? locked, value: decided.value };
       });
       if (outcome.kind === "rescoped") process.stdout.write(`${JSON.stringify(outcome.audit, null, 2)}\n`);
       process.stdout.write(outcomeMessage(outcome));
