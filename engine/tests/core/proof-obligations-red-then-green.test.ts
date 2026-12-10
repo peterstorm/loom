@@ -232,9 +232,9 @@ describe("taskRedThenGreenEra (contract writers do not owe I6)", () => {
       { id: "CT-1", contractTask: "T1" },
       { id: "CT-2", contractTask: "T4" },
     ]);
-    expect(scope.era).toBe("owed-if-new-tests");
+    expect(scope.era.kind).toBe("owed-if-new-tests");
     expect(["T1", "T4", "T2"].map((id) => writtenContract(scope, id))).toEqual(["CT-1", "CT-2", undefined]);
-    expect(redThenGreenScope(undefined, [{ id: "CT-1", contractTask: "T1" }]).era).toBe("not-owed");
+    expect(redThenGreenScope(undefined, [{ id: "CT-1", contractTask: "T1" }]).era.kind).toBe("not-owed");
   });
 
   it("writtenContract names a writer's first contract in contract order", () => {
@@ -505,7 +505,8 @@ describe("INV-6: every derivation site agrees with redThenGreenEra", () => {
     const ERAS: readonly RedThenGreenEra[] = ["owed-if-new-tests", "not-owed"];
     const otherEra = (era: RedThenGreenEra): RedThenGreenEra => era === "owed-if-new-tests" ? "not-owed" : "owed-if-new-tests";
     /** No contracts: every Task takes the graph's era. */
-    const scope = (era: RedThenGreenEra): RedThenGreenScope => ({ era, contractWriters: new Map() });
+    const scope = (era: RedThenGreenEra): RedThenGreenScope =>
+      redThenGreenScope(ERA_ROWS.find((candidate) => candidate.era === era)!.manifest(), []);
     const wiredT1 = (era: RedThenGreenEra): Record<string, unknown> => {
       const row = ERA_ROWS.find((candidate) => candidate.era === era)!;
       const task = (wire(populated(row.manifest())).tasks as Array<Record<string, unknown>>).find((t) => t.id === "T1");
@@ -522,7 +523,7 @@ describe("INV-6: every derivation site agrees with redThenGreenEra", () => {
     });
 
     it("refuses T1's I6-era obligations once T1 writes a contract, and accepts the writer era's", () => {
-      const writerScope: RedThenGreenScope = { era: "owed-if-new-tests", contractWriters: new Map([["T1", "CT-1"]]) };
+      const writerScope: RedThenGreenScope = { ...scope("owed-if-new-tests"), contractWriters: new Map([["T1", "CT-1"]]) };
       expect(parseStoredTask(wiredT1("owed-if-new-tests"), 0, writerScope)).toMatchObject({ ok: false, error: expect.stringContaining("proof obligations do not exactly match") });
       expect(parseStoredTask(wiredT1("not-owed"), 0, writerScope)).toMatchObject({ ok: true });
     });
@@ -552,7 +553,7 @@ describe("INV-6: every derivation site agrees with redThenGreenEra", () => {
     const frozen = manifest();
     const graph = populated(frozen);
     for (const id of Object.keys(expectedObligationKinds("not-owed"))) {
-      expect(returnToRevalidation(taskOf(graph, id), frozen).proof, id).toEqual(taskOf(graph, id).proof);
+      expect(returnToRevalidation(taskOf(graph, id), redThenGreenScope(frozen, [])).proof, id).toEqual(taskOf(graph, id).proof);
     }
   });
 });

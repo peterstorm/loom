@@ -46,7 +46,7 @@ export type TaskScopeProblem =
 
 /** Whether `task` owes I6 under `authority`: the one duty rule, `redThenGreenOwing`. */
 const owesRedThenGreen = (task: ScopedTask, { manifest, contracts }: ScopeAuthority): boolean =>
-  redThenGreenOwing(redThenGreenScope(manifest, contracts), task.id, task.policy).kind === "owed";
+  redThenGreenOwing(redThenGreenScope(manifest, contracts), task, task.policy).kind === "owed";
 
 /**
  * The files of `files` the frozen Test-File Classification does not call a

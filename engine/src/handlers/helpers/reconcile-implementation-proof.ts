@@ -11,7 +11,9 @@ import { observeResolvedTaskGraphProjectBoundary, taskGraphPath } from "../../co
 import { StateManager } from "../../state-manager";
 import {
   evaluateTaskProof,
+  owedTestFilesPass,
   PI_STRUCTURED_EVIDENCE_POLICY,
+  testFileTaskOfProof,
   type ContractTaskObservation,
   type RedThenGreenEra,
 } from "../../core/proof-obligations";
@@ -285,9 +287,14 @@ function reconcileEra(task: Task, verificationManifest: FrozenVerificationManife
  * and after it the attempt's own settlement is the judgment; re-reading the
  * cumulative delta would count the original implementation as a production
  * write.
+ *
+ * So is any Task whose Proof owes `test-files-pass` (ADR-0106, ADR-0144):
+ * that obligation is judged from the attempt epoch's ledger, which reconcile
+ * never reads, so re-evaluating would fail a pass the attempt proved.
  */
 const settledOnlyByAttempt = (task: Task): boolean =>
-  taskRolePolicy(task).proofSettlement === "attempt-only" || task.reopen_scope !== undefined;
+  taskRolePolicy(task).proofSettlement === "attempt-only" || task.reopen_scope !== undefined ||
+  owedTestFilesPass(task.proof.obligations) !== null;
 
 /** Re-evaluate a failed aggregate from already-persisted evidence. This does
  * not invent completion or test provenance: it keeps the prior completion
@@ -314,7 +321,8 @@ export function reconcileTaskFromStoredEvidence(
     {
       verificationPolicy: taskVerificationPolicy(task),
       declaredArtifacts: task.file_list ?? [],
-      ...taskArtifactScope(task),
+      // A frozen Proof is judged as it was frozen: a Test-File Task's reads back from its obligations (ADR-0144).
+      ...taskArtifactScope(task, testFileTaskOfProof(task.proof.obligations)),
       redThenGreen: reconcileEra(task, verificationManifest),
     },
     {

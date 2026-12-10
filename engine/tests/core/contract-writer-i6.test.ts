@@ -212,7 +212,7 @@ describe("Red-Then-Green Status names the writer's true reason", () => {
     for (const { id } of graph.tasks) {
       const view = redThenGreenStatusView({ graph, taskId: id, live: { kind: "no-live-attempt" } });
       const named = view.kind === "task" && view.duty.kind === "not-owed" && view.duty.reason.kind === "contract-writer";
-      expect(named, id).toBe(scope.era === "owed-if-new-tests" && taskRedThenGreenEra(scope, id) === "not-owed");
+      expect(named, id).toBe(scope.era.kind === "owed-if-new-tests" && taskRedThenGreenEra(scope, id) === "not-owed");
     }
   });
 

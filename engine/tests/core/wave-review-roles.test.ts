@@ -19,6 +19,7 @@ import { reviewBasisOf } from "../../src/core/review-narrowing";
 import { REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema, WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
 import { returnToRevalidation } from "../../src/core/task-revalidation";
+import { redThenGreenScope } from "../../src/core/proof-obligations";
 import { waveFrozenSource } from "../../src/core/wave-frozen-source";
 import type { NarrowedTaskReview, RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
 import { installWaveGateRegistration } from "../../src/core/wave-gate-registration";
@@ -357,7 +358,7 @@ describe("the Review Basis survives a reopening", () => {
     const task: Task = { ...implemented(), accepted_review_authority: accepted, review_status: "passed" };
     expect(invalidateTaskReview(task).review_basis).toEqual(accepted);
     expect(invalidateTaskReview(task).accepted_review_authority).toBeUndefined();
-    expect(returnToRevalidation(task, undefined).review_basis).toEqual(accepted);
+    expect(returnToRevalidation(task, redThenGreenScope(undefined, [])).review_basis).toEqual(accepted);
     expect(reviewBasisOf(invalidateTaskReview(invalidateTaskReview(task)))).toEqual(accepted);
     const { reviewer_protocol: _protocol, subject_digest: _subject, ...legacy } = accepted;
     const legacyTask: Task = { ...implemented(), accepted_review_authority: legacy };

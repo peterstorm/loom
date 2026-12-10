@@ -40,9 +40,11 @@ import {
   frozenRedThenGreenEra,
   redThenGreenScope,
   taskRedThenGreenEra,
+  testFileTaskFiles,
+  testFileTaskOfProof,
   type ContractTaskObservation,
   type ProofEvaluationPolicy,
-  type RedThenGreenEra,
+  type RedThenGreenScope,
 } from "./proof-obligations";
 import type { RedThenGreenObservation } from "./red-then-green-types";
 import type { TestFilesPassObservation } from "./test-files-pass";
@@ -50,7 +52,7 @@ import { invalidateTaskReview } from "./review-output";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { isUntouchedSkeleton } from "./skeleton/outcomes";
 import type { SkeletonRecord } from "./skeleton/types";
-import { proofArtifactChanges, taskArtifactScope } from "./task-artifact-expectation";
+import { declaredTaskFiles, proofArtifactChanges, taskArtifactScope } from "./task-artifact-expectation";
 import type { FrozenTestFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import { taskVerificationPolicy } from "./verification-policy";
@@ -602,11 +604,12 @@ const RETIRED_ATTEMPT_BOUNDARY = Object.freeze({
 
 /**
  * The Task once its tests-only lineage settled terminally (ADR-0093): no
- * scope, and, after an escalation, a fresh pending Proof as its policy and era
- * derive it, so `remediate` dispatches a full re-implementation instead of a
- * third tests-only attempt. The escalation receipt keeps what failed.
+ * scope, and, after an escalation, a fresh pending Proof as its policy, era
+ * and files derive it, so `remediate` dispatches a full re-implementation
+ * instead of a third tests-only attempt (or, for a Test-File Task, its own
+ * Test-File Task Proof, ADR-0144). The escalation receipt keeps what failed.
  */
-function withoutReopenScope(task: Task, era: RedThenGreenEra): Task {
+function withoutReopenScope(task: Task, scope: RedThenGreenScope): Task {
   if (task.reopen_scope === undefined) return task;
   const { reopen_scope: _ended, reopen_baseline: _endedBaseline, ...rest } = task;
   if (task.status !== "pending") return rest;
@@ -616,8 +619,8 @@ function withoutReopenScope(task: Task, era: RedThenGreenEra): Task {
     proof: derivePendingTaskProof({
       verificationPolicy: taskVerificationPolicy(task),
       declaredArtifacts: task.file_list ?? [],
-      ...taskArtifactScope(rest),
-      redThenGreen: era,
+      ...taskArtifactScope(rest, testFileTaskFiles(scope, declaredTaskFiles(task))),
+      redThenGreen: taskRedThenGreenEra(scope, task.id),
     }),
     revalidation_required: true,
   };
@@ -627,14 +630,14 @@ function transitionedTask(
   task: Task,
   transition: Exclude<ImplementationCompletionTransition, { kind: "ignored" }>,
   facts: ImplementationTransitionFacts,
-  era: RedThenGreenEra,
+  scope: RedThenGreenScope,
 ): Task {
   const settled = settledTask(task, transition, facts);
   // A tests-only scope lasts for the reopened lineage: a retry or an
   // infrastructure block keeps it, so attempt 2 is still tests-only and is
   // measured from the same reopen baseline.
   return transition.kind === "implemented" || transition.kind === "escalation-required"
-    ? withoutReopenScope(settled, era)
+    ? withoutReopenScope(settled, scope)
     : settled;
 }
 
@@ -707,8 +710,8 @@ export function applyImplementationCompletionTransition(
   if (target?.active_implementation_attempt?.authorityDigest !== authority.authorityDigest) {
     return freeze({ kind: "ignored", state, reason: "stale" });
   }
-  const era = taskRedThenGreenEra(redThenGreenScope(state.verification_manifest, state.acceptance_contracts ?? []), target.id);
-  let nextTask = transitionedTask(target, transition, facts, era);
+  const scope = redThenGreenScope(state.verification_manifest, state.acceptance_contracts ?? []);
+  let nextTask = transitionedTask(target, transition, facts, scope);
   if (facts.bytes.invalidationBytesChanged) nextTask = invalidateTaskReview(nextTask);
   const tasks = state.tasks.map((task) => task.id === target.id ? nextTask : task);
   const specCheckCleared = facts.bytes.invalidationBytesChanged && state.spec_check?.wave === target.wave;
@@ -803,7 +806,7 @@ export function settleObservedImplementation(
       // verification. A Distill Task never reads the cumulative delta, which
       // is its siblings' implementation and not what this attempt changed.
       // A tests-only Task reads the raw delta since its reopening (ADR-0093).
-      filesModified: proofArtifactChanges(taskArtifactScope(task), {
+      filesModified: proofArtifactChanges(taskArtifactScope(task, testFileTaskOfProof(task.proof.obligations)), {
         attemptScope: bytes.attemptScopeChangedPaths,
         cumulative: bytes.cumulativeProofArtifactChanges,
         sinceReopen: bytes.reopenScopeChangedPaths,

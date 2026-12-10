@@ -38,7 +38,7 @@ import { declaredAsGone, declaredDeletions, deletedFilesField } from "./declared
 import { isDistillTask } from "./distill-task";
 import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import type { DomainResult } from "./orchestration-contract";
-import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, type TestsOnlyScope } from "./proof-obligations";
+import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, testFileTaskFiles, type TestsOnlyScope } from "./proof-obligations";
 import { parseReviewPath } from "./review-packet";
 import { classifyTestsOnlyScope } from "./reopen-scope";
 import { taskArtifactScope } from "./task-artifact-expectation";
@@ -322,7 +322,10 @@ function rescopedTask(
     proof: derivePendingTaskProof({
       verificationPolicy: taskVerificationPolicy(task),
       declaredArtifacts: fileList,
-      ...taskArtifactScope({ agent: task.agent, implementation_attestation: task.implementation_attestation, reopen_scope: reopenScope }),
+      ...taskArtifactScope(
+        { agent: task.agent, implementation_attestation: task.implementation_attestation, reopen_scope: reopenScope },
+        testFileTaskFiles(scope, { id: task.id, fileList, deleted }),
+      ),
       redThenGreen: taskRedThenGreenEra(scope, task.id),
     }),
   });

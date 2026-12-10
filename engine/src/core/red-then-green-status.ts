@@ -39,6 +39,7 @@ import type {
   TestFileClassification,
 } from "./red-then-green-types";
 import { UNKNOWN_TASK_PREFIX } from "./stop-check-plan-types";
+import { declaredTaskFiles } from "./task-artifact-expectation";
 import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 import { taskVerificationPolicy } from "./verification-policy";
@@ -129,6 +130,7 @@ export const RTG_UNDETERMINABLE = "I6 undeterminable";
 export const NOT_OWED_REASON_TEXT: Readonly<Record<NotOwedReason["kind"], string>> = Object.freeze({
   "predates-i6": "TaskGraph predates I6",
   "contract-writer": "the contract gate's red window is its red evidence",
+  "test-file-task": "every declared file is a test file: the tests-only Proof is owed",
   claimant: "claimant (acceptance contract)",
   "new-tests-waived": "new tests waived",
   "no-obligation-in-proof": "the frozen Proof carries no red-then-green obligation",
@@ -174,7 +176,7 @@ const STORED_PENDING_VIEW: StoredView = freeze({ kind: "pending" });
 /** The duty rule's exemption: it explains a `not-owed` duty and never decides one. */
 function notOwedReason(task: Task, graph: TaskGraph): NotOwedReason {
   const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
-  const owing = redThenGreenOwing(scope, task.id, taskVerificationPolicy(task));
+  const owing = redThenGreenOwing(scope, declaredTaskFiles(task), taskVerificationPolicy(task));
   return owing.kind === "not-owed" ? owing.exemption : NO_OBLIGATION_IN_PROOF;
 }
 

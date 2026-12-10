@@ -94,18 +94,31 @@ describe("proofArtifactChanges", () => {
     const testsOnly = { testFiles: ["src/attempt.test.ts"] as const, implementationFiles: ["src/attempt.ts"], reopening: 0 };
     expect(proofArtifactChanges({ testsOnly }, changes)).toBe(changes.sinceReopen);
   });
+
+  it("judges a Test-File Task's Proof by the cumulative delta: it has no earlier implementation to miscount (ADR-0144)", () => {
+    expect(proofArtifactChanges({ testFileTask: ["src/attempt.test.ts"] }, changes)).toBe(changes.cumulative);
+  });
 });
 
 describe("taskArtifactScope", () => {
   const scope = { testFiles: ["src/a.test.ts"] as const, implementationFiles: ["src/a.ts"], reopening: 3 };
 
-  it("is the expectation for a Task with no tests-only scope", () => {
-    expect(taskArtifactScope({ agent: "code-implementer-agent" })).toEqual({ declaredArtifactExpectation: "changed" });
-    expect(taskArtifactScope({ agent: DISTILL_AGENT })).toEqual({ declaredArtifactExpectation: "preserved" });
+  it("is the expectation for a Task with no tests-only scope that is no Test-File Task", () => {
+    expect(taskArtifactScope({ agent: "code-implementer-agent" }, null)).toEqual({ declaredArtifactExpectation: "changed" });
+    expect(taskArtifactScope({ agent: DISTILL_AGENT }, null)).toEqual({ declaredArtifactExpectation: "preserved" });
   });
 
-  it("is the Task's one scope value for a Task with one", () => {
-    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope })).toEqual({ testsOnly: scope });
+  it("is the Task's one scope value for a Task with one, whatever the Test-File Task answer", () => {
+    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, null)).toEqual({ testsOnly: scope });
+    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, ["src/a.test.ts"])).toEqual({ testsOnly: scope });
+  });
+
+  it("is the Test-File Task's test files for a changed-expectation Task, and never overrides attestation or a Distill Task (ADR-0144)", () => {
+    const files = ["src/a.test.ts"] as const;
+    expect(taskArtifactScope({ agent: "code-implementer-agent" }, files)).toEqual({ testFileTask: files });
+    expect(taskArtifactScope({ agent: "code-implementer-agent", implementation_attestation: true }, files))
+      .toEqual({ declaredArtifactExpectation: "attested" });
+    expect(taskArtifactScope({ agent: DISTILL_AGENT }, files)).toEqual({ declaredArtifactExpectation: "preserved" });
   });
 });
 

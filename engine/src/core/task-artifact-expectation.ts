@@ -6,7 +6,9 @@
  * Pure.
  */
 import { taskRolePolicy } from "./distill-task";
-import type { ArtifactScopeInput, DeclaredArtifactExpectation, TestsOnlyScope } from "./proof-obligations";
+import { declaredDeletions } from "./declared-deletions";
+import type { NonEmpty } from "./orchestration-contract";
+import type { ArtifactScopeInput, DeclaredArtifactExpectation, TaskFileScope, TestsOnlyScope } from "./proof-obligations";
 
 /** What the choice reads of a Task; a raw State File record qualifies before it is proven. */
 export type ArtifactExpectationSource = Readonly<{ agent?: unknown; implementation_attestation?: unknown }>;
@@ -24,21 +26,33 @@ export function taskArtifactExpectation(task: ArtifactExpectationSource): Declar
   return task.implementation_attestation === true ? "attested" : "changed";
 }
 
+/** A Task's files as the Test-File Task rule (`testFileTaskFiles`) reads them: its `file_list` and Declared Deletions. */
+export const declaredTaskFiles = (
+  task: Readonly<{ id: string; file_list?: readonly string[]; deleted_files?: readonly string[] }>,
+): TaskFileScope => Object.freeze({ id: task.id, fileList: task.file_list ?? [], deleted: declaredDeletions(task) });
+
 /** What `taskArtifactScope` reads: the expectation's fields and a parsed reopen scope. */
 export type ArtifactScopeSource = ArtifactExpectationSource & Readonly<{ reopen_scope?: TestsOnlyScope }>;
 
 /**
  * What a Task's declared artifacts owe, as the Proof derivation takes it: a
- * tests-only reopening's scope while one is in force (ADR-0093), its
- * `DeclaredArtifactExpectation` otherwise. Every derivation of a Task's
- * obligations spreads this, so none can derive a tests-only Task's Proof as a
- * full re-implementation's. Task Reopening and the State File refuse a
- * tests-only scope on a Distill Task or an attesting one.
+ * tests-only reopening's scope while one is in force (ADR-0093); else its
+ * `DeclaredArtifactExpectation`, except that a Task whose expectation is
+ * `changed` and whose declared files are all test files owes the Test-File
+ * Task Proof over them (ADR-0144). Every derivation of a Task's obligations
+ * spreads this, so none can derive a tests-only Task's Proof as a full
+ * re-implementation's. Task Reopening and the State File refuse a tests-only
+ * scope on a Distill Task or an attesting one.
+ *
+ * `testFileTask` is the Test-File Task answer: `testFileTaskFiles` where a
+ * Proof is derived (population, `add-task`, re-scope, revalidation, the State
+ * File's check), `testFileTaskOfProof` where a frozen Proof is judged
+ * (settlement, reconcile).
  */
-export function taskArtifactScope(task: ArtifactScopeSource): ArtifactScopeInput {
-  return task.reopen_scope === undefined
-    ? { declaredArtifactExpectation: taskArtifactExpectation(task) }
-    : { testsOnly: task.reopen_scope };
+export function taskArtifactScope(task: ArtifactScopeSource, testFileTask: NonEmpty<string> | null): ArtifactScopeInput {
+  if (task.reopen_scope !== undefined) return { testsOnly: task.reopen_scope };
+  const expectation = taskArtifactExpectation(task);
+  return expectation === "changed" && testFileTask !== null ? { testFileTask } : { declaredArtifactExpectation: expectation };
 }
 
 /** The observations of changed declared artifacts a settlement holds. */
@@ -67,12 +81,16 @@ export type ObservedArtifactChanges<Path extends string> = Readonly<{
  *   baseline: the cumulative delta holds the original implementation, which
  *   would read as a production write, and the attempt's own delta would let a
  *   retry hide its predecessor's production write.
+ * - a Test-File Task (ADR-0144) reads the cumulative delta, as `changed` does:
+ *   it has no earlier implementation to miscount, and an earlier attempt's
+ *   test change still counts on a verify-only retry.
  */
 export function proofArtifactChanges<Path extends string>(
   scope: ArtifactScopeInput,
   changes: ObservedArtifactChanges<Path>,
 ): readonly Path[] {
   if (scope.testsOnly !== undefined) return changes.sinceReopen;
+  if (scope.testFileTask !== undefined) return changes.cumulative;
   const expectation = scope.declaredArtifactExpectation;
   switch (expectation) {
     case "changed":

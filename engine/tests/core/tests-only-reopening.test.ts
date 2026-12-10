@@ -11,12 +11,11 @@
  * default path is pinned unchanged beside each.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
-import { renderImplementationBrief, RULE_DOCUMENTS, type RuleDocument } from "../../src/core/implementation-brief";
 import {
   buildTaskLocalByteObservation,
   environmentBlockDetail,
@@ -72,25 +71,20 @@ import {
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { reconcileTaskFromStoredEvidence } from "../../src/handlers/helpers/reconcile-implementation-proof";
 import { observeTaskLocalCompletion, REAL_TASK_LOCAL_PORTS } from "../../src/handlers/helpers/task-local-completion";
-import { IMPLEMENTATION_BRIEF_TEMPLATE } from "../../src/orchestration/implementation-brief";
 import { parseStoredTask, parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
 import { captureDeclaredArtifactBaseline } from "../../src/utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../../src/utils/repository-change-baseline";
-import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
-import { unobservedSkeletons } from "../fixtures/frozen-signatures";
+import { renderI6Brief } from "../fixtures/i6-brief";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
-import { loomCommandsAt } from "../fixtures/loom-package-root";
-import { planOwnership } from "../fixtures/owner-obligation";
 import { value } from "../fixtures/parse-result";
 import {
   distillTaskFixture,
   fileOf,
-  graphFixture,
   protectedGraphFixture,
   satisfiedProof,
   shownRedThenGreen,
@@ -98,7 +92,6 @@ import {
   trustedPassEvidence,
 } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
-import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 
 const IMPL = "src/order.ts";
 const TEST = "src/order.test.ts";
@@ -704,7 +697,7 @@ describe("a tests-only attempt from reopening to settlement", () => {
   it("re-derives the default Proof when a settled tests-only Task is reopened again by default", () => {
     const first = authority(1, REOPENED);
     const done = settled(registered(committed(graph()), first, snapshot(REOPENED)), first, REOPENED, { ...REOPENED, [TEST]: "3" });
-    const again = returnToRevalidation(byId(done.state, "T1"), done.state.verification_manifest);
+    const again = returnToRevalidation(byId(done.state, "T1"), redThenGreenScope(done.state.verification_manifest, []));
     expect(again.reopen_scope).toBeUndefined();
     expect(kinds(again)).toContain("red-then-green");
     expect(isTestsOnlyProof(again.proof!.obligations)).toBe(false);
@@ -987,22 +980,7 @@ describe("retro facts count tests-only reopenings apart", () => {
 });
 
 describe("the brief for a tests-only attempt", () => {
-  const TEMPLATE = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
-  const RULES: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
-    [name, readFileSync(join(LOOM_PACKAGE_ROOT, "rules", name), "utf8")] as const));
-
-  const render = (task: Task) => {
-    const derivation = deriveTaskImplementationDispatch(task, undefined);
-    if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
-    const rendered = renderImplementationBrief({
-      template: TEMPLATE, task, dispatch: derivation.dispatch, verificationManifest: i6RunnerManifest(),
-      planFile: null, spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules: RULES, roster: [task],
-      ownership: planOwnership(), contracts: [], repositoryRoot: "/repo", commands: loomCommandsAt("/loom"),
-      operatorNotes: [], advisories: NO_TASK_ADVISORIES, frozenSignatures: unobservedSkeletons(graphFixture([task])),
-    });
-    if (!rendered.ok) throw new Error(rendered.error.message);
-    return rendered.value.prompt;
-  };
+  const render = renderI6Brief;
 
   it("states the tests-only obligations, lists the off-limits files and owes no I6 section", () => {
     const prompt = render(byId(committed(graph()), "T1"));

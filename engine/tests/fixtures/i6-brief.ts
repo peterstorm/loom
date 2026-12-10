@@ -1,0 +1,35 @@
+/**
+ * The implementation brief one pending Task is dispatched with, rendered from
+ * the real template and rule documents under the I6-era runner manifest, with
+ * no plan, spec, contracts, notes or advisories: what the tests-only and
+ * Test-File Task suites read the Verification Policy section from.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { renderImplementationBrief, RULE_DOCUMENTS, type RuleDocument } from "../../src/core/implementation-brief";
+import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
+import { IMPLEMENTATION_BRIEF_TEMPLATE } from "../../src/orchestration/implementation-brief";
+import type { Task } from "../../src/types";
+import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
+import { unobservedSkeletons } from "./frozen-signatures";
+import { i6RunnerManifest } from "./i6-runner-manifest";
+import { loomCommandsAt } from "./loom-package-root";
+import { planOwnership } from "./owner-obligation";
+import { NO_TASK_ADVISORIES } from "./task-advisories";
+import { graphFixture } from "./task-lifecycle";
+
+export function renderI6Brief(task: Task): string {
+  const template = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
+  const rules: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
+    [name, readFileSync(join(LOOM_PACKAGE_ROOT, "rules", name), "utf8")] as const));
+  const derivation = deriveTaskImplementationDispatch(task, undefined);
+  if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
+  const rendered = renderImplementationBrief({
+    template, task, dispatch: derivation.dispatch, verificationManifest: i6RunnerManifest(),
+    planFile: null, spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules, roster: [task],
+    ownership: planOwnership(), contracts: [], repositoryRoot: "/repo", commands: loomCommandsAt("/loom"),
+    operatorNotes: [], advisories: NO_TASK_ADVISORIES, frozenSignatures: unobservedSkeletons(graphFixture([task])),
+  });
+  if (!rendered.ok) throw new Error(rendered.error.message);
+  return rendered.value.prompt;
+}

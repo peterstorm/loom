@@ -31,7 +31,7 @@ import { isFlagToken } from "./cli-flag-token";
 import { coupledSetGaps, describeCoupledSetGap } from "./coupled-file-sets";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult } from "./orchestration-contract";
-import { redThenGreenScope, taskRedThenGreenEra } from "./proof-obligations";
+import { redThenGreenScope } from "./proof-obligations";
 import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import { waitRelation } from "./dispatch-holds";
 import { cycleClosedBy } from "./task-dependencies";
@@ -309,7 +309,8 @@ const addedTaskPolicy = (request: AddTaskRequest): VerificationPolicy => ({
 /**
  * The Task's pending record, written by population's own builder: the
  * request's dependencies, no Requirement trace, and the request's policy. Its
- * I6 era is the graph's.
+ * I6 era is the graph's, and a Task whose files are all test files owes the
+ * tests-only Proof of a Test-File Task (ADR-0144), as a populated one does.
  */
 function addedTaskOf(graph: TaskGraph, request: AddTaskRequest, taskId: TaskId, wave: number): Task {
   const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
@@ -324,7 +325,7 @@ function addedTaskOf(graph: TaskGraph, request: AddTaskRequest, taskId: TaskId, 
       verification_policy: serializeVerificationPolicy(addedTaskPolicy(request)),
       file_list: request.files,
     },
-    taskRedThenGreenEra(scope, taskId),
+    scope,
   );
 }
 

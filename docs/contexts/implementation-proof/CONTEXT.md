@@ -133,6 +133,10 @@ _Avoid_: TDD gate, test-first block, red check
 The frozen split of paths into test files and implementation files, made by file-name suffix only. Every declared path that is not a test file is an implementation file, fixtures and helpers included. Its presence in a TaskGraph is what makes the Red-Then-Green Obligation owed.
 _Avoid_: Test glob, test pattern (alone), spec file
 
+**Test-File Task**:
+A Task every declared file of which the **Test-File Classification** calls a test file, and which writes no Acceptance Contract. It owns no implementation file, so it never owes the **Red-Then-Green Obligation**. It owes the tests-only Proof that a tests-only reopening owes: a changed test file and passing tests. This holds however it joined the TaskGraph.
+_Avoid_: Test-only Task (a tests-only reopening is a different thing), test Task, tests Task
+
 **Test Support File**:
 A changed Java file under a test source root (src/test/java) that the **Test-File Classification** does not call a test file: a fixture, a builder, a harness. Only a classification that can call a `.java` file a test names one. The **Affected-Test Stop Check** never runs it as a target; it runs the test files that reach it, by Java's reach rule and through other support files, and runs nothing for one no test reaches.
 _Avoid_: Test helper, fixture (alone), non-test test file

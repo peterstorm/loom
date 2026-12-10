@@ -124,6 +124,7 @@ It takes exactly one argument, `--task <id>`. The output has four parts, always 
 - `I6 not owed — <reason>`, where the reason is the first of these that applies:
   - `TaskGraph predates I6`: the frozen manifest carries no `testFiles`;
   - `writes Acceptance Contract <id>'s frozen files; the contract gate's red window is its red evidence`: the Task is that contract's contract Task, which never owes I6 (see [Task fails I6](../operations.md#task-fails-i6-red-then-green));
+  - `every declared file is a test file: the tests-only Proof is owed`: the Task is a Test-File Task, which owns no implementation file and owes a changed test file and passing tests instead (see [ADR-0144](../adr/ADR-0144-a-task-that-declares-only-test-files-owes-the-tests-only-proof.md));
   - `claimant (acceptance contract)`: the Task is an Acceptance Contract claimant, which waives its new tests;
   - `new tests waived: <reason>`: any other new-test waiver, for example `new tests waived: documentation-only`;
   - `the frozen Proof carries no red-then-green obligation`: the Task requires new tests, but its frozen Proof owes no I6. The State File's load check makes this unreachable for a graph it admits; the line exists so every not-owed answer has a reason;
