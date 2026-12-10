@@ -124,6 +124,15 @@ describe("judgeAffectedRun", () => {
     if (verdict.kind === "unobservable") expect(verdict.reason).toMatch(/report could not be read: .+/);
   });
 
+  it("names the XML defect of a report that is not well-formed, never a counts problem (the affected and mutation stop checks)", () => {
+    const malformed = new TextEncoder().encode('<testsuite tests="1">\n<testcase classname="c" name="a￿"/>\n</testsuite>');
+    expect(judgeAffectedRun(reportTestcases(readTestReport(malformed)), NO_CONTRACTS)).toEqual({
+      kind: "unobservable",
+      reason: "the affected runner's report could not be read: structured test report is not well-formed XML: " +
+        "U+FFFF at line 2, column 32 is not an XML 1.0 character",
+    });
+  });
+
   it("AS-023: passes a report with zero testcases as zero-tests", () => {
     expect(judgeAffectedRun(junit([]), NO_CONTRACTS)).toEqual({ kind: "passed", observed: "zero-tests" });
   });

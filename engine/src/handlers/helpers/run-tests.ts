@@ -13,7 +13,7 @@
  *
  * A shell around `affectedRunnerCheck` (the command), the completion check
  * runner (which resets the report before it runs and contains the process
- * tree), and the pure `engineRunReport` / `formatEngineTestRunReceipt`. The
+ * tree), and the pure `readEngineRunReport` / `formatEngineTestRunReceipt`. The
  * run holds the per-repository runner lock the stop checks hold, so a stop
  * check and this run never write the same report at once; a held lock is
  * waited for, within a bound.
@@ -59,7 +59,12 @@ import { nonEmpty, type NonEmpty } from "../../core/orchestration-contract";
 import type { GitSha } from "../../core/git-sha";
 import { parseReviewPath } from "../../core/review-packet";
 import { sha256Bytes } from "../../core/digest";
-import { engineRunReport, formatEngineTestRunReceipt, type EngineTestRunReceipt } from "../../core/engine-test-run";
+import {
+  engineRunReportNotice,
+  formatEngineTestRunReceipt,
+  readEngineRunReport,
+  type EngineTestRunReceipt,
+} from "../../core/engine-test-run";
 import { readTestReportText, type TestReportRead } from "../../core/structured-test-report";
 import { armObservationOf, armsTheRunPassed, baselineArmObservation, baselineArmOf, baselineArmPlan } from "../../core/baseline-arm";
 import { unobservedArm, type ArmObservation, type TestcaseComparison } from "../../core/testcase-comparison";
@@ -238,7 +243,12 @@ function runnerOutput(run: CompletionCheckRunnerResult): string {
  * `testcases`, which only the arms decide, and the read of the report the
  * runner wrote (null when it wrote none).
  */
-type FinishedRun = Readonly<{ receipt: Omit<EngineTestRunReceipt, "testcases">; current: TestReportRead | null }>;
+/** `reportNotice`: why the report the runner left yields no summary (`engineRunReportNotice`), or null. */
+type FinishedRun = Readonly<{
+  receipt: Omit<EngineTestRunReceipt, "testcases">;
+  current: TestReportRead | null;
+  reportNotice: string | null;
+}>;
 
 /** The bytes of `artifacts` now, or why they could not be read. */
 function captured(
@@ -297,6 +307,7 @@ function finishedRun(
   if (readBack !== null && !readBack.ok) return refuse(`${readBack.reason}; a run without its report proves nothing`);
   // Only a runner that wrote no report at all reaches here without text.
   const text = readBack?.text ?? null;
+  const report = readEngineRunReport(files, outcome.exitCode, text);
   return {
     ok: true,
     finished: Object.freeze({
@@ -305,10 +316,11 @@ function finishedRun(
         manifestDigest: graph.manifestDigest,
         files,
         exit: outcome.exitCode,
-        report: engineRunReport(files, outcome.exitCode, text),
+        report: report.summary,
         scope: graph.scope,
       }),
       current: text === null ? null : readTestReportText(text),
+      reportNotice: engineRunReportNotice(report),
     }),
   };
 }
@@ -472,6 +484,7 @@ export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_RUN_TEST
     })();
     ports.writeDiagnostic(runnerOutput(run));
     if (!outcome.ok) return { kind: "error", message: outcome.message };
+    if (outcome.finished.reportNotice !== null) ports.writeDiagnostic(`run-tests: ${outcome.finished.reportNotice}\n`);
     for (const notice of runScopeNotices(loaded.graph.tasks, outcome.finished.receipt.scope)) ports.writeDiagnostic(notice);
     // The baseline arms run outside the lock: each writes its report in its own worktree.
     const testcases = nonEmpty(await baselineComparisons(loaded.graph, runner, outcome.finished, root.root, ports));
