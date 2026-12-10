@@ -1,6 +1,6 @@
 /**
  * Removals: what a Task takes out of the repository travels with the files
- * that reference it (loom#346, loom#365, ADR-0133, ADR-0143).
+ * that reference it (loom#346, loom#365, loom#373, ADR-0133, ADR-0143, ADR-0145).
  *
  * A Task that deletes a function, removes a union member or deletes a file
  * breaks every kept file that still names it. When none of those files is in
@@ -22,13 +22,14 @@
  *
  * One rule judges all three (`removalProblems`): every other file that
  * references the removal is in scope, which is the Task's `file_list`, the
- * `file_list` of a Task it depends on (directly or transitively), or a
+ * `file_list` of a pending Task it depends on (directly or transitively; a
+ * dependency that already ran cannot change its files, loom#373), or a
  * Declared Deletion of a Task in the Task's Wave or an earlier one, since a
  * file that leaves the repository by then cannot be left broken; a later
  * Wave's deletion leaves it broken through every Wave between, so it answers
- * nothing (`judgedRemovals`). A named removal may also waive a reference the change cannot break,
- * with a reason. A file removal has no waiver: its references are resolved,
- * not spelled.
+ * nothing (`judgedRemovals`). A named removal may also waive a reference the
+ * change cannot break, with a reason. A file removal has no waiver: its
+ * references are resolved, not spelled.
  *
  * What references a removal:
  *
@@ -281,11 +282,21 @@ const spellsName = (text: string, removal: NamedRemoval): boolean =>
     ? spellsSymbol(text, removal.symbol)
     : QUOTES.some((quote) => text.includes(`${quote}${removal.literal}${quote}`)));
 
+/**
+ * Whether a Task can still change its files. `pending`: it has yet to run, or
+ * runs again (waiting, in flight, or owed a retry or a remediation). `ran`:
+ * its status records that it ran (implemented, completed, failed), so its
+ * bytes are final until a reopening makes it pending again (loom#373).
+ */
+export type TaskProgress = "pending" | "ran";
+
 /** What the rule reads of one Task. */
 export type RemovalTaskView = Readonly<{
   id: string;
   /** The Task's Wave: a file it deletes is gone for a holder of its Wave or a later one, never an earlier one. */
   wave: number;
+  /** As a dependency, its `file_list` answers a holder's removal only while it is pending: a Task that ran cannot change it. */
+  progress: TaskProgress;
   dependsOn: readonly string[];
   fileList: readonly string[];
   removals: readonly Removal[];
@@ -384,11 +395,13 @@ function declarationProblems(taskId: string, removal: NamedRemoval, texts: Reado
 
 /**
  * One removal of a roster, its holder's Task and Wave, and the scope its
- * references must fall in: the holder's `file_list`, every dependency's
- * (transitively), and every Declared Deletion of a Task in the holder's Wave
- * or an earlier one. A same-Wave deletion integrates at that Wave's gate and
- * an earlier one is gone before the holder runs; a later Wave's deletion
- * leaves the file broken through every Wave between.
+ * references must fall in: the holder's `file_list`, the `file_list` of every
+ * pending dependency (transitively, through dependencies that ran), and every
+ * Declared Deletion of a Task in the holder's Wave or an earlier one. A
+ * dependency that ran cannot change its files again, so it answers nothing. A
+ * same-Wave deletion integrates at that Wave's gate and an earlier one is gone
+ * before the holder runs; a later Wave's deletion leaves the file broken
+ * through every Wave between.
  */
 export type JudgedRemoval = Readonly<{ taskId: string; wave: number; removal: Removal; scope: ReadonlySet<string> }>;
 
@@ -424,8 +437,10 @@ export function judgedRemovals(roster: readonly RemovalTaskView[]): readonly Jud
   const deletions = roster.flatMap(({ wave, removals }) =>
     removals.flatMap((removal) => (removal.kind === "file" ? [{ path: removal.path, wave }] : [])));
   return Object.freeze(roster.filter(({ removals }) => removals.length > 0).flatMap((holder) => {
+    // The walk passes through a dependency that ran, so a pending Task beyond it still answers.
+    const answering = dependencyClosure(byId, holder).filter(({ progress }) => progress === "pending");
     const scope: ReadonlySet<string> = new Set([
-      ...[holder, ...dependencyClosure(byId, holder)].flatMap(({ fileList }) => fileList),
+      ...[holder, ...answering].flatMap(({ fileList }) => fileList),
       ...deletions.filter(({ wave }) => wave <= holder.wave).map(({ path }) => path),
     ]);
     return holder.removals.map((removal) => Object.freeze({ taskId: holder.id, wave: holder.wave, removal, scope }));
@@ -466,9 +481,9 @@ export function renderRemovalProblem(problem: RemovalProblem): string {
     .with({ kind: "references-out-of-scope", removal: { kind: "file" } }, ({ taskId, wave, removal, references }) =>
       `Task ${taskId} deletes '${removal.path}', but ${references.join(", ")} ` +
         `${plural(references.length, "references", "reference")} it and ${plural(references.length, "is", "are")} in no file_list of ` +
-        `${taskId} or a Task it depends on, and deleted by no Task of Wave ${wave} or earlier: the Task would leave ` +
+        `${taskId} or a pending Task it depends on, and deleted by no Task of Wave ${wave} or earlier: the Task would leave ` +
         `${plural(references.length, "that file", "those files")} broken outside its scope. Add each to ${taskId}'s file_list ` +
-        `(or to a Task ${taskId} depends on), or, when it goes too, declare it deleted in the deleted_files of a Task of ` +
+        `(or to a pending Task ${taskId} depends on), or, when it goes too, declare it deleted in the deleted_files of a Task of ` +
         `Wave ${wave} or earlier that lists it`)
     .with({ kind: "references-out-of-scope", removal: { kind: P.union("symbol", "literal") } }, ({ taskId, removal, references }) =>
       `Task ${taskId} removes ${nameOf(removal)} from '${removal.path}', but ${references.join(", ")} ` +

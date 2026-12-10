@@ -7,6 +7,10 @@ and a file a Task of the same Wave or an earlier one deletes is in scope. Amends
 [ADR-0134](ADR-0134-a-task-declares-the-files-it-deletes.md): a Declared Deletion's references are judged at
 admission and at every plan edit that can orphan one.
 
+Amended by [ADR-0145](ADR-0145-a-dependency-that-already-ran-answers-no-removal.md) (2026-12-10, loom#373): a
+dependency's `file_list` answers a Removal only while that dependency is pending. One that already ran (implemented,
+completed, failed) cannot change its files, so it answers nothing; the walk still passes through it.
+
 ## Context
 reclaw-enterprise's phase 1a run, Wave 4 (the fork strip), had two Tasks, T8 and T9, that deleted about 120 files.
 Kept files that imported or named them were in no Task's `file_list`:
@@ -58,7 +62,8 @@ by hand, after every Task has settled.
 - **One rule judges them all** (`removalProblems`). Every file that references a Removal, other than its own defining
   file, is in scope. Scope is:
   - the Task's `file_list`;
-  - the `file_list` of every Task it depends on, directly or transitively;
+  - the `file_list` of every Task it depends on, directly or transitively; *(amended by ADR-0145: only a dependency
+    that is still pending answers, since one that already ran cannot change its files; the walk passes through it)*
   - any file a Task of the Task's own Wave or an earlier one declares deleted, since a file that leaves the
     repository by then cannot be left broken. A same-Wave deletion integrates at that Wave's gate, and an earlier
     Wave's is gone before the Task runs. A later Wave's deletion answers nothing: T4 in Wave 4 deletes a.ts, b.ts

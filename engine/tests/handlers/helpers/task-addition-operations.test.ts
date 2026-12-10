@@ -259,8 +259,8 @@ describe("add-task and withdraw-task keep a Declared Deletion's references in sc
       kind: "error",
       message: "withdraw-task refused without changing state (references-out-of-scope): the edit would leave a Removal's " +
         "references out of scope: Task T4 deletes 'src/legacy.ts', but src/serve.ts references it and is in no file_list of " +
-        "T4 or a Task it depends on, and deleted by no Task of Wave 2 or earlier: the Task would leave that file broken outside " +
-        "its scope. Add each to T4's file_list (or to a Task T4 depends on), or, when it goes too, declare it deleted in the " +
+        "T4 or a pending Task it depends on, and deleted by no Task of Wave 2 or earlier: the Task would leave that file broken outside " +
+        "its scope. Add each to T4's file_list (or to a pending Task T4 depends on), or, when it goes too, declare it deleted in the " +
         "deleted_files of a Task of Wave 2 or earlier that lists it",
     });
     expect(readFileSync(statePath, "utf8")).toBe(before);

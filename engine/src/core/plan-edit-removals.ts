@@ -1,14 +1,23 @@
 /**
- * A plan edit keeps every Removal's references in scope (loom#365, ADR-0143).
+ * A plan edit keeps every Removal's references in scope (loom#365, loom#373,
+ * ADR-0143, ADR-0145).
  *
  * Decompose Admission judges a roster's Removals before population
  * (`removalProblems`). A plan edit changes the stored graph afterwards:
  * `rescope-task` declares a deletion (`--delete-file`) or takes a path off a
  * Task (`--remove-file`), and `withdraw-task` drops a Task whose files a
  * dependent's scope held. Each edit is judged by the same rule over the same
- * read, on the graph it would write. Two things differ from admission, both
+ * read, on the graph it would write. Three things differ from admission, all
  * because a stored graph is not new:
  *
+ * - **A dependency that ran answers nothing** (loom#373). Its stored status
+ *   records that it ran (implemented, completed, failed), so its `file_list`
+ *   is final: a removal declared after it ran cannot travel with its files.
+ *   Every Task of a decomposition is pending, so admission never meets one.
+ *   An edit does not change a kept Task's status (only a pending Task is
+ *   re-scoped), so the graphs before and after read every Task's progress
+ *   alike, and a reference a ran dependency already left out is the graph's,
+ *   not the edit's (below).
  * - **Only what the edit introduces is refused.** A stored graph may already
  *   leave a reference out of scope: it was populated before this rule, or the
  *   repository moved under it. That is not the edit's defect, so no stored
@@ -27,6 +36,7 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
+import { match, P } from "ts-pattern";
 import { declaredDeletions } from "./declared-deletions";
 import { nonEmpty } from "./orchestration-contract/identity";
 import {
@@ -43,8 +53,9 @@ import {
   type RemovalReadScope,
   type RemovalSources,
   type RemovalTaskView,
+  type TaskProgress,
 } from "./removals";
-import type { TaskGraph } from "../types";
+import type { TaskGraph, TaskStatus } from "../types";
 
 /** Why a plan edit is refused for its Removals, as the operator reads it. */
 export type PlanEditRemovalRefusal = Readonly<{
@@ -53,11 +64,23 @@ export type PlanEditRemovalRefusal = Readonly<{
   message: string;
 }>;
 
-/** A stored graph's Tasks as the rule reads them: each Task's Declared Deletions are its removals. */
+/**
+ * Whether a stored Task can still change its files: only a pending one can.
+ * Waiting, in flight or escalated, a pending Task still has a run ahead;
+ * implemented, completed or failed, it already ran (loom#373).
+ */
+const progressOf = (status: TaskStatus): TaskProgress =>
+  match(status)
+    .with("pending", (): TaskProgress => "pending")
+    .with(P.union("implemented", "completed", "failed"), (): TaskProgress => "ran")
+    .exhaustive();
+
+/** A stored graph's Tasks as the rule reads them: each Task's Declared Deletions are its removals, its status its progress. */
 const storedRoster = (graph: TaskGraph): readonly RemovalTaskView[] =>
   graph.tasks.map((task) => ({
     id: task.id,
     wave: task.wave,
+    progress: progressOf(task.status),
     dependsOn: task.depends_on,
     fileList: task.file_list ?? [],
     removals: fileRemovals(declaredDeletions(task)),

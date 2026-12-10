@@ -28,23 +28,28 @@ const SOURCES: RemovalSources = {
 };
 const UNREAD: RemovalSources = { scope: { kind: "families", families: new Set() }, texts: new Map() };
 
-const graph = (tasks: readonly Task[]): TaskGraph => protectedGraphFixture({
+/** A graph in execute at `currentWave`, with a Wave Gate for every Wave up to it (at least Wave 2). */
+const graph = (tasks: readonly Task[], currentWave = 1): TaskGraph => protectedGraphFixture({
   spec_trace_version: 2,
   current_phase: "execute",
   phase_artifacts: {},
   skipped_phases: [],
   spec_file: null,
   plan_file: null,
-  current_wave: 1,
+  current_wave: currentWave,
   executing_tasks: [],
   verification_manifest: i6RunnerManifest(),
   tasks: [...tasks],
-  wave_gates: { "1": newWaveGate(), "2": newWaveGate() },
+  wave_gates: Object.fromEntries(Array.from({ length: Math.max(2, currentWave) }, (_, index) => [String(index + 1), newWaveGate()])),
 });
+
+/** The `deleted_files` field of a Task deleting `deleted`: absent when it deletes nothing. */
+const deletedFiles = (deleted: readonly string[]): Partial<Task> =>
+  (deleted.length === 0 ? {} : { deleted_files: [deleted[0]!, ...deleted.slice(1)] });
 
 /** A Task of Wave 1, or of Wave 2 when it depends on one: a stored dependency is on an earlier Wave. */
 const task = (id: string, fileList: readonly string[], deleted: readonly string[] = [], dependsOn: readonly string[] = []): Task =>
-  i6PlanTask(id, dependsOn.length === 0 ? 1 : 2, fileList, { depends_on: [...dependsOn], ...(deleted.length === 0 ? {} : { deleted_files: [deleted[0]!, ...deleted.slice(1)] }) });
+  i6PlanTask(id, dependsOn.length === 0 ? 1 : 2, fileList, { depends_on: [...dependsOn], ...deletedFiles(deleted) });
 
 /** The strip as decompose admitted it: T8 deletes the module, holding every file that names it. */
 const ADMITTED = graph([
@@ -58,8 +63,8 @@ describe("planEditRemovalRefusal", () => {
     expect(planEditRemovalRefusal(ADMITTED, after, SOURCES)).toEqual({
       kind: "references-out-of-scope",
       message: "the edit would leave a Removal's references out of scope: Task T8 deletes 'src/core/a.ts', but src/infra/b.ts " +
-        "references it and is in no file_list of T8 or a Task it depends on, and deleted by no Task of Wave 1 or earlier: the " +
-        "Task would leave that file broken outside its scope. Add each to T8's file_list (or to a Task T8 depends on), or, when " +
+        "references it and is in no file_list of T8 or a pending Task it depends on, and deleted by no Task of Wave 1 or earlier: the " +
+        "Task would leave that file broken outside its scope. Add each to T8's file_list (or to a pending Task T8 depends on), or, when " +
         "it goes too, declare it deleted in the deleted_files of a Task of Wave 1 or earlier that lists it",
     });
   });
@@ -75,8 +80,8 @@ describe("planEditRemovalRefusal", () => {
     expect(planEditRemovalRefusal(before, after, SOURCES)).toEqual({
       kind: "references-out-of-scope",
       message: "the edit would leave a Removal's references out of scope: Task T8 deletes 'src/core/a.ts', but src/infra/b.ts, " +
-        "src/infra/c.ts reference it and are in no file_list of T8 or a Task it depends on, and deleted by no Task of Wave 1 or " +
-        "earlier: the Task would leave those files broken outside its scope. Add each to T8's file_list (or to a Task T8 depends " +
+        "src/infra/c.ts reference it and are in no file_list of T8 or a pending Task it depends on, and deleted by no Task of Wave 1 or " +
+        "earlier: the Task would leave those files broken outside its scope. Add each to T8's file_list (or to a pending Task T8 depends " +
         "on), or, when it goes too, declare it deleted in the deleted_files of a Task of Wave 1 or earlier that lists it",
     });
     // Moved the other way, the deletion lands earlier still: nothing to refuse.
@@ -132,6 +137,55 @@ describe("planEditRemovalRefusal", () => {
     expect(planEditRemovalRefusal(ADMITTED, after, UNREAD)).toEqual({
       kind: "removal-read-stale",
       message: "the TaskGraph gained a Declared Deletion while the repository was read for it, so the read does not cover the edit; retry",
+    });
+  });
+
+  describe("a dependency that already ran answers no removal a later edit declares (loom#373)", () => {
+    /** The reclaw Wave 6 move: T24 deletes the old module, which the README still names. */
+    const MOVE: RemovalSources = {
+      scope: { kind: "every-text-file" },
+      texts: new Map([
+        ["src/core/agent-failure.ts", "export type AgentFailure = { kind: \"timeout\" };\n"],
+        ["apps/assistant/src/domain/model/model-failure.ts", "export type ModelFailure = { kind: \"timeout\" };\n"],
+        ["README.md", "Failures are typed in `src/core/agent-failure.ts`.\n"],
+        ["CONTEXT.md", "A model failure is typed.\n"],
+        ["src/legacy/old.ts", "export const old = 0;\n"],
+        ["src/legacy/user.ts", "import { old } from './old.js';\n"],
+      ]),
+    };
+    const moved = ["src/core/agent-failure.ts", "apps/assistant/src/domain/model/model-failure.ts"];
+    /** T24 depends on T32 (pending), on T19 (implemented), on T15 (completed), which lists the README. */
+    const legacy = ["src/legacy/old.ts", "src/legacy/user.ts"];
+    const wave6 = (t15: "pending" | "completed", t24Deleted: readonly string[], t32Deleted: readonly string[] = []) => graph([
+      i6PlanTask("T15", 3, ["README.md", "CONTEXT.md"], { status: t15 }),
+      i6PlanTask("T19", 4, ["src/core/types.ts"], { status: "implemented", depends_on: ["T15"] }),
+      i6PlanTask("T32", 5, legacy, { depends_on: ["T19"], ...deletedFiles(t32Deleted) }),
+      i6PlanTask("T24", 6, moved, { depends_on: ["T32"], ...deletedFiles(t24Deleted) }),
+    ], 6);
+
+    it("refuses a re-scope that declares a deletion only a completed dependency's file_list names, naming the README", () => {
+      const before = wave6("completed", []);
+      const after = wave6("completed", ["src/core/agent-failure.ts"]);
+      expect(planEditReadScope(before, after)).toEqual({ kind: "every-text-file" });
+      expect(planEditRemovalRefusal(before, after, MOVE)).toEqual({
+        kind: "references-out-of-scope",
+        message: "the edit would leave a Removal's references out of scope: Task T24 deletes 'src/core/agent-failure.ts', but " +
+          "README.md references it and is in no file_list of T24 or a pending Task it depends on, and deleted by no Task of Wave 6 " +
+          "or earlier: the Task would leave that file broken outside its scope. Add each to T24's file_list (or to a pending Task " +
+          "T24 depends on), or, when it goes too, declare it deleted in the deleted_files of a Task of Wave 6 or earlier that lists it",
+      });
+    });
+
+    it("admits the same edit while the dependency that lists the README is still pending, through the one that ran", () => {
+      expect(planEditRemovalRefusal(wave6("pending", []), wave6("pending", ["src/core/agent-failure.ts"]), MOVE)).toBeNull();
+    });
+
+    it("never refuses an unrelated edit for a reference a dependency that ran already left out", () => {
+      const stored = wave6("completed", ["src/core/agent-failure.ts"]);
+      expect(planEditRemovalRefusal(stored, stored, MOVE)).toBeNull();
+      const unrelated = wave6("completed", ["src/core/agent-failure.ts"], legacy);
+      expect(planEditReadScope(stored, unrelated)).toEqual({ kind: "every-text-file" });
+      expect(planEditRemovalRefusal(stored, unrelated, MOVE)).toBeNull();
     });
   });
 

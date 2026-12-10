@@ -15,6 +15,7 @@ import {
   type Removal,
   type RemovalSources,
   type RemovalTaskView,
+  type TaskProgress,
 } from "../../src/core/removals";
 
 const errorsOf = (parse: ReturnType<typeof parseRemovedSymbols>): readonly string[] => (parse.ok ? [] : parse.errors);
@@ -25,8 +26,14 @@ const literal = (text: string, path: string, waivers: readonly ReferenceWaiver[]
   ({ kind: "literal", literal: text, path, waivers });
 const deletion = (path: string): Removal => ({ kind: "file", path });
 
-const task = (id: string, fileList: readonly string[], removals: readonly Removal[] = [], dependsOn: readonly string[] = [], wave = 1): RemovalTaskView =>
-  ({ id, wave, dependsOn, fileList, removals });
+const task = (
+  id: string,
+  fileList: readonly string[],
+  removals: readonly Removal[] = [],
+  dependsOn: readonly string[] = [],
+  wave = 1,
+  progress: TaskProgress = "pending",
+): RemovalTaskView => ({ id, wave, progress, dependsOn, fileList, removals });
 
 /** Every text file read, as a roster with a Declared Deletion owes. */
 const read = (texts: ReadonlyMap<string, string>): RemovalSources => ({ scope: { kind: "every-text-file" }, texts });
@@ -301,9 +308,9 @@ describe("removalProblems — Declared Deletions (loom#365)", () => {
     ], STRIP);
     expect(problems).toEqual([{ kind: "references-out-of-scope", taskId: "T8", wave: 4, removal: deletion("src/core/a.ts"), references: ["src/infra/b.ts"] }]);
     expect(renderRemovalProblem(problems[0]!)).toBe(
-      "Task T8 deletes 'src/core/a.ts', but src/infra/b.ts references it and is in no file_list of T8 or a Task it depends on, " +
+      "Task T8 deletes 'src/core/a.ts', but src/infra/b.ts references it and is in no file_list of T8 or a pending Task it depends on, " +
         "and deleted by no Task of Wave 4 or earlier: the Task would leave that file broken outside its scope. Add each to T8's " +
-        "file_list (or to a Task T8 depends on), or, when it goes too, declare it deleted in the deleted_files of a Task of " +
+        "file_list (or to a pending Task T8 depends on), or, when it goes too, declare it deleted in the deleted_files of a Task of " +
         "Wave 4 or earlier that lists it",
     );
   });
@@ -353,6 +360,39 @@ describe("removalProblems — Declared Deletions (loom#365)", () => {
     expect(isRemovalSource({ kind: "families", families: new Set(["ecmascript"]) }, "docs/architecture.md")).toBe(false);
     expect(isRemovalSource({ kind: "families", families: new Set(["ecmascript"]) }, "src/infra/b.ts")).toBe(true);
     expect(isRemovalSource({ kind: "families", families: new Set(["ecmascript"]) }, ".claude/plans/sample.ts")).toBe(false);
+  });
+});
+
+describe("removalProblems — a dependency that ran (loom#373)", () => {
+  const deleting = (dependsOn: readonly string[]) =>
+    task("T8", ["src/core/a.ts", "src/core/a.test.ts"], fileRemovals(["src/core/a.ts", "src/core/a.test.ts"]), dependsOn, 6);
+
+  it("never counts the file_list of a dependency that ran: its files are final", () => {
+    const holding = (progress: TaskProgress) => task("T7", ["src/infra/b.ts", "docs/architecture.md"], [], [], 4, progress);
+    expect(removalProblems([holding("pending"), deleting(["T7"])], STRIP)).toEqual([]);
+    expect(removalProblems([holding("ran"), deleting(["T7"])], STRIP)).toEqual([
+      { kind: "references-out-of-scope", taskId: "T8", wave: 6, removal: deletion("src/core/a.ts"), references: ["docs/architecture.md", "src/infra/b.ts"] },
+    ]);
+  });
+
+  it("walks through a dependency that ran, so a pending Task beyond it still answers", () => {
+    const roster = [
+      task("T5", ["src/infra/b.ts"], [], [], 4),
+      task("T6", ["docs/architecture.md"], [], ["T5"], 5, "ran"),
+      deleting(["T6"]),
+    ];
+    expect(removalProblems(roster, STRIP)).toEqual([
+      { kind: "references-out-of-scope", taskId: "T8", wave: 6, removal: deletion("src/core/a.ts"), references: ["docs/architecture.md"] },
+    ]);
+  });
+
+  it("always counts the holder's own file_list, and a Wave's deletion, whatever their Tasks' progress", () => {
+    const holder = task("T8", ["src/core/a.ts", "src/core/a.test.ts", "src/infra/b.ts", "docs/architecture.md"],
+      fileRemovals(["src/core/a.ts", "src/core/a.test.ts"]), [], 6, "ran");
+    expect(removalProblems([holder], STRIP)).toEqual([]);
+    const deleted = ["src/infra/b.ts", "src/infra/c.ts", "docs/architecture.md"];
+    const deleter = task("T4", deleted, fileRemovals(deleted), [], 4, "ran");
+    expect(removalProblems([deleter, deleting([])], STRIP)).toEqual([]);
   });
 });
 
@@ -508,6 +548,23 @@ describe("removalProblems — properties", () => {
       const [first, ...rest] = later;
       expect(removalProblems([...deleters, holder], sources)).toEqual(first === undefined ? [] : [
         { kind: "references-out-of-scope", taskId: "H", wave: holderWave, removal: deletion("src/core/gone.ts"), references: [first, ...rest] },
+      ]);
+    }));
+  });
+
+  it("is answered by every pending dependency of the chain and by no dependency that ran, wherever it sits (loom#373)", () => {
+    const progress = fc.constantFrom<TaskProgress>("pending", "ran");
+    fc.assert(fc.property(deletionScenario, fc.array(progress, { minLength: 1, maxLength: 5 }), fc.array(fc.nat()), ({ placed, sources }, chain, links) => {
+      // The holder depends on D0, D0 on D1, and so on; each referencer is held by one link of the chain.
+      const holderOf = placed.map((_, index) => (links[index] ?? index) % chain.length);
+      const dependencies = chain.map((linkProgress, link) => task(`D${link}`,
+        placed.filter((_, index) => holderOf[index] === link).map(({ path }) => path),
+        [], link + 1 < chain.length ? [`D${link + 1}`] : [], 1, linkProgress));
+      const holder = task("H", ["src/core/gone.ts"], fileRemovals(["src/core/gone.ts"]), ["D0"], 2);
+      const unanswered = placed.filter((_, index) => chain[holderOf[index]!] === "ran").map(({ path }) => path).sort();
+      const [first, ...rest] = unanswered;
+      expect(removalProblems([...dependencies, holder], sources)).toEqual(first === undefined ? [] : [
+        { kind: "references-out-of-scope", taskId: "H", wave: 2, removal: deletion("src/core/gone.ts"), references: [first, ...rest] },
       ]);
     }));
   });
