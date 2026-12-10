@@ -25,13 +25,20 @@ describe("CI verification contract", () => {
     // exactly the windows condition, so it cannot spread.
     expect(workflow.match(/continue-on-error/g)).toHaveLength(1);
     expect(workflow).toContain("continue-on-error: ${{ matrix.os == 'windows-2025' }}");
+    // Job scope, not step scope: the mask is pinned by indentation — job keys
+    // sit at four spaces, step keys at six or more.
+    expect(workflow).toMatch(/^ {4}continue-on-error: \$\{\{ matrix\.os == 'windows-2025' \}\}$/m);
     expect(workflow).not.toMatch(/npm run (test|typecheck)|bun test|bunx|npx|@latest|publish/);
   });
 
   it("pins full Git history, the measured runtimes, and both existing frozen dependency graphs", () => {
-    expect(workflow).toMatch(/uses: actions\/checkout@v4\n(\s+if:[^\n]+\n)?\s+with:\n\s+fetch-depth: 0/);
+    expect(workflow).toMatch(/uses: actions\/checkout@v4\n(\s+if: runner\.os != 'Windows'\n)?\s+with:\n\s+fetch-depth: 0/);
     expect(workflow).toContain("Check out (Windows, colon-path tolerant)");
     expect(workflow).toContain("git sparse-checkout set --no-cone --stdin");
+    // The checkout's load-bearing order is executable, not prose: the
+    // exclusion list (its first pattern includes everything) is built from
+    // the fetched tree before sparse-checkout consumes it.
+    expect(workflow).toMatch(/echo '\/\*\*'; git ls-tree -r --name-only FETCH_HEAD \| grep ':' \| sed 's\/\^\/!\/'; \} > \/tmp\/loom-sparse-patterns\n\s+git sparse-checkout set --no-cone --stdin < \/tmp\/loom-sparse-patterns/);
     expect(workflow).toContain('node-version: "22.23.2"');
     // .bun-version is the one Bun pin: CI installs it and asserts the installed Bun is it.
     expect(workflow).toContain("bun-version-file: .bun-version");
@@ -63,6 +70,10 @@ describe("CI verification contract", () => {
     // files carry the ':' artifact naming convention, which NTFS refuses.
     expect(workflow).toContain("core.protectNTFS false");
     expect(workflow).toMatch(/set -euo pipefail\n\s+npm run verify 2>&1 \| tee verification.log/);
+    // The Verify step runs unconditionally: an if: here would report the
+    // Windows leg green while measuring nothing, and the always()+warn upload
+    // would keep the job green with no log to say so.
+    expect(workflow).toMatch(/      - name: Verify\n        shell: bash\n        env:\n          LOOM_VERIFY_SLICE: \$\{\{ matrix\.slice\.value \}\}\n        run: \|/);
     expect(workflow).toContain("if: always()");
     expect(workflow).toContain("name: verification-log-${{ matrix.os }}-${{ matrix.slice.name }}");
     expect(workflow).toContain("path: verification.log");

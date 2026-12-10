@@ -69,6 +69,8 @@ jobs:
       - name: Check out (Windows, colon-path tolerant)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # 148 tracked files carry ':' in the name — the evidence and
@@ -83,8 +85,14 @@ jobs:
           # before sparse-checkout takes the index lock.
           git config --system core.protectNTFS false
           git config --system core.autocrlf false
-          git clone --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
-          git fetch --filter=blob:none origin "$GITHUB_REF"
+          # The runner token authenticates the clone and fetch, so the leg does
+          # not presume the repository is public: private would otherwise be a
+          # permanent red indistinguishable from a port failure. The per-command
+          # extraheader is actions/checkout's own technique — nothing persisted,
+          # no token in a URL or in .git/config.
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$AUTH" clone --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git -c "http.https://github.com/.extraheader=$AUTH" fetch --filter=blob:none origin "$GITHUB_REF"
           { echo '/**'; git ls-tree -r --name-only FETCH_HEAD | grep ':' | sed 's/^/!/'; } > /tmp/loom-sparse-patterns
           git sparse-checkout set --no-cone --stdin < /tmp/loom-sparse-patterns
           git checkout --force FETCH_HEAD
