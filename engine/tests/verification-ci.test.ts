@@ -19,7 +19,13 @@ describe("CI verification contract", () => {
     expect(workflow).toContain("group: ci-${{ github.ref }}");
     expect(workflow).toContain("cancel-in-progress: true");
     expect(workflow.match(/npm run verify/g)).toHaveLength(1);
-    expect(workflow).not.toMatch(/npm run (test|typecheck)|bun test|bunx|npx|continue-on-error|@latest|publish/);
+    // continue-on-error is otherwise forbidden — nothing may mask a failure —
+    // with one deliberate exception: the informational Windows leg, whose
+    // refusals are the port's work list, not a regression. The mask must be
+    // exactly the windows condition, so it cannot spread.
+    expect(workflow.match(/continue-on-error/g)).toHaveLength(1);
+    expect(workflow).toContain("continue-on-error: ${{ matrix.os == 'windows-2025' }}");
+    expect(workflow).not.toMatch(/npm run (test|typecheck)|bun test|bunx|npx|@latest|publish/);
   });
 
   it("pins full Git history, the measured runtimes, and both existing frozen dependency graphs", () => {
@@ -34,12 +40,13 @@ describe("CI verification contract", () => {
     expect(workflow).toContain('test "$(command -v pi)" = "$GITHUB_WORKSPACE/node_modules/.bin/pi"');
   });
 
-  it("verifies on Linux AND macOS with per-OS preflights and per-OS retained logs", () => {
+  it("verifies on Linux, macOS and informationally Windows, with per-OS preflights and per-OS retained logs", () => {
     // The macOS leg exists because the anchored no-follow filesystem layer
-    // takes a darwin branch Linux CI never executes; the matrix must keep
-    // both legs, must not let one cancel the other, and must retain each
-    // leg's log under its own name.
-    expect(workflow).toMatch(/matrix:\s*\n\s*os: \[ubuntu-24\.04, macos-15\]/);
+    // takes a darwin branch Linux CI never executes; the Windows leg exists
+    // to measure the port — its refusals are the work list — without blocking
+    // pull requests. The matrix must keep all three legs, must not let one
+    // cancel another, and must retain each leg's log under its own name.
+    expect(workflow).toMatch(/matrix:\s*\n\s*os: \[ubuntu-24\.04, macos-15, windows-2025\]/);
     expect(workflow).toContain("runs-on: ${{ matrix.os }}");
     expect(workflow).toContain("fail-fast: false");
     expect(workflow).toContain('test "$(id -u)" -ne 0');
@@ -50,6 +57,9 @@ describe("CI verification contract", () => {
     expect(workflow).toContain("command -v timeout");
     expect(workflow).toContain("timeout --version");
     expect(workflow).toContain("for tool in jq bash git node npm bun");
+    // The Windows leg checks out with NTFS path protection off: 148 tracked
+    // files carry the ':' artifact naming convention, which NTFS refuses.
+    expect(workflow).toContain("core.protectNTFS false");
     expect(workflow).toMatch(/set -euo pipefail\n\s+npm run verify 2>&1 \| tee verification.log/);
     expect(workflow).toContain("if: always()");
     expect(workflow).toContain("name: verification-log-${{ matrix.os }}-${{ matrix.slice.name }}");

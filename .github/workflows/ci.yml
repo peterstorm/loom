@@ -62,6 +62,18 @@ jobs:
     # room for the macOS leg, so each job's budget is generous.
     timeout-minutes: 60
     steps:
+      - name: Allow the ':' artifact names to check out (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 148 tracked files carry ':' in the name — the evidence and review
+          # run naming convention (`name:<hash>.json`). Legal on POSIX, an
+          # alternate-data-stream on NTFS, and refused by git's checkout
+          # protection. The informational leg checks out with the protection
+          # off: exact-path reads work, directory enumeration differs — a
+          # known port finding, not CI plumbing.
+          git config --system core.protectNTFS false
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
