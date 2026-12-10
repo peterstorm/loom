@@ -3,6 +3,7 @@
 import { SaxesParser } from "saxes";
 import { match } from "ts-pattern";
 import type { DomainResult } from "./orchestration-contract/identity";
+import { firstIllegalXmlCharacter, unicodeNotation } from "./xml-characters";
 
 // --- Per-file TestRun results (FR-001..FR-004) ---
 //
@@ -318,21 +319,49 @@ export type TestReport =
  *   element anywhere, in any namespace (Maven failsafe's
  *   `failsafe-summary.xml`, a coverage report): it describes no test run, so a
  *   report-dir scan skips it.
+ * - `malformed-xml`: a document that shows a JUnit testsuite(s) tag but is
+ *   not well-formed XML 1.0, with the first place it fails. No counting rule
+ *   reads it: its refusal names the XML defect, never its counts.
  * - `unrecognized`: neither format, and not foreign XML.
  * - `unreadable`: over the byte budget, or bytes that are not UTF-8.
  */
 export type TestReportRead =
   | Readonly<{ kind: "report"; report: TestReport }>
   | Readonly<{ kind: "ambiguous"; report: VitestReport }>
+  | Readonly<{ kind: "malformed-xml"; defect: XmlWellFormednessDefect }>
   | Readonly<{ kind: "foreign-xml" }>
   | Readonly<{ kind: "unrecognized" }>
   | Readonly<{ kind: "unreadable"; reason: Extract<StructuredReportErrorReason, "resource-limit" | "invalid-utf8"> }>;
+
+/**
+ * The first place an XML document stops being well-formed XML 1.0. `line`
+ * and `column` are 1-based, and a column counts Unicode characters.
+ * - `illegal-character`: a code point outside the XML 1.0 Char production
+ *   (`firstIllegalXmlCharacter`): a C0 control other than TAB, LF and CR, a
+ *   lone surrogate, U+FFFE or U+FFFF. Loom never strips one: the runner must
+ *   not write it.
+ * - `syntax`: the XML grammar refuses the markup (an unclosed tag, a stray
+ *   ampersand, an unbound namespace prefix), worded and placed as saxes
+ *   reports it.
+ */
+export type XmlWellFormednessDefect =
+  | Readonly<{ kind: "illegal-character"; codePoint: number; line: number; column: number }>
+  | Readonly<{ kind: "syntax"; problem: string; line: number; column: number }>;
+
+/** What is wrong with the document, and where: "U+FFFF at line 815, column 9 is not an XML 1.0 character". */
+export const describeXmlWellFormednessDefect = (defect: XmlWellFormednessDefect): string =>
+  match(defect)
+    .with({ kind: "illegal-character" }, ({ codePoint, line, column }) =>
+      `${unicodeNotation(codePoint)} at line ${line}, column ${column} is not an XML 1.0 character`)
+    .with({ kind: "syntax" }, ({ problem, line, column }) => `${problem} at line ${line}, column ${column}`)
+    .exhaustive();
 
 export type StructuredReportErrorReason =
   | "resource-limit"
   | "invalid-utf8"
   | "unrecognized-format"
   | "ambiguous-format"
+  | "malformed-xml"
   | "malformed-counts"
   | "malformed-testcase";
 
@@ -360,7 +389,9 @@ const OVER_BUDGET: TestReportRead = Object.freeze({ kind: "unreadable", reason: 
 const NOT_UTF8: TestReportRead = Object.freeze({ kind: "unreadable", reason: "invalid-utf8" });
 const FOREIGN_XML: TestReportRead = Object.freeze({ kind: "foreign-xml" });
 const UNRECOGNIZED: TestReportRead = Object.freeze({ kind: "unrecognized" });
-/** A document that shows a JUnit testsuite(s) tag but is no usable report: both rules refuse it. */
+const malformedXml = (defect: XmlWellFormednessDefect): TestReportRead => Object.freeze({ kind: "malformed-xml", defect });
+/** A document that shows a JUnit testsuite(s) tag and is well-formed XML (or is JSON), but is no usable
+ *  report (a DTD, over the depth limit, JUnit elements under a foreign root): both counting rules refuse it. */
 const MALFORMED_JUNIT: TestReportRead = Object.freeze({
   kind: "report",
   report: Object.freeze({
@@ -514,19 +545,54 @@ type ReportElement = Readonly<{
  * One XML document, classified once:
  * - `foreign`: well-formed, and no element anywhere has the local name
  *   testsuites, testsuite or testcase — it is not a test report at all.
- * - `malformed`: anything that is not a usable report root and not provably
- *   foreign (invalid XML, a DTD, over budget, too deep, or JUnit elements under
- *   a root that is not testsuite(s)). `recognized` is the format-recognition
- *   fact: a testsuite(s) tag was seen.
+ * - `not-well-formed`: not well-formed XML 1.0, with the first place it fails
+ *   (`XmlWellFormednessDefect`).
+ * - `malformed`: anything else that is not a usable report root and not
+ *   provably foreign (a DTD, over budget, too deep, or JUnit elements under a
+ *   root that is not testsuite(s)).
  * - `report`: a well-formed testsuite(s) root.
+ * `recognized` is the format-recognition fact: a testsuite(s) tag was seen.
  */
 type JunitDocument =
   | Readonly<{ kind: "foreign" }>
+  | Readonly<{ kind: "not-well-formed"; recognized: boolean; defect: XmlWellFormednessDefect }>
   | Readonly<{ kind: "malformed"; recognized: boolean }>
   | Readonly<{ kind: "report"; root: ReportElement }>;
 
 const recognizesJunit = (document: JunitDocument): boolean =>
-  document.kind === "report" || (document.kind === "malformed" && document.recognized);
+  match(document)
+    .with({ kind: "report" }, () => true)
+    .with({ kind: "not-well-formed" }, { kind: "malformed" }, ({ recognized }) => recognized)
+    .with({ kind: "foreign" }, () => false)
+    .exhaustive();
+
+/** Saxes prefixes each error message with its line and column (no `fileName` option is set);
+ *  the defect keeps the position as numbers, so the prose drops it. */
+const saxesProblem = (error: Error): string => error.message.replace(/^\d+:\d+: /u, "").replace(/\.$/u, "");
+
+/** The defect that comes first in the document. An illegal character wins a tie, since saxes
+ *  reports most of them as a syntax error of its own at the same place. */
+function earlierDefect(
+  character: XmlWellFormednessDefect | null,
+  syntax: XmlWellFormednessDefect | null,
+): XmlWellFormednessDefect | null {
+  if (character === null || syntax === null) return character ?? syntax;
+  return syntax.line < character.line || (syntax.line === character.line && syntax.column < character.column)
+    ? syntax
+    : character;
+}
+
+/** The Char production, decided by `firstIllegalXmlCharacter` rather than saxes: saxes misses a lone
+ *  high surrogate, and reads the code unit after it as the pair's second half. */
+function illegalCharacterDefect(content: string): XmlWellFormednessDefect | null {
+  const illegal = firstIllegalXmlCharacter(content);
+  return illegal === null ? null : { kind: "illegal-character", ...illegal };
+}
+
+/** A document no report comes from: not well-formed when a defect was seen (the first in document
+ *  order, `earlierDefect`), else malformed. */
+const unusableDocument = (defect: XmlWellFormednessDefect | null, recognized: boolean): JunitDocument =>
+  defect === null ? { kind: "malformed", recognized } : { kind: "not-well-formed", recognized, defect };
 
 const JUNIT_ELEMENT_NAMES: ReadonlySet<string> = new Set(["testsuites", "testsuite", "testcase"]);
 
@@ -538,13 +604,18 @@ function parseJunitDocument(content: string): JunitDocument {
   if (Buffer.byteLength(content, "utf8") > MAX_STRUCTURED_REPORT_BYTES) return { kind: "malformed", recognized: false };
   const stack: Builder[] = [];
   const roots: Builder[] = [];
-  let invalid = false;
+  const character = illegalCharacterDefect(content);
+  let syntax: XmlWellFormednessDefect | null = null;
+  let doctype = false;
   let recognized = false;
   let junitShaped = false;
   let depthExceeded = false;
   const parser = new SaxesParser({ xmlns: true });
-  parser.on("error", () => { invalid = true; });
-  parser.on("doctype", () => { invalid = true; });
+  // Only the first error is the defect: saxes keeps going, and later errors may only echo it.
+  parser.on("error", (error) => {
+    syntax ??= { kind: "syntax", problem: saxesProblem(error), line: parser.line, column: parser.column };
+  });
+  parser.on("doctype", () => { doctype = true; });
   parser.on("opentag", (tag) => {
     if (tag.name === "testsuites" || tag.name === "testsuite") recognized = true;
     // By local name, so a namespaced or nested JUnit element still refuses
@@ -570,11 +641,12 @@ function parseJunitDocument(content: string): JunitDocument {
   // after the depth limit. No recursive report traversal sees an over-depth tree.
   for (let offset = 0; offset < content.length; offset += 4096) {
     parser.write(content.slice(offset, offset + 4096));
-    if (depthExceeded) return { kind: "malformed", recognized };
+    if (depthExceeded) return unusableDocument(earlierDefect(character, syntax), recognized);
   }
   parser.close();
+  const defect = earlierDefect(character, syntax);
   const root = roots[0];
-  if (invalid || roots.length !== 1 || root === undefined) return { kind: "malformed", recognized };
+  if (defect !== null || doctype || roots.length !== 1 || root === undefined) return unusableDocument(defect, recognized);
   if (root.name === "testsuite" || root.name === "testsuites") return { kind: "report", root };
   return junitShaped ? { kind: "malformed", recognized } : { kind: "foreign" };
 }
@@ -700,6 +772,15 @@ function parseNodeJunitSummary(root: ReportElement): ReportCounts | null {
 const isNodeJunitReport = (root: ReportElement): boolean =>
   root.comments.some((comment) => /^\s*(tests|pass|fail|cancelled|skipped|todo)\b/u.test(comment));
 
+/** One classified XML document as a report read: a document that never showed a testsuite(s) tag is unrecognized. */
+const readJunitDocument = (document: JunitDocument): TestReportRead =>
+  match(document)
+    .with({ kind: "foreign" }, () => FOREIGN_XML)
+    .with({ kind: "not-well-formed" }, ({ recognized, defect }) => recognized ? malformedXml(defect) : UNRECOGNIZED)
+    .with({ kind: "malformed" }, ({ recognized }) => recognized ? MALFORMED_JUNIT : UNRECOGNIZED)
+    .with({ kind: "report" }, ({ root }) => readJunitRoot(root))
+    .exhaustive();
+
 /**
  * A JUnit document under both counting rules. Declared: traditional suite
  * accounting (summary-only reports included), with per-file results from the
@@ -707,10 +788,7 @@ const isNodeJunitReport = (root: ReportElement): boolean =>
  * Executed: the Node summary when the root carries one, else the traditional
  * counts less the skipped cases.
  */
-function readJunitDocument(document: JunitDocument): TestReportRead {
-  if (document.kind === "foreign") return FOREIGN_XML;
-  if (document.kind === "malformed") return document.recognized ? MALFORMED_JUNIT : UNRECOGNIZED;
-  const { root } = document;
+function readJunitRoot(root: ReportElement): TestReportRead {
   const traditional = parseTraditionalJunit(root);
   const projected = testcaseElements(root).map(projectTestcase);
   const testcases = Object.freeze(projected.filter((testcase): testcase is ReportTestcase => testcase !== null));
@@ -943,6 +1021,8 @@ export function reportCounts(read: TestReportRead): StructuredReportParseResult 
       reportFailure("unrecognized-format", "structured test report is neither Vitest JSON nor JUnit XML"))
     .with({ kind: "ambiguous" }, () =>
       reportFailure("ambiguous-format", "structured test report matches more than one supported format"))
+    .with({ kind: "malformed-xml" }, ({ defect }) =>
+      reportFailure("malformed-xml", `structured test report is not well-formed XML: ${describeXmlWellFormednessDefect(defect)}`))
     .with({ kind: "report" }, ({ report }): StructuredReportParseResult => report.executed === null
       ? reportFailure("malformed-counts", "structured test report has missing, inconsistent, or unsafe counts")
       : Object.freeze({ ok: true, value: report.executed }))
@@ -969,6 +1049,7 @@ export function executedTestCount(summary: TestReportSummary): number {
  * - `unreadable`: over the byte budget, or not UTF-8;
  * - `unrecognized`: neither Vitest JSON nor JUnit XML (foreign XML included);
  * - `other-format`: a report of the other structured format;
+ * - `malformed-xml`: a JUnit document that is not well-formed XML, and where;
  * - `malformed-counts`: the declared-count rule refuses it (missing,
  *   inconsistent or unsafe counts, per-file results that disagree with them
  *   (INV-8), or a JUnit document it cannot read);
@@ -979,6 +1060,7 @@ export type TestRunSummaryRefusal =
   | Readonly<{ kind: "unreadable"; reason: Extract<StructuredReportErrorReason, "resource-limit" | "invalid-utf8"> }>
   | Readonly<{ kind: "unrecognized" }>
   | Readonly<{ kind: "other-format"; expected: StructuredReportFormat; found: StructuredReportFormat }>
+  | Readonly<{ kind: "malformed-xml"; defect: XmlWellFormednessDefect }>
   | Readonly<{ kind: "malformed-counts" }>
   | Readonly<{ kind: "executed-count-disagreement"; declared: number; executed: number }>;
 
@@ -1006,6 +1088,7 @@ export function readTestRunSummary(read: TestReportRead, format: StructuredRepor
   return match(read)
     .with({ kind: "unreadable" }, ({ reason }) => summaryRefusal({ kind: "unreadable", reason }))
     .with({ kind: "foreign-xml" }, { kind: "unrecognized" }, () => summaryRefusal({ kind: "unrecognized" }))
+    .with({ kind: "malformed-xml" }, ({ defect }) => summaryRefusal({ kind: "malformed-xml", defect }))
     .with({ kind: "report" }, { kind: "ambiguous" }, ({ report }) => heldSummary(report, format))
     .exhaustive();
 }
@@ -1039,6 +1122,7 @@ export const describeTestRunSummaryRefusal = (refusal: TestRunSummaryRefusal): s
     .with({ kind: "unreadable", reason: "invalid-utf8" }, () => "is not valid UTF-8")
     .with({ kind: "unrecognized" }, () => "is neither Vitest JSON nor JUnit XML")
     .with({ kind: "other-format" }, ({ expected, found }) => `is ${found}, not the ${expected} report it must be`)
+    .with({ kind: "malformed-xml" }, ({ defect }) => `is not well-formed XML: ${describeXmlWellFormednessDefect(defect)}`)
     .with({ kind: "malformed-counts" }, () =>
       "has missing, inconsistent or unsafe counts, or per-file results that disagree with them")
     .with({ kind: "executed-count-disagreement" }, ({ declared, executed }) =>
