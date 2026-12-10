@@ -47,6 +47,7 @@
 
 import { resolve, join, extname, dirname, relative, sep } from "node:path";
 import { statSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 // The engine is loaded at runtime from THIS script's own loom installation, and
 // typed from the same modules: a type-only import erases at runtime, so the
 // shapes the script consumes (the baseline owner, the lint result) are the
@@ -70,7 +71,9 @@ import type * as BoundaryRule from "../engine/src/linter/programmatic/no-cross-b
 // Resolve loom installation
 // ---------------------------------------------------------------------------
 
-const SCRIPT_DIR = dirname(new URL(import.meta.url).pathname);
+// fileURLToPath, not URL#pathname: on Windows the pathname is "/D:/…", which
+// resolve() re-roots under the current drive and doubles the drive letter.
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const LOOM_ROOT = resolve(SCRIPT_DIR, "..");
 const DEFAULT_RULES_DIR = join(LOOM_ROOT, "lint-rules");
 

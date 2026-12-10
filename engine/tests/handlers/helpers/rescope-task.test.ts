@@ -201,3 +201,67 @@ describe("rescope-task --delete-file (loom#340, ADR-0134)", () => {
     expect(stdout.join("")).toContain("T1 re-scoped: declared deleted src/t1-legacy.test.ts.");
   });
 });
+
+describe("rescope-task keeps a Declared Deletion's references in scope (loom#365, ADR-0143)", () => {
+  /** T1 holds src/legacy.ts and its importer src/user.ts; `files` are written to the repository too. */
+  function installRepository(files: Readonly<Record<string, string>> = {}, t1: Task = pendingTask("T1", ["src/t1.ts", "src/t1.test.ts", "src/legacy.ts", "src/user.ts"])): string {
+    const root = canonicalTempDir("loom-rescope-task-");
+    for (const [path, text] of Object.entries({ "src/legacy.ts": "export const legacy = 1;\n", "src/user.ts": "import { legacy } from \"./legacy.js\";\n", ...files })) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return installState(t1, root);
+  }
+
+  const REFUSAL = "Task T1 deletes 'src/legacy.ts', but src/user.ts references it and is in no file_list of T1 or a pending Task it " +
+    "depends on, and deleted by no Task of Wave 1 or earlier: the Task would leave that file broken outside its scope. Add " +
+    "each to T1's file_list (or to a pending Task T1 depends on), or, when it goes too, declare it deleted in the deleted_files of a " +
+    "Task of Wave 1 or earlier that lists it";
+
+  it("refuses --delete-file whose kept importer leaves scope with --remove-file, without writing", async () => {
+    const statePath = installRepository();
+    const before = readFileSync(statePath, "utf8");
+    expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
+      "--task", "T1", "--delete-file", "src/legacy.ts", "--remove-file", "src/user.ts", "--reason", "retire the legacy module",
+    ])).toEqual({
+      kind: "error",
+      message: `rescope-task refused without changing state: the edit would leave a Removal's references out of scope: ${REFUSAL}`,
+    });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("refuses --remove-file of the importer of a file the Task already deletes", async () => {
+    const statePath = installRepository({}, pendingTask("T1", ["src/t1.ts", "src/t1.test.ts", "src/legacy.ts", "src/user.ts"], { deleted_files: ["src/legacy.ts"] }));
+    const before = readFileSync(statePath, "utf8");
+    expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
+      "--task", "T1", "--remove-file", "src/user.ts", "--reason", "the importer is someone else's",
+    ])).toEqual({
+      kind: "error",
+      message: `rescope-task refused without changing state: the edit would leave a Removal's references out of scope: ${REFUSAL}`,
+    });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("commits --delete-file once the importer is in scope, and a deletion set that travels together", async () => {
+    const statePath = installRepository();
+    expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
+      "--task", "T1", "--delete-file", "src/legacy.ts", "--reason", "retire the legacy module",
+    ])).toEqual({ kind: "allow" });
+    expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
+      "--task", "T1", "--delete-file", "src/user.ts", "--reason", "its only importer goes too",
+    ])).toEqual({ kind: "allow" });
+    expect(written(statePath).tasks.find(({ id }) => id === "T1")?.deleted_files).toEqual(["src/legacy.ts", "src/user.ts"]);
+  });
+
+  it("adds a file without reading the repository, even to a graph that already leaves a reference out of scope", async () => {
+    // A file the read would refuse proves --add-file never reads.
+    const statePath = installRepository(
+      { "src/generated.ts": "x".repeat(4 * 1024 * 1024 + 1) },
+      pendingTask("T1", ["src/t1.ts", "src/t1.test.ts", "src/legacy.ts"], { deleted_files: ["src/legacy.ts"] }),
+    );
+    expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
+      "--task", "T1", "--add-file", "src/t1.helper.ts", "--reason", "T1 needs a helper",
+    ])).toEqual({ kind: "allow" });
+    expect(written(statePath).tasks.find(({ id }) => id === "T1")?.file_list).toContain("src/t1.helper.ts");
+  });
+});

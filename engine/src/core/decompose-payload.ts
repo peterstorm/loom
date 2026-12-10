@@ -41,7 +41,7 @@ import { answerRoleErrors, parsePlanObligationRefs, type PlanObligationRef } fro
 import { parsePinningWaivers, type PinningWaiver } from "./pinning-tests";
 import { isRecord } from "./plain-record";
 import { DOC_SUFFIXES, reviewedFileClass } from "./review-change";
-import { parseSymbolRemovals, type SymbolRemoval } from "./symbol-removals";
+import { parseRemovedSymbols, type NamedRemoval } from "./removals";
 import type { AuthoredTask } from "./task-graph-population";
 import { parseTaskId } from "./task-id";
 import {
@@ -120,7 +120,7 @@ export type DecomposeEnvelope = Readonly<Record<string, unknown>> & Readonly<{ t
  * One admitted decompose Task: the authored Task population installs, with
  * every field answered (its Declared Deletions included, `[]` for none), plus
  * the decompose-time answers population checks but does not persist (judged
- * paths, plan obligations, pinning waivers, symbol removals).
+ * paths, plan obligations, pinning waivers, removed symbols).
  */
 export type DecomposeTask = AuthoredTask & Readonly<{
   deleted_files: readonly string[];
@@ -131,7 +131,7 @@ export type DecomposeTask = AuthoredTask & Readonly<{
   judged_paths: readonly string[];
   plan_obligations: readonly PlanObligationRef[];
   pinning_waivers: readonly PinningWaiver[];
-  removed_symbols: readonly SymbolRemoval[];
+  removed_symbols: readonly NamedRemoval[];
 }>;
 
 /** The typed decompose input: what TaskGraph Population reads of an admitted payload. */
@@ -370,7 +370,7 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
     judged_paths: parseJudgedPaths(raw.judged_paths, taskId),
     plan_obligations: planObligations,
     pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, fileList.ok ? fileList.value : [], context.testFileSuffixes),
-    removed_symbols: parseSymbolRemovals(raw.removed_symbols, label, fileList.ok ? fileList.value : []),
+    removed_symbols: parseRemovedSymbols(raw.removed_symbols, label, fileList.ok ? fileList.value : []),
     deleted_files: parseDeletedFiles(raw.deleted_files, label, fileList.ok ? fileList.value : []),
   }, { before: unknownFields, after: [...roleErrors, ...classErrors] });
   if (!fields.ok) return fields;
