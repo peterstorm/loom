@@ -3,7 +3,7 @@
 ## Status
 Accepted (2026-12-10). Closes loom#365 (its root fix 1; root fix 2 is declined below). Amends
 [ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md): its rule now judges every kind of Removal,
-and a file another Task deletes is in scope. Amends
+and a file a Task of the same Wave or an earlier one deletes is in scope. Amends
 [ADR-0134](ADR-0134-a-task-declares-the-files-it-deletes.md): a Declared Deletion's references are judged at
 admission and at every plan edit that can orphan one.
 
@@ -59,10 +59,17 @@ by hand, after every Task has settled.
   file, is in scope. Scope is:
   - the Task's `file_list`;
   - the `file_list` of every Task it depends on, directly or transitively;
-  - any file a Task of the roster declares deleted, since a file that leaves the repository cannot be left broken.
+  - any file a Task of the Task's own Wave or an earlier one declares deleted, since a file that leaves the
+    repository by then cannot be left broken. A same-Wave deletion integrates at that Wave's gate, and an earlier
+    Wave's is gone before the Task runs. A later Wave's deletion answers nothing: T4 in Wave 4 deletes a.ts, b.ts
+    imports it, and T9 in Wave 9 deletes b.ts, so b.ts stays broken through Waves 4 to 8, the class loom#365 is
+    about. The deletions of the Task and of the Tasks it depends on are already in scope through their file lists.
     This also holds for a symbol's callers, which widens ADR-0133.
 
-  A file referenced only by other deleted files therefore needs nothing: a deletion set travels together.
+  A file referenced only by files deleted no later than its own deletion therefore needs nothing: a deletion set
+  travels together. `RemovalTaskView` carries each Task's Wave wherever a roster is judged: Decompose Admission, and
+  every plan edit's stored roster (`rescope-task`, `withdraw-task`, `add-task`), so one scope definition serves
+  symbols, literals and files alike. A refusal names the holder's Wave.
 - **What references a Removal:**
   - a symbol: a file of the defining file's Reference Family that spells it as a whole identifier (ADR-0133);
   - a literal: a file of that family that spells its text between single, double or backtick quotes;
@@ -71,26 +78,52 @@ by hand, after every Task has settled.
   Test rule already used (renamed from test-reference.ts, its matcher shared rather than copied). A file
   references a target when:
   - **Path spelled, any text file.** It spells the target's repository path, or its path relative to the file's
-    own directory, as a whole path (never inside a longer one). A file below the target's directory may also quote
-    its basename. This catches a README, an ADR, a `tsconfig.json`, a biome.json or a `.gitignore` that names the
-    file.
+    own directory, as a whole path (never inside a longer one). This catches a README, an ADR, a `tsconfig.json`, a
+    biome.json or a `.gitignore` that names the file.
+  - **Quoted basename, the one heuristic.** A file below the target's directory quotes its basename
+    (`join(__dirname, "..", "verify.sh")`). A sibling naming a file by its basename is a real reference pattern, so
+    it stays; it is the only match not resolved to one file, and two same-named files of one directory tree both
+    match it.
   - **TS/JS import.** A relative `from` (type-only imports and re-exports included), `import()`, `require()`,
-    bare `import` or `vi.mock`/`jest.mock` specifier resolves, as TypeScript maps it, to the target: with or without
-    its extension, a `.js` specifier naming the `.ts` source, and a directory naming its `index` file. An `@/` or
-    `~/` alias matches the path it ends, and a `baseUrl` path the path it spells. A package specifier never names a
-    repository file.
+    bare `import` or `vi.mock`/`jest.mock` specifier resolves to the target and to no other file (below).
   - **JVM.** The class's fully qualified name (an import or a qualified use), a wildcard or Scala selector import of
     its package, or its simple name in a file of the same package. The class is the one a `.java`, `.kt`, `.scala`
     or `.groovy` file under a java/, kotlin/, scala/ or groovy/ source root names.
   - **Rust.** A `::` path ending in the file's module path under `src/`, or `mod <name>;` beside it.
 
-  The detector over-approximates in two documented ways: `./config` references both config.ts and
-  config/index.ts, and a quoted basename in a file below the target's directory counts. Neither leaves a kept file
-  broken, and the remedy is the same: hold the file, or delete it too. It does not resolve `tsconfig` `paths`
-  aliases other than `@/` and `~/`, a JVM file outside a language-named source root or whose package its directories
-  do not spell, a Kotlin or Scala top-level declaration other than the one the file's stem names, a directory or
-  glob that covers the file without spelling it, or any other language's module system. Those references are
-  missed, as every reference was before this ADR; none needs a waiver.
+- **An import resolves to at most one file, against the corpus.** A file removal has no waiver, so a false match
+  would force a Task to list a file it never changes, which is loom#366's declared-artifact-not-changed trap. So
+  every specifier resolves the way TypeScript would, against the repository files the rule already holds (the
+  `ReferenceCorpus`: the texts the Removal read, or the pinning scan's listing), to one file or none:
+  - **Relative.** Against the importing file's directory, the first of: the path itself; its extensions, where a
+    `.js`, `.jsx`, `.mjs` or `.cjs` specifier names its `.ts`/`.tsx`, `.tsx`, `.mts` or `.cts` source before the
+    file it spells, as TypeScript does; then the directory's `index` file. `./config` names config.ts when it
+    exists and config/index.ts only when it does not. This is the resolver sibling coverage already walked with
+    (ADR-0035), extracted to `specifier-resolution.ts` so both rules share it; it is not a second one.
+  - **Mapped.** A non-relative specifier resolves through the nearest `tsconfig.json` or `jsconfig.json`
+    (`moduleMappingOf`, the `extends` walk `pathAliasesOf` already did): its best `paths` alias, then its `baseUrl`,
+    when the config chain reads cleanly from the corpus and the mapping covers the specifier (a matching pattern or
+    a `baseUrl`). The corpus reads its configs as text (`tsconfig*.json`, `jsconfig*.json`), parsed by the one JSONC
+    adapter (`core/jsonc-text.ts`), so the resolver stays pure.
+  - **Unmapped.** An `@/` or `~/` alias, or a bare specifier with a `/` that is no scoped package (src/core/plan),
+    which no clean mapping covers, names the one file its suffix names below some directory, and only when exactly
+    one directory resolves it. When two do (`@/config` with src/config.ts and lib/config.ts), it names none: no
+    match is better than a guess no waiver could answer.
+  - **External.** Any other specifier is a package and never names a repository file.
+
+  I chose this over only the suffix rule: the corpus already carries the configs' text, the resolver and the
+  `extends` walk already existed, and a mapped alias then names exactly what TypeScript compiles. It does not
+  resolve a config chain through a file the corpus does not hold (a package base such as `@tsconfig/strictest`
+  under node_modules, or an `extends` target with another name), which falls back to the suffix rule. It also does
+  not resolve rootDirs, moduleSuffixes, a package.json's `exports`, `imports` or `main`, an alias to a binary
+  file (only its spelled path reaches one), a JVM file outside a language-named source root or whose package its
+  directories do not spell, a Kotlin or Scala top-level declaration other than the one the file's stem names, a
+  directory or glob that covers the file without spelling it, or any other language's module system. Those
+  references are missed, as every reference was before this ADR; none needs a waiver.
+- **The Pinning Test rule shares the precision.** Its scan now reads the repository's module configs and resolves
+  against its listing, so a test importing `./config` pins config.ts and no longer config/index.ts as well, and an
+  `@/` import pins only what the mapping or a unique suffix names. A config it cannot read fails the scan closed,
+  as an unreadable test does.
 - **A literal removal is a string-literal member that is not an identifier** (`"output-read"`, `"a.b"`). Its text
   is trimmed, on one line, and has no quote or backslash. A member that is an identifier (`"pending"`) is refused at
   parse, naming `{"symbol": …}` as the declaration: a TypeScript use may spell it unquoted (`Kind.pending`, an enum
@@ -113,9 +146,9 @@ by hand, after every Task has settled.
   every orphan, and says what answers it:
 
   > Task T8 deletes 'src/core/a.ts', but src/infra/b.ts references it and is in no file_list of T8 or a Task it
-  > depends on, and declared deleted by no Task: the Task would leave that file broken outside its scope. Add each to
-  > T8's file_list (or to a Task T8 depends on), or, when it goes too, declare it deleted in the deleted_files of a
-  > Task that lists it
+  > depends on, and deleted by no Task of Wave 4 or earlier: the Task would leave that file broken outside its scope.
+  > Add each to T8's file_list (or to a Task T8 depends on), or, when it goes too, declare it deleted in the
+  > deleted_files of a Task of Wave 4 or earlier that lists it
 
   Symbol refusals render exactly as ADR-0133's did.
 - **The rule runs wherever a graph is admitted or its scope can shrink:**
@@ -132,7 +165,9 @@ by hand, after every Task has settled.
   ADR-0133), before and after the edit, and refuses a reference out of scope after that was not before. A graph
   populated before this ADR still loads, and an edit is never refused for a reference the graph already left out:
   the rule applies at admission and at edits, never retroactively. An edit that exposes no Removal (none new to its
-  Task, none judged in a scope that lost a path) reads nothing at all. The read happens outside the State File lock,
+  Task, none judged in a scope that lost a path) reads nothing at all. A scope loses a path when a path leaves a
+  file list, a Task leaves the roster, or a deleting Task's Wave moves after the holder's; no command moves a stored
+  Task's Wave today, and the pure rule refuses such an edit should one arrive. The read happens outside the State File lock,
   from a preview of the edit. Under the lock the edit is decided again, and if the locked edit owes a read the
   preview's read does not cover, it is refused as stale, asking for a retry; it is never judged on files nobody
   read.
@@ -152,11 +187,12 @@ unless T8's file is in T11's scope. Revisit once loom#248 isolates each Task's a
   document, with the two remedies. It no longer costs a repair Task, an operator `tsc` and reopened Tasks at the gate.
 - The decompose agent must find what references each file it deletes, and hold it or delete it too (template rule
   16), as it already finds a removed symbol's callers. Admission checks the search; it does not replace it.
-- A roster that deletes a file reads every text file of the repository once per admission. Each file's import
-  specifiers are extracted once and reused for every deleted file.
+- A roster that deletes a file reads every text file of the repository once per admission. Each file's imports
+  are resolved once, and each directory's module mapping is read once, then reused for every deleted file.
 - An operator's `rescope-task --remove-file` of a deleted file's importer, or `withdraw-task` of the Task that held
   it, is refused with the same text. Adding files, Tasks or dependencies never reads the repository.
-- A symbol's caller that another Task deletes is now in scope. A roster ADR-0133 refused for that reason is admitted.
+- A symbol's caller that a Task of the remover's Wave or an earlier one deletes is now in scope. A roster ADR-0133
+  refused for that reason is admitted.
 - An Orchestration Record no longer counts as a reference for a symbol either: a spec under `.claude/specs` that
   spells a removed TypeScript name no longer has to be held.
 - Removals the agent does not declare are still not checked, and a file reference the detector does not resolve

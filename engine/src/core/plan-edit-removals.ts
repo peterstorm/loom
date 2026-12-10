@@ -16,7 +16,10 @@
  *   it.
  * - **An edit that cannot introduce a problem reads nothing.** Every removal
  *   it leaves was already declared by the same Task, judged in a scope that
- *   only grew: `add-task`, `rescope-task --add-file`, a new dependency.
+ *   only grew: `add-task`, `rescope-task --add-file`, a new dependency. A
+ *   scope shrinks when a path leaves a `file_list`, a Task leaves the roster,
+ *   or a deleting Task's Wave moves after a holder's (`judgedRemovals`), and
+ *   each is judged.
  *
  * A stored Task's only removals are its Declared Deletions: `removed_symbols`
  * is a decompose-time answer that population does not store (ADR-0133).
@@ -54,6 +57,7 @@ export type PlanEditRemovalRefusal = Readonly<{
 const storedRoster = (graph: TaskGraph): readonly RemovalTaskView[] =>
   graph.tasks.map((task) => ({
     id: task.id,
+    wave: task.wave,
     dependsOn: task.depends_on,
     fileList: task.file_list ?? [],
     removals: fileRemovals(declaredDeletions(task)),

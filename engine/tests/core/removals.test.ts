@@ -25,8 +25,8 @@ const literal = (text: string, path: string, waivers: readonly ReferenceWaiver[]
   ({ kind: "literal", literal: text, path, waivers });
 const deletion = (path: string): Removal => ({ kind: "file", path });
 
-const task = (id: string, fileList: readonly string[], removals: readonly Removal[] = [], dependsOn: readonly string[] = []): RemovalTaskView =>
-  ({ id, dependsOn, fileList, removals });
+const task = (id: string, fileList: readonly string[], removals: readonly Removal[] = [], dependsOn: readonly string[] = [], wave = 1): RemovalTaskView =>
+  ({ id, wave, dependsOn, fileList, removals });
 
 /** Every text file read, as a roster with a Declared Deletion owes. */
 const read = (texts: ReadonlyMap<string, string>): RemovalSources => ({ scope: { kind: "every-text-file" }, texts });
@@ -146,8 +146,8 @@ describe("removalProblems — symbols", () => {
     const helper = removal("hysteresis", "src/catalogue/hysteresis.ts");
     const problems = removalProblems([task("T39", ["src/catalogue/ids.ts", "src/catalogue/hysteresis.ts"], [ids, helper])], CATALOGUE);
     expect(problems).toEqual([
-      { kind: "references-out-of-scope", taskId: "T39", removal: ids, references: ["src/alerts/feed.ts"] },
-      { kind: "references-out-of-scope", taskId: "T39", removal: helper, references: ["src/alerts/router.test.ts", "src/alerts/router.ts"] },
+      { kind: "references-out-of-scope", taskId: "T39", wave: 1, removal: ids, references: ["src/alerts/feed.ts"] },
+      { kind: "references-out-of-scope", taskId: "T39", wave: 1, removal: helper, references: ["src/alerts/router.test.ts", "src/alerts/router.ts"] },
     ]);
     expect(renderRemovalProblem(problems[1]!)).toBe(
       "Task T39 removes 'hysteresis' from 'src/catalogue/hysteresis.ts', but src/alerts/router.test.ts, src/alerts/router.ts " +
@@ -261,7 +261,7 @@ describe("removalProblems — string-literal members (loom#365)", () => {
       task("T8", ["src/orchestration/backend-fallback.ts"]),
       task("T11", ["src/core/agent-failure.ts"], [member]),
     ], FAILURES);
-    expect(problems).toEqual([{ kind: "references-out-of-scope", taskId: "T11", removal: member, references: ["src/orchestration/backend-fallback.ts"] }]);
+    expect(problems).toEqual([{ kind: "references-out-of-scope", taskId: "T11", wave: 1, removal: member, references: ["src/orchestration/backend-fallback.ts"] }]);
     expect(renderRemovalProblem(problems[0]!)).toBe(
       "Task T11 removes the string literal \"output-read\" from 'src/core/agent-failure.ts', but src/orchestration/backend-fallback.ts " +
         "spells it and is in no file_list of T11 or a Task it depends on: the Task would leave that caller broken outside its scope. " +
@@ -297,19 +297,20 @@ const STRIP = read(new Map([
 describe("removalProblems — Declared Deletions (loom#365)", () => {
   it("refuses a deletion whose kept importer no Task owns: the reclaw shape", () => {
     const problems = removalProblems([
-      task("T8", ["src/core/a.ts", "src/core/a.test.ts", "docs/architecture.md"], fileRemovals(["src/core/a.ts", "src/core/a.test.ts"])),
+      task("T8", ["src/core/a.ts", "src/core/a.test.ts", "docs/architecture.md"], fileRemovals(["src/core/a.ts", "src/core/a.test.ts"]), [], 4),
     ], STRIP);
-    expect(problems).toEqual([{ kind: "references-out-of-scope", taskId: "T8", removal: deletion("src/core/a.ts"), references: ["src/infra/b.ts"] }]);
+    expect(problems).toEqual([{ kind: "references-out-of-scope", taskId: "T8", wave: 4, removal: deletion("src/core/a.ts"), references: ["src/infra/b.ts"] }]);
     expect(renderRemovalProblem(problems[0]!)).toBe(
       "Task T8 deletes 'src/core/a.ts', but src/infra/b.ts references it and is in no file_list of T8 or a Task it depends on, " +
-        "and declared deleted by no Task: the Task would leave that file broken outside its scope. Add each to T8's file_list " +
-        "(or to a Task T8 depends on), or, when it goes too, declare it deleted in the deleted_files of a Task that lists it",
+        "and deleted by no Task of Wave 4 or earlier: the Task would leave that file broken outside its scope. Add each to T8's " +
+        "file_list (or to a Task T8 depends on), or, when it goes too, declare it deleted in the deleted_files of a Task of " +
+        "Wave 4 or earlier that lists it",
     );
   });
 
   it("catches a document that names the deleted path", () => {
     expect(removalProblems([task("T8", ["src/core/a.ts", "src/core/a.test.ts", "src/infra/b.ts"], fileRemovals(["src/core/a.ts", "src/core/a.test.ts"]))], STRIP))
-      .toEqual([{ kind: "references-out-of-scope", taskId: "T8", removal: deletion("src/core/a.ts"), references: ["docs/architecture.md"] }]);
+      .toEqual([{ kind: "references-out-of-scope", taskId: "T8", wave: 1, removal: deletion("src/core/a.ts"), references: ["docs/architecture.md"] }]);
   });
 
   it("admits a deletion set that travels together, and a referencer held by a dependency", () => {
@@ -323,7 +324,19 @@ describe("removalProblems — Declared Deletions (loom#365)", () => {
     ], STRIP)).toEqual([]);
   });
 
-  it("counts a referencer another Task deletes as in scope, whatever their order", () => {
+  it("never counts a referencer a later Wave deletes: it stays broken through every Wave between (T4/T9)", () => {
+    const deletingA = (wave: number) =>
+      task("T4", ["src/core/a.ts", "src/core/a.test.ts", "docs/architecture.md"], fileRemovals(["src/core/a.ts", "src/core/a.test.ts"]), [], wave);
+    const deletingB = (wave: number) => task("T9", ["src/infra/b.ts", "src/infra/c.ts"], fileRemovals(["src/infra/b.ts", "src/infra/c.ts"]), [], wave);
+    expect(removalProblems([deletingA(4), deletingB(9)], STRIP)).toEqual([
+      { kind: "references-out-of-scope", taskId: "T4", wave: 4, removal: deletion("src/core/a.ts"), references: ["src/infra/b.ts"] },
+    ]);
+    // The same Wave integrates both at its gate; an earlier Wave's deletion is gone before T4 runs.
+    expect(removalProblems([deletingA(4), deletingB(4)], STRIP)).toEqual([]);
+    expect(removalProblems([deletingA(9), deletingB(4)], STRIP)).toEqual([]);
+  });
+
+  it("counts a referencer another Task of the Wave deletes as in scope, whatever their roster order", () => {
     expect(removalProblems([
       task("T8", ["src/core/a.ts", "src/core/a.test.ts", "docs/architecture.md"], fileRemovals(["src/core/a.ts", "src/core/a.test.ts"])),
       task("T9", ["src/infra/b.ts", "src/infra/c.ts"], fileRemovals(["src/infra/b.ts", "src/infra/c.ts"])),
@@ -391,7 +404,7 @@ describe("removalProblems — properties", () => {
       const problems = removalProblems([task("T1", ["src/defining.ts"], removing(name))], sources);
       expect(problems).toEqual(callerPaths.length === 0
         ? []
-        : [{ kind: "references-out-of-scope", taskId: "T1", removal: removal(name, "src/defining.ts"), references: callerPaths }]);
+        : [{ kind: "references-out-of-scope", taskId: "T1", wave: 1, removal: removal(name, "src/defining.ts"), references: callerPaths }]);
     }));
   });
 
@@ -480,7 +493,21 @@ describe("removalProblems — properties", () => {
     fc.assert(fc.property(deletionScenario, fc.nat(), ({ placed, sources }, pick) => {
       const dropped = placed[pick % placed.length]!.path;
       expect(removalProblems(rosterFor(placed, dropped), sources)).toEqual([
-        { kind: "references-out-of-scope", taskId: "T3", removal: deletion("src/core/gone.ts"), references: [dropped] },
+        { kind: "references-out-of-scope", taskId: "T3", wave: 1, removal: deletion("src/core/gone.ts"), references: [dropped] },
+      ]);
+    }));
+  });
+
+  it("answers a reference with a deletion of the holder's Wave or an earlier one, and never with a later Wave's", () => {
+    const wave = fc.integer({ min: 1, max: 9 });
+    fc.assert(fc.property(deletionScenario, wave, fc.array(wave, { minLength: 6, maxLength: 6 }), ({ placed, sources }, holderWave, waves) => {
+      // Each referencer is deleted by a Task of its own, which the holder does not depend on, in a Wave of its own.
+      const deleters = placed.map(({ path }, index) => task(`D${index}`, [path], fileRemovals([path]), [], waves[index]!));
+      const holder = task("H", ["src/core/gone.ts"], fileRemovals(["src/core/gone.ts"]), [], holderWave);
+      const later = placed.filter((_, index) => waves[index]! > holderWave).map(({ path }) => path).sort();
+      const [first, ...rest] = later;
+      expect(removalProblems([...deleters, holder], sources)).toEqual(first === undefined ? [] : [
+        { kind: "references-out-of-scope", taskId: "H", wave: holderWave, removal: deletion("src/core/gone.ts"), references: [first, ...rest] },
       ]);
     }));
   });

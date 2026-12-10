@@ -289,6 +289,12 @@
           ],
           "reason": "the reviewer codec tokenizes JSONC with the audited jsonc-parser rather than a second tokenizer"
         },
+        "engine/src/core/jsonc-text.ts": {
+          "allow": [
+            "jsonc-parser"
+          ],
+          "reason": "the one ParseJsonc adapter: a tsconfig or jsconfig text as a value through the audited jsonc-parser, shared by owner verification (ADR-0035) and the File Reference rule (ADR-0143)"
+        },
         "engine/src/core/panel-contract.ts": {
           "allow": [
             "zod/v4"
@@ -403,15 +409,7 @@
         "engine/src/linter/",
         "engine/src/handlers/",
         "engine/src/parsers/"
-      ],
-      "perFileExactAllow": {
-        "engine/src/orchestration/owner-verification-runner.ts": {
-          "allow": [
-            "jsonc-parser"
-          ],
-          "reason": "G5b AD-8: reads the matrix test's tsconfig paths (JSONC) with the audited jsonc-parser"
-        }
-      }
+      ]
     },
     {
       "module": "engine/src/handlers/",

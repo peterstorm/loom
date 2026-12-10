@@ -57,6 +57,34 @@ describe("scanPinningTests", () => {
     });
   });
 
+  it.each([true, false])("pins only the one file an import resolves to, through the repository's tsconfig (loom#365, git: %s)", (git) => {
+    const root = tree({
+      "tsconfig.json": "{ // aliases\n  \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
+      "src/config.ts": "export const config = {};\n",
+      "src/config/index.ts": "export const nested = {};\n",
+      "lib/flag.ts": "export const flag = 1;\n",
+      "src/flag.ts": "export const flag = 2;\n",
+      "src/config.test.ts": "import { config } from \"./config\";\nimport { flag } from \"@/flag\";\n",
+    }, git);
+
+    const scan = scanPinningTests(root, ["src/config.ts", "src/config/index.ts", "src/flag.ts", "lib/flag.ts"], DEFAULT_TEST_FILE_SUFFIXES);
+
+    expect(scan.ok && Object.fromEntries(scan.value.pinningTests)).toEqual({
+      "src/config.ts": ["src/config.test.ts"],
+      "src/config/index.ts": [],
+      "src/flag.ts": ["src/config.test.ts"],
+      "lib/flag.ts": [],
+    });
+  });
+
+  it.skipIf(process.getuid?.() === 0)("refuses a module config it cannot read, never resolving imports without it", () => {
+    const root = tree({ ...FILES, "tsconfig.json": "{}\n" }, true);
+    chmodSync(join(root, "tsconfig.json"), 0o000);
+    const scan = scanPinningTests(root, ["scripts/verify.sh"], DEFAULT_TEST_FILE_SUFFIXES);
+    chmodSync(join(root, "tsconfig.json"), 0o600);
+    expect(scan).toMatchObject({ ok: false, error: expect.stringContaining("cannot read module config tsconfig.json") });
+  });
+
   it("observes nothing and reads nothing when no file is declared", () => {
     expect(scanPinningTests("/nonexistent-root", [], DEFAULT_TEST_FILE_SUFFIXES))
       .toEqual({ ok: true, value: { pinningTests: new Map(), presentPaths: new Set() } });

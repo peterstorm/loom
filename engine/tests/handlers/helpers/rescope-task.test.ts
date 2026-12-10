@@ -214,8 +214,9 @@ describe("rescope-task keeps a Declared Deletion's references in scope (loom#365
   }
 
   const REFUSAL = "Task T1 deletes 'src/legacy.ts', but src/user.ts references it and is in no file_list of T1 or a Task it " +
-    "depends on, and declared deleted by no Task: the Task would leave that file broken outside its scope. Add each to " +
-    "T1's file_list (or to a Task T1 depends on), or, when it goes too, declare it deleted in the deleted_files of a Task that lists it";
+    "depends on, and deleted by no Task of Wave 1 or earlier: the Task would leave that file broken outside its scope. Add " +
+    "each to T1's file_list (or to a Task T1 depends on), or, when it goes too, declare it deleted in the deleted_files of a " +
+    "Task of Wave 1 or earlier that lists it";
 
   it("refuses --delete-file whose kept importer leaves scope with --remove-file, without writing", async () => {
     const statePath = installRepository();

@@ -183,8 +183,9 @@ describe("admitDecomposition", () => {
     expect(refused.kind === "refused" ? renderAdmissionFailure(refused) : refused).toBe(
       "Decompose admission refused (1 defect):\n" +
         "  - Task T1 deletes 'src/core/a.ts', but src/infra/b.ts references it and is in no file_list of T1 or a Task it " +
-        "depends on, and declared deleted by no Task: the Task would leave that file broken outside its scope. Add each to " +
-        "T1's file_list (or to a Task T1 depends on), or, when it goes too, declare it deleted in the deleted_files of a Task that lists it",
+        "depends on, and deleted by no Task of Wave 1 or earlier: the Task would leave that file broken outside its scope. Add " +
+        "each to T1's file_list (or to a Task T1 depends on), or, when it goes too, declare it deleted in the deleted_files of a " +
+        "Task of Wave 1 or earlier that lists it",
     );
     expect(admit(singleTaskPayload(plan, { ...deleting, file_list: ["src/core/a.ts", "src/infra/b.ts"] }), authority).kind).toBe("admitted");
     expect(admit(singleTaskPayload(plan, {

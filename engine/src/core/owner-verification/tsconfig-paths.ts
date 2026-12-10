@@ -1,6 +1,8 @@
 /**
  * A matrix test's tsconfig `paths`, made repository-relative (ADR-0035):
- * the input `siblingCoverage` resolves aliased imports with. Pure: both
+ * the input `siblingCoverage` resolves aliased imports with. The same chain
+ * walk gives a File Reference its module mapping (`moduleMappingOf`, ADR-0143):
+ * the nearest tsconfig.json or jsconfig.json's `paths` and `baseUrl`. Pure: both
  * effects are injected. Files are read through the same `ReadModule` port
  * coverage uses, so a config the filesystem refuses is that read's
  * infrastructure failure, never a config that is not there; `parseJsonc`
@@ -66,10 +68,14 @@ function upward(start: string): readonly string[] {
   }
 }
 
-/** The nearest `tsconfig.json` from the matrix test's directory up to the repository root. */
-export function nearestTsconfig(matrixTest: string, read: ReadModule): Resolved<string | null> {
-  return firstPresent(upward(directoryOf(matrixTest)).map((directory) => directory === "" ? "tsconfig.json" : `${directory}/tsconfig.json`), read);
+/** The nearest of the config `names` from `file`'s directory up to the repository root, in `names` order within a directory. */
+function nearestConfig(file: string, names: readonly string[], read: ReadModule): Resolved<string | null> {
+  return firstPresent(upward(directoryOf(file)).flatMap((directory) => names.map((name) => (directory === "" ? name : `${directory}/${name}`))), read);
 }
+
+/** The nearest `tsconfig.json` from the matrix test's directory up to the repository root. */
+export const nearestTsconfig = (matrixTest: string, read: ReadModule): Resolved<string | null> =>
+  nearestConfig(matrixTest, ["tsconfig.json"], read);
 
 /** The config file an `extends` entry names: relative to the extending config, or a package beneath a `node_modules`. */
 export function extendedConfig(from: string, specifier: string, read: ReadModule): Resolved<string | null> {
@@ -166,15 +172,43 @@ export function pathAliasesOf(matrixTest: string, read: ReadModule, parseJsonc: 
   if (!config.ok) return config;
   if (config.value === null) return success([]);
   const resolved = compilerPaths(config.value, { read, parseJsonc }, new Set());
-  if (!resolved.ok) return resolved;
-  const { baseUrl, paths } = resolved.value;
-  if (paths === null) return success([]);
+  return resolved.ok ? success(aliasesOf(resolved.value)) : resolved;
+}
+
+/** A chain's `paths`, made repository-relative. */
+function aliasesOf({ baseUrl, paths }: CompilerPaths): PathAliases {
+  if (paths === null) return [];
   const base = baseUrl ?? paths.declaredIn;
-  return success(paths.entries.map(([pattern, targets]): PathAlias => ({
+  return paths.entries.map(([pattern, targets]): PathAlias => ({
     pattern,
     targets: targets.flatMap((target) => {
       const joined = within(base, target);
       return joined === null ? [] : [joined];
     }),
-  })));
+  }));
+}
+
+/** The configs that map a file's non-relative specifiers, TypeScript's before JavaScript's within one directory. */
+const MODULE_CONFIGS: readonly string[] = Object.freeze(["tsconfig.json", "jsconfig.json"]);
+
+/**
+ * How TypeScript maps a file's non-relative specifiers: its config's `paths`
+ * aliases, made repository-relative, then its `baseUrl` (the repository-relative
+ * directory a bare specifier resolves against), each null or empty when the
+ * chain declares none.
+ */
+export type ModuleMapping = Readonly<{ aliases: PathAliases; baseUrl: string | null }>;
+
+/**
+ * The module mapping of the nearest `tsconfig.json` or `jsconfig.json` from
+ * `file`'s directory up to the repository root: null when none governs the
+ * file; refused, as `pathAliasesOf` refuses, when a config is unreadable or
+ * its chain does not resolve, since the mapping would then be unknown.
+ */
+export function moduleMappingOf(file: string, read: ReadModule, parseJsonc: ParseJsonc): Resolved<ModuleMapping | null> {
+  const config = nearestConfig(file, MODULE_CONFIGS, read);
+  if (!config.ok) return config;
+  if (config.value === null) return success(null);
+  const resolved = compilerPaths(config.value, { read, parseJsonc }, new Set());
+  return resolved.ok ? success(Object.freeze({ aliases: aliasesOf(resolved.value), baseUrl: resolved.value.baseUrl })) : resolved;
 }

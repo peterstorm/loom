@@ -58,6 +58,7 @@ export const pinningScanTargets = (decompose: DecomposeInput, testFileSuffixes: 
 /** A Task's Removals: the names it removes, then the files it deletes. */
 const removalView = (task: DecomposeTask): RemovalTaskView => ({
   id: task.id,
+  wave: task.wave,
   dependsOn: task.depends_on,
   fileList: task.file_list,
   removals: [...task.removed_symbols, ...fileRemovals(task.deleted_files)],

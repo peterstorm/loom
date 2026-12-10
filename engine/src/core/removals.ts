@@ -22,9 +22,11 @@
  *
  * One rule judges all three (`removalProblems`): every other file that
  * references the removal is in scope, which is the Task's `file_list`, the
- * `file_list` of a Task it depends on (directly or transitively), or another
- * Declared Deletion, since a file that leaves the repository cannot be left
- * broken. A named removal may also waive a reference the change cannot break,
+ * `file_list` of a Task it depends on (directly or transitively), or a
+ * Declared Deletion of a Task in the Task's Wave or an earlier one, since a
+ * file that leaves the repository by then cannot be left broken; a later
+ * Wave's deletion leaves it broken through every Wave between, so it answers
+ * nothing (`judgedRemovals`). A named removal may also waive a reference the change cannot break,
  * with a reason. A file removal has no waiver: its references are resolved,
  * not spelled.
  *
@@ -34,7 +36,8 @@
  *   a whole identifier (`spellsSymbol`);
  * - a literal: a file of that family that spells it between quotes;
  * - a file: any repository text file that references it (`referencesFile`: its
- *   path spelled, an import that resolves to it, a Java or Rust module name).
+ *   path spelled, an import that resolves to it and to no other file, against
+ *   the corpus of the texts read, a Java or Rust module name).
  *
  * An Orchestration Record (the engine's state, Run Directories, completion
  * reports, and the specs, plans and retrospectives a run writes) is never a
@@ -51,7 +54,7 @@
 
 import { match, P } from "ts-pattern";
 import { engineOwnedPathClass } from "./engine-owned-paths";
-import { referencesFile, scanFile, type ScannedFile } from "./file-reference";
+import { referenceCorpus, referencesFile, scanFile, type ScannedFile } from "./file-reference";
 import { PLAN_ARTIFACT_DIR, SPEC_ARTIFACT_DIR } from "./phase-artifact-paths";
 import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
 import { RETRO_DIRECTORY } from "./retro-record";
@@ -281,6 +284,8 @@ const spellsName = (text: string, removal: NamedRemoval): boolean =>
 /** What the rule reads of one Task. */
 export type RemovalTaskView = Readonly<{
   id: string;
+  /** The Task's Wave: a file it deletes is gone for a holder of its Wave or a later one, never an earlier one. */
+  wave: number;
   dependsOn: readonly string[];
   fileList: readonly string[];
   removals: readonly Removal[];
@@ -334,7 +339,7 @@ export type RemovalSources = Readonly<{ scope: RemovalReadScope; texts: Readonly
 export type RemovalProblem =
   | Readonly<{ kind: "defining-file-absent"; taskId: string; removal: NamedRemoval }>
   | Readonly<{ kind: "name-not-in-defining-file"; taskId: string; removal: NamedRemoval }>
-  | Readonly<{ kind: "references-out-of-scope"; taskId: string; removal: Removal; references: NonEmpty<string> }>
+  | Readonly<{ kind: "references-out-of-scope"; taskId: string; wave: number; removal: Removal; references: NonEmpty<string> }>
   | Readonly<{ kind: "waiver-not-referencing"; taskId: string; removal: NamedRemoval; waived: string }>
   | Readonly<{ kind: "waiver-moot"; taskId: string; removal: NamedRemoval; waived: string }>;
 
@@ -353,14 +358,18 @@ function dependencyClosure(byId: ReadonlyMap<string, RemovalTaskView>, holder: R
   return closure;
 }
 
-/** What the rule reads: the texts by path and, when a roster removes a file, every text scanned for its imports once. */
-type Corpus = Readonly<{ texts: ReadonlyMap<string, string>; scanned: readonly ScannedFile[] }>;
+/**
+ * What the rule reads: the texts by path and, when a roster removes a file,
+ * every text scanned once, its imports resolved against the corpus of those
+ * same files.
+ */
+type ScannedSources = Readonly<{ texts: ReadonlyMap<string, string>; scanned: readonly ScannedFile[] }>;
 
 /** The other repository files that reference `removal`, sorted. */
-function referencesOf(removal: Removal, corpus: Corpus): readonly string[] {
+function referencesOf(removal: Removal, sources: ScannedSources): readonly string[] {
   const referencing = removal.kind === "file"
-    ? corpus.scanned.filter((file) => referencesFile(file, removal.path)).map(({ path }) => path)
-    : [...corpus.texts].filter(([path, text]) =>
+    ? sources.scanned.filter((file) => referencesFile(file, removal.path)).map(({ path }) => path)
+    : [...sources.texts].filter(([path, text]) =>
       path !== removal.path && referenceFamilyOf(path) === referenceFamilyOf(removal.path) && spellsName(text, removal))
       .map(([path]) => path);
   return [...referencing].sort();
@@ -373,26 +382,35 @@ function declarationProblems(taskId: string, removal: NamedRemoval, texts: Reado
   return spellsName(defining, removal) ? [] : [{ kind: "name-not-in-defining-file", taskId, removal }];
 }
 
-/** The references of `removal` neither in scope nor waived, as one problem, or none. */
+/**
+ * One removal of a roster, its holder's Task and Wave, and the scope its
+ * references must fall in: the holder's `file_list`, every dependency's
+ * (transitively), and every Declared Deletion of a Task in the holder's Wave
+ * or an earlier one. A same-Wave deletion integrates at that Wave's gate and
+ * an earlier one is gone before the holder runs; a later Wave's deletion
+ * leaves the file broken through every Wave between.
+ */
+export type JudgedRemoval = Readonly<{ taskId: string; wave: number; removal: Removal; scope: ReadonlySet<string> }>;
+
+/** The references of `judged` neither in scope nor answered otherwise, as one problem, or none. */
 function unreachedProblem(
-  taskId: string,
-  removal: Removal,
+  { taskId, wave, removal, scope }: JudgedRemoval,
   references: readonly string[],
-  answered: (reference: string) => boolean,
+  waived: ReadonlySet<string>,
 ): readonly RemovalProblem[] {
-  const unreached = nonEmpty(references.filter((reference) => !answered(reference)));
-  return unreached === null ? [] : [{ kind: "references-out-of-scope", taskId, removal, references: unreached }];
+  const unreached = nonEmpty(references.filter((reference) => !scope.has(reference) && !waived.has(reference)));
+  return unreached === null ? [] : [{ kind: "references-out-of-scope", taskId, wave, removal, references: unreached }];
 }
 
 /** One removal's problems against the holder's scope: its declaration, its unreached references, its waivers. */
-function problemsOf(taskId: string, removal: Removal, scope: ReadonlySet<string>, corpus: Corpus): readonly RemovalProblem[] {
-  if (removal.kind === "file") return unreachedProblem(taskId, removal, referencesOf(removal, corpus), (reference) => scope.has(reference));
-  const declaration = declarationProblems(taskId, removal, corpus.texts);
+function problemsOf(judged: JudgedRemoval, sources: ScannedSources): readonly RemovalProblem[] {
+  const { taskId, removal, scope } = judged;
+  if (removal.kind === "file") return unreachedProblem(judged, referencesOf(removal, sources), new Set());
+  const declaration = declarationProblems(taskId, removal, sources.texts);
   if (declaration.length > 0) return declaration;
-  const references = referencesOf(removal, corpus);
-  const waived = new Set(removal.waivers.map(({ path }) => path));
+  const references = referencesOf(removal, sources);
   return [
-    ...unreachedProblem(taskId, removal, references, (reference) => scope.has(reference) || waived.has(reference)),
+    ...unreachedProblem(judged, references, new Set(removal.waivers.map(({ path }) => path))),
     ...removal.waivers.flatMap(({ path: waivedPath }): RemovalProblem[] => {
       if (!references.includes(waivedPath)) return [{ kind: "waiver-not-referencing", taskId, removal, waived: waivedPath }];
       return scope.has(waivedPath) ? [{ kind: "waiver-moot", taskId, removal, waived: waivedPath }] : [];
@@ -400,20 +418,17 @@ function problemsOf(taskId: string, removal: Removal, scope: ReadonlySet<string>
   ];
 }
 
-/**
- * One removal of a roster, and the scope its references must fall in: the
- * holder's `file_list`, every dependency's (transitively), and every Declared
- * Deletion of the roster.
- */
-export type JudgedRemoval = Readonly<{ taskId: string; removal: Removal; scope: ReadonlySet<string> }>;
-
 /** Every removal of a roster with its scope, in roster order, then removal order. */
 export function judgedRemovals(roster: readonly RemovalTaskView[]): readonly JudgedRemoval[] {
   const byId = new Map(roster.map((task) => [task.id, task] as const));
-  const deleted = roster.flatMap(({ removals }) => removals.flatMap((removal) => (removal.kind === "file" ? [removal.path] : [])));
+  const deletions = roster.flatMap(({ wave, removals }) =>
+    removals.flatMap((removal) => (removal.kind === "file" ? [{ path: removal.path, wave }] : [])));
   return Object.freeze(roster.filter(({ removals }) => removals.length > 0).flatMap((holder) => {
-    const scope: ReadonlySet<string> = new Set([...[holder, ...dependencyClosure(byId, holder)].flatMap(({ fileList }) => fileList), ...deleted]);
-    return holder.removals.map((removal) => Object.freeze({ taskId: holder.id, removal, scope }));
+    const scope: ReadonlySet<string> = new Set([
+      ...[holder, ...dependencyClosure(byId, holder)].flatMap(({ fileList }) => fileList),
+      ...deletions.filter(({ wave }) => wave <= holder.wave).map(({ path }) => path),
+    ]);
+    return holder.removals.map((removal) => Object.freeze({ taskId: holder.id, wave: holder.wave, removal, scope }));
   }));
 }
 
@@ -427,11 +442,12 @@ export function judgedRemovals(roster: readonly RemovalTaskView[]): readonly Jud
 export function removalProblems(roster: readonly RemovalTaskView[], sources: RemovalSources): readonly RemovalProblem[] {
   const judged = judgedRemovals(roster);
   const texts = new Map([...sources.texts].filter(([path]) => isRemovalSource(sources.scope, path)));
-  const corpus: Corpus = {
-    texts,
-    scanned: judged.some(({ removal }) => removal.kind === "file") ? [...texts].map(([path, text]) => scanFile(path, text)) : [],
+  const scanned = (): readonly ScannedFile[] => {
+    const corpus = referenceCorpus(texts.keys(), texts);
+    return [...texts].map(([path, text]) => scanFile(corpus, path, text));
   };
-  return Object.freeze(judged.flatMap(({ taskId, removal, scope }) => problemsOf(taskId, removal, scope, corpus)));
+  const read: ScannedSources = { texts, scanned: judged.some(({ removal }) => removal.kind === "file") ? scanned() : [] };
+  return Object.freeze(judged.flatMap((removal) => problemsOf(removal, read)));
 }
 
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
@@ -447,12 +463,13 @@ export function renderRemovalProblem(problem: RemovalProblem): string {
         (removal.kind === "symbol"
           ? "name the symbol as callers spell it (for a rename, the old name) and the file that defines it"
           : "name the literal's text as its uses quote it and the file that defines it"))
-    .with({ kind: "references-out-of-scope", removal: { kind: "file" } }, ({ taskId, removal, references }) =>
+    .with({ kind: "references-out-of-scope", removal: { kind: "file" } }, ({ taskId, wave, removal, references }) =>
       `Task ${taskId} deletes '${removal.path}', but ${references.join(", ")} ` +
         `${plural(references.length, "references", "reference")} it and ${plural(references.length, "is", "are")} in no file_list of ` +
-        `${taskId} or a Task it depends on, and declared deleted by no Task: the Task would leave ` +
+        `${taskId} or a Task it depends on, and deleted by no Task of Wave ${wave} or earlier: the Task would leave ` +
         `${plural(references.length, "that file", "those files")} broken outside its scope. Add each to ${taskId}'s file_list ` +
-        `(or to a Task ${taskId} depends on), or, when it goes too, declare it deleted in the deleted_files of a Task that lists it`)
+        `(or to a Task ${taskId} depends on), or, when it goes too, declare it deleted in the deleted_files of a Task of ` +
+        `Wave ${wave} or earlier that lists it`)
     .with({ kind: "references-out-of-scope", removal: { kind: P.union("symbol", "literal") } }, ({ taskId, removal, references }) =>
       `Task ${taskId} removes ${nameOf(removal)} from '${removal.path}', but ${references.join(", ")} ` +
         `${plural(references.length, "spells", "spell")} it and ${plural(references.length, "is", "are")} in no file_list of ` +

@@ -12,7 +12,7 @@
  *      the import graph itself, pulling each file it needs from the real
  *      workspace through `readRepositoryText`; for a TypeScript family only,
  *      it loads the matrix test's tsconfig `paths` through this shell's
- *      `pathAliasesOf` adapter over its reads and `jsonc-parser`;
+ *      `pathAliasesOf` adapter over its reads and the core's `parseJsoncText`;
  *    - mutation, unless the obligation is exempt: `waveBaseOf` chooses the
  *      owner's Wave base, this shell resolves it with Git and reads the
  *      owner there, `changedHeadLines` and `mutationPlan` fix the mutants,
@@ -46,13 +46,13 @@
  * step still throws is the named `unexpected-error` failure.
  */
 
-import { parse as parseJsonc, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { failure, mapNonEmpty, nonEmptyOf, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
+import { parseJsoncText } from "../core/jsonc-text";
 import type { ArtifactDigest } from "../core/orchestration-contract";
 import { siblingCoverage } from "../core/owner-verification/coverage";
 import { mutationPlan, mutationPlanRefusalText, applyMutant, MUTANT_CAP_PER_INVARIANT } from "../core/owner-verification/mutation-plan";
 import { duePaths, implementationTasks } from "../core/owner-verification/obligations";
-import { pathAliasesOf, type ParseJsonc } from "../core/owner-verification/tsconfig-paths";
+import { pathAliasesOf } from "../core/owner-verification/tsconfig-paths";
 import { waveBaseOf } from "../core/owner-verification/wave-base";
 import { verificationRuns, type ObligationRun, type OwedVerification } from "../core/owner-verification/owed-verification";
 import { classifyBaseline, classifyMutantRun } from "../core/owner-verification/outcome";
@@ -106,19 +106,6 @@ const unavailableBecause = (failure: OwnerInfrastructureFailure): OwnerVerificat
 
 const unavailable = (kind: OwnerInfrastructureFailureKind, detail: string): OwnerVerificationObservation =>
   unavailableBecause(infrastructure(kind, detail));
-
-// ---------------------------------------------------------------------------
-// tsconfig `paths`
-// ---------------------------------------------------------------------------
-
-/** `jsonc-parser` as the core's JSONC port: the parsed value, or every parse error with its offset. */
-const parseJsoncText: ParseJsonc = (text) => {
-  const errors: ParseError[] = [];
-  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true, disallowComments: false });
-  return errors.length === 0
-    ? success(parsed)
-    : failure(errors.map((error) => `${printParseErrorCode(error.error)} at ${error.offset}`).join(", "));
-};
 
 // ---------------------------------------------------------------------------
 // Coverage

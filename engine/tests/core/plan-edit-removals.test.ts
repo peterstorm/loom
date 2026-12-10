@@ -58,10 +58,29 @@ describe("planEditRemovalRefusal", () => {
     expect(planEditRemovalRefusal(ADMITTED, after, SOURCES)).toEqual({
       kind: "references-out-of-scope",
       message: "the edit would leave a Removal's references out of scope: Task T8 deletes 'src/core/a.ts', but src/infra/b.ts " +
-        "references it and is in no file_list of T8 or a Task it depends on, and declared deleted by no Task: the Task would " +
-        "leave that file broken outside its scope. Add each to T8's file_list (or to a Task T8 depends on), or, when it goes " +
-        "too, declare it deleted in the deleted_files of a Task that lists it",
+        "references it and is in no file_list of T8 or a Task it depends on, and deleted by no Task of Wave 1 or earlier: the " +
+        "Task would leave that file broken outside its scope. Add each to T8's file_list (or to a Task T8 depends on), or, when " +
+        "it goes too, declare it deleted in the deleted_files of a Task of Wave 1 or earlier that lists it",
     });
+  });
+
+  it("refuses an edit that moves a deleting Task to a later Wave, where its deletion no longer answers a holder's reference", () => {
+    // T9 deletes both importers of T8's deleted module: in T8's Wave they integrate at its gate.
+    const deleter = (wave: number): Task => i6PlanTask("T9", wave, ["src/infra/b.ts", "src/infra/c.ts"], { deleted_files: ["src/infra/b.ts", "src/infra/c.ts"] });
+    const holder = task("T8", ["src/core/a.ts", "docs/architecture.md"], ["src/core/a.ts"]);
+    const before = graph([holder, deleter(1)]);
+    expect(planEditRemovalRefusal(before, before, SOURCES)).toBeNull();
+    const after = graph([holder, deleter(2)]);
+    expect(planEditReadScope(before, after)).toEqual({ kind: "every-text-file" });
+    expect(planEditRemovalRefusal(before, after, SOURCES)).toEqual({
+      kind: "references-out-of-scope",
+      message: "the edit would leave a Removal's references out of scope: Task T8 deletes 'src/core/a.ts', but src/infra/b.ts, " +
+        "src/infra/c.ts reference it and are in no file_list of T8 or a Task it depends on, and deleted by no Task of Wave 1 or " +
+        "earlier: the Task would leave those files broken outside its scope. Add each to T8's file_list (or to a Task T8 depends " +
+        "on), or, when it goes too, declare it deleted in the deleted_files of a Task of Wave 1 or earlier that lists it",
+    });
+    // Moved the other way, the deletion lands earlier still: nothing to refuse.
+    expect(planEditRemovalRefusal(after, before, SOURCES)).toBeNull();
   });
 
   it("refuses a re-scope that declares a deletion whose referencer no Task owns, and admits it once the referencer goes too", () => {

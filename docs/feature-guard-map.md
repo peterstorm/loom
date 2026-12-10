@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 714 src files / ~194.2k lines TS; `engine/tests/` holds 1107 TS files / ~303.0k lines (fixtures and helpers included), of which 957 test files are executed (933 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 716 src files / ~194.4k lines TS; `engine/tests/` holds 1107 TS files / ~303.2k lines (fixtures and helpers included), of which 957 test files are executed (933 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1050,7 +1050,7 @@ agree with each path's class; every plan `AD-N` needs its ADR Task and every pip
 typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Task answers
 `deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134). Every
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
-it, in its own `file_list`, a dependency's, or declared deleted; a named removal may waive a reference with a reason,
+it, in its own `file_list`, a dependency's, or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
 a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). `rescope-task` and `withdraw-task`
 apply the same rule to the graph they would write, refusing only what the edit introduces
 (`plan-edit-removals.ts`). A refused reply blocks a
@@ -1212,7 +1212,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **957 executed test files / ~303.0k lines** — 933 under `engine/tests/` (1107 TS files there
+- **957 executed test files / ~303.2k lines** — 933 under `engine/tests/` (1107 TS files there
   including fixtures and helpers; core 383 test files, handlers 212, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds

@@ -7,7 +7,7 @@ fifteen, and adds one environment fault kind to the table of
 [ADR-0130](ADR-0130-exhausting-environment-blocks-escalates-and-an-agents-own-fault-is-a-semantic-failure.md).
 
 Amended by [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) (2026-12-10): a Declared
-Deletion is a Removal. Every file that references it must be in the deleting Task's scope or declared deleted too,
+Deletion is a Removal. Every file that references it must be in the deleting Task's scope or declared deleted too, by a Task of its Wave or an earlier one,
 checked at Decompose Admission and at every plan edit that can orphan a reference (`rescope-task`,
 `withdraw-task`).
 
