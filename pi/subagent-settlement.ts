@@ -29,8 +29,8 @@ import {
 } from "../engine/src/core/review-output";
 import { settleSpecCheck, type ParsedSpecCheckOutput } from "../engine/src/core/spec-check";
 import { epochSettledFloor } from "../engine/src/core/wave-review-authority";
+import { SPEC_ARTIFACT_ROOT } from "../engine/src/core/orchestration-records";
 import {
-  SPEC_ARTIFACT_DIR,
   parseSpecArtifactDirectory,
   phaseArtifactUpdates,
 } from "../engine/src/core/phase-artifact-paths";
@@ -145,7 +145,7 @@ function reducePiPhaseTransition(
     [transition.artifact],
     // A null spec_dir keeps the shared default root — the exact value the
     // retired parameter default supplied.
-    state.spec_dir ?? SPEC_ARTIFACT_DIR,
+    state.spec_dir ?? SPEC_ARTIFACT_ROOT,
     phaseArtifactBaseDir,
   );
   return {

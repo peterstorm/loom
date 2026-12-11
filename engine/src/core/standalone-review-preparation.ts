@@ -12,7 +12,7 @@ import {
   nonEmptyOf,
 } from "./orchestration-contract";
 import { failure, success } from "./orchestration-contract/identity";
-import { compareStrings } from "./ordering";
+import { changedPathUnion } from "./scope-classification";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import type { ReviewPath } from "./review-packet";
 import { REVIEWER_PROTOCOL_V2, parseReviewerProtocolDescriptorV2 } from "./reviewer-contract";
@@ -78,12 +78,7 @@ export function prepareStandaloneReview(
     if (!changed.ok) {
       scopeResult = fail(["cannot derive review scope from malformed changed-path metadata"]);
     } else {
-      const union = [...new Set([
-        ...changed.value.unstaged,
-        ...changed.value.staged,
-        ...changed.value.committed,
-      ])].sort(compareStrings);
-      scopeResult = parseStandaloneReviewScope(union, "canonical changed-path union");
+      scopeResult = parseStandaloneReviewScope(changedPathUnion(changed.value), "canonical changed-path union");
     }
   } else {
     scopeResult = parseStandaloneReviewScope(input.explicitScope, "explicit review scope");

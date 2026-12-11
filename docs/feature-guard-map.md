@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 719 src files / ~194.7k lines TS; `engine/tests/` holds 1112 TS files / ~304.1k lines (fixtures and helpers included), of which 962 test files are executed (938 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 719 src files / ~194.7k lines TS; `engine/tests/` holds 1112 TS files / ~304.2k lines (fixtures and helpers included), of which 962 test files are executed (938 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1212,7 +1212,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **962 executed test files / ~304.1k lines** — 938 under `engine/tests/` (1112 TS files there
+- **962 executed test files / ~304.2k lines** — 938 under `engine/tests/` (1112 TS files there
   including fixtures and helpers; core 387 test files, handlers 213, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
@@ -1722,7 +1722,7 @@ loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,
 secret-json-file, served-model-probe, strip-namespace, describe-cause, extract-task-id,
 file-absence, runtime-baseline-restore, repository-files (the repository listing and the fail-closed text read the two admission scans share),
-pinning-test-scan (the repository's tests that reference each declared file), removal-scan (the repository files a declared Removal can break: its families' sources, or every text file once a file is deleted, never a binary file or an Orchestration Record), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
+pinning-test-scan (the repository's tests that reference each declared file), removal-scan (the repository files a declared Removal can break: its families' sources, or every text file once a file is deleted, never a binary file, an engine-owned path or an Orchestration Record), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,

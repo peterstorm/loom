@@ -4,7 +4,7 @@
  * without disturbing a Run that recorded a record in its scope before the rule.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildReviewerContextPacket, encodeByteSection } from "../../../../src/core/context-packets";
@@ -89,9 +89,30 @@ describe("deriveChangedPaths leaves Orchestration Records out of the derived sco
       ...changed.untracked, ...changed.created, ...changed.orchestrationRecords];
     expect(everywhere.some((path) => path.startsWith(".claude/reviews/"))).toBe(false);
   });
+
+  it("lists a record once however many change sets hold it, including a tracked record edited but not staged", () => {
+    const root = repository();
+    write(root, "src/a.ts", "export const a = 1;\n");
+    write(root, ".claude/plans/old.md", "# Old plan\n");
+    write(root, ".claude/specs/s/spec.md", "# Spec\n");
+    commit(root, "base");
+    git(root, ["checkout", "-q", "-b", "feature"]);
+    write(root, ".claude/plans/old.md", "# Old plan, committed edit\n");
+    commit(root, "feature work");
+    write(root, ".claude/plans/old.md", "# Old plan, staged edit\n");
+    git(root, ["add", ".claude/plans/old.md"]);
+    write(root, ".claude/plans/old.md", "# Old plan, unstaged edit\n");
+    // A tracked record edited in the worktree only: the tracked-unstaged leg.
+    write(root, ".claude/specs/s/spec.md", "# Spec, unstaged edit\n");
+
+    const changed = derivedIn(root);
+
+    expect(changed.orchestrationRecords).toEqual([".claude/plans/old.md", ".claude/specs/s/spec.md"]);
+    expect(changed.authority).toMatchObject({ unstaged: [], staged: [], committed: [] });
+  });
 });
 
-describe("start standalone-review over a change that only touched records", () => {
+describe("start standalone-review over a derived scope", () => {
   const start = (root: string, files: readonly string[] | null) => spawnSync("bun", [
     CLI, "helper", "orchestration", "start", "standalone-review", "--runs-root", ".claude/reviews/runs", "--run", "run.records",
   ], {
@@ -116,7 +137,26 @@ describe("start standalone-review over a change that only touched records", () =
       "Name the records with --files to review them");
   });
 
-  it("starts an explicit scope that names a record", () => {
+  it("reviews only the code of a change that holds code and records, and says which records it left out", () => {
+    const root = repository();
+    write(root, "README.md", "# Project\n");
+    commit(root, "base");
+    write(root, "src/x.ts", "export const x = 1;\n");
+    write(root, ".claude/plans/p.md", "# Plan\n");
+    mkdirSync(join(root, ".claude/reviews/runs"), { recursive: true });
+
+    const result = start(root, null);
+
+    expect(result.status, result.stderr).toBe(0);
+    const registered: unknown = JSON.parse(readFileSync(join(root, ".claude/reviews/runs/run.records/program.json"), "utf-8"));
+    expect(registered).toMatchObject({ authority: { scope: ["src/x.ts"] } });
+    const notice = result.stderr.split("\n").find((line) => line.includes("standalone-review-records-left-out"));
+    expect(notice === undefined ? null : JSON.parse(notice)).toEqual({
+      kind: "standalone-review-records-left-out", runId: "run.records", records: [".claude/plans/p.md"], review: "name them with --files",
+    });
+  });
+
+  it("starts an explicit scope that names a record, with no left-out notice", () => {
     const root = repository();
     write(root, "README.md", "# Project\n");
     commit(root, "base");
@@ -127,12 +167,13 @@ describe("start standalone-review over a change that only touched records", () =
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("\"kind\": \"spawn-batch\"");
+    expect(result.stderr).not.toContain("standalone-review-records-left-out");
   });
 });
 
 describe("a Run recorded before ADR-0135 keeps its derived scope", () => {
   it("re-derives a record that its recorded changed-path lists hold", () => {
-    const runId = value(parseOrchestrationRunId("run.recorded-before-0134"));
+    const runId = value(parseOrchestrationRunId("run.recorded-before-0135"));
     const scope = [".claude/plans/p.md", "src/a.ts"];
     const packets = ([1, 2] as const).map((attempt) => value(buildReviewerContextPacket({
       requestId: value(parseRequestId(standaloneRequestId(runId, "type-design-analyzer", attempt))),

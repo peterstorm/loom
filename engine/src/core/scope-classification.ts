@@ -7,6 +7,9 @@
 import { posix } from "node:path";
 import { isExcludedRemediationPath, parseCanonicalRepositoryRelativePath } from "./remediation-machine";
 import type { StandaloneReviewKind, StandaloneReviewMetadata } from "./standalone-review-scope";
+import { isOrchestrationRecordPath } from "./orchestration-records";
+import { compareStrings } from "./ordering";
+import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 
 export const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".java", ".rs", ".py", ".go", ".c", ".cpp"]);
 export const TYPE_EXTENSIONS = new Set([".ts", ".tsx", ".d.ts", ".java", ".rs"]);
@@ -22,17 +25,66 @@ export function reviewablePath(path: string): boolean {
   return parsed.ok && !isExcludedRemediationPath(parsed.value);
 }
 
+/** The three change sets a derived review scope is the union of. */
+export type ChangedPathLists = Readonly<{
+  unstaged: readonly string[];
+  staged: readonly string[];
+  committed: readonly string[];
+}>;
+
+/** Changed-path lists with the Orchestration Records taken out, and the records taken out. */
+export type RecordPartition = Readonly<{
+  /** Each list with no Orchestration Record left in it. */
+  lists: ChangedPathLists;
+  /** Every Orchestration Record any list held, once each, in byte order. */
+  records: readonly string[];
+}>;
+
+/** The sorted, de-duplicated union of the change sets: the paths a derived scope reviews. */
+export function changedPathUnion(lists: ChangedPathLists): readonly string[] {
+  return Object.freeze([...new Set([...lists.unstaged, ...lists.staged, ...lists.committed])].sort(compareStrings));
+}
+
+/**
+ * Leave the Orchestration Records out of observed change sets (ADR-0135). The
+ * shell applies this when it observes paths, never when a recorded Run
+ * re-derives its scope, so a Run registered before ADR-0135 keeps its scope.
+ */
+export function leaveOutOrchestrationRecords(observed: ChangedPathLists): RecordPartition {
+  const kept = (paths: readonly string[]): readonly string[] =>
+    Object.freeze(paths.filter((path) => !isOrchestrationRecordPath(path)));
+  return Object.freeze({
+    lists: Object.freeze({ unstaged: kept(observed.unstaged), staged: kept(observed.staged), committed: kept(observed.committed) }),
+    records: Object.freeze(changedPathUnion(observed).filter(isOrchestrationRecordPath)),
+  });
+}
+
+/**
+ * What a review started without `--files` reviews:
+ * - `reviewable`: the union of the record-free lists, with the records left out
+ *   of it (possibly none), so `start` can say what it did not review;
+ * - `records-only`: every changed path was an Orchestration Record, so there is
+ *   nothing to review and `start` refuses by naming them;
+ * - `no-change`: nothing changed at all; the scope parser's own refusal applies.
+ */
+export type DerivedReviewScope =
+  | Readonly<{ kind: "reviewable"; paths: NonEmpty<string>; leftOutRecords: readonly string[] }>
+  | Readonly<{ kind: "records-only"; records: NonEmpty<string> }>
+  | Readonly<{ kind: "no-change" }>;
+
+/** Decide a derived review scope from a record partition. Pure and total. */
+export function deriveReviewScope(partition: RecordPartition): DerivedReviewScope {
+  const paths = nonEmpty(changedPathUnion(partition.lists));
+  if (paths !== null) return Object.freeze({ kind: "reviewable", paths, leftOutRecords: partition.records });
+  const records = nonEmpty(partition.records);
+  return records === null ? Object.freeze({ kind: "no-change" }) : Object.freeze({ kind: "records-only", records });
+}
+
 /** How many left-out records a refusal names before it summarizes the rest. */
 const NAMED_RECORDS = 5;
 
-/**
- * Why a derived scope cannot start, when it is empty only because every
- * reviewable changed path was an Orchestration Record; otherwise null, so an
- * empty change keeps the scope parser's own refusal. `records` are the records
- * the derivation left out.
- */
-export function recordsOnlyDerivedScopeRefusal(scope: readonly string[], records: readonly string[]): string | null {
-  if (scope.length > 0 || records.length === 0) return null;
+/** The refusal for a records-only derived scope: names up to five records and the flag that reviews them. */
+export function recordsOnlyRefusal(records: NonEmpty<string>): string {
   const named = records.slice(0, NAMED_RECORDS).join(", ");
   const rest = records.length > NAMED_RECORDS ? ` and ${records.length - NAMED_RECORDS} more` : "";
   return `every changed path is an Orchestration Record, which a derived review scope leaves out (ADR-0135): ${named}${rest}. ` +

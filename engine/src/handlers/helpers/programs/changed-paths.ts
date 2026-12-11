@@ -21,8 +21,7 @@ import {
 } from '../../../utils/git-spawn-outcome';
 import { observeGitProbe, type GitProbeObservation, type GitProbeStep } from '../../../utils/git-probe';
 import type { StandaloneReviewKind, StandaloneReviewMetadata } from '../../../core/standalone-review-scope';
-import { classifyScope, parseNumstatAdditions, reviewablePath } from '../../../core/scope-classification';
-import { isOrchestrationRecordPath } from '../../../core/orchestration-records';
+import { classifyScope, leaveOutOrchestrationRecords, parseNumstatAdditions, reviewablePath } from '../../../core/scope-classification';
 
 /**
  * The caller decision a confirmed-empty Git observation is handed to. The
@@ -280,7 +279,7 @@ export function gitText(args: readonly string[], empty: GitEmptyDecision, spawn:
 /**
  * The changed paths a derived review scope is the union of: reviewable paths
  * (`reviewablePath`) that are not Orchestration Records
- * (`isOrchestrationRecordPath`). A review reads the code a run produced, not
+ * (`leaveOutOrchestrationRecords`). A review reads the code a run produced, not
  * the run's own specs, plans and retros (ADR-0135); `--files` may still name
  * one. A Run records these lists and re-derives its scope from them, so a
  * recorded Run keeps the scope it was registered with.
@@ -335,19 +334,12 @@ export function deriveChangedPaths(spawn: GitSpawn = spawnGit): DerivedChangedPa
   const unstaged = [...new Set([...trackedUnstaged, ...untracked])].sort();
   const staged = pathsProbe(spawn, ["diff", "--cached", "--name-only", "-z", "--"], "legitimate").filter(reviewablePath);
   const committed = base === null ? [] : pathsProbe(spawn, ["diff", "--name-only", "-z", `${base}...${head}`, "--"], "legitimate").filter(reviewablePath);
-  const inDerivedScope = (paths: readonly string[]): readonly string[] =>
-    Object.freeze(paths.filter((path) => !isOrchestrationRecordPath(path)));
+  const partition = leaveOutOrchestrationRecords({ unstaged, staged, committed });
   return Object.freeze({
-    authority: Object.freeze({
-      unstaged: inDerivedScope(unstaged),
-      staged: inDerivedScope(staged),
-      committed: inDerivedScope(committed),
-      base_revision: base,
-      head_revision: head,
-    }),
+    authority: Object.freeze({ ...partition.lists, base_revision: base, head_revision: head }),
     untracked,
     created: Object.freeze(new Set([...untracked, ...stagedAdded, ...committedAdded])),
-    orchestrationRecords: Object.freeze([...new Set([...unstaged, ...staged, ...committed])].filter(isOrchestrationRecordPath).sort()),
+    orchestrationRecords: partition.records,
   });
 }
 

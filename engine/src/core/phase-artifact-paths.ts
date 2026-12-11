@@ -22,11 +22,11 @@
  */
 
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { PLAN_ARTIFACT_ROOT, SPEC_ARTIFACT_ROOT } from "./orchestration-records";
 
-/** Where a `spec.md` may live when the run declares no narrower `spec_dir`. */
-export const SPEC_ARTIFACT_DIR = ".claude/specs";
-/** Where a plan may live. Runs never narrow this one. */
-export const PLAN_ARTIFACT_DIR = ".claude/plans";
+// A `spec.md` lives under `SPEC_ARTIFACT_ROOT` unless the run declares a
+// narrower `spec_dir`; a plan lives under `PLAN_ARTIFACT_ROOT`, which runs never
+// narrow. Both roots are Orchestration Record roots (`orchestration-records.ts`).
 
 /**
  * The project boundary that owns a state file: the directory containing
@@ -80,15 +80,15 @@ export type SpecArtifactDirectoryParse =
  * it is refused before any shell can probe it.
  */
 export function parseSpecArtifactDirectory(raw: string | null | undefined): SpecArtifactDirectoryParse {
-  const candidate = raw ?? SPEC_ARTIFACT_DIR;
+  const candidate = raw ?? SPEC_ARTIFACT_ROOT;
   if (isAbsolute(candidate) ||
       // Both sides are project-relative, so the containment comparison is
       // invariant in the base; the parse target itself is the explicit anchor
       // (never an ambient cwd default).
-      (candidate !== SPEC_ARTIFACT_DIR && !resolvesWithin(candidate, SPEC_ARTIFACT_DIR, SPEC_ARTIFACT_DIR))) {
+      (candidate !== SPEC_ARTIFACT_ROOT && !resolvesWithin(candidate, SPEC_ARTIFACT_ROOT, SPEC_ARTIFACT_ROOT))) {
     return Object.freeze({
       ok: false,
-      message: `spec_dir ${candidate} is outside ${SPEC_ARTIFACT_DIR} or is not project-relative`,
+      message: `spec_dir ${candidate} is outside ${SPEC_ARTIFACT_ROOT} or is not project-relative`,
     });
   }
   return Object.freeze({ ok: true, value: candidate as SpecArtifactDirectory });
@@ -164,7 +164,7 @@ export type PhaseArtifact = Readonly<{ kind: PhaseArtifactKind; path: ProjectRel
  * `specDir` is the run's own spec directory when it has one — a run scoped to
  * `.claude/specs/2026-08-16-thing` must not adopt a `spec.md` from a sibling
  * run — and falls back to the shared root otherwise. Plans have no per-run
- * directory, so they are always judged against `PLAN_ARTIFACT_DIR`.
+ * directory, so they are always judged against `PLAN_ARTIFACT_ROOT`.
  *
  * The filename tests are `basename`/`extname`, not `endsWith`: `endsWith(".md")`
  * also accepts a path whose final segment is literally `.md`, and neither
@@ -186,7 +186,7 @@ export function parsePhaseArtifact(
 function phaseArtifactKindOf(filePath: string, specDir: string, baseDir: string): PhaseArtifactKind | null {
   if (filePath.length === 0) return null;
   if (basename(filePath) === "spec.md" && resolvesWithin(filePath, specDir, baseDir)) return "spec";
-  if (extname(filePath) === ".md" && resolvesWithin(filePath, PLAN_ARTIFACT_DIR, baseDir)) return "plan";
+  if (extname(filePath) === ".md" && resolvesWithin(filePath, PLAN_ARTIFACT_ROOT, baseDir)) return "plan";
   return null;
 }
 

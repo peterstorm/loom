@@ -1,7 +1,8 @@
 /**
  * The repository read behind the Removal rule (loom#346, loom#365): every file
  * the read scope names, path → text, over a real directory inside and outside
- * Git, leaving out binary files and Orchestration Records, failing closed on a
+ * Git, leaving out binary files, engine-owned paths and Orchestration Records,
+ * failing closed on a
  * file it cannot read.
  */
 

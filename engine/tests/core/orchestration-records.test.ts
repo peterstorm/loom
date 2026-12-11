@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { isOrchestrationRecordPath, ORCHESTRATION_RECORD_ROOTS } from "../../src/core/orchestration-records";
-import { recordsOnlyDerivedScopeRefusal } from "../../src/core/scope-classification";
+import { changedPathUnion, deriveReviewScope, leaveOutOrchestrationRecords, recordsOnlyRefusal } from "../../src/core/scope-classification";
 
 /** One POSIX path segment: no slash, never empty. */
 const segment = fc.stringMatching(/^[A-Za-z0-9._-]{1,12}$/).filter((part) => part !== "." && part !== "..");
@@ -54,17 +54,74 @@ describe("isOrchestrationRecordPath", () => {
   });
 });
 
-describe("recordsOnlyDerivedScopeRefusal", () => {
-  it("allows a derived scope that still reviews something, whatever it left out", () => {
-    expect(recordsOnlyDerivedScopeRefusal(["src/a.ts"], [".claude/plans/p.md"])).toBeNull();
+/** A repository path outside every record root. */
+const codePath = fc.array(segment, { minLength: 1, maxLength: 3 })
+  .map((parts) => `src/${parts.join("/")}`);
+const recordPath = fc.tuple(root, tail).map(([recordRoot, rest]) => `${recordRoot}/${rest}`);
+const anyPath = fc.oneof(codePath, recordPath);
+const changeSet = fc.array(anyPath, { maxLength: 6 });
+const changeLists = fc.record({ unstaged: changeSet, staged: changeSet, committed: changeSet });
+
+describe("leaveOutOrchestrationRecords", () => {
+  it("lists a record once however many change sets hold it, and keeps it out of every list", () => {
+    const partition = leaveOutOrchestrationRecords({
+      unstaged: [".claude/plans/old.md", "src/a.ts"],
+      staged: [".claude/plans/old.md"],
+      committed: [".claude/plans/old.md", ".claude/specs/s/spec.md", "src/a.ts"],
+    });
+    expect(partition.records).toEqual([".claude/plans/old.md", ".claude/specs/s/spec.md"]);
+    expect(partition.lists).toEqual({ unstaged: ["src/a.ts"], staged: [], committed: ["src/a.ts"] });
+  });
+
+  it("loses no path: the kept union and the records together are exactly the observed union", () => {
+    fc.assert(fc.property(changeLists, (observed) => {
+      const partition = leaveOutOrchestrationRecords(observed);
+      const rejoined = new Set([...changedPathUnion(partition.lists), ...partition.records]);
+      return rejoined.size === new Set(changedPathUnion(observed)).size &&
+        changedPathUnion(observed).every((path) => rejoined.has(path));
+    }));
+  });
+
+  it("is idempotent: partitioning record-free lists leaves nothing more out", () => {
+    fc.assert(fc.property(changeLists, (observed) => {
+      const once = leaveOutOrchestrationRecords(observed);
+      const twice = leaveOutOrchestrationRecords(once.lists);
+      return twice.records.length === 0 && JSON.stringify(twice.lists) === JSON.stringify(once.lists);
+    }));
+  });
+});
+
+describe("deriveReviewScope", () => {
+  it("reviews the code and reports the records it left out when a change holds both", () => {
+    expect(deriveReviewScope(leaveOutOrchestrationRecords({
+      unstaged: ["src/x.ts", ".claude/plans/p.md"], staged: [], committed: [],
+    }))).toEqual({ kind: "reviewable", paths: ["src/x.ts"], leftOutRecords: [".claude/plans/p.md"] });
+  });
+
+  it("refuses a change that holds only records, naming them", () => {
+    expect(deriveReviewScope(leaveOutOrchestrationRecords({
+      unstaged: [".claude/retros/r.md"], staged: [".claude/plans/p.md"], committed: [],
+    }))).toEqual({ kind: "records-only", records: [".claude/plans/p.md", ".claude/retros/r.md"] });
   });
 
   it("leaves an empty change to the scope parser's own refusal", () => {
-    expect(recordsOnlyDerivedScopeRefusal([], [])).toBeNull();
+    expect(deriveReviewScope(leaveOutOrchestrationRecords({ unstaged: [], staged: [], committed: [] })))
+      .toEqual({ kind: "no-change" });
   });
 
-  it("refuses a derived scope emptied by records, naming them and the flag that reviews them", () => {
-    const refusal = recordsOnlyDerivedScopeRefusal([], [".claude/plans/p.md", ".claude/specs/s/spec.md"]);
+  it("never puts a record in a derived scope, and refuses only when nothing else changed", () => {
+    fc.assert(fc.property(changeLists, (observed) => {
+      const derived = deriveReviewScope(leaveOutOrchestrationRecords(observed));
+      const hasCode = changedPathUnion(observed).some((path) => !isOrchestrationRecordPath(path));
+      if (derived.kind === "reviewable") return hasCode && derived.paths.every((path) => !isOrchestrationRecordPath(path));
+      return !hasCode;
+    }));
+  });
+});
+
+describe("recordsOnlyRefusal", () => {
+  it("names the records and the flag that reviews them", () => {
+    const refusal = recordsOnlyRefusal([".claude/plans/p.md", ".claude/specs/s/spec.md"]);
     expect(refusal).toContain(".claude/plans/p.md, .claude/specs/s/spec.md");
     expect(refusal).toContain("ADR-0135");
     expect(refusal).toContain("--files");
@@ -73,7 +130,7 @@ describe("recordsOnlyDerivedScopeRefusal", () => {
 
   it("names the first five records and counts the rest", () => {
     const records = Array.from({ length: 8 }, (_, index) => `.claude/plans/p${index}.md`);
-    const refusal = recordsOnlyDerivedScopeRefusal([], records);
+    const refusal = recordsOnlyRefusal([records[0]!, ...records.slice(1)]);
     expect(refusal).toContain(records.slice(0, 5).join(", "));
     expect(refusal).not.toContain(records[5]);
     expect(refusal).toContain("and 3 more");

@@ -28,6 +28,7 @@
 
 import { PHASE_AGENT_MAP } from "./agent-catalog-projections";
 import { PLAN_ARTIFACT_ROOT, SPEC_ARTIFACT_ROOT } from "./orchestration-records";
+import { escapeRegExp } from "./shell-command-head";
 import { stripNamespace } from "../utils/strip-namespace";
 import type { LoomAgentName } from "./model-profiles";
 import type { Phase } from "../types";
@@ -41,7 +42,10 @@ import type { Phase } from "../types";
  * granularity). `deriveArtifactWriteScope` confines mentions to the role's
  * roots, so a read-only mention can add an in-root dir but never escape them.
  */
-const ARTIFACT_PATH_TOKEN = /(?:^|[^A-Za-z0-9_./{}-])((?:\.\.\/)*\.claude\/(?:specs|plans)(?:\/[A-Za-z0-9._/{}:-]*)?)/g;
+const ARTIFACT_PATH_TOKEN = new RegExp(
+  `(?:^|[^A-Za-z0-9_./{}-])((?:\\.\\.\\/)*(?:${[SPEC_ARTIFACT_ROOT, PLAN_ARTIFACT_ROOT].map(escapeRegExp).join("|")})(?:\\/[A-Za-z0-9._/{}:-]*)?)`,
+  "g",
+);
 
 /** A writing phase's role roots: every dir its template promises it writes
  *  (commands/templates/phase-*.md). ONE representation of the phase-writer

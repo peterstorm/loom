@@ -36,14 +36,21 @@ These documents are not engine evidence. Git tracks them, remediation stages the
 ## Decision
 - **An Orchestration Record** is a path under one of the roots in `core/orchestration-records.ts`:
   `.claude/specs`, `.claude/plans` and .claude/retros. That module is the one definition of the roots. The phase
-  write grants (`artifact-write-scope.ts`), the retro record (`retro-record.ts`), the derived scope and the Removal
-  read (`removals.ts`) all import them from it.
+  write grants (`artifact-write-scope.ts`, whose path-token pattern is built from the roots), the phase-artifact paths
+  (`phase-artifact-paths.ts`), the retro record (`retro-record.ts`), the derived scope and the Removal read
+  (`removals.ts`) all import them from it.
 - **`deriveChangedPaths` leaves the records out of the changed-path lists** (`unstaged`, `staged`, `committed`) that
   a derived scope is the union of, through `isOrchestrationRecordPath`. It returns the records it left out as
   `orchestrationRecords`. `untracked` and `created` still hold them, so an explicit scope that names a record measures
   and classifies it like any other file.
 - **An explicit scope is unchanged.** `--files .claude/plans/x.md` reviews that plan, and the plan design review keeps
   naming its plan this way.
+- **The derived scope is one pure decision.** `leaveOutOrchestrationRecords` partitions the observed change sets and
+  `deriveReviewScope` turns the partition into `reviewable` (with the records it left out), `records-only` or
+  `no-change` (`core/scope-classification.ts`). The Git shell only observes paths; start and the review preparation
+  share one `changedPathUnion`.
+- **A scope that leaves records out says so.** When a derived scope still holds code, `start` writes one
+  `standalone-review-records-left-out` JSON line on stderr naming the records, so nobody takes one for reviewed.
 - **A derived scope that is empty only because of records is refused by name.** `start` says that every changed path
   is an Orchestration Record, names up to five, and says to pass them with `--files`. An empty change keeps the
   scope parser's own refusal.
