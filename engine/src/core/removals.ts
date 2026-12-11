@@ -40,9 +40,10 @@
  *   path spelled, an import that resolves to it and to no other file, against
  *   the corpus of the texts read, a Java or Rust module name).
  *
- * An Orchestration Record (the engine's state, Run Directories, completion
- * reports, and the specs, plans and retrospectives a run writes) is never a
- * reference: it describes the change rather than depending on it.
+ * A file that describes a run is never a reference: an engine-owned path (the
+ * engine's state, Run Directories, completion reports) or an Orchestration
+ * Record (the specs, plans and retrospectives a run writes). It describes the
+ * change rather than depending on it.
  *
  * A named declaration is checked too: the defining file must exist and spell
  * the name, so a misspelt symbol is refused instead of scanning for nothing.
@@ -56,9 +57,8 @@
 import { match, P } from "ts-pattern";
 import { engineOwnedPathClass } from "./engine-owned-paths";
 import { referenceCorpus, referencesFile, scanFile, type ScannedFile } from "./file-reference";
-import { PLAN_ARTIFACT_DIR, SPEC_ARTIFACT_DIR } from "./phase-artifact-paths";
 import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
-import { RETRO_DIRECTORY } from "./retro-record";
+import { isOrchestrationRecordPath } from "./orchestration-records";
 import { parseReviewPath } from "./review-path";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
@@ -327,16 +327,12 @@ export const readsNothing = (scope: RemovalReadScope): boolean => scope.kind ===
 export const readScopeCovers = (read: RemovalReadScope, needed: RemovalReadScope): boolean =>
   read.kind === "every-text-file" || (needed.kind === "families" && [...needed.families].every((family) => read.families.has(family)));
 
-/** The Orchestration Record roots: what a run writes about itself, never project content. */
-const RECORD_ROOTS: readonly string[] = Object.freeze([SPEC_ARTIFACT_DIR, PLAN_ARTIFACT_DIR, RETRO_DIRECTORY]);
+/** Whether `path` describes a run rather than the product: engine-owned (state, a Run Directory, a report) or an Orchestration Record. */
+const describesRun = (path: string): boolean => engineOwnedPathClass(path) !== null || isOrchestrationRecordPath(path);
 
-/** Whether `path` is an Orchestration Record: engine-owned (state, a Run Directory, a report), or a run's spec, plan or retrospective. */
-const isOrchestrationRecord = (path: string): boolean =>
-  engineOwnedPathClass(path) !== null || RECORD_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
-
-/** Whether the shell reads the repository file `path` for `scope`: in scope, and no Orchestration Record. */
+/** Whether the shell reads the repository file `path` for `scope`: in scope, and nothing that describes a run. */
 export const isRemovalSource = (scope: RemovalReadScope, path: string): boolean =>
-  !isOrchestrationRecord(path) && (scope.kind === "every-text-file" || scope.families.has(referenceFamilyOf(path)));
+  !describesRun(path) && (scope.kind === "every-text-file" || scope.families.has(referenceFamilyOf(path)));
 
 /**
  * The shell's read: the scope it read and every repository text file in it,

@@ -70,6 +70,10 @@ _Avoid_: Config, manifest, plan file
 A document a phase agent wrote that the TaskGraph records by path (`spec_file`, `plan_file`, a `phase_artifacts` entry). Always project-relative and resolved against the TaskGraph Project Boundary, so a run never binds to one checkout's location (ADR-0107).
 _Avoid_: Output file, plan path (bare), deliverable
 
+**Orchestration Record**:
+A document a Loom run writes into the project to steer and account for its own work: anything under the spec, plan or retro tree (`core/orchestration-records.ts`). It is project content, not engine evidence: Git tracks it, remediation stages it and the workspace digest hashes it. A review reads the code a run produced, not the run's own records, so a derived review scope leaves them out and only `--files` reviews one (ADR-0135). Nor is one ever a reference to a **Removal**: every plan of a deletion names the file it deletes (ADR-0143); the Removal read skips engine-owned paths for the same reason.
+_Avoid_: Engine evidence (that is the run directories, harness state and Git metadata), review artifact, planning file
+
 **TaskGraph Population**:
 The transition that replaces a TaskGraph's Tasks with the roster decompose authored, freezing the **Verification Manifest** and adding each Wave's **Distill Task**. It installs only the **Decompose Capture**'s admitted reply.
 _Avoid_: Populate hook policy, task merge, graph initializer
@@ -107,12 +111,8 @@ The files that can spell a symbol another file defines: TypeScript, JavaScript a
 _Avoid_: Language (bare), file type
 
 **File Reference**:
-One repository file naming another, read from its text and the repository's file list without compiling: the target's repository path or relative path spelled as a whole path, in any text file; a TS/JS import specifier that resolves to it, and to no other file, as TypeScript resolves it (the path, then its extensions with a `.js` specifier naming the `.ts` source first, then its directory's `index`; a non-relative one through the nearest tsconfig or jsconfig `paths` and `baseUrl`, or else by a suffix only one directory resolves); a JVM class's fully qualified name, package import or same-package simple name; a Rust module path. A sibling quoting the target's basename is its one heuristic match. The one detector behind **Pinning Test** and a deleted file's **Removal** references. It never reads an **Orchestration Record** (ADR-0143).
+One repository file naming another, read from its text and the repository's file list without compiling: the target's repository path or relative path spelled as a whole path, in any text file; a TS/JS import specifier that resolves to it, and to no other file, as TypeScript resolves it (the path, then its extensions with a `.js` specifier naming the `.ts` source first, then its directory's `index`; a non-relative one through the nearest tsconfig or jsconfig `paths` and `baseUrl`, or else by a suffix only one directory resolves); a JVM class's fully qualified name, package import or same-package simple name; a Rust module path. A sibling quoting the target's basename is its one heuristic match. The one detector behind **Pinning Test** and a deleted file's **Removal** references. It never reads an engine-owned path or an **Orchestration Record** (ADR-0143, ADR-0135).
 _Avoid_: Import (bare), dependency, usage
-
-**Orchestration Record**:
-A file that describes a run rather than the product it changes: the engine's state, Run Directories and completion reports, and the specs, plans and retrospectives a run writes. It is never a reference to a **Removal**: every plan of a deletion names the file it deletes (ADR-0143).
-_Avoid_: Artifact (bare), state file (it is one kind)
 
 **Run Directory**:
 The uniquely named directory holding one registered program run (a panel, a Standalone Review Run, a Wave Gate, a remediation, a security audit): its event journal, packets, transcripts and results. Never deleted; a run whose directory is missing is orphaned, not fresh.

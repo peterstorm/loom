@@ -21,7 +21,7 @@ import {
 } from '../../../utils/git-spawn-outcome';
 import { observeGitProbe, type GitProbeObservation, type GitProbeStep } from '../../../utils/git-probe';
 import type { StandaloneReviewKind, StandaloneReviewMetadata } from '../../../core/standalone-review-scope';
-import { classifyScope, parseNumstatAdditions, reviewablePath } from '../../../core/scope-classification';
+import { classifyScope, leaveOutOrchestrationRecords, parseNumstatAdditions, reviewablePath } from '../../../core/scope-classification';
 
 /**
  * The caller decision a confirmed-empty Git observation is handed to. The
@@ -276,6 +276,14 @@ export function gitText(args: readonly string[], empty: GitEmptyDecision, spawn:
   return textProbe(spawn, args, empty);
 }
 
+/**
+ * The changed paths a derived review scope is the union of: reviewable paths
+ * (`reviewablePath`) that are not Orchestration Records
+ * (`leaveOutOrchestrationRecords`). A review reads the code a run produced, not
+ * the run's own specs, plans and retros (ADR-0135); `--files` may still name
+ * one. A Run records these lists and re-derives its scope from them, so a
+ * recorded Run keeps the scope it was registered with.
+ */
 export type CanonicalChangedPaths = Readonly<{
   /** Tracked files whose worktree content differs from the index, plus untracked non-ignored files. */
   unstaged: readonly string[];
@@ -287,7 +295,11 @@ export type CanonicalChangedPaths = Readonly<{
 
 export type DerivedChangedPaths = Readonly<{
   authority: CanonicalChangedPaths;
-  /** Kept separately so diff statistics can add new files exactly once. */
+  /**
+   * Kept separately so diff statistics can add new files exactly once.
+   * Orchestration Records stay in it and in `created`, so an explicit scope
+   * that names one measures and classifies it like any other path.
+   */
   untracked: readonly string[];
   /**
    * Paths that did not exist before this change: untracked files plus files
@@ -295,6 +307,8 @@ export type DerivedChangedPaths = Readonly<{
    * revision. This is what makes `newStructure` mean "new", not "deep".
    */
   created: ReadonlySet<string>;
+  /** The changed Orchestration Records `authority` leaves out, sorted, so a refusal can name them. */
+  orchestrationRecords: readonly string[];
 }>;
 
 export function deriveChangedPaths(spawn: GitSpawn = spawnGit): DerivedChangedPaths {
@@ -317,16 +331,15 @@ export function deriveChangedPaths(spawn: GitSpawn = spawnGit): DerivedChangedPa
   const committedAdded = base === null
     ? []
     : pathsProbe(spawn, ["diff", "--name-only", "--diff-filter=A", "-z", `${base}...${head}`, "--"], "legitimate").filter(reviewablePath);
+  const unstaged = [...new Set([...trackedUnstaged, ...untracked])].sort();
+  const staged = pathsProbe(spawn, ["diff", "--cached", "--name-only", "-z", "--"], "legitimate").filter(reviewablePath);
+  const committed = base === null ? [] : pathsProbe(spawn, ["diff", "--name-only", "-z", `${base}...${head}`, "--"], "legitimate").filter(reviewablePath);
+  const partition = leaveOutOrchestrationRecords({ unstaged, staged, committed });
   return Object.freeze({
-    authority: Object.freeze({
-      unstaged: Object.freeze([...new Set([...trackedUnstaged, ...untracked])].sort()),
-      staged: pathsProbe(spawn, ["diff", "--cached", "--name-only", "-z", "--"], "legitimate").filter(reviewablePath),
-      committed: base === null ? Object.freeze([]) : pathsProbe(spawn, ["diff", "--name-only", "-z", `${base}...${head}`, "--"], "legitimate").filter(reviewablePath),
-      base_revision: base,
-      head_revision: head,
-    }),
+    authority: Object.freeze({ ...partition.lists, base_revision: base, head_revision: head }),
     untracked,
     created: Object.freeze(new Set([...untracked, ...stagedAdded, ...committedAdded])),
+    orchestrationRecords: partition.records,
   });
 }
 

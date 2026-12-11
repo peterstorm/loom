@@ -350,7 +350,7 @@ describe("removalProblems — Declared Deletions (loom#365)", () => {
     ], STRIP)).toEqual([]);
   });
 
-  it("never reads an Orchestration Record as a reference", () => {
+  it("never reads an Orchestration Record or an engine-owned path as a reference", () => {
     expect(isRemovalSource({ kind: "every-text-file" }, ".claude/plans/2026-12-07-strip.md")).toBe(false);
     expect(isRemovalSource({ kind: "every-text-file" }, ".claude/specs/strip/spec.md")).toBe(false);
     expect(isRemovalSource({ kind: "every-text-file" }, ".claude/retros/wave-4.md")).toBe(false);

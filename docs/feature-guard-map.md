@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 718 src files / ~194.6k lines TS; `engine/tests/` holds 1110 TS files / ~303.8k lines (fixtures and helpers included), of which 960 test files are executed (936 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 719 src files / ~194.7k lines TS; `engine/tests/` holds 1112 TS files / ~304.2k lines (fixtures and helpers included), of which 962 test files are executed (938 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 171 docs incl. **142 ADRs** (index test-enforced) | — |
+| `docs/` | 172 docs incl. **143 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1212,8 +1212,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **960 executed test files / ~303.8k lines** — 936 under `engine/tests/` (1110 TS files there
-  including fixtures and helpers; core 386 test files, handlers 212, pi 58,
+- **962 executed test files / ~304.2k lines** — 938 under `engine/tests/` (1112 TS files there
+  including fixtures and helpers; core 387 test files, handlers 213, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1222,7 +1222,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (142 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (143 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1722,7 +1722,7 @@ loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,
 secret-json-file, served-model-probe, strip-namespace, describe-cause, extract-task-id,
 file-absence, runtime-baseline-restore, repository-files (the repository listing and the fail-closed text read the two admission scans share),
-pinning-test-scan (the repository's tests that reference each declared file), removal-scan (the repository files a declared Removal can break: its families' sources, or every text file once a file is deleted, never a binary file or an Orchestration Record), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
+pinning-test-scan (the repository's tests that reference each declared file), removal-scan (the repository files a declared Removal can break: its families' sources, or every text file once a file is deleted, never a binary file, an engine-owned path or an Orchestration Record), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,

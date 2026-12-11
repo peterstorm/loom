@@ -4,7 +4,8 @@
  *
  * Shell: it lists the repository's files (`listRepositoryFiles`), keeps those
  * the read scope names (`isRemovalSource`: the named Reference Families, or
- * every file once a file is removed, never an Orchestration Record), and reads
+ * every file once a file is removed, never an engine-owned path or an
+ * Orchestration Record), and reads
  * each once (`readRepositoryText`). A binary file has no text and is left
  * out. The decision over the texts is `removalProblems`, in the core.
  *

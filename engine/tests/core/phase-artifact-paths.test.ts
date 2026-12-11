@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { isAbsolute, resolve } from "node:path";
+import { PLAN_ARTIFACT_ROOT, SPEC_ARTIFACT_ROOT } from "../../src/core/orchestration-records";
 import {
-  PLAN_ARTIFACT_DIR,
-  SPEC_ARTIFACT_DIR,
   parsePhaseArtifact,
   parseSpecArtifactDirectory,
   phaseArtifactUpdates,
@@ -29,19 +28,19 @@ const kindOf = (filePath: string, specDir: string, baseDir: string) =>
 
 describe("parsePhaseArtifact", () => {
   it("accepts a spec and a plan inside their own directories", () => {
-    expect(kindOf(".claude/specs/2026-08-16-thing/spec.md", SPEC_ARTIFACT_DIR, BOUNDARY)).toBe("spec");
-    expect(kindOf(".claude/plans/2026-08-16-thing.md", SPEC_ARTIFACT_DIR, BOUNDARY)).toBe("plan");
+    expect(kindOf(".claude/specs/2026-08-16-thing/spec.md", SPEC_ARTIFACT_ROOT, BOUNDARY)).toBe("spec");
+    expect(kindOf(".claude/plans/2026-08-16-thing.md", SPEC_ARTIFACT_ROOT, BOUNDARY)).toBe("plan");
   });
 
   it("refuses a traversal path that merely CONTAINS the directory name", () => {
     // The substring form both harnesses used returned true for this.
     const escape = ".claude/specs/../../../../tmp/evil/spec.md";
     expect(escape.includes(".claude/specs/")).toBe(true);
-    expect(kindOf(escape, SPEC_ARTIFACT_DIR, BOUNDARY)).toBeNull();
+    expect(kindOf(escape, SPEC_ARTIFACT_ROOT, BOUNDARY)).toBeNull();
 
     const planEscape = ".claude/plans/../../../../tmp/evil/plan.md";
     expect(planEscape.includes(".claude/plans/")).toBe(true);
-    expect(kindOf(planEscape, SPEC_ARTIFACT_DIR, BOUNDARY)).toBeNull();
+    expect(kindOf(planEscape, SPEC_ARTIFACT_ROOT, BOUNDARY)).toBeNull();
   });
 
   it("scopes a spec to the run's own spec_dir when it has one", () => {
@@ -54,24 +53,24 @@ describe("parsePhaseArtifact", () => {
 
   it("judges the filename by segment, not by suffix", () => {
     // `endsWith("/spec.md")` accepted this; `basename` does not.
-    expect(kindOf(".claude/specs/run/notspec.md", SPEC_ARTIFACT_DIR, BOUNDARY)).toBeNull();
+    expect(kindOf(".claude/specs/run/notspec.md", SPEC_ARTIFACT_ROOT, BOUNDARY)).toBeNull();
     // `endsWith(".md")` accepts a final segment that is literally `.md`.
-    expect(kindOf(".claude/plans/.md", SPEC_ARTIFACT_DIR, BOUNDARY)).toBeNull();
+    expect(kindOf(".claude/plans/.md", SPEC_ARTIFACT_ROOT, BOUNDARY)).toBeNull();
   });
 
   it("refuses the directories themselves and the empty path", () => {
-    expect(kindOf(SPEC_ARTIFACT_DIR, SPEC_ARTIFACT_DIR, BOUNDARY)).toBeNull();
-    expect(kindOf(PLAN_ARTIFACT_DIR, SPEC_ARTIFACT_DIR, BOUNDARY)).toBeNull();
-    expect(kindOf("", SPEC_ARTIFACT_DIR, BOUNDARY)).toBeNull();
+    expect(kindOf(SPEC_ARTIFACT_ROOT, SPEC_ARTIFACT_ROOT, BOUNDARY)).toBeNull();
+    expect(kindOf(PLAN_ARTIFACT_ROOT, SPEC_ARTIFACT_ROOT, BOUNDARY)).toBeNull();
+    expect(kindOf("", SPEC_ARTIFACT_ROOT, BOUNDARY)).toBeNull();
   });
 
   it("never classifies a path that escapes its directory, for any tail", () => {
     fc.assert(fc.property(
       fc.array(fc.constantFrom("..", "a", "b", "sub"), { minLength: 1, maxLength: 6 }),
       (segments) => {
-        const candidate = [SPEC_ARTIFACT_DIR, ...segments, "spec.md"].join("/");
-        const classified = kindOf(candidate, SPEC_ARTIFACT_DIR, BOUNDARY);
-        return classified === null || resolvesWithin(candidate, SPEC_ARTIFACT_DIR, BOUNDARY);
+        const candidate = [SPEC_ARTIFACT_ROOT, ...segments, "spec.md"].join("/");
+        const classified = kindOf(candidate, SPEC_ARTIFACT_ROOT, BOUNDARY);
+        return classified === null || resolvesWithin(candidate, SPEC_ARTIFACT_ROOT, BOUNDARY);
       },
     ));
   });
@@ -79,19 +78,19 @@ describe("parsePhaseArtifact", () => {
   it("stores an absolute write inside the boundary as its project-relative path", () => {
     // An architecture agent that names its plan by absolute path must not bind
     // the run to this checkout's location (ADR-0107).
-    expect(parsePhaseArtifact("/worktree-b/.claude/plans/2026-11-26-thing.md", SPEC_ARTIFACT_DIR, BOUNDARY))
+    expect(parsePhaseArtifact("/worktree-b/.claude/plans/2026-11-26-thing.md", SPEC_ARTIFACT_ROOT, BOUNDARY))
       .toEqual({ kind: "plan", path: ".claude/plans/2026-11-26-thing.md" });
-    expect(parsePhaseArtifact("/worktree-b/.claude/specs/run/spec.md", SPEC_ARTIFACT_DIR, BOUNDARY))
+    expect(parsePhaseArtifact("/worktree-b/.claude/specs/run/spec.md", SPEC_ARTIFACT_ROOT, BOUNDARY))
       .toEqual({ kind: "spec", path: ".claude/specs/run/spec.md" });
   });
 
   it("normalizes a relative spelling to its canonical path", () => {
-    expect(parsePhaseArtifact("./.claude/plans/sub/../thing.md", SPEC_ARTIFACT_DIR, BOUNDARY))
+    expect(parsePhaseArtifact("./.claude/plans/sub/../thing.md", SPEC_ARTIFACT_ROOT, BOUNDARY))
       .toEqual({ kind: "plan", path: ".claude/plans/thing.md" });
   });
 
   it("refuses an absolute write under another checkout", () => {
-    expect(parsePhaseArtifact("/checkout-a/.claude/plans/thing.md", SPEC_ARTIFACT_DIR, BOUNDARY)).toBeNull();
+    expect(parsePhaseArtifact("/checkout-a/.claude/plans/thing.md", SPEC_ARTIFACT_ROOT, BOUNDARY)).toBeNull();
   });
 
   it("parses every accepted spelling to a relative path naming the same file", () => {
@@ -99,10 +98,10 @@ describe("parsePhaseArtifact", () => {
       fc.array(fc.constantFrom("..", ".", "a", "b", "sub"), { maxLength: 5 }),
       fc.boolean(),
       (segments, absolute) => {
-        const tail = [PLAN_ARTIFACT_DIR, ...segments, "plan.md"].join("/");
+        const tail = [PLAN_ARTIFACT_ROOT, ...segments, "plan.md"].join("/");
         const written = absolute ? `${BOUNDARY}/${tail}` : tail;
-        const parsed = parsePhaseArtifact(written, SPEC_ARTIFACT_DIR, BOUNDARY);
-        if (parsed === null) return !resolvesWithin(written, PLAN_ARTIFACT_DIR, BOUNDARY);
+        const parsed = parsePhaseArtifact(written, SPEC_ARTIFACT_ROOT, BOUNDARY);
+        if (parsed === null) return !resolvesWithin(written, PLAN_ARTIFACT_ROOT, BOUNDARY);
         return !isAbsolute(parsed.path) && !parsed.path.split("/").includes("..") &&
           resolve(BOUNDARY, parsed.path) === resolve(BOUNDARY, written);
       },
@@ -161,7 +160,7 @@ describe("projectRootForStateFile", () => {
 
 describe("parseSpecArtifactDirectory", () => {
   it("mints only the default root or a nested run directory", () => {
-    expect(parseSpecArtifactDirectory(null)).toMatchObject({ ok: true, value: SPEC_ARTIFACT_DIR });
+    expect(parseSpecArtifactDirectory(null)).toMatchObject({ ok: true, value: SPEC_ARTIFACT_ROOT });
     expect(parseSpecArtifactDirectory(".claude/specs/run"))
       .toMatchObject({ ok: true, value: ".claude/specs/run" });
   });
@@ -189,9 +188,9 @@ describe("resolvesWithin", () => {
 
 describe("phaseArtifactUpdates", () => {
   it("returns only the fields the writes justify", () => {
-    expect(phaseArtifactUpdates([], SPEC_ARTIFACT_DIR, BOUNDARY)).toEqual({});
-    expect(phaseArtifactUpdates(["README.md", "engine/src/x.ts"], SPEC_ARTIFACT_DIR, BOUNDARY)).toEqual({});
-    expect(phaseArtifactUpdates([".claude/plans/p.md"], SPEC_ARTIFACT_DIR, BOUNDARY)).toEqual({ plan_file: ".claude/plans/p.md" });
+    expect(phaseArtifactUpdates([], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({});
+    expect(phaseArtifactUpdates(["README.md", "engine/src/x.ts"], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({});
+    expect(phaseArtifactUpdates([".claude/plans/p.md"], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({ plan_file: ".claude/plans/p.md" });
   });
 
   it("lets the last write of each kind win", () => {
@@ -199,18 +198,18 @@ describe("phaseArtifactUpdates", () => {
       ".claude/specs/run/spec.md",
       ".claude/plans/first.md",
       ".claude/plans/second.md",
-    ], SPEC_ARTIFACT_DIR, BOUNDARY)).toEqual({
+    ], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({
       spec_file: ".claude/specs/run/spec.md",
       plan_file: ".claude/plans/second.md",
     });
   });
 
   it("records an absolute write by its project-relative path", () => {
-    expect(phaseArtifactUpdates(["/worktree-b/.claude/plans/p.md"], SPEC_ARTIFACT_DIR, BOUNDARY))
+    expect(phaseArtifactUpdates(["/worktree-b/.claude/plans/p.md"], SPEC_ARTIFACT_ROOT, BOUNDARY))
       .toEqual({ plan_file: ".claude/plans/p.md" });
   });
 
   it("drops a traversal write entirely rather than recording it", () => {
-    expect(phaseArtifactUpdates([".claude/specs/../../../tmp/evil/spec.md"], SPEC_ARTIFACT_DIR, BOUNDARY)).toEqual({});
+    expect(phaseArtifactUpdates([".claude/specs/../../../tmp/evil/spec.md"], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({});
   });
 });
