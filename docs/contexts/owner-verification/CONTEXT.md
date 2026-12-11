@@ -50,6 +50,10 @@ _Avoid_: Parser (that is the seam that reads the language), file type, extension
 An owned invariant's declared, reasoned opt-out of mutation verification, written in its plan block. It disables only the mutation half; sibling coverage still runs. One with a blank or placeholder reason, or on an unowned invariant, is refused, so it is never a silent opt-out.
 _Avoid_: Waiver (that is a Verification Policy arm), skip
 
+**Unproven Mutation**:
+The mutation half of an owned invariant whose owner changed in the Wave, whose baseline was green, but whose changed lines offer no site to the six operators, so no mutant ran. It blocks nothing, because the **Matrix Test** has no mutant to kill, and it is never recorded or shown as verified (ADR-0139).
+_Avoid_: Verified with zero mutants (the shape earlier engines recorded), exempt (that is the declared **Mutation Exemption**), owner unchanged (no Wave Task changed that owner)
+
 **Owner Map**:
 The engine-written, digest-bound section of the Wave review Context Packet for a code-reviewer or architecture-tech-lead reviewing a Task that touches an owned family. It lists each touched invariant's id, title, statement, owner, siblings, matrix test and plan citation, followed by the fixed **Second Copy** rule. Standalone reviews never carry one.
 _Avoid_: Owner registry (there is no repository-wide one), ownership section (that is the implementation brief's)

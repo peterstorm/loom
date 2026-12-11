@@ -40,6 +40,7 @@
  *   helper orchestration withdraw-task --task <task-id> --reason <text>
  *   helper orchestration adopt-engine-run-tests --reason <text>
  *   helper orchestration adopt-engine-revision --reason <text>
+ *   helper orchestration refresh-skeletons
  *
  * Every `--run`, `--new-run`, and remediation `sourceRun` accepts either the
  * bare run id or a full path to that same direct child of its runs-root. The
@@ -224,6 +225,7 @@ import { amendExportBindingOperation } from "./amend-export-binding";
 import { relocatePhaseArtifactsOperation } from "./relocate-phase-artifacts";
 import { adoptEngineRunTestsOperation } from "./adopt-engine-run-tests";
 import { adoptEngineRevisionOperation } from "./adopt-engine-revision";
+import { refreshSkeletonsOperation } from "./refresh-skeletons";
 import { addTaskOperation, withdrawTaskOperation } from "./task-addition-operations";
 import { renderStandaloneReviewSummary } from "../../core/standalone-review-records";
 import { serializeStandaloneReviewMachineState } from "../../core/standalone-review-checkpoint";
@@ -277,6 +279,10 @@ const OPERATOR_OPERATIONS_USAGE: readonly string[] = [
   "  adopt-engine-revision --reason <text>",
   "          (continues a TaskGraph pinned to another Loom engine revision on the one running now: until then every hook and helper",
   "          refuses to write it; gives a graph populated before pins its first one; recorded with the reason; idempotent)",
+  "  refresh-skeletons",
+  "          (rewrites every untouched engine-written skeleton in the canonical bytes of the engine running now, re-stamping its record:",
+  "          the migration after adopt-engine-revision when the canonical layout changed (ADR-0138); never touches an edited skeleton;",
+  "          refused while a Wave Gate run is live; idempotent)",
 ];
 
 function usage(): HookResult {
@@ -1965,6 +1971,7 @@ const TASK_GRAPH_OPERATIONS = Object.freeze({
   "withdraw-task": withdrawTaskOperation,
   "adopt-engine-run-tests": adoptEngineRunTestsOperation,
   "adopt-engine-revision": adoptEngineRevisionOperation,
+  "refresh-skeletons": refreshSkeletonsOperation,
 } as const satisfies Readonly<Record<string, (args: readonly string[]) => Promise<HookResult>>>);
 
 type TaskGraphOperation = keyof typeof TASK_GRAPH_OPERATIONS;

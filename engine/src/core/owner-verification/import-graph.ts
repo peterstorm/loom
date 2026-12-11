@@ -17,6 +17,9 @@
  * (kind, specifier) appears once, in first-seen source order, and is
  * type-only only when every occurrence is.
  *
+ * `specifierLiterals` reads the same edges unmerged, one per occurrence, with
+ * the delimiter each specifier literal is written with (ADR-0138).
+ *
  * `parseModule` is the one parse both INV-1 seams share (this module and
  * `mutation-plan.ts`): the script kind comes from the path's extension, so a
  * `.tsx` or `.jsx` module is parsed with JSX, and `syntaxErrorsOf` reads the
@@ -77,29 +80,47 @@ const importIsTypeOnly = (clause: ts.ImportClause | undefined): boolean => {
 const exportIsTypeOnly = (node: ts.ExportDeclaration): boolean =>
   node.isTypeOnly || (node.exportClause !== undefined && ts.isNamedExports(node.exportClause) && everySpecifierTypeOnly(node.exportClause.elements));
 
-/** The edge a node contributes; null when it is no module edge. */
-const edgeOf = (node: ts.Node): Edge | null => {
+/** One edge occurrence: the edge, and the literal that names its module. */
+type EdgeAt = Readonly<{ edge: Edge; literal: ts.StringLiteralLike }>;
+
+/** The edge a node contributes, with its specifier literal; null when it is no module edge. */
+const edgeOf = (node: ts.Node): EdgeAt | null => {
   if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-    return { kind: "import", specifier: node.moduleSpecifier.text, typeOnly: importIsTypeOnly(node.importClause) };
+    const literal = node.moduleSpecifier;
+    return { edge: { kind: "import", specifier: literal.text, typeOnly: importIsTypeOnly(node.importClause) }, literal };
   }
   if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)) {
-    return { kind: "reexport", specifier: node.moduleSpecifier.text, typeOnly: exportIsTypeOnly(node) };
+    const literal = node.moduleSpecifier;
+    return { edge: { kind: "reexport", specifier: literal.text, typeOnly: exportIsTypeOnly(node) }, literal };
   }
   if (
     ts.isImportEqualsDeclaration(node)
     && ts.isExternalModuleReference(node.moduleReference)
     && ts.isStringLiteral(node.moduleReference.expression)
   ) {
-    return { kind: "import", specifier: node.moduleReference.expression.text, typeOnly: node.isTypeOnly };
+    const literal = node.moduleReference.expression;
+    return { edge: { kind: "import", specifier: literal.text, typeOnly: node.isTypeOnly }, literal };
   }
   if (ts.isCallExpression(node) && node.arguments.length >= 1) {
     const first = node.arguments[0];
     const isModuleCall = node.expression.kind === ts.SyntaxKind.ImportKeyword
       || (ts.isIdentifier(node.expression) && node.expression.text === "require");
-    if (isModuleCall && ts.isStringLiteralLike(first)) return { kind: "import", specifier: first.text, typeOnly: false };
+    if (isModuleCall && ts.isStringLiteralLike(first)) return { edge: { kind: "import", specifier: first.text, typeOnly: false }, literal: first };
   }
   return null;
 };
+
+/** Every edge occurrence of a module, in source order, unmerged. */
+function edgesAt(path: string, text: string): readonly EdgeAt[] {
+  const edges: EdgeAt[] = [];
+  const visit = (node: ts.Node): void => {
+    const found = edgeOf(node);
+    if (found !== null) edges.push(found);
+    ts.forEachChild(node, visit);
+  };
+  visit(parseModule(path, text));
+  return edges;
+}
 
 /** Each (kind, specifier) once, in first-seen order; a runtime occurrence makes the edge runtime. */
 const mergeEdges = (edges: readonly Edge[]): ModuleEdges => {
@@ -112,13 +133,23 @@ const mergeEdges = (edges: readonly Edge[]): ModuleEdges => {
   return [...merged.values()];
 };
 
-export const moduleEdges = (path: string, text: string): ModuleEdges => {
-  const edges: Edge[] = [];
-  const visit = (node: ts.Node): void => {
-    const edge = edgeOf(node);
-    if (edge !== null) edges.push(edge);
-    ts.forEachChild(node, visit);
-  };
-  visit(parseModule(path, text));
-  return mergeEdges(edges);
+export const moduleEdges = (path: string, text: string): ModuleEdges => mergeEdges(edgesAt(path, text).map(({ edge }) => edge));
+
+/** The character a specifier literal opens with: a quote, or a backtick for a template in `import()` or `require()`. */
+export type SpecifierDelimiter = "\"" | "'" | "`";
+
+/** One specifier as written: the module it names and the delimiter of its literal. */
+export type SpecifierLiteral = Readonly<{ specifier: string; delimiter: SpecifierDelimiter }>;
+
+const delimiterOf = (literal: ts.StringLiteralLike): SpecifierDelimiter => {
+  const opening = literal.getText().charAt(0);
+  return opening === "'" || opening === "`" ? opening : "\"";
 };
+
+/**
+ * Every specifier of a module's edges, one per occurrence in source order
+ * (nothing is merged, unlike `moduleEdges`), with the delimiter its literal
+ * is written with: what a skeleton copies its quote character from.
+ */
+export const specifierLiterals = (path: string, text: string): readonly SpecifierLiteral[] =>
+  edgesAt(path, text).map(({ edge, literal }) => Object.freeze({ specifier: edge.specifier, delimiter: delimiterOf(literal) }));

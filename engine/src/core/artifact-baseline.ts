@@ -38,9 +38,13 @@ export type DeclaredArtifactBaseline = Readonly<{
  * files digest differently under each and the two must never be compared:
  *
  * - `declared-artifact`: a file's raw bytes, or a directory's tree digest
- *   (`treeSnapshotDigest`). Mode is not part of the preimage.
+ *   (`treeSnapshotDigest`). Mode is not part of the preimage. A declared path
+ *   that is itself a symlink is `{kind:"symlink"}` over its target text
+ *   (ADR-0141), never followed.
  * - `repository-change`: `file\0<mode>\0<bytes>` or `symlink\0<target>`, so a
- *   mode-only change of a path already dirty at spawn registers.
+ *   mode-only change of a path already dirty at spawn registers. The kind is
+ *   already in the preimage, so this scheme never issues `{kind:"symlink"}`,
+ *   and its entry points refuse one (`schemeAdmits`).
  */
 export type SnapshotScheme = "declared-artifact" | "repository-change";
 
@@ -60,11 +64,22 @@ declare const PARSED_BASELINE: unique symbol;
 export type ArtifactBaseline<Scheme extends SnapshotScheme = SnapshotScheme> =
   readonly ArtifactBaselineEntry[] & { readonly [PARSED_BASELINE]: Scheme };
 
-/** Smart constructor over already-typed entries: the set invariant (one entry
- *  per artifact) is the only thing left to prove. Entry order is preserved.
- *  Module-private: `Scheme` is the caller's claim, so only the issued
- *  `ArtifactBaselineScheme` instances below may make it. */
+/**
+ * Whether the scheme tagged `scheme` can have issued `snapshot`. The
+ * `repository-change` preimage already names a symlink (`symlink\0<target>`),
+ * so that scheme captures every path as `missing` or `sha256`; a `symlink`
+ * snapshot under it is a record no capture made. The declared-artifact scheme
+ * issues all three kinds, and a digest-only read (`unknown`) admits them all.
+ */
+const schemeAdmits = (scheme: IssuedSchemeTag<SnapshotScheme> | SnapshotScheme, snapshot: ArtifactSnapshot): boolean =>
+  scheme !== "repository-change" || snapshot.kind !== "symlink";
+
+/** Smart constructor over already-typed entries: one entry per artifact, and
+ *  each snapshot one the scheme can issue (`schemeAdmits`). Entry order is
+ *  preserved. Module-private: `Scheme` is the caller's claim, so only the
+ *  issued `ArtifactBaselineScheme` instances below may make it. */
 function provenArtifactBaseline<Scheme extends SnapshotScheme>(
+  scheme: IssuedSchemeTag<Scheme>,
   entries: readonly ArtifactBaselineEntry[],
   path: string,
 ): ParseResult<ArtifactBaseline<Scheme>> {
@@ -73,6 +88,9 @@ function provenArtifactBaseline<Scheme extends SnapshotScheme>(
   entries.forEach((entry, index) => {
     if (seen.has(entry.artifact)) errors.push(`${path}[${index}].artifact duplicates ${JSON.stringify(entry.artifact)}`);
     seen.add(entry.artifact);
+    if (!schemeAdmits(scheme, entry.snapshot)) {
+      errors.push(`${path}[${index}].snapshot is a ${entry.snapshot.kind} snapshot, which the ${scheme} scheme never issues`);
+    }
   });
   // The one brand proof site: every entry is typed and the set is unique.
   return errors.length > 0
@@ -127,7 +145,7 @@ class ArtifactBaselineEntryPoints<Scheme extends SnapshotScheme> {
 
   /** Prove already-typed entries (one entry per artifact). */
   fromEntries(entries: readonly ArtifactBaselineEntry[], path = "artifact_baseline"): ParseResult<ArtifactBaseline<Scheme>> {
-    return provenArtifactBaseline<Scheme>(entries, path);
+    return provenArtifactBaseline<Scheme>(this.#scheme, entries, path);
   }
 
   /** Snapshot each distinct artifact, in first-seen order; `snapshot` runs
@@ -144,7 +162,7 @@ class ArtifactBaselineEntryPoints<Scheme extends SnapshotScheme> {
       if (!artifact.ok) return artifact;
       entries.push({ artifact: artifact.value, snapshot: captured });
     }
-    return provenArtifactBaseline<Scheme>(entries, path);
+    return provenArtifactBaseline<Scheme>(this.#scheme, entries, path);
   }
 
   /** Read a persisted baseline from a Task field this scheme owns. Errors are
@@ -173,7 +191,7 @@ class ArtifactBaselineEntryPoints<Scheme extends SnapshotScheme> {
       else entries.push({ artifact: artifact.value, snapshot: snapshot.value });
     });
     // Every entry parsed and every artifact is unique, so the brand proof holds.
-    return errors.length > 0 ? fail(errors) : provenArtifactBaseline<Scheme>(entries, path);
+    return errors.length > 0 ? fail(errors) : provenArtifactBaseline<Scheme>(this.#scheme, entries, path);
   }
 }
 
@@ -181,7 +199,7 @@ class ArtifactBaselineEntryPoints<Scheme extends SnapshotScheme> {
  *  instances; none can construct, extend or forge one. */
 export type ArtifactBaselineScheme<Scheme extends SnapshotScheme> = ArtifactBaselineEntryPoints<Scheme>;
 
-/** `artifact_baseline` / `attempt_artifact_baseline`: raw file bytes or a directory tree digest. */
+/** `artifact_baseline` / `attempt_artifact_baseline`: raw file bytes, a directory tree digest, or a leaf symlink's target text. */
 export const DECLARED_ARTIFACT_BASELINE: ArtifactBaselineScheme<"declared-artifact"> =
   new ArtifactBaselineEntryPoints<"declared-artifact">("declared-artifact");
 /** `repository_baseline` / `attempt_repository_baseline`: `file\0<mode>\0<bytes>` or `symlink\0<target>`. */

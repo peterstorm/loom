@@ -143,8 +143,8 @@
 
 import { match, P } from "ts-pattern";
 import type { HookResult } from "../types";
-import { scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
-import { displayText, literalFields, literalText, wordParts, type LiteralFields, type LiteralText, type WordPart } from "./shell-word-parts";
+import { findSubstitutions, scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
+import { displayText, holdsAnyTag, literalFields, literalText, tagAt, wordParts, type LiteralFields, type LiteralText, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
 import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
@@ -154,7 +154,9 @@ import {
   hasReadOnlyHead,
   isRedirectsOnly,
   pipeChains,
+  placedPipeChains,
   SHELL_STATE_NAMES,
+  type PlacedSegment,
   shellWords,
   unquote,
   withoutReservedWords,
@@ -170,6 +172,7 @@ import {
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
 import { leadingDotPolicyOf, referencesPattern, staticSpelling, type LeadingDotPolicy } from "./shell-match-views";
+import { CONTINUE, lexShellQuotes, type ShellQuoteToken } from "./shell-quoting";
 
 /** The helpers whose own segment may write guarded state (never a protected
  *  directory) — matched by `segmentInvokesHelper` below. */
@@ -222,25 +225,101 @@ function blockFor(chain: readonly string[], segment: string): HookResult {
 }
 
 /**
- * Does this simple-command segment ACTUALLY invoke a whitelisted helper?
- * The only documented invocation shape is `bun <path>/cli.ts helper <name>`
- * — matched word-by-word at the segment HEAD (after comment/env-prefix
- * stripping), so a helper name appearing anywhere else in the segment
- * (echo argument, comment, path component) never matches. The words are the
- * shell's (`shellWords`), and a word holding whitespace (`"/a b/cli.ts"`,
- * `${X:-a b}`) never matches: an allowlist admits only what every reading of
- * the line agrees on.
+ * The engine helper a simple-command segment invokes, or null. The only
+ * documented invocation shape is `bun <path>/cli.ts helper <name>` — matched
+ * word-by-word at the segment HEAD (after comment/env-prefix stripping), so a
+ * helper name appearing anywhere else in the segment (echo argument, comment,
+ * path component) never matches. The words are the shell's (`shellWords`),
+ * and a word holding whitespace (`"/a b/cli.ts"`, `${X:-a b}`) never matches:
+ * an allowlist admits only what every reading of the line agrees on.
  */
-function segmentInvokesHelper(segment: string): boolean {
+function engineHelperOf(segment: string): string | null {
   const tokens = shellWords(stripEnvPrefix(stripComment(segment).trim())).slice(0, 4).map(unquote);
-  if (tokens.some((token) => /\s/.test(token))) return false;
+  if (tokens.some((token) => /\s/.test(token))) return null;
   const head = tokens[0] ?? "";
   const headBase = head.slice(head.lastIndexOf("/") + 1);
-  if (headBase !== "bun") return false;
+  if (headBase !== "bun") return null;
   const cli = tokens[1] ?? "";
-  if (cli !== "cli.ts" && !cli.endsWith("/cli.ts")) return false;
-  if (tokens[2] !== "helper") return false;
-  return WHITELISTED_HELPERS.includes(tokens[3] ?? "");
+  if (cli !== "cli.ts" && !cli.endsWith("/cli.ts")) return null;
+  if (tokens[2] !== "helper") return null;
+  return tokens[3] ?? null;
+}
+
+/** Does this simple-command segment ACTUALLY invoke a whitelisted helper (`engineHelperOf`)? */
+const segmentInvokesHelper = (segment: string): boolean => WHITELISTED_HELPERS.includes(engineHelperOf(segment) ?? "");
+
+/** The characters bash reads as glob or brace syntax when they stand unquoted. */
+const PATTERN_SYNTAX = /[*?[\]{}]/;
+
+/** What a quoted pattern character reads as in the matching view: a literal character outside the literal class. */
+const INERT = "\uFFFD";
+
+/** One quoted region of a helper segment while it is walked: its quote, whether it is literal, and its pattern characters. */
+type QuotedRegion = { readonly quote: "'" | '"'; literal: boolean; readonly positions: number[] };
+
+/** Does this unit of a double-quoted region expand at runtime (`$`, a backtick, an escape, a substitution's output)? */
+const expandsInDoubleQuotes = (token: ShellQuoteToken): boolean =>
+  token.kind === "escape" || (token.kind === "text" && (token.char === "$" || token.char === "`" || tagAt(token.char) !== null));
+
+/** The positions, in `segment`, of every pattern character inside a literal quoted region. */
+function literalQuotedPatternPositions(segment: string): readonly number[] {
+  const inert: number[] = [];
+  let region: QuotedRegion | null = null;
+  lexShellQuotes(segment, 0, (token) => {
+    if (region === null) {
+      if (token.kind === "open" && token.quote !== "`") region = { quote: token.quote, literal: true, positions: [] };
+      return CONTINUE;
+    }
+    if (token.kind === "close" && token.quote === region.quote) {
+      if (region.literal) inert.push(...region.positions);
+      region = null;
+    } else if (region.quote === '"' && expandsInDoubleQuotes(token)) {
+      region.literal = false;
+    } else if (token.kind === "text" && PATTERN_SYNTAX.test(token.char)) {
+      region.positions.push(token.index);
+    }
+    return CONTINUE;
+  });
+  return inert;
+}
+
+/**
+ * Is this pipe-chain one engine helper invocation (`engineHelperOf`) whose
+ * arguments reach the engine alone: no pipe carries its output on (a pipe-chain
+ * is one trust unit, so text it prints could run in the next command), and no
+ * substitution runs inside it (a substitution's body is a command of its own,
+ * whose quoted patterns its own program may expand)?
+ */
+const soleHelperInvocation = (chain: readonly PlacedSegment[]): chain is readonly [PlacedSegment] => {
+  const [only, ...rest] = chain;
+  if (only === undefined || rest.length > 0 || engineHelperOf(only.text) === null) return false;
+  // A flattened line holds a substitution as its output tag, a raw line as its opener.
+  if (holdsAnyTag(only.text)) return false;
+  const found = findSubstitutions(only.text);
+  return !found.unclosed && found.pieces.every(({ kind }) => kind === "written");
+};
+
+/**
+ * `text` with every glob or brace character inside a LITERAL quoted region of
+ * a sole engine helper invocation (`soleHelperInvocation`) made inert
+ * (ADR-0142): a single-quoted region, or a double-quoted one holding no `$`,
+ * backtick, backslash or substitution output. Bash never expands a pattern
+ * inside quotes, and the engine parses its own arguments and hands none to a
+ * shell, so such a word is the literal it spells: `--remove-file 'scripts/*'`
+ * is the entry `scripts/*`, judged like the plain `--remove-file scripts/x`,
+ * and a forty-way quoted brace list no longer exhausts brace expansion and
+ * fails the whole line closed. Every other reading is unchanged: an unquoted
+ * glob, a quoted pattern handed to any other command (`bash -c`, `find -path`,
+ * a Git pathspec, each of which expands it itself) or piped on from the
+ * helper, a substitution, and a literal guarded spelling
+ * (`'.claude/state/x'`, still matched as written). Position preserving, one
+ * code unit for one, so segment spans keep their offsets.
+ */
+export function inertHelperPatterns(text: string): string {
+  const inert = new Set(placedPipeChains(text)
+    .filter(soleHelperInvocation)
+    .flatMap(([{ text: segment, start }]) => literalQuotedPatternPositions(segment).map((index) => start + index)));
+  return inert.size === 0 ? text : text.split("").map((unit, index) => (inert.has(index) ? INERT : unit)).join("");
 }
 
 /** The scope of ONE decision: its two predicates, fixed to the guarded
@@ -439,7 +518,8 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
   // collapse, so neither escapes this gate. Patterns resolve machinesDir()
   // at decision time — a re-pointed LOOM_MACHINES_DIR is guarded without a
   // module reload.)
-  if (!scope.guardedState(hd.stripped)) return { kind: "allow" };
+  // An engine helper's quoted literal argument is the literal it spells (ADR-0142, `inertHelperPatterns`).
+  if (!scope.guardedState(inertHelperPatterns(hd.stripped))) return { kind: "allow" };
 
   const flat = flattenSubstitutions(hd.stripped, scope);
   if (flat === null) return BLOCK;
@@ -520,6 +600,13 @@ export function stateGuardLineMoves(command: string, flattened: string): readonl
 function judgePipeChains(command: string, flattened: string, scope: GuardScope): HookResult {
   if (commandNamesRebound(flattened)) return REBOUND_BLOCK;
   const chains = stateGuardLineMoves(command, flattened);
+  // Which chains touch a guarded path, each segment read as the scope test
+  // reads it: an engine helper's quoted literal argument is the literal it
+  // spells (ADR-0142). Cut from the same line at the same spans, so it is chain
+  // for chain the chains above; a chain it has no answer for is judged.
+  const inert = inertHelperPatterns(flattened);
+  const touchesGuarded = placedPipeChains(flattened)
+    .map((chain) => chain.some(({ start, text }) => scope.guardedState(inert.slice(start, start + text.length))));
   const moved = chains.flat().map(({ move }) => move).filter((move) => move.kind !== "stays");
   const facts: LineFacts = {
     everyChainInScope: chains.some((chain) => chain.some(({ segment }) => bindingNames(segment) !== null)) ||
@@ -527,12 +614,12 @@ function judgePipeChains(command: string, flattened: string, scope: GuardScope):
       (moved.length > 0 && PARENT_SEGMENT.test(flattened)),
     relativeTargetsKnown: moved.length === 0,
   };
-  for (const chain of chains) {
+  for (const [index, chain] of chains.entries()) {
     // A chain none of whose segments touch a guarded path is out of scope —
     // `npm install && jq . <state>` must not block on the npm segment —
     // unless a binding or a directory change on the line may carry a guarded
     // path there. (Tested quote-collapsed, like every pattern site.)
-    if (!facts.everyChainInScope && !chain.some(({ segment }) => scope.guardedState(segment))) continue;
+    if (!facts.everyChainInScope && touchesGuarded[index] === false) continue;
     const refused = chain.find((segmentMove) => !segmentAdmitted(segmentMove, scope, facts));
     if (refused !== undefined) return blockFor(chain.map(({ segment }) => segment), refused.segment);
   }

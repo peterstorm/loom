@@ -192,6 +192,37 @@ describe("helper run-tests: a finished run", () => {
     expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { exit: 0, report: null } });
   });
 
+  it("a report that is not well-formed XML is named on stderr, defect and place, and the run counts as having no readable report", async () => {
+    const malformed = new TextEncoder().encode(
+      `<testsuite tests="1">\n<testcase classname="${TEST}" name="debits"><system-out>￿</system-out></testcase>\n</testsuite>`,
+    );
+    const { result, stdout, stderr } = await helper(workspace(), undefined, { bytes: malformed });
+    expect(result).toEqual({ kind: "passthrough" });
+    expect(stderr).toContain("run-tests: the runner's report is not well-formed XML: U+FFFF at line 2, column ");
+    expect(stderr).toContain("is not an XML 1.0 character; the run counts as having no readable report\n");
+    expect(stdout).toContain("no readable report");
+    expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { exit: 0, report: null } });
+  });
+
+  it("a report that is not well-formed XML from a runner that exited non-zero counts as a runner crash, and says why", async () => {
+    const malformed = new TextEncoder().encode('<testsuite tests="1"><testcase name="a\u0001"/></testsuite>');
+    const { stdout, stderr } = await helper(workspace(), undefined, {
+      bytes: malformed,
+      ending: { ending: { exitCode: 1, timedOut: false, signal: null } },
+    });
+    expect(stderr).toContain(
+      "run-tests: the runner's report is not well-formed XML: U+0001 at line 1, column 39 is not an XML 1.0 character; " +
+      "the run counts as a runner crash\n",
+    );
+    const receipt = parseEngineTestRunReceipt(stdout);
+    expect(receipt.ok && receipt.value.report).toMatchObject({ source: "runner-crash" });
+  });
+
+  it("a report it summarizes adds no report notice on stderr", async () => {
+    const { stderr } = await helper(workspace());
+    expect(stderr).not.toContain("the runner's report");
+  });
+
   it("a report rewritten after the runner produced it prints no receipt: it is never a crash red", async () => {
     const { result, stdout } = await helper(workspace(), undefined, {
       bytes: RED,

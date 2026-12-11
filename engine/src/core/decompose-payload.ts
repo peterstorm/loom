@@ -34,14 +34,14 @@ import { KNOWN_AGENTS } from "./agent-catalog-projections";
 import { isProtectedVerificationPath } from "./completion-suite";
 import { parseDeletedFiles } from "./declared-deletions";
 import { authoredDistillTaskRefusal, taskRolePolicy } from "./distill-task";
+import { fileListEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import { parseJudgedPaths } from "./judged-paths";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 import { answerRoleErrors, parsePlanObligationRefs, type PlanObligationRef } from "./plan-obligations";
 import { parsePinningWaivers, type PinningWaiver } from "./pinning-tests";
 import { isRecord } from "./plain-record";
 import { DOC_SUFFIXES, reviewedFileClass } from "./review-change";
-import { parseReviewPath } from "./review-path";
-import { parseSymbolRemovals, type SymbolRemoval } from "./symbol-removals";
+import { parseRemovedSymbols, type NamedRemoval } from "./removals";
 import type { AuthoredTask } from "./task-graph-population";
 import { parseTaskId } from "./task-id";
 import {
@@ -120,7 +120,7 @@ export type DecomposeEnvelope = Readonly<Record<string, unknown>> & Readonly<{ t
  * One admitted decompose Task: the authored Task population installs, with
  * every field answered (its Declared Deletions included, `[]` for none), plus
  * the decompose-time answers population checks but does not persist (judged
- * paths, plan obligations, pinning waivers, symbol removals).
+ * paths, plan obligations, pinning waivers, removed symbols).
  */
 export type DecomposeTask = AuthoredTask & Readonly<{
   deleted_files: readonly string[];
@@ -131,7 +131,7 @@ export type DecomposeTask = AuthoredTask & Readonly<{
   judged_paths: readonly string[];
   plan_obligations: readonly PlanObligationRef[];
   pinning_waivers: readonly PinningWaiver[];
-  removed_symbols: readonly SymbolRemoval[];
+  removed_symbols: readonly NamedRemoval[];
 }>;
 
 /** The typed decompose input: what TaskGraph Population reads of an admitted payload. */
@@ -252,8 +252,12 @@ function parseAgent(raw: Readonly<Record<string, unknown>>, label: string, taskI
   return taskRolePolicy({ agent: agent.value }).authorable ? parsed(agent.value) : refused(authoredDistillTaskRefusal(taskId));
 }
 
-/** The declared paths: canonical, repository-relative, distinct, never protected verification infrastructure. */
-function parseFileList(raw: Readonly<Record<string, unknown>>, label: string): DecomposeParse<readonly string[]> {
+/**
+ * The declared paths: canonical, repository-relative, distinct, never protected
+ * verification infrastructure, and each a repository path, never a glob or a
+ * directory (ADR-0142), so a plan's pattern line is listed file by file.
+ */
+function parseFileList(raw: Readonly<Record<string, unknown>>, label: string, taskId: string): DecomposeParse<readonly string[]> {
   const value = present(raw, "file_list", label);
   if (!value.ok) return value;
   if (!Array.isArray(value.value) || !(value.value as readonly unknown[]).every((file) => typeof file === "string" && file.trim() !== "")) {
@@ -261,11 +265,12 @@ function parseFileList(raw: Readonly<Record<string, unknown>>, label: string): D
   }
   const errors: string[] = [];
   const paths: string[] = [];
-  for (const [index, entry] of (value.value as readonly unknown[]).entries()) {
+  for (const [index, entry] of (value.value as readonly string[]).entries()) {
     const at = `${label}: file_list[${index}]`;
-    const path = parseReviewPath(entry, at);
-    if (!path.ok) errors.push(...errorsOf(refusedWith(path.errors, `${at} is not a repository path`)));
-    else if (isProtectedVerificationPath(path.value)) {
+    const path = parseFileListEntry(entry, at);
+    if (!path.ok) {
+      errors.push(...(path.error.kind === "malformed" ? path.error.errors : [fileListEntryRefusal(taskId, entry, path.error)]));
+    } else if (isProtectedVerificationPath(path.value)) {
       errors.push(`${label}: file_list path '${path.value}' is protected verification infrastructure; remove it from this Task`);
     } else if (paths.includes(path.value)) errors.push(`${label}: file_list repeats '${path.value}'`);
     else paths.push(path.value);
@@ -345,7 +350,7 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
     .map((key) => `${label}: unknown field ${JSON.stringify(key)}; a decompose Task carries exactly ${DECOMPOSE_TASK_FIELDS.join(", ")}`);
   const agent = parseAgent(raw, label, taskId);
   const verificationPolicy = parsePolicy(raw, label);
-  const fileList = parseFileList(raw, label);
+  const fileList = parseFileList(raw, label, taskId);
   const planObligations = parsePlanObligationRefs(raw.plan_obligations, label);
   const roleErrors = agent.ok && planObligations.ok ? answerRoleErrors(agent.value, planObligations.value, label) : [];
   const classErrors = verificationPolicy.ok && fileList.ok && planObligations.ok
@@ -365,7 +370,7 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
     judged_paths: parseJudgedPaths(raw.judged_paths, taskId),
     plan_obligations: planObligations,
     pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, fileList.ok ? fileList.value : [], context.testFileSuffixes),
-    removed_symbols: parseSymbolRemovals(raw.removed_symbols, label, fileList.ok ? fileList.value : []),
+    removed_symbols: parseRemovedSymbols(raw.removed_symbols, label, fileList.ok ? fileList.value : []),
     deleted_files: parseDeletedFiles(raw.deleted_files, label, fileList.ok ? fileList.value : []),
   }, { before: unknownFields, after: [...roleErrors, ...classErrors] });
   if (!fields.ok) return fields;

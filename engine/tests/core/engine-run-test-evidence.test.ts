@@ -9,9 +9,10 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
   ENGINE_TEST_RUN_RECEIPT_PREFIX,
-  engineRunReport,
+  engineRunReportNotice,
   formatEngineTestRunReceipt,
   parseEngineTestRunReceipt,
+  readEngineRunReport,
   type EngineTestRunReceipt,
 } from "../../src/core/engine-test-run";
 import {
@@ -237,23 +238,48 @@ describe("the ledger's engine-run scope, read back (ADR-0127)", () => {
   });
 });
 
-describe("engineRunReport: what a finished engine run yields", () => {
+describe("readEngineRunReport: what a finished engine run yields", () => {
   const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
   it("is the runner's JUnit report, whatever the exit", () => {
     const junit = text(junitReport([{ file: TEST_A, name: "t", outcome: "failed" }]));
-    expect(engineRunReport([TEST_A], 1, junit)).toMatchObject({ source: "junit-xml", total: 1, failed: 1 });
+    const read = readEngineRunReport([TEST_A], 1, junit);
+    expect(read).toMatchObject({ kind: "summarized", summary: { source: "junit-xml", total: 1, failed: 1 } });
+    expect(engineRunReportNotice(read)).toBeNull();
   });
 
-  it("is a runner-crash summary when the runner exited non-zero without a readable report", () => {
-    const crash = engineRunReport([TEST_A], 1, null);
-    expect(crash).toMatchObject({ source: "runner-crash", total: 1, failed: 1 });
-    expect(crash?.files).toEqual({ kind: "recorded", results: [expect.objectContaining({ file: TEST_A, collectionError: true })] });
-    expect(engineRunReport([TEST_A], 1, "not a report")).toMatchObject({ source: "runner-crash" });
+  it("is the runner's Vitest JSON report, read as the format it is", () => {
+    const vitest = JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0 });
+    expect(readEngineRunReport([TEST_A], 0, vitest)).toMatchObject({ kind: "summarized", summary: { source: "vitest-json", total: 1, failed: 0 } });
+  });
+
+  it("is a runner-crash summary when the runner exited non-zero without a report", () => {
+    const crash = readEngineRunReport([TEST_A], 1, null);
+    expect(crash).toMatchObject({ kind: "absent", summary: { source: "runner-crash", total: 1, failed: 1 } });
+    expect(crash.summary?.files).toEqual({ kind: "recorded", results: [expect.objectContaining({ file: TEST_A, collectionError: true })] });
+    expect(engineRunReportNotice(crash)).toBeNull();
   });
 
   it("is nothing when the runner exited 0 without one: an exit alone proves nothing", () => {
-    expect(engineRunReport([TEST_A], 0, null)).toBeNull();
+    expect(readEngineRunReport([TEST_A], 0, null)).toEqual({ kind: "absent", summary: null });
+  });
+
+  it("names why a report it left yields no summary, and counts the run as a crash or as no report", () => {
+    const unrecognized = readEngineRunReport([TEST_A], 1, "not a report");
+    expect(unrecognized).toMatchObject({ kind: "refused", refusal: { kind: "unrecognized" }, summary: { source: "runner-crash" } });
+    expect(engineRunReportNotice(unrecognized))
+      .toBe("the runner's report is neither Vitest JSON nor JUnit XML; the run counts as a runner crash");
+    const notWellFormed = '<testsuite tests="1">\n<testcase classname="c" name="a"><system-out>\uFFFF</system-out></testcase>\n</testsuite>';
+    const malformed = readEngineRunReport([TEST_A], 0, notWellFormed);
+    expect(malformed).toEqual({
+      kind: "refused",
+      refusal: { kind: "malformed-xml", defect: { kind: "illegal-character", codePoint: 0xffff, line: 2, column: 46 } },
+      summary: null,
+    });
+    expect(engineRunReportNotice(malformed)).toBe(
+      "the runner's report is not well-formed XML: U+FFFF at line 2, column 46 is not an XML 1.0 character; " +
+      "the run counts as having no readable report",
+    );
   });
 });
 
@@ -556,7 +582,7 @@ describe("the ledger's TestRun origin, read back (loom#198)", () => {
   });
 
   it("keeps a runner-crash report only on the engine run that minted it", () => {
-    const crash = engineRunReport([TEST_A], 1, null);
+    const crash = readEngineRunReport([TEST_A], 1, null).summary;
     const read = (origin: unknown) => {
       const parsed = parseEvidenceLine(line({ origin, report: crash }));
       return parsed.ok && parsed.value.event.kind === "TestRun" ? parsed.value.event.report : "unparsed";
@@ -568,7 +594,7 @@ describe("the ledger's TestRun origin, read back (loom#198)", () => {
 
 describe("the receipt refuses a runner-crash report on a clean exit", () => {
   it("is refused whole", () => {
-    const crash = engineRunReport([TEST_A], 1, null);
+    const crash = readEngineRunReport([TEST_A], 1, null).summary;
     expect(parseEngineTestRunReceipt(formatEngineTestRunReceipt(receipt({ exit: 0, report: crash }))).ok).toBe(false);
     expect(parseEngineTestRunReceipt(formatEngineTestRunReceipt(receipt({ exit: 2, report: crash }))).ok).toBe(true);
   });

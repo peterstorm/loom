@@ -272,6 +272,25 @@ describe("findReport — Bun JUnit artifacts", () => {
       stderrSpy.mockRestore();
     }
   });
+
+  it("names the XML defect of a report that is not well-formed, never its counts", () => {
+    const path = join(cwd, "report.xml");
+    writeFileSync(path, '<testsuite tests="1" failures="0">\n<testcase classname="c" name="a"><system-out>￿</system-out></testcase>\n</testsuite>');
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(findReport(
+        "bun test --reporter=junit --reporter-outfile=report.xml",
+        cwd,
+        NO_RUN,
+        { nowMs: Date.now(), callStartMs: callStart },
+      )).toBeNull();
+      const text = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
+      expect(text).toContain("is not well-formed XML: U+FFFF at line 2, column 46 is not an XML 1.0 character");
+      expect(text).not.toContain("counts");
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
 });
 
 describe("findReport", () => {

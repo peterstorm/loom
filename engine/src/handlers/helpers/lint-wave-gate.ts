@@ -104,9 +104,11 @@ const gitVisibleLeaves: ListDirectoryLeaves = (root, directory) => {
 /** Canonical, repository-confined filesystem targets for the lint shell.
  *  `files_modified` may name a declared directory artifact; it lints as its
  *  Git-visible regular files (ignored files and symlink leaves carry no source
- *  of this Task to lint). A named path must otherwise be a regular file. The
- *  root is resolved once, by the caller, and a named path is re-spelled onto
- *  it before it is compared with it (ADR-0116, "Comparing supplied paths"). */
+ *  of this Task to lint). A named path that is itself a symlink lints as
+ *  nothing for the same reason, and is never followed (ADR-0141). A named
+ *  path must otherwise be a regular file. The root is resolved once, by the
+ *  caller, and a named path is re-spelled onto it before it is compared with
+ *  it (ADR-0116, "Comparing supplied paths"). */
 export function resolveLintTargets(
   root: ResolvedBaseDirectory,
   files: readonly string[],
@@ -114,9 +116,10 @@ export function resolveLintTargets(
 ): readonly string[] {
   const targets = new Set<string>();
   for (const path of canonicalRepositoryPaths(root, files, "task.files_modified")) {
-    const target = inspectRepositoryPath(root, path, "lint target");
+    const target = inspectRepositoryPath(root, path, "lint target", { allowLeafSymlink: true });
     if (!target.exists) continue;
     const stat = lstatSync(target.absolute);
+    if (stat.isSymbolicLink()) continue;
     if (stat.isFile()) {
       targets.add(target.absolute);
     } else if (stat.isDirectory()) {

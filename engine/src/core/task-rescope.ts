@@ -36,6 +36,7 @@ import { contractWriter, frozenPaths } from "./acceptance-contract";
 import { coupledSetGaps, coupledSetKey, describeCoupledSetGap } from "./coupled-file-sets";
 import { declaredAsGone, declaredDeletions, deletedFilesField } from "./declared-deletions";
 import { isDistillTask } from "./distill-task";
+import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, type TestsOnlyScope } from "./proof-obligations";
 import { parseReviewPath } from "./review-packet";
@@ -137,11 +138,17 @@ export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<Task
     } else if (flag === "--reason") {
       if (reason !== undefined) return fail("--reason is given twice");
       reason = value.trim();
-    } else {
+    } else if (flag === "--remove-file") {
+      // A removal names an entry the file list holds, so it may be one a graph
+      // populated before ADR-0142 stored as a glob: removing it is the repair.
       const path = parseReviewPath(value, flag);
       if (!path.ok) return fail(path.errors.join("; "));
-      if (flag === "--remove-file") remove.push(path.value);
-      else if (flag === "--delete-file") deletions.push(path.value);
+      remove.push(path.value);
+    } else {
+      // An added or deleted path names a file: never a glob or directory (ADR-0142).
+      const path = parseFileListEntry(value, flag);
+      if (!path.ok) return fail(flagEntryRefusal(flag, value, path.error));
+      if (flag === "--delete-file") deletions.push(path.value);
       else add.push(freeze({ path: path.value, sealed: flag === "--add-sealed-file" }));
     }
   }

@@ -2,7 +2,10 @@
 
 ## Status
 Accepted (2026-12-07). Amends how a standalone review derives its scope when no `--files` are given. The read
-obligation of [ADR-0022](ADR-0022-engine-observed-standalone-read-coverage.md) is unchanged.
+obligation of [ADR-0022](ADR-0022-engine-observed-standalone-read-coverage.md) is unchanged. Narrows the term
+Orchestration Record that [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) used for
+everything that describes a run: here it names only the spec, plan and retro trees, and the engine-owned paths
+ADR-0143 also skips are named as such.
 
 ## Context
 A standalone review started without `--files` reviews the union of every changed path since the merge base with
@@ -33,8 +36,8 @@ These documents are not engine evidence. Git tracks them, remediation stages the
 ## Decision
 - **An Orchestration Record** is a path under one of the roots in `core/orchestration-records.ts`:
   `.claude/specs`, `.claude/plans` and .claude/retros. That module is the one definition of the roots. The phase
-  write grants (`artifact-write-scope.ts`), the retro record (`retro-record.ts`) and the derived scope all import
-  them from it.
+  write grants (`artifact-write-scope.ts`), the retro record (`retro-record.ts`), the derived scope and the Removal
+  read (`removals.ts`) all import them from it.
 - **`deriveChangedPaths` leaves the records out of the changed-path lists** (`unstaged`, `staged`, `committed`) that
   a derived scope is the union of, through `isOrchestrationRecordPath`. It returns the records it left out as
   `orchestrationRecords`. `untracked` and `created` still hold them, so an explicit scope that names a record measures
@@ -58,3 +61,6 @@ These documents are not engine evidence. Git tracks them, remediation stages the
 - Remediation, the workspace digest and the engine evidence policy are unchanged. A remediation still stages its plan
   as a `supportPath`, and the recorded exclusion-policy digest stays the same.
 - A new record root is added in `core/orchestration-records.ts` only, and every consumer follows it.
+- The Removal read of ADR-0143 still skips both kinds of file that describe a run: engine-owned paths
+  (`engineOwnedPathClass`) and Orchestration Records (`isOrchestrationRecordPath`). Its behaviour is unchanged; only
+  the word now means one thing.

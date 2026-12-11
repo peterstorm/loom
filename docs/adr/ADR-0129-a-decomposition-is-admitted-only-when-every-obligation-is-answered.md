@@ -55,7 +55,8 @@ the repository issue is met; the engine never fills, strips or repairs, and it i
   - A missing, doubled or unissued answer is refused, naming the obligation (`core/plan-obligations.ts`).
 - **Pinning tests (loom#300).**
   - The shell lists the repository: Git's tracked and untracked files, or a bounded walk outside Git.
-  - It reads every test file (by the frozen manifest's suffixes) and asks the pure `testReferencesPath`. The
+  - It reads every test file (by the frozen manifest's suffixes) and asks the pure `referencesFile` (named testReferencesPath until
+    [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) shared it with the Removal rule). The
     matcher reads TS/JS import specifiers and path aliases, Java fully qualified names and packages, Rust module
     paths and `mod` declarations, repository paths, and paths relative to the test.
   - For each declared non-test file that exists, admission is refused unless one of the tests that reference it is

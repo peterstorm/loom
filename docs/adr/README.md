@@ -50,7 +50,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0033](ADR-0033-exemption-grammar-one-field-two-new-problems.md) | Exemption grammar: one field, two new problems | Accepted (2026-10-23) | — |
 | [ADR-0034](ADR-0034-family-scope-keeps-changesfamily-selection-has-one-owner.md) | Family scope keeps G5a's changesFamily; selection has one owner | Accepted (2026-10-23) | amended by ADR-0063 |
 | [ADR-0035](ADR-0035-sibling-coverage-is-direct-imports-closed-under-re-exports.md) | Sibling coverage is direct imports closed under re-exports | Accepted (2026-10-23) | amended by ADR-0063 |
-| [ADR-0036](ADR-0036-deterministic-mutation-plan-over-changed-owner-lines.md) | Deterministic mutation plan over changed owner lines | Accepted (2026-10-23) | — |
+| [ADR-0036](ADR-0036-deterministic-mutation-plan-over-changed-owner-lines.md) | Deterministic mutation plan over changed owner lines | Accepted (2026-10-23) | amended by ADR-0139 |
 | [ADR-0037](ADR-0037-outcome-classification-reads-only-the-structured-report.md) | Outcome classification reads only the structured report | Accepted (2026-10-23) | amended in place by the complexity trim (`reportTestcases`); amended by ADR-0111 |
 | [ADR-0038](ADR-0038-isolation-via-one-detached-worktree-per-invariant.md) | Isolation via one detached worktree per Invariant | Accepted (2026-10-23) | — |
 | [ADR-0039](ADR-0039-the-second-copy-lens-is-an-engine-issued-packet-section.md) | The second-copy lens is an engine-issued packet section | Accepted (2026-10-23) | amended by ADR-0047 |
@@ -69,7 +69,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0052](ADR-0052-completion-refusals-ride-declared-artifact-changed.md) | Completion refusals ride the existing declared-artifact-changed obligation | Accepted (2026-11-07) | amended by ADR-0098, ADR-0104 |
 | [ADR-0053](ADR-0053-typescript-surface-third-parse-only-compiler-seam.md) | TypeScript enters through a third parse-only compiler seam | Accepted (2026-11-07) | amends ADR-0042; amended by ADR-0108 |
 | [ADR-0054](ADR-0054-java-restricted-lexer-frozen-holder-and-static-final-constant.md) | Java restricted lexer, frozen holder shape and typed static final constant per binding | Accepted (2026-11-07) | — |
-| [ADR-0055](ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md) | Canonical skeleton bytes are deterministic and unformatted | Accepted (2026-11-07) | amended by ADR-0108 |
+| [ADR-0055](ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md) | Canonical skeleton bytes are deterministic and unformatted | Accepted (2026-11-07) | amended by ADR-0108, ADR-0138 |
 | [ADR-0056](ADR-0056-contract-stubs-at-the-contract-task-stop.md) | Contract stubs are written at the contract Task's SubagentStop | Accepted (2026-11-07) | — |
 | [ADR-0057](ADR-0057-contract-revision-refreshes-only-untouched-skeletons.md) | Contract Revision refreshes only untouched skeletons | Accepted (2026-11-07) | — |
 | [ADR-0058](ADR-0058-conformance-rules-syntactic-all-violations-listed.md) | Conformance rules are syntactic, list all violations and are scoped by production file and contract | Accepted (2026-11-07) | — |
@@ -96,13 +96,13 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0079](ADR-0079-a-word-that-lives-outside-the-source-is-listed-as-an-external-name.md) | A word that lives outside the source is listed as an external name | Accepted (2026-11-16) | amends ADR-0074 |
 | [ADR-0080](ADR-0080-a-failure-in-another-in-flight-tasks-test-file-is-that-tasks-to-fix.md) | A failure in another in-flight Task's test file is that Task's to fix | Accepted (2026-11-17) | — |
 | [ADR-0081](ADR-0081-the-active-wave-plan-is-edited-by-audited-operations.md) | The active Wave's plan is edited by audited operations | Accepted (2026-11-17) | — |
-| [ADR-0082](ADR-0082-a-package-manifest-and-its-lockfile-belong-to-one-task.md) | A package manifest and its lockfile belong to one Task | Accepted (2026-11-17) | — |
+| [ADR-0082](ADR-0082-a-package-manifest-and-its-lockfile-belong-to-one-task.md) | A package manifest and its lockfile belong to one Task | Accepted (2026-11-17) | amended by ADR-0137 |
 | [ADR-0083](ADR-0083-a-run-records-its-friction-and-a-retro-reads-it-first.md) | A run records its friction, and a retro reads it first | Accepted (2026-11-17) | — |
 | [ADR-0084](ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md) | Wave reviewer payloads carry no packet identity; the issued subject binds it | Accepted (2026-11-17) | partly supersedes ADR-0009; restart reissue bullet superseded by ADR-0089; prior roster bullet amended by ADR-0110 |
 | [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | amended by ADR-0127 |
 | [ADR-0086](ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md) | A Task joins the active Wave through a plan edit | Accepted (2026-11-18) | supersedes the Forward Fix fallback of ADR-0077 |
 | [ADR-0087](ADR-0087-the-spec-is-amended-by-an-audited-operation.md) | The spec is amended by an audited operation | Accepted (2026-11-18) | — |
-| [ADR-0088](ADR-0088-acceptance-tests-run-through-declared-runtime-seams.md) | Acceptance tests run through declared runtime seams | Accepted (2026-11-18) | amended by ADR-0109 |
+| [ADR-0088](ADR-0088-acceptance-tests-run-through-declared-runtime-seams.md) | Acceptance tests run through declared runtime seams | Accepted (2026-11-18) | amended by ADR-0109, ADR-0140 |
 | [ADR-0089](ADR-0089-wave-gate-restart-carries-accepted-review-evidence.md) | Wave Gate restart carries accepted review evidence and reissues only exhausted slots | Accepted (2026-11-18) | partly supersedes ADR-0084; amended by ADR-0091 |
 | [ADR-0090](ADR-0090-advisory-decisions-are-recorded-on-the-taskgraph.md) | Advisory decisions are recorded on the TaskGraph and suppress reissue while their bytes hold | Accepted (2026-11-18) | amended by ADR-0131 |
 | [ADR-0091](ADR-0091-a-fresh-wave-gate-carries-unchanged-tasks-accepted-reviews.md) | A fresh Wave Gate carries unchanged Tasks' accepted reviews | Accepted (2026-11-18) | amends ADR-0089; extended by ADR-0094 |
@@ -117,12 +117,12 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0101](ADR-0101-the-stale-sweep-keeps-a-session-while-its-bound-run-is-open.md) | The stale sweep keeps a session while its bound run is open | Accepted (2026-11-22) | — |
 | [ADR-0102](ADR-0102-owner-verification-reads-java-through-one-lazy-grammar-seam.md) | Owner verification reads Java through one lazy grammar seam | Accepted (2026-11-23) | extends ADR-0036 and ADR-0071 to Java; leaves ADR-0054 as it is |
 | [ADR-0103](ADR-0103-a-junit-suite-is-counted-from-its-testcases.md) | A JUnit suite is counted from its testcases | Accepted (2026-11-26) | amends ADR-0100 |
-| [ADR-0104](ADR-0104-a-contract-writer-may-hold-frozen-bytes.md) | A contract writer may hold frozen bytes | Accepted (2026-11-26) | amends ADR-0052 |
+| [ADR-0104](ADR-0104-a-contract-writer-may-hold-frozen-bytes.md) | A contract writer may hold frozen bytes | Accepted (2026-11-26) | amends ADR-0052; amended by ADR-0137 |
 | [ADR-0105](ADR-0105-an-export-binding-is-amended-in-place-by-an-audited-plan-edit.md) | An Export Binding is amended in place by an audited plan edit | Accepted (2026-11-28) | amends ADR-0051 |
 | [ADR-0106](ADR-0106-a-tests-only-reopening-under-a-waived-regression-owes-a-passing-run-of-its-test-files.md) | A tests-only reopening under a waived regression owes a passing run of its test files | Accepted (2026-11-29) | amends ADR-0093 |
 | [ADR-0107](ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md) | Phase Artifacts are stored project-relative, and relocated by an audited edit | Accepted (2026-11-29) | — |
 | [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) | A TypeScript skeleton binds overloaded and generic call signatures | Accepted (2026-11-29) | amends ADR-0049, ADR-0053, ADR-0055 |
-| [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088 |
+| [ADR-0109](ADR-0109-acceptance-support-modules-count-toward-the-runtime-seam-check.md) | Acceptance support modules count toward the runtime-seam check | Accepted (2026-11-29) | amends ADR-0088; amended by ADR-0140 |
 | [ADR-0110](ADR-0110-the-engine-owns-the-prior-assessment-ledger-and-a-refused-attempts-findings-reach-its-retry.md) | The engine owns the Prior Assessment Ledger, and a refused attempt's findings reach its retry | Accepted (2026-12-01) | amends ADR-0009, ADR-0084; omission admission amended by ADR-0126; prior roster decision superseded by ADR-0128 |
 | [ADR-0111](ADR-0111-junit-file-level-entries-and-test-support-files.md) | JUnit file-level entries are read by one rule, and Test Support Files run through the tests that reach them | Accepted (2026-12-01) | amends ADR-0028, ADR-0037 |
 | [ADR-0112](ADR-0112-new-tests-are-observed-from-the-run-first.md) | New tests are observed from the run first | Accepted (2026-12-01) | amended by ADR-0118 |
@@ -146,6 +146,15 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0130](ADR-0130-exhausting-environment-blocks-escalates-and-an-agents-own-fault-is-a-semantic-failure.md) | Exhausting environment blocks escalates, and an agent's own fault is a semantic failure | Accepted (2026-12-06) | applies ADR-0128's rule to infrastructure blocks; part of loom#332 (C3); amends ADR-0068, ADR-0123 |
 | [ADR-0131](ADR-0131-advisory-and-spec-decisions-are-typed-records-that-close-only-on-what-they-name.md) | Advisory and spec decisions are typed records that close only on what they name | Accepted (2026-12-07) | applies loom#336; closes loom#330 (A1, A6, A7, D7), loom#249 and loom#319; amends ADR-0090 |
 | [ADR-0132](ADR-0132-an-added-task-traces-through-its-plan-edit-and-decompose-refuses-a-wave-that-traces-nowhere.md) | An added Task traces through its plan edit, and decompose refuses a Wave that traces nowhere | Accepted (2026-12-07) | closes loom#345; amends ADR-0086 |
-| [ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md) | A Task that removes a symbol holds its callers | Accepted (2026-12-07) | closes loom#346; amends ADR-0129 |
-| [ADR-0134](ADR-0134-a-task-declares-the-files-it-deletes.md) | A Task declares the files it deletes | Accepted (2026-12-07) | closes loom#340; amends ADR-0129 and ADR-0130 |
-| [ADR-0135](ADR-0135-a-derived-review-scope-leaves-out-orchestration-records.md) | A derived review scope leaves out Orchestration Records | Accepted (2026-12-07) | amends the derived scope of ADR-0022 |
+| [ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md) | A Task that removes a symbol holds its callers | Accepted (2026-12-07) | closes loom#346; amends ADR-0129; amended by ADR-0143 |
+| [ADR-0134](ADR-0134-a-task-declares-the-files-it-deletes.md) | A Task declares the files it deletes | Accepted (2026-12-07) | closes loom#340; amends ADR-0129 and ADR-0130; amended by ADR-0143 |
+| [ADR-0135](ADR-0135-a-derived-review-scope-leaves-out-orchestration-records.md) | A derived review scope leaves out Orchestration Records | Accepted (2026-12-07) | amends the derived scope of ADR-0022; narrows ADR-0143's term |
+| [ADR-0136](ADR-0136-a-frozen-java-type-is-shadowed-only-at-its-own-place.md) | A frozen Java type is shadowed only at its own place | Accepted (2026-12-08) | closes loom#341; amends ADR-0058 |
+| [ADR-0137](ADR-0137-a-coupled-file-set-owes-one-change-not-one-per-member.md) | A coupled file set owes one change, not one per member | Accepted (2026-12-08) | amends ADR-0082, ADR-0104 |
+| [ADR-0138](ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md) | A TypeScript skeleton quotes its strings as the acceptance tests do | Accepted (2026-12-09) | amends ADR-0055 |
+| [ADR-0139](ADR-0139-a-changed-owner-with-no-mutation-site-is-unproven-not-verified.md) | A changed owner with no mutation site is unproven, not verified | Accepted (2026-12-09) | amends ADR-0036 |
+| [ADR-0140](ADR-0140-a-runtime-seam-a-later-wave-writes-is-checked-at-the-first-green-judgement.md) | A runtime seam a later Wave writes is checked at the first GREEN judgement | Accepted (2026-12-09) | amends ADR-0088, ADR-0109 |
+| [ADR-0141](ADR-0141-a-declared-leaf-symlink-is-snapshotted-as-the-link-never-followed.md) | A declared leaf symlink is snapshotted as the link, never followed | Accepted (2026-12-09) | — |
+| [ADR-0142](ADR-0142-a-file-list-entry-is-a-repository-path-never-a-glob.md) | A file-list entry is a repository path, never a glob | Accepted (2026-12-09) | — |
+| [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) | A removal travels with the files that reference it | Accepted (2026-12-10) | closes loom#365; amends ADR-0133, ADR-0134; amended by ADR-0145 |
+| [ADR-0145](ADR-0145-a-dependency-that-already-ran-answers-no-removal.md) | A dependency that already ran answers no removal | Accepted (2026-12-10) | closes loom#373; amends ADR-0143 |

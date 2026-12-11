@@ -64,6 +64,33 @@ Adoption also materializes the engine it pins, so a repeat on a graph already pi
 
 A settlement refused for a revision mismatch leaves its attempt unsettled, but its SubagentStop cleanup still removes the agent's sidecar and roster line. Adopt (or restore the engine). Then its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` once its start window has passed and no implementation agent on the graph could still be serving it ([ADR-0123](../adr/ADR-0123-a-reservation-is-reclaimed-only-when-its-agent-is-proven-gone.md)); the reclaim records why. Then dispatch the Task again from its brief. A refused settlement is not replayed: it would judge the attempt by an engine it was not dispatched under, and adoption must wait until the agent that produced it is gone.
 
+## Rewriting skeletons after an engine update
+
+An engine update can change the canonical bytes of a skeleton. One example is [ADR-0138](../adr/ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md), where a TypeScript skeleton started quoting its strings as the acceptance tests do. Skeletons the earlier engine wrote keep its bytes, and a project formatter check in the Wave completion suite can reject them. Registration rewrites an untouched skeleton only when a Task that holds it registers, so a Wave whose gate already runs needs the rewrite now. Never rewrite a skeleton by hand: its record names the engine's bytes, and hand-written bytes read as an implementer's edit.
+
+1. Adopt the engine that writes the new bytes ([above](#the-engine-changed-under-a-live-orchestration)).
+2. If a Wave Gate run is live, end it (the refresh refuses while one is live, because the gate froze the workspace it judges):
+
+   ```bash
+   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
+     --run <runId> --runs-root .claude/reviews/wave-gate-runs \
+     --reason "skeletons rewritten in the adopted engine's canonical bytes"
+   ```
+
+3. Rewrite the skeletons:
+
+   ```bash
+   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration refresh-skeletons
+   ```
+
+   It takes no arguments and requires no active subagent (checked before and under the lock). It prints one line per skeleton:
+   - `refreshed <path> (<contract>)` — rewritten through the writer's digest-guarded replace, with its record re-stamped and its origin kept;
+   - `re-recorded <path> (<contract>)` — the file already held the canonical bytes, so only the record moved;
+   - `held <path> (<contract>): <why>` — never written. The reasons are edited bytes, a missing file, a binding that no longer resolves, or a types file that changed since the skeleton was written (a Contract Revision refreshes that one).
+
+   The last line gives the tally. A second run reports everything `already current` and changes nothing.
+4. Check that the formatter accepts the files, commit them if your workflow commits between Waves, and start a fresh Wave Gate with `/wave-gate`.
+
 ## A run moved to another checkout
 
 The TaskGraph names its Phase Artifacts (`spec_file`, `plan_file`, `phase_artifacts`) project-relative, resolved against the TaskGraph Project Boundary. A graph written before that rule may hold an absolute path from the checkout it was written in, for example an architecture agent that wrote its plan as `/Users/<user>/dev/<repo>/.claude/plans/….md` ([ADR-0107](../adr/ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md)). When the run moves to another worktree or machine, that path names nothing there, and `helper orchestration brief` refuses, naming the field and the relocation:
@@ -166,7 +193,9 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-task \
 - the Task, after the edit, to list every member of a coupled file set it lists any member of, as far as any Task of the graph lists them: a package manifest and the lockfiles beside it change together (ADR-0082). To move a set onto one Task, first remove the member from the Task that holds it, then add the whole set to the Task that takes it;
 - every removed path to be one the Task lists (or one an earlier re-scope of it already removed, so a repeat is a no-op), none the plan's export bindings name, and the list never to become empty;
 - every `--delete-file` path to be in the resulting list (`path-not-deletable` otherwise), and none also removed; a removed path loses its declaration with it;
+- every `--add-file`, `--add-sealed-file` and `--delete-file` path to be a repository path: a glob (`*`, `?`, a brace list, a bracket class) or a directory (a trailing `/`) is refused at argument parsing, naming the flag and the shape (ADR-0142). `--remove-file` takes any stored entry, so a glob an older TaskGraph holds is removed by naming it exactly, single-quoted: `--remove-file 'src/core/{garmin-*,instagram-*}.ts'`. The state guard reads a quoted argument of an engine helper as the literal it spells, so the call passes it like one naming plain paths;
 - a Task that owes red-then-green to keep a test file under the frozen classification, counting only the files it keeps: a declared deletion is no test file it keeps;
+- every repository file that references a Declared Deletion to stay in the deleting Task's `file_list`, a pending Task it depends on, or the `deleted_files` of a Task of its Wave or an earlier one (ADR-0143). A dependency that already ran (implemented, completed or failed) holds nothing, since its files are final, but a pending Task beyond it still does (ADR-0145). A `--delete-file` whose importer or documenting file no such Task holds, or a `--remove-file` of such a file, is refused, naming the Task, the deleted file and each file left out. Delete the file that references it in the same request (list it and `--delete-file` it too), or add it to the Task, or to a pending Task it depends on, first. Only references the edit takes out of scope are refused, never ones the graph already had. An edit that only adds paths reads nothing; one that declares or removes reads every repository text file outside the lock (specs, plans, retrospectives and engine state never count), and a repository that cannot be read fails the command without changing state;
 - a non-blank `--reason` of at most 500 characters.
 
 The Task's Proof is re-derived for the new list, recorded skeleton outcomes of removed paths are dropped, and its attempt baseline is cleared for the next registration to capture. A Task that already carries a population baseline (`artifact_baseline`, from population or an earlier attempt) has it extended: the helper reads each added file as Git held it at the Task's `start_sha`, outside the lock, and the commit refuses bytes read at any other revision, so Proof judges an added file from the same boundary as the rest. A request that adds a file to a Task with a baseline but no `start_sha` is refused. One `task-rescoped` audit is appended to `wave_plan_edits` (Wave, Task, added and removed paths, the added paths that were sealed, the paths newly declared deleted, the `start_sha` the added files were read at or `null`, and the reason). Repeating a request that is already applied changes nothing. Then dispatch the Task from `helper orchestration brief --task <id>`.
@@ -234,7 +263,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration add-task \
 
 Under the TaskGraph lock it requires the Wave-reopening precondition `reopen-task` uses (execute Phase, no completed history for the active Wave, no live Wave Gate or a tombstone naming no successor, no executing Task, attempt or subagent), and:
 
-- at least one path, each named once: `--file` for a path no completed Wave wrote, `--sealed-file` for one a Task of a completed Wave lists. A sealed path named with `--file` is refused, and so is an open path named with `--sealed-file`;
+- at least one path, each named once: `--file` for a path no completed Wave wrote, `--sealed-file` for one a Task of a completed Wave lists. A sealed path named with `--file` is refused, and so is an open path named with `--sealed-file`. A glob or directory is no path and is refused (ADR-0142): name each file it covers;
 - no path in another Task's file list in the active Wave, no frozen Acceptance Contract path and no protected verification infrastructure, as for `rescope-task`; every member of a coupled file set the Task touches (a package manifest and its lockfile, ADR-0082); and a test file when its policy owes one;
 - every `--depends-on` Task exists, sits in the active Wave or an earlier one, and is not a Distill Task: the new Task waits for each;
 - every `--before` Task is a pending Task of the active Wave, not a Distill Task and not armed for attestation: each now waits for the new Task. It need not have failed first;
@@ -250,7 +279,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration withdraw-task \
   --task T24 --reason "re-adding with corrected text"
 ```
 
-It requires the same active, open Wave, a Task an earlier `task-added` edit appended to it, and that Task still exactly as it joined: no reservation, attempt, settlement, observation or review has written any of its evidence fields (`isUntouchedJoinedTask`). It removes the Task and every `depends_on` edge to it, releasing the Tasks that waited, and appends a `task-withdrawn` edit with your reason. The withdrawn id is never minted again. A Task that was already dispatched is not withdrawn: let it settle, or reopen it.
+It requires the same active, open Wave, a Task an earlier `task-added` edit appended to it, and that Task still exactly as it joined: no reservation, attempt, settlement, observation or review has written any of its evidence fields (`isUntouchedJoinedTask`). It removes the Task and every `depends_on` edge to it, releasing the Tasks that waited, and appends a `task-withdrawn` edit with your reason. When a waiting Task deletes a file whose referencing file only the withdrawn Task held, the withdrawal is refused, naming them (ADR-0143): rescope the waiting Task to hold the file first. The withdrawn id is never minted again. A Task that was already dispatched is not withdrawn: let it settle, or reopen it.
 
 `add-task` replaced the Forward Fix (add-forward-fix and withdraw-forward-fix, ADR-0077), which demanded a held Task whose attempt had already failed and at least one sealed path. A State File written before then still loads: each `forward_fix_history` audit keeps its held Tasks waiting for its fix Task, as a same-Wave dependency.
 

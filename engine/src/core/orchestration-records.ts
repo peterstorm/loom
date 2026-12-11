@@ -9,8 +9,9 @@
  * (ADR-0135), and naming one with `--files` still reviews it.
  *
  * One definition of each root: the phase write grants
- * (`artifact-write-scope.ts`), the retro record (`retro-record.ts`) and the
- * derived review scope all read them from here.
+ * (`artifact-write-scope.ts`), the retro record (`retro-record.ts`), the
+ * derived review scope and the Removal read (`removals.ts`) all read them
+ * from here.
  *
  * Pure: path arithmetic only, no filesystem access.
  */

@@ -4,6 +4,10 @@
 Accepted (2026-11-26). Amends ADR-0052: the conformance verdict travels inside the one required
 `ContractTaskObservation` instead of as its own field.
 
+Amended by [ADR-0137](ADR-0137-a-coupled-file-set-owes-one-change-not-one-per-member.md) (2026-12-08): after the freeze hold, an unchanged member of a coupled file set is
+satisfied with `basis: { kind: "coupled-set-changed", changed }` when another declared member of its set
+changed; only then does the obligation fail as `declared-artifact-not-changed`.
+
 ## Context
 An Acceptance Contract has one contract Task: the Task whose `file_list` holds every frozen path (the types
 file and each acceptance file, `frozenPaths` in `engine/src/core/acceptance-contract/tasks.ts`). Population

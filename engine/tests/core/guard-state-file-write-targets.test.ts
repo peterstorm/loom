@@ -9,7 +9,9 @@
  *    the GitHub invocations that change only GitHub;
  *  - every write that reaches guarded state stays blocked, however spelled.
  */
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { inertHelperPatterns } from "../../src/core/guard-state-file";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
 const MARKER = "/tmp/claude-subagents/agent-1.active";
@@ -334,5 +336,96 @@ describe("a launcher's directory decides where its command writes", () => {
     ["before the guarded mention", `env -C "$T" true; echo x > rel; cat ${GUARDED}`],
   ])("blocks another relative write on a line holding a launcher: %s", (_name, command) => {
     expect(guardDecision(command)).toBe("block");
+  });
+});
+
+/**
+ * ADR-0142: an engine helper's quoted literal argument is the literal it
+ * spells. Bash expands no pattern inside quotes and the engine hands none of
+ * its arguments to a shell, so `--remove-file 'scripts/*'` is judged like
+ * `--remove-file scripts/x`. The live refusal: four quoted brace lists on one
+ * `rescope-task` line exhausted brace expansion, which fails the whole line
+ * closed, and `helper orchestration` is no whitelisted helper. Every other
+ * reading keeps its verdict.
+ */
+describe("an engine helper's quoted literal glob argument (ADR-0142)", () => {
+  const RESCOPE = "bun /home/u/loom/engine/src/cli.ts helper orchestration rescope-task --task T159";
+  const LIVE_ENTRIES = [
+    `src/core/{${["garmin", "instagram", "research", "learning", "curriculum", "master-note", "study", "topic", "podcast", "reminder",
+      "roadmap", "feed-parser", "commute-weather", "credential-health", "dotslash-contacts", "artex-tasks", "workout-json", "vault",
+      "note-refresh", "pace", "source-repair", "submission", "stream-state", "stored-upload", "citation-resolver", "prompt-builder",
+      "skill", "schedule", "scheduled-output", "script-skill", "run-command", "ask", "model-selection", "agent-containment",
+      "agent-environment", "permissions", "markdown-to-telegram", "learning-vault-port", "short-hash", "topic-slug"].map((name) => `${name}*`).join(",")}}.ts`,
+    "src/core/__fixtures__/{instagram,learning}.ts",
+    `src/infra/{agent-backends/,${["apify", "cortex-extract", "document-text", "feed-fetcher", "http-fetch", "instagram", "learning-vault",
+      "notebooklm", "pdf-text", "research", "script-workdir", "skill-quality", "skill-watcher", "telegram", "tesseract", "upload-store",
+      "vault", "whisper", "workspace-skills"].map((name) => `${name}*`).join(",")}}`,
+    `src/orchestration/{${["instagram", "learn", "podcast", "reminder", "research", "scheduled-handler", "scheduler", "script-skill",
+      "message-router", "dlq-command"].map((name) => `${name}*`).join(",")},__fixtures__/research.ts}`,
+    "scripts/*",
+  ];
+  const removals = (quote: string): string => LIVE_ENTRIES.map((entry) => `--remove-file ${quote}${entry}${quote}`).join(" ");
+
+  it.each([
+    ["single-quoted, the live call", `${RESCOPE} ${removals("'")} --reason "drop glob entries"`],
+    ["double-quoted without expansions", `${RESCOPE} ${removals('"')} --reason "drop glob entries"`],
+    ["a single quoted glob", `${RESCOPE} --remove-file 'src/core/{garmin-*,instagram-*}.ts' --remove-file 'scripts/*' --reason "r"`],
+    ["the same call with plain paths", `${RESCOPE} --remove-file src/core/garmin-sync.ts --remove-file scripts/run.ts --reason "r"`],
+    ["a quoted pattern spelling guarded state, which the engine never expands", `${RESCOPE} --remove-file '.claude/stat*' --reason r`],
+  ])("allows: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("allow");
+  });
+
+  it.each([
+    ["unquoted globs: bash expands them before the helper runs", `${RESCOPE} ${removals("")} --reason "r"`],
+    ["a command substitution", `${RESCOPE} --remove-file "$(sed -n 1p file)" --reason "r"`],
+    ["a command substitution beside quoted globs", `${RESCOPE} ${removals("'")} --remove-file "$(sed -n 1p file)" --reason "r"`],
+    ["a double-quoted glob holding an expansion", `${RESCOPE} --remove-file "$X/.claude/stat*" --reason "r"`],
+    ["a redirect into guarded state", `${RESCOPE} ${removals("'")} --reason r > ${GUARDED}`],
+    ["a literal guarded path argument", `${RESCOPE} --remove-file '.claude/state/active_task_graph.json' --reason r`],
+    ["a non-helper command after it", `${RESCOPE} --remove-file 'scripts/*' --reason r && rm -rf '.claude/stat*'`],
+    ["a quoted glob a non-helper writes", `rm -rf '.claude/stat*'`],
+    ["a quoted brace an inner shell expands", `bash -c 'rm -rf .claude/sta{te,x}'`],
+    ["a quoted glob find expands", `find . -path './.claude/stat*' -delete`],
+    ["a quoted Git pathspec", `git rm -r '.claude/stat*'`],
+    ["a helper whose output a pipe carries into a shell", `${RESCOPE} --remove-file 'rm -rf .claude/sta{te,x}' --reason r | bash`],
+    ["a quoted brace inside a substitution in the helper's arguments", `${RESCOPE} --remove-file $(bash -c 'rm -rf .claude/sta{te,x}') --reason r`],
+  ])("keeps blocking: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+
+  it("makes inert only the pattern characters of a helper's literal quoted regions", () => {
+    const INERT = "\uFFFD";
+    expect(inertHelperPatterns(`${RESCOPE} --remove-file 'a/{b,c}*.ts' --remove-file "d/?.ts" --reason r`))
+      .toBe(`${RESCOPE} --remove-file 'a/${INERT}b,c${INERT}${INERT}.ts' --remove-file "d/${INERT}.ts" --reason r`);
+    for (const unchanged of [
+      `${RESCOPE} --remove-file "$DIR/{a,b}*" --reason r`,
+      `${RESCOPE} --remove-file "\\{a,b}" --reason r`,
+      `${RESCOPE} --remove-file "\`ls\`*" --reason r`,
+      `${RESCOPE} --remove-file a/{b,c}*.ts --reason r`,
+      "rm -rf '.claude/stat*'",
+      "bash -c 'rm -rf .claude/sta{te,x}'",
+    ]) expect(inertHelperPatterns(unchanged), unchanged).toBe(unchanged);
+    // A piped helper, or one holding a substitution, keeps every pattern reading.
+    for (const unchanged of [
+      `${RESCOPE} --remove-file 'x*' | bash`,
+      `${RESCOPE} --remove-file $(echo 'x*') --remove-file 'y*'`,
+    ]) expect(inertHelperPatterns(unchanged), unchanged).toBe(unchanged);
+    // Only the helper's segment: a quoted glob in the next one keeps its pattern reading.
+    expect(inertHelperPatterns(`${RESCOPE} --remove-file 'x*' && rm '.claude/stat*'`))
+      .toBe(`${RESCOPE} --remove-file 'x${INERT}' && rm '.claude/stat*'`);
+  });
+
+  it("property: a helper call with quoted glob arguments gets the verdict of the same call with plain ones", () => {
+    const word = fc.stringMatching(/^[a-z][a-z0-9-]{0,7}$/);
+    const decorated = fc.tuple(word, word, fc.constantFrom("*", "?", "{x,y}", "[ab]", "-*")).map(([dir, name, pattern]) => ({
+      plain: `src/${dir}/${name}.ts`,
+      globbed: `src/${dir}/${name}${pattern}.ts`,
+    }));
+    fc.assert(fc.property(fc.array(decorated, { minLength: 1, maxLength: 6 }), fc.constantFrom("'", '"'), (paths, quote) => {
+      const call = (pick: "plain" | "globbed"): string =>
+        `${RESCOPE} ${paths.map((path) => `--remove-file ${quote}${path[pick]}${quote}`).join(" ")} --reason r`;
+      expect(guardDecision(call("globbed"))).toBe(guardDecision(call("plain")));
+    }));
   });
 });

@@ -261,6 +261,29 @@ describe("population adds no Distill Task", () => {
   });
 });
 
+describe("an authored file_list entry that is not a repository path is refused (ADR-0142)", () => {
+  const authored = [authoredTask("T1", 1, ["src/a.ts"]), authoredTask("T2", 1, ["src/b.ts", "src/core/{garmin-*,instagram-*}.ts"])];
+  const REFUSAL = "Task T2: file_list entry 'src/core/{garmin-*,instagram-*}.ts' is not a repository path (a glob: brace, star); " +
+    "list each file it names as its own file_list entry";
+
+  it("by the authored roster parser", () => {
+    expect(parseAuthoredTaskRoster(authored)).toEqual({ ok: false, error: REFUSAL });
+  });
+
+  it("by population itself, for a caller that bypassed the parser, so no TaskGraph or Distill Task carries it", () => {
+    const result = populateTaskGraph(graph(), { ...command(), tasks: authored as unknown as TaskGraphPopulationCommand["tasks"] });
+    expect(result).toEqual({ ok: false, error: { kind: "not-a-path-entry", message: REFUSAL } });
+  });
+
+  it("by population for a directory entry too", () => {
+    const parsed = parseAuthoredTaskRoster([authoredTask("T1", 1, ["src/infra/agent-backends/"])]);
+    expect(parsed).toEqual({
+      ok: false,
+      error: "Task T1: file_list entry 'src/infra/agent-backends/' is not a repository path (a directory); list each file it names as its own file_list entry",
+    });
+  });
+});
+
 describe("an authored Task naming the distill agent is refused", () => {
   const authored = [authoredTask("T1", 1, ["src/a.ts"]), authoredTask("T2", 1, ["src/a.ts"], DISTILL_AGENT)];
   const REFUSAL = /Task T2: agent 'distill-agent' is engine-only; the distill pass is engine-added.*Remove the Task/;

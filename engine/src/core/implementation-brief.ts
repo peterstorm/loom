@@ -43,7 +43,7 @@ import { match } from "ts-pattern";
 import { invariantRoles, type OwnedInvariant } from "./plan-paths";
 import { contractTaskIdsOf, duePaths, owesInWave, type TaskOwnerDuty } from "./owner-verification/obligations";
 import type { OwnerObligation } from "./owner-verification/types";
-import { ANCHOR_RULE_BRIEF, contractRole, coveredAnchors, frozenPaths, type AcceptanceContract } from "./acceptance-contract";
+import { ANCHOR_RULE_BRIEF, contractRole, coveredAnchors, frozenPaths, type AcceptanceContract, type RuntimeSeam } from "./acceptance-contract";
 import { redThenGreenDuty } from "./implementation-application";
 import { deriveImplementationRetryDisposition } from "./implementation-retry";
 import { testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
@@ -62,6 +62,7 @@ import { MUTANT_CAP_PER_INVARIANT, MUTANT_CAP_PER_TASK } from "./owner-verificat
 import { taskMutationDuty } from "./task-mutation-check";
 import { ANSWER_OWNER_FINDINGS, taskOwnerCheckDuty, type StopObligation } from "./task-owner-check";
 import { TASK_RECORD_CHECK_BASH_TIMEOUT_MS } from "./task-record";
+import { notObservedOutcome, notPathEntries } from "./file-list-entry";
 import { renderSkeletonOutcome } from "./skeleton/outcomes";
 import { conformanceScope } from "./skeleton/scope";
 import { renderStaleSkeleton, staleSkeletons, taskSkeletonOutcomes, type UnresolvedSkeletonBinding } from "./skeleton/status";
@@ -622,6 +623,7 @@ function contractTaskBlock(contract: AcceptanceContract, stubs: ContractStubAuth
     ...(contract.supportedDomain === null
       ? []
       : [`- Supported domain: \`${contract.supportedDomain}\` holds the supported/unsupported table, and the relevant laws, as test cases.`]),
+    ...runtimeSeamLines(contract.runtimeSeams ?? []),
     match(stubs)
       .with({ kind: "engine" }, () =>
         "- The engine writes the stubs, not you. Every file the plan's `**Export bindings:**` bind to this contract gets its canonical stub " +
@@ -635,6 +637,46 @@ function contractTaskBlock(contract: AcceptanceContract, stubs: ContractStubAuth
     "",
     "Your Wave Gate passes only if every acceptance testcase is collected and fails, and nothing else fails. It then freezes these files: no later Task may change them, and only an operator Contract Revision can. Do not implement the behavior.",
   ].join("\n");
+}
+
+/** The rule a contract Task's acceptance files are held to when its contract
+ *  declares runtime seams (ADR-0088, ADR-0109), and how a seam a later Wave
+ *  writes is deferred rather than refused (ADR-0140). */
+export const RUNTIME_SEAM_RULE_BRIEF = [
+  "  Each acceptance file, read with its Acceptance Support Modules, must name every seam above in code: a comment or a string does not count. " +
+    "Otherwise the engine refuses your Wave Gate before any reviewer runs, and refuses the freeze.",
+  "  An Acceptance Support Module is a module the acceptance file imports by a static relative path that resolves inside the file's own directory, " +
+    "when that directory lies under a test directory (`test`, `tests`, `__tests__`, `spec` or `specs`): a shared world builder belongs there. " +
+    "A production module the file imports never counts.",
+  "  When a Task of a later Wave writes the world or the modules that reach a seam, do not import a module that does not exist yet: " +
+    "that is a collection error, which a RED freeze refuses. Import a support module that exists when your Wave Gate runs, such as a typed stub " +
+    "that throws until it is implemented (write it only if it is in your file list), and that the later Task lists in its file_list. " +
+    "The freeze then defers the seams it cannot name yet, and the first Wave Gate that judges this contract GREEN checks every seam and refuses while one is missing.",
+].join("\n");
+
+/** The contract Task's runtime-seam lines: each declared seam and the rule; none when the contract declares none. */
+function runtimeSeamLines(seams: readonly RuntimeSeam[]): readonly string[] {
+  if (seams.length === 0) return [];
+  return [
+    "- Runtime seams — the production path the acceptance tests must run through:",
+    ...seams.map(({ symbol, source }) => `  - \`${symbol}\`${source === null ? "" : ` — ${source}`}`),
+    RUNTIME_SEAM_RULE_BRIEF,
+  ];
+}
+
+/** A Task that writes a support module a contract's deferred seam check
+ *  waits on (ADR-0140): which seams that file must reach, and by when. */
+function deferredSeamOwnerBlock(contract: AcceptanceContract, task: Task): readonly string[] {
+  const files = (contract.runtimeSeamDeferral?.files ?? []).flatMap((file) => {
+    const modules = file.owners.filter(({ task: owner }) => owner === task.id).map(({ module }) => `\`${module}\``);
+    return modules.length === 0 ? [] : [`- ${modules.join(", ")}, a support module of \`${file.path}\`: ${file.seams.map((seam) => `\`${seam}\``).join(", ")}`];
+  });
+  if (files.length === 0) return [];
+  return [[
+    `**${contract.id}: ${contract.title}** — its runtime-seam check was deferred to the Tasks writing its acceptance support modules, you among them (ADR-0140).`,
+    "Each acceptance file, read with its support modules, must name these seams in code by the time the contract is first judged GREEN; that Wave Gate refuses its completion while one is missing:",
+    ...files,
+  ].join("\n")];
 }
 
 /** A claimant's instructions: the frozen paths are read-only, and the
@@ -699,13 +741,15 @@ function acceptanceContractSection(
   stamp: readonly ExportBinding[] | undefined,
 ): string {
   const tasks = roster.some(({ id }) => id === task.id) ? roster : [...roster, task];
-  const blocks = contracts.flatMap((contract) =>
-    match(contractRole(contract, task, tasks))
+  const blocks = contracts.flatMap((contract) => [
+    ...match(contractRole(contract, task, tasks))
       .with({ kind: "contract-task" }, () => [contractTaskBlock(contract, contractStubAuthor(contract, stamp))])
       .with({ kind: "claimant" }, ({ anchors }) => [claimantBlock(contract, anchors)])
       .with({ kind: "red-window" }, () => [bystanderBlock(contract, task)])
       .with({ kind: "none" }, () => [])
-      .exhaustive());
+      .exhaustive(),
+    ...deferredSeamOwnerBlock(contract, task),
+  ]);
   return blocks.length === 0 ? NO_ACCEPTANCE_CONTRACT : blocks.join("\n\n");
 }
 
@@ -790,8 +834,10 @@ const unresolvedBindingsParagraph = (unresolved: readonly UnresolvedSkeletonBind
  * rules when the scope binds an export, and each in-scope contract's frozen
  * ADTs to import. A Task the scope exempts owes no duty, and is shown only
  * its outcomes. Then every stage-two problem of the Task's bindings, the
- * same lines `helper orchestration status` blocks the spawn on. Last, on a
- * stamped graph whose plan could not be checked against the stamp, that note.
+ * same lines `helper orchestration status` blocks the spawn on. A file_list
+ * entry that is not a repository path (ADR-0142) is listed as not observed.
+ * Last, on a stamped graph whose plan could not be checked against the stamp,
+ * that note.
  */
 export function renderFrozenSignatures(task: Task, input: FrozenSignaturesInput): string {
   if (input.graph.export_bindings === undefined) return NO_EXPORT_BINDING_STAMP;
@@ -828,7 +874,9 @@ function stampedFrozenSignatures(task: Task, { graph, observations, surfaces, un
   const outcomes = taskSkeletonOutcomes(graph, task.id, observations);
   if (!outcomes.ok) return TASK_NOT_OBSERVED;
   const files = outcomes.value;
-  if (files.length === 0) return NO_PRODUCTION_FILES;
+  // An entry that is not a repository path (ADR-0142) was never observed; it is stated, never a refusal.
+  const notPathLines = notPathEntries([task]).map(({ entry, reason }) => `- ${quoted(entry)} — ${notObservedOutcome(reason)}`);
+  if (files.length === 0) return [NO_PRODUCTION_FILES, ...notPathLines].join("\n");
   const { bindings, paragraphs } = frozenDuties(graph, task, surfaces);
   const stale = staleSkeletons(graph);
   const fileLines = files.flatMap(({ path, outcome }) => {
@@ -839,7 +887,7 @@ function stampedFrozenSignatures(task: Task, { graph, observations, surfaces, un
   });
   return [
     FROZEN_SIGNATURES_LEADS[taskRoleOf(task)],
-    fileLines.join("\n"),
+    [...fileLines, ...notPathLines].join("\n"),
     ...paragraphs,
     ...(unresolved.length === 0 ? [] : [unresolvedBindingsParagraph(unresolved)]),
   ].join("\n\n");

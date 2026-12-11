@@ -1,16 +1,18 @@
 /**
  * The repository's files as decompose admission's scans read them: the
  * listing, and one file's text, bounded and fail-closed. Shared by the
- * pinning-test scan (loom#300) and the Symbol Removal scan (loom#346), so both
- * read the same files the same way.
+ * pinning-test scan (loom#300) and the Removal scan (loom#346, loom#365), so
+ * both read the same files the same way.
  *
  * - **Listing.** Git's tracked and untracked non-ignored files; outside Git, a
  *   bounded walk of every non-directory entry outside the skipped directories.
  * - **Reading.** A regular file of at most `MAX_SCANNED_FILE_BYTES`, through
  *   one non-blocking descriptor. A symlink is read through its target when that
  *   target is a regular file inside the repository, and refused otherwise; any
- *   other non-regular path, or a larger file, is refused. A file deleted since
- *   the listing reads as `null`: it no longer exists.
+ *   other non-regular path, or a larger text file, is refused. A file with no
+ *   text reads as `null`: one deleted since the listing, or a binary file (a
+ *   NUL byte in its first `BINARY_PROBE_BYTES`, Git's own test), whatever its
+ *   size.
  *
  * Fail closed: a listing or a read that fails is an error the caller refuses
  * on, never a file silently passed over.
@@ -22,6 +24,8 @@ import { runGit } from "./git-execution-policy";
 
 /** The largest file a scan reads; a larger one is refused, never skipped. */
 export const MAX_SCANNED_FILE_BYTES = 4 * 1024 * 1024;
+/** How many leading bytes decide that a file is binary: Git's own probe length. */
+const BINARY_PROBE_BYTES = 8000;
 /** The most files a walk outside Git lists before it refuses. */
 const MAX_WALKED_FILES = 100_000;
 
@@ -45,7 +49,7 @@ export type RepositoryListing = Readonly<{ ok: true; files: readonly string[] }>
  */
 export type ScanSubject = Readonly<{ noun: string; unknown: string }>;
 
-/** One file's text, or `null` when it was deleted since the listing. */
+/** One file's text, or `null` when it has none: deleted since the listing, or binary. */
 export type RepositoryTextRead = Readonly<{ ok: true; text: string | null }> | Readonly<{ ok: false; error: string }>;
 
 const causeOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -102,7 +106,11 @@ function fileKind(stat: Stats): string {
   return "not a file";
 }
 
-/** At most `MAX_SCANNED_FILE_BYTES` of a regular file, read through one descriptor; a larger file is refused. */
+/**
+ * At most `MAX_SCANNED_FILE_BYTES` of a regular file, read through one
+ * descriptor: `null` for a binary file, whatever its size; a larger text file
+ * is refused.
+ */
 function readBounded(subject: ScanSubject, path: string, absolute: string): RepositoryTextRead {
   // Non-blocking, so a FIFO behind a symlink is refused by fstat instead of waiting for a writer.
   const fd = openSync(absolute, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -114,6 +122,7 @@ function readBounded(subject: ScanSubject, path: string, absolute: string): Repo
     for (let read = -1; read !== 0 && length < buffer.length; length += read) {
       read = readSync(fd, buffer, length, buffer.length - length, null);
     }
+    if (buffer.subarray(0, Math.min(length, BINARY_PROBE_BYTES)).includes(0)) return { ok: true, text: null };
     if (length > MAX_SCANNED_FILE_BYTES) {
       return { ok: false, error: `${subject.noun} ${path} is larger than ${MAX_SCANNED_FILE_BYTES} bytes and cannot be scanned` };
     }
@@ -137,7 +146,7 @@ function symlinkTarget(subject: ScanSubject, root: string, path: string, absolut
     : { ok: true, target };
 }
 
-/** One listed file's text, bounded; `null` when it was deleted since the listing. */
+/** One listed file's text, bounded; `null` when it has none (deleted since the listing, or binary). */
 export function readRepositoryText(subject: ScanSubject, root: string, path: string): RepositoryTextRead {
   const absolute = join(root, path);
   try {

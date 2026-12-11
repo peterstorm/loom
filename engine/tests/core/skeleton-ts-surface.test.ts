@@ -1,6 +1,6 @@
 /**
  * The third parse-only TypeScript compiler seam (AD-6): declaration surfaces of
- * frozen types files and implementation files, and the specifier style the
+ * frozen types files and implementation files, and the import style (specifier and quote) the
  * frozen acceptance tests import a types file with. Unit tests over strings.
  */
 import { readFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   readTsImplementationSurface,
   readTsTypesSurface,
-  typesImportSpecifier,
+  typesImportStyle,
 } from "../../src/core/skeleton/ts-surface";
 import type {
   DeclaredAlias,
@@ -413,20 +413,43 @@ describe("readTsImplementationSurface: local declarations and unions", () => {
   });
 });
 
-describe("typesImportSpecifier", () => {
+describe("typesImportStyle", () => {
   const ACCEPTANCE = "tests/order.acceptance.test.ts";
+  const specifierOf = (text: string, typesPath: string): string | null => typesImportStyle(ACCEPTANCE, text, typesPath)?.specifier ?? null;
+  const quoteOf = (text: string): string | null => typesImportStyle(ACCEPTANCE, text, TYPES)?.quote ?? null;
+
+  it("ADR-0138: copies the quote character of the specifier literal it reads the style from", () => {
+    expect(typesImportStyle(ACCEPTANCE, "import type { A } from '../src/order/order-contract.js';\n", TYPES)).toEqual({ specifier: ".js", quote: "'" });
+    expect(typesImportStyle(ACCEPTANCE, "import type { A } from \"../src/order/order-contract\";\n", TYPES)).toEqual({ specifier: "extensionless", quote: "\"" });
+    expect(quoteOf("export type { A } from '../src/order/order-contract';\n")).toBe("'");
+    expect(quoteOf("const c = require('../src/order/order-contract.js');\n")).toBe("'");
+  });
+
+  it("ADR-0138: the quote is the deciding import's own, whatever quotes the file's other imports use", () => {
+    const text = [
+      "import { describe } from \"vitest\";",
+      "import type { A } from '../src/order/order-contract.ts';",
+      "import type { B } from \"../src/order/order-contract.js\";",
+      "",
+    ].join("\n");
+    expect(typesImportStyle(ACCEPTANCE, text, TYPES)).toEqual({ specifier: ".ts", quote: "'" });
+  });
+
+  it("ADR-0138: a template literal in import() names no string quote, so the double quote applies", () => {
+    expect(typesImportStyle(ACCEPTANCE, "const c = await import(`../src/order/order-contract.js`);\n", TYPES)).toEqual({ specifier: ".js", quote: "\"" });
+  });
 
   it("reads the style of a relative import that names the types file", () => {
-    expect(typesImportSpecifier(ACCEPTANCE, "import type { A } from \"../src/order/order-contract.js\";\n", TYPES)).toBe(".js");
-    expect(typesImportSpecifier(ACCEPTANCE, "import type { A } from \"../src/order/order-contract\";\n", TYPES)).toBe("extensionless");
-    expect(typesImportSpecifier(ACCEPTANCE, "import { type A } from \"../src/order/order-contract.ts\";\n", TYPES)).toBe(".ts");
+    expect(specifierOf("import type { A } from \"../src/order/order-contract.js\";\n", TYPES)).toBe(".js");
+    expect(specifierOf("import type { A } from \"../src/order/order-contract\";\n", TYPES)).toBe("extensionless");
+    expect(specifierOf("import { type A } from \"../src/order/order-contract.ts\";\n", TYPES)).toBe(".ts");
   });
 
   it("is null when no import names the types file", () => {
-    expect(typesImportSpecifier(ACCEPTANCE, "import { describe } from \"vitest\";\n", TYPES)).toBeNull();
-    expect(typesImportSpecifier(ACCEPTANCE, "import { x } from \"./order-contract\";\n", TYPES)).toBeNull();
-    expect(typesImportSpecifier(ACCEPTANCE, "// import { A } from \"../src/order/order-contract.js\";\nconst s = \"../src/order/order-contract\";\n", TYPES)).toBeNull();
-    expect(typesImportSpecifier(ACCEPTANCE, "import { A } from \"src/order/order-contract\";\n", TYPES)).toBeNull();
+    expect(specifierOf("import { describe } from \"vitest\";\n", TYPES)).toBeNull();
+    expect(specifierOf("import { x } from \"./order-contract\";\n", TYPES)).toBeNull();
+    expect(specifierOf("// import { A } from \"../src/order/order-contract.js\";\nconst s = \"../src/order/order-contract\";\n", TYPES)).toBeNull();
+    expect(specifierOf("import { A } from \"src/order/order-contract\";\n", TYPES)).toBeNull();
   });
 
   it("copies the first import, in declaration order, that names the types file", () => {
@@ -437,24 +460,24 @@ describe("typesImportSpecifier", () => {
       "import type { B } from \"../src/order/order-contract.js\";",
       "",
     ].join("\n");
-    expect(typesImportSpecifier(ACCEPTANCE, text, TYPES)).toBe(".ts");
+    expect(specifierOf(text, TYPES)).toBe(".ts");
   });
 
   it("reads re-exports, require and dynamic import, and collapses `.` and `..` segments", () => {
-    expect(typesImportSpecifier(ACCEPTANCE, "export type { A } from \"../src/order/./order-contract\";\n", TYPES)).toBe("extensionless");
-    expect(typesImportSpecifier(ACCEPTANCE, "const c = require(\"../src/x/../order/order-contract.js\");\n", TYPES)).toBe(".js");
-    expect(typesImportSpecifier(ACCEPTANCE, "const c = await import(\"../src/order/order-contract.ts\");\n", TYPES)).toBe(".ts");
+    expect(specifierOf("export type { A } from \"../src/order/./order-contract\";\n", TYPES)).toBe("extensionless");
+    expect(specifierOf("const c = require(\"../src/x/../order/order-contract.js\");\n", TYPES)).toBe(".js");
+    expect(specifierOf("const c = await import(\"../src/order/order-contract.ts\");\n", TYPES)).toBe(".ts");
   });
 
   it("maps the module extensions: .tsx and .mts types files", () => {
-    expect(typesImportSpecifier(ACCEPTANCE, "import { A } from \"../src/ui/contract.js\";\n", "src/ui/contract.tsx")).toBe(".js");
-    expect(typesImportSpecifier(ACCEPTANCE, "import { A } from \"../src/ui/contract.tsx\";\n", "src/ui/contract.tsx")).toBe(".ts");
-    expect(typesImportSpecifier(ACCEPTANCE, "import { A } from \"../src/esm/contract.mjs\";\n", "src/esm/contract.mts")).toBe(".js");
-    expect(typesImportSpecifier(ACCEPTANCE, "import { A } from \"../src/esm/contract.mts\";\n", "src/esm/contract.mts")).toBe(".ts");
+    expect(specifierOf("import { A } from \"../src/ui/contract.js\";\n", "src/ui/contract.tsx")).toBe(".js");
+    expect(specifierOf("import { A } from \"../src/ui/contract.tsx\";\n", "src/ui/contract.tsx")).toBe(".ts");
+    expect(specifierOf("import { A } from \"../src/esm/contract.mjs\";\n", "src/esm/contract.mts")).toBe(".js");
+    expect(specifierOf("import { A } from \"../src/esm/contract.mts\";\n", "src/esm/contract.mts")).toBe(".ts");
   });
 
   it("reads a directory import of an index types file as extensionless", () => {
-    expect(typesImportSpecifier(ACCEPTANCE, "import type { A } from \"../src/order\";\n", "src/order/index.ts")).toBe("extensionless");
-    expect(typesImportSpecifier(ACCEPTANCE, "import type { A } from \"../src/order/index.js\";\n", "src/order/index.ts")).toBe(".js");
+    expect(specifierOf("import type { A } from \"../src/order\";\n", "src/order/index.ts")).toBe("extensionless");
+    expect(specifierOf("import type { A } from \"../src/order/index.js\";\n", "src/order/index.ts")).toBe(".js");
   });
 });

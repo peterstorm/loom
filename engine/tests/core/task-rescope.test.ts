@@ -120,6 +120,23 @@ describe("parseTaskRescopeArgs", () => {
     });
   });
 
+  it("removes a glob entry an older graph stored, but never adds or deletes one (ADR-0142)", () => {
+    expect(parseTaskRescopeArgs(["--task", "T1", "--remove-file", "src/core/{garmin-*,instagram-*}.ts", "--remove-file", "scripts/*", "--reason", "r"]))
+      .toMatchObject({ ok: true, value: { remove: ["src/core/{garmin-*,instagram-*}.ts", "scripts/*"] } });
+    expect(parseTaskRescopeArgs(["--task", "T1", "--add-file", "scripts/*", "--reason", "r"])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("--add-file 'scripts/*' is not a repository path (a glob: star); name each file it covers with its own --add-file"),
+    });
+    expect(parseTaskRescopeArgs(["--task", "T1", "--add-sealed-file", "src/infra/agent-backends/", "--reason", "r"])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("--add-sealed-file 'src/infra/agent-backends/' is not a repository path (a directory)"),
+    });
+    expect(parseTaskRescopeArgs(["--task", "T1", "--delete-file", "src/{a,b}.ts", "--reason", "r"])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("--delete-file 'src/{a,b}.ts' is not a repository path (a glob: brace)"),
+    });
+  });
+
   it("adds a path named with --add-sealed-file and records it as sealed", () => {
     expect(parseTaskRescopeArgs(["--task", "T1", "--add-file", "src/a.ts", "--add-sealed-file", "src/sealed.ts", "--reason", "r"])).toEqual({
       ok: true,

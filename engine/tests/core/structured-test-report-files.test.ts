@@ -392,7 +392,7 @@ describe("JUnit per-file projection", () => {
     for (const [refused, refusal] of [
       ['<testsuite tests="1" failures="2"/>', malformed], // impossible counts
       ['<testsuite tests="2" failures="1"><testcase classname="a" name="x"/></testsuite>', malformed], // claimed failure, no failing testcase
-      ["<testsuite>", malformed], // unterminated
+      ["<testsuite>", { kind: "malformed-xml", defect: { kind: "syntax", problem: "unclosed tag: testsuite", line: 1, column: 11 } }], // unterminated
       ["<testcase classname=\"a\" name=\"x\"/>", unrecognized], // a bare testcase root is JUnit-shaped, not foreign
       ["<wrapper><testsuite tests=\"1\"/></wrapper>", malformed], // JUnit content under a foreign root
       ['<x:testsuite xmlns:x="urn:x" tests="1"/>', unrecognized], // a namespaced JUnit root
@@ -623,6 +623,7 @@ describe("readTestRunSummary — why a report cannot stand as a TestRun summary"
       { kind: "unreadable", reason: "invalid-utf8" },
       { kind: "unrecognized" },
       { kind: "other-format", expected: "junit-xml", found: "vitest-json" },
+      { kind: "malformed-xml", defect: { kind: "illegal-character", codePoint: 0xffff, line: 3, column: 8 } },
       { kind: "malformed-counts" },
       { kind: "executed-count-disagreement", declared: 0, executed: 2 },
     ];
@@ -632,5 +633,7 @@ describe("readTestRunSummary — why a report cannot stand as a TestRun summary"
       .toBe("is vitest-json, not the junit-xml report it must be");
     expect(describeTestRunSummaryRefusal({ kind: "executed-count-disagreement", declared: 0, executed: 2 }))
       .toBe("lists 0 executed test(s) in its per-file results, but its counts say 2 ran");
+    expect(describeTestRunSummaryRefusal({ kind: "malformed-xml", defect: { kind: "illegal-character", codePoint: 0xffff, line: 3, column: 8 } }))
+      .toBe("is not well-formed XML: U+FFFF at line 3, column 8 is not an XML 1.0 character");
   });
 });

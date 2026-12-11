@@ -3290,6 +3290,36 @@ describe("orchestration CLI", () => {
     expect(protectedGraph.wave_gate_history ?? []).toEqual([]);
   });
 
+  it("ADR-0140: refuses a Wave Gate start, before claiming its Run Directory, when the freeze it would stamp bypasses a runtime seam", async () => {
+    const root = repository();
+    const proof = passingWaveTaskProof();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "x.ts"), "export const x = (input: string): string => input;\n");
+    const statePath = join(root, ".claude", "state", "active_task_graph.json");
+    const planFile = modelFreePlan(root);
+    writeFileSync(statePath, JSON.stringify(waveGraph({
+      plan_file: planFile,
+      ...passedSpecCheckEpoch("run.wave-seam-block", "b".repeat(64), planFile),
+      tasks: [reviewedTarget("T1", proof, { description: "contract target" })],
+      acceptance_contracts: [{
+        schemaVersion: 1, id: "CT-1", title: "Seamed", statement: "Requests pass the host.", contractTask: "T1",
+        types: { kind: "none", reason: "drives the host" }, acceptance: [{ path: "src/x.ts", anchors: ["AS-001"] }],
+        supportedDomain: null, runtimeSeams: [{ symbol: "serveRequest", source: "host" }],
+        freeze: { state: "awaiting-red" }, revisions: [],
+      }],
+    })));
+    const runsRoot = runsRootIn(root);
+    const runDir = join(runsRoot, "run.wave-seam-block");
+
+    const started = await runCli(["start", "wave-gate", "--runs-root", runsRoot, "--run", runDir], JSON.stringify({ wave: 1 }), root);
+    expect(started.status).not.toBe(0);
+    expect(started.stderr).toContain("wave 1's Wave Gate would refuse its completion for runtime seams, so it cannot start: " +
+      "CT-1: acceptance tests must run through the production path; 'src/x.ts' does not reference runtime seam serveRequest (host)");
+    expect(existsSync(runDir)).toBe(false);
+    const protectedGraph = JSON.parse(readFileSync(statePath, "utf8")) as { active_wave_gate?: unknown };
+    expect(protectedGraph.active_wave_gate).toBeUndefined();
+  });
+
   it("publishes standalone refutation attempt 2 after a malformed attempt-1 verdict", async () => {
     const root = repository();
     writeFileSync(join(root, "a.txt"), "changed\n");

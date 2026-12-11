@@ -12,6 +12,11 @@
  * set that any Task of the graph lists. Population validation and every plan
  * edit apply it to the Tasks they create or change.
  *
+ * The rule decides ownership, not change: a Task that owns a set owes a change
+ * to the set, not to each member. A script-only manifest edit leaves a correct
+ * lockfile byte-identical, so the Proof satisfies an unchanged member when
+ * another member the Task declares changed (ADR-0137, `coupledWith`).
+ *
  * Pure.
  */
 
@@ -42,6 +47,15 @@ function split(path: string): Readonly<{ dir: string; base: string }> {
 export function coupledSetKey(path: string): string | null {
   const { dir, base } = split(path);
   return base === MANIFEST || (PACKAGE_LOCKFILES as readonly string[]).includes(base) ? `package:${dir}` : null;
+}
+
+/**
+ * Whether `other` is another member of the coupled set `path` belongs to:
+ * false for the path itself and for a path that belongs to no set. Symmetric.
+ */
+export function coupledWith(path: string, other: string): boolean {
+  const key = coupledSetKey(path);
+  return key !== null && path !== other && coupledSetKey(other) === key;
 }
 
 /** One Task's missing members of a set it partly owns. */

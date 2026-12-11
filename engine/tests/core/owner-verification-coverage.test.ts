@@ -11,9 +11,9 @@ import {
   coverageOverFiles,
   decideCoverage,
   reachedFiles,
-  resolveSpecifier,
   siblingCoverage,
 } from "../../src/core/owner-verification/coverage";
+import { resolveSpecifier } from "../../src/core/owner-verification/specifier-resolution";
 import { moduleEdges } from "../../src/core/owner-verification/import-graph";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 import { failure, success } from "../../src/core/orchestration-contract/identity";

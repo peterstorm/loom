@@ -8,9 +8,13 @@ import {
   UNKNOWN_SCHEME_BASELINE,
   type ArtifactBaselineScheme,
   type ArtifactBaseline,
+  type ArtifactSnapshot,
   type SnapshotScheme,
 } from "../../src/core/artifact-baseline";
 import { parseCanonicalArtifactBaseline } from "../../src/core/implementation-completion";
+
+const SNAPSHOT_SHAPES =
+  '{kind:"missing"}, {kind:"sha256", digest:<64 lowercase hex chars>} or {kind:"symlink", digest:<64 lowercase hex chars>}';
 
 function parsed<Scheme extends SnapshotScheme>(scheme: ArtifactBaselineScheme<Scheme>, raw: unknown): ArtifactBaseline<Scheme> {
   const result = scheme.parse(raw);
@@ -28,9 +32,9 @@ describe("artifact baseline parse diagnostics", () => {
     expect(result).toEqual({
       ok: false,
       errors: [
-        'artifact_baseline[0].snapshot must be {kind:"missing"} or {kind:"sha256", digest:<64 lowercase hex chars>}',
+        `artifact_baseline[0].snapshot must be ${SNAPSHOT_SHAPES}`,
         'artifact_baseline[2].artifact duplicates "src/b.ts"',
-        'artifact_baseline[2].snapshot must be {kind:"missing"} or {kind:"sha256", digest:<64 lowercase hex chars>}',
+        `artifact_baseline[2].snapshot must be ${SNAPSHOT_SHAPES}`,
       ],
     });
   });
@@ -180,5 +184,26 @@ describe("scheme selection lives in the named entry points", () => {
         .toEqual({ ok: true, value: [{ artifact: "src/a.ts", snapshot: { kind: "missing" } }] });
       expect(scheme.capture(["../escape.ts"], () => ({ kind: "missing" }), "capture").ok).toBe(false);
     }
+  });
+
+  it("admits a symlink snapshot (ADR-0141) under every scheme that can issue one, and refuses it under repository-change", () => {
+    const snapshot: ArtifactSnapshot = { kind: "symlink", digest: "c".repeat(64) };
+    const raw = [{ artifact: "skills/coach", snapshot }];
+    for (const scheme of [DECLARED_ARTIFACT_BASELINE, UNKNOWN_SCHEME_BASELINE]) {
+      expect(scheme.parse(raw)).toEqual({ ok: true, value: raw });
+      expect(scheme.capture(["skills/coach"], () => snapshot, "capture")).toEqual({ ok: true, value: raw });
+    }
+    expect(REPOSITORY_CHANGE_BASELINE.capture(["skills/coach"], () => snapshot, "capture")).toEqual({
+      ok: false,
+      errors: ["capture[0].snapshot is a symlink snapshot, which the repository-change scheme never issues"],
+    });
+    const refusal = "artifact_baseline[0].snapshot is a symlink snapshot, which the repository-change scheme never issues";
+    expect(REPOSITORY_CHANGE_BASELINE.parse(raw)).toEqual({ ok: false, errors: [refusal] });
+    expect(REPOSITORY_CHANGE_BASELINE.fromEntries(parsed(UNKNOWN_SCHEME_BASELINE, raw)))
+      .toEqual({ ok: false, errors: [refusal] });
+    expect(parseTaskBaselineField({ repository_baseline: raw }, "repository_baseline", "T1 repository_baseline"))
+      .toEqual({ ok: false, errors: [refusal.replace("artifact_baseline", "T1 repository_baseline")] });
+    // The digest-only canonical read keeps every persisted kind.
+    expect(parseCanonicalArtifactBaseline(raw, "baseline", UNKNOWN_SCHEME_BASELINE)).toMatchObject({ ok: true, value: raw });
   });
 });

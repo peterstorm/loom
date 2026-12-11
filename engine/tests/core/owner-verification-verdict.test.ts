@@ -10,6 +10,7 @@ import {
   type MutantResult,
 } from "../../src/core/owner-verification/verdict";
 import { verifyOwed } from "../../src/core/owner-verification/obligations";
+import { verifiedMutationOf } from "../../src/core/owner-verification/outcome";
 import type {
   CoverageVerdict,
   InvariantId,
@@ -106,11 +107,36 @@ describe("invariantVerdict", () => {
     expect(renderMutationVerdict(verdict.mutation)).toBe("mutation generated 0, killed 0, timed out 0, invalid 0, survived 0, unmutated 0 (owner unchanged in Wave)");
   });
 
-  it("AS-014: a changed owner with no mutable construct on its changed lines records zero mutants and says so", () => {
+  it("ADR-0139: a changed owner with no mutable construct on its changed lines is unproven, never verified, and does not block", () => {
     const plan = planOf([1, 4, 7]);
     const verdict = invariantVerdict(obligation(), COVERED, { kind: "owner-changed", baseline: { kind: "green" }, plan, results: [] });
-    expect(verdict.mutation).toEqual({ kind: "verified", generated: 0, killed: 0, timedOut: 0, invalid: 0, survivors: [], unmutated: 0, ownerChangedInWave: true });
-    expect(renderMutationVerdict(verdict.mutation)).toBe("mutation generated 0, killed 0, timed out 0, invalid 0, survived 0, unmutated 0 (no mutable construct on the owner's changed lines)");
+    expect(verdict.mutation).toEqual({ kind: "unproven", reason: "no-mutable-construct" });
+    expect(renderMutationVerdict(verdict.mutation)).toBe(
+      "mutation unproven: no construct the six operators rewrite on the owner's changed lines, so no mutant ran; only coverage and the baseline speak for it");
+    expect(ownerVerificationFailures({ kind: "verified", obligationsDigest: digest("a"), boundMs: 1, verdicts: [verdict] })).toEqual([]);
+  });
+
+  it("ADR-0139: a red baseline still decides a changed owner with no mutable construct", () => {
+    const plan = planOf([1, 4, 7]);
+    const verdict = invariantVerdict(obligation(), COVERED, { kind: "owner-changed", baseline: { kind: "red", failures: ["matrix > z"] }, plan, results: [] });
+    expect(verdict.mutation).toEqual({ kind: "red-baseline", failures: ["matrix > z"] });
+  });
+
+  it("ADR-0139: a changed owner is verified exactly when its plan generated a mutant, and unproven exactly when it generated none", () => {
+    fc.assert(fc.property(fc.subarray([1, 2, 3, 4, 5, 6, 7]), (changed) => {
+      const plan = planOf(changed);
+      const verdict = invariantVerdict(obligation(), COVERED, {
+        kind: "owner-changed", baseline: { kind: "green" }, plan, results: resultsOf(plan, () => ({ kind: "killed" })),
+      });
+      expect(verdict.mutation.kind).toBe(plan.mutants.length === 0 ? "unproven" : "verified");
+      if (verdict.mutation.kind === "verified") expect(verdict.mutation.generated).toBeGreaterThan(0);
+    }));
+  });
+
+  it("ADR-0139: a legacy verified run of a changed owner with zero mutants still mints and renders why it generated none", () => {
+    const legacy = verifiedMutationOf({ killed: 0, timedOut: 0, invalid: 0, survivors: [], unmutated: 0, ownerChangedInWave: true });
+    if (!legacy.ok) throw new Error("the legacy shape still mints");
+    expect(renderMutationVerdict(legacy.value)).toBe("mutation generated 0, killed 0, timed out 0, invalid 0, survived 0, unmutated 0 (no mutable construct on the owner's changed lines)");
   });
 
   it("FR-008: a red baseline is the verdict, whatever the mutants did", () => {

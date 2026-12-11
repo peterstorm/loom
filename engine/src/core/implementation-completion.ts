@@ -54,6 +54,7 @@ import {
   type DeclaredArtifactBaseline,
   type SnapshotScheme,
 } from "./artifact-baseline";
+import { parseArtifactSnapshot } from "./artifact-snapshot";
 import {
   parseTaskId,
   type CanonicalTaskIdParseError,
@@ -211,19 +212,15 @@ export function parseImplementationSettlementReceiptId(
   return total(() => parseSha256<ImplementationSettlementReceiptId>(raw, path));
 }
 
+/** An exact snapshot record: `missing` carries no other key, a `sha256` or
+ *  `symlink` snapshot (ADR-0141) exactly its digest; which kinds and digests
+ *  are well formed is the one snapshot rule (`parseArtifactSnapshot`). */
 function parseSnapshot(raw: unknown, path: string): Parsed<DeclaredArtifactBaseline["snapshot"]> {
   if (!isPlainRecord(raw)) return failure([`${path} must be a plain object`]);
-  if (raw.kind === "missing") {
-    const record = exactRecord(raw, ["kind"], path);
-    return record.ok ? success(freeze({ kind: "missing" })) : record;
-  }
-  const record = exactRecord(raw, ["kind", "digest"], path);
+  const record = exactRecord(raw, raw.kind === "missing" ? ["kind"] : ["kind", "digest"], path);
   if (!record.ok) return record;
-  if (record.value.kind !== "sha256" || typeof record.value.digest !== "string" ||
-      !SHA256_PATTERN.test(record.value.digest)) {
-    return failure([`${path} must be {kind:"missing"} or exact {kind:"sha256",digest}`]);
-  }
-  return success(freeze({ kind: "sha256", digest: record.value.digest }));
+  const snapshot = parseArtifactSnapshot(record.value, path);
+  return snapshot.ok ? success(snapshot.value) : failure(snapshot.errors);
 }
 
 /**

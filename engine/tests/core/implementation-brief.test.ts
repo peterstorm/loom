@@ -24,6 +24,7 @@ import {
   renderImplementationBriefRequest,
   ruleDocumentsFor,
   RULE_DOCUMENTS,
+  RUNTIME_SEAM_RULE_BRIEF,
   type ImplementationBriefInput,
   type RuleDocument,
 } from "../../src/core/implementation-brief";
@@ -451,6 +452,44 @@ describe("renderImplementationBrief", () => {
       expect(section).toContain("Each file and its declared anchors, the only ids its testcases may anchor:\n  - `engine/tests/acceptance/brief.acceptance.test.ts` — FR-001, AS-001");
     });
 
+    it("ADR-0140: shows the contract Task every declared runtime seam, the rule and how a later Wave's seam defers", () => {
+      const seamed: AcceptanceContract = {
+        ...CONTRACT,
+        runtimeSeams: [{ symbol: "handleMessagesRequest", source: "`src/api/messages-route.ts`: entry" }, { symbol: "createBotConnector", source: null }],
+      };
+      const section = render(contractWriter(), [seamed], []);
+      expect(section).toContain("- Runtime seams — the production path the acceptance tests must run through:\n" +
+        "  - `handleMessagesRequest` — `src/api/messages-route.ts`: entry\n" +
+        "  - `createBotConnector`\n" +
+        RUNTIME_SEAM_RULE_BRIEF);
+      expect(RUNTIME_SEAM_RULE_BRIEF).toContain("must name every seam above in code: a comment or a string does not count");
+      expect(RUNTIME_SEAM_RULE_BRIEF).toContain("refuses your Wave Gate before any reviewer runs");
+      expect(RUNTIME_SEAM_RULE_BRIEF).toContain("resolves inside the file's own directory");
+      expect(RUNTIME_SEAM_RULE_BRIEF).toContain("that is a collection error, which a RED freeze refuses");
+      expect(RUNTIME_SEAM_RULE_BRIEF).toContain("the later Task lists in its file_list");
+      expect(RUNTIME_SEAM_RULE_BRIEF).toContain("the first Wave Gate that judges this contract GREEN checks every seam");
+      expect(render(contractWriter(), [CONTRACT], [])).not.toContain("Runtime seams");
+    });
+
+    it("ADR-0140: tells a Task that owns a deferred support module which seams it must reach, and nobody else", () => {
+      const world = "engine/tests/acceptance/support/world.ts";
+      const owing: AcceptanceContract = {
+        ...FROZEN_CONTRACT,
+        runtimeSeams: [{ symbol: "handleMessagesRequest", source: null }],
+        runtimeSeamDeferral: {
+          wave: 1,
+          files: [{ path: "engine/tests/acceptance/brief.acceptance.test.ts", seams: ["handleMessagesRequest"], owners: [{ task: "T9", wave: 3, module: world }] }],
+        },
+      };
+      const owner = task({ id: "T9", wave: 3, spec_anchors: [], spec_contributions: [], file_list: [world] });
+      expect(render(owner, [owing])).toContain(
+        "**CT-1: Brief rendering contract** — its runtime-seam check was deferred to the Tasks writing its acceptance support modules, you among them (ADR-0140).\n" +
+        "Each acceptance file, read with its support modules, must name these seams in code by the time the contract is first judged GREEN; " +
+        "that Wave Gate refuses its completion while one is missing:\n" +
+        `- \`${world}\`, a support module of \`engine/tests/acceptance/brief.acceptance.test.ts\`: \`handleMessagesRequest\``);
+      expect(render(task({ id: "T8", spec_anchors: [], spec_contributions: [] }), [owing])).toBe(NO_ACCEPTANCE_CONTRACT);
+    });
+
     it("loom#320: a claimant's brief does not carry the writer's anchor rule", () => {
       const section = render(task({ spec_anchors: ["AS-001"], spec_contributions: [] }), [FROZEN_CONTRACT]);
       expect(section).toContain("you complete AS-001");
@@ -775,6 +814,7 @@ describe("the brief's Frozen Signatures section", () => {
     holder: "OrderContract",
     aliases: [],
     adts: [{ kind: "sealed-interface", name: "OrderState", variants: ["Draft", "Paid"] }, { kind: "record", name: "Order" }],
+    frozenPlaces: [["OrderState"], ["OrderState", "Draft"], ["OrderState", "Paid"], ["Order"]],
   };
 
   const BINDINGS: readonly ExportBinding[] = [

@@ -155,6 +155,21 @@ describe("resolveLintTargets", () => {
     }
   });
 
+  it("lints nothing for a written path that is itself a symlink, and never follows it (ADR-0141)", () => {
+    const root = canonicalTempDir("loom-lint-root-");
+    const outside = canonicalTempDir("loom-lint-outside-");
+    try {
+      writeFileSync(join(outside, "secret.ts"), "secret\n");
+      writeFileSync(join(root, "kept.ts"), "export const kept = 1;\n");
+      symlinkSync(join(outside, "secret.ts"), join(root, "external.ts"));
+      symlinkSync("kept.ts", join(root, "alias.ts"));
+      expect(resolveLintTargets(root, ["external.ts", "alias.ts", "kept.ts"])).toEqual([join(root, "kept.ts")]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("lints a directory artifact as its Git-visible regular files", () => {
     // Production regression: a Wave whose Task declared a directory artifact
     // blocked the completion suite with "lint target must be a regular file".

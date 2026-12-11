@@ -22,14 +22,19 @@
  * Pure: formatting and parsing only.
  */
 
+import { match } from "ts-pattern";
 import { hasExactKeys, isRecord, type UnknownRecord } from "./plain-record";
 import {
-  testRunSummary,
+  describeTestRunSummaryRefusal,
   parseReportSource,
   parseReportSummary,
   readTestReportText,
+  readTestRunSummary,
   runnerCrashSummary,
+  type TestReportRead,
   type TestReportSummary,
+  type TestRunSummaryRead,
+  type TestRunSummaryRefusal,
 } from "./structured-test-report";
 import { nonEmpty } from "./orchestration-contract/identity";
 import { parseTestcaseComparisons, type TestcaseComparisons } from "./testcase-comparison";
@@ -207,17 +212,47 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
 /**
  * The report one finished engine run yields, from the runner's exit and the
  * text of the report it left at the manifest's report path (null when it left
- * none):
- * - the report itself when it parses as JUnit XML or Vitest JSON, whatever
- *   the exit: the judge reads failing testcases and the exit together;
- * - a `runner-crash` summary when the runner exited non-zero without one,
- *   so a red whose runner could not even load the files still counts under
- *   the collection-error rule, and can never be a green;
- * - null otherwise: an exit 0 with no report proves nothing.
+ * none). `summary` is what the receipt carries:
+ * - `summarized`: the report itself, when it parses as JUnit XML or Vitest
+ *   JSON, whatever the exit: the judge reads failing testcases and the exit
+ *   together;
+ * - `refused`: the runner left a report no TestRun summary comes from, and why
+ *   (`TestRunSummaryRefusal`, worded by `describeTestRunSummaryRefusal`), so
+ *   the operator learns what is wrong with it rather than only that it is
+ *   unreadable;
+ * - `absent`: the runner left no report.
+ * Without a summarized report, `summary` is a `runner-crash` summary when the
+ * runner exited non-zero, so a red whose runner could not even load the files
+ * still counts under the collection-error rule and can never be a green; and
+ * null otherwise: an exit 0 with no readable report proves nothing.
  */
-export function engineRunReport(files: readonly string[], exit: number, reportText: string | null): TestReportSummary | null {
-  const read = reportText === null ? null : readTestReportText(reportText);
-  const parsed = read === null ? null : testRunSummary(read, "junit-xml") ?? testRunSummary(read, "vitest-json");
-  if (parsed !== null) return parsed;
-  return exit === 0 ? null : runnerCrashSummary(files);
+export type EngineRunReport =
+  | Readonly<{ kind: "summarized"; summary: TestReportSummary }>
+  | Readonly<{ kind: "refused"; refusal: TestRunSummaryRefusal; summary: TestReportSummary | null }>
+  | Readonly<{ kind: "absent"; summary: TestReportSummary | null }>;
+
+/** A report read in the format it is (any format, when it is no report): never refused as the other one. */
+const ownFormatSummary = (read: TestReportRead): TestRunSummaryRead =>
+  readTestRunSummary(read, read.kind === "report" || read.kind === "ambiguous" ? read.report.source : "junit-xml");
+
+export function readEngineRunReport(files: readonly string[], exit: number, reportText: string | null): EngineRunReport {
+  const crash = exit === 0 ? null : runnerCrashSummary(files);
+  if (reportText === null) return Object.freeze({ kind: "absent", summary: crash });
+  const summary = ownFormatSummary(readTestReportText(reportText));
+  return summary.ok
+    ? Object.freeze({ kind: "summarized", summary: summary.value })
+    : Object.freeze({ kind: "refused", refusal: summary.error, summary: crash });
 }
+
+/**
+ * What the operator is told about a report the run left that no summary comes
+ * from: why, and what the run counts as instead. Null when the report was
+ * summarized or there was none.
+ */
+export const engineRunReportNotice = (report: EngineRunReport): string | null =>
+  match(report)
+    .with({ kind: "refused" }, ({ refusal, summary }) =>
+      `the runner's report ${describeTestRunSummaryRefusal(refusal)}; ` +
+      `the run counts as ${summary === null ? "having no readable report" : "a runner crash"}`)
+    .with({ kind: "summarized" }, { kind: "absent" }, () => null)
+    .exhaustive();

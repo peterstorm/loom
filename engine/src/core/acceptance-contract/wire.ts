@@ -23,8 +23,11 @@ import {
   type ContractAcceptanceFile,
   type ContractRevision,
   type ContractTypes,
+  type DeferredSeamFile,
   type FrozenPathDigest,
   type RuntimeSeam,
+  type RuntimeSeamDeferral,
+  type SeamOwner,
   RUNTIME_SEAM_SYMBOL,
 } from "./model";
 import { frozenPaths } from "./tasks";
@@ -190,10 +193,87 @@ const CONTRACT_FIELDS = [
   "schemaVersion", "id", "title", "statement", "contractTask", "types", "acceptance", "supportedDomain", "freeze", "revisions",
 ] as const;
 
+/** One deferred seam owner: exactly `{task, wave, module}`, in a Wave after the deferral's. */
+function parseSeamOwner(raw: unknown, path: string, deferredAt: number): Parsed<SeamOwner> {
+  const record = exactRecord(raw, ["task", "wave", "module"], path);
+  if (!record.ok) return record;
+  const task = text(record.value.task, `${path}.task`);
+  const ownerWave = parseWave(record.value.wave, `${path}.wave`);
+  const module = text(record.value.module, `${path}.module`);
+  if (!task.ok) return task;
+  if (!ownerWave.ok) return ownerWave;
+  if (!module.ok) return module;
+  if (ownerWave.value <= deferredAt) return err(`${path}.wave must be after the deferral's Wave ${deferredAt}`);
+  return ok(freeze({ task: task.value, wave: ownerWave.value, module: module.value }));
+}
+
+/** Whether a non-empty list names one key twice. */
+const repeats = <T>(values: readonly T[], key: (value: T) => string): boolean =>
+  new Set(values.map(key)).size !== values.length;
+
+/** One deferred acceptance file: one of the contract's acceptance files, its
+ *  deferred seams among the declared ones, each once, and distinct owners. */
+function parseDeferredSeamFile(
+  raw: unknown,
+  path: string,
+  contract: Pick<AcceptanceContract, "acceptance"> & Readonly<{ runtimeSeams: NonEmpty<RuntimeSeam> }>,
+  deferredAt: number,
+): Parsed<DeferredSeamFile> {
+  const record = exactRecord(raw, ["path", "seams", "owners"], path);
+  if (!record.ok) return record;
+  const file = contract.acceptance.find(({ path: declared }) => declared === record.value.path);
+  if (file === undefined) return err(`${path}.path must be one of the contract's acceptance files`);
+  const seams = nonEmptyList(record.value.seams, `${path}.seams`, (value, seamPath) =>
+    typeof value === "string" && contract.runtimeSeams.some(({ symbol }) => symbol === value)
+      ? ok(value)
+      : err(`${seamPath} must be one of the contract's declared runtime seams`));
+  if (!seams.ok) return seams;
+  if (repeats(seams.value, (symbol) => symbol)) return err(`${path}.seams names one seam twice`);
+  const owners = nonEmptyList(record.value.owners, `${path}.owners`, (value, ownerPath) => parseSeamOwner(value, ownerPath, deferredAt));
+  if (!owners.ok) return owners;
+  if (repeats(owners.value, ({ task, module }) => `${task}\u0000${module}`)) return err(`${path}.owners names one owner twice`);
+  return ok(freeze({ path: file.path, seams: seams.value, owners: owners.value }));
+}
+
+/**
+ * The persisted runtime-seam deferral (ADR-0140): exactly `{wave, files}`,
+ * only beside declared seams and only once the contract has frozen, each
+ * acceptance file at most once.
+ */
+function parseRuntimeSeamDeferral(
+  raw: unknown,
+  path: string,
+  contract: Pick<AcceptanceContract, "acceptance" | "runtimeSeams" | "freeze">,
+): Parsed<RuntimeSeamDeferral> {
+  const { runtimeSeams } = contract;
+  if (runtimeSeams === undefined) return err(`${path} is recorded only beside runtimeSeams`);
+  if (contract.freeze.state === "awaiting-red") return err(`${path} is recorded only once the contract has frozen`);
+  const record = exactRecord(raw, ["wave", "files"], path);
+  if (!record.ok) return record;
+  const deferredAt = parseWave(record.value.wave, `${path}.wave`);
+  if (!deferredAt.ok) return deferredAt;
+  const files = nonEmptyList(record.value.files, `${path}.files`, (value, filePath) =>
+    parseDeferredSeamFile(value, filePath, { acceptance: contract.acceptance, runtimeSeams }, deferredAt.value));
+  if (!files.ok) return files;
+  if (repeats(files.value, ({ path: file }) => file)) return err(`${path}.files names one acceptance file twice`);
+  return ok(freeze({ wave: deferredAt.value, files: files.value }));
+}
+
+/** The declared runtime seams: a non-empty list naming each symbol once. */
+function parseRuntimeSeams(raw: unknown, path: string): Parsed<NonEmpty<RuntimeSeam>> {
+  const seams = nonEmptyList(raw, path, parseRuntimeSeam);
+  if (!seams.ok) return seams;
+  return repeats(seams.value, ({ symbol }) => symbol) ? err(`${path} names one symbol twice`) : seams;
+}
+
+/** The optional contract fields present in `raw`: each is written only when it holds something. */
+const OPTIONAL_CONTRACT_FIELDS = ["runtimeSeams", "runtimeSeamDeferral"] as const;
+
 function parseContract(raw: unknown, path: string): Parsed<AcceptanceContract> {
-  // `runtimeSeams` is present only when the plan declared some (ADR-0088).
-  const withSeams = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "runtimeSeams");
-  const record = exactRecord(raw, withSeams ? [...CONTRACT_FIELDS, "runtimeSeams"] : CONTRACT_FIELDS, path);
+  // `runtimeSeams` is present only when the plan declared some (ADR-0088), and
+  // `runtimeSeamDeferral` only while a deferred seam check is owed (ADR-0140).
+  const present = OPTIONAL_CONTRACT_FIELDS.filter((field) => typeof raw === "object" && raw !== null && Object.hasOwn(raw, field));
+  const record = exactRecord(raw, [...CONTRACT_FIELDS, ...present], path);
   if (!record.ok) return record;
   const fields = record.value;
   if (fields.schemaVersion !== 1) return err(`${path}.schemaVersion must be 1`);
@@ -215,15 +295,17 @@ function parseContract(raw: unknown, path: string): Parsed<AcceptanceContract> {
   if (fields.supportedDomain !== null && !files.some(({ path: file }) => file === fields.supportedDomain)) {
     return err(`${path}.supportedDomain must be null or one of the acceptance files`);
   }
-  const seams = withSeams ? nonEmptyList(fields.runtimeSeams, `${path}.runtimeSeams`, parseRuntimeSeam) : null;
+  const seams = present.includes("runtimeSeams") ? parseRuntimeSeams(fields.runtimeSeams, `${path}.runtimeSeams`) : null;
   if (seams !== null && !seams.ok) return seams;
-  if (seams !== null && new Set(seams.value.map(({ symbol }) => symbol)).size !== seams.value.length) {
-    return err(`${path}.runtimeSeams names one symbol twice`);
-  }
+  const seamFields = seams === null ? {} : { runtimeSeams: seams.value };
   const frozen = parseFreeze(fields.freeze, `${path}.freeze`, { types: types.value, acceptance: files });
   if (!frozen.ok) return frozen;
   const revisions = parseRevisionHistory(fields.revisions, path, paths, frozen.value);
   if (!revisions.ok) return revisions;
+  const deferral = present.includes("runtimeSeamDeferral")
+    ? parseRuntimeSeamDeferral(fields.runtimeSeamDeferral, `${path}.runtimeSeamDeferral`, { acceptance: files, ...seamFields, freeze: frozen.value })
+    : null;
+  if (deferral !== null && !deferral.ok) return deferral;
   return ok(freeze({
     schemaVersion: 1,
     id: fields.id,
@@ -233,7 +315,8 @@ function parseContract(raw: unknown, path: string): Parsed<AcceptanceContract> {
     types: types.value,
     acceptance: files,
     supportedDomain: fields.supportedDomain as string | null,
-    ...(seams === null ? {} : { runtimeSeams: seams.value }),
+    ...seamFields,
+    ...(deferral === null ? {} : { runtimeSeamDeferral: deferral.value }),
     freeze: frozen.value,
     revisions: revisions.value,
   }));

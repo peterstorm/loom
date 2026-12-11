@@ -6,6 +6,8 @@ interview Q8a, Q16c). Builds on ADR-0042 (the TypeScript compiler API enters onl
 
 Amended by [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generic-call-signatures.md) (2026-11-29): a TypeScript alias whose type is a type literal of call signatures only (overloads) binds, and only an alias's own type parameters make it generic; a call signature's own do not. Where this record says generic TypeScript function aliases are refused, read ADR-0108.
 
+Amended by [ADR-0138](ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md) (2026-12-09): a TypeScript skeleton's string literals take the quote of the acceptance tests' import of the types file, observed with the specifier style, and `helper orchestration refresh-skeletons` brings untouched skeletons to new canonical bytes. Where this record says every literal is double-quoted or that the specifier style is the only shell input, read ADR-0138.
+
 ## Context
 G2 has the engine write a skeleton file for each export binding when a Task spawns. Each file is a compiling
 placeholder that implements a frozen contract alias and throws `unimplemented`. Contract stubs are also written
@@ -80,8 +82,8 @@ project formatter ever runs.**
   aliases are refused earlier, at stage-two resolution (`resolve.ts`, AS-009). The specifier is relative to
   the skeleton's directory. Its style (`SpecifierStyle = "extensionless" | ".js" | ".ts"`) is the one used by
   the first frozen TypeScript acceptance file, in declaration order, that imports the types file. That file is
-  found by `observeSpecifierStyle` in `engine/src/orchestration/frozen-surface-observation.ts`, which reads
-  through the `typesImportSpecifier` seam in `ts-surface.ts`. If no acceptance file imports the types file,
+  found by `observeImportStyle` (ADR-0138) in `engine/src/orchestration/frozen-surface-observation.ts`, which reads
+  through the `typesImportStyle` seam in `ts-surface.ts`. If no acceptance file imports the types file,
   the style is extensionless. A `.js` style maps `.tsx`/`.ts` to `.js`, `.mts` to `.mjs` and `.cts` to `.cjs`.
 - **Java (AD-7).** A `package` line from the target's path under `src/main/java/`, then
   `import <package>.<Holder>.<Alias>;` for each alias. Next comes `public final class <FileBasename>` with a

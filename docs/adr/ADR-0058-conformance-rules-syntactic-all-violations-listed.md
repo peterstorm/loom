@@ -1,7 +1,8 @@
 # ADR-0058: Conformance rules are syntactic, list all violations and are scoped by production file and contract
 
 ## Status
-Accepted (2026-11-07). Records AD-11 of the G2 skeletons plan
+Accepted (2026-11-07); the Java shadowing rule amended by
+[ADR-0136](ADR-0136-a-frozen-java-type-is-shadowed-only-at-its-own-place.md) (2026-12-08). Records AD-11 of the G2 skeletons plan
 (`.claude/plans/2026-11-02-g2-skeletons.md`; spec `.claude/specs/2026-11-02-g2-skeletons/spec.md`,
 FR-013 through FR-022 and AS-028, interview Q15a and Q16a). Shipped on branch
 `feat/g2-skeletons`. The CT-2 contract Task (T2) wrote the acceptance matrix, T8 the judge and T9 the
@@ -100,7 +101,7 @@ Per bound export, against its contract's surface:
 |---|---|
 | `deleted` | No export (TypeScript) or field of the file's class (Java) has the name, or the file is missing or no longer parses. A file that cannot be read proves none of its bound exports (AS-027). |
 | `renamed` | The name is missing, and another export or field that is not a bound name of the binding has the same frozen alias annotation. |
-| `retyped` | The name exists, but not as `export const name: Alias` (TypeScript) or `static final Alias name` (Java), where `Alias` must be shown to come from the frozen types file or holder. TypeScript import provenance is decided by the single rule `typesImportSpecifier`. |
+| `retyped` | The name exists, but not as `export const name: Alias` (TypeScript) or `static final Alias name` (Java), where `Alias` must be shown to come from the frozen types file or holder. TypeScript import provenance is decided by the single rule `typesImportStyle` (so named since ADR-0138). |
 | `still-unimplemented` | A string literal in the initializer or body is exactly `unimplemented: <name>`. Any other throw passes (AS-025). |
 
 Per frozen ADT of a surface in the file's own language. Frozen ADTs are TypeScript discriminated
@@ -108,7 +109,7 @@ unions and branded types, and Java sealed interfaces, records and their permitte
 
 | Reason | Rule |
 |---|---|
-| `shadows-frozen-adt` | A local type, interface, class, enum or record, at any depth, has the name of a frozen ADT or of one of its named variants (FR-015). |
+| `shadows-frozen-adt` | A local type, interface, class, enum or record has the name of a frozen ADT or of one of its named variants (FR-015), at its place. In TypeScript, at any depth. In Java, a top-level type of the name, or one whose path below its file's top-level type is the frozen type's path below the holder ([ADR-0136](ADR-0136-a-frozen-java-type-is-shadowed-only-at-its-own-place.md)). |
 | `re-lists-frozen-variants` | A local union whose object-shaped members use the frozen discriminant key with two or more distinct frozen tags, or a local sealed type that permits two or more frozen variant names (FR-016, AS-036). `RELISTING_THRESHOLD = 2`. The remedy names the fix: `Extract<FrozenUnion, { kind: "a" } \| …>` for a union, or the frozen types imported directly. |
 
 A union of *imported* frozen variant types counts as using the frozen types directly and passes.

@@ -778,15 +778,18 @@ const commitFailure = (message: string): DomainResult<WaveCompletionCommit, Wave
 /**
  * The contracts with what the completing gate's accepted receipt observed
  * stamped in: the contract Wave's Acceptance Freeze, or a revised roster
- * re-recorded green. A receipt that judged no contract stamps nothing.
+ * re-recorded green, or a deferred runtime-seam check settled at the
+ * contract's first GREEN judgement (ADR-0140), whose owners are read from
+ * `tasks`. A receipt that judged no contract stamps nothing.
  */
 function completionAcceptanceFreezes(
   contracts: readonly AcceptanceContract[] | undefined,
   receipt: AcceptedWaveCompletionReceipt | undefined,
   frozenPaths: FrozenPathObservations,
+  tasks: readonly Task[],
 ): DomainResult<readonly AcceptanceContract[] | undefined, string> {
   if (contracts === undefined || receipt?.acceptance === undefined) return canonicalRecord({ ok: true, value: contracts });
-  return stampAcceptanceFreezes(contracts, receipt.acceptance.expectation, receipt.acceptance.facts, frozenPaths);
+  return stampAcceptanceFreezes(contracts, receipt.acceptance.expectation, receipt.acceptance.facts, frozenPaths, tasks);
 }
 
 /**
@@ -866,6 +869,7 @@ export function commitWaveGateCompletion(
     advanced.acceptance_contracts,
     activeCompletionSuite,
     snapshot.currentFrozenPathObservations,
+    advanced.tasks,
   );
   if (!contracts.ok) return commitFailure(`Acceptance Freeze refused: ${contracts.error}`);
   const {
