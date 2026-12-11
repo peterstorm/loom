@@ -9,24 +9,34 @@
  * reader. These properties compare every consumer, over generated Tasks and
  * TaskGraphs, against the retired decisions, copied here verbatim as the
  * oracle, so the refactor provably changed no answer.
+ *
+ * ADR-0144 then added the rule's file half on purpose: a Task every declared
+ * file of which is a test file owes the tests-only Proof, never I6. The
+ * oracle states that half independently (`retiredTestFileTask`, by suffix,
+ * not through the classifier) and excepts exactly those Tasks.
  */
 
 import fc from "fast-check";
 import { match } from "ts-pattern";
 import { describe, expect, it } from "vitest";
 import { redThenGreenDuty } from "../../src/core/implementation-application";
+import { DISTILL_AGENT } from "../../src/core/model-profiles";
 import {
+  DECLARED_ARTIFACT_EXPECTATIONS,
   deriveProofObligations,
   derivePendingTaskProof,
+  type DeclaredArtifactExpectation,
   redThenGreenRule,
   redThenGreenOwing,
   redThenGreenScope,
   taskRedThenGreenEra,
+  testFileTaskFiles,
   writtenContract,
   type RedThenGreenEra,
   type RedThenGreenScope,
 } from "../../src/core/proof-obligations";
 import { redThenGreenStatusView, type NotOwedReason } from "../../src/core/red-then-green-status";
+import { taskArtifactScope, type ArtifactExpectationSource } from "../../src/core/task-artifact-expectation";
 import { rosterScopeProblems, type ScopeAuthority, type ScopedTask } from "../../src/core/task-scope-rules";
 import { isTestFileBySuffixes } from "../../src/core/test-file-classification";
 import { preI6DefaultVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
@@ -45,17 +55,30 @@ import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 // --- The retired decisions, verbatim ---
 
 const retiredTaskEra = (scope: RedThenGreenScope, taskId: string): RedThenGreenEra =>
-  writtenContract(scope, taskId) === undefined ? scope.era : "not-owed";
+  writtenContract(scope, taskId) === undefined ? scope.era.kind : "not-owed";
 
-const retiredScopeOwes = (task: ScopedTask, { manifest, contracts }: ScopeAuthority): boolean =>
-  requiresNewTests(task.policy) && retiredTaskEra(redThenGreenScope(manifest, contracts), task.id) === "owed-if-new-tests";
+/**
+ * ADR-0144's file half, by suffix: a `changed`-expectation Task of the I6
+ * era, no contract writer, whose every declared file is a test file. An
+ * attesting or Distill Task keeps its own expectation's Proof, so it is none.
+ */
+const retiredTestFileTask = (task: ScopedTask, { manifest, contracts }: ScopeAuthority): boolean => {
+  const suffixes = manifest?.testFiles?.suffixes;
+  return task.expectation === "changed" && suffixes !== undefined &&
+    retiredTaskEra(redThenGreenScope(manifest, contracts), task.id) === "owed-if-new-tests" &&
+    task.fileList.length > 0 && task.fileList.every((file) => suffixes.some((suffix) => file.endsWith(suffix)));
+};
+
+const retiredScopeOwes = (task: ScopedTask, authority: ScopeAuthority): boolean =>
+  requiresNewTests(task.policy) && retiredTaskEra(redThenGreenScope(authority.manifest, authority.contracts), task.id) === "owed-if-new-tests" &&
+  !retiredTestFileTask(task, authority);
 
 const retiredDerivationOwes = (policy: VerificationPolicy, era: RedThenGreenEra | undefined): boolean =>
   requiresNewTests(policy) && era === "owed-if-new-tests";
 
 function retiredNotOwedReason(task: Task, graph: TaskGraph): NotOwedReason {
   const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
-  if (scope.era === "not-owed") return { kind: "predates-i6" };
+  if (scope.era.kind === "not-owed") return { kind: "predates-i6" };
   const contract = writtenContract(scope, task.id);
   if (contract !== undefined) return { kind: "contract-writer", contract };
   return match(taskVerificationPolicy(task).newTests)
@@ -94,8 +117,16 @@ const scopedTask: fc.Arbitrary<ScopedTask> = fc.record({
   id: fc.constantFrom(...TASK_IDS),
   fileList: fc.subarray([...FILES]),
   deleted: fc.constant([]),
+  expectation: fc.constantFrom(...DECLARED_ARTIFACT_EXPECTATIONS),
   policy,
 });
+
+/** A Task record whose `taskArtifactExpectation` is `expectation`. */
+const EXPECTATION_SOURCE: Readonly<Record<DeclaredArtifactExpectation, ArtifactExpectationSource>> = {
+  changed: {},
+  attested: { implementation_attestation: true },
+  preserved: { agent: DISTILL_AGENT },
+};
 
 /** A Task whose frozen Proof was derived under `proofEra`, which may disagree with its graph (INV-6 refuses that on load; the status stays total). */
 const statusCase = fc.record({
@@ -137,7 +168,7 @@ const statusCase = fc.record({
 describe("redThenGreenOwing — the one red-then-green duty rule, against the retired decisions", () => {
   it("owes exactly when task-scope-rules' retired owesRedThenGreen did", () => {
     fc.assert(fc.property(scopedTask, manifest, contracts, (task, frozen, written) => {
-      const owing = redThenGreenOwing(redThenGreenScope(frozen, written), task.id, task.policy);
+      const owing = redThenGreenOwing(redThenGreenScope(frozen, written), task, task.policy);
       expect(owing.kind === "owed").toBe(retiredScopeOwes(task, { manifest: frozen, contracts: written }));
     }), { numRuns: 2000 });
   });
@@ -149,19 +180,24 @@ describe("redThenGreenOwing — the one red-then-green duty rule, against the re
     }), { numRuns: 500 });
   });
 
-  it("population and the scope's rule agree: a Task's Proof owes I6 exactly when redThenGreenOwing says it is owed", () => {
+  it("population and the scope's rule agree, for every expectation: a Task's Proof owes I6 exactly when redThenGreenOwing says it is owed", () => {
     fc.assert(fc.property(scopedTask, manifest, contracts, (task, frozen, written) => {
       const scope = redThenGreenScope(frozen, written);
       const era = taskRedThenGreenEra(scope, task.id);
+      const scopeInput = taskArtifactScope(EXPECTATION_SOURCE[task.expectation], testFileTaskFiles(scope, task));
+      // One rule answers both: the derivation takes the tests-only Proof exactly when the duty rule's exemption is the file half.
+      const exemption = redThenGreenOwing(scope, task, task.policy);
+      expect(scopeInput.testFileTask !== undefined).toBe(exemption.kind === "not-owed" && exemption.exemption.kind === "test-file-task");
       const populated = deriveProofObligations({
-        declaredArtifactExpectation: "changed",
+        ...scopeInput,
         verificationPolicy: task.policy,
         declaredArtifacts: task.fileList,
         redThenGreen: era,
       }).some(({ kind }) => kind === "red-then-green");
-      const owed = redThenGreenOwing(scope, task.id, task.policy).kind === "owed";
+      const owed = redThenGreenOwing(scope, task, task.policy).kind === "owed";
       expect(populated).toBe(owed);
-      expect(redThenGreenRule(era, task.policy)).toBe(owed);
+      // The era and new-test halves alone; the file half is the derivation input's.
+      expect(redThenGreenRule(era, task.policy) && testFileTaskFiles(scope, task) === null).toBe(owed);
     }), { numRuns: 2000 });
   });
 

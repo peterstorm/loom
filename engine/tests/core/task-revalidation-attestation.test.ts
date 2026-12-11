@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { armImplementationAttestation } from "../../src/core/implementation-lifecycle";
-import { derivePendingTaskProof, redThenGreenEra, type ProofObligation } from "../../src/core/proof-obligations";
+import { derivePendingTaskProof, redThenGreenEra, redThenGreenScope, type ProofObligation } from "../../src/core/proof-obligations";
 import { taskArtifactExpectation } from "../../src/core/task-artifact-expectation";
 import { returnToRevalidation } from "../../src/core/task-revalidation";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
@@ -39,7 +39,7 @@ describe("returnToRevalidation of an attested Task", () => {
     const before = deriveTaskImplementationDispatch(attested, undefined);
     expect(before.kind === "dispatch" && before.dispatch.promptAppendix).toContain("LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT");
 
-    const reopened = returnToRevalidation(attested, undefined);
+    const reopened = returnToRevalidation(attested, redThenGreenScope(undefined, []));
     expect(reopened.implementation_attestation).toBeUndefined();
     expect(obligationKinds(reopened).some((kind) => ATTESTED_KINDS.includes(kind))).toBe(false);
     const after = deriveTaskImplementationDispatch(reopened, undefined);
@@ -49,7 +49,7 @@ describe("returnToRevalidation of an attested Task", () => {
 
   it("derives exactly the agent's normal pending Proof under the Task's current policy", () => {
     const attested = attestedTask();
-    const reopened = returnToRevalidation(attested, undefined);
+    const reopened = returnToRevalidation(attested, redThenGreenScope(undefined, []));
     expect(reopened.proof).toEqual(derivePendingTaskProof({
       verificationPolicy: taskVerificationPolicy(attested),
       declaredArtifacts: attested.file_list ?? [],
@@ -64,7 +64,7 @@ describe("returnToRevalidation of an attested Task", () => {
 
   it("keeps the Task's current policy and marks it for revalidation at a new Review Generation", () => {
     const attested = attestedTask();
-    const reopened = returnToRevalidation(attested, undefined);
+    const reopened = returnToRevalidation(attested, redThenGreenScope(undefined, []));
     expect(taskVerificationPolicy(reopened)).toEqual(taskVerificationPolicy(attested));
     expect(reopened).toMatchObject({ status: "pending", revalidation_required: true, review_generation: 1 });
     expect(reopened.proof?.state).toBe("pending");
@@ -72,7 +72,7 @@ describe("returnToRevalidation of an attested Task", () => {
 
   it("leaves a Task that was never attested exactly as before", () => {
     const task = pendingTask();
-    const reopened = returnToRevalidation(task, undefined);
+    const reopened = returnToRevalidation(task, redThenGreenScope(undefined, []));
     expect(reopened.proof).toEqual(task.proof);
     expect(reopened.implementation_attestation).toBeUndefined();
   });

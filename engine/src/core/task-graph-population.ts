@@ -26,10 +26,11 @@ import {
   frozenRedThenGreenEra,
   redThenGreenScope,
   taskRedThenGreenEra,
-  type RedThenGreenEra,
+  testFileTaskFiles,
+  type RedThenGreenScope,
 } from "./proof-obligations";
 import { renderTaskScopeProblem, rosterScopeProblems, type TaskScopeProblem } from "./task-scope-rules";
-import { taskArtifactExpectation } from "./task-artifact-expectation";
+import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import {
   ACCEPTANCE_RED_WINDOW,
   DISTILL_VERIFICATION_POLICY,
@@ -314,12 +315,7 @@ function ownerRunnerRefusal(
  */
 function taskScopeRefusal(command: TaskGraphPopulationCommand, contracts: readonly AcceptanceContract[]): TaskGraphPopulationResult | null {
   const scopeProblems = rosterScopeProblems(
-    command.tasks.map((task) => ({
-      id: task.id,
-      fileList: task.file_list,
-      deleted: declaredDeletions(task),
-      policy: taskVerificationPolicy(task),
-    })),
+    command.tasks.map((task) => ({ ...declaredTaskFiles(task), policy: taskVerificationPolicy(task) })),
     { manifest: command.verificationManifest, contracts },
   );
   const unowned = command.specIndex.kind === "indexed"
@@ -485,11 +481,11 @@ function distillTaskFields({ plan }: PopulationInputs["distill"]): RoleTaskField
  * The one pending Task record population writes, for a Task of either role:
  * the fields its role decides, no execution state, the population revision
  * when Git captured the proof boundary, a pending Proof derived under the
- * Task's own expectation (`taskArtifactExpectation`), and an unreviewed
+ * Task's own artifact scope (`taskArtifactScope`), and an unreviewed
  * review record. A caller names the role and passes that role's inputs, so it
  * cannot write a Distill Task with a dependency, a trace or a baseline.
  */
-function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationProofBoundary, redThenGreen: RedThenGreenEra): Task {
+function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationProofBoundary, scope: RedThenGreenScope): Task {
   const fields = match(source)
     .with({ role: "authored" }, (authored) => authoredTaskFields(authored, proofBoundary))
     .with({ role: "distill" }, distillTaskFields)
@@ -514,8 +510,12 @@ function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationPro
     proof: derivePendingTaskProof({
       verificationPolicy,
       declaredArtifacts: fields.fileList,
-      declaredArtifactExpectation: taskArtifactExpectation({ agent }),
-      redThenGreen,
+      // A Test-File Task owes the tests-only Proof (ADR-0144), the one rule `add-task` reaches too.
+      ...taskArtifactScope(
+        { agent },
+        testFileTaskFiles(scope, declaredTaskFiles({ id: fields.id, agent, file_list: fields.fileList, deleted_files: fields.deletedFiles })),
+      ),
+      redThenGreen: taskRedThenGreenEra(scope, fields.id),
     }),
     review_status: "pending",
     review_generation: 0,
@@ -541,12 +541,12 @@ const NO_SPEC_TRACE_INDEX: SpecIndexAvailability = Object.freeze({
  */
 export function pendingAuthoredTask(
   task: Omit<AuthoredTask, "spec_anchors" | "spec_contributions">,
-  redThenGreen: RedThenGreenEra,
+  scope: RedThenGreenScope,
 ): Task {
   return populatedTask(
     { role: "authored", task: { ...task, spec_anchors: [], spec_contributions: [] }, specIndex: NO_SPEC_TRACE_INDEX, inRedWindow: false },
     Object.freeze({ kind: "absent", cause: "joined after population" }),
-    redThenGreen,
+    scope,
   );
 }
 
@@ -790,10 +790,10 @@ export function populateTaskGraph(
       ...command.tasks.map((task) => populatedTask(
         { role: "authored", task, specIndex: command.specIndex, inRedWindow: redWindow.has(task.id) },
         command.proofBoundary,
-        taskRedThenGreenEra(redThenGreen, task.id),
+        redThenGreen,
       )),
       ...plannedDistillTasks(distillPlan).map((plan) =>
-        populatedTask({ role: "distill", plan }, command.proofBoundary, taskRedThenGreenEra(redThenGreen, plan.id))),
+        populatedTask({ role: "distill", plan }, command.proofBoundary, redThenGreen)),
     ]),
     ...(contracts.value.length === 0 ? {} : { acceptance_contracts: contracts.value }),
     // Always stamped, `[]` included: only a graph populated before owner

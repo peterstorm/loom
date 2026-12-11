@@ -31,9 +31,10 @@ import { isFlagToken } from "./cli-flag-token";
 import { coupledSetGaps, describeCoupledSetGap } from "./coupled-file-sets";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult } from "./orchestration-contract";
-import { redThenGreenScope, taskRedThenGreenEra } from "./proof-obligations";
+import { redThenGreenScope } from "./proof-obligations";
 import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import { waitRelation } from "./dispatch-holds";
+import { declaredTaskFiles } from "./task-artifact-expectation";
 import { cycleClosedBy } from "./task-dependencies";
 import { isUntouchedJoinedTask, pendingAuthoredTask } from "./task-graph-population";
 import { parseTaskId, TASK_ID_PATTERN, type TaskId } from "./task-id";
@@ -309,7 +310,8 @@ const addedTaskPolicy = (request: AddTaskRequest): VerificationPolicy => ({
 /**
  * The Task's pending record, written by population's own builder: the
  * request's dependencies, no Requirement trace, and the request's policy. Its
- * I6 era is the graph's.
+ * I6 era is the graph's, and a Task whose files are all test files owes the
+ * tests-only Proof of a Test-File Task (ADR-0144), as a populated one does.
  */
 function addedTaskOf(graph: TaskGraph, request: AddTaskRequest, taskId: TaskId, wave: number): Task {
   const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
@@ -324,7 +326,7 @@ function addedTaskOf(graph: TaskGraph, request: AddTaskRequest, taskId: TaskId, 
       verification_policy: serializeVerificationPolicy(addedTaskPolicy(request)),
       file_list: request.files,
     },
-    taskRedThenGreenEra(scope, taskId),
+    scope,
   );
 }
 
@@ -413,7 +415,7 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
   if (refusal !== null) return refusal;
   const scopeProblem = taskTestFileProblem(
     // An added Task declares no deletion: it can only be given one by a later re-scope (ADR-0134).
-    { id: taskId, fileList: request.files, deleted: [], policy: addedTaskPolicy(request) },
+    { ...declaredTaskFiles({ id: taskId, agent: request.agent, file_list: request.files }), policy: addedTaskPolicy(request) },
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
   );
   if (scopeProblem !== null) return refuse("unprovable-scope", renderTaskScopeProblem(scopeProblem));

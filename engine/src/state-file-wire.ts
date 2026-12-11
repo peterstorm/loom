@@ -93,7 +93,9 @@ import {
   parseTaskTestResult,
   redThenGreenScope,
   taskRedThenGreenEra,
+  testFileTaskFiles,
   testsOnlyScopeOfProof,
+  type ArtifactScopeInput,
   writtenContract,
   type RedThenGreenScope,
   type ProofObligation,
@@ -154,9 +156,10 @@ import {
   parseTaskVerificationPolicy,
   serializeVerificationPolicy,
   type ParsedTaskVerificationPolicy,
+  type VerificationPolicy,
 } from "./core/verification-policy";
 import { isDistillTask, taskRolePolicy } from "./core/distill-task";
-import { taskArtifactExpectation, taskArtifactScope } from "./core/task-artifact-expectation";
+import { declaredTaskFiles, taskArtifactScope } from "./core/task-artifact-expectation";
 import { MAX_TASK_REOPENING_REASON_LENGTH, sweptDistillTaskIdsOf } from "./core/task-reopening";
 import { reopenedTaskIds, type ReopenedTaskIdsRefusal } from "./core/task-revalidation";
 import {
@@ -2779,7 +2782,12 @@ function parseStoredLifecycle(
     const proof = derivePendingTaskProof({
       verificationPolicy: verification.policy,
       declaredArtifacts: fileList,
-      ...taskArtifactScope({ agent: shape.agent, implementation_attestation: t.implementation_attestation }),
+      ...taskArtifactScope(
+        { agent: shape.agent, implementation_attestation: t.implementation_attestation },
+        testFileTaskFiles(scope, declaredTaskFiles({
+          id, agent: shape.agent, implementation_attestation: t.implementation_attestation, file_list: fileList, deleted_files: declaredDeletions(shape),
+        })),
+      ),
       redThenGreen: taskRedThenGreenEra(scope, id),
     });
     return parseOk({ lifecycle: pendingLifecycle({ revalidation, proof }), reopening: {}, statusFields });
@@ -2788,22 +2796,53 @@ function parseStoredLifecycle(
   if (!proof.ok) return parseErr(`${label}: invalid proof: ${proof.error}`);
   const testsOnly = taskTestsOnlyScope(t, proof.value, { id, status, fileList, deleted: declaredDeletions(shape) }, scope, label);
   if (!testsOnly.ok) return testsOnly;
-  // The one expectation rule (`taskArtifactScope`): a Distill Task's stored
-  // Proof must be exactly task-completed and behaviour-preserved, and a
-  // tests-only Task's exactly its scope's.
-  const expected = deriveProofObligations({
-    verificationPolicy: verification.policy,
-    declaredArtifacts: fileList,
-    ...(testsOnly.value.scope === null
-      ? { declaredArtifactExpectation: taskArtifactExpectation(t) }
-      : { testsOnly: testsOnly.value.scope }),
-    redThenGreen: taskRedThenGreenEra(scope, id),
-  });
-  if (!proofObligationsMatch(proof.value.obligations, expected)) {
+  const derivation = { t, id, fileList, deleted: declaredDeletions(shape), policy: verification.policy, scope };
+  if (!storedObligationsDerived(proof.value.obligations, derivation, testsOnly.value.scope)) {
     return parseErr(`${label}: proof obligations do not exactly match verification policy and file_list`);
   }
   const lifecycle = storedLifecycle(status, proof.value, revalidation, label);
   return lifecycle.ok ? parseOk({ lifecycle: lifecycle.value, reopening: testsOnly.value.reopening, statusFields }) : lifecycle;
+}
+
+/** What a stored Task's obligations are derived from. */
+type StoredProofDerivation = Readonly<{
+  t: Readonly<Record<string, unknown>>;
+  id: TaskId;
+  fileList: readonly string[];
+  deleted: readonly string[];
+  policy: VerificationPolicy;
+  scope: RedThenGreenScope;
+}>;
+
+/**
+ * Whether stored obligations are exactly what the one expectation rule
+ * (`taskArtifactScope`) derives: a Distill Task's exactly task-completed and
+ * behaviour-preserved, a tests-only Task's exactly its scope's, and a
+ * Test-File Task's exactly its test files' (ADR-0144).
+ *
+ * A Test-File Task's Proof frozen before ADR-0144 was derived like every
+ * other changed-expectation Task's, I6 included. A frozen Proof stays
+ * authoritative, so that derivation is the one other this accepts for it.
+ * Only a Test-File Task has it: an attesting or Distill Task over test files
+ * only is no Test-File Task (`testFileTaskFiles`), so its Proof must be its
+ * own expectation's.
+ */
+function storedObligationsDerived(
+  stored: readonly ProofObligation[],
+  { t, id, fileList, deleted, policy, scope }: StoredProofDerivation,
+  testsOnly: TestsOnlyScope | null,
+): boolean {
+  const derive = (artifactScope: ArtifactScopeInput): readonly ProofObligation[] => deriveProofObligations({
+    verificationPolicy: policy,
+    declaredArtifacts: fileList,
+    ...artifactScope,
+    redThenGreen: taskRedThenGreenEra(scope, id),
+  });
+  if (testsOnly !== null) return proofObligationsMatch(stored, derive({ testsOnly }));
+  const expectation = { agent: t.agent, implementation_attestation: t.implementation_attestation };
+  const testFileTask = testFileTaskFiles(scope, declaredTaskFiles({ ...expectation, id, file_list: fileList, deleted_files: deleted }));
+  if (proofObligationsMatch(stored, derive(taskArtifactScope(expectation, testFileTask)))) return true;
+  return testFileTask !== null && proofObligationsMatch(stored, derive({ declaredArtifactExpectation: "changed" }));
 }
 
 const isTaskStatus = (raw: unknown): raw is TaskStatus => (TASK_STATUSES as readonly unknown[]).includes(raw);
@@ -2877,19 +2916,37 @@ function parseStoredReviewState(
     });
 }
 
-/** Whether stored obligations are exactly the derived ones: same kinds in order, same artifacts and tests-only file sets. */
+/**
+ * Whether stored obligations are exactly the derived ones: same kinds in
+ * order, same artifacts and tests-only file sets. Total over the kinds, so a
+ * new kind that carries data cannot be matched by its kind alone.
+ */
 function proofObligationsMatch(actual: readonly ProofObligation[], expected: readonly ProofObligation[]): boolean {
   return actual.length === expected.length && actual.every((obligation, obligationIndex) => {
     const derived = expected[obligationIndex];
     if (derived === undefined || obligation.kind !== derived.kind) return false;
-    if (obligation.kind === "test-files-changed" || obligation.kind === "implementation-files-unchanged" ||
-        obligation.kind === "test-files-pass") {
-      return canonicalStructuralEquals(obligation, derived);
+    switch (obligation.kind) {
+      case "task-completed":
+      case "regression-test-pass":
+      case "new-tests":
+      case "red-then-green":
+      case "attempt-scope-attested":
+      case "behaviour-preserved":
+        return true;
+      case "declared-artifact-changed":
+      case "declared-artifact-attested":
+        return (derived.kind === "declared-artifact-changed" || derived.kind === "declared-artifact-attested") &&
+          obligation.artifact === derived.artifact;
+      case "test-files-changed":
+      case "test-file-task-changed":
+      case "implementation-files-unchanged":
+      case "test-files-pass":
+        return canonicalStructuralEquals(obligation, derived);
+      default: {
+        const unreachable: never = obligation;
+        return unreachable;
+      }
     }
-    return obligation.kind === "declared-artifact-changed" || obligation.kind === "declared-artifact-attested"
-      ? (derived.kind === "declared-artifact-changed" || derived.kind === "declared-artifact-attested") &&
-        obligation.artifact === derived.artifact
-      : true;
   });
 }
 

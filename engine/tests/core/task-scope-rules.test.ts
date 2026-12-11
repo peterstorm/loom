@@ -28,7 +28,7 @@ import { indexedSpec } from "../fixtures/spec-index-fixture";
 const REQUIRED = { regression: { kind: "required" as const }, newTests: { kind: "required" as const } };
 const WAIVED = { regression: { kind: "required" as const }, newTests: { kind: "waived" as const, reason: "existing-tests-sufficient" as const } };
 const scoped = (id: string, fileList: readonly string[], policy: ScopedTask["policy"] = REQUIRED, deleted: readonly string[] = []): ScopedTask =>
-  ({ id, fileList, deleted, policy });
+  ({ id, fileList, deleted, expectation: "changed", policy });
 const under = (manifest: ScopeAuthority["manifest"] = i6RunnerManifest(), contracts: ScopeAuthority["contracts"] = []): ScopeAuthority => ({ manifest, contracts });
 
 describe("rosterScopeProblems", () => {

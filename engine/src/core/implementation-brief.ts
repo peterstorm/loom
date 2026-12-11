@@ -24,7 +24,7 @@
 
 import type { LoomCommands } from "./loom-cli-command";
 import { AGENT_CATALOG, type LoomAgentName } from "./model-profiles";
-import { canonicalRecord, type DomainResult } from "./orchestration-contract";
+import { canonicalRecord, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import type { TaskAdvisoryObligations } from "./advisory-disposition";
 import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
 import type { ParsedSpec } from "./parse-spec";
@@ -46,7 +46,7 @@ import type { OwnerObligation } from "./owner-verification/types";
 import { ANCHOR_RULE_BRIEF, contractRole, coveredAnchors, frozenPaths, type AcceptanceContract, type RuntimeSeam } from "./acceptance-contract";
 import { redThenGreenDuty } from "./implementation-application";
 import { deriveImplementationRetryDisposition } from "./implementation-retry";
-import { testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
+import { testFileTaskOfProof, testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
 import { isRedThenGreenFailureKind } from "./red-then-green";
 import { createdFilesRed, TESTCASE_RED } from "./red-then-green-wording";
 import type { RedThenGreenFailureKind, TestFileClassification } from "./red-then-green-types";
@@ -275,17 +275,47 @@ const DISTILL_PASS_WAIVER =
  * the dispatch's tests-only appendix.
  */
 function testsOnlyReopeningLine(passProof: TestsOnlyPassProof): string {
-  const passes = match(passProof)
+  return "**Reopened for tests only (ADR-0093) — BINDING.** This attempt's Proof replaces `new_tests` and I6 with three obligations: " +
+    `at least one of your test files changed since the reopening, none of your implementation files changed since it, and ${testsPassClause(passProof)}. ` +
+    "No red-then-green order is owed, and any write to an implementation file fails the attempt. The " +
+    "Implementation Retry Context lists both sets of files.";
+}
+
+/**
+ * What a Test-File Task (ADR-0144) does to the policy lines above it: every
+ * file it declares is a test file, so its Proof owes no `new_tests`
+ * observation and no I6 order, only a changed test file and
+ * `testsOnlyPassProof`'s passing-tests proof, as a tests-only reopening's does.
+ */
+function testFileTaskLine(files: readonly string[], passProof: TestsOnlyPassProof): string {
+  return "**Test-File Task (ADR-0144) — BINDING.** Every file this Task declares is a test file, so it owns no implementation file " +
+    "and no red-then-green order is owed. Its Proof replaces `new_tests` and I6 with two obligations: at least one of " +
+    `${files.map((file) => `\`${file}\``).join(", ")} changed, and ${testsPassClause(passProof)}. A write to any file outside ` +
+    "this Task's file list fails the attempt; if the tests cannot pass without a production change, stop and say so in your report.";
+}
+
+/** How a tests-only Proof's passing-tests obligation reads in the brief (ADR-0106). */
+function testsPassClause(passProof: TestsOnlyPassProof): string {
+  return match(passProof)
     .with({ kind: "regression-test-pass" }, () => "your tests pass (regression)")
     .with({ kind: "test-files-pass" }, ({ waiver }) =>
       `your test files pass (\`test-files-pass\`): regression is waived (\`${waiver}\`), so the full suite is not owed, but a ` +
       "trusted test run after your last edit to your test files must collect each of them, run at least one test in each, fail " +
       "none and exit 0. The waiver never excuses that run")
     .exhaustive();
-  return "**Reopened for tests only (ADR-0093) — BINDING.** This attempt's Proof replaces `new_tests` and I6 with three obligations: " +
-    `at least one of your test files changed since the reopening, none of your implementation files changed since it, and ${passes}. ` +
-    "No red-then-green order is owed, and any write to an implementation file fails the attempt. The " +
-    "Implementation Retry Context lists both sets of files.";
+}
+
+/** Which tests-only Proof, if any, a Task's brief states: a tests-only reopening's or a Test-File Task's. */
+type TestsOnlyBrief =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "reopening" }>
+  | Readonly<{ kind: "test-file-task"; files: NonEmpty<string> }>;
+
+/** A live tests-only reopening first; else the Test-File Task the frozen Proof records (`testFileTaskOfProof`). */
+function testsOnlyBriefOf(task: Task): TestsOnlyBrief {
+  if (task.reopen_scope !== undefined) return { kind: "reopening" };
+  const files = testFileTaskOfProof(task.proof.obligations);
+  return files === null ? { kind: "none" } : { kind: "test-file-task", files };
 }
 
 /**
@@ -308,15 +338,22 @@ export const ATTESTATION_BRIEF_PARAGRAPH =
 
 /**
  * The Verification Policy section: each arm, then what an engine-only waiver,
- * a tests-only reopening or attestation means for this Task.
+ * a tests-only reopening, a Test-File Task (ADR-0144) or attestation means
+ * for this Task.
  */
-function verificationPolicyLines(policy: VerificationPolicy, testsOnly: boolean, attesting: boolean): readonly string[] {
+function verificationPolicyLines(policy: VerificationPolicy, testsOnly: TestsOnlyBrief, attesting: boolean): readonly string[] {
   const distillPass = policy.regression.kind === "waived" && policy.regression.reason === DISTILL_PASS;
+  const testsOnlyLine = match(testsOnly)
+    .returnType<readonly string[]>()
+    .with({ kind: "none" }, () => [])
+    .with({ kind: "reopening" }, () => ["", testsOnlyReopeningLine(testsOnlyPassProof(policy))])
+    .with({ kind: "test-file-task" }, ({ files }) => ["", testFileTaskLine(files, testsOnlyPassProof(policy))])
+    .exhaustive();
   return [
     `- regression: ${requirementRendering(policy.regression)}`,
     `- new_tests: ${requirementRendering(policy.newTests)}`,
     ...(distillPass ? ["", DISTILL_PASS_WAIVER] : []),
-    ...(testsOnly ? ["", testsOnlyReopeningLine(testsOnlyPassProof(policy))] : []),
+    ...testsOnlyLine,
     ...(attesting ? ["", ATTESTATION_BRIEF_PARAGRAPH] : []),
   ];
 }
@@ -1163,10 +1200,13 @@ export const ENGINE_RUN_FILE_PLACEHOLDER = "<test file>";
 
 /**
  * The test files the engine-run command names: a tests-only Task's frozen
- * ones (it owes no I6, ADR-0093), an I6-owing Task's classified ones, or none.
+ * ones (it owes no I6, ADR-0093), a Test-File Task's (ADR-0144), an I6-owing
+ * Task's classified ones, or none.
  */
 function namedEngineRunFiles(task: Task, manifest: FrozenVerificationManifest | undefined): readonly string[] {
   if (task.reopen_scope !== undefined) return task.reopen_scope.testFiles;
+  const testFileTask = testFileTaskOfProof(task.proof.obligations);
+  if (testFileTask !== null) return testFileTask;
   const duty = redThenGreenDuty(task, manifest);
   return duty.kind === "owed"
     ? classifyDeclaredTaskFiles(task, duty.testFiles).testFiles
@@ -1177,8 +1217,8 @@ function namedEngineRunFiles(task: Task, manifest: FrozenVerificationManifest | 
  * The Test evidence section of a TaskGraph that froze engine-run evidence
  * (loom#198): every run settlement counts (I6's red and green, the final
  * verification run, a distill pass's run) is the engine test run, as one bare
- * Bash call. An I6-owing Task, and a Task reopened for tests only, is given
- * the exact command over its classified test files; any other Task is given
+ * Bash call. An I6-owing Task, a Task reopened for tests only and a Test-File
+ * Task are given the exact command over their test files; any other Task is given
  * the form, to fill with the test files that cover its change.
  */
 function engineRunSection(
@@ -1281,7 +1321,7 @@ export function renderImplementationBrief(
     dependencies: task.depends_on.length === 0 ? "none" : task.depends_on.join(", "),
     predecessor_outputs: renderPredecessorOutputs(predecessors.value),
     verification_policy: [
-      ...verificationPolicyLines(policy, task.reopen_scope !== undefined, task.implementation_attestation === true),
+      ...verificationPolicyLines(policy, testsOnlyBriefOf(task), task.implementation_attestation === true),
       ...(redThenGreen.value === null ? [] : ["", redThenGreen.value]),
       ...(mutationCheck === null ? [] : ["", mutationCheck]),
       ...(ownerCheck === null ? [] : ["", ownerCheck]),

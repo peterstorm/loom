@@ -14,11 +14,18 @@
 import { distillTasksReopenedWith, isDistillTask } from "./distill-task";
 import { nonEmpty, type DomainResult, type NonEmpty, type OrchestrationRunId } from "./orchestration-contract";
 import type { Phase } from "./phases";
-import { derivePendingTaskProof, isTestsOnlyProof, redThenGreenEra, type TestsOnlyScope } from "./proof-obligations";
+import {
+  derivePendingTaskProof,
+  isTestsOnlyProof,
+  redThenGreenScope,
+  taskRedThenGreenEra,
+  testFileTaskFiles,
+  type RedThenGreenScope,
+  type TestsOnlyScope,
+} from "./proof-obligations";
 import { retainedReviewBasis } from "./review-narrowing";
-import { taskArtifactExpectation } from "./task-artifact-expectation";
+import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import { parseTaskId, type TaskId } from "./task-id";
-import type { FrozenVerificationManifest } from "./verification-manifest";
 import { taskVerificationPolicy } from "./verification-policy";
 import { newWaveGate, reconcileWaveBlock } from "./wave-gate-model";
 import { retireUnownedWaveReviewAuthority } from "./wave-gate-registration";
@@ -30,9 +37,10 @@ import type { ReopenedTaskIds, Task, TaskGraph } from "../types";
  * and test evidence remain active remediation/audit inputs wherever gate and
  * status projections read them; only a fresh implementation settlement clears
  * the revalidation marker. A Proof that is re-derived (below) is derived from
- * the Task's policy, its declared artifacts and its TaskGraph's I6 era
- * (`redThenGreenEra` of the graph's frozen `verificationManifest`, INV-6).
- * `verificationManifest` is required so every caller states its graph's era.
+ * the Task's policy, its declared artifacts and its I6 scope
+ * (`redThenGreenScope` of its graph's frozen manifest and Acceptance
+ * Contracts, INV-6): its era, and whether it is a Test-File Task (ADR-0144).
+ * `scope` is required so every caller states its graph's.
  *
  * The cleared acceptance is kept as the Task's Review Basis (`review_basis`,
  * ADR-0094), so its next Wave Gate can choose reviewers by what changed.
@@ -45,9 +53,7 @@ import type { ReopenedTaskIds, Task, TaskGraph } from "../types";
  *
  * A tests-only reopening (ADR-0093) ends here too, for the same reason: a
  * Task in one has its scope and reopen baseline dropped, and a Task whose
- * settled Proof was derived under one gets the Proof its policy derives. A
- * Task carrying a tests-only Proof is never an Acceptance Contract writer
- * (Task Reopening refuses one), so the graph's era is its era.
+ * settled Proof was derived under one gets the Proof its policy derives.
  *
  * `testsOnly` is the scope a tests-only Task Reopening returns this Task
  * under: the Task then carries it and the pending Proof it derives, in this
@@ -55,7 +61,7 @@ import type { ReopenedTaskIds, Task, TaskGraph } from "../types";
  */
 export function returnToRevalidation(
   task: Task,
-  verificationManifest: FrozenVerificationManifest | undefined,
+  scope: RedThenGreenScope,
   testsOnly?: TestsOnlyScope,
 ): Task {
   // The exits from the modes `armImplementationAttestation` (implementation-lifecycle)
@@ -67,8 +73,11 @@ export function returnToRevalidation(
     ? derivePendingTaskProof({
         verificationPolicy: taskVerificationPolicy(task),
         declaredArtifacts: task.file_list ?? [],
-        ...(testsOnly === undefined ? { declaredArtifactExpectation: taskArtifactExpectation({ agent: task.agent }) } : { testsOnly }),
-        redThenGreen: redThenGreenEra(verificationManifest),
+        ...(testsOnly === undefined
+          // Read without the attestation and reopening this return ends, so a Test-File Task leaves either for its own Proof.
+          ? taskArtifactScope(unscoped, testFileTaskFiles(scope, declaredTaskFiles(unscoped)))
+          : { testsOnly }),
+        redThenGreen: taskRedThenGreenEra(scope, task.id),
       })
     : task.proof;
   return {
@@ -316,9 +325,10 @@ export function returnWaveTasksToRevalidation(
   const { graph, wave, abandonedRunId } = reopenable;
   const retired = retireUnownedWaveReviewAuthority(graph, wave, abandonedRunId);
   const returned = revalidationTargets(retired.tasks, taskIds);
+  const scope = redThenGreenScope(retired.verification_manifest, retired.acceptance_contracts ?? []);
   const returnedIds = new Set<string>(returnedTaskIds(returned));
   const tasks = retired.tasks.map((task) =>
-    returnedIds.has(task.id) ? returnToRevalidation(task, retired.verification_manifest, testsOnly.get(task.id)) : task);
+    returnedIds.has(task.id) ? returnToRevalidation(task, scope, testsOnly.get(task.id)) : task);
   const existing = retired.wave_gates[String(wave)] ?? newWaveGate();
   const gate = {
     ...existing,

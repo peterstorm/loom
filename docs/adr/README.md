@@ -157,4 +157,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0141](ADR-0141-a-declared-leaf-symlink-is-snapshotted-as-the-link-never-followed.md) | A declared leaf symlink is snapshotted as the link, never followed | Accepted (2026-12-09) | — |
 | [ADR-0142](ADR-0142-a-file-list-entry-is-a-repository-path-never-a-glob.md) | A file-list entry is a repository path, never a glob | Accepted (2026-12-09) | — |
 | [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) | A removal travels with the files that reference it | Accepted (2026-12-10) | closes loom#365; amends ADR-0133, ADR-0134; amended by ADR-0145 |
+| [ADR-0144](ADR-0144-a-task-that-declares-only-test-files-owes-the-tests-only-proof.md) | A Task that declares only test files owes the tests-only Proof | Accepted (2026-12-10) | — |
 | [ADR-0145](ADR-0145-a-dependency-that-already-ran-answers-no-removal.md) | A dependency that already ran answers no removal | Accepted (2026-12-10) | closes loom#373; amends ADR-0143 |

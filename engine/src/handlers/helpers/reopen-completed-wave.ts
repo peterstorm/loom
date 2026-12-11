@@ -11,6 +11,7 @@ import {
   returnToRevalidation,
   revalidationTargets,
 } from "../../core/task-revalidation";
+import { redThenGreenScope } from "../../core/proof-obligations";
 import { observeReviewedWorkspace } from "./reviewed-workspace";
 import { openRunDirectory } from "../../orchestration/run-directory-handle";
 import { readWaveReviewContext, waveReviewView, type WaveReviewContextAuthority } from "../../core/wave-review-authority";
@@ -220,7 +221,8 @@ export function reopenCompletedWave(
     // returned with a sibling and were never judged by the proof itself.
     ...reopenedIds,
   });
-  const tasks = graph.tasks.map((task) => proof.taskIds.includes(task.id) ? returnToRevalidation(task, graph.verification_manifest) : task);
+  const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
+  const tasks = graph.tasks.map((task) => proof.taskIds.includes(task.id) ? returnToRevalidation(task, scope) : task);
   const gate = {
     ...(graph.wave_gates[String(request.wave)] ?? newWaveGate()),
     impl_complete: false,
