@@ -40,6 +40,7 @@ import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
 import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, reviewBaseline } from './changed-paths';
+import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, durableRefutationRequests, publicationResolver } from './durable-requests';
@@ -157,6 +158,16 @@ export async function startPreparedStandaloneSuccessor(handle: RunDirHandle,
   return { ok: true, action: batch.action };
 }
 
+/**
+ * Say on stderr which Orchestration Records a started derived scope left out
+ * (ADR-0135), so an operator never takes a record for reviewed. Silent when
+ * none were left out; stdout stays the typed action alone.
+ */
+function reportLeftOutRecords(runId: string, records: readonly string[]): void {
+  if (records.length === 0) return;
+  process.stderr.write(`${JSON.stringify({ kind: "standalone-review-records-left-out", runId, records, review: "name them with --files" })}\n`);
+}
+
 export async function startStandaloneFacade(
   handle: RunDirHandle,
   input: RegisteredStandaloneProgram["input"],
@@ -164,12 +175,11 @@ export async function startStandaloneFacade(
   if ("schemaVersion" in input) return failed("successor start requires preflight before Run creation");
   try {
     const changed = deriveChangedPaths();
-    const union = [...new Set([
-      ...changed.authority.unstaged,
-      ...changed.authority.staged,
-      ...changed.authority.committed,
-    ])].sort();
-    const parsedScope = parseStandaloneReviewScope(input.files ?? union);
+    const derived = input.files === null
+      ? deriveReviewScope({ lists: changed.authority, records: changed.orchestrationRecords })
+      : null;
+    if (derived?.kind === "records-only") return failed(recordsOnlyRefusal(derived.records));
+    const parsedScope = parseStandaloneReviewScope(input.files ?? (derived?.kind === "reviewable" ? derived.paths : []));
     if (!parsedScope.ok) return failed(parsedScope.errors.join("; "));
     const scope = parsedScope.value;
     const reviewMetadata = metadata(input.kind, scope, changed);
@@ -218,6 +228,7 @@ export async function startStandaloneFacade(
     });
     if (!awaiting.ok) return failed(awaiting.error.message);
     await handle.writeCheckpoint(serializeStandaloneReviewMachineState(awaiting.value));
+    if (derived?.kind === "reviewable") reportLeftOutRecords(handle.runId, derived.leftOutRecords);
     return { ok: true, action: batch.action };
   } catch (error) {
     return failed(error instanceof Error ? error.message : String(error));

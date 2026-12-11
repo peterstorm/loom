@@ -37,6 +37,7 @@ const numstatChanged = {
   authority: { unstaged: ["src/b.ts"], staged: [], committed: [], base_revision: null, head_revision: SHA },
   untracked: ["src/a.ts"],
   created: new Set(["src/a.ts", "src/b.ts"]),
+  orchestrationRecords: [],
 };
 
 /** The Git command (first logical argument) of each call, in order. */

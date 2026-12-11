@@ -20,8 +20,8 @@ import { parseSubagentLifecycleStdin } from "../../parsers/parse-subagent-lifecy
 import { stripNamespace } from "../../utils/strip-namespace";
 import { findFile } from "../../utils/find-file";
 import { resolveAgentTranscriptPath, resolveAgentType } from "../../utils/agent-transcript-path";
+import { PLAN_ARTIFACT_ROOT } from "../../core/orchestration-records";
 import {
-  PLAN_ARTIFACT_DIR,
   parsePhaseArtifact,
   parseSpecArtifactDirectory,
   projectRootForStateFile,
@@ -151,8 +151,8 @@ function resolvePlanArtifact(
   baseDir: string,
 ): ReadableSpecArtifact {
   const recorded = state.plan_file;
-  if (recorded && !resolvesWithin(recorded, PLAN_ARTIFACT_DIR, baseDir)) {
-    return transitionNotReady(`plan_file ${recorded} is outside ${PLAN_ARTIFACT_DIR}`);
+  if (recorded && !resolvesWithin(recorded, PLAN_ARTIFACT_ROOT, baseDir)) {
+    return transitionNotReady(`plan_file ${recorded} is outside ${PLAN_ARTIFACT_ROOT}`);
   }
   if (recorded !== null && recorded !== "" && phaseArtifactExists(recorded, baseDir)) {
     return { kind: "ready", artifact: recorded };
@@ -161,7 +161,7 @@ function resolvePlanArtifact(
   return bySlug !== null && phaseArtifactExists(bySlug, baseDir)
     ? { kind: "ready", artifact: bySlug }
     : transitionNotReady(
-      `no readable plan artifact is available inside ${PLAN_ARTIFACT_DIR}` +
+      `no readable plan artifact is available inside ${PLAN_ARTIFACT_ROOT}` +
       (bySlug === null ? "" : ` (expected ${bySlug}, or a plan the architecture agent wrote)`),
     );
 }
@@ -169,7 +169,7 @@ function resolvePlanArtifact(
 /** The run's canonical Plan path, named by its spec directory's slug. */
 function slugPlanPath(specDir: string | null | undefined): string | null {
   const slug = !specDir ? "" : (specDir.split("/").pop() ?? "");
-  return slug === "" ? null : `${PLAN_ARTIFACT_DIR}/${slug}.md`;
+  return slug === "" ? null : `${PLAN_ARTIFACT_ROOT}/${slug}.md`;
 }
 
 /** Why a finished decompose agent never moves the phase. populate-task-graph

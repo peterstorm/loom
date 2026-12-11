@@ -13,14 +13,12 @@
 import type { DomainResult } from "./orchestration-contract";
 import { parsePlanEditReason } from "./wave-plan-edit";
 import { parseReviewPath } from "./review-packet";
+import { RETRO_DIRECTORY } from "./orchestration-records";
 import type { RetroRecord, RetroScope } from "../types";
 
 const freeze = Object.freeze;
 const fail = (error: string) => freeze({ ok: false as const, error });
 const SHA256 = /^[0-9a-f]{64}$/;
-
-/** Where retro documents live, relative to the repository root. */
-export const RETRO_DIRECTORY = ".claude/retros";
 
 export type RetroRecordInput =
   | Readonly<{ kind: "retro-recorded"; scope: RetroScope; path: string; digest: string }>

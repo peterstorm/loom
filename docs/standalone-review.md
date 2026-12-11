@@ -62,7 +62,12 @@ Wave Gate keep their exact admission.
 - **Budget.** A scope whose frozen diff exceeds 240,000 units is refused at
   `start`, before anything is registered. Partition it into explicit `--files`
   runs of at most that size. As a rule of thumb, keep each slice's `git diff`
-  under about 230 KB.
+  under about 230 KB. A derived scope (no `--files`) already leaves out the
+  run's Orchestration Records, its specs, plans and retros
+  ([ADR-0135](adr/ADR-0135-a-derived-review-scope-leaves-out-orchestration-records.md)),
+  so slice only the paths a derived scope would review. When it leaves records
+  out of a scope that still holds code, `start` names them on stderr in one
+  `standalone-review-records-left-out` JSON line.
 - **Non-capturing harnesses.** `submit` accepts `--tool-outputs PATH`, a JSON array
   of the delivered tool-output strings in order. It is verified exactly like a
   native capture, and is refused for a Run without the policy. Claude Code and Pi
