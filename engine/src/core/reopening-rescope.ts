@@ -1,30 +1,32 @@
 /**
- * Re-scoping a pending full reopening to comments only (ADR-0149): the
- * recovery for a Task an operator reopened with the default `--needs
- * implementation` to fix a Finding that touched only a comment. Such a Task
- * owes the I6 red-then-green order, which a comment fix cannot show (no run
- * is red before a comment edit), so every attempt fails
- * `red-then-green-unproven` and its retry would fail the same way.
+ * Re-scoping a pending full reopening to comments only (ADR-0149) or to a
+ * refactor (ADR-0151): the recovery for a Task an operator reopened with the
+ * default `--needs implementation` to fix a Finding that touched only a
+ * comment, or that asked for a behaviour-preserving change. Such a Task owes
+ * the I6 red-then-green order, which neither fix can show (no run is red
+ * before it), so every attempt fails `red-then-green-unproven` and its retry
+ * would fail the same way.
  *
- * The re-scope puts the Task under the comments-only scope the reopening
- * would have given it with `--needs comments`, citing that reopening, and
- * gives it the pending Proof the scope derives. Everything else stays: its
+ * The re-scope puts the Task under the scope the reopening would have given
+ * it with `--needs comments` or `--needs refactor`, citing that reopening,
+ * and gives it the pending Proof the scope derives. Everything else stays: its
  * attempt history, its failure and the retry it is owed are what happened;
- * the next attempt is judged under the comments-only Proof. The reopening
+ * the next attempt is judged under the scope's Proof. The reopening
  * audit stays too, and `reopening_rescope_history` records the re-scope, so
  * the State File can prove the scope against both.
  *
  * It refuses unless the Wave can be reopened (no live gate, no reservation),
  * the Task is pending in the active Wave on a reopening for re-implementation
  * that is the Wave's latest naming it, its lineage still derives a dispatch,
- * and the Task can take a comments-only scope at all
- * (`commentsOnlyTargetScope`), which includes no implementation file already
- * changed beyond comments since the Review Basis. Idempotent: a re-scope
- * already recorded with the same reason, whose scope the Task still carries,
- * writes nothing.
+ * and the Task can take the named scope at all: `commentsOnlyTargetScope`,
+ * which includes no implementation file already changed beyond comments
+ * since the Review Basis, or `refactorTargetScope`. Idempotent: a re-scope
+ * already recorded with the same reason and needs, whose scope the Task
+ * still carries, writes nothing.
  *
  * Pure: the shell supplies the locked graph, the observation of the Task's
- * Review Basis and worktree, and proves quiescence.
+ * Review Basis and worktree (for a comments-only re-scope), and proves
+ * quiescence.
  */
 
 import { isFlagToken } from "./cli-flag-token";
@@ -35,23 +37,41 @@ import {
 } from "./comments-only-reopening";
 import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra } from "./proof-obligations";
-import { commentsOnlyProofScope, isCommentsOnlyScope, reopeningNeedsOf, type CommentsOnlyScope } from "./reopen-scope";
+import { refactorTargetScope, type RefactorRefusalKind } from "./refactor-reopening";
+import {
+  reopenProofScope,
+  reopenScopeKind,
+  reopeningNeedsOf,
+  RESCOPED_REOPEN_NEEDS,
+  type CommentsOnlyScope,
+  type RefactorScope,
+  type RescopedReopenNeeds,
+} from "./reopen-scope";
 import { parseTaskId, type TaskId } from "./task-id";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
-import { MAX_TASK_REOPENING_REASON_LENGTH, sweptDistillTaskIdsOf } from "./task-reopening";
+import { MAX_TASK_REOPENING_REASON_LENGTH, needsRequest, sweptDistillTaskIdsOf } from "./task-reopening";
 import { reopenableWave, waveReopeningRefusalMessage, type WaveReopeningRefusal } from "./task-revalidation";
 import { taskVerificationPolicy } from "./verification-policy";
 import type { PendingReopeningRescopeAudit, Task, TaskGraph } from "../types";
 
+/**
+ * One re-scope: the Wave, the Task and the reason, with the scope it narrows
+ * to: comments only, with the Wave Gate runs root its Review Basis is read
+ * from, or a refactor, which reads no Run Directory.
+ */
 export type ReopeningRescopeRequest = Readonly<{
   wave: number;
   taskId: TaskId;
   reason: string;
-  /** The one scope a pending reopening is narrowed to. */
-  needs: "comments";
-  /** The Wave Gate runs root the Task's Review Basis is read from. */
-  runsRoot: string;
-}>;
+}> & RescopeNeedsRequest;
+
+/** The scope a re-scope narrows to, with what only that scope reads. */
+export type RescopeNeedsRequest =
+  | Readonly<{ needs: "comments"; runsRoot: string }>
+  | Readonly<{ needs: "refactor"; runsRoot?: never }>;
+
+/** The scope a re-scope puts a Task under. */
+export type RescopedScope = CommentsOnlyScope | RefactorScope;
 
 export type ReopeningRescopeRefusalKind =
   | WaveReopeningRefusal["kind"]
@@ -59,11 +79,11 @@ export type ReopeningRescopeRefusalKind =
   | "wave-completed"
   | "unknown-task"
   | "foreign-task"
-  /** The Task is not pending: an implemented one is reopened with `reopen-task --needs comments` instead. */
+  /** The Task is not pending: an implemented one is reopened with `reopen-task --needs <scope>` instead. */
   | "not-pending"
   /** The Task is armed for attestation, which changes no byte. */
   | "attesting"
-  /** The Task already carries a reopen scope (tests-only, or a comments-only one recorded with another reason). */
+  /** The Task already carries a reopen scope (tests-only, or a re-scope recorded with another reason or needs). */
   | "already-scoped"
   /** No reopening of this Wave names the Task, or the latest one named it only as a swept Distill Task. */
   | "not-reopened"
@@ -71,18 +91,19 @@ export type ReopeningRescopeRefusalKind =
   | "reopening-scoped"
   /** The Task's lineage escalated or cannot derive a dispatch. */
   | "lineage-not-dispatchable"
-  | CommentsOnlyRefusalKind;
+  | CommentsOnlyRefusalKind
+  | RefactorRefusalKind;
 
 export type ReopeningRescopeRefusal = Readonly<{ kind: ReopeningRescopeRefusalKind; message: string }>;
 
 export type ReopeningRescope =
-  /** The Task now carries the comments-only scope and its pending Proof: persist `graph`, which appends `audit`. */
-  | Readonly<{ kind: "rescoped"; graph: TaskGraph; audit: PendingReopeningRescopeAudit; scope: CommentsOnlyScope }>
+  /** The Task now carries the scope and its pending Proof: persist `graph`, which appends `audit`. */
+  | Readonly<{ kind: "rescoped"; graph: TaskGraph; audit: PendingReopeningRescopeAudit; scope: RescopedScope }>
   /** This exact re-scope already committed and the Task still carries its scope: nothing to write. */
   | Readonly<{ kind: "already-rescoped"; audit: PendingReopeningRescopeAudit }>;
 
 export const REOPENING_RESCOPE_USAGE =
-  'Usage: helper orchestration rescope-reopening --wave <N> --task <task-id> --needs comments --runs-root <dir> --reason "<why the Finding needs comments only>"';
+  'Usage: helper orchestration rescope-reopening --wave <N> --task <task-id> --needs comments|refactor [--runs-root <dir> (with --needs comments)] --reason "<why the Finding needs that scope>"';
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
 const refuse = (kind: ReopeningRescopeRefusalKind, message: string): DomainResult<never, ReopeningRescopeRefusal> =>
@@ -93,10 +114,11 @@ type RescopeFlag = (typeof RESCOPE_FLAGS)[number];
 const isRescopeFlag = (flag: string | undefined): flag is RescopeFlag => RESCOPE_FLAGS.some((known) => known === flag);
 
 /**
- * Exactly one each of `--wave <N>`, `--task <id>`, `--needs comments` (the one
- * scope a pending reopening narrows to), `--runs-root <dir>` and a non-blank
- * `--reason` of at most `MAX_TASK_REOPENING_REASON_LENGTH` characters, in any
- * order. A value that is itself a flag is refused.
+ * Exactly one each of `--wave <N>`, `--task <id>`, `--needs comments|refactor`
+ * (the scopes a pending reopening narrows to) and a non-blank `--reason` of at
+ * most `MAX_TASK_REOPENING_REASON_LENGTH` characters, and, exactly when the
+ * needs are `comments`, one `--runs-root <dir>`, in any order. A value that is
+ * itself a flag is refused.
  */
 export function parseReopeningRescopeArgs(args: readonly string[]): DomainResult<ReopeningRescopeRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${REOPENING_RESCOPE_USAGE}` });
@@ -117,16 +139,29 @@ export function parseReopeningRescopeArgs(args: readonly string[]): DomainResult
   if (rawTask === undefined) return fail("--task must name the pending reopened Task");
   const taskId = parseTaskId(rawTask, "--task");
   if (!taskId.ok) return fail(taskId.error.errors.join("; "));
-  const needs = values.get("--needs");
-  if (needs !== "comments") {
-    return fail(`--needs must be comments, the one scope a pending reopening is narrowed to${needs === undefined ? "" : `, not '${needs}'`}`);
+  const rawNeeds = values.get("--needs");
+  const needs = RESCOPED_REOPEN_NEEDS.find((known) => known === rawNeeds);
+  if (needs === undefined) {
+    return fail(`--needs must be comments or refactor, the scopes a pending reopening is narrowed to${rawNeeds === undefined ? "" : `, not '${rawNeeds}'`}`);
   }
-  const runsRoot = values.get("--runs-root");
-  if (runsRoot === undefined) return fail("--runs-root must name the Wave Gate runs root the Review Basis is read from");
+  const scoped = rescopeNeedsRequest(needs, values.get("--runs-root"));
+  if (!scoped.ok) return fail(scoped.error);
   const reason = values.get("--reason")?.trim();
-  if (reason === undefined || reason.length === 0) return fail("--reason must say why the Finding needs comments only");
+  if (reason === undefined || reason.length === 0) return fail(`--reason must say why the Finding needs ${needs === "comments" ? "comments only" : "a refactor"}`);
   if (reason.length > MAX_TASK_REOPENING_REASON_LENGTH) return fail(`--reason is longer than ${MAX_TASK_REOPENING_REASON_LENGTH} characters`);
-  return freeze({ ok: true as const, value: freeze({ wave: Number(wave), taskId: taskId.value, reason, needs, runsRoot }) });
+  return freeze({ ok: true as const, value: freeze({ wave: Number(wave), taskId: taskId.value, reason, ...scoped.value }) });
+}
+
+/** `--needs` with its `--runs-root`, by Task Reopening's one rule (`needsRequest`), narrowed to the re-scopable needs. */
+function rescopeNeedsRequest(
+  needs: RescopedReopenNeeds,
+  runsRoot: string | undefined,
+): DomainResult<RescopeNeedsRequest, string> {
+  const scoped = needsRequest(needs, runsRoot);
+  if (!scoped.ok) return scoped;
+  const request = scoped.value;
+  if (request.needs === "comments") return freeze({ ok: true as const, value: freeze({ needs: "comments" as const, runsRoot: request.runsRoot }) });
+  return freeze({ ok: true as const, value: freeze({ needs: "refactor" as const }) });
 }
 
 /** The position in `task_reopening_history` of the latest reopening of `wave` that names `taskId`, or null. */
@@ -143,9 +178,10 @@ function latestReopeningOf(graph: TaskGraph, wave: number, taskId: string): numb
 function repeatedRescope(graph: TaskGraph, request: ReopeningRescopeRequest): PendingReopeningRescopeAudit | undefined {
   const task = graph.tasks.find(({ id }) => id === request.taskId);
   const scope = task?.reopen_scope;
-  if (task?.status !== "pending" || scope === undefined || !isCommentsOnlyScope(scope)) return undefined;
+  if (task?.status !== "pending" || scope === undefined || scope.needs !== request.needs) return undefined;
   return (graph.reopening_rescope_history ?? []).find((audit) =>
-    audit.wave === request.wave && audit.taskId === request.taskId && audit.reopening === scope.reopening && audit.reason === request.reason);
+    audit.wave === request.wave && audit.taskId === request.taskId && audit.reopening === scope.reopening &&
+    audit.needs === request.needs && audit.reason === request.reason);
 }
 
 type PendingTask = Extract<Task, Readonly<{ status: "pending" }>>;
@@ -155,28 +191,30 @@ function rescopableReopening(
   graph: TaskGraph,
   task: Task,
   wave: number,
+  needs: RescopedReopenNeeds,
 ): DomainResult<Readonly<{ task: PendingTask; reopening: number }>, ReopeningRescopeRefusal> {
+  const fix = needs === "comments" ? "a comment fix" : "a refactor";
   if (task.wave !== wave) return refuse("foreign-task", `${task.id} belongs to Wave ${task.wave}, not the active Wave ${wave}`);
   if (task.status !== "pending") {
-    return refuse("not-pending", `${task.id} is ${task.status}; an implemented Task is reopened for comments with ` +
-      "helper orchestration reopen-task --needs comments");
+    return refuse("not-pending", `${task.id} is ${task.status}; an implemented Task is reopened for ${needs} with ` +
+      `helper orchestration reopen-task --needs ${needs}`);
   }
   if (task.implementation_attestation === true) {
-    return refuse("attesting", `${task.id} is armed for attestation, which changes no byte; a comment fix is not an attestation`);
+    return refuse("attesting", `${task.id} is armed for attestation, which changes no byte; ${fix} is not an attestation`);
   }
   if (task.reopen_scope !== undefined) {
-    return refuse("already-scoped", `${task.id} already carries a ${isCommentsOnlyScope(task.reopen_scope) ? "comments-only" : "tests-only"} ` +
+    return refuse("already-scoped", `${task.id} already carries a ${reopenScopeKind(task.reopen_scope)} ` +
       "reopen scope; let its attempt settle (or escalate) first");
   }
   const reopening = latestReopeningOf(graph, wave, task.id);
   const audit = reopening === null ? undefined : (graph.task_reopening_history ?? [])[reopening];
   if (reopening === null || audit === undefined || sweptDistillTaskIdsOf(audit).some((id) => id === task.id)) {
     return refuse("not-reopened", `no reopening of Wave ${wave} named ${task.id}; a Task that was never reopened owes its own ` +
-      "implementation, not a comment fix");
+      `implementation, not ${fix}`);
   }
-  const needs = reopeningNeedsOf(audit);
-  if (needs !== "implementation") {
-    return refuse("reopening-scoped", `${task.id}'s reopening ${reopening} already named --needs ${needs}`);
+  const recorded = reopeningNeedsOf(audit);
+  if (recorded !== "implementation") {
+    return refuse("reopening-scoped", `${task.id}'s reopening ${reopening} already named --needs ${recorded}`);
   }
   const derivation = deriveTaskImplementationDispatch(task, graph.export_bindings);
   if (derivation.kind !== "dispatch") {
@@ -188,8 +226,8 @@ function rescopableReopening(
   return freeze({ ok: true as const, value: freeze({ task, reopening }) });
 }
 
-/** `task` under the comments-only `scope`, its pending Proof derived from it as a comments-only reopening derives it. */
-function commentsScopedTask(graph: TaskGraph, task: PendingTask, scope: CommentsOnlyScope): Task {
+/** `task` under `scope`, its pending Proof derived from it as a reopening with those needs derives it. */
+function scopedTask(graph: TaskGraph, task: PendingTask, scope: RescopedScope): Task {
   const rtgScope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
   return freeze({
     ...task,
@@ -197,16 +235,31 @@ function commentsScopedTask(graph: TaskGraph, task: PendingTask, scope: Comments
     proof: derivePendingTaskProof({
       verificationPolicy: taskVerificationPolicy(task),
       declaredArtifacts: task.file_list ?? [],
-      commentsOnly: commentsOnlyProofScope(scope),
+      ...reopenProofScope(scope),
       redThenGreen: taskRedThenGreenEra(rtgScope, task.id),
     }),
   });
 }
 
+/** The scope `request` narrows `task`'s reopening to, or why the Task cannot take it. */
+function rescopedScope(
+  graph: TaskGraph,
+  task: PendingTask,
+  reopening: number,
+  request: ReopeningRescopeRequest,
+  observation: CommentScopeObservation | undefined,
+): DomainResult<RescopedScope, ReopeningRescopeRefusal> {
+  const fallback = "let its full re-implementation run instead (helper orchestration brief)";
+  return request.needs === "comments"
+    ? commentsOnlyTargetScope(graph, task, reopening, observation, fallback)
+    : refactorTargetScope(graph, task, reopening, fallback);
+}
+
 /**
- * Re-scope the pending reopening `request` names to comments only, from
- * `observation`, what the shell read of the Task's Review Basis and worktree;
- * or refuse with the first precondition that failed.
+ * Re-scope the pending reopening `request` names to comments only (from
+ * `observation`, what the shell read of the Task's Review Basis and
+ * worktree) or to a refactor (which observes nothing); or refuse with the
+ * first precondition that failed.
  */
 export function rescopePendingReopening(
   graph: TaskGraph,
@@ -224,20 +277,19 @@ export function rescopePendingReopening(
   }
   const named = graph.tasks.find(({ id }) => id === request.taskId);
   if (named === undefined) return refuse("unknown-task", `${request.taskId} is not a Task of this TaskGraph`);
-  const rescopable = rescopableReopening(graph, named, wave);
+  const rescopable = rescopableReopening(graph, named, wave, request.needs);
   if (!rescopable.ok) return rescopable;
   const { task, reopening } = rescopable.value;
-  const scope = commentsOnlyTargetScope(graph, task, reopening, observation,
-    "let its full re-implementation run instead (helper orchestration brief)");
+  const scope = rescopedScope(graph, task, reopening, request, observation);
   if (!scope.ok) return scope;
-  const rescoped = commentsScopedTask(graph, task, scope.value);
+  const rescoped = scopedTask(graph, task, scope.value);
   const audit: PendingReopeningRescopeAudit = freeze({
     schemaVersion: 1,
     kind: "pending-reopening-rescoped",
     wave,
     taskId: request.taskId,
     reopening,
-    needs: "comments",
+    needs: request.needs,
     reason: request.reason,
   });
   return freeze({

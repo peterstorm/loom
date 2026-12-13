@@ -74,8 +74,8 @@ export type RedThenGreenStatusInput = Readonly<{
  * Why a `not-owed` duty is not owed: the duty rule's exemption
  * (`redThenGreenOwing`), or `no-obligation-in-proof` when the rule owes I6 but
  * the frozen Proof carries none. INV-6's load check leaves that only to a
- * tests-only reopening (ADR-0093), whose Proof replaces I6 with its own
- * obligations.
+ * scoped reopening (tests-only ADR-0093, comments-only ADR-0149, refactor
+ * ADR-0151), whose Proof replaces I6 with its own obligations.
  */
 export type NotOwedReason =
   | RedThenGreenExemption

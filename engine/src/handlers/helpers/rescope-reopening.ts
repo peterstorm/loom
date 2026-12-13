@@ -1,14 +1,16 @@
 /**
- * `helper orchestration rescope-reopening` (ADR-0149): re-scope a Task that
- * was reopened for a full re-implementation, and still awaits its attempt or
- * retry, to comments only, when the Finding it fixes touched only a comment.
- * Its attempt then owes comment-only implementation changes since its Review
- * Basis and passing tests, not the I6 order a comment fix cannot show.
+ * `helper orchestration rescope-reopening` (ADR-0149, ADR-0151): re-scope a
+ * Task that was reopened for a full re-implementation, and still awaits its
+ * attempt or retry, to comments only, when the Finding it fixes touched only
+ * a comment, or to a refactor, when it asked for a behaviour-preserving
+ * change. Its attempt then owes the scope's Proof, not the I6 order neither
+ * fix can show.
  *
  * A thin shell over the pure `rescopePendingReopening`: under the quiescence
- * protocol (`updateQuiescentGraph`), inside the one locked update, read the Task's Review Basis from `--runs-root`
- * and its files from the worktree (`observeCommentScope`), decide, and
- * commit. Idempotent: a re-scope already recorded is answered without a write.
+ * protocol (`updateQuiescentGraph`), inside the one locked update, read (for
+ * `--needs comments`) the Task's Review Basis from `--runs-root` and its files
+ * from the worktree (`observeCommentScope`), decide, and commit. Idempotent:
+ * a re-scope already recorded is answered without a write.
  */
 
 import { observeTaskGraphProjectBoundary } from "../../config";
@@ -34,14 +36,19 @@ class RescopeRefused extends Error {
 }
 
 function outcomeMessage(outcome: ReopeningRescope): string {
-  const { wave, taskId, reopening } = outcome.audit;
+  const { wave, taskId, reopening, needs } = outcome.audit;
+  const scopeName = needs === "comments" ? "comments only" : "a refactor";
   if (outcome.kind === "already-rescoped") {
-    return `Wave ${wave}: ${taskId}'s reopening ${reopening} is already re-scoped to comments only; nothing changed.\n`;
+    return `Wave ${wave}: ${taskId}'s reopening ${reopening} is already re-scoped to ${scopeName}; nothing changed.\n`;
   }
-  const files = outcome.scope.implementationFiles.map(({ path }) => path).join(", ");
-  return `Wave ${wave}: ${taskId}'s reopening ${reopening} is re-scoped to comments only. Its next attempt owes changes to ` +
-    `${files} that touch only comments since its Review Basis, and passing tests, and no red-then-green order; its attempt ` +
-    `history, failure and owed retry are kept. Run helper orchestration brief --task ${taskId} to dispatch it.\n`;
+  const owed = outcome.scope.needs === "comments"
+    ? `changes to ${outcome.scope.implementationFiles.map(({ path }) => path).join(", ")} that touch only comments since its ` +
+      "Review Basis, and passing tests"
+    : `a green run of ${outcome.scope.testFiles.join(", ")} before its first write to ` +
+      `${outcome.scope.implementationFiles.join(", ")}, a changed implementation file, and passing tests`;
+  return `Wave ${wave}: ${taskId}'s reopening ${reopening} is re-scoped to ${scopeName}. Its next attempt owes ${owed}, ` +
+    `and no red-then-green order; its attempt history, failure and owed retry are kept. Run helper orchestration brief ` +
+    `--task ${taskId} to dispatch it.\n`;
 }
 
 /** The operation over an injected subagent probe; production uses the evidence ledger. */
@@ -54,7 +61,7 @@ export function createRescopeReopeningOperation(
     try {
       const outcome = await updateQuiescentGraph(COMMAND, OPERATION, subagentActive, (locked, statePath) => {
         const task = locked.tasks.find(({ id }) => id === request.value.taskId);
-        const observation = task === undefined
+        const observation = task === undefined || request.value.needs !== "comments"
           ? undefined
           : observeCommentScope(task, request.value.runsRoot, resolveBaseDirectory(observeTaskGraphProjectBoundary(statePath).root));
         const decided = rescopePendingReopening(locked, request.value, observation);

@@ -727,7 +727,7 @@ function stuckOnRedThenGreen(): TaskGraph {
   return result.state;
 }
 
-const rescopeRequest = (extra: Partial<ReopeningRescopeRequest> = {}): ReopeningRescopeRequest => ({
+const rescopeRequest = (extra: Partial<Pick<ReopeningRescopeRequest, "wave" | "taskId" | "reason">> = {}): ReopeningRescopeRequest => ({
   ...value(parseReopeningRescopeArgs(["--wave", "1", "--task", "T1", "--needs", "comments", "--runs-root", RUNS_ROOT, "--reason", REASON])),
   ...extra,
 });

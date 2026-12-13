@@ -9,13 +9,20 @@
  * order, so no cosmetic production edit is needed, and any production write
  * fails it by name (`deriveProofObligations` is the one place that decides).
  *
- * The scope is protected Task state, `reopen_scope` (one `TestsOnlyScope`),
- * present only while a tests-only reopening is in force; absent reads as a
- * full re-implementation, so a graph that never asks for one is
- * byte-identical to before. Beside it, `reopen_baseline` holds the
- * declared-artifact snapshot the first attempt after the reopening registered
- * with, so "changed since the reopening" means the same bytes on every retry;
- * it is absent until that attempt registers.
+ * A comments-only reopening (ADR-0149) owes implementation changes that touch
+ * only comments since the Review Basis. A refactor reopening (ADR-0151) owes a
+ * behaviour-preserving change: an implementation file changed, a green run of
+ * the Task's tests before the first implementation write, and passing tests
+ * after it, with no I6 order.
+ *
+ * The scope is protected Task state, `reopen_scope`, present only while a
+ * scoped reopening is in force; absent reads as a full re-implementation, so
+ * a graph that never asks for one is byte-identical to before. Beside a
+ * tests-only or refactor scope, `reopen_baseline` holds the declared-artifact
+ * snapshot the first attempt after the reopening registered with, so "changed
+ * since the reopening" means the same bytes on every retry; it is absent until
+ * that attempt registers. A comments-only scope carries its Review Basis
+ * fingerprints instead.
  *
  * Pure. It declares the Task fields it reads instead of importing `Task`: the
  * State File root (`types`) imports this module's types.
@@ -29,6 +36,7 @@ import {
   commentsOnlyScopeRunsTests,
   frozenRedThenGreenEra,
   type CommentsOnlyProofScope,
+  type RefactorProofScope,
   type TestsOnlyPassProof,
   type TestsOnlyScope,
 } from "./proof-obligations";
@@ -38,12 +46,16 @@ import { classifyTaskFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { VerificationPolicy } from "./verification-policy";
 
-/** What `reopen-task --needs` names: the default full re-implementation, tests only, or comments only (ADR-0149). */
-export const REOPEN_NEEDS = ["implementation", "tests", "comments"] as const;
+/** What `reopen-task --needs` names: the default full re-implementation, tests only, comments only (ADR-0149), or a refactor (ADR-0151). */
+export const REOPEN_NEEDS = ["implementation", "tests", "comments", "refactor"] as const;
 export type ReopenNeeds = (typeof REOPEN_NEEDS)[number];
 
 /** The needs a reopening audit records: only a scoped one spells its needs out. */
 export type RecordedReopenNeeds = Exclude<ReopenNeeds, "implementation">;
+
+/** The scopes a pending full reopening can be re-scoped to (`rescope-reopening`, ADR-0149, ADR-0151). */
+export const RESCOPED_REOPEN_NEEDS = ["comments", "refactor"] as const;
+export type RescopedReopenNeeds = (typeof RESCOPED_REOPEN_NEEDS)[number];
 
 /** What a reopening audit says it needed: `implementation` when it records none. */
 export const reopeningNeedsOf = (audit: Readonly<{ needs?: RecordedReopenNeeds }>): ReopenNeeds =>
@@ -67,11 +79,44 @@ export type CommentsOnlyScope = Readonly<{
   reopening: number;
 }>;
 
-/** The scope a reopening put a Task under: tests only (ADR-0093) or comments only (ADR-0149). */
-export type ReopenScope = TestsOnlyScope | CommentsOnlyScope;
+/**
+ * A refactor reopening (ADR-0151): the Task's `file_list` split by the frozen
+ * Test-File Classification, at least one implementation file to change and
+ * at least one test file to show green before the change, and the position
+ * of the audit that backs it in `task_reopening_history`. Its Proof owes a
+ * changed implementation file, a green baseline before the first
+ * implementation write and passing tests, measured from the reopen baseline.
+ */
+export type RefactorScope = Readonly<{ needs: "refactor" }> & RefactorProofScope;
 
-/** Whether `scope` is a comments-only one: the one scope that records its needs. */
+/** The scope a reopening put a Task under: tests only (ADR-0093), comments only (ADR-0149) or a refactor (ADR-0151). */
+export type ReopenScope = TestsOnlyScope | CommentsOnlyScope | RefactorScope;
+
+/** Which scope a reopen scope is, as operators and the brief name it. */
+export type ReopenScopeKind = "tests-only" | "comments-only" | "refactor";
+
+/** The kind of `scope`: a tests-only scope is the one that records no needs. */
+export function reopenScopeKind(scope: ReopenScope): ReopenScopeKind {
+  switch (scope.needs) {
+    case undefined:
+      return "tests-only";
+    case "comments":
+      return "comments-only";
+    case "refactor":
+      return "refactor";
+    default:
+      return assertNever(scope);
+  }
+}
+
+/** Whether `scope` is a comments-only one, measured from its Review Basis. */
 export const isCommentsOnlyScope = (scope: ReopenScope): scope is CommentsOnlyScope => scope.needs === "comments";
+
+/** Whether `scope` is a refactor one (ADR-0151). */
+export const isRefactorScope = (scope: ReopenScope): scope is RefactorScope => scope.needs === "refactor";
+
+/** Whether a scope is measured from the reopen baseline its first attempt captures: tests-only and refactor are, comments-only is not. */
+export const measuredFromReopenBaseline = (scope: ReopenScope): boolean => !isCommentsOnlyScope(scope);
 
 /** What a comments-only scope's Proof is derived from: its files' paths and its reopening. */
 export const commentsOnlyProofScope = (scope: CommentsOnlyScope): CommentsOnlyProofScope => Object.freeze({
@@ -80,17 +125,45 @@ export const commentsOnlyProofScope = (scope: CommentsOnlyScope): CommentsOnlyPr
   reopening: scope.reopening,
 });
 
+/** What a refactor scope's Proof is derived from: its two file lists and its reopening. */
+export const refactorProofScope = (scope: RefactorScope): RefactorProofScope => Object.freeze({
+  implementationFiles: scope.implementationFiles,
+  testFiles: scope.testFiles,
+  reopening: scope.reopening,
+});
+
 /** The Proof scope a Reopen Scope derives its Proof from, keyed by its kind. */
-export type ReopenProofScope = Readonly<{ testsOnly: TestsOnlyScope }> | Readonly<{ commentsOnly: CommentsOnlyProofScope }>;
+export type ReopenProofScope =
+  | Readonly<{ testsOnly: TestsOnlyScope; commentsOnly?: never; refactor?: never }>
+  | Readonly<{ testsOnly?: never; commentsOnly: CommentsOnlyProofScope; refactor?: never }>
+  | Readonly<{ testsOnly?: never; commentsOnly?: never; refactor: RefactorProofScope }>;
 
 /** The Proof scope `scope` derives its Proof from. */
-export const reopenProofScope = (scope: ReopenScope): ReopenProofScope =>
-  isCommentsOnlyScope(scope) ? { commentsOnly: commentsOnlyProofScope(scope) } : { testsOnly: scope };
+export function reopenProofScope(scope: ReopenScope): ReopenProofScope {
+  switch (scope.needs) {
+    case undefined:
+      return { testsOnly: scope };
+    case "comments":
+      return { commentsOnly: commentsOnlyProofScope(scope) };
+    case "refactor":
+      return { refactor: refactorProofScope(scope) };
+    default:
+      return assertNever(scope);
+  }
+}
+
+/** The kind of a Proof scope, as `reopenScopeKind` names a stored one. */
+export const reopenProofScopeKind = (scope: ReopenProofScope): ReopenScopeKind =>
+  scope.testsOnly !== undefined ? "tests-only" : scope.commentsOnly !== undefined ? "comments-only" : "refactor";
+
+/** The `task_reopening_history` position a Proof scope cites. */
+export const reopenProofScopeReopening = (scope: ReopenProofScope): number =>
+  (scope.testsOnly ?? scope.commentsOnly ?? scope.refactor).reopening;
 
 /** The Task fields this module reads and writes; an absent scope is a full re-implementation. */
 export type ReopenScopeSource = Readonly<{
   reopen_scope?: ReopenScope;
-  /** A tests-only scope's: absent until the first attempt after the reopening registers. */
+  /** A tests-only or refactor scope's: absent until the first attempt after the reopening registers. */
   reopen_baseline?: readonly DeclaredArtifactBaseline[];
 }>;
 
@@ -126,6 +199,42 @@ export function classifyTestsOnlyScope(
   return Object.freeze({
     ok: true as const,
     value: Object.freeze({ testFiles: tests, implementationFiles: classification.implementationFiles, reopening }),
+  });
+}
+
+/** Why a Task's `file_list` cannot carry a refactor scope (ADR-0151). */
+export type RefactorClassificationRefusal =
+  /** The TaskGraph froze no Test-File Classification (populated before I6). */
+  | Readonly<{ kind: "classification-unfrozen" }>
+  /** No `file_list` entry is an implementation file: there is nothing to refactor. */
+  | Readonly<{ kind: "no-implementation-files" }>
+  /** No `file_list` entry is a test file: no green baseline can run the Task's own tests. */
+  | Readonly<{ kind: "no-test-files" }>;
+
+/**
+ * The refactor scope of `fileList` for the reopening audited at `reopening`:
+ * the list split by the frozen Test-File Classification, deleted test files
+ * dropped as a tests-only scope drops them, or why it cannot be one. A
+ * deleted implementation file stays in the implementation files: the green
+ * baseline binds every one, and its deletion is part of the change.
+ */
+export function classifyRefactorScope(
+  fileList: readonly string[],
+  manifest: FrozenVerificationManifest | undefined,
+  reopening: number,
+  deleted: DeclaredAsGone,
+): DomainResult<RefactorScope, RefactorClassificationRefusal> {
+  const refuse = (error: RefactorClassificationRefusal) => Object.freeze({ ok: false as const, error: Object.freeze(error) });
+  const era = frozenRedThenGreenEra(manifest);
+  if (era.kind === "not-owed") return refuse({ kind: "classification-unfrozen" });
+  const classification = classifyTaskFiles(fileList, era.testFiles, undefined, deleted);
+  const implementationFiles = nonEmpty(classification.implementationFiles);
+  if (implementationFiles === null) return refuse({ kind: "no-implementation-files" });
+  const testFiles = nonEmpty(classification.testFiles);
+  if (testFiles === null) return refuse({ kind: "no-test-files" });
+  return Object.freeze({
+    ok: true as const,
+    value: Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles, reopening }),
   });
 }
 
@@ -228,35 +337,35 @@ export function classifyCommentsOnlyScope(
  * The Task with its reopen baseline captured from the first attempt after the
  * reopening: `proofBaseline` is that registration's declared-artifact snapshot
  * of `file_list`. A captured baseline is kept on every later attempt. A Task
- * with no tests-only scope is returned as it is: a comments-only scope is
- * measured from the Review Basis fingerprints it already carries.
+ * with no tests-only or refactor scope is returned as it is: a comments-only
+ * scope is measured from the Review Basis fingerprints it already carries.
  */
 export function withCapturedReopenBaseline<T extends ReopenScopeSource>(
   task: T,
   proofBaseline: readonly DeclaredArtifactBaseline[],
 ): T {
-  if (task.reopen_scope === undefined || isCommentsOnlyScope(task.reopen_scope) || task.reopen_baseline !== undefined) return task;
+  if (task.reopen_scope === undefined || !measuredFromReopenBaseline(task.reopen_scope) || task.reopen_baseline !== undefined) return task;
   return { ...task, reopen_baseline: Object.freeze(proofBaseline.map((entry) => Object.freeze({ ...entry }))) };
 }
 
-/** Why a tests-only Task's attempt cannot be measured since its reopening. */
+/** Why a tests-only or refactor Task's attempt cannot be measured since its reopening. */
 export type ReopenBaselineRefusal = Readonly<{ kind: "reopen-baseline-uncaptured"; message: string }>;
 
 /**
  * The baseline a Task's attempt is measured from since its reopening: none
- * for a Task with no tests-only scope, the captured one for a Task with one,
- * or a refusal for a tests-only Task whose registration captured none.
+ * for a Task with no tests-only or refactor scope, the captured one for a Task
+ * with one, or a refusal for such a Task whose registration captured none.
  */
 export function attemptReopenBaseline(
   task: ReopenScopeSource,
 ): DomainResult<readonly DeclaredArtifactBaseline[] | null, ReopenBaselineRefusal> {
-  if (task.reopen_scope === undefined || isCommentsOnlyScope(task.reopen_scope)) return Object.freeze({ ok: true as const, value: null });
+  if (task.reopen_scope === undefined || !measuredFromReopenBaseline(task.reopen_scope)) return Object.freeze({ ok: true as const, value: null });
   return task.reopen_baseline === undefined
     ? Object.freeze({
         ok: false as const,
         error: Object.freeze({
           kind: "reopen-baseline-uncaptured" as const,
-          message: "tests-only Task's attempt registered without capturing its reopen baseline",
+          message: `${reopenScopeKind(task.reopen_scope)} Task's attempt registered without capturing its reopen baseline`,
         }),
       })
     : Object.freeze({ ok: true as const, value: task.reopen_baseline });
@@ -284,7 +393,7 @@ export function testsOnlyPassLine(passProof: TestsOnlyPassProof): string {
 }
 
 function assertNever(value: never): never {
-  throw new Error(`unreachable tests-only pass proof: ${JSON.stringify(value)}`);
+  throw new Error(`unreachable reopen scope variant: ${JSON.stringify(value)}`);
 }
 
 /**
@@ -351,15 +460,58 @@ export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof
   ].join("\n");
 }
 
-/** The dispatch appendix of a reopen scope: tests-only (ADR-0093) or comments-only (ADR-0149). */
+/**
+ * What a refactor attempt is told with its dispatch (ADR-0151): the spawn gate
+ * binds it, status prints it in the dispatch it owes, and the brief renders
+ * it. `passProof` is `testsOnlyPassProof` of the Task's policy.
+ */
+export function refactorDispatchAppendix(scope: RefactorScope, passProof: TestsOnlyPassProof): string {
+  return [
+    "## Refactor reopening (BINDING, ADR-0151)",
+    "This Task was reopened for a refactor: the Finding it fixes needs a change to your implementation files that preserves " +
+      "their behaviour (a type narrowing, an exhaustive switch, a renamed local, a comment beside them), not new behaviour. " +
+      "Make that change, and keep what your tests see unchanged.",
+    "Work in this order. Settlement proves it from your ledger, against the bytes your files held when this attempt began:",
+    "1. **Green first.** Before your first write to any implementation file, make a trusted test run over your test files that " +
+      "exits 0, in which each of them runs at least one testcase and none fails or fails to collect, over the implementation " +
+      "files as they are. A write to an implementation file before that green fails the attempt as " +
+      "`green-baseline-unproven:green-missing`; an attempt with no implementation write fails as " +
+      "`green-baseline-unproven:implementation-write-missing`;",
+    "2. **Change.** At least one implementation file must differ from the reopening's bytes when you finish, or the attempt fails " +
+      "as `implementation-not-changed`. A change you fully revert leaves no difference;",
+    `3. **Still green.** ${testsOnlyPassLine(passProof)}`,
+    "No red-then-green order and no new test is owed: a refactor changes no behaviour, so no run is red before it, and do not " +
+      "write a test that only asserts the new shape. A failure kind an attempt before this scope recorded (such as " +
+      "`red-then-green-unproven`) is not this attempt's to satisfy: only the proofs above settle it. Your test files may change, " +
+      "and the next Wave Gate reads what they assert. If the tests are red before your change, or the Finding cannot be closed " +
+      "without changing behaviour, stop and say so in your report: the orchestrator reopens the Task for a full re-implementation.",
+    "",
+    "Implementation files (yours to change, after the green):",
+    bullets(scope.implementationFiles, "None."),
+    "",
+    "Test files (run them green first):",
+    bullets(scope.testFiles, "None."),
+  ].join("\n");
+}
+
+/** The dispatch appendix of a reopen scope: tests-only (ADR-0093), comments-only (ADR-0149) or refactor (ADR-0151). */
 export function reopenScopeDispatchAppendix(scope: ReopenScope, passProof: TestsOnlyPassProof): string {
-  return isCommentsOnlyScope(scope) ? commentsOnlyDispatchAppendix(scope, passProof) : testsOnlyDispatchAppendix(scope, passProof);
+  switch (scope.needs) {
+    case undefined:
+      return testsOnlyDispatchAppendix(scope, passProof);
+    case "comments":
+      return commentsOnlyDispatchAppendix(scope, passProof);
+    case "refactor":
+      return refactorDispatchAppendix(scope, passProof);
+    default:
+      return assertNever(scope);
+  }
 }
 
 /**
  * Parse a stored `reopen_scope` against the Task's `file_list` and Declared
- * Deletions: a comments-only scope when it records `needs`, else a tests-only
- * one.
+ * Deletions: a refactor scope when it records `needs: "refactor"`, a
+ * comments-only one when it records any other `needs`, else a tests-only one.
  */
 export function parseReopenScope(
   raw: unknown,
@@ -367,9 +519,48 @@ export function parseReopenScope(
   deleted: readonly string[],
   path = "reopen_scope",
 ): ParseResult<ReopenScope> {
+  if (isRecord(raw) && raw.needs === "refactor") return parseRefactorScope(raw, fileList, deleted, path);
   return isRecord(raw) && raw.needs !== undefined
     ? parseCommentsOnlyScope(raw, fileList, deleted, path)
     : parseTestsOnlyScope(raw, fileList, deleted, path);
+}
+
+/**
+ * Parse a stored refactor `reopen_scope` (ADR-0151): `needs: "refactor"`, its
+ * implementation and test files partitioning `file_list` less its deleted
+ * test files, in its order, each list non-empty, and a
+ * `task_reopening_history` position. Whether that position backs a refactor
+ * scope of this Task, and whether the lists are the frozen classification's,
+ * is the TaskGraph's to prove.
+ */
+export function parseRefactorScope(
+  raw: unknown,
+  fileList: readonly string[],
+  deleted: readonly string[],
+  path = "reopen_scope",
+): ParseResult<RefactorScope> {
+  if (!isRecord(raw)) return fail([`${path} must be an object`]);
+  const surplus = Object.keys(raw).filter((key) => !["needs", "implementationFiles", "testFiles", "reopening"].includes(key));
+  if (surplus.length > 0) return fail([`${path} contains unexpected field(s): ${surplus.sort().join(", ")}`]);
+  if (raw.needs !== "refactor") return fail([`${path}.needs must be "refactor"`]);
+  const tests = stringList(raw.testFiles);
+  const implementations = stringList(raw.implementationFiles);
+  if (tests === null || implementations === null) {
+    return fail([`${path}.testFiles and ${path}.implementationFiles must be arrays of strings`]);
+  }
+  const testFiles = nonEmpty(tests);
+  const implementationFiles = nonEmpty(implementations);
+  if (testFiles === null || implementationFiles === null) {
+    return fail([`${path}.testFiles and ${path}.implementationFiles must each name at least one file`]);
+  }
+  if (!partitionsFileList(tests, implementations, fileList, deleted)) {
+    return fail([`${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files, in its order`]);
+  }
+  const reopening = raw.reopening;
+  if (typeof reopening !== "number" || !Number.isSafeInteger(reopening) || reopening < 0) {
+    return fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
+  }
+  return ok(Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles, reopening }));
 }
 
 /**

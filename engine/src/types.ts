@@ -16,7 +16,7 @@ import type {
 import type { ImplementationAttemptContext } from "./core/implementation-retry";
 import type { StoredVerificationPolicy } from "./core/verification-policy";
 import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
-import type { RecordedReopenNeeds, ReopenScope } from "./core/reopen-scope";
+import type { RecordedReopenNeeds, ReopenScope, RescopedReopenNeeds } from "./core/reopen-scope";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
 import type {
   AcceptedWaveCompletionReceipt,
@@ -840,8 +840,8 @@ export type TaskReopeningAudit = Readonly<{
    *  retired; null when no abandoned run was still on the graph (none had
    *  registered, or an earlier reopening already retired it). */
   abandonedRunId: OrchestrationRunId | null;
-  /** What the reopening said the Finding needs (ADR-0093, ADR-0149).
-   *  Recorded only for `tests` and `comments`; absent is the default full
+  /** What the reopening said the Finding needs (ADR-0093, ADR-0149, ADR-0151).
+   *  Recorded only for `tests`, `comments` and `refactor`; absent is the default full
    *  re-implementation, so an audit of a reopening that named no `--needs` is
    *  byte-identical to before. */
   needs?: RecordedReopenNeeds;
@@ -849,10 +849,10 @@ export type TaskReopeningAudit = Readonly<{
 
 /** Immutable audit of one Task, reopened for a full re-implementation and
  * still pending its retry, that the operator re-scoped to comments only
- * (`helper orchestration rescope-reopening`, ADR-0149). It names the
- * reopening it narrows by its position in `task_reopening_history`, which
- * stays as it was: the reopening happened, and this audit is what lets the
- * Task's comments-only `reopen_scope` cite it. */
+ * (ADR-0149) or to a refactor (ADR-0151) (`helper orchestration
+ * rescope-reopening`). It names the reopening it narrows by its position in
+ * `task_reopening_history`, which stays as it was: the reopening happened, and
+ * this audit is what lets the Task's scoped `reopen_scope` cite it. */
 export type PendingReopeningRescopeAudit = Readonly<{
   schemaVersion: 1;
   kind: "pending-reopening-rescoped";
@@ -860,7 +860,8 @@ export type PendingReopeningRescopeAudit = Readonly<{
   taskId: TaskId;
   /** The `task_reopening_history` position of the full reopening narrowed. */
   reopening: number;
-  needs: "comments";
+  /** The scope the pending reopening was narrowed to. */
+  needs: RescopedReopenNeeds;
   /** The operator's non-blank reason, at most 512 characters. */
   reason: string;
 }>;

@@ -12,6 +12,11 @@
  * says where the epoch stands at its latest fact, and `redThenGreenVerdict`
  * reads the stop verdict from that. The in-flight feedback reads the same
  * progress, so it cannot disagree with the verdict.
+ *
+ * The epoch reading (`readImplementationEpoch`) and the green rule
+ * (`isGreenRun`) are shared with the refactor scope's green-baseline judge
+ * (`green-baseline.ts`, ADR-0151), which asks the same facts in the other
+ * order: a green before the first implementation write.
  */
 
 import { match, P } from "ts-pattern";
@@ -52,7 +57,7 @@ type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
  * implementation file at its attempt-baseline or proof-baseline bytes. It
  * decides nothing here; `progressOf` asks it of the one red it selects.
  */
-type QualifyingRun = Readonly<{
+export type QualifyingRun = Readonly<{
   ref: RunRef;
   exit: number;
   results: ReadonlyMap<string, readonly TestFileResult[]>;
@@ -60,7 +65,7 @@ type QualifyingRun = Readonly<{
 }>;
 
 /** One epoch's facts, read once into the three things the steps consult. */
-type EpochReading = Readonly<{
+export type EpochReading = Readonly<{
   qualifyingRuns: readonly QualifyingRun[];
   firstImplementationWrite: Readonly<{ index: number; path: string }> | null;
   holdsUntrustedRun: boolean;
@@ -87,7 +92,12 @@ export function attributedResults(
   return byFile;
 }
 
-function readEpoch(
+/**
+ * One epoch read once: its qualifying runs (each with whether it ran over the
+ * pre-implementation bytes, ADR-0127), its first write to a Task
+ * implementation file, and whether it holds a TestRun that did not qualify.
+ */
+export function readImplementationEpoch(
   events: readonly Evidence[],
   classification: TestFileClassification,
   repositoryRoot: string,
@@ -138,7 +148,7 @@ const isRed = (run: QualifyingRun, createsImplementationFile: boolean): boolean 
  * skipped (or pending, todo, disabled) declares tests but runs none, so it
  * cannot stand in for the green the red demanded.
  */
-const isGreen = (run: QualifyingRun, testFiles: readonly string[]): boolean =>
+export const isGreenRun = (run: QualifyingRun, testFiles: readonly string[]): boolean =>
   run.exit === 0 && testFiles.every((file) => {
     const results = run.results.get(file) ?? [];
     return results.reduce((sum, { executed, skipped }) => sum + executed - skipped, 0) >= 1 &&
@@ -186,7 +196,7 @@ function progressOf(epoch: EpochReading, reds: EpochReds, classification: TestFi
   const red = reds.qualifying;
   const write = epoch.firstImplementationWrite;
   const greenAfter = (index: number): QualifyingRun[] =>
-    epoch.qualifyingRuns.filter((run) => run.ref.index > index && isGreen(run, classification.testFiles));
+    epoch.qualifyingRuns.filter((run) => run.ref.index > index && isGreenRun(run, classification.testFiles));
   if (write === null) {
     if (red === undefined) return Object.freeze({ kind: "red-owed" });
     return Object.freeze({ kind: "implementation-open", red: red.ref, green: greenAfter(red.ref.index).at(-1)?.ref ?? null });
@@ -214,7 +224,7 @@ export function readRedThenGreen(
   policy: TestEvidencePolicy,
 ): RedThenGreenReading {
   if (classification.testFiles.length === 0) return NO_TEST_FILES_READING;
-  const epoch = readEpoch(events, classification, repositoryRoot, policy);
+  const epoch = readImplementationEpoch(events, classification, repositoryRoot, policy);
   const reds = redsOf(epoch, classification);
   return Object.freeze({
     progress: progressOf(epoch, reds, classification),

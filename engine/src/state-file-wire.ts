@@ -97,6 +97,7 @@ import {
   testFileTaskFiles,
   testsOnlyScopeOfProof,
   commentsOnlyScopeOfProof,
+  refactorScopeOfProof,
   frozenRedThenGreenEra,
   type ArtifactScopeInput,
   type CommentsOnlyProofScope,
@@ -108,17 +109,24 @@ import {
   type PendingTaskProof,
   type TaskProof,
   type TestsOnlyScope,
+  type RefactorProofScope,
 } from "./core/proof-obligations";
 import {
+  classifyRefactorScope,
   classifyTestsOnlyScope,
   commentsOnlyProofScope,
   isCommentsOnlyScope,
   parseReopenBaseline,
   parseReopenScope,
   partitionsFileList,
+  refactorProofScope,
   reopenProofScope,
+  reopenProofScopeKind,
+  reopenProofScopeReopening,
+  reopenScopeKind,
   reopeningNeedsOf,
   type ReopenProofScope,
+  type RescopedReopenNeeds,
 } from "./core/reopen-scope";
 import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
@@ -1205,11 +1213,12 @@ function parseTaskReopeningAudit(
   if (abandonedRunId !== null && !abandonedRunId.ok) {
     return toParseResult(abandonedRunId, `${label}.abandonedRunId`);
   }
-  // Only a scoped reopening records what it needed (ADR-0093, ADR-0149): an
-  // absent field is the default full re-implementation, never spelled out.
+  // Only a scoped reopening records what it needed (ADR-0093, ADR-0149,
+  // ADR-0151): an absent field is the default full re-implementation, never
+  // spelled out.
   const needs = record.needs;
-  if (needs !== undefined && needs !== "tests" && needs !== "comments") {
-    return parseErr(`${label}.needs must be "tests" or "comments" when present`);
+  if (needs !== undefined && needs !== "tests" && needs !== "comments" && needs !== "refactor") {
+    return parseErr(`${label}.needs must be "tests", "comments" or "refactor" when present`);
   }
   return parseOk(Object.freeze({
     schemaVersion: 1,
@@ -1242,7 +1251,8 @@ function parseTaskReopeningHistory(
 const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "taskId", "reopening", "needs", "reason"] as const;
 
 /**
- * One re-scope of a pending full reopening to comments only (ADR-0149): exact
+ * One re-scope of a pending full reopening to comments only (ADR-0149) or to
+ * a refactor (ADR-0151): exact
  * fields, a Task of its Wave, and a `reopening` position whose audit is a
  * full (no `needs`) reopening of that Wave that named the Task. A second
  * re-scope of the same Task's reopening is refused: the operation answers a
@@ -1260,7 +1270,8 @@ function parsePendingReopeningRescope(
   const fieldsError = exactFieldsError(record, PENDING_REOPENING_RESCOPE_FIELDS, [], label);
   if (fieldsError !== null) return parseErr(fieldsError);
   if (record.schemaVersion !== 1 || record.kind !== "pending-reopening-rescoped") return parseErr(`${label} has invalid schema or kind`);
-  if (record.needs !== "comments") return parseErr(`${label}.needs must be "comments"`);
+  const needs = record.needs;
+  if (needs !== "comments" && needs !== "refactor") return parseErr(`${label}.needs must be "comments" or "refactor"`);
   const wave = parseIntegerBound(record.wave, `${label}.wave`, 1, "an integer >= 1 within the safe-integer range");
   if (!wave.ok) return parseErr(wave.error);
   const taskId = parseTaskIdAt(record.taskId, `${label}.taskId`);
@@ -1289,7 +1300,7 @@ function parsePendingReopeningRescope(
     wave: wave.value,
     taskId: taskId.value,
     reopening: reopening.value,
-    needs: "comments",
+    needs,
     reason: reason.value,
   }));
 }
@@ -2712,14 +2723,32 @@ function distillTaskPerWaveError(tasks: readonly ParsedTask[]): string | null {
 }
 
 /** Its words in a refusal. */
-const scopeWords = (scope: ReopenProofScope): string => "testsOnly" in scope ? "tests-only" : "comments-only";
+const scopeWords = (scope: ReopenProofScope): string => reopenProofScopeKind(scope);
+
+/** What a reopening was for, in a refusal's words. */
+const scopePurpose = (scope: ReopenProofScope): string => {
+  const kind = reopenProofScopeKind(scope);
+  switch (kind) {
+    case "tests-only":
+      return "for tests only";
+    case "comments-only":
+      return "for comments only";
+    case "refactor":
+      return "for a refactor";
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+};
 
 /**
  * The reopen scope a stored Task's Proof was derived under, or null (ADR-0093,
- * ADR-0149): its `reopen_scope` while one is in force, which must parse
- * against `file_list` and sit on a pending Task (a tests-only one with a
- * captured `reopen_baseline` once an attempt has registered, a comments-only
- * one with none: it is measured from its Review Basis fingerprints); or, once
+ * ADR-0149, ADR-0151): its `reopen_scope` while one is in force, which must
+ * parse against `file_list` and sit on a pending Task (a tests-only or
+ * refactor one with a captured `reopen_baseline` once an attempt has
+ * registered, a comments-only one with none: it is measured from its Review
+ * Basis fingerprints); or, once
  * the lineage settled implemented, the scope its Proof records. Either way
  * the Task must be one a scoped reopening could scope: no attestation, no
  * Distill Task, no Acceptance Contract writer. A waived regression is allowed
@@ -2743,9 +2772,9 @@ function taskReopenScope(
   const read = reading.value.scope;
   if (read === null) return reading;
   if (t.implementation_attestation === true) return refused(`a ${scopeWords(read)} Task cannot be in attestation mode`);
-  if (isDistillTask(t)) return refused(`a Distill Task cannot be reopened ${"testsOnly" in read ? "for tests only" : "for comments only"}`);
+  if (isDistillTask(t)) return refused(`a Distill Task cannot be reopened ${scopePurpose(read)}`);
   if (writtenContract(scope, task.id) !== undefined) {
-    return refused(`an Acceptance Contract writer cannot be reopened ${"testsOnly" in read ? "for tests only" : "for comments only"}`);
+    return refused(`an Acceptance Contract writer cannot be reopened ${scopePurpose(read)}`);
   }
   return reading;
 }
@@ -2756,7 +2785,7 @@ type ReopenScopeReading = Readonly<{
   reopening: Partial<Pick<Task, "reopen_scope" | "reopen_baseline">>;
 }>;
 
-/** A pending Task's live `reopen_scope`: a tests-only one with its `reopen_baseline` captured once an attempt registered, a comments-only one with none. */
+/** A pending Task's live `reopen_scope`: a tests-only or refactor one with its `reopen_baseline` captured once an attempt registered, a comments-only one with none. */
 function liveReopenScope(
   t: Readonly<Record<string, unknown>>,
   status: TaskStatus,
@@ -2772,14 +2801,15 @@ function liveReopenScope(
     }
     return parseOk({ scope: { commentsOnly: commentsOnlyProofScope(parsed.value) }, reopening: { reopen_scope: parsed.value } });
   }
-  if (status !== "pending") return parseErr("a tests-only reopen_scope requires pending status; its lineage's settlement ends it");
+  const kind = reopenScopeKind(parsed.value);
+  if (status !== "pending") return parseErr(`a ${kind} reopen_scope requires pending status; its lineage's settlement ends it`);
   const baseline = t.reopen_baseline === undefined ? parseOk(undefined) : toParseResult(parseReopenBaseline(t.reopen_baseline, fileList));
   if (!baseline.ok) return baseline;
   if (baseline.value === undefined && (t.active_implementation_attempt !== undefined || t.attempt_artifact_baseline !== undefined)) {
-    return parseErr("a registered tests-only attempt requires its captured reopen_baseline");
+    return parseErr(`a registered ${kind} attempt requires its captured reopen_baseline`);
   }
   return parseOk({
-    scope: { testsOnly: parsed.value },
+    scope: reopenProofScope(parsed.value),
     reopening: { reopen_scope: parsed.value, ...present("reopen_baseline", baseline.value) },
   });
 }
@@ -2802,6 +2832,12 @@ function settledReopenScope(
       ? parseOk({ scope: { testsOnly: tests }, reopening: {} })
       : parseErr("a settled tests-only Proof's test and implementation files must partition file_list, less its deleted test files, in its order");
   }
+  const refactor = refactorScopeOfProof(proof.obligations);
+  if (refactor !== null) {
+    return partitionsFileList(refactor.testFiles, refactor.implementationFiles, fileList, deleted)
+      ? parseOk({ scope: { refactor }, reopening: {} })
+      : parseErr("a settled refactor Proof's test and implementation files must partition file_list, less its deleted test files, in its order");
+  }
   const comments = commentsOnlyScopeOfProof(proof.obligations);
   if (comments === null) return parseOk({ scope: null, reopening: {} });
   const testFiles = fileList.filter((file) => !comments.implementationFiles.includes(file) && !deleted.includes(file));
@@ -2812,11 +2848,12 @@ function settledReopenScope(
 
 /**
  * Every reopen scope the Tasks carry or their settled Proofs record, proven
- * against data the scope does not supply (ADR-0093, ADR-0149): the audit at
- * its `reopening` position reopened the Task in its Wave (not as a swept
- * Distill Task) and backs the scope (a tests-only scope a `needs: "tests"`
- * audit; a comments-only one a `needs: "comments"` audit, or a full
- * reopening that `reopening_rescope_history` re-scoped for this Task), and its
+ * against data the scope does not supply (ADR-0093, ADR-0149, ADR-0151): the
+ * audit at its `reopening` position reopened the Task in its Wave (not as a
+ * swept Distill Task) and backs the scope (a tests-only scope a `needs:
+ * "tests"` audit; a comments-only or refactor one an audit that recorded its
+ * needs, or a full reopening that `reopening_rescope_history` re-scoped to
+ * that needs for this Task), and its
  * file lists are exactly the frozen Test-File Classification of the Task's
  * `file_list`. The first violation, or null.
  */
@@ -2829,7 +2866,7 @@ function reopenScopeLinkError(
   for (const parsed of tasks) {
     const claimed = claimedReopenScope(parsed);
     if (claimed === null) continue;
-    const reopening = "testsOnly" in claimed ? claimed.testsOnly.reopening : claimed.commentsOnly.reopening;
+    const reopening = reopenProofScopeReopening(claimed);
     const label = `Task ${parsed.id}: ${scopeWords(claimed)} reopening ${reopening}`;
     const audit = audits[reopening];
     if (audit === undefined) return `${label} names no task_reopening_history entry`;
@@ -2837,9 +2874,7 @@ function reopenScopeLinkError(
     if (audit.wave !== parsed.wave || !named(audit.reopenedTaskIds) || named(sweptDistillTaskIdsOf(audit))) {
       return `${label} names a reopening that did not name this Task`;
     }
-    const error = "testsOnly" in claimed
-      ? testsOnlyLinkError(parsed, claimed.testsOnly, audit, manifest)
-      : commentsOnlyLinkError(parsed, claimed.commentsOnly, audit, rescopes, manifest);
+    const error = scopeLinkError(parsed, claimed, audit, rescopes, manifest);
     if (error !== null) return `${label}${error}`;
   }
   return null;
@@ -2853,8 +2888,53 @@ function claimedReopenScope(parsed: ParsedTask): ReopenProofScope | null {
   if ((parsed.status !== "implemented" && parsed.status !== "completed") || parsed.proof === undefined) return null;
   const tests = testsOnlyScopeOfProof(parsed.proof.obligations);
   if (tests !== null) return { testsOnly: tests };
+  const refactor = refactorScopeOfProof(parsed.proof.obligations);
+  if (refactor !== null) return { refactor };
   const comments = commentsOnlyScopeOfProof(parsed.proof.obligations);
   return comments === null ? null : { commentsOnly: { ...comments, testFiles: [] } };
+}
+
+/** The backing and classification check of a claimed scope, by its kind, as a suffix of its label, or null. */
+function scopeLinkError(
+  parsed: ParsedTask,
+  claimed: ReopenProofScope,
+  audit: TaskReopeningAudit,
+  rescopes: readonly PendingReopeningRescopeAudit[],
+  manifest: FrozenVerificationManifest | undefined,
+): string | null {
+  if (claimed.testsOnly !== undefined) return testsOnlyLinkError(parsed, claimed.testsOnly, audit, manifest);
+  if (claimed.commentsOnly !== undefined) return commentsOnlyLinkError(parsed, claimed.commentsOnly, audit, rescopes, manifest);
+  return refactorLinkError(parsed, claimed.refactor, audit, rescopes, manifest);
+}
+
+/** Whether a scoped reopening backs a scope that needs `needs`: it recorded those needs, or it was a full reopening re-scoped to them for this Task. */
+function backsScope(
+  audit: TaskReopeningAudit,
+  needs: RescopedReopenNeeds,
+  reopening: number,
+  taskId: string,
+  rescopes: readonly PendingReopeningRescopeAudit[],
+): boolean {
+  const recorded = reopeningNeedsOf(audit);
+  return recorded === needs || (recorded === "implementation" &&
+    rescopes.some((rescope) => rescope.reopening === reopening && rescope.taskId === taskId && rescope.needs === needs));
+}
+
+/** A refactor scope's backing and classification check (ADR-0151), as a suffix of its label, or null. */
+function refactorLinkError(
+  parsed: ParsedTask,
+  claimed: RefactorProofScope,
+  audit: TaskReopeningAudit,
+  rescopes: readonly PendingReopeningRescopeAudit[],
+  manifest: FrozenVerificationManifest | undefined,
+): string | null {
+  if (!backsScope(audit, "refactor", claimed.reopening, parsed.id, rescopes)) {
+    return ` names a reopening that neither recorded needs "refactor" nor was re-scoped to a refactor for this Task`;
+  }
+  const frozen = classifyRefactorScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
+  return frozen.ok && canonicalStructuralEquals(refactorProofScope(frozen.value), claimed)
+    ? null
+    : "'s test and implementation files are not the frozen Test-File Classification of its file_list";
 }
 
 /** A tests-only scope's audit and classification check, as a suffix of its label, or null. */
@@ -2883,9 +2963,7 @@ function commentsOnlyLinkError(
   rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
-  const needs = reopeningNeedsOf(audit);
-  const rescoped = rescopes.some(({ reopening, taskId }) => reopening === claimed.reopening && taskId === parsed.id);
-  if (needs !== "comments" && !(needs === "implementation" && rescoped)) {
+  if (!backsScope(audit, "comments", claimed.reopening, parsed.id, rescopes)) {
     return ` names a reopening that neither recorded needs "comments" nor was re-scoped to comments for this Task`;
   }
   const era = frozenRedThenGreenEra(manifest);
@@ -2923,7 +3001,7 @@ function parseStoredLifecycle(
   const fileList = shape.file_list ?? [];
   const revalidation = t.revalidation_required === true;
   if (t.reopen_baseline !== undefined && t.reopen_scope === undefined) {
-    return parseErr(`${label}: reopen_baseline belongs to a tests-only reopen_scope and cannot stand without one`);
+    return parseErr(`${label}: reopen_baseline belongs to a tests-only or refactor reopen_scope and cannot stand without one`);
   }
   if (t.proof === undefined) {
     if (t.reopen_scope !== undefined) return parseErr(`${label}: a reopen_scope requires the Proof its scope derives`);
@@ -3091,6 +3169,8 @@ function proofObligationsMatch(actual: readonly ProofObligation[], expected: rea
       case "implementation-files-unchanged":
       case "test-files-pass":
       case "implementation-changes-comment-only":
+      case "implementation-changed":
+      case "green-before-implementation-write":
         return canonicalStructuralEquals(obligation, derived);
       default: {
         const unreachable: never = obligation;
