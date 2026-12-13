@@ -40,6 +40,7 @@
  *   helper orchestration withdraw-task --task <task-id> --reason <text>
  *   helper orchestration adopt-engine-run-tests --reason <text>
  *   helper orchestration adopt-engine-revision --reason <text>
+ *   helper orchestration adopt-red-window-waivers
  *   helper orchestration refresh-skeletons
  *
  * Every `--run`, `--new-run`, and remediation `sourceRun` accepts either the
@@ -224,6 +225,7 @@ import { addDependencyOperation } from "./add-dependency";
 import { amendExportBindingOperation } from "./amend-export-binding";
 import { relocatePhaseArtifactsOperation } from "./relocate-phase-artifacts";
 import { adoptEngineRunTestsOperation } from "./adopt-engine-run-tests";
+import { adoptRedWindowWaiversOperation } from "./adopt-red-window-waivers";
 import { adoptEngineRevisionOperation } from "./adopt-engine-revision";
 import { refreshSkeletonsOperation } from "./refresh-skeletons";
 import { addTaskOperation, withdrawTaskOperation } from "./task-addition-operations";
@@ -279,6 +281,10 @@ const OPERATOR_OPERATIONS_USAGE: readonly string[] = [
   "  adopt-engine-revision --reason <text>",
   "          (continues a TaskGraph pinned to another Loom engine revision on the one running now: until then every hook and helper",
   "          refuses to write it; gives a graph populated before pins its first one; recorded with the reason; idempotent)",
+  "  adopt-red-window-waivers",
+  "          (gives every pending Task add-task appended inside an Acceptance Contract's red window under an engine before ADR-0146",
+  "          the engine-only regression waiver acceptance-red-window and the Proof it derives, as add-task now writes it; keeps its",
+  "          attempt history and owed retry; never touches a populated, settled or attesting Task; needs no reserved attempt; idempotent)",
   "  refresh-skeletons",
   "          (rewrites every untouched engine-written skeleton in the canonical bytes of the engine running now, re-stamping its record:",
   "          the migration after adopt-engine-revision when the canonical layout changed (ADR-0138); never touches an edited skeleton;",
@@ -1971,6 +1977,7 @@ const TASK_GRAPH_OPERATIONS = Object.freeze({
   "withdraw-task": withdrawTaskOperation,
   "adopt-engine-run-tests": adoptEngineRunTestsOperation,
   "adopt-engine-revision": adoptEngineRevisionOperation,
+  "adopt-red-window-waivers": adoptRedWindowWaiversOperation,
   "refresh-skeletons": refreshSkeletonsOperation,
 } as const satisfies Readonly<Record<string, (args: readonly string[]) => Promise<HookResult>>>);
 

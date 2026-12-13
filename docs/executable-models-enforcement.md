@@ -128,7 +128,15 @@ reviews are byte-identical to what they were.
    Requirement that has no regression waiver of its own (an authored waiver
    is kept) gets the engine-only regression waiver `acceptance-red-window`,
    and the Wave Gate's engine-run suite (which knows what is pending) is their
-   regression authority. Every other failure still fails the gate.
+   regression authority. Every other failure still fails the gate. One rule
+   decides it (`redWindowPolicy` in `engine/src/core/acceptance-contract/tasks.ts`),
+   for a populated Task and for one `helper orchestration add-task` appends to
+   a Wave inside the window, whose membership is decided over the roster with
+   it on it ([ADR-0146](adr/ADR-0146-a-task-added-inside-a-red-window-carries-the-red-window-waiver.md)).
+   A Task an engine before ADR-0146 added there still owes the full-suite pass;
+   `helper orchestration adopt-red-window-waivers` gives each pending one the
+   waiver and the Proof it derives, keeping its attempt history
+   ([Recovery](reference/recovery.md#bringing-an-added-task-under-the-red-window-rule)).
 4. **Claimant Waves expect GREEN by Requirement.** Each due testcase must be
    present and passing; a roster testcase that no longer runs fails the gate.
    With an `acceptanceRunner` in the verification manifest (schema 2), each

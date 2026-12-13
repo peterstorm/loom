@@ -1,6 +1,6 @@
 import type { OwnerObligation, Phase, PlanContract, PlanInvariant, Task, TaskGraph } from "../types";
 import { populationEngineRevision, type EngineRevisionObservation } from "./engine-revision-pin";
-import { acceptanceContractsFromPlan, frozenPaths, redWindowTaskIds, type AcceptanceContract } from "./acceptance-contract";
+import { acceptanceContractsFromPlan, frozenPaths, redWindowPolicy, redWindowTaskIds, type AcceptanceContract } from "./acceptance-contract";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
 import { declaredDeletions, deletedFilesField } from "./declared-deletions";
 import { match } from "ts-pattern";
@@ -32,7 +32,6 @@ import {
 import { renderTaskScopeProblem, rosterScopeProblems, type TaskScopeProblem } from "./task-scope-rules";
 import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import {
-  ACCEPTANCE_RED_WINDOW,
   DISTILL_VERIFICATION_POLICY,
   serializeVerificationPolicy,
   taskVerificationPolicy,
@@ -379,18 +378,6 @@ function carriedSkeletons(
 }
 
 /**
- * Inside a contract's red window a full-suite run sees the contract's pending
- * acceptance testcases fail, so a required task-level regression obligation
- * could never be met; the Wave Gate's acceptance-aware suite is the authority
- * instead. An authored waiver keeps its own reason.
- */
-function windowPolicy(policy: VerificationPolicy, inRedWindow: boolean): VerificationPolicy {
-  return inRedWindow && policy.regression.kind === "required"
-    ? Object.freeze({ ...policy, regression: Object.freeze({ kind: "waived" as const, reason: ACCEPTANCE_RED_WINDOW }) })
-    : policy;
-}
-
-/**
  * What population holds of a Task of each role before it writes the record.
  * Keyed by `TaskRole`, so a new role does not compile until it says what it
  * is populated from.
@@ -399,7 +386,7 @@ type PopulationInputs = Readonly<{
   authored: Readonly<{
     task: AuthoredTask;
     specIndex: SpecIndexAvailability;
-    /** Whether the Task sits inside a contract's red window (`windowPolicy`). */
+    /** Whether the Task sits inside a contract's red window (`redWindowPolicy`). */
     inRedWindow: boolean;
   }>;
   distill: Readonly<{ plan: DistillTaskPlan }>;
@@ -442,7 +429,7 @@ function authoredTaskFields(
     specAnchors,
     specContributions: task.spec_contributions ?? [],
     anchorHashes: specIndex.kind === "indexed" ? recordedAnchorHashes(specIndex.index, specAnchors) : Object.freeze({}),
-    verificationPolicy: windowPolicy(taskVerificationPolicy(task), inRedWindow),
+    verificationPolicy: redWindowPolicy(taskVerificationPolicy(task), inRedWindow),
     planContext: task.plan_context,
     fileList: task.file_list,
     deletedFiles: declaredDeletions(task),
@@ -536,15 +523,19 @@ const NO_SPEC_TRACE_INDEX: SpecIndexAvailability = Object.freeze({
  * The pending record of one authored Task that joins a populated TaskGraph
  * after population (`add-task`, ADR-0086), written by the same `populatedTask`
  * every authored Task goes through. It carries no Requirement trace (so no
- * Spec Index is consulted), sits in no contract's red window, and has no
- * population proof boundary: its first registration stamps its own baseline.
+ * Spec Index is consulted) and has no population proof boundary: its first
+ * registration stamps its own baseline. `inRedWindow` is its place against
+ * the contracts' red windows, decided over the roster it joins
+ * (`redWindowTaskIds`), so its regression requirement follows the one rule a
+ * populated Task's does (`redWindowPolicy`).
  */
 export function pendingAuthoredTask(
   task: Omit<AuthoredTask, "spec_anchors" | "spec_contributions">,
   scope: RedThenGreenScope,
+  inRedWindow: boolean,
 ): Task {
   return populatedTask(
-    { role: "authored", task: { ...task, spec_anchors: [], spec_contributions: [] }, specIndex: NO_SPEC_TRACE_INDEX, inRedWindow: false },
+    { role: "authored", task: { ...task, spec_anchors: [], spec_contributions: [] }, specIndex: NO_SPEC_TRACE_INDEX, inRedWindow },
     Object.freeze({ kind: "absent", cause: "joined after population" }),
     scope,
   );
