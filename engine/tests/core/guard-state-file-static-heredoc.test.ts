@@ -4,7 +4,8 @@
  * `gh pr create --body "$(cat <<'EOF' … EOF)"`. Before, every substitution's
  * output was the opaque wildcard, so a PR body written this way blocked under
  * a live TaskGraph (G4 slice 2 re-pilot, N9), and an apostrophe in the body
- * made the span unparseable. Every other shape keeps the fail-closed wildcard.
+ * made the span unparseable. Every other shape's output stays the opaque
+ * wildcard, which blocks wherever it completes guarded text (ADR-0148).
  */
 
 import { describe, expect, it } from "vitest";
@@ -83,8 +84,8 @@ describe("guard decision for heredoc substitutions", () => {
     expect(decision(command)).toBe("allow");
   });
 
-  // Every other shape keeps the opaque wildcard, which blocks wherever its
-  // output could complete guarded text.
+  // These shapes stay blocked, either because the opaque output can complete
+  // the guarded text beside it or because the text the body spells is judged.
   it.each([
     ["output completing a guarded literal before it", `rm -rf .claude/stat"$(cat <<'E'\ne\nE\n)"`],
     ["output completing a guarded literal after it", `rm -rf "$(cat <<'E'\n.claude\nE\n)"/state`],

@@ -58,9 +58,8 @@ describe("guard-state-file — property tests", () => {
   });
 
   it("commands not referencing state files → always allow", () => {
-    // A bare process substitution as the command word is only substitution
-    // output, which names nothing guarded (ADR-0148). macOS CI found `<()`
-    // while an opaque output still matched the one-segment `.loom` dir.
+    // A bare process substitution is only substitution output, which names
+    // nothing guarded (ADR-0148), so it allows like any line naming no state.
     expect(guardDecision("<()")).toBe("allow");
     fc.assert(
       fc.property(
