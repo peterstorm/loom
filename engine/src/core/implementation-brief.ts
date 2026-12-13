@@ -310,8 +310,9 @@ function refactorReopeningLine(passProof: TestsOnlyPassProof): string {
     "a trusted test run of your test files passes before your first write to an implementation file " +
     "(`green-before-implementation-write`), at least one implementation file changed since the reopening " +
     `(\`implementation-changed\`), and ${testsPassClause(passProof)}. No red run is owed and no new test: run the tests green ` +
-    "first, then make the behaviour-preserving change the Finding names. An implementation write before that green fails the " +
-    "attempt as `green-baseline-unproven`. The Implementation Retry Context lists both sets of files.";
+    "first, then make the behaviour-preserving change the Finding names. An implementation write before that green is refused " +
+    "while you work, and one that lands anyway fails the attempt as `green-baseline-unproven`. The Implementation Retry " +
+    "Context lists both sets of files.";
 }
 
 /**

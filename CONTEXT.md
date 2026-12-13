@@ -230,8 +230,12 @@ _Avoid_: Distill phase, simplification Task, cleanup Task, refactor Task, distil
 The Wave Gate check that an owned plan invariant has one implementation: its matrix test reaches the owner module and every sibling entry point, and every mutant of the owner's changed lines is killed.
 _Avoid_: Mutation testing (alone — it is one half), owner check (informal)
 
+**Green Baseline**:
+What a refactor-scoped **Task** (`--needs refactor`) owes in place of the red-then-green order: a trusted run of its test files that exits 0, each file collected, running at least one testcase and failing none, over the implementation as it stood before the attempt changed it, recorded before the attempt's first write to an implementation file. A change that turns a red suite green changed behaviour, so it is no refactor.
+_Avoid_: green-first, pre-green, baseline run (alone — the reopen baseline is the bytes a reopened Task's attempts are measured from, not a run)
+
 **Reopen Scope**:
-What a Task reopening says the **Finding** needs: a full re-implementation (the default), tests only (`reopen-task --needs tests`), or comments only (`--needs comments`). A tests-only **Task**'s **Proof Obligations** are a changed test file, no changed implementation file and passing tests; a comments-only **Task**'s are implementation changes that touch only comments since its **Review Basis** and passing tests. Neither owes a red-then-green order; the scope ends when its attempts settle. A pending full reopening can be re-scoped to comments only (`rescope-reopening`).
+What a Task reopening says the **Finding** needs: a full re-implementation (the default), tests only (`reopen-task --needs tests`), comments only (`--needs comments`), or a refactor (`--needs refactor`). A tests-only **Task**'s **Proof Obligations** are a changed test file, no changed implementation file and passing tests; a comments-only **Task**'s are implementation changes that touch only comments since its **Review Basis** and passing tests; a refactor **Task**'s are a **Green Baseline**, a changed implementation file and passing tests. None owes a red-then-green order; the scope ends when its attempts settle. A pending full reopening can be re-scoped to comments only or to a refactor (`rescope-reopening`).
 _Avoid_: test-only mode, needs flag, light reopen
 
 ### Requirements and contracts

@@ -107,6 +107,13 @@ function greensBeforeWrite(epoch: EpochReading, testFiles: readonly string[]): R
   });
 }
 
+/** The stage of the order an epoch's first implementation write and its first bound green before it put it at. */
+function progressOf(write: string | null, green: RunRef | undefined): GreenBaselineProgress {
+  if (write === null) return green === undefined ? Object.freeze({ kind: "green-owed" }) : Object.freeze({ kind: "implementation-open", green });
+  if (green === undefined) return Object.freeze({ kind: "order-broken", implementationWrite: write });
+  return Object.freeze({ kind: "shown", green, implementationWrite: write });
+}
+
 /**
  * Where one epoch stands on the green-first order at its latest fact: the
  * one fold the stop verdict (`judgeGreenBaseline`) reads.
@@ -119,13 +126,7 @@ export function readGreenBaseline(
 ): GreenBaselineReading {
   const epoch = readImplementationEpoch(events, classificationOf(files), repositoryRoot, policy);
   const greens = greensBeforeWrite(epoch, files.testFiles);
-  const write = epoch.firstImplementationWrite;
-  const green = greens.bound?.ref;
-  const progress: GreenBaselineProgress = write === null
-    ? (green === undefined ? Object.freeze({ kind: "green-owed" }) : Object.freeze({ kind: "implementation-open", green }))
-    : (green === undefined
-      ? Object.freeze({ kind: "order-broken", implementationWrite: write.path })
-      : Object.freeze({ kind: "shown", green, implementationWrite: write.path }));
+  const progress = progressOf(epoch.firstImplementationWrite?.path ?? null, greens.bound?.ref);
   return Object.freeze({ progress, holdsUntrustedRun: epoch.holdsUntrustedRun || greens.unbound });
 }
 

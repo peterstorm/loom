@@ -31,14 +31,12 @@ import {
 import {
   deriveProofObligations,
   evaluateProofObligations,
-  evaluateTaskProof,
   isTestsOnlyProof,
   NO_CONTRACT_TASK_OBSERVATION,
   parseTaskProof,
   redThenGreenScope,
   TRUSTED_LEDGER_ONLY_POLICY,
   type ProofObligation,
-  type SatisfiedTaskProof,
   type TaskProof,
 } from "../../src/core/proof-obligations";
 import type { TestFileResult } from "../../src/core/red-then-green-types";
@@ -55,20 +53,13 @@ import { renderWaveDigest } from "../../src/core/retro-status";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import {
   parseTaskReopeningArgs,
-  reopenImplementedTasks,
-  type TaskReopening,
   type TaskReopeningRefusal,
   type TaskReopeningRequest,
 } from "../../src/core/task-reopening";
 import { parseTaskRescopeArgs, rescopeTask } from "../../src/core/task-rescope";
 import { returnToRevalidation } from "../../src/core/task-revalidation";
 import { registerTaskExecutionBaseline } from "../../src/core/validate-task-execution";
-import {
-  parseVerificationPolicy,
-  REQUIRED_VERIFICATION_POLICY,
-  type StoredVerificationPolicy,
-} from "../../src/core/verification-policy";
-import { newWaveGate } from "../../src/core/wave-gate-model";
+import { REQUIRED_VERIFICATION_POLICY, type StoredVerificationPolicy } from "../../src/core/verification-policy";
 import { reconcileTaskFromStoredEvidence } from "../../src/handlers/helpers/reconcile-implementation-proof";
 import { observeTaskLocalCompletion, REAL_TASK_LOCAL_PORTS } from "../../src/handlers/helpers/task-local-completion";
 import { parseStoredTask, parseTaskGraph } from "../../src/state-file-wire";
@@ -84,79 +75,33 @@ import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { value } from "../fixtures/parse-result";
 import {
-  distillTaskFixture,
-  fileOf,
-  protectedGraphFixture,
-  satisfiedProof,
-  shownRedThenGreen,
-  trustedPassEvidence,
-} from "../fixtures/task-lifecycle";
+  byId,
+  expectScopedRoundTrip,
+  FILES,
+  IMPL,
+  implemented,
+  NEW_TESTS_WAIVED,
+  parseWithStoredTask,
+  reopeningGraph,
+  reopeningOperations,
+  reopenRequest,
+  roundTrip,
+  satisfiedUnder,
+  stateDocument,
+  storedScopeOf,
+  TEST,
+} from "../fixtures/scoped-reopening";
+import { distillTaskFixture, fileOf, satisfiedProof } from "../fixtures/task-lifecycle";
 
-const IMPL = "src/order.ts";
-const TEST = "src/order.test.ts";
-const FILES = [IMPL, TEST] as const;
 const REASON = "mutation-1: kill the surviving boundary mutant";
 
-const implemented = (id: string, files: readonly string[] = FILES): Task =>
-  i6PlanTask(id, 1, files, {
-    status: "implemented", proof: satisfiedProof(files, "owed-if-new-tests"), review_status: "passed", review_generation: 2,
-  });
-
-const NEW_TESTS_WAIVED: StoredVerificationPolicy = {
-  regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
-};
-/** The satisfied Proof an I6-era Task under `policy` settled with, having changed `files`. */
-function satisfiedUnder(policy: StoredVerificationPolicy, files: readonly string[]): SatisfiedTaskProof {
-  const proof = evaluateTaskProof(
-    {
-      verificationPolicy: value(parseVerificationPolicy(policy)),
-      declaredArtifacts: files,
-      declaredArtifactExpectation: "changed",
-      redThenGreen: "owed-if-new-tests",
-    },
-    trustedPassEvidence(files, { redThenGreen: shownRedThenGreen(files[0]) }),
-  );
-  if (proof.state !== "satisfied") throw new Error("fixture Proof must be satisfied");
-  return proof;
-}
 const reparsed = (proof: TaskProof) => parseTaskProof(JSON.parse(JSON.stringify(proof)));
-
-/** Wave 1 current under an I6-era manifest: implemented T1 and T2, no Wave Gate registered. */
-function graph(tasks?: readonly Task[], overrides: Record<string, unknown> = {}): TaskGraph {
-  return protectedGraphFixture({
-    spec_trace_version: 2, current_phase: "execute", phase_artifacts: {}, skipped_phases: [],
-    spec_file: null, plan_file: null, current_wave: 1, executing_tasks: [],
-    verification_manifest: i6RunnerManifest(),
-    tasks: tasks ?? [implemented("T1"), implemented("T2", ["src/pay.ts", "src/pay.test.ts"])],
-    wave_gates: { "1": { ...newWaveGate(), impl_complete: true } },
-    ...overrides,
-  });
-}
-
+const graph = reopeningGraph;
 const request = (needs?: string, taskIds: readonly string[] = ["T1"], reason = REASON): TaskReopeningRequest =>
-  value(parseTaskReopeningArgs([
-    "--wave", "1", ...taskIds.flatMap((id) => ["--task", id]), "--reason", reason, ...(needs === undefined ? [] : ["--needs", needs]),
-  ]));
+  reopenRequest(needs, taskIds, reason);
 const TESTS = request("tests");
-
-const reopened = (state: TaskGraph, req = TESTS): TaskReopening => {
-  const result = reopenImplementedTasks(state, req);
-  if (!result.ok) throw new Error(`expected a reopening, got ${result.error.kind}: ${result.error.message}`);
-  return result.value;
-};
-const committed = (state: TaskGraph, req = TESTS): TaskGraph => {
-  const outcome = reopened(state, req);
-  if (outcome.kind !== "reopened") throw new Error("expected a committed reopening");
-  return outcome.graph;
-};
-const refusal = (state: TaskGraph, req = TESTS): TaskReopeningRefusal => {
-  const result = reopenImplementedTasks(state, req);
-  if (result.ok) throw new Error(`expected a refusal, got ${result.value.kind}`);
-  return result.error;
-};
-const byId = (state: TaskGraph, id: string): Task => state.tasks.find((candidate) => candidate.id === id)!;
+const { reopened, committed, refusal } = reopeningOperations(TESTS);
 const kinds = (task: Task): readonly string[] => (task.proof?.obligations ?? []).map(({ kind }) => kind);
-const roundTrip = (state: TaskGraph) => parseTaskGraph(JSON.parse(JSON.stringify(state)));
 /** `state` with T1 replaced by a freshly implemented T1, as if its reopened lineage settled by default. */
 const reimplemented = (state: TaskGraph): TaskGraph =>
   ({ ...state, tasks: state.tasks.map((task) => task.id === "T1" ? implemented("T1") : task) });
@@ -196,7 +141,7 @@ describe("parseTaskReopeningArgs --needs", () => {
   });
 
   it.each([
-    [["--wave", "1", "--task", "T1", "--reason", "r", "--needs", "docs"], "--needs must be implementation, tests or comments, not 'docs'"],
+    [["--wave", "1", "--task", "T1", "--reason", "r", "--needs", "docs"], "--needs must be implementation, tests, comments or refactor, not 'docs'"],
     [["--wave", "1", "--task", "T1", "--reason", "r", "--needs", "tests", "--needs", "tests"], "--needs is given twice"],
     [["--wave", "1", "--task", "T1", "--reason", "r", "--needs"], "--needs needs a value"],
   ] as const)("refuses %j", (args, problem) => {
@@ -250,12 +195,8 @@ describe("reopenImplementedTasks --needs tests", () => {
 
   it("round-trips the scoped Task and its audit through the State File", () => {
     const state = committed(graph());
-    const parsed = roundTrip(state);
-    expect(parsed.ok, parsed.ok ? "" : parsed.error).toBe(true);
-    if (!parsed.ok) return;
-    expect(byId(parsed.value, "T1").reopen_scope).toEqual(SCOPE);
-    expect(byId(parsed.value, "T1").proof).toEqual(byId(state, "T1").proof);
-    expect(parsed.value.task_reopening_history).toEqual(state.task_reopening_history);
+    expect(byId(state, "T1").reopen_scope).toEqual(SCOPE);
+    expectScopedRoundTrip(state);
   });
 
   it("is idempotent for the same needs and refuses a conflicting repeat by name", () => {
@@ -415,13 +356,10 @@ describe("the tests-only Proof", () => {
 });
 
 describe("the State File proves a tests-only Task", () => {
-  const raw = (state: TaskGraph = committed(graph())): Record<string, unknown> => JSON.parse(JSON.stringify(state));
-  const editT1 = (edit: (task: Record<string, unknown>) => Record<string, unknown>, state?: TaskGraph) => {
-    const document = raw(state);
-    const tasks = document.tasks as Record<string, unknown>[];
-    return parseTaskGraph({ ...document, tasks: tasks.map((task) => task.id === "T1" ? edit(task) : task) });
-  };
-  const scopeOf = (task: Record<string, unknown>) => task.reopen_scope as Record<string, unknown>;
+  const raw = (state: TaskGraph = committed(graph())): Record<string, unknown> => stateDocument(state);
+  const editT1 = (edit: (task: Record<string, unknown>) => Record<string, unknown>, state: TaskGraph = committed(graph())) =>
+    parseWithStoredTask(state, "T1", edit);
+  const scopeOf = storedScopeOf;
   const ATTEMPT_BASELINE = [{ artifact: IMPL, snapshot: { kind: "missing" } }, { artifact: TEST, snapshot: { kind: "missing" } }];
 
   it.each<[string, (task: Record<string, unknown>) => Record<string, unknown>, string]>([

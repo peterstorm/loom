@@ -34,11 +34,11 @@ export function createdFilesRed(created: readonly string[]): string {
 
 const HEADING = "Loom I6 (red-then-green, ADR-0124)";
 
-const quoted = (file: string): string => `\`${file}\``;
-const listed = (files: readonly string[]): string => (files.length === 0 ? "none" : files.map(quoted).join(", "));
+export const quoted = (file: string): string => `\`${file}\``;
+export const listed = (files: readonly string[]): string => (files.length === 0 ? "none" : files.map(quoted).join(", "));
 
-/** How to make one trusted run, in the form the graph counts. */
-const runInstruction = (run: RedThenGreenTrustedRun): string =>
+/** How to make one trusted run, in the form the graph counts: the one spelling I6's and the green baseline's (ADR-0151) feedback share. */
+export const runInstruction = (run: RedThenGreenTrustedRun): string =>
   match(run)
     .with({ policy: { kind: "engine-run" } }, ({ command }) => `run them as this one Bash call, with nothing around it:\n\`${command}\``)
     .with({ policy: { kind: "agent-command" } }, () =>
@@ -47,7 +47,7 @@ const runInstruction = (run: RedThenGreenTrustedRun): string =>
     .exhaustive();
 
 /** Why the epoch's earlier runs did not count. */
-const uncountedRuns = (run: RedThenGreenTrustedRun): string =>
+export const uncountedRuns = (run: RedThenGreenTrustedRun): string =>
   match(run)
     .with({ policy: { kind: "engine-run" } }, () => "Your earlier test runs did not count: this TaskGraph counts only the engine test run above.")
     .with({ policy: { kind: "agent-command" } }, () =>

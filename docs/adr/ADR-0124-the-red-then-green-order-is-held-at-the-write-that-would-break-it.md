@@ -4,7 +4,9 @@
 Accepted (2026-12-03). Extends ADR-0024: its I6 judge becomes the verdict of one progress reading, which the
 in-flight feedback shares; and ADR-0027: its one minting rule also names a call's writes before the call runs. Closes
 loom#298. Amended by [ADR-0127](ADR-0127-a-test-run-is-evidence-only-for-the-bytes-it-ran-over.md): an engine run's
-red counts only when its Run Scope shows the implementation bytes before this attempt's implementation.
+red counts only when its Run Scope shows the implementation bytes before this attempt's implementation. Amended by
+[ADR-0151](ADR-0151-a-refactor-reopening-owes-a-green-baseline-not-a-red.md) (2026-12-13): the guard and notice hold the order a Task's Proof owes, a refactor reopening's
+green before its first implementation write as well as I6's red; where this record says I6, read the owed order.
 
 ## Context
 I6, the Red-Then-Green Obligation, is judged only when an implementation Agent stops. An Agent that writes its

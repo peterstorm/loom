@@ -225,8 +225,8 @@ describe("parseTaskReopeningArgs --needs comments", () => {
     expect(parseTaskReopeningArgs(args)).toMatchObject({ ok: false, error: expect.stringContaining(problem) });
   });
 
-  it("lists comments in its usage", () => {
-    expect(parseTaskReopeningArgs([])).toMatchObject({ ok: false, error: expect.stringContaining("[--needs implementation|tests|comments]") });
+  it("lists comments and refactor in its usage", () => {
+    expect(parseTaskReopeningArgs([])).toMatchObject({ ok: false, error: expect.stringContaining("[--needs implementation|tests|comments|refactor]") });
   });
 });
 
@@ -709,7 +709,7 @@ describe("the State File proves a comments-only Task", () => {
     const document = raw();
     const history = document.task_reopening_history as Record<string, unknown>[];
     expect(parseTaskGraph({ ...document, task_reopening_history: history.map((audit) => ({ ...audit, needs: "docs" })) }))
-      .toMatchObject({ ok: false, error: expect.stringContaining('needs must be "tests" or "comments"') });
+      .toMatchObject({ ok: false, error: expect.stringContaining('needs must be "tests", "comments" or "refactor"') });
   });
 });
 
@@ -750,7 +750,7 @@ describe("parseReopeningRescopeArgs", () => {
   it.each([
     [["--wave", "1", "--task", "T1", "--needs", "tests", "--runs-root", "r", "--reason", "x"], "--needs must be comments"],
     [["--wave", "1", "--task", "T1", "--runs-root", "r", "--reason", "x"], "--needs must be comments"],
-    [["--wave", "1", "--task", "T1", "--needs", "comments", "--reason", "x"], "--runs-root must name"],
+    [["--wave", "1", "--task", "T1", "--needs", "comments", "--reason", "x"], "name the Wave Gate runs root with --runs-root"],
     [["--wave", "1", "--needs", "comments", "--runs-root", "r", "--reason", "x"], "--task must name"],
     [["--wave", "0", "--task", "T1", "--needs", "comments", "--runs-root", "r", "--reason", "x"], "--wave must name"],
     [["--wave", "1", "--task", "T1", "--needs", "comments", "--runs-root", "r", "--reason", " "], "--reason must say"],

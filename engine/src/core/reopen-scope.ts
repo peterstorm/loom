@@ -230,11 +230,11 @@ export function classifyRefactorScope(
   const classification = classifyTaskFiles(fileList, era.testFiles, undefined, deleted);
   const implementationFiles = nonEmpty(classification.implementationFiles);
   if (implementationFiles === null) return refuse({ kind: "no-implementation-files" });
-  const testFiles = nonEmpty(classification.testFiles);
-  if (testFiles === null) return refuse({ kind: "no-test-files" });
+  const ownTests = nonEmpty(classification.testFiles);
+  if (ownTests === null) return refuse({ kind: "no-test-files" });
   return Object.freeze({
     ok: true as const,
-    value: Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles, reopening }),
+    value: Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles: ownTests, reopening }),
   });
 }
 
@@ -474,8 +474,8 @@ export function refactorDispatchAppendix(scope: RefactorScope, passProof: TestsO
     "Work in this order. Settlement proves it from your ledger, against the bytes your files held when this attempt began:",
     "1. **Green first.** Before your first write to any implementation file, make a trusted test run over your test files that " +
       "exits 0, in which each of them runs at least one testcase and none fails or fails to collect, over the implementation " +
-      "files as they are. A write to an implementation file before that green fails the attempt as " +
-      "`green-baseline-unproven:green-missing`; an attempt with no implementation write fails as " +
+      "files as they are. A write to an implementation file before that green is refused while you work (ADR-0124's guard); " +
+      "one that lands anyway fails the attempt as `green-baseline-unproven:green-missing`; an attempt with no implementation write fails as " +
       "`green-baseline-unproven:implementation-write-missing`;",
     "2. **Change.** At least one implementation file must differ from the reopening's bytes when you finish, or the attempt fails " +
       "as `implementation-not-changed`. A change you fully revert leaves no difference;",
@@ -548,9 +548,9 @@ export function parseRefactorScope(
   if (tests === null || implementations === null) {
     return fail([`${path}.testFiles and ${path}.implementationFiles must be arrays of strings`]);
   }
-  const testFiles = nonEmpty(tests);
+  const provenTests = nonEmpty(tests);
   const implementationFiles = nonEmpty(implementations);
-  if (testFiles === null || implementationFiles === null) {
+  if (provenTests === null || implementationFiles === null) {
     return fail([`${path}.testFiles and ${path}.implementationFiles must each name at least one file`]);
   }
   if (!partitionsFileList(tests, implementations, fileList, deleted)) {
@@ -560,7 +560,7 @@ export function parseRefactorScope(
   if (typeof reopening !== "number" || !Number.isSafeInteger(reopening) || reopening < 0) {
     return fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
   }
-  return ok(Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles, reopening }));
+  return ok(Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles: provenTests, reopening }));
 }
 
 /**

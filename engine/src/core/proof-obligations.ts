@@ -2324,16 +2324,26 @@ export function parseProofEvidence(raw: unknown, path = "evidence"): ProofParseR
       return artifact.ok ? ok(Object.freeze({ kind: "declared-artifact-attested", artifact: artifact.value })) : artifact;
     });
   }
-  if (raw.kind === "red-then-green") {
-    return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "red", "implementationWrite", "green"], () => {
-      const facts = parseRedThenGreenFacts(raw, path);
-      return facts.ok ? ok(Object.freeze({ kind: "red-then-green", ...facts.value })) : facts;
-    });
-  }
   if (raw.kind === "behaviour-preserved") {
     return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "basis"], () => {
       const basis = parseBehaviourPreservedBasis(raw.basis, `${path}.basis`);
       return basis.ok ? ok(Object.freeze({ kind: "behaviour-preserved", basis: basis.value })) : basis;
+    });
+  }
+  return parseLedgerJudgedEvidence(raw, path);
+}
+
+/**
+ * The evidence of an obligation judged from the attempt's ledger: I6's order,
+ * a refactor's green baseline (ADR-0151) and a passing run of the test files
+ * (ADR-0106), each the facts its judge recorded; anything else is not proof
+ * evidence.
+ */
+function parseLedgerJudgedEvidence(raw: Readonly<Record<string, unknown>>, path: string): ProofParseResult<ProofEvidence> {
+  if (raw.kind === "red-then-green") {
+    return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "red", "implementationWrite", "green"], () => {
+      const facts = parseRedThenGreenFacts(raw, path);
+      return facts.ok ? ok(Object.freeze({ kind: "red-then-green", ...facts.value })) : facts;
     });
   }
   if (raw.kind === "green-before-implementation-write") {

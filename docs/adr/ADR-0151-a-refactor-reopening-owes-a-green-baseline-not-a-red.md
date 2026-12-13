@@ -3,7 +3,9 @@
 ## Status
 Accepted (2026-12-13). Closes loom#380. Amends [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md) and
 [ADR-0149](ADR-0149-a-comments-only-reopening-owes-comment-only-implementation-changes.md): `reopen-task --needs`
-gains a fourth scope, `refactor`, and `rescope-reopening` re-scopes a pending full reopening to it.
+gains a fourth scope, `refactor`, and `rescope-reopening` re-scopes a pending full reopening to it. Amends
+[ADR-0124](ADR-0124-the-red-then-green-order-is-held-at-the-write-that-would-break-it.md): the in-flight guard and
+notice hold the order a Task owes, a refactor's green baseline as well as I6.
 
 ## Context
 Some Wave Gate advisories ask for a behaviour-preserving change to an implementation file: a type narrowing, a
@@ -55,6 +57,15 @@ comment moved into the distill Task, and T25 stuck on attempt 2. The run used an
   came before every bound green; `untrustedOnly` when a run that could not count, a green over other bytes, or a
   Pi-structured test result was seen). Proof evaluation mints `ledger-unavailable` when no judgment reached it.
   Each gap mints its own receipt kind, `proof:green-baseline-unproven:<gap>`.
+- **In flight (ADR-0124).** The order is held while the attempt runs, as I6's is. The shared feedback shell reads
+  the order the Task's Proof owes, `red-then-green-owed` or `green-baseline-owed` (`OwedOrder`), and both harnesses
+  run it unchanged: Claude Code's `guard-red-then-green` and `record-evidence`, Pi's child `tool_call` and
+  `tool_result`. `decideRefactorWrite` (`core/green-baseline-feedback.ts`) refuses exactly the call whose FileWrite
+  facts would be the epoch's first write to a scope implementation file while no bound green is recorded, naming
+  the run to make and `proof:green-baseline-unproven:green-missing`; `greenBaselineNoticeAfter` names the write that
+  broke the order where the refusal could not run (a write the guard could not judge). Both read
+  `readGreenBaseline`, the fold the verdict reads, so neither can disagree with settlement, and both fail open:
+  settlement stays the authority. The refusal says a red suite before the change means the Finding is no refactor.
 - **`helper orchestration rescope-reopening --needs refactor`.** It re-scopes the pending full reopening of a Task
   already reopened for re-implementation, under the ADR-0149 preconditions and quiescence, with no `--runs-root`.
   `reopening_rescope_history` records `needs: "refactor"`. The State File proves a refactor scope by the audit it
@@ -72,6 +83,8 @@ comment moved into the distill Task, and T25 stuck on attempt 2. The run used an
 **Positive:**
 - A behaviour-preserving advisory costs one dispatch and no cosmetic test, and a behaviour change cannot pass as a
   refactor: it either breaks the suite after the write, or needed a red suite before it.
+- An implementer that writes before its green is stopped at that write, at the cost of one test run, instead of
+  losing the attempt at settlement.
 - T25 recovers with one command and keeps its history: `rescope-reopening --wave <N> --task T25 --needs refactor
   --reason "<the advisory>"`.
 - Retro facts count refactor reopenings apart (`refactorReopenings`), a rescope counting as one.
