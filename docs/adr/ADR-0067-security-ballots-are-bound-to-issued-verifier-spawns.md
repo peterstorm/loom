@@ -41,7 +41,11 @@ apply the notes' "this one wins" precedence by hand.
   route, or launch a nested harness. The fence is defence in depth; the attestation is the
   proof. Each segment is judged in the directories it may run in, a bare assignment of an inert
   name writes nothing above the path it names, and Loom's read-only scripts read (amended
-  2026-11-15, note K). A word reading an inherited variable or `$PWD` is judged with its
+  2026-11-15, note K). A pattern inside a word (a `--flag=` value, a piece of a quoted script)
+  is matched at or inside an authority root but never reaches an ancestor of one, a redirect
+  fused to the word before it is a write, and a here-document another interpreter reads is
+  judged as that interpreter's code, never as shell (amended 2026-12-13,
+  [ADR-0147](ADR-0147-the-subagent-guard-reads-text-and-code-as-bash-does.md)). A word reading an inherited variable or `$PWD` is judged with its
   observed value, and the shell state Claude Code carries between Bash calls is protected
   (amended 2026-11-15, note L).
 - **The registry is refreshed by every writer** (notes "Registration", D). Every writing

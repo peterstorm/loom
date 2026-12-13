@@ -46,16 +46,31 @@
  * escapes are dropped (`\loom`, `l\oom`); wrappers are unwrapped (`env`,
  * `sudo`, `time`, `command`, `builtin`, `nice`, `nohup`, `timeout`, `stdbuf`,
  * `setsid`, …), `coproc` and `!` are syntax; `bash -c`, `eval`, `xargs`,
- * `find -exec`, substitutions and executed heredoc bodies run as programs of
- * their own; a shell FED a program — through a pipe, a here-string (`<<<`), an
- * input redirect, a script file argument, `source`/`.`, or an executed `./x.sh`
- * — has that program judged (a script file is read at decision time through the
- * filesystem port, bounded and regular-file-only; an unreadable one refuses
- * only a line that concerns authority; a script FILE is judged on the paths it
- * names literally); an interpreter's literal code (`python -c`, `node -e/-p`,
- * `bun -e`, `perl -e`, `ruby -e`, awk programs, and code fed through a pipe or
- * here-string) is refused when it invokes a writing helper operation or a hook
- * route, or loads an engine authority module.
+ * `find -exec`, substitutions and the heredoc bodies a shell reads run as
+ * programs of their own; a shell FED a program — through a pipe, a here-string
+ * (`<<<`), an input redirect, a script file argument, `source`/`.`, or an
+ * executed `./x.sh` — has that program judged (a script file is read at
+ * decision time through the filesystem port, bounded and regular-file-only; an
+ * unreadable one refuses only a line that concerns authority; a script FILE is
+ * judged on the paths it names literally); an interpreter's literal code
+ * (`python -c`, `node -e/-p`, `bun -e`, `perl -e`, `ruby -e`, awk programs,
+ * code fed through a pipe, a here-string or an input redirect, and a
+ * here-document the interpreter reads as its program, `python3 - <<'EOF'`) is
+ * judged as code, never as shell lines (#378, #315): refused when it invokes a
+ * writing helper operation or a hook route, or loads an engine authority
+ * module, and judged on the paths its tokens name (`codeTouches`).
+ *
+ * The shell globs a whole word, never text inside one (`PieceExpansion`,
+ * core/shell-path-pieces): a
+ * word's whole view, its fused redirect target, a part its unquoted
+ * metacharacters cut off and a `NAME=` value (globbed where the name is later
+ * read unquoted) are patterns, which may reach above an authority root. A
+ * `--flag=` value, a fused short option, a piece a quoted argument separates
+ * and a token of code are embedded text: a program may still expand it
+ * (`watch "rm -rf …"`, `glob.glob`), so a pattern there names what it matches
+ * at or inside a root, but reaches above one only through a substitution's
+ * output. A quoted whole word is judged as a pattern: its views are
+ * quote-collapsed, and a program may expand it itself (`find -path`).
  *
  * Paths are judged against the canonical run directories the registry holds
  * (each in every spelling: as registered and its realpath), and each literal
@@ -96,8 +111,11 @@
  * earlier `cd` on the line, interpreter code built at runtime (base64, string
  * concatenation), names spelled in `printf` escapes, a script whose text is
  * runtime-built and then run, a symlink to a run created on the same line with
- * a runtime-built target, and an interpreter's own script FILE (only literal
- * code is scanned). State an earlier Bash call left behind (`HOME`, `CDPATH`,
+ * a runtime-built target, an interpreter's own script FILE (only literal
+ * code is scanned), and an embedded pattern (`PieceExpansion`) that a program
+ * expands itself and that matches only an ANCESTOR of an authority root
+ * (`watch "rm -rf /tm*"`, `glob.glob("/tm*")`: one that names a root or what
+ * is inside one is refused). State an earlier Bash call left behind (`HOME`, `CDPATH`,
  * `IFS`, a `hash`, an alias or a function) reaches a later call only through
  * the shell state Claude Code carries between calls, which this guard refuses
  * every subagent write into (the hook passes it among `protectedDirectories`),
@@ -116,6 +134,7 @@ import { substitutionViews } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
 import {
   analyzeCommandHead,
+  ASSIGNMENT_WORD,
   commandNamesRebound,
   commandWords,
   hasReadOnlyHead,
@@ -146,11 +165,21 @@ import {
   type SegmentMove,
   type WrittenMove,
 } from "./shell-directory-moves";
-import { inlineProgramArg, MAX_SUBSTITUTION_DEPTH, readsProgramFromStdin, SH_FAMILY_HEADS, splitHeredocs } from "./shell-heredoc";
+import {
+  inlineProgramArg,
+  MAX_SUBSTITUTION_DEPTH,
+  readsProgramFromStdin,
+  SH_FAMILY_HEADS,
+  splitHeredocs,
+  type HeredocBody,
+  type HeredocCode,
+} from "./shell-heredoc";
+import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
   collapseVariants,
   hasRuntimePart,
   holdsGlob,
+  holdsStandInTag,
   isWildcardStandIn,
   leadingDotPolicyOf,
   segmentGlobMatches,
@@ -536,27 +565,31 @@ function globTouches(path: string, root: AuthorityRoot, reach: boolean, policy: 
   return root.entries.some((entry) => segmentGlobMatches(next, entry, policy));
 }
 
-/** The authority path one candidate word piece may reach, or null. */
-function candidateTouches(piece: string, scope: PathScope, runtime: boolean, reach: boolean): string | null {
-  if (piece === "") return null;
-  let path = piece;
+/** The authority path one candidate word piece may reach, or null: a
+ *  `globbed` piece through every directory its pattern may match, an
+ *  `embedded` one only at or inside a root (`PieceExpansion`). */
+function candidateTouches(piece: PathPiece, scope: PathScope, runtime: boolean, reach: boolean): string | null {
+  if (piece.text === "") return null;
+  let path = piece.text;
   if (path === "~" || path.startsWith("~/")) {
-    if (scope.home === null) return authorityShaped(path, scope.policy) ? piece : null;
+    if (scope.home === null) return authorityShaped(path, scope.policy) ? piece.text : null;
     path = `${scope.home}${path.slice(1)}`;
   } else if (path.startsWith("~")) {
-    return authorityShaped(path, scope.policy) ? piece : null;
+    return authorityShaped(path, scope.policy) ? piece.text : null;
   }
   const relative = !isAbsolute(path);
   const placeable = !runtime && !(relative && (scope.cwdUnresolved || scope.cwds.length === 0));
   if ((scope.mode === "typed" && !placeable) || scope.unknownRuns) {
-    if (authorityShaped(path, scope.policy)) return piece;
+    if (authorityShaped(path, scope.policy)) return piece.text;
   }
   const glob = holdsGlob(path);
   if (scope.mode === "script" && (glob || !placeable)) return null;
   // A script names `/` and system ancestors for its own reasons (a sandbox's
   // `mount -o remount,ro /`): in a script only a path AT or INSIDE an
-  // authority root counts, never one that merely contains it.
-  const reaches = reach && scope.mode === "typed";
+  // authority root counts, never one that merely contains it. An embedded
+  // pattern reaches above a root only through a stand-in (`PieceExpansion`).
+  const reachesThroughPattern = piece.expansion === "globbed" || holdsStandInTag(path);
+  const reaches = reach && scope.mode === "typed" && (!glob || reachesThroughPattern);
   for (const base of relative ? scope.cwds : ["/"]) {
     const absolute = absoluteUnder(base, path);
     // A literal path is judged in its spelling AND its canonical spelling, so
@@ -566,28 +599,11 @@ function candidateTouches(piece: string, scope: PathScope, runtime: boolean, rea
     for (const spelling of spellings) {
       for (const root of scope.roots) {
         const touches = glob ? globTouches(spelling, root, reaches, scope.policy) : literalTouches(spelling, root, reaches);
-        if (touches) return piece;
+        if (touches) return piece.text;
       }
     }
   }
   return null;
-}
-
-/** Where a path may hide inside one word view: the view itself, a
- *  `--flag=`/`VAR=`/`of=` value, a fused short option (`-o<path>`), a fused
- *  redirect target, and the pieces an inline program or quoted argument
- *  separates with quotes, parens, commas or `=`. */
-function pathPieces(view: string): readonly string[] {
-  const pieces = new Set<string>([view]);
-  const equals = view.indexOf("=");
-  if (equals !== -1) pieces.add(view.slice(equals + 1));
-  if (/^-[A-Za-z]./.test(view) && !view.startsWith("--")) pieces.add(view.slice(2));
-  const fused = splitFusedRedirect(view);
-  if (fused !== null) pieces.add(fused.rest.replace(/^(?:&>>?|[0-9]*(?:>>|>\||<>|>&|>|<))/, ""));
-  // A bare `/` left between two separators (`sed 's/a/"&"/'`) is punctuation,
-  // not the root: only a WHOLE view of `/` names it.
-  for (const piece of view.split(/[\s'"`(),;=<>|&]+/)) if (!/^\/+$/.test(piece)) pieces.add(piece);
-  return [...pieces].filter((piece) => piece !== "");
 }
 
 /** Does the word expand a parameter outside quotes, where the shell splits
@@ -606,8 +622,9 @@ function expandsUnquoted(word: string): boolean {
 
 /** The authority path a raw word may reach (any view, any piece, as written
  *  or with a bound variable's value in place of its expansion), or null, by
- *  the word's role (`WordRole`). */
-function wordTouches(word: string, scope: PathScope, role: WordRole): string | null {
+ *  the word's role (`WordRole`) and where it comes from (`WordOrigin`), which
+ *  every caller names: a token of code is never a globbed shell word. */
+function wordTouches(word: string, scope: PathScope, role: WordRole, origin: WordOrigin): string | null {
   const bound = boundSpellings(word, scope);
   // More spellings than the guard builds, or a bound value the line's `IFS`
   // may split anywhere (`IFS=:; T=x:/tmp; rm -rf $T`; a quoted read is never
@@ -617,14 +634,12 @@ function wordTouches(word: string, scope: PathScope, role: WordRole): string | n
   if (untrusted && scope.mode === "typed") return word;
   for (const spelled of untrusted ? [word] : bound) {
     const runtime = hasRuntimePart(spelled);
-    const views = wordViews(spelled);
-    if (views === null) return spelled; // unbounded expansion: fail closed
-    for (const view of views) {
-      for (const piece of pathPieces(view)) {
-        if (role === "binds" && holdsGlob(piece)) continue;
-        const touched = candidateTouches(piece, scope, runtime, role === "reaches");
-        if (touched !== null) return touched;
-      }
+    const pieces = wordPieces(spelled, origin);
+    if (pieces === null) return spelled; // unbounded expansion: fail closed
+    for (const piece of pieces) {
+      if (role === "binds" && holdsGlob(piece.text)) continue;
+      const touched = candidateTouches(piece, scope, runtime, role === "reaches");
+      if (touched !== null) return touched;
     }
   }
   return null;
@@ -792,8 +807,6 @@ const plainReference = (name: string): string => `\\$(?:\\{${name}\\}|${name}(?!
  *  `declaration` (an argument of `export`, `declare`, …: it binds and may
  *  export). */
 type Assignment = Readonly<{ name: string; value: string; form: "bare" | "prefix" | "declaration" }>;
-
-const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** Builtins whose `NAME=value` arguments are assignments, like a leading one. */
 const DECLARATION_HEADS: ReadonlySet<string> = new Set(["export", "declare", "typeset", "local", "readonly"]);
@@ -1022,11 +1035,23 @@ function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<s
   const words = segmentWords(segment).filter((word) => !judged.has(unquote(word)));
   const roles = wordRoles(words, scope.shell.inertNames);
   for (const [index, word] of words.entries()) {
-    const touched = wordTouches(word, scope, roles[index] ?? "reaches");
+    const touched = wordTouches(word, scope, roles[index] ?? "reaches", "shell-word");
     if (touched !== null) return touched;
   }
   const text = words.join(" ");
   return textNamesRoot(collapseVariants(text)?.join("\n") ?? text, scope);
+}
+
+/** The authority path a program's code may reach, or null: each of its tokens
+ *  (`codeTokens`) judged as an embedded written path (`PieceExpansion`: the
+ *  shell globs no code, but the program may) and a root written verbatim
+ *  anywhere in it. */
+function codeTouches(code: string, scope: PathScope): string | null {
+  for (const token of codeTokens(code)) {
+    const touched = wordTouches(token, scope, "reaches", "code");
+    if (touched !== null) return touched;
+  }
+  return textNamesRoot(code, scope);
 }
 
 /** One redirect of a segment: the text fused before its operator (an fd
@@ -1063,10 +1088,12 @@ function redirectOperands(segment: string): readonly RedirectOperand[] {
 const OUTPUT_OPERATORS: ReadonlySet<string> = new Set(["&>>", "&>", ">>", ">|", "<>", ">&", ">"]);
 
 /** Output-redirect target words of one segment (`>`, `>>`, `>|`, `&>`, `<>`,
- *  `n>`, `>&file`), fused or separate. fd duplications write no file. */
+ *  `n>`, `>&file`), fused or separate. Whatever is fused before the operator —
+ *  an fd number, `{name}`, or a word of its own (`echo hi>f` is `echo hi`
+ *  writing `f`) — the operand is written. fd duplications write no file. */
 const redirectTargets = (segment: string): readonly string[] =>
-  redirectOperands(segment).flatMap(({ fd, operator, operand }) =>
-    /^(?:[0-9]*|&)$/.test(fd) && OUTPUT_OPERATORS.has(operator) && operand !== undefined &&
+  redirectOperands(segment).flatMap(({ operator, operand }) =>
+    OUTPUT_OPERATORS.has(operator) && operand !== undefined &&
     !(operator === ">&" && /^(?:[0-9]+|-)$/.test(operand)) // fd dup
       ? [operand]
       : []);
@@ -1365,6 +1392,9 @@ type FedProgram =
   | Readonly<{ kind: "code"; text: string; source: string; from: "file" | "literal" }>
   | Readonly<{ kind: "unreadable"; path: string; reason: string }>;
 
+/** Code of another interpreter a segment runs: fed to it, or a here-document it reads. */
+type InterpreterCode = Extract<FedProgram, { kind: "code" }>;
+
 /** Where the shell will look for a script word: each directory the line may
  *  run in for a relative word, `~` against home; null when it cannot know. */
 function scriptLocations(word: string, scope: PathScope): readonly string[] | null {
@@ -1630,9 +1660,13 @@ type ParsedLine =
       kind: "parsed";
       /** The line as written. */
       text: string;
-      /** Executed heredoc bodies, then substitution bodies. Inert heredoc
-       *  bodies are data and drop out. */
+      /** Heredoc bodies a shell executes, the substitutions in every other
+       *  heredoc body the shell expands, then the line's own substitution
+       *  bodies. A quoted data body drops out. */
       nested: readonly ParsedLine[];
+      /** Heredoc bodies another interpreter reads as its program
+       *  (`python3 - <<'EOF'`): code, judged as code, never as shell lines. */
+      code: readonly HeredocCode[];
       /** An unclosed span: the line cannot be parsed in full. */
       unparseable: boolean;
       /** The line with heredoc bodies stripped but substitutions NOT
@@ -1647,6 +1681,8 @@ type ParsedLine =
 
 /** A line that parsed. */
 type ParsedText = Extract<ParsedLine, { kind: "parsed" }>;
+
+const isHeredocCode = (body: HeredocBody): body is HeredocCode => body.kind === "code";
 
 /** Parses one line of a command's tree at its nesting depth: a text cut from
  *  the command line (a body, an executed or fed program) is guard text too. */
@@ -1685,7 +1721,11 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
   return {
     kind: "parsed",
     text,
-    nested: [...heredocs.bodies, ...views.bodies].map(deeper),
+    nested: [
+      ...heredocs.bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)),
+      ...views.bodies,
+    ].map(deeper),
+    code: heredocs.bodies.filter(isHeredocCode),
     unparseable: heredocs.unparseable || views.unclosed,
     unflattened: heredocs.stripped,
     chains: viewedPipeChains(views).map((viewed) => {
@@ -1726,6 +1766,10 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
   for (const body of line.nested) {
     const judged = judgeLine(body, context, everywhere);
+    if (judged !== null) return judged;
+  }
+  for (const body of line.code) {
+    const judged = judgeCode(heredocProgram(body), body.reader, context, everywhere);
     if (judged !== null) return judged;
   }
 
@@ -1774,16 +1818,29 @@ function judgeFedPrograms(
       .returnType<Judged>()
       .with({ kind: "shell" }, ({ text, from }) =>
         judgeLine(line.fed(text), context, from === "file" ? { ...scope, mode: "script" } : scope))
-      .with({ kind: "code" }, ({ text, source }) => {
-        const reason = codeAuthorityReason(text, context);
-        return reason === null ? null : { rule: "interpreter-authority-code", segment, reason: `${source}: ${reason}` };
-      })
+      .with({ kind: "code" }, (code) => judgeCode(code, segment, context, scope))
       .with({ kind: "unreadable" }, ({ path, reason }) =>
         lineMayConcernAuthority(line.text, scope) ? { rule: "unreadable-script", segment, path, reason } : null)
       .exhaustive();
     if (judged !== null) return judged;
   }
   return null;
+}
+
+/** A here-document another interpreter reads, as the code it runs: each live
+ *  substitution its output (`program`), as `python3 -c "$(cmd)"` is read. */
+const heredocProgram = ({ program, interpreter }: HeredocCode): InterpreterCode =>
+  ({ kind: "code", text: program, source: `the here-document ${interpreter} reads`, from: "literal" });
+
+/** Judge interpreter code `segment` runs: by its literal authority content
+ *  (`codeAuthorityReason`), then by the paths it names (`codeTouches`) — a
+ *  script FILE's, as a script names them. Code is never read-only: an
+ *  interpreter may write whatever path its code names. */
+function judgeCode({ text, source, from }: InterpreterCode, segment: string, context: LiteralContext, scope: PathScope): Judged {
+  const reason = codeAuthorityReason(text, context);
+  if (reason !== null) return { rule: "interpreter-authority-code", segment, reason: `${source}: ${reason}` };
+  const path = codeTouches(text, from === "file" ? { ...scope, mode: "script" } : scope);
+  return path === null ? null : { rule: "authority-path-write", segment, path };
 }
 
 /** A segment's command as the shell runs it: its literal head (for `cd` and
@@ -1825,7 +1882,7 @@ function judgeSegment(
   }
 
   const redirectTouch = redirectTargets(segment)
-    .map((target) => wordTouches(target, scope, "reaches"))
+    .map((target) => wordTouches(target, scope, "reaches", "shell-word"))
     .find((touched) => touched !== null) ?? null;
   // A typed line that may rebind a command name (`hash -p /bin/rm cat`, an
   // alias, a function, `PATH`, a loader variable) may run anything under a
@@ -2054,6 +2111,13 @@ function verifyInvocationOf(segment: string, invocation: HelperInvocation | null
 const asFed = (found: readonly FoundVerifyInvocation[], source: string): readonly FoundVerifyInvocation[] =>
   found.map((invocation) => ({ kind: "unresolved", segment: invocation.segment, reason: `the invocation is fed to the shell from ${source} at runtime` }));
 
+/** Interpreter code that may run `security-audit verify`: unresolved, since
+ *  the gate cannot read the arguments code builds. */
+const codeVerifyInvocations = ({ text, source }: InterpreterCode, segment: string): readonly FoundVerifyInvocation[] =>
+  /security-audit/.test(text) && /verify/.test(text)
+    ? [{ kind: "unresolved", segment, reason: `${source} may import a verification run` }]
+    : [];
+
 /** Fold one parsed line (parseLine — the same structure `judgeLine` folds):
  *  executed heredoc and substitution bodies, every pipe-chain segment, the
  *  programs a segment executes (`bash -c`, `eval`, `xargs`, `find -exec`) and
@@ -2072,8 +2136,10 @@ function collectVerifyInvocations(
 
 function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine, context: LiteralContext): readonly FoundVerifyInvocation[] {
   const { text: command } = line;
-  const found: FoundVerifyInvocation[] = line.nested
-    .flatMap((body) => collectVerifyInvocations(body, context, everywhere));
+  const found: FoundVerifyInvocation[] = [
+    ...line.nested.flatMap((body) => collectVerifyInvocations(body, context, everywhere)),
+    ...line.code.flatMap((body) => codeVerifyInvocations(heredocProgram(body), body.reader)),
+  ];
   if (line.unparseable && /security-audit/.test(command)) {
     found.push({ kind: "unresolved", segment: command, reason: "the command cannot be parsed" });
   }
@@ -2085,9 +2151,7 @@ function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine
           .returnType<readonly FoundVerifyInvocation[]>()
           .with({ kind: "shell" }, ({ text, source }) =>
             asFed(collectVerifyInvocations(line.fed(text), context, scope), source))
-          .with({ kind: "code" }, ({ text, source }) => /security-audit/.test(text) && /verify/.test(text)
-            ? [{ kind: "unresolved", segment, reason: `${source} may import a verification run` }]
-            : [])
+          .with({ kind: "code" }, (code) => codeVerifyInvocations(code, segment))
           .with({ kind: "unreadable" }, ({ path }) => /security-audit/.test(command)
             ? [{ kind: "unresolved", segment, reason: `the script ${path} cannot be read to check what it imports` }]
             : [])

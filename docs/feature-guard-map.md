@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 720 src files / ~195.4k lines TS; `engine/tests/` holds 1115 TS files / ~305.6k lines (fixtures and helpers included), of which 964 test files are executed (940 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 721 src files / ~195.7k lines TS; `engine/tests/` holds 1119 TS files / ~306.2k lines (fixtures and helpers included), of which 968 test files are executed (944 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 175 docs incl. **146 ADRs** (index test-enforced) | — |
+| `docs/` | 176 docs incl. **147 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -367,6 +367,7 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory | guards missing brace/class/parameter spellings of a path |
+| `shell-path-pieces.ts` | where a path may hide in a word or a token of code, and whether the shell globs it there (`PieceExpansion`: a whole word is `globbed`, text inside one or code is `embedded`) | a Javadoc `/**` inside a quoted script read as a glob reaching `/tmp` (#378) |
 | `shell-write-targets.ts` | the ledger-side reader: redirect targets (`redirectTargetsOf`: by kind, valued by the normalizer), `tee`, `mv`/`git mv`/`cp` destinations (device streams never targets) | evidence missing writes the guard would see |
 
 `tests/core/guard-state-file-walkers.test.ts` pins the walker contracts so any future
@@ -380,6 +381,14 @@ graph — see §8.
 orchestration authority: only read-only helper operations (the split **derived** from
 each helper's operation table `subagent` trait, never a hand-copied list), read-only
 harness entrypoints, `.git` mutations restricted through `read-only-git.ts`.
+It reads text inside a word as bash does (ADR-0147). Each path piece carries its
+`PieceExpansion` (`shell-path-pieces.ts`). A `globbed` piece is a whole word, a fused redirect target, a `NAME=`
+value, or a part an unquoted metacharacter cuts off, and it reaches every directory it may
+match. An `embedded` piece is a `--flag=` value, a piece of a quoted script or a code token.
+It matches at or inside an authority root but never reaches an ancestor of one. A redirect
+fused to the word before it is a write. A here-document is classified by what reads it
+(`HeredocBody` in `shell-heredoc.ts`): shell text, an interpreter's code (its `program`
+judged by `judgeCode`, never as shell lines), or data.
 Explicitly **defence in depth**: a ballot's authority rests on the capture-attestation
 data path, not on this fence (see §8.5).
 
@@ -1222,8 +1231,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **964 executed test files / ~305.6k lines** — 940 under `engine/tests/` (1115 TS files there
-  including fixtures and helpers; core 388 test files, handlers 214, pi 58,
+- **968 executed test files / ~306.2k lines** — 944 under `engine/tests/` (1119 TS files there
+  including fixtures and helpers; core 392 test files, handlers 214, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1232,7 +1241,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (146 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (147 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1646,7 +1655,7 @@ verify-slice.ts — which part of `npm run verify` one invocation runs ·
 wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
-shell-* (9 modules) — the shared bash grammar (see §4.4) ·
+shell-* (13 modules) — the shared bash grammar (see §4.4) ·
 owner-verification/* (21 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), mutation plan, outcome, verdict, integrity ·
 acceptance-contract/* (13 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks ·
 orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions
