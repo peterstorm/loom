@@ -779,15 +779,18 @@ describe("the implementation brief states I6 up front and names the repair on re
     expect(guardDecision(command)).toBe("allow");
   });
 
-  it("#118: the restore command passes the state-file guard for any repository root, and the old substitution form does not", () => {
+  it("#118: the restore command passes the state-file guard for any repository root, and the old substitution form is judged as a variable", () => {
     for (const root of [ROOT, "/home/dev/my repo", "/srv/project's work"]) {
       expect(guardDecision(baselineRestoreCommand("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL], root))).toBe("allow");
     }
-    // The pilot's form: an opaque `$(…)` the guard must assume could name guarded
-    // state, so the restore's writers run where the guard cannot place them.
+    // The pilot's form moves to an opaque `$(…)`, which names nothing guarded, as
+    // `"$X"` names nothing (ADR-0148). On a line that names guarded state, the
+    // restore's writers run where the guard cannot place them, and it blocks.
     const restore = baselineRestoreCommand("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL], ROOT);
-    const pilot = `(cd "$(git rev-parse --show-toplevel)"${restore.slice(restore.indexOf(" && "))}`;
-    expect(guardDecision(pilot)).toBe("block");
+    const tail = restore.slice(restore.indexOf(" && "));
+    const pilot = `(cd "$(git rev-parse --show-toplevel)"${tail}`;
+    expect(guardDecision(pilot)).toBe(guardDecision(`(cd "$X"${tail}`));
+    expect(guardDecision(`${pilot}; cat .claude/state/f`)).toBe("block");
     // Without a writer the move writes nothing: a subshell's `cd` is admitted like a group's (ADR-0120).
     const probe = `cd "$(git rev-parse --show-toplevel)" && git rev-parse --verify --quiet ${"d".repeat(40)}^0`;
     expect(guardDecision(`(${probe})`)).toBe("allow");

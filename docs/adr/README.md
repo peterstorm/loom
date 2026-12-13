@@ -159,4 +159,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) | A removal travels with the files that reference it | Accepted (2026-12-10) | closes loom#365; amends ADR-0133, ADR-0134; amended by ADR-0145 |
 | [ADR-0144](ADR-0144-a-task-that-declares-only-test-files-owes-the-tests-only-proof.md) | A Task that declares only test files owes the tests-only Proof | Accepted (2026-12-10) | — |
 | [ADR-0145](ADR-0145-a-dependency-that-already-ran-answers-no-removal.md) | A dependency that already ran answers no removal | Accepted (2026-12-10) | closes loom#373; amends ADR-0143 |
-| [ADR-0148](ADR-0148-the-state-guard-cuts-a-glob-at-a-metacharacter.md) | The state guard cuts a glob at a metacharacter | Accepted (2026-12-13) | — |
+| [ADR-0148](ADR-0148-the-state-guard-cuts-a-glob-at-a-metacharacter.md) | The state guard cuts a glob at a metacharacter, and substitution output alone names nothing | Accepted (2026-12-13) | — |

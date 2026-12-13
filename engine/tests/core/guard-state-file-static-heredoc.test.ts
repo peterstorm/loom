@@ -83,17 +83,29 @@ describe("guard decision for heredoc substitutions", () => {
     expect(decision(command)).toBe("allow");
   });
 
+  // Every other shape keeps the opaque wildcard, which blocks wherever its
+  // output could complete guarded text.
   it.each([
     ["output completing a guarded literal before it", `rm -rf .claude/stat"$(cat <<'E'\ne\nE\n)"`],
     ["output completing a guarded literal after it", `rm -rf "$(cat <<'E'\n.claude\nE\n)"/state`],
     ["an unquoted substitution (split and globbed)", `rm -rf $(cat <<'E'\n.claude/state\nE\n)`],
-    ["an unquoted delimiter (expanding body)", `foo --body "$(cat <<EOF\nhello\nEOF\n)"`],
-    ["a cat of a file (unknowable output)", `foo --body "$(cat notes.md)"`],
+    ["an unquoted delimiter (expanding body)", `rm -rf "$(cat <<EOF\n.claude\nEOF\n)"/state`],
+    ["a cat of a file (unknowable output)", `rm -rf "$(cat notes.md)"/state`],
     ["a heredoc fed to a shell", `foo "$(sh <<'E'\nrm .claude/state/active_task_graph.json\nE\n)"`],
     ["a pipe to a shell on the opener", `foo "$(cat <<'E' | sh\nrm .claude/state/x\nE\n)"`],
-    ["commands after the terminator", `foo "$(cat <<'E'\nhi\nE\necho x\n)"`],
+    ["commands after the terminator", `rm -rf "$(cat <<'E'\n.claude\nE\necho x\n)"/state`],
   ])("still blocks %s", (_label, command) => {
     expect(decision(command)).toBe("block");
+  });
+
+  // An opaque output standing as a whole word carries no literal text, so it
+  // names nothing guarded, as `"$X"` names nothing (ADR-0148).
+  it.each([
+    ["an unquoted delimiter (expanding body)", `foo --body "$(cat <<EOF\nhello\nEOF\n)"`],
+    ["a cat of a file (unknowable output)", `foo --body "$(cat notes.md)"`],
+    ["commands after the terminator", `foo "$(cat <<'E'\nhi\nE\necho x\n)"`],
+  ])("allows a whole-word opaque output from %s", (_label, command) => {
+    expect(decision(command)).toBe("allow");
   });
 });
 

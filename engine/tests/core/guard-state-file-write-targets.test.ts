@@ -378,8 +378,8 @@ describe("an engine helper's quoted literal glob argument (ADR-0142)", () => {
 
   it.each([
     ["unquoted globs: bash expands them before the helper runs", `${RESCOPE} ${removals("")} --reason "r"`],
-    ["a command substitution", `${RESCOPE} --remove-file "$(sed -n 1p file)" --reason "r"`],
-    ["a command substitution beside quoted globs", `${RESCOPE} ${removals("'")} --remove-file "$(sed -n 1p file)" --reason "r"`],
+    ["a command substitution completing guarded text", `${RESCOPE} --remove-file "$(sed -n 1p file)"/state --reason "r"`],
+    ["a command substitution beside quoted globs", `${RESCOPE} ${removals("'")} --remove-file .claude/"$(sed -n 1p file)" --reason "r"`],
     ["a double-quoted glob holding an expansion", `${RESCOPE} --remove-file "$X/.claude/stat*" --reason "r"`],
     ["a redirect into guarded state", `${RESCOPE} ${removals("'")} --reason r > ${GUARDED}`],
     ["a literal guarded path argument", `${RESCOPE} --remove-file '.claude/state/active_task_graph.json' --reason r`],
@@ -488,15 +488,62 @@ describe("a glob glued to a metacharacter is still a glob over guarded state", (
 });
 
 /**
- * ADR-0148: a part that is only a substitution's output is not cut loose. As a
- * spaced word the opaque output puts the line in scope (it may be `.loom`);
- * glued to a metacharacter it does not. Pinned so the open precision question
- * about the opaque tag is decided deliberately, never by drift.
+ * ADR-0148: a word that is only a substitution's output carries no literal
+ * text, so it names nothing guarded, as `$X` names nothing. Matched like `*`,
+ * it put every such line in scope, because it matches the one-segment guarded
+ * `.loom`. A substitution still reaches guarded state through the literal text
+ * its output completes and through the text its body spells.
  */
-describe("KNOWN GAP: a substitution's output glued to a metacharacter", () => {
-  it("is out of scope where its spaced spelling is in scope", () => {
-    expect(guardDecision("rm -rf $(cat f);")).toBe("allow");
-    expect(guardDecision("rm -rf $(cat f) ;")).toBe("block");
-    expect(guardDecision("for f in $(git diff --name-only); do npx prettier --write $f; done")).toBe("allow");
+describe("a substitution's output standing alone names nothing", () => {
+  it.each([
+    ["kill by a looked-up pid", "kill $(pgrep x)"],
+    ["cd to the repository root", "cd $(git rev-parse --show-toplevel) && npm test"],
+    ["a loop over changed files", "for f in $(git diff --name-only); do npx prettier --write $f; done"],
+    ["the same loop glued to its semicolon", "for f in $(git diff --name-only);do npx prettier --write $f;done"],
+    ["an unknowable rm target", "rm -rf $(cat f)"],
+    ["the same target glued to a metacharacter", "rm -rf $(cat f);"],
+    ["a backtick", "rm -rf `cat f`"],
+    ["a path of outputs only", "rm -rf ./$(cat f)/$(cat g)"],
+    ["an output as a parameter default", "rm -rf ${Z:-$(cat f)}"],
+  ])("allows: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("allow");
+  });
+
+  it.each([
+    ["output completing a guarded name", "rm -rf .claude/stat$(printf e)"],
+    ["output completing a guarded name, glued", "rm -rf .claude/stat$(printf e);"],
+    ["output before a guarded segment", "rm -rf $(cat f)/state"],
+    ["output before a guarded segment, in a subshell", "(rm -rf $(cat f)/state)"],
+    ["a body that spells a guarded dir", "rm -rf $(echo .loom)"],
+    ["a body that writes guarded state", "x=$(rm -rf .claude/state)"],
+  ])("blocks: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+
+  it("property: a word of substitution output gets the verdict of the same word spelled with variables", () => {
+    const wrapped = fc.constantFrom(
+      (word: string) => `rm -rf ${word}`,
+      (word: string) => `(rm -rf ${word})`,
+      (word: string) => `rm -rf ${word};`,
+      (word: string) => `{ rm -rf ${word};}`,
+      (word: string) => `rm -rf ${word}|cat`,
+      (word: string) => `touch ${word}&`,
+      (word: string) => `kill ${word}`,
+      (word: string) => `echo x > ${word}`,
+      (word: string) => `cd ${word} && npm test`,
+      (word: string) => `for f in ${word}; do npx prettier --write $f; done`,
+    );
+    const spelled = fc.constantFrom(
+      ["$(cat f)", "$X"],
+      ["`cat f`", "$X"],
+      ['"$(cat f)"', '"$X"'],
+      ["$(cat f)/$(cat g)", "$X/$Y"],
+      ["./$(cat f)", "./$X"],
+      ["$(cat f)$(cat g)", "$X$Y"],
+      ["${Z:-$(cat f)}", "$X"],
+    );
+    fc.assert(fc.property(wrapped, spelled, (wrap, [output, variable]) => {
+      expect(guardDecision(wrap(output)), wrap(output)).toBe(guardDecision(wrap(variable)));
+    }));
   });
 });

@@ -264,13 +264,32 @@ export function segmentGlobMatches(glob: string, literal: string, policy: Leadin
   try { return new RegExp(re).test(literal); } catch { return true; }
 }
 
+/** A run of the metacharacters that end a bash word where they stand unquoted. */
+const WORD_ENDING_METACHARACTERS = /[;&|()<>]+/;
+
+/** Is this path segment nothing but substitution outputs that stand in like `*`,
+ *  and the word-ending metacharacters a glued spelling leaves in the uncut
+ *  token (`$(cat f)/$(cat g))`)? Neither is text a guarded name holds. */
+const onlySubstitutionOutput = (segment: string): boolean =>
+  [...segment].every((unit) => tagMeaningAt(unit)?.standsIn === true || WORD_ENDING_METACHARACTERS.test(unit));
+
 /** Could this token — an unquoted glob (star/question/`[…]`) — expand to a
  *  path that reaches AT or INTO one of the given guarded dirs? True when the
  *  dir's segments are a leading fnmatch of the token's, so a globbed state-dir
  *  prefix or a `rm /tmp/<star>` both enter scope even though no literal
  *  survives collapse. `.` segments are dropped first — `./.l*` names exactly
  *  what `.l*` names, so a leading `./` cannot shift the alignment past the
- *  guarded dir. */
+ *  guarded dir.
+ *
+ *  A token whose every segment is only substitution output (`$(cat f)`,
+ *  `./$(a)/$(b)`) names nothing: it carries no literal text, so it could name
+ *  any path at all. Matched like `*`, it would put every line that uses a
+ *  substitution's output as a word in scope (`kill $(pgrep x)`, every
+ *  `for f in $(…); do` loop), because it matches each one-segment guarded
+ *  directory (`.loom`). A substitution's output reaches guarded state through
+ *  the literal text it completes (`.claude/stat$(printf e)`) or through the
+ *  text its body spells (`$(echo .loom)`, the substitutions-literal view), and
+ *  both are still read (ADR-0148). */
 function tokenGlobHitsGuardedDir(
   token: string,
   dirs: readonly (readonly string[])[],
@@ -278,6 +297,7 @@ function tokenGlobHitsGuardedDir(
 ): boolean {
   if (!holdsGlob(token)) return false;
   const tok = token.split("/").filter((s) => s !== "" && s !== ".");
+  if (tok.every(onlySubstitutionOutput)) return false;
   return dirs.some(
     (dir) => tok.length >= dir.length && dir.every((seg, k) => segmentGlobMatches(tok[k], seg, policy)),
   );
@@ -441,9 +461,6 @@ function foldDotSegments(view: string): string {
   }
 }
 
-/** A run of the metacharacters that end a bash word where they stand unquoted. */
-const WORD_ENDING_METACHARACTERS = /[;&|()<>]+/;
-
 /**
  * The glob tokens of a matching view: each whitespace-cut token, and beside it
  * each part a word-ending metacharacter cuts from it. bash ends a word at an
@@ -453,22 +470,13 @@ const WORD_ENDING_METACHARACTERS = /[;&|()<>]+/;
  * it cannot tell a quoted metacharacter from an unquoted one: the parts are
  * tested beside the uncut token, never instead of it, and a quoted pattern a
  * program expands itself (`find -path '/tmp/[!;]laude-subagents'`) keeps its
- * reading. Additive, like every base view of referencesPattern.
- *
- * A part that is only a substitution's output (`$(cat f);`) is not cut loose:
- * standing alone, an opaque output matches every one-segment guarded
- * directory (`.loom`), so cutting it would put every `for x in $(…); do`
- * loop in scope. That is a precision decision of its own, and this cut does
- * not make it (ADR-0148).
+ * reading. Additive, like every base view of referencesPattern (ADR-0148).
  */
 const globTokens = (view: string): readonly string[] =>
   view.split(/\s+/).flatMap((token) => {
     const parts = token.split(WORD_ENDING_METACHARACTERS);
-    return parts.length > 1 ? [token, ...parts.filter((part) => !onlySubstitutionOutput(part))] : [token];
+    return parts.length > 1 ? [token, ...parts] : [token];
   });
-
-/** Is this text nothing but substitution outputs that stand in like `*` (the empty part included)? */
-const onlySubstitutionOutput = (part: string): boolean => [...part].every((unit) => tagMeaningAt(unit)?.standsIn === true);
 
 /**
  * Does the text reference a guarded path under EVERY bash word-expansion that
