@@ -1,4 +1,4 @@
-import { reopenScopeKind } from "../../core/reopen-scope";
+import { reopenScopeKind, type ReopenScopeKind } from "../../core/reopen-scope";
 import { readFileSync } from "node:fs";
 import {
   storedNewTestEvidence,
@@ -304,9 +304,16 @@ export type AttemptOnlySettlement =
   | "refactor-reopening"
   | "test-files-pass";
 
+/** The settlement each reopen scope kind is judged by: spelled out, so a new kind fails to compile until it is named here. */
+const SCOPED_REOPENING_SETTLEMENT: Readonly<Record<ReopenScopeKind, AttemptOnlySettlement>> = Object.freeze({
+  "tests-only": "tests-only-reopening",
+  "comments-only": "comments-only-reopening",
+  refactor: "refactor-reopening",
+});
+
 export function attemptOnlySettlement(task: Task): AttemptOnlySettlement | null {
   if (taskRolePolicy(task).proofSettlement === "attempt-only") return "distill-task";
-  if (task.reopen_scope !== undefined) return `${reopenScopeKind(task.reopen_scope)}-reopening`;
+  if (task.reopen_scope !== undefined) return SCOPED_REOPENING_SETTLEMENT[reopenScopeKind(task.reopen_scope)];
   return owedTestFilesPass(task.proof.obligations) === null ? null : "test-files-pass";
 }
 

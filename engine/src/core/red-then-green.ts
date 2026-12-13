@@ -146,7 +146,9 @@ const isRed = (run: QualifyingRun, createsImplementationFile: boolean): boolean 
  * A full green: exit 0, and every Task test file executed, passed and
  * collected (FR-006). "Executed" means ran: a file whose testcases were all
  * skipped (or pending, todo, disabled) declares tests but runs none, so it
- * cannot stand in for the green the red demanded.
+ * cannot stand in for a green. It is the one rule for both greens it serves:
+ * I6's green after the first implementation write, and a refactor's green
+ * baseline before it (`green-baseline.ts`, ADR-0151).
  */
 export const isGreenRun = (run: QualifyingRun, testFiles: readonly string[]): boolean =>
   run.exit === 0 && testFiles.every((file) => {

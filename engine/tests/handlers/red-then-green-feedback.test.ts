@@ -17,7 +17,7 @@ import {
   claudeCallerRedThenGreenAttempt,
   claudeRedThenGreenAttempt,
   guardRedThenGreenCall,
-  observeRedThenGreenContext,
+  observeOwedOrder,
   redThenGreenStandDown,
   watchRedThenGreenCall,
   type ClaudeAttemptPorts,
@@ -130,9 +130,9 @@ describe("guardRedThenGreenCall: pending writes, then the attempt, then the deci
   });
 });
 
-describe("observeRedThenGreenContext", () => {
+describe("observeOwedOrder", () => {
   it("classifies the Task as settlement does, holding the run its graph's policy counts", () => {
-    expect(observeRedThenGreenContext(ATTEMPT, ports([], ENGINE_RUN))).toMatchObject({
+    expect(observeOwedOrder(ATTEMPT, ports([], ENGINE_RUN))).toMatchObject({
       kind: "red-then-green-owed",
       context: {
         classification: { testFiles: [TEST_A, TEST_B] },
@@ -140,7 +140,7 @@ describe("observeRedThenGreenContext", () => {
         trustedRun: { policy: { kind: "engine-run", repositoryRoot: ROOT }, command: RUN_TESTS },
       },
     });
-    expect(observeRedThenGreenContext(ATTEMPT, ports([]))).toMatchObject({
+    expect(observeOwedOrder(ATTEMPT, ports([]))).toMatchObject({
       kind: "red-then-green-owed",
       context: { trustedRun: { policy: { kind: "agent-command" } } },
     });
@@ -283,7 +283,7 @@ describe("a refactor reopening owes its green baseline in flight (ADR-0151)", ()
     ({ attempt: T3, ports: () => ports(epoch, { loadGraph: () => refactorGraph(engineRun) }) });
 
   it("reads the scope's own files, root and the run its graph's policy counts", () => {
-    expect(observeRedThenGreenContext({ ...ATTEMPT, taskId: "T3" }, ports([], { loadGraph: () => refactorGraph(true) }))).toMatchObject({
+    expect(observeOwedOrder({ ...ATTEMPT, taskId: "T3" }, ports([], { loadGraph: () => refactorGraph(true) }))).toMatchObject({
       kind: "green-baseline-owed",
       context: {
         files: { testFiles: [TEST_A, TEST_B], implementationFiles: [IMPL, FIXTURE] },
@@ -333,7 +333,7 @@ describe("a refactor reopening owes its green baseline in flight (ADR-0151)", ()
   });
 });
 
-describe("observeRedThenGreenContext over Declared Deletions (loom#340, ADR-0134)", () => {
+describe("observeOwedOrder over Declared Deletions (loom#340, ADR-0134)", () => {
   const roots = declaredDeletionRoots("loom-i6-feedback-deleted-");
   /** The owed graph with T1 declaring TEST_B deleted. */
   const deletingGraph = (): TaskGraph => {
@@ -341,7 +341,7 @@ describe("observeRedThenGreenContext over Declared Deletions (loom#340, ADR-0134
     return { ...graph, tasks: graph.tasks.map((task) => task.id === "T1" ? { ...task, deleted_files: [TEST_B] } : task) };
   };
   const observeAt = (root: string) =>
-    observeRedThenGreenContext(ATTEMPT, ports([], { loadGraph: deletingGraph, repositoryRoot: () => ({ ok: true, root }) }));
+    observeOwedOrder(ATTEMPT, ports([], { loadGraph: deletingGraph, repositoryRoot: () => ({ ok: true, root }) }));
 
   it("leaves a gone deletion out of the run it holds, as settlement does", () => {
     expect(observeAt(roots.holding([TEST_A]))).toMatchObject({

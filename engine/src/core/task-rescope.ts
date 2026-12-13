@@ -29,6 +29,7 @@
  * says which, at which revision) and commits the result.
  */
 
+import { match } from "ts-pattern";
 import { isFlagToken } from "./cli-flag-token";
 import { isProtectedVerificationPath } from "./completion-suite";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
@@ -40,7 +41,13 @@ import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, testFileTaskFiles, type TestsOnlyScope } from "./proof-obligations";
 import { parseReviewPath } from "./review-packet";
-import { classifyRefactorScope, classifyTestsOnlyScope, isCommentsOnlyScope, type RefactorScope } from "./reopen-scope";
+import {
+  classifyRefactorScope,
+  classifyTestsOnlyScope,
+  isCommentsOnlyScope,
+  type RefactorClassificationRefusal,
+  type RefactorScope,
+} from "./reopen-scope";
 import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
@@ -337,6 +344,15 @@ function rescopedTask(
   });
 }
 
+/** Why a refactor Task's new file list cannot keep its scope, in the refusal's words: each refusal named, none read as another. */
+function refactorUnclassifiable(refusal: RefactorClassificationRefusal): string {
+  return match(refusal)
+    .with({ kind: "classification-unfrozen" }, () => "cannot be classified: the TaskGraph froze no Test-File Classification")
+    .with({ kind: "no-test-files" }, () => "would leave it no test file to run green under the frozen Test-File Classification")
+    .with({ kind: "no-implementation-files" }, () => "would leave it no implementation file to change under the frozen Test-File Classification")
+    .exhaustive();
+}
+
 /** The scope a re-scoped Task keeps: a tests-only or refactor one, re-classified over its new file list. */
 type RescopedReopenScope = TestsOnlyScope | RefactorScope;
 
@@ -360,9 +376,7 @@ function rescopedReopenScope(
     const refactor = classifyRefactorScope(files.fileList, graph.verification_manifest, task.reopen_scope.reopening, deletions);
     return refactor.ok
       ? freeze({ ok: true as const, value: refactor.value })
-      : refuse("refactor-unclassifiable", `${task.id} is reopened for a refactor, and its new file list would leave it ` +
-        `${refactor.error.kind === "no-test-files" ? "no test file to run green" : "no implementation file to change"} ` +
-        "under the frozen Test-File Classification");
+      : refuse("refactor-unclassifiable", `${task.id} is reopened for a refactor, and its new file list ${refactorUnclassifiable(refactor.error)}`);
   }
   const scope = classifyTestsOnlyScope(files.fileList, graph.verification_manifest, task.reopen_scope.reopening, deletions);
   return scope.ok

@@ -45,13 +45,17 @@ export type RefactorFiles = Readonly<{ testFiles: NonEmpty<string>; implementati
  *   true when the epoch holds a TestRun that did not qualify, a green before
  *   the write over other bytes, or the Task's test result is Pi-structured:
  *   tests ran, but none counts.
- * - `ledger-unavailable` is minted by proof evaluation, never by the judge:
- *   no judgment reached it (the stored-evidence reconcile).
  */
-export type GreenBaselineGap =
+export type JudgedGreenBaselineGap =
   | Readonly<{ kind: "implementation-write-missing" }>
-  | Readonly<{ kind: "green-missing"; untrustedOnly: boolean }>
-  | Readonly<{ kind: "ledger-unavailable" }>;
+  | Readonly<{ kind: "green-missing"; untrustedOnly: boolean }>;
+
+/**
+ * Every gap a `green-baseline-unproven` failure names: the judge's, and
+ * `ledger-unavailable`, which proof evaluation mints when no judgment reached
+ * it (the stored-evidence reconcile) and the judge never does.
+ */
+export type GreenBaselineGap = JudgedGreenBaselineGap | Readonly<{ kind: "ledger-unavailable" }>;
 
 /**
  * The verdict over one epoch. `shown` names the first qualifying green over
@@ -59,7 +63,7 @@ export type GreenBaselineGap =
  */
 export type GreenBaselineObservation =
   | Readonly<{ kind: "shown"; green: RunRef; implementationWrite: string }>
-  | Readonly<{ kind: "unproven"; gap: GreenBaselineGap }>;
+  | Readonly<{ kind: "unproven"; gap: JudgedGreenBaselineGap }>;
 
 /**
  * Where one epoch stands on the green-first order at its latest fact:
@@ -70,24 +74,24 @@ export type GreenBaselineObservation =
  * - `order-broken`: the first implementation write preceded every qualifying
  *   green. No later fact repairs the epoch.
  * - `shown`: the green, then the first implementation write.
+ *
+ * The two stages a green is still missing from carry `untrustedRunSeen`: the
+ * epoch holds a run that could not count (a TestRun that did not qualify, or
+ * a green before the write over other bytes). It is the source of a gap's
+ * `untrustedOnly` and of the refusal's note on runs that did not count.
  */
 export type GreenBaselineProgress =
-  | Readonly<{ kind: "green-owed" }>
+  | Readonly<{ kind: "green-owed"; untrustedRunSeen: boolean }>
   | Readonly<{ kind: "implementation-open"; green: RunRef }>
-  | Readonly<{ kind: "order-broken"; implementationWrite: string }>
+  | Readonly<{ kind: "order-broken"; implementationWrite: string; untrustedRunSeen: boolean }>
   | Readonly<{ kind: "shown"; green: RunRef; implementationWrite: string }>;
-
-/** One epoch's progress, and whether it holds a run that could not count (the source of a gap's `untrustedOnly`). */
-export type GreenBaselineReading = Readonly<{ progress: GreenBaselineProgress; holdsUntrustedRun: boolean }>;
 
 /** The settlement receipt failure kind a green-baseline gap mints. */
 export type GreenBaselineFailureKind = `proof:green-baseline-unproven:${GreenBaselineGap["kind"]}`;
 
-const GREEN_BASELINE_FAILURE_PREFIX = "proof:green-baseline-unproven:";
-
 /** The receipt failure kind one gap mints: each gap is its own kind, as each I6 gap is. */
 export const greenBaselineFailureKind = (gap: GreenBaselineGap): GreenBaselineFailureKind =>
-  `${GREEN_BASELINE_FAILURE_PREFIX}${gap.kind}`;
+  `proof:green-baseline-unproven:${gap.kind}`;
 
 /** The classification the shared epoch reading takes: a refactor scope deletes and creates nothing it judges. */
 const classificationOf = (files: RefactorFiles): TestFileClassification => Object.freeze({
@@ -108,9 +112,11 @@ function greensBeforeWrite(epoch: EpochReading, testFiles: readonly string[]): R
 }
 
 /** The stage of the order an epoch's first implementation write and its first bound green before it put it at. */
-function progressOf(write: string | null, green: RunRef | undefined): GreenBaselineProgress {
-  if (write === null) return green === undefined ? Object.freeze({ kind: "green-owed" }) : Object.freeze({ kind: "implementation-open", green });
-  if (green === undefined) return Object.freeze({ kind: "order-broken", implementationWrite: write });
+function progressOf(write: string | null, green: RunRef | undefined, untrustedRunSeen: boolean): GreenBaselineProgress {
+  if (write === null) {
+    return green === undefined ? Object.freeze({ kind: "green-owed", untrustedRunSeen }) : Object.freeze({ kind: "implementation-open", green });
+  }
+  if (green === undefined) return Object.freeze({ kind: "order-broken", implementationWrite: write, untrustedRunSeen });
   return Object.freeze({ kind: "shown", green, implementationWrite: write });
 }
 
@@ -123,25 +129,24 @@ export function readGreenBaseline(
   files: RefactorFiles,
   repositoryRoot: string,
   policy: TestEvidencePolicy,
-): GreenBaselineReading {
+): GreenBaselineProgress {
   const epoch = readImplementationEpoch(events, classificationOf(files), repositoryRoot, policy);
   const greens = greensBeforeWrite(epoch, files.testFiles);
-  const progress = progressOf(epoch.firstImplementationWrite?.path ?? null, greens.bound?.ref);
-  return Object.freeze({ progress, holdsUntrustedRun: epoch.holdsUntrustedRun || greens.unbound });
+  return progressOf(epoch.firstImplementationWrite?.path ?? null, greens.bound?.ref, epoch.holdsUntrustedRun || greens.unbound);
 }
 
-const unproven = (gap: GreenBaselineGap): GreenBaselineObservation => Object.freeze({ kind: "unproven", gap: Object.freeze(gap) });
+const unproven = (gap: JudgedGreenBaselineGap): GreenBaselineObservation => Object.freeze({ kind: "unproven", gap: Object.freeze(gap) });
 
 /**
- * The stop verdict a reading gives. A missing green is `untrustedOnly` when
+ * The stop verdict a progress gives. A missing green is `untrustedOnly` when
  * the epoch holds a run that could not count or the Task's test result is
  * Pi-structured (`untrustedEvidence`).
  */
-export function greenBaselineVerdict(reading: GreenBaselineReading, untrustedEvidence: boolean): GreenBaselineObservation {
-  return match(reading.progress)
+export function greenBaselineVerdict(progress: GreenBaselineProgress, untrustedEvidence: boolean): GreenBaselineObservation {
+  return match(progress)
     .returnType<GreenBaselineObservation>()
     .with({ kind: "green-owed" }, { kind: "implementation-open" }, () => unproven({ kind: "implementation-write-missing" }))
-    .with({ kind: "order-broken" }, () => unproven({ kind: "green-missing", untrustedOnly: untrustedEvidence || reading.holdsUntrustedRun }))
+    .with({ kind: "order-broken" }, ({ untrustedRunSeen }) => unproven({ kind: "green-missing", untrustedOnly: untrustedEvidence || untrustedRunSeen }))
     .with({ kind: "shown" }, ({ green, implementationWrite }) => Object.freeze({ kind: "shown", green, implementationWrite }))
     .exhaustive();
 }

@@ -112,9 +112,6 @@ export function reopenScopeKind(scope: ReopenScope): ReopenScopeKind {
 /** Whether `scope` is a comments-only one, measured from its Review Basis. */
 export const isCommentsOnlyScope = (scope: ReopenScope): scope is CommentsOnlyScope => scope.needs === "comments";
 
-/** Whether `scope` is a refactor one (ADR-0151). */
-export const isRefactorScope = (scope: ReopenScope): scope is RefactorScope => scope.needs === "refactor";
-
 /** Whether a scope is measured from the reopen baseline its first attempt captures: tests-only and refactor are, comments-only is not. */
 export const measuredFromReopenBaseline = (scope: ReopenScope): boolean => !isCommentsOnlyScope(scope);
 
@@ -152,16 +149,21 @@ export function reopenProofScope(scope: ReopenScope): ReopenProofScope {
   }
 }
 
-/** The kind of a Proof scope, as `reopenScopeKind` names a stored one. */
+/** The kind of a Proof scope, as `reopenScopeKind` names a stored one: each arm checked, so a new one fails to compile here. */
 export function reopenProofScopeKind(scope: ReopenProofScope): ReopenScopeKind {
   if (scope.testsOnly !== undefined) return "tests-only";
   if (scope.commentsOnly !== undefined) return "comments-only";
-  return "refactor";
+  if (scope.refactor !== undefined) return "refactor";
+  return assertNever(scope);
 }
 
 /** The `task_reopening_history` position a Proof scope cites. */
-export const reopenProofScopeReopening = (scope: ReopenProofScope): number =>
-  (scope.testsOnly ?? scope.commentsOnly ?? scope.refactor).reopening;
+export function reopenProofScopeReopening(scope: ReopenProofScope): number {
+  if (scope.testsOnly !== undefined) return scope.testsOnly.reopening;
+  if (scope.commentsOnly !== undefined) return scope.commentsOnly.reopening;
+  if (scope.refactor !== undefined) return scope.refactor.reopening;
+  return assertNever(scope);
+}
 
 /** The Task fields this module reads and writes; an absent scope is a full re-implementation. */
 export type ReopenScopeSource = Readonly<{
@@ -194,9 +196,8 @@ export function classifyTestsOnlyScope(
   reopening: number,
   deleted: DeclaredAsGone,
 ): DomainResult<TestsOnlyScope, TestsOnlyClassificationRefusal> {
-  const era = frozenRedThenGreenEra(manifest);
-  if (era.kind === "not-owed") return Object.freeze({ ok: false as const, error: Object.freeze({ kind: "classification-unfrozen" as const }) });
-  const classification = classifyTaskFiles(fileList, era.testFiles, undefined, deleted);
+  const classification = frozenClassification(fileList, manifest, deleted);
+  if (classification === null) return Object.freeze({ ok: false as const, error: Object.freeze({ kind: "classification-unfrozen" as const }) });
   const tests = nonEmpty(classification.testFiles);
   if (tests === null) return Object.freeze({ ok: false as const, error: Object.freeze({ kind: "no-test-files" as const }) });
   return Object.freeze({
@@ -228,9 +229,8 @@ export function classifyRefactorScope(
   deleted: DeclaredAsGone,
 ): DomainResult<RefactorScope, RefactorClassificationRefusal> {
   const refuse = (error: RefactorClassificationRefusal) => Object.freeze({ ok: false as const, error: Object.freeze(error) });
-  const era = frozenRedThenGreenEra(manifest);
-  if (era.kind === "not-owed") return refuse({ kind: "classification-unfrozen" });
-  const classification = classifyTaskFiles(fileList, era.testFiles, undefined, deleted);
+  const classification = frozenClassification(fileList, manifest, deleted);
+  if (classification === null) return refuse({ kind: "classification-unfrozen" });
   const implementationFiles = nonEmpty(classification.implementationFiles);
   if (implementationFiles === null) return refuse({ kind: "no-implementation-files" });
   const ownTests = nonEmpty(classification.testFiles);
@@ -295,9 +295,8 @@ export function commentsOnlyPartition(
   policy: VerificationPolicy,
 ): DomainResult<CommentsOnlyPartition, CommentsOnlyPartitionRefusal> {
   const refuse = (error: CommentsOnlyPartitionRefusal) => Object.freeze({ ok: false as const, error: Object.freeze(error) });
-  const era = frozenRedThenGreenEra(manifest);
-  if (era.kind === "not-owed") return refuse({ kind: "classification-unfrozen" });
-  const classification = classifyTaskFiles(fileList, era.testFiles, undefined, deleted);
+  const classification = frozenClassification(fileList, manifest, deleted);
+  if (classification === null) return refuse({ kind: "classification-unfrozen" });
   const implementationFiles = nonEmpty(classification.implementationFiles);
   if (implementationFiles === null) return refuse({ kind: "no-implementation-files" });
   if (!commentsOnlyScopeRunsTests({ testFiles: classification.testFiles }, policy)) return refuse({ kind: "no-test-files-to-run" });
@@ -543,27 +542,21 @@ export function parseRefactorScope(
   path = "reopen_scope",
 ): ParseResult<RefactorScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
-  const surplus = Object.keys(raw).filter((key) => !["needs", "implementationFiles", "testFiles", "reopening"].includes(key));
-  if (surplus.length > 0) return fail([`${path} contains unexpected field(s): ${surplus.sort().join(", ")}`]);
+  const surplus = surplusFieldsError(raw, SCOPED_FIELDS, path);
+  if (surplus !== null) return fail([surplus]);
   if (raw.needs !== "refactor") return fail([`${path}.needs must be "refactor"`]);
-  const tests = stringList(raw.testFiles);
-  const implementations = stringList(raw.implementationFiles);
-  if (tests === null || implementations === null) {
-    return fail([`${path}.testFiles and ${path}.implementationFiles must be arrays of strings`]);
-  }
+  const lists = parseFileLists(raw, path);
+  if (!lists.ok) return lists;
+  const { tests, implementations } = lists.value;
   const provenTests = nonEmpty(tests);
   const implementationFiles = nonEmpty(implementations);
   if (provenTests === null || implementationFiles === null) {
     return fail([`${path}.testFiles and ${path}.implementationFiles must each name at least one file`]);
   }
-  if (!partitionsFileList(tests, implementations, fileList, deleted)) {
-    return fail([`${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files, in its order`]);
-  }
-  const reopening = raw.reopening;
-  if (typeof reopening !== "number" || !Number.isSafeInteger(reopening) || reopening < 0) {
-    return fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
-  }
-  return ok(Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles: provenTests, reopening }));
+  if (!partitionsFileList(tests, implementations, fileList, deleted)) return fail([partitionError(path)]);
+  const reopening = parseReopeningPosition(raw.reopening, path);
+  if (!reopening.ok) return reopening;
+  return ok(Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles: provenTests, reopening: reopening.value }));
 }
 
 /**
@@ -581,8 +574,8 @@ export function parseCommentsOnlyScope(
   path = "reopen_scope",
 ): ParseResult<CommentsOnlyScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
-  const surplus = Object.keys(raw).filter((key) => !["needs", "implementationFiles", "testFiles", "reopening"].includes(key));
-  if (surplus.length > 0) return fail([`${path} contains unexpected field(s): ${surplus.sort().join(", ")}`]);
+  const surplus = surplusFieldsError(raw, SCOPED_FIELDS, path);
+  if (surplus !== null) return fail([surplus]);
   if (raw.needs !== "comments") return fail([`${path}.needs must be "comments" when present`]);
   const tests = stringList(raw.testFiles);
   if (tests === null) return fail([`${path}.testFiles must be an array of strings`]);
@@ -603,14 +596,10 @@ export function parseCommentsOnlyScope(
   if (errors.length > 0) return fail(errors);
   const implementationFiles = nonEmpty(files);
   if (implementationFiles === null) return fail([`${path}.implementationFiles must name at least one implementation file`]);
-  if (!partitionsFileList(tests, files.map(({ path: file }) => file), fileList, deleted)) {
-    return fail([`${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files, in its order`]);
-  }
-  const reopening = raw.reopening;
-  if (typeof reopening !== "number" || !Number.isSafeInteger(reopening) || reopening < 0) {
-    return fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
-  }
-  return ok(Object.freeze({ needs: "comments" as const, implementationFiles, testFiles: tests, reopening }));
+  if (!partitionsFileList(tests, files.map(({ path: file }) => file), fileList, deleted)) return fail([partitionError(path)]);
+  const reopening = parseReopeningPosition(raw.reopening, path);
+  if (!reopening.ok) return reopening;
+  return ok(Object.freeze({ needs: "comments" as const, implementationFiles, testFiles: tests, reopening: reopening.value }));
 }
 
 /**
@@ -627,23 +616,59 @@ export function parseTestsOnlyScope(
   path = "reopen_scope",
 ): ParseResult<TestsOnlyScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
-  const surplus = Object.keys(raw).filter((key) => !["testFiles", "implementationFiles", "reopening"].includes(key));
-  if (surplus.length > 0) return fail([`${path} contains unexpected field(s): ${surplus.sort().join(", ")}`]);
-  const tests = stringList(raw.testFiles);
-  const implementations = stringList(raw.implementationFiles);
-  if (tests === null || implementations === null) {
-    return fail([`${path}.testFiles and ${path}.implementationFiles must be arrays of strings`]);
-  }
+  const surplus = surplusFieldsError(raw, TESTS_ONLY_FIELDS, path);
+  if (surplus !== null) return fail([surplus]);
+  const lists = parseFileLists(raw, path);
+  if (!lists.ok) return lists;
+  const { tests, implementations } = lists.value;
   const provenTests = nonEmpty(tests);
   if (provenTests === null) return fail([`${path}.testFiles must name at least one test file`]);
-  if (!partitionsFileList(tests, implementations, fileList, deleted)) {
-    return fail([`${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files, in its order`]);
-  }
-  const reopening = raw.reopening;
-  if (typeof reopening !== "number" || !Number.isSafeInteger(reopening) || reopening < 0) {
-    return fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
-  }
-  return ok(Object.freeze({ testFiles: Object.freeze(provenTests), implementationFiles: implementations, reopening }));
+  if (!partitionsFileList(tests, implementations, fileList, deleted)) return fail([partitionError(path)]);
+  const reopening = parseReopeningPosition(raw.reopening, path);
+  if (!reopening.ok) return reopening;
+  return ok(Object.freeze({ testFiles: Object.freeze(provenTests), implementationFiles: implementations, reopening: reopening.value }));
+}
+
+/** The fields a stored scope that records its `needs` may hold (comments-only, refactor); a tests-only one records none. */
+const SCOPED_FIELDS: readonly string[] = Object.freeze(["needs", "implementationFiles", "testFiles", "reopening"]);
+const TESTS_ONLY_FIELDS: readonly string[] = Object.freeze(["testFiles", "implementationFiles", "reopening"]);
+
+/** The refusal naming a stored scope's fields outside `allowed`, sorted, or null when it holds none. */
+function surplusFieldsError(raw: Record<string, unknown>, allowed: readonly string[], path: string): string | null {
+  const surplus = Object.keys(raw).filter((key) => !allowed.includes(key));
+  return surplus.length === 0 ? null : `${path} contains unexpected field(s): ${surplus.sort().join(", ")}`;
+}
+
+/** A stored scope's two path lists, each an array of non-empty strings. */
+function parseFileLists(
+  raw: Record<string, unknown>,
+  path: string,
+): ParseResult<Readonly<{ tests: readonly string[]; implementations: readonly string[] }>> {
+  const tests = stringList(raw.testFiles);
+  const implementations = stringList(raw.implementationFiles);
+  return tests === null || implementations === null
+    ? fail([`${path}.testFiles and ${path}.implementationFiles must be arrays of strings`])
+    : ok(Object.freeze({ tests, implementations }));
+}
+
+const partitionError = (path: string): string =>
+  `${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files, in its order`;
+
+/** A stored scope's `reopening`: a `task_reopening_history` position. */
+function parseReopeningPosition(raw: unknown, path: string): ParseResult<number> {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0
+    ? ok(raw)
+    : fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
+}
+
+/** `fileList` split by the TaskGraph's frozen Test-File Classification, Declared Deletions read as gone, or null when none is frozen. */
+function frozenClassification(
+  fileList: readonly string[],
+  manifest: FrozenVerificationManifest | undefined,
+  deleted: DeclaredAsGone,
+): ReturnType<typeof classifyTaskFiles> | null {
+  const era = frozenRedThenGreenEra(manifest);
+  return era.kind === "not-owed" ? null : classifyTaskFiles(fileList, era.testFiles, undefined, deleted);
 }
 
 /** Parse a stored `reopen_baseline`: a declared-artifact snapshot of exactly `file_list`. */

@@ -1215,8 +1215,8 @@ const evaluateImplementationChanged = (
     : Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "implementation-changed", changed }) });
 };
 
-const GREEN_BASELINE_LEDGER_UNAVAILABLE: GreenBaselineObservation = Object.freeze({
-  kind: "unproven",
+const GREEN_BASELINE_LEDGER_UNAVAILABLE: ProofFailure = Object.freeze({
+  kind: "green-baseline-unproven",
   gap: Object.freeze({ kind: "ledger-unavailable" }),
 });
 
@@ -1227,15 +1227,17 @@ const GREEN_BASELINE_LEDGER_UNAVAILABLE: GreenBaselineObservation = Object.freez
  */
 const evaluateGreenBaseline = (
   obligation: GreenBeforeWriteObligation,
-  observation: GreenBaselineObservation = GREEN_BASELINE_LEDGER_UNAVAILABLE,
-): EvaluatedProofResult =>
-  observation.kind === "shown"
+  observation: GreenBaselineObservation | undefined,
+): EvaluatedProofResult => {
+  if (observation === undefined) return Object.freeze({ state: "failed", obligation, failure: GREEN_BASELINE_LEDGER_UNAVAILABLE });
+  return observation.kind === "shown"
     ? Object.freeze({
         state: "satisfied",
         obligation,
         evidence: Object.freeze({ kind: "green-before-implementation-write", green: observation.green, implementationWrite: observation.implementationWrite }),
       })
     : Object.freeze({ state: "failed", obligation, failure: Object.freeze({ kind: "green-baseline-unproven", gap: observation.gap }) });
+};
 
 const TEST_FILES_PASS_LEDGER_UNAVAILABLE: ProofFailure = Object.freeze({
   kind: "test-files-pass-unproven",
@@ -2593,20 +2595,39 @@ function testsOnlyShapeErrors(obligations: readonly ProofObligation[], results: 
 
 /**
  * A Proof's refactor shape (ADR-0151): `implementation-changed` and
- * `green-before-implementation-write` stand together or not at all, and
+ * `green-before-implementation-write` stand together or not at all; a
+ * refactor Proof owes no `red-then-green`, so a Task owes at most one order
+ * (the in-flight shell reads I6 first and would hide the green baseline);
  * each result carries its obligation exactly, so a result cannot name other
- * files or another reopening than its obligation.
+ * files or another reopening than its obligation; and a satisfied green
+ * baseline's first implementation write is one of the paired
+ * `implementation-changed` obligation's files (`greenWriteOutsideScope`): the
+ * judge only ever names a scope file, so a Proof that does not is not one it
+ * produced. An `implementation-changed` result's own files are pinned by
+ * `evidenceMatchesObligation`.
  */
 function refactorShapeErrors(obligations: readonly ProofObligation[], results: readonly ProofObligationResult[]): readonly string[] {
-  const changed = obligations.some(({ kind }) => kind === "implementation-changed");
+  const changed = obligations.find((obligation): obligation is ImplementationChangedObligation => obligation.kind === "implementation-changed");
   const green = obligations.some(({ kind }) => kind === "green-before-implementation-write");
   const drifted = obligations.some((obligation, index) =>
     (obligation.kind === "implementation-changed" || obligation.kind === "green-before-implementation-write") &&
     !canonicalStructuralEquals(results[index]?.obligation, obligation));
+  const bothOrders = green && obligations.some(({ kind }) => kind === "red-then-green");
   return [
-    ...(changed === green ? [] : ["proof implementation-changed and green-before-implementation-write must stand together"]),
+    ...((changed !== undefined) === green ? [] : ["proof implementation-changed and green-before-implementation-write must stand together"]),
+    ...(bothOrders ? ["proof green-before-implementation-write and red-then-green cannot stand together: a refactor owes no red"] : []),
     ...(drifted ? ["proof refactor results must carry their obligation exactly"] : []),
+    ...(changed === undefined ? [] : greenWriteOutsideScope(results, changed.implementationFiles)),
   ];
+}
+
+/** The satisfied green baselines whose first implementation write is not one of `implementationFiles`, as refusals. */
+function greenWriteOutsideScope(results: readonly ProofObligationResult[], implementationFiles: NonEmpty<string>): readonly string[] {
+  return results.flatMap((result, index) =>
+    result.state === "satisfied" && result.evidence.kind === "green-before-implementation-write" &&
+      !implementationFiles.includes(result.evidence.implementationWrite)
+      ? [`proof.results[${index}].evidence.implementationWrite must be one of the refactor scope's implementation files`]
+      : []);
 }
 
 function parsePendingProof(parts: ParsedProofParts): ProofParseResult<PendingTaskProof> {

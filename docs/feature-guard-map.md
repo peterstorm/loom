@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 731 src files / ~198.9k lines TS; `engine/tests/` holds 1128 TS files / ~309.6k lines (fixtures and helpers included), of which 975 test files are executed (951 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 731 src files / ~199.0k lines TS; `engine/tests/` holds 1128 TS files / ~309.7k lines (fixtures and helpers included), of which 975 test files are executed (951 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -260,7 +260,7 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   harnesses run: the Pi child's `tool_call` guard runs it for the Task its write grant names. It fails
   **open** through one rule: every unreadable input and fault is a `stand-down` naming why (a
   `systemMessage` on Claude Code, stderr on Pi), an unattributable caller and an unparseable session
-  id included; stop stays the I6 authority. Under a refactor reopening (ADR-0151) the same shell
+  id included; stop stays the authority for the order the Task owes. Under a refactor reopening (ADR-0151) the same shell
   reads the order the Task's Proof owes (`OwedOrder`) and refuses its first implementation write while
   no bound green of the scope's test files is recorded (`decideRefactorWrite` over `readGreenBaseline`,
   the fold its verdict reads).
@@ -1263,7 +1263,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **975 executed test files / ~309.6k lines** — 951 under `engine/tests/` (1128 TS files there
+- **975 executed test files / ~309.7k lines** — 951 under `engine/tests/` (1128 TS files there
   including fixtures and helpers; core 398 test files, handlers 215, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds

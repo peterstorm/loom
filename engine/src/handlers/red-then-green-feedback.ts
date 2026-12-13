@@ -175,11 +175,27 @@ function failingOpen<T>(step: () => T | RedThenGreenStandDown): T | RedThenGreen
 /**
  * The order an attempt's Task owes, with the frozen facts its judge reads:
  * I6 (`red-then-green-owed`) or a refactor reopening's green baseline
- * (`green-baseline-owed`, ADR-0151). A Proof owes at most one of them.
+ * (`green-baseline-owed`, ADR-0151). A Proof owes at most one of them: a
+ * refactor Proof that also owes `red-then-green` does not parse.
  */
 export type OwedOrder =
   | Readonly<{ kind: "red-then-green-owed"; context: RedThenGreenFeedbackContext }>
   | Readonly<{ kind: "green-baseline-owed"; context: GreenBaselineFeedbackContext }>;
+
+/** Which order a Task's Proof owes, before any file or root is read: the one place that decides it. */
+type OwedDuty =
+  | Readonly<{ kind: "red-then-green"; testFiles: FrozenTestFiles }>
+  | Readonly<{ kind: "green-baseline"; scope: RefactorProofScope }>
+  | Readonly<{ kind: "not-owed" }>
+  | RedThenGreenStandDown;
+
+function owedDutyOf(task: Task, graph: TaskGraph): OwedDuty {
+  const duty = redThenGreenDuty(task, graph.verification_manifest);
+  if (duty.kind === "classification-unfrozen") return redThenGreenStandDown(duty.reason);
+  if (duty.kind === "owed") return Object.freeze({ kind: "red-then-green", testFiles: duty.testFiles });
+  const scope = refactorScopeOfProof(task.proof.obligations);
+  return scope === null ? Object.freeze({ kind: "not-owed" }) : Object.freeze({ kind: "green-baseline", scope });
+}
 
 /**
  * The attempt's Task as settlement judges it: the order it owes, with its
@@ -187,9 +203,10 @@ export type OwedOrder =
  * files are read through `observeTaskFiles`, as settlement reads them; a
  * green baseline's are its refactor scope's. A Task whose TaskGraph freezes
  * no classification, or whose Declared Deletions cannot be observed, stands
- * down here, as it is unavailable at settlement.
+ * down here, as it is unavailable at settlement. The root is read only for a
+ * Task that owes an order.
  */
-export function observeRedThenGreenContext(
+export function observeOwedOrder(
   attempt: RedThenGreenAttempt,
   ports: RedThenGreenFeedbackPorts,
 ): OwedOrder | Readonly<{ kind: "not-owed" }> | RedThenGreenStandDown {
@@ -197,61 +214,32 @@ export function observeRedThenGreenContext(
   if (graph === null) return redThenGreenStandDown(`no TaskGraph at ${attempt.taskGraphPath}`);
   const task = graph.tasks.find((candidate) => candidate.id === attempt.taskId);
   if (task === undefined) return redThenGreenStandDown(`${attempt.taskGraphPath} names no Task ${attempt.taskId}`);
-  const duty = redThenGreenDuty(task, graph.verification_manifest);
-  if (duty.kind === "classification-unfrozen") return redThenGreenStandDown(duty.reason);
-  if (duty.kind === "owed") return redThenGreenOwed(attempt, ports, graph, task, duty.testFiles);
-  const refactor = refactorScopeOfProof(task.proof.obligations);
-  return refactor === null ? Object.freeze({ kind: "not-owed" }) : greenBaselineOwed(attempt, ports, graph, task, refactor);
-}
-
-/** The project root of the attempt's TaskGraph, or a stand-down naming why it cannot be resolved. */
-function rootOf(attempt: RedThenGreenAttempt, ports: RedThenGreenFeedbackPorts): string | RedThenGreenStandDown {
-  const root = ports.repositoryRoot(attempt.taskGraphPath);
-  return root.ok ? root.root : redThenGreenStandDown(`the project root of ${attempt.taskGraphPath} is unavailable: ${root.reason}`);
-}
-
-/** I6's context: the Task's files classified as settlement classifies them, Declared Deletions observed (ADR-0134). */
-function redThenGreenOwed(
-  attempt: RedThenGreenAttempt,
-  ports: RedThenGreenFeedbackPorts,
-  graph: TaskGraph,
-  task: Task,
-  testFiles: FrozenTestFiles,
-): OwedOrder | RedThenGreenStandDown {
-  const root = rootOf(attempt, ports);
-  if (typeof root !== "string") return root;
-  const files = observeTaskFiles(root, task, testFiles);
-  if (!files.ok) return redThenGreenStandDown(files.error);
-  const { classification } = files;
-  return Object.freeze({
-    kind: "red-then-green-owed",
-    context: Object.freeze({
-      classification,
-      repositoryRoot: root,
-      trustedRun: trustedRunOf(testEvidencePolicyAt(graph.test_evidence, root, task), ports.commands.runTests, classification.testFiles),
-    }),
-  });
-}
-
-/** The green baseline's context: the refactor scope's own files, as settlement judges them (ADR-0151). */
-function greenBaselineOwed(
-  attempt: RedThenGreenAttempt,
-  ports: RedThenGreenFeedbackPorts,
-  graph: TaskGraph,
-  task: Task,
-  scope: RefactorProofScope,
-): OwedOrder | RedThenGreenStandDown {
-  const root = rootOf(attempt, ports);
-  if (typeof root !== "string") return root;
-  const files = Object.freeze({ testFiles: scope.testFiles, implementationFiles: scope.implementationFiles });
-  return Object.freeze({
-    kind: "green-baseline-owed",
-    context: Object.freeze({
-      files,
-      repositoryRoot: root,
-      trustedRun: trustedRunOf(testEvidencePolicyAt(graph.test_evidence, root, task), ports.commands.runTests, files.testFiles),
-    }),
-  });
+  const duty = owedDutyOf(task, graph);
+  if (duty.kind === "not-owed" || duty.kind === "stand-down") return duty;
+  const resolved = ports.repositoryRoot(attempt.taskGraphPath);
+  if (!resolved.ok) return redThenGreenStandDown(`the project root of ${attempt.taskGraphPath} is unavailable: ${resolved.reason}`);
+  const root = resolved.root;
+  const trustedRunOver = (testFiles: readonly string[]) =>
+    trustedRunOf(testEvidencePolicyAt(graph.test_evidence, root, task), ports.commands.runTests, testFiles);
+  return match(duty)
+    .returnType<OwedOrder | RedThenGreenStandDown>()
+    .with({ kind: "red-then-green" }, ({ testFiles }) => {
+      const files = observeTaskFiles(root, task, testFiles);
+      if (!files.ok) return redThenGreenStandDown(files.error);
+      const { classification } = files;
+      return Object.freeze({
+        kind: "red-then-green-owed",
+        context: Object.freeze({ classification, repositoryRoot: root, trustedRun: trustedRunOver(classification.testFiles) }),
+      });
+    })
+    .with({ kind: "green-baseline" }, ({ scope }) => {
+      const files = Object.freeze({ testFiles: scope.testFiles, implementationFiles: scope.implementationFiles });
+      return Object.freeze({
+        kind: "green-baseline-owed",
+        context: Object.freeze({ files, repositoryRoot: root, trustedRun: trustedRunOver(files.testFiles) }),
+      });
+    })
+    .exhaustive();
 }
 
 type OwedAttempt = Readonly<{ kind: "owed"; order: OwedOrder; events: readonly Evidence[] }>;
@@ -261,7 +249,7 @@ function observeOwed(source: RedThenGreenSource): OwedAttempt | Readonly<{ kind:
   const resolved = source.attempt();
   if (resolved.kind !== "attempt") return resolved;
   const ports = source.ports();
-  const observed = observeRedThenGreenContext(resolved.attempt, ports);
+  const observed = observeOwedOrder(resolved.attempt, ports);
   if (observed.kind === "not-owed") return NONE;
   if (observed.kind === "stand-down") return observed;
   return Object.freeze({ kind: "owed", order: observed, events: ports.readEpoch(resolved.attempt.ledger, resolved.attempt.epoch) });

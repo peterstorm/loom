@@ -48,7 +48,8 @@ import {
 } from "../../src/core/proof-obligations";
 import { refactorTargetScope } from "../../src/core/refactor-reopening";
 import type { TestFileResult } from "../../src/core/red-then-green-types";
-import { parseReopenScope, reopeningNeedsOf, reopenScopeDispatchAppendix } from "../../src/core/reopen-scope";
+import { declaredAsGone } from "../../src/core/declared-deletions";
+import { classifyRefactorScope, parseReopenScope, reopeningNeedsOf, reopenScopeDispatchAppendix } from "../../src/core/reopen-scope";
 import {
   parseReopeningRescopeArgs,
   rescopePendingReopening,
@@ -67,6 +68,7 @@ import {
 } from "../../src/core/task-reopening";
 import { parseTaskRescopeArgs, rescopeTask } from "../../src/core/task-rescope";
 import { registerTaskExecutionBaseline } from "../../src/core/validate-task-execution";
+import { checkImplementationProof } from "../../src/core/wave-gate-checks";
 import { REQUIRED_VERIFICATION_POLICY, type StoredVerificationPolicy } from "../../src/core/verification-policy";
 import {
   settleExactImplementation,
@@ -182,7 +184,7 @@ describe("reopenImplementedTasks --needs refactor", () => {
     expect(appendix).toContain("1. **Green first.**");
     expect(appendix).toContain("`green-baseline-unproven:green-missing`");
     expect(appendix).toContain("`implementation-not-changed`");
-    expect(appendix).toContain("3. **Still green.** 3. your tests pass, by your final verification run (regression).".slice(0, 20));
+    expect(appendix).toContain("3. **Still green.** your tests pass, by your final verification run (regression).");
     expect(appendix).toContain("No red-then-green order and no new test is owed");
     expect(appendix).toContain("is not this attempt's to satisfy");
     expect(appendix.split("Implementation files (yours to change, after the green):")[1]?.split("Test files")[0]).toContain(`\`${IMPL}\``);
@@ -337,6 +339,23 @@ describe("the refactor Proof", () => {
     expect(parseTaskProof(lone)).toMatchObject({ ok: false });
   });
 
+  it("refuses a satisfied green baseline whose write names no file of the paired implementation-changed obligation", () => {
+    const stored = JSON.parse(JSON.stringify(evaluate([IMPL])));
+    stored.results[3].evidence.implementationWrite = TEST;
+    stored.evidence[3].implementationWrite = TEST;
+    expect(parseTaskProof(stored)).toMatchObject({ ok: false, errors: expect.arrayContaining([expect.stringContaining("implementationWrite must be one of the refactor scope's implementation files")]) });
+  });
+
+  it("refuses a refactor Proof that also owes red-then-green: a Task owes at most one order", () => {
+    const stored = JSON.parse(JSON.stringify(evaluate([IMPL])));
+    const redThenGreen = { kind: "red-then-green" };
+    const shown = { kind: "red-then-green", red: { index: 0, command: "npx vitest run" }, implementationWrite: IMPL, green: { index: 2, command: "npx vitest run" } };
+    stored.obligations.push(redThenGreen);
+    stored.results.push({ state: "satisfied", obligation: redThenGreen, evidence: shown });
+    stored.evidence.push(shown);
+    expect(parseTaskProof(stored)).toMatchObject({ ok: false, errors: expect.arrayContaining([expect.stringContaining("cannot stand together: a refactor owes no red")]) });
+  });
+
   it("parses a judged green baseline and refuses a judged ledger-unavailable: only evaluation mints it", () => {
     const wire = (greenBaseline: unknown) => ({ ...JSON.parse(JSON.stringify(observed([IMPL]))), greenBaseline });
     expect(parseObservedProofEvidence(wire(SHOWN))).toEqual({ ok: true, value: observed([IMPL]) });
@@ -398,7 +417,7 @@ describe("the State File proves a refactor Task", () => {
       proof: mapObligations(task, (obligation) => {
         if (obligation.kind === "implementation-changed") return { ...obligation, implementationFiles: [TEST] };
         if (obligation.kind === "green-before-implementation-write") return { ...obligation, testFiles: [IMPL] };
-        return obligation.kind === "regression-test-pass" ? obligation : obligation;
+        return obligation;
       }),
     }));
     expect(misclassified).toMatchObject({ ok: false, error: expect.stringContaining("not the frozen Test-File Classification") });
@@ -421,6 +440,18 @@ describe("the State File proves a refactor Task", () => {
         : task),
     });
     expect(onImplemented).toMatchObject({ ok: false, error: expect.stringContaining("requires pending status") });
+  });
+
+  it("classifies a deleted implementation file into the scope and drops a deleted test file", () => {
+    const manifest = graph().verification_manifest;
+    const helperTest = "src/helper.test.ts";
+    const files = [IMPL, TEST, helperTest];
+    expect(classifyRefactorScope(files, manifest, 0, declaredAsGone({ deleted_files: [IMPL] })))
+      .toEqual({ ok: true, value: { needs: "refactor", implementationFiles: [IMPL], testFiles: [TEST, helperTest], reopening: 0 } });
+    expect(classifyRefactorScope(files, manifest, 0, declaredAsGone({ deleted_files: [helperTest] })))
+      .toEqual({ ok: true, value: { needs: "refactor", implementationFiles: [IMPL], testFiles: [TEST], reopening: 0 } });
+    expect(classifyRefactorScope([IMPL, TEST], manifest, 0, declaredAsGone({ deleted_files: [TEST] })))
+      .toEqual({ ok: false, error: { kind: "no-test-files" } });
   });
 
   it("parses the scope back as the one the target rule decides", () => {
@@ -539,6 +570,18 @@ describe("a refactor attempt from reopening to settlement", () => {
   it("fails an attempt that changed no implementation file since the reopening", () => {
     const retry = attempted(committed(graph()), 1, REOPENED, { ...REOPENED, [TEST]: "4" }, SHOWN);
     expect(retry.transition).toMatchObject({ kind: "retry-required", receipt: { failureKinds: ["proof:implementation-not-changed"] } });
+  });
+
+  it("names each refactor failure at the Wave Gate: a green-baseline gap by its kind, a missing change bare", () => {
+    const broken = attempted(committed(graph()), 1, REOPENED, REFACTORED, GREEN_MISSING).state;
+    expect(checkImplementationProof([byId(broken, "T1")]))
+      .toMatchObject({ passed: false, reason: expect.stringContaining("failures=[green-baseline-unproven:green-missing]") });
+    const untrusted = attempted(committed(graph()), 1, REOPENED, REFACTORED, { kind: "unproven", gap: { kind: "green-missing", untrustedOnly: true } }).state;
+    expect(checkImplementationProof([byId(untrusted, "T1")]))
+      .toMatchObject({ passed: false, reason: expect.stringContaining("green-baseline-unproven:green-missing (only untrusted runs)") });
+    const unchanged = attempted(committed(graph()), 1, REOPENED, { ...REOPENED, [TEST]: "4" }, SHOWN).state;
+    expect(checkImplementationProof([byId(unchanged, "T1")]))
+      .toMatchObject({ passed: false, reason: expect.stringContaining("failures=[implementation-not-changed]") });
   });
 
   it("ends the scope at escalation with the default Proof, so remediation dispatches a full re-implementation", () => {
@@ -783,6 +826,15 @@ describe("operations beside a refactor Task", () => {
 
     const retried = attempted(state, 1, REOPENED, REOPENED, SHOWN).state;
     expect(rescopeTask(retried, add, null)).toMatchObject({ ok: false, error: { kind: "refactor-attempted" } });
+  });
+
+  it("refuses to re-scope away its only implementation file, changing nothing", () => {
+    const state = committed(graph());
+    const before = JSON.stringify(state);
+    const remove = value(parseTaskRescopeArgs(["--task", "T1", "--remove-file", IMPL, "--reason", "drop the implementation"]));
+    expect(rescopeTask(state, remove, null))
+      .toMatchObject({ ok: false, error: { kind: "refactor-unclassifiable", message: expect.stringContaining("no implementation file to change") } });
+    expect(JSON.stringify(state)).toBe(before);
   });
 
   it("refuses to re-scope away its only test file, changing nothing", () => {

@@ -173,19 +173,31 @@ describe("judgeGreenBaseline: properties over arbitrary epochs", () => {
 // --- Where an epoch stands, step by step ---
 
 describe("readGreenBaseline: the progress of one epoch", () => {
-  const progress = (steps: readonly Step[]) => readGreenBaseline(renderAll(steps), FILES, ROOT, AGENT_COMMAND_EVIDENCE).progress;
+  const progress = (steps: readonly Step[]) => readGreenBaseline(renderAll(steps), FILES, ROOT, AGENT_COMMAND_EVIDENCE);
 
   it("owes the green, then opens the change, then is shown or broken at the first write", () => {
-    expect(progress([])).toEqual({ kind: "green-owed" });
+    expect(progress([])).toEqual({ kind: "green-owed", untrustedRunSeen: false });
     expect(progress(["green"])).toEqual({ kind: "implementation-open", green: { index: 0, command: commandAt(0) } });
     expect(progress(["green", "write-impl"])).toEqual({ kind: "shown", green: { index: 0, command: commandAt(0) }, implementationWrite: IMPL });
-    expect(progress(["write-impl"])).toEqual({ kind: "order-broken", implementationWrite: IMPL });
+    expect(progress(["write-impl"])).toEqual({ kind: "order-broken", implementationWrite: IMPL, untrustedRunSeen: false });
   });
 
-  it("gives the verdict the judge gives, for every reading", () => {
+  it("carries a run that could not count on the stages still missing a green", () => {
+    expect(progress(["untrusted-green"])).toEqual({ kind: "green-owed", untrustedRunSeen: true });
+    expect(progress(["untrusted-green", "write-impl"])).toEqual({ kind: "order-broken", implementationWrite: IMPL, untrustedRunSeen: true });
+  });
+
+  it("marks a stage untrusted exactly when the epoch so far holds a run that could not count", () => {
+    fc.assert(fc.property(epochArb, (steps) => {
+      const stage = progress(steps);
+      if (stage.kind !== "green-owed" && stage.kind !== "order-broken") return;
+      expect(stage.untrustedRunSeen).toBe(steps.some((step) => NON_QUALIFYING_RUNS.has(step)));
+    }), { numRuns: 1000 });
+  });
+
+  it("gives the verdict the judge gives, for every progress", () => {
     fc.assert(fc.property(epochArb, fc.boolean(), (steps, untrusted) => {
-      const reading = readGreenBaseline(renderAll(steps), FILES, ROOT, AGENT_COMMAND_EVIDENCE);
-      expect(greenBaselineVerdict(reading, untrusted)).toEqual(judge(steps, untrusted));
+      expect(greenBaselineVerdict(progress(steps), untrusted)).toEqual(judge(steps, untrusted));
     }), { numRuns: 500 });
   });
 });

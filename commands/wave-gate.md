@@ -308,7 +308,7 @@ of the Task's test files before its first write to an implementation file, at
 least one changed implementation file, and passing tests (regression, or
 `test-files-pass` under a regression waiver). No red and no new test is
 owed. A write before the green fails the attempt as
-`green-baseline-unproven:green-missing`; a red suite before the write is the
+`proof:green-baseline-unproven:green-missing`; a red suite before the write is the
 same failure, because a change that turns red tests green is a fix, to be
 reopened in full. `--needs refactor` takes no `--runs-root`, and refuses
 what `--needs tests` refuses plus a Task with no implementation file and a

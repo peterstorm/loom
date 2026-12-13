@@ -122,6 +122,7 @@ import {
   refactorProofScope,
   reopenProofScope,
   reopenProofScopeKind,
+  type ReopenScopeKind,
   reopenProofScopeReopening,
   reopenScopeKind,
   reopeningNeedsOf,
@@ -2722,25 +2723,14 @@ function distillTaskPerWaveError(tasks: readonly ParsedTask[]): string | null {
   return null;
 }
 
-/** Its words in a refusal. */
-const scopeWords = (scope: ReopenProofScope): string => reopenProofScopeKind(scope);
+/** What a reopening of each scope kind was for, in a refusal's words. */
+const SCOPE_PURPOSE: Readonly<Record<ReopenScopeKind, string>> = Object.freeze({
+  "tests-only": "for tests only",
+  "comments-only": "for comments only",
+  refactor: "for a refactor",
+});
 
-/** What a reopening was for, in a refusal's words. */
-const scopePurpose = (scope: ReopenProofScope): string => {
-  const kind = reopenProofScopeKind(scope);
-  switch (kind) {
-    case "tests-only":
-      return "for tests only";
-    case "comments-only":
-      return "for comments only";
-    case "refactor":
-      return "for a refactor";
-    default: {
-      const unreachable: never = kind;
-      return unreachable;
-    }
-  }
-};
+const scopePurpose = (scope: ReopenProofScope): string => SCOPE_PURPOSE[reopenProofScopeKind(scope)];
 
 /**
  * The reopen scope a stored Task's Proof was derived under, or null (ADR-0093,
@@ -2771,7 +2761,7 @@ function taskReopenScope(
   if (!reading.ok) return refused(reading.error);
   const read = reading.value.scope;
   if (read === null) return reading;
-  if (t.implementation_attestation === true) return refused(`a ${scopeWords(read)} Task cannot be in attestation mode`);
+  if (t.implementation_attestation === true) return refused(`a ${reopenProofScopeKind(read)} Task cannot be in attestation mode`);
   if (isDistillTask(t)) return refused(`a Distill Task cannot be reopened ${scopePurpose(read)}`);
   if (writtenContract(scope, task.id) !== undefined) {
     return refused(`an Acceptance Contract writer cannot be reopened ${scopePurpose(read)}`);
@@ -2867,7 +2857,7 @@ function reopenScopeLinkError(
     const claimed = claimedReopenScope(parsed);
     if (claimed === null) continue;
     const reopening = reopenProofScopeReopening(claimed);
-    const label = `Task ${parsed.id}: ${scopeWords(claimed)} reopening ${reopening}`;
+    const label = `Task ${parsed.id}: ${reopenProofScopeKind(claimed)} reopening ${reopening}`;
     const audit = audits[reopening];
     if (audit === undefined) return `${label} names no task_reopening_history entry`;
     const named = (ids: readonly string[]) => ids.some((taskId) => taskId === parsed.id);
