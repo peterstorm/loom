@@ -55,6 +55,8 @@ import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } fro
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
+import { addTask, adoptRedWindowWaivers, parseAddTaskArgs } from "../../src/core/task-addition";
+import { addedBeforeTheRule } from "../fixtures/sealed-wave";
 
 /** The body of one `## heading` section of a rendered brief. */
 const section = (prompt: string, heading: string): string =>
@@ -599,6 +601,55 @@ describe("renderImplementationBrief", () => {
 
     it("says nothing to a Task outside the red window", () => {
       expect(render(bystanderTask("documentation-only"), [FROZEN_CONTRACT], ROSTER)).toBe(NO_ACCEPTANCE_CONTRACT);
+    });
+
+    describe("a Task add-task appends inside the red window", () => {
+      // The active Wave 2 sits inside CT-1's window (T3 writes it in Wave 1, T6 completes AS-001 in Wave 3).
+      const windowGraph = (): TaskGraph => ({ ...graphFixture(WINDOW_ROSTER), current_wave: 2, acceptance_contracts: [FROZEN_CONTRACT] });
+      const ADDED = parseAddTaskArgs([
+        "--file", "engine/src/added.ts", "--description", "Add the seam decompose missed", "--reason", "decompose missed it",
+        "--new-tests", "existing-tests-sufficient",
+      ]);
+      const addedGraph = (): TaskGraph => {
+        if (!ADDED.ok) throw new Error(ADDED.error);
+        const outcome = addTask(windowGraph(), ADDED.value);
+        if (!outcome.ok || outcome.value.kind !== "added") throw new Error("expected an added Task");
+        return outcome.value.graph;
+      };
+      const addedTask = (graph: TaskGraph): Task => {
+        const found = graph.tasks.find(({ id }) => id === "T7");
+        if (found === undefined) throw new Error("expected T7 on the roster");
+        return found;
+      };
+      /** The whole brief of T7 over `graph`'s roster and contracts. */
+      const brief = (graph: TaskGraph): string => {
+        const rendered = renderImplementationBrief(input(addedTask(graph), {
+          contracts: graph.acceptance_contracts ?? [], roster: graph.tasks, frozenSignatures: unobservedSkeletons(graph),
+        }));
+        if (!rendered.ok) throw new Error(rendered.error.message);
+        return rendered.value.prompt;
+      };
+      const WAIVED = "Your regression run is waived for that reason (`acceptance-red-window`); the Wave Gate's suite judges everything else.";
+      const GATE_JUDGES = "The Wave Gate's suite, which knows which testcases are pending, judges them.";
+
+      it("states the engine's waiver in its policy and its contract note, as a populated sibling's brief does", () => {
+        const prompt = brief(addedGraph());
+        expect(prompt).toContain("- regression: waived (acceptance-red-window)");
+        expect(contractSection(prompt)).toContain(WAIVED);
+        expect(contractSection(prompt)).not.toContain(GATE_JUDGES);
+      });
+
+      it("carries the waiver once a Task added before the rule is brought under it, and not before", () => {
+        const before = addedBeforeTheRule(addedGraph(), "T7");
+        expect(brief(before)).toContain("- regression: required");
+        expect(contractSection(brief(before))).toContain(GATE_JUDGES);
+        const adoption = adoptRedWindowWaivers(before);
+        if (!adoption.ok || adoption.value.kind !== "adopted") throw new Error("expected an adoption");
+        const after = brief(adoption.value.graph);
+        expect(after).toContain("- regression: waived (acceptance-red-window)");
+        expect(contractSection(after)).toContain(WAIVED);
+        expect(after).toBe(brief(addedGraph()));
+      });
     });
   });
 

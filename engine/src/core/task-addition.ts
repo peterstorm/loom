@@ -23,25 +23,38 @@
  * stays as population froze it (ADR-0068). Both operations share the
  * Wave-reopening precondition (`reopenableWave`) with Task Reopening.
  *
+ * The new Task's policy follows the red-window rule population applies
+ * (`redWindowPolicy`, ADR-0146): added to a Wave inside an Acceptance
+ * Contract's red window, it carries the engine-only regression waiver
+ * `acceptance-red-window`. `adoptRedWindowWaivers` brings a Task an engine
+ * before that rule appended under it, dispatched or not.
+ *
  * Pure: the shell supplies the locked graph and proves quiescence.
  */
 
+import { redWindowPolicy, redWindowTaskIds } from "./acceptance-contract";
 import { deferralsTargeting } from "./advisory-disposition";
 import { isFlagToken } from "./cli-flag-token";
 import { coupledSetGaps, describeCoupledSetGap } from "./coupled-file-sets";
 import { isDistillTask } from "./distill-task";
-import type { DomainResult } from "./orchestration-contract";
-import { redThenGreenScope } from "./proof-obligations";
+import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
+import {
+  derivePendingTaskProof,
+  redThenGreenScope,
+  taskRedThenGreenEra,
+  testFileTaskFiles,
+  type RedThenGreenScope,
+} from "./proof-obligations";
 import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import { waitRelation } from "./dispatch-holds";
-import { declaredTaskFiles } from "./task-artifact-expectation";
+import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import { cycleClosedBy } from "./task-dependencies";
 import { isUntouchedJoinedTask, pendingAuthoredTask } from "./task-graph-population";
 import { parseTaskId, TASK_ID_PATTERN, type TaskId } from "./task-id";
 import { pathAdmissionRefusal } from "./task-rescope";
 import { reopenableWave, waveReopeningRefusalMessage, type ReopenableWave, type WaveReopeningRefusal } from "./task-revalidation";
 import { renderTaskScopeProblem, taskTestFileProblem } from "./task-scope-rules";
-import { serializeVerificationPolicy, type VerificationPolicy } from "./verification-policy";
+import { serializeVerificationPolicy, taskVerificationPolicy, type VerificationPolicy } from "./verification-policy";
 import { newWaveGate, reconcileWaveBlock } from "./wave-gate-model";
 import { retireUnownedWaveReviewAuthority } from "./wave-gate-registration";
 import { parsePlanEditReason, taskAddedEdit, taskWithdrawnEdit } from "./wave-plan-edit";
@@ -301,15 +314,29 @@ export function addedTaskPlanContext(request: AddTaskRequest, wave: number): str
   ].join("\n");
 }
 
-/** The verification policy an added Task carries: regression always required, new tests as the request says. */
+/**
+ * The verification policy the request authors: regression required, new
+ * tests as the request says. The Task carries it through the red-window rule
+ * (`redWindowPolicy`), as a populated Task carries its authored one.
+ */
 const addedTaskPolicy = (request: AddTaskRequest): VerificationPolicy => ({
   regression: { kind: "required" },
   newTests: request.newTests === "required" ? { kind: "required" } : { kind: "waived", reason: "existing-tests-sufficient" },
 });
 
 /**
+ * Whether the Task joining `graph` sits inside some Acceptance Contract's red
+ * window: decided over the contracts and the roster with it on it, as
+ * population decides it for every populated Task.
+ */
+const joinsRedWindow = (graph: TaskGraph, joining: Readonly<{ id: string; wave: number }>): boolean =>
+  redWindowTaskIds(graph.acceptance_contracts ?? [], [...graph.tasks, joining]).has(joining.id);
+
+/**
  * The Task's pending record, written by population's own builder: the
- * request's dependencies, no Requirement trace, and the request's policy. Its
+ * request's dependencies, no Requirement trace, and the request's policy
+ * under the red-window rule, so a Task added to a Wave inside a contract's
+ * red window carries `acceptance-red-window` as its populated siblings do. Its
  * I6 era is the graph's, and a Task whose files are all test files owes the
  * tests-only Proof of a Test-File Task (ADR-0144), as a populated one does.
  */
@@ -327,6 +354,7 @@ function addedTaskOf(graph: TaskGraph, request: AddTaskRequest, taskId: TaskId, 
       file_list: request.files,
     },
     scope,
+    joinsRedWindow(graph, { id: taskId, wave }),
   );
 }
 
@@ -340,6 +368,8 @@ const sameList = (left: readonly string[], right: readonly string[]): boolean =>
  * roster exactly as it joined. A retry that arrives after a later edit is
  * still a replay, even one that gave the Task an incoming edge: the recorded
  * edit, not the Task's current `depends_on`, is what the request is compared to.
+ * The Task's policy is not compared: the request authors only its new-tests
+ * half, and the red-window rule (or `adoptRedWindowWaivers`) decides the rest.
  */
 function replayedEdit(graph: TaskGraph, request: AddTaskRequest): TaskAddedEdit | undefined {
   return (graph.wave_plan_edits ?? []).flatMap((edit) => (edit.kind === "task-added" ? [edit] : [])).find((edit) => {
@@ -445,6 +475,85 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
       wave_plan_edits: Object.freeze([...(graph.wave_plan_edits ?? []), edit.value]),
     }),
   }));
+}
+
+// ---------------------------------------------------------------------------
+// Bringing a Task added before the red-window rule under it
+// ---------------------------------------------------------------------------
+
+export type RedWindowAdoption =
+  /** Each of `taskIds` now carries the waiver and the pending Proof it derives: persist `graph`. */
+  | Readonly<{ kind: "adopted"; graph: TaskGraph; taskIds: NonEmpty<string> }>
+  /** No added Task owes the waiver: nothing to write. */
+  | Readonly<{ kind: "nothing-owed" }>;
+
+/** The shared Wave-reopening precondition, the one thing that can stop an owed adoption. */
+export type RedWindowAdoptionRefusal = Refusal<WaveReopeningRefusal["kind"]>;
+
+export const ADOPT_RED_WINDOW_WAIVERS_USAGE = "Usage: helper orchestration adopt-red-window-waivers";
+
+type PendingTask = Extract<Task, Readonly<{ status: "pending" }>>;
+
+/** Every Task id a `task-added` edit appended. */
+const addedTaskIds = (graph: TaskGraph): ReadonlySet<string> =>
+  new Set((graph.wave_plan_edits ?? []).flatMap((edit) => (edit.kind === "task-added" ? [edit.taskId] : [])));
+
+/**
+ * Whether a Task is one an engine before the red-window rule appended and
+ * still owes it: added by a `task-added` edit, pending (a settled Proof is
+ * history, judged under the policy it was derived from), not armed for
+ * attestation (an attesting Task owes the regression run it verifies), its
+ * regression still required, and inside a red window. A populated Task is
+ * never one: population stamped its policy, an authored waiver included.
+ */
+const owesRedWindowWaiver = (task: Task, added: ReadonlySet<string>, inWindow: ReadonlySet<string>): boolean =>
+  added.has(task.id) && task.status === "pending" && task.implementation_attestation !== true &&
+  taskVerificationPolicy(task).regression.kind === "required" && inWindow.has(task.id);
+
+/**
+ * The Task under the red-window rule: its policy waived as
+ * `acceptance-red-window` and the pending Proof that policy derives, by the
+ * one expectation rule (`taskArtifactScope`), so a tests-only scope keeps its
+ * own Proof shape (ADR-0106). Every other field stays: the attempt history,
+ * the failure and the retry it is owed are what happened, and the next
+ * attempt is judged under the waiver. A Task never dispatched becomes exactly
+ * the record `add-task` now writes.
+ */
+function underRedWindowRule(task: PendingTask, scope: RedThenGreenScope): Task {
+  const policy = redWindowPolicy(taskVerificationPolicy(task), true);
+  return freeze({
+    ...task,
+    verification_policy: serializeVerificationPolicy(policy),
+    proof: derivePendingTaskProof({
+      verificationPolicy: policy,
+      declaredArtifacts: task.file_list ?? [],
+      ...taskArtifactScope(task, testFileTaskFiles(scope, declaredTaskFiles(task))),
+      redThenGreen: taskRedThenGreenEra(scope, task.id),
+    }),
+  });
+}
+
+/**
+ * Give every Task an engine before the red-window rule appended, and that
+ * still owes the rule (`owesRedWindowWaiver`), the policy `add-task` now
+ * writes: the engine-only regression waiver `acceptance-red-window` and the
+ * Proof it derives. Such a Task owes a full-suite regression pass that
+ * cannot succeed while the contract's pending acceptance testcases fail, and
+ * a dispatched Task cannot be withdrawn and added again. Nothing owed is a
+ * replay and writes nothing; an owed adoption needs the shared Wave-reopening
+ * precondition, so no attempt is running against the Proof it changes.
+ */
+export function adoptRedWindowWaivers(graph: TaskGraph): DomainResult<RedWindowAdoption, RedWindowAdoptionRefusal> {
+  const added = addedTaskIds(graph);
+  const inWindow = redWindowTaskIds(graph.acceptance_contracts ?? [], graph.tasks);
+  const owed = nonEmpty(graph.tasks.filter((task) => owesRedWindowWaiver(task, added, inWindow)).map(({ id }) => id));
+  if (owed === null) return okWith(freeze({ kind: "nothing-owed" as const }));
+  const open = reopenableWave(graph);
+  if (!open.ok) return refuse(open.error.kind, waveReopeningRefusalMessage(open.error, "adopting the red-window waiver", "retry"));
+  const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
+  const tasks = Object.freeze(graph.tasks.map((task) =>
+    (task.status === "pending" && owed.includes(task.id) ? underRedWindowRule(task, scope) : task)));
+  return okWith(freeze({ kind: "adopted" as const, taskIds: owed, graph: freeze({ ...graph, tasks }) }));
 }
 
 // ---------------------------------------------------------------------------

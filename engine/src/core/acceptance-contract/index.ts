@@ -20,8 +20,9 @@
  * Tasks run between the contract Wave and the last Wave completing one of its
  * anchors see pending testcases fail in any full-suite run, so their
  * task-level regression obligation is waived by the engine
- * (`acceptance-red-window`) and the Wave Gate's engine-run suite, which knows
- * which failures are pending, is their regression authority.
+ * (`acceptance-red-window`, `redWindowPolicy`) and the Wave Gate's engine-run
+ * suite, which knows which failures are pending, is their regression
+ * authority. That holds for a Task `add-task` appends as for a populated one.
  *
  * Pure: the shell supplies the JUnit projection, report digests and frozen
  * path digests; this module decides and returns data.
@@ -59,6 +60,7 @@ export {
   coveredAnchors,
   dueWaves,
   frozenPaths,
+  redWindowPolicy,
   redWindowTaskIds,
   writerFrozenPaths,
   type ContractWriterProblem,

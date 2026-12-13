@@ -8,6 +8,7 @@
 import { match } from "ts-pattern";
 import type { DomainResult, NonEmpty } from "../orchestration-contract";
 import { samePlanPath } from "../plan-path-match";
+import { ACCEPTANCE_RED_WINDOW, type VerificationPolicy } from "../verification-policy";
 import { allOk, err, freeze, mapNonEmpty, nonEmpty, nonEmptyOf, ok } from "./kernel";
 import type { AcceptanceContract, ContractTaskView, PlanContract, RuntimeSeam } from "./model";
 
@@ -215,6 +216,23 @@ export function redWindowTaskIds(
 ): ReadonlySet<string> {
   const windows = contracts.map((contract) => redWindow(contract, tasks));
   return new Set(tasks.filter((task) => windows.some((window) => inWindow(window, task))).map(({ id }) => id));
+}
+
+/**
+ * The policy a Task carries once its place against the red windows is known.
+ * Inside a window a full-suite run sees the contract's pending acceptance
+ * testcases fail, so a required task-level regression obligation could never
+ * be met: it becomes the engine-only waiver `acceptance-red-window`, and the
+ * Wave Gate's acceptance-aware suite is the Task's regression authority. An
+ * authored waiver keeps its own reason, and outside every window the policy
+ * is unchanged. The one rule population stamps on the roster, `add-task`
+ * stamps on the Task it appends, and `adopt-red-window-waivers` stamps on a
+ * Task an engine before that appended.
+ */
+export function redWindowPolicy(policy: VerificationPolicy, inRedWindow: boolean): VerificationPolicy {
+  return inRedWindow && policy.regression.kind === "required"
+    ? freeze({ ...policy, regression: freeze({ kind: "waived" as const, reason: ACCEPTANCE_RED_WINDOW }) })
+    : policy;
 }
 
 /** A Task's role in one Acceptance Contract — the one rule the implementation

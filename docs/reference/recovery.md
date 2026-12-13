@@ -285,6 +285,18 @@ It requires the same active, open Wave, a Task an earlier `task-added` edit appe
 
 `add-task` replaced the Forward Fix (add-forward-fix and withdraw-forward-fix, ADR-0077), which demanded a held Task whose attempt had already failed and at least one sealed path. A State File written before then still loads: each `forward_fix_history` audit keeps its held Tasks waiting for its fix Task, as a same-Wave dependency.
 
+**Its verification policy.** Regression is required and new tests are as `--new-tests` says, under the red-window rule population applies ([Executable Models](../executable-models-enforcement.md), item 3; [ADR-0146](../adr/ADR-0146-a-task-added-inside-a-red-window-carries-the-red-window-waiver.md)). When the active Wave sits inside an Acceptance Contract's red window (decided over the roster with the new Task on it), the full suite still fails on the contract's pending acceptance testcases, so the Task carries the engine-only regression waiver `acceptance-red-window` as its populated siblings do: its Proof owes no full-suite pass, the Wave Gate's suite is its regression authority, and its brief says so. A replay of the same request still matches the Task it added.
+
+## Bringing an added Task under the red-window rule
+
+Use this when a Task an engine before [ADR-0146](../adr/ADR-0146-a-task-added-inside-a-red-window-carries-the-red-window-waiver.md) added to a Wave inside an Acceptance Contract's red window still carries `regression: required`, while its Wave siblings carry `{"kind":"waived","reason":"acceptance-red-window"}`. Its attempt fails `proof:regression-tests-failed` or `proof:untrusted-regression-tests-failed` on the contract's pending acceptance testcases, which later Waves turn green, and its retry would fail the same way. A dispatched Task cannot be withdrawn and added again. On a graph pinned to the older engine, adopt the running engine first ([The engine changed under a live orchestration](#the-engine-changed-under-a-live-orchestration)), then run:
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-red-window-waivers
+```
+
+It takes no argument: the Tasks are decided from the TaskGraph. It applies to every Task a `task-added` edit appended that is `pending`, is not armed for attestation, still owes a required regression, and sits inside a red window. Each gets the waiver and the pending Proof that policy derives (`regression-test-pass` gone; a tests-only scope owes `test-files-pass` instead, ADR-0106). Every other field stays, including its attempt history, `failure_reason`, `retry_count` and the retry it is owed, so its next attempt is judged under the waiver. A Task never dispatched becomes exactly the record `add-task` now writes. A populated Task, an authored waiver, a settled Task and an attesting Task are never touched. When nothing is owed, it reports so and writes nothing. An owed adoption refuses outside execute, while a Wave Gate run other than an abandoned run's tombstone holds the Wave, while an implementation is reserved, and while a subagent is active, all without changing state. It writes no audit record: the waiver's engine-only reason is the trace. Then re-render the Task's brief with `helper orchestration brief --task <id>` before dispatching it.
+
 ## Completed Wave has post-review workspace-integrity loss
 
 A completed Wave may be reopened only through Loom's independent immutable Review Packet authority. This is the recovery for a missed remediation invalidation; do not edit the graph or decrement a Review Generation.

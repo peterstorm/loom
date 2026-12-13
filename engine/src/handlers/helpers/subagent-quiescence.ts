@@ -37,6 +37,7 @@ export type QuiescentOperation =
   | "withdrawing a Task"
   | "engine-run test evidence adoption"
   | "engine revision adoption"
+  | "red-window waiver adoption"
   | "skeleton refresh"
   | "advisory disposition";
 
@@ -55,6 +56,7 @@ const SETTLE: Readonly<Record<QuiescentOperation, string>> = Object.freeze({
   "withdrawing a Task": "wait for it to settle and retry",
   "engine-run test evidence adoption": "wait for it to settle and retry",
   "engine revision adoption": "wait for it to settle and retry",
+  "red-window waiver adoption": "wait for it to settle and retry",
   "skeleton refresh": "wait for it to settle and retry",
   "advisory disposition": "wait for it to settle and retry",
 });
