@@ -39,6 +39,7 @@ import {
   ALWAYS_REQUIRED_RULES,
   READ_TOOL_MAX_LINES,
   decideRulesGate,
+  NO_SCRATCHPAD,
   renderGateBlock,
   type TranscriptEvent,
 } from "../engine/src/core/rules-gate";
@@ -180,6 +181,8 @@ export function registerRulesGate(pi: ExtensionAPI): void {
         events: piContextEvents(ctx.sessionManager.buildContextEntries()),
         pendingCallId: event.toolCallId,
         dirs: gateDirs(),
+        // Pi keeps no session scratchpad.
+        scratchpad: NO_SCRATCHPAD,
       },
       filesystemPorts(ctx.cwd),
     );

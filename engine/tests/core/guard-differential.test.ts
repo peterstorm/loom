@@ -420,3 +420,19 @@ describe("a here-document is its reader's program; a metacharacter cuts a word (
     expect(decisionKinds(command)).toEqual({ state, subagent });
   });
 });
+
+/**
+ * #315 (ADR-0150): an interpreter's inline programs are read by its own option
+ * grammar, and a word that holds one is code, never a path argument of its
+ * segment. The one verdict this moved stayed a refusal in every context: the
+ * `node -e` program `/tmp` is no longer judged as a path, so the line's first
+ * refusal is the nested harness it runs. The fail-opens the grammar closed
+ * (`perl -lne`, `python3 -Sc`, `perl -e a -e b`, …) are pinned in
+ * bash-guard-friction.test.ts; none was in the golden.
+ */
+describe("an interpreter's inline program is code, never a path argument (ADR-0150)", () => {
+  it("still refuses the moved line, under the rule the rest of the line earns", () => {
+    const command = "( pi $(sort -o src/'a.ts') /tmp/audits/ru'n-1' 1> $(printf .loom | node -e /tm'p' \"x\" 2>&1${T=./forge.sh} ) | python3 - <<EOF\n$(rm -rf .claude/state)\nEOF";
+    expect(decisionKinds(command).subagent).toEqual(["nested-harness", "authority-path-write", "nested-harness"]);
+  });
+});

@@ -123,6 +123,19 @@ describe("rules-gate handler", () => {
     expect(r.kind === "block" && r.message).toContain("mutate code files via bash");
   });
 
+  it("exempts the session's own scratchpad, by the payload's session_id, and gates every other session's (#315)", async () => {
+    writeFileSync(transcript, "");
+    const scratch = join(dir, "claude-1000", "-home-u-repo", "session-1", "scratchpad");
+    mkdirSync(scratch, { recursive: true });
+    const probe = join(scratch, "probe.ts");
+    writeFileSync(probe, "export {};\n");
+    const edit = payload({ tool_input: { file_path: probe }, session_id: "session-1" });
+    const sed = payload({ tool_name: "Bash", tool_input: { command: `sed -i s/a/b/ ${probe}` }, session_id: "session-1" });
+    expect((await handler(edit, [])).kind).toBe("passthrough");
+    expect((await handler(sed, [])).kind).toBe("passthrough");
+    expect((await handler(payload({ tool_input: { file_path: probe }, session_id: "session-2" }), [])).kind).toBe("block");
+  });
+
   it("exempts subagents", async () => {
     writeFileSync(transcript, "");
     expect((await handler(payload({ agent_id: "agent-1" }), [])).kind).toBe("passthrough");

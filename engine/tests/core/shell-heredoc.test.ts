@@ -39,6 +39,9 @@ describe("a here-document body is what the program reading it makes of it", () =
       "bash -c 'python3; sh' <<'EOF'\nrm x\nEOF",
       [{ kind: "shell", text: "rm x\n" }],
     ],
+    // #315: the inline program is read by the shell's option grammar, in any cluster.
+    ["a clustered `-ec` inline program runs a shell", "bash -ec 'sh' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["each of perl's inline programs is read", "perl -e 1 -e 'exec \"sh\"' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
   ])("shell: %s", (_label, line, bodies) => {
     expect(bodiesOf(line)).toEqual(bodies);
   });
@@ -108,6 +111,11 @@ describe("a here-document body is what the program reading it makes of it", () =
   });
 
   it.each<[string, string, readonly object[]]>([
+    // An inline program in a cluster is the program: stdin is the program's data.
+    ["python3 -Sc reads its program from its argument", "python3 -Sc 'print(1)' <<'EOF'\nrm x\nEOF", []],
+    ["node -pe reads its program from its argument", "node -pe 'process.stdin' <<'EOF'\nrm x\nEOF", []],
+    // An inline-program option with no program word still names no stdin program.
+    ["node -e with no program word", "node -e <<'EOF'\nrm x\nEOF", []],
     ["a quoted body written to a file is inert", "cat > f <<'EOF'\n/** Javadoc */\nEOF", []],
     ["an unquoted data body runs only its substitutions", "cat > f <<EOF\n$(date)\nEOF", [{ kind: "shell", text: "date" }]],
   ])("data: %s", (_label, line, bodies) => {

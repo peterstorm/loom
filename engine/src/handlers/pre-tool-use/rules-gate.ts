@@ -17,6 +17,8 @@
  * the transcript keeps verbatim.
  * Subagents are exempt — they carry the rules in their task prompt and the
  * orchestrator owns compliance (`agent_id` is set only inside a subagent).
+ * So is the session's own scratchpad, named by the call's `session_id`
+ * (`claudeCodeScratchpad`): throwaway files are no project code.
  */
 
 import { readFileSync, realpathSync } from "node:fs";
@@ -25,7 +27,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { HookHandler, HookResult, PreToolUseInput } from "../../types";
 import { blockResult, passthroughResult } from "../../types";
 import { firstBashCodeMutationTarget } from "../../core/bash-code-mutation";
-import { decideRulesGate, renderGateBlock, type GateDirs, type GatePorts } from "../../core/rules-gate";
+import { claudeCodeScratchpad, decideRulesGate, renderGateBlock, type GateDirs, type GatePorts } from "../../core/rules-gate";
 import { parseTranscriptEvents } from "./claude-transcript-events";
 import { LOOM_PACKAGE_ROOT } from "../../utils/loom-package-root";
 import { pathMayExist } from "../../utils/path-presence";
@@ -116,6 +118,7 @@ const decide = (input: PreToolUseInput, call: GatedCall): HookResult => {
       events: parseTranscriptEvents(transcript),
       pendingCallId: input.tool_use_id,
       dirs: gateDirs(),
+      scratchpad: claudeCodeScratchpad(input.session_id),
     },
     filesystemPorts(input.cwd ?? process.cwd()),
   );

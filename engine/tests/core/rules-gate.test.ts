@@ -3,7 +3,15 @@
  * the session through a hand-built Claude Code transcript.
  */
 import { describe, expect, it } from "vitest";
-import { coveredInFull, decideRulesGate, renderGateBlock, type GatePorts } from "../../src/core/rules-gate";
+import {
+  claudeCodeScratchpad,
+  coveredInFull,
+  decideRulesGate,
+  inSessionScratchpad,
+  NO_SCRATCHPAD,
+  renderGateBlock,
+  type GatePorts,
+} from "../../src/core/rules-gate";
 import { parseTranscriptEvents } from "../../src/handlers/pre-tool-use/claude-transcript-events";
 
 const DIRS = { rulesDir: "/rules", skillsDir: "/skills" };
@@ -46,7 +54,7 @@ const fullContext = (): string[] => [
 ];
 
 const decide = (lines: readonly string[], pendingCallId = "edit-1") =>
-  decideRulesGate({ target: TARGET, events: parseTranscriptEvents(lines.join("\n")), pendingCallId, dirs: DIRS }, ports);
+  decideRulesGate({ target: TARGET, events: parseTranscriptEvents(lines.join("\n")), pendingCallId, dirs: DIRS, scratchpad: NO_SCRATCHPAD }, ports);
 
 describe("decideRulesGate", () => {
   it("allows when rules, skills, target and marker are all in context", () => {
@@ -54,7 +62,7 @@ describe("decideRulesGate", () => {
   });
 
   it("does not gate non-code targets", () => {
-    const d = decideRulesGate({ target: "/repo/README.md", events: [], pendingCallId: undefined, dirs: DIRS }, ports);
+    const d = decideRulesGate({ target: "/repo/README.md", events: [], pendingCallId: undefined, dirs: DIRS, scratchpad: NO_SCRATCHPAD }, ports);
     expect(d).toEqual({ kind: "allow" });
   });
 
@@ -73,7 +81,7 @@ describe("decideRulesGate", () => {
       { name: "distill", skillFile: DISTILL_SKILL },
     ]);
     const noSkillFiles = decideRulesGate(
-      { target: TARGET, events: [], pendingCallId: undefined, dirs: { ...DIRS, skillsDir: "/elsewhere" } },
+      { target: TARGET, events: [], pendingCallId: undefined, dirs: { ...DIRS, skillsDir: "/elsewhere" }, scratchpad: NO_SCRATCHPAD },
       ports,
     );
     if (noSkillFiles.kind !== "missing-context") throw new Error("expected missing-context");
@@ -191,6 +199,50 @@ describe("decideRulesGate", () => {
   });
 });
 
+// #315: the session's own scratchpad holds throwaway files, never project code.
+describe("the session scratchpad", () => {
+  const SESSION = "9673a20d-4d53-4eb1-a9a4-fcdd59a54424";
+  const SCRATCH = `/tmp/claude-1000/-home-u-dev-repo/${SESSION}/scratchpad`;
+  const scratchpad = claudeCodeScratchpad(SESSION);
+  const decideAt = (target: string, session = scratchpad) =>
+    decideRulesGate({ target, events: [], pendingCallId: undefined, dirs: DIRS, scratchpad: session }, ports);
+
+  it("requires nothing before a code file in the session's scratchpad is written", () => {
+    expect(decideAt(`${SCRATCH}/probe.ts`)).toEqual({ kind: "allow" });
+    expect(decideAt(`${SCRATCH}/deep/er/probe.mjs`)).toEqual({ kind: "allow" });
+    expect(decideAt(`/private/tmp/claude-501/-Users-u-repo/${SESSION}/scratchpad/probe.ts`)).toEqual({ kind: "allow" });
+  });
+
+  it("still gates the project, another session's scratchpad, and look-alike paths", () => {
+    expect(decideAt(TARGET).kind).toBe("missing-context");
+    expect(decideAt(`/tmp/claude-1000/-home-u-dev-repo/another-session/scratchpad/probe.ts`).kind).toBe("missing-context");
+    expect(decideAt(`/repo/${SESSION}/scratchpad/probe.ts`).kind).toBe("missing-context");
+    expect(decideAt(`/tmp/claude-x/-home-u-dev-repo/${SESSION}/scratchpad/probe.ts`).kind).toBe("missing-context");
+    expect(decideAt(`/tmp/claude-1000/-home-u-dev-repo/${SESSION}/probe.ts`).kind).toBe("missing-context");
+  });
+
+  it("judges the canonical target, so a path that climbs out of the scratchpad is gated", () => {
+    const resolving: GatePorts = { ...ports, canonicalPath: (raw) => raw.replace(/\/[^/]+\/\.\.\//g, "/").replace(`${SCRATCH}/repo`, "/repo") };
+    const escaped = decideRulesGate(
+      { target: `${SCRATCH}/repo/src/a.ts`, events: [], pendingCallId: undefined, dirs: DIRS, scratchpad },
+      resolving,
+    );
+    expect(escaped.kind).toBe("missing-context");
+  });
+
+  it("names no scratchpad for a session id that cannot name one directory", () => {
+    for (const id of [undefined, "", ".", "..", "a/b", 42, null]) {
+      expect(claudeCodeScratchpad(id)).toEqual(NO_SCRATCHPAD);
+    }
+    expect(inSessionScratchpad(`${SCRATCH}/probe.ts`, NO_SCRATCHPAD)).toBe(false);
+  });
+
+  it("holds the scratchpad directory itself out: only files inside it are exempt", () => {
+    expect(inSessionScratchpad(SCRATCH, scratchpad)).toBe(false);
+    expect(inSessionScratchpad(`${SCRATCH}/x.ts`, scratchpad)).toBe(true);
+  });
+});
+
 describe("coveredInFull", () => {
   it("covers a file read in one default-limit read", () => {
     expect(coveredInFull([[1, 2001]], 477)).toBe(true);
@@ -233,7 +285,7 @@ describe("renderGateBlock", () => {
   });
 
   it("omits the SKILL.md alternative when the file is absent", () => {
-    const d = decideRulesGate({ target: TARGET, events: [], pendingCallId: undefined, dirs: { ...DIRS, skillsDir: "/elsewhere" } }, ports);
+    const d = decideRulesGate({ target: TARGET, events: [], pendingCallId: undefined, dirs: { ...DIRS, skillsDir: "/elsewhere" }, scratchpad: NO_SCRATCHPAD }, ports);
     if (d.kind === "allow") throw new Error("expected a block");
     expect(renderGateBlock(d, "edit x", "pi")).toContain("skill:deepen — ask the user to run /skill:deepen   (");
     expect(renderGateBlock(d, "edit x", "claude-code")).toContain(`skill:deepen — invoke the Skill tool with "deepen"   (`);
