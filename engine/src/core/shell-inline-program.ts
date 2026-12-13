@@ -134,6 +134,8 @@ const LUA = grammar({ letters: { e: PROGRAM, l: VALUE, j: VALUE } });
 
 const WHOLE_WORD_E = grammar({ programWords: ["-e"] });
 
+const POWERSHELL = grammar({ programWords: ["-command", "-c", "-encodedcommand", "-e", "-ec"], caseless: true });
+
 /** awk reads no clusters: `-F:` and `-vX=1` are one word each. */
 const AWK = grammar({
   programWords: ["-e", "--source"],
@@ -153,8 +155,7 @@ const GRAMMARS: Readonly<Record<string, InlineGrammar>> = {
   lua: LUA, luajit: LUA,
   R: WHOLE_WORD_E, Rscript: WHOLE_WORD_E, groovy: WHOLE_WORD_E,
   octave: grammar({ programWords: ["--eval", "-e", "--exec"] }),
-  pwsh: grammar({ programWords: ["-command", "-c", "-encodedcommand", "-e", "-ec"], caseless: true }),
-  powershell: grammar({ programWords: ["-command", "-c", "-encodedcommand", "-e", "-ec"], caseless: true }),
+  pwsh: POWERSHELL, powershell: POWERSHELL,
 };
 
 /**
@@ -164,8 +165,9 @@ const GRAMMARS: Readonly<Record<string, InlineGrammar>> = {
  */
 export type InlineReading = Readonly<{ programs: readonly InlineProgram[]; programOption: boolean }>;
 
-/** Does `head` take programs inline (`inlinePrograms` may find some)? */
-export const takesInlinePrograms = (head: string): boolean => Object.hasOwn(GRAMMARS, head);
+/** `head`'s grammar, or undefined: only GRAMMARS' own keys, so a head named
+ *  `constructor` or `toString` reads no Object.prototype member. */
+const grammarOf = (head: string): InlineGrammar | undefined => (Object.hasOwn(GRAMMARS, head) ? GRAMMARS[head] : undefined);
 
 /** A word that is an option to the grammar: `-x…`, or `+x…` for a shell (`+o pipefail`). */
 const isOption = (word: string, rules: InlineGrammar): boolean =>
@@ -183,7 +185,7 @@ export const inlinePrograms = (head: string, args: readonly string[]): readonly 
 
 /** `inlinePrograms`, and whether the invocation names an inline-program option (`InlineReading`). */
 export function readInlinePrograms(head: string, args: readonly string[]): InlineReading {
-  const rules = GRAMMARS[head];
+  const rules = grammarOf(head);
   if (rules === undefined) return { programs: [], programOption: false };
   const reader: Reader = { programs: [], programOption: false, operandIsProgram: rules.program === "first-operand" };
   for (let index = 0; index < args.length; index++) {
@@ -219,15 +221,16 @@ const take = (reader: Reader, word: string | undefined, text: string | undefined
 function readOption(rules: InlineGrammar, word: string, args: readonly string[], index: number, reader: Reader): number | "end" {
   const raw = args[index];
   const equals = word.indexOf("=");
-  if (word.startsWith("--") && equals !== -1 && rules.programWords.includes(word.slice(0, equals))) {
+  const attached = word.startsWith("--") && equals !== -1 && rules.programWords.includes(word.slice(0, equals));
+  if (attached || rules.programWords.includes(word)) {
+    // An option that names the program: awk's first operand is then an input file.
     if (rules.program === "first-operand") reader.operandIsProgram = false;
+    if (!attached) {
+      take(reader, args[index + 1]);
+      return index + 1;
+    }
     take(reader, raw, raw.slice(raw.indexOf("=") + 1));
     return index;
-  }
-  if (rules.programWords.includes(word)) {
-    if (rules.program === "first-operand") reader.operandIsProgram = false;
-    take(reader, args[index + 1]);
-    return index + 1;
   }
   if (rules.valueWords.includes(word)) return index + 1;
   if (rules.fileWords.includes(word)) {

@@ -689,7 +689,10 @@ const PURE_REDIRECT = /^(?:[0-9]*[<>]{1,2}|<<<|&>+|<<-|<>)$/;
  *  `&>out`, `<<'EOF'`, `<<<'a b'`): it opens, after an optional fd number,
  *  with an UNQUOTED redirect operator. A quoted `<`/`>` is word text, so
  *  `perl -e '<STDIN>; …'` keeps its program word. */
-const isFusedRedirect = (word: string): boolean => /^[0-9]*$/.test(splitFusedRedirect(word)?.head ?? "x");
+const isFusedRedirect = (word: string): boolean => {
+  const fused = splitFusedRedirect(word);
+  return fused !== null && /^[0-9]*$/.test(fused.head);
+};
 
 /** The argument words among the words after a head: redirect operators and
  *  their targets/delimiters are consumed (`<< 'EOF'`, `3>file`, `2>&1`), and

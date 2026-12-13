@@ -10,6 +10,7 @@ import {
   inSessionScratchpad,
   NO_SCRATCHPAD,
   renderGateBlock,
+  targetToGate,
   type GatePorts,
 } from "../../src/core/rules-gate";
 import { parseTranscriptEvents } from "../../src/handlers/pre-tool-use/claude-transcript-events";
@@ -203,7 +204,8 @@ describe("decideRulesGate", () => {
 describe("the session scratchpad", () => {
   const SESSION = "9673a20d-4d53-4eb1-a9a4-fcdd59a54424";
   const SCRATCH = `/tmp/claude-1000/-home-u-dev-repo/${SESSION}/scratchpad`;
-  const scratchpad = claudeCodeScratchpad(SESSION);
+  const TEMP_ROOTS = ["/tmp", "/private/tmp"];
+  const scratchpad = claudeCodeScratchpad(SESSION, TEMP_ROOTS);
   const decideAt = (target: string, session = scratchpad) =>
     decideRulesGate({ target, events: [], pendingCallId: undefined, dirs: DIRS, scratchpad: session }, ports);
 
@@ -221,6 +223,20 @@ describe("the session scratchpad", () => {
     expect(decideAt(`/tmp/claude-1000/-home-u-dev-repo/${SESSION}/probe.ts`).kind).toBe("missing-context");
   });
 
+  it("recognises the scratchpad only directly under a temp root, never the same shape inside a project", () => {
+    expect(decideAt(`/repo/claude-1/x/${SESSION}/scratchpad/mod.ts`).kind).toBe("missing-context");
+    expect(decideAt(`/tmp/repo/claude-1000/x/${SESSION}/scratchpad/mod.ts`).kind).toBe("missing-context");
+    expect(decideAt(`/tmpx/claude-1000/x/${SESSION}/scratchpad/mod.ts`).kind).toBe("missing-context");
+    expect(decideAt(`/tmp/claude-1000//${SESSION}/scratchpad/mod.ts`).kind).toBe("missing-context");
+  });
+
+  it("gates a call on its first target outside the scratchpad", () => {
+    expect(targetToGate([`${SCRATCH}/p.ts`, TARGET], scratchpad, ports)).toBe(TARGET);
+    expect(targetToGate([TARGET, `${SCRATCH}/p.ts`], scratchpad, ports)).toBe(TARGET);
+    expect(targetToGate([`${SCRATCH}/p.ts`, `${SCRATCH}/q.ts`], scratchpad, ports)).toBe(`${SCRATCH}/p.ts`);
+    expect(targetToGate([`${SCRATCH}/p.ts`, TARGET], NO_SCRATCHPAD, ports)).toBe(`${SCRATCH}/p.ts`);
+  });
+
   it("judges the canonical target, so a path that climbs out of the scratchpad is gated", () => {
     const resolving: GatePorts = { ...ports, canonicalPath: (raw) => raw.replace(/\/[^/]+\/\.\.\//g, "/").replace(`${SCRATCH}/repo`, "/repo") };
     const escaped = decideRulesGate(
@@ -232,8 +248,12 @@ describe("the session scratchpad", () => {
 
   it("names no scratchpad for a session id that cannot name one directory", () => {
     for (const id of [undefined, "", ".", "..", "a/b", 42, null]) {
-      expect(claudeCodeScratchpad(id)).toEqual(NO_SCRATCHPAD);
+      expect(claudeCodeScratchpad(id, TEMP_ROOTS)).toEqual(NO_SCRATCHPAD);
     }
+    // Nor without a temp root to anchor it: relative roots and `/` itself name none.
+    expect(claudeCodeScratchpad(SESSION, [])).toEqual(NO_SCRATCHPAD);
+    expect(claudeCodeScratchpad(SESSION, ["tmp", "/"])).toEqual(NO_SCRATCHPAD);
+    expect(claudeCodeScratchpad(SESSION, ["/tmp/", "/tmp"])).toEqual({ kind: "claude-code", sessionId: SESSION, tempRoots: ["/tmp"] });
     expect(inSessionScratchpad(`${SCRATCH}/probe.ts`, NO_SCRATCHPAD)).toBe(false);
   });
 

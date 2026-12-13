@@ -178,24 +178,30 @@ type SessionId = string & { readonly [SESSION_ID]: true };
 /**
  * Where the harness keeps the session's throwaway files (#315): scripts,
  * probes and intermediate output, never project code.
- * - `claude-code` — `<temp>/claude-<uid>/<project>/<session id>/scratchpad/`,
- *   recognised by its last four directories, the session id among them;
+ * - `claude-code` — `<temp root>/claude-<uid>/<project>/<session id>/scratchpad/`,
+ *   directly under one of `tempRoots` (canonical, absolute, no trailing `/`):
+ *   the same shape anywhere else, a project directory included, is no
+ *   scratchpad;
  * - `none` — the harness keeps no scratchpad (Pi), so no target is in one.
  */
 export type SessionScratchpad =
-  | Readonly<{ kind: "claude-code"; sessionId: SessionId }>
+  | Readonly<{ kind: "claude-code"; sessionId: SessionId; tempRoots: readonly string[] }>
   | Readonly<{ kind: "none" }>;
 
 export const NO_SCRATCHPAD: SessionScratchpad = Object.freeze({ kind: "none" });
 
 /** The Claude Code scratchpad of the session a hook payload's `session_id`
- *  names, or none when it is no string that can name one directory. */
-export function claudeCodeScratchpad(sessionId: unknown): SessionScratchpad {
+ *  names, under the canonical temp directories the shell resolved; none when
+ *  the id is no string that can name one directory, or no temp root is an
+ *  absolute directory below `/`. */
+export function claudeCodeScratchpad(sessionId: unknown, tempRoots: readonly string[]): SessionScratchpad {
   if (typeof sessionId !== "string" || sessionId === "" || sessionId === "." || sessionId === ".." || sessionId.includes("/")) {
     return NO_SCRATCHPAD;
   }
+  const roots = [...new Set(tempRoots.map((root) => root.replace(/\/+$/, "")))].filter((root) => root.startsWith("/"));
+  if (roots.length === 0) return NO_SCRATCHPAD;
   // The one mint of the brand.
-  return { kind: "claude-code", sessionId: sessionId as SessionId };
+  return { kind: "claude-code", sessionId: sessionId as SessionId, tempRoots: roots };
 }
 
 const CLAUDE_TEMP_DIRECTORY = /^claude-\d+$/;
@@ -203,13 +209,20 @@ const CLAUDE_TEMP_DIRECTORY = /^claude-\d+$/;
 /** Is the canonical path a file inside the session's scratchpad (at any depth)? */
 export function inSessionScratchpad(canonical: string, scratchpad: SessionScratchpad): boolean {
   if (scratchpad.kind === "none") return false;
-  const segments = canonical.split("/");
-  return segments.some((segment, at) =>
-    segment === scratchpad.sessionId &&
-    segments[at + 1] === "scratchpad" &&
-    at + 2 < segments.length &&
-    at >= 2 &&
-    CLAUDE_TEMP_DIRECTORY.test(segments[at - 2] ?? ""));
+  return scratchpad.tempRoots.some((root) => {
+    if (!canonical.startsWith(`${root}/`)) return false;
+    const [user = "", project = "", session, pad, first = ""] = canonical.slice(root.length + 1).split("/");
+    return CLAUDE_TEMP_DIRECTORY.test(user) && project !== "" && session === scratchpad.sessionId && pad === "scratchpad" && first !== "";
+  });
+}
+
+/**
+ * The one target a call is gated on, of every code path it writes: the first
+ * outside the session's scratchpad, else the first. A command that writes a
+ * scratchpad probe and project code is gated on the project code.
+ */
+export function targetToGate(targets: readonly [string, ...string[]], scratchpad: SessionScratchpad, ports: Pick<GatePorts, "canonicalPath">): string {
+  return targets.find((target) => !inSessionScratchpad(ports.canonicalPath(target), scratchpad)) ?? targets[0];
 }
 
 // ---------------------------------------------------------------------------

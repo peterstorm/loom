@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { inlinePrograms, readInlinePrograms, SH_FAMILY_HEADS, takesInlinePrograms } from "../../src/core/shell-inline-program";
+import { inlinePrograms, readInlinePrograms } from "../../src/core/shell-inline-program";
 import { shellWords } from "../../src/core/shell-command-head";
 
 /** The program texts `command` hands its head inline. */
@@ -65,6 +65,17 @@ describe("the programs each interpreter takes inline", () => {
     [`Rscript -e 'a' -e 'b'`, ["a", "b"]],
     [`pwsh -Command 'a'`, ["a"]],
     [`pwsh -COMMAND 'a'`, ["a"]],
+    [`pwsh -EncodedCommand 'a'`, ["a"]],
+    [`powershell -ec 'a'`, ["a"]],
+    [`powershell -e 'a'`, ["a"]],
+    [`octave --exec 'a'`, ["a"]],
+    [`octave --eval 'a'`, ["a"]],
+    [`groovy -e 'a'`, ["a"]],
+    [`ruby -I lib -e 'a'`, ["a"]],
+    [`ruby -C dir -e 'a'`, ["a"]],
+    [`ruby -x -e 'a'`, ["a"]],
+    [`ruby -rjson -e 'a'`, ["a"]],
+    [`gawk --include lib.awk '{a}' f`, ["{a}"]],
     // awk: the program is the first operand unless an option names it or its file
     [`awk '{print $1}' f`, ["{print $1}"]],
     [`awk -F: '{print $1}' f`, ["{print $1}"]],
@@ -90,6 +101,8 @@ describe("the programs each interpreter takes inline", () => {
     `python3 -m json.tool -c a`,
     `php -f a.php -r a`,
     `awk -f p.awk f`,
+    `gawk --file p.awk f`,
+    `ruby -I -e`,
     // `+c` is no program, and an interpreter outside the grammars takes none.
     `bash +c a`,
     `jq -e '.a' f`,
@@ -125,9 +138,9 @@ describe("the programs each interpreter takes inline", () => {
     expect(readInlinePrograms(head, args).programOption).toBe(named);
   });
 
-  it("knows which heads take programs inline", () => {
-    for (const head of [...SH_FAMILY_HEADS, "perl", "python3", "node", "awk", "gawk"]) expect(takesInlinePrograms(head)).toBe(true);
-    for (const head of ["jq", "sed", "cat", "toString"]) expect(takesInlinePrograms(head)).toBe(false);
+  // A head that names an Object.prototype member has no grammar, like every unknown head.
+  it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])("%s -e x takes no inline program", (head) => {
+    expect(readInlinePrograms(head, ["-e", "x"])).toEqual({ programs: [], programOption: false });
   });
 });
 

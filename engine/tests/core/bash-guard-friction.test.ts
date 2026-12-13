@@ -72,6 +72,7 @@ describe("the subagent guard allows an implementer's ordinary work in its worktr
     ["sed -i delete pattern", `sed -i "/^  ['output-read', false],$/d" engine/src/core/x.ts`],
     ["node code naming .claude/ paths in strings", `node -e 'const p = ".claude/plans/x.md"; console.log(p)'`],
     ["node -e with no program word, its output redirected", `echo x | node -e &> out.txt`],
+    ["a head named after an Object.prototype member", `toString -e x`],
     ["repo script that rewrites generated rows", `bash scripts/refresh-facts.sh ${WORKTREE}`],
   ])("%s", (_name, command) => {
     expect(subagentVerdict(command)).toBe("allow");
@@ -86,8 +87,8 @@ describe("the subagent guard still refuses every real authority write, and code 
     ["perl -pi on a run's ledger", `perl -pi -e 's/a/b/' ${ledger}`, "authority-path-write"],
     ["perl -le code unlinking in the subagent dir", `perl -le 'unlink "${SUBAGENT_DIR}/x"'`, "authority-path-write"],
     ["bash -ec removing the subagent dir", `bash -ec 'rm -rf ${SUBAGENT_DIR}'`, "authority-path-write"],
-    // On main each of these ran: the code in a bundled, attached or repeated
-    // flag was never judged as code.
+    // Each runs code a one-flag reader missed (a bundled, attached or repeated
+    // flag); the grammar in core/shell-inline-program judges it as code.
     ["perl -le", `perl -le 'system("${SUBMIT}")'`, "interpreter-authority-code"],
     ["perl -0777 -ne", `perl -0777 -ne 'system("${SUBMIT}")' f`, "interpreter-authority-code"],
     ["perl -E", `perl -E 'system("${SUBMIT}")'`, "interpreter-authority-code"],

@@ -71,11 +71,16 @@ Two smaller gaps sat beside it.
 - **A subagent refusal names the rule that matched** (`Rule: <rule>`), beside the path, helper, route or harness it
   judged and the offending segment.
 - **The rules gate exempts a file inside the session's own scratchpad** (`SessionScratchpad`, `inSessionScratchpad`
-  in `core/rules-gate.ts`). Claude Code's scratchpad is `<temp>/claude-<uid>/<project>/<session_id>/scratchpad/`;
-  a canonical target with that shape, under this payload's `session_id`, needs no rules. `claudeCodeScratchpad`
-  parses the id once: a missing, empty, `.`, `..` or slash-holding id names no scratchpad. Another session's
-  scratchpad, the directory itself and every look-alike path stay gated. Pi keeps no session scratchpad
-  (`NO_SCRATCHPAD`).
+  in `core/rules-gate.ts`). Claude Code's scratchpad is `<temp>/claude-<uid>/<project>/<session_id>/scratchpad/`.
+  - The shape counts only directly under a canonical temp root the hook shell resolves (`os.tmpdir()`, `/tmp`,
+    `CLAUDE_CODE_TMPDIR`), under this payload's `session_id`: the same shape inside a project, another session's
+    scratchpad and the directory itself stay gated. `claudeCodeScratchpad` parses the id and the roots once; a
+    missing, empty, `.`, `..` or slash-holding id, or no absolute root, names no scratchpad.
+  - A target is judged canonically. A file that does not exist yet is named through its nearest existing ancestor,
+    so a new file under a scratchpad symlink into the project is judged where it will be written.
+  - A Bash command is gated on the first code path it writes outside the scratchpad (`targetToGate` over
+    `bashCodeMutationTargets`): writing a probe first does not exempt project code later in the command.
+  - Pi keeps no session scratchpad (`NO_SCRATCHPAD`).
 
 ## Consequences
 - Fail-opens closed (each pinned in `tests/core/bash-guard-friction.test.ts`): `perl -le`, `perl -0777 -ne`,

@@ -536,14 +536,15 @@ function commandsExecuteStdin(text: string, depth: number): StdinRun {
   return readsStdin && executesVar ? SHELL_RUN : run;
 }
 
-/** What an interpreter whose own stdin is data runs of it through its inline
- *  programs, the strongest of them. A variable-fed program joins the
- *  reader+executor compound (`while read l; do sh -c "$l"; done`). A LITERAL
- *  program inherits the command's stdin and is recursed into: if it is itself
- *  a stdin-reading interpreter (`bash -c 'sh'`, `bash -c 'python3'`) or a reader+executor
- *  pair (`bash -c 'eval "$(cat)"'`), the heredoc body is a program even
- *  though the OUTER interpreter's stdin is data (`bash -c 'sh file.sh'` feeds
- *  the script's stdin and stays data). Verified against real bash: each such
+/** What an interpreter whose own stdin is data runs of that stdin through its
+ *  inline programs: each program is judged, and the strongest run wins
+ *  (`strongest`). A variable-fed program joins the reader+executor compound
+ *  (`while read l; do sh -c "$l"; done`). A LITERAL program inherits the
+ *  command's stdin and is recursed into: if it is itself a stdin-reading
+ *  interpreter (`bash -c 'sh'`, `bash -c 'python3'`) or a reader+executor pair
+ *  (`bash -c 'eval "$(cat)"'`), the heredoc body is a program even though the
+ *  OUTER interpreter's stdin is data (`bash -c 'sh file.sh'` feeds the
+ *  script's stdin and stays data). Verified against real bash: each such
  *  recurrence executes the body. */
 function inlineProgramRun(resolved: ResolvedCommand, depth: number): StdinRun | "executes-variable" {
   if (inlineProgramIsVariable(resolved.head, resolved.args)) return "executes-variable";
