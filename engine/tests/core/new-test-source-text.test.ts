@@ -762,6 +762,72 @@ describe("the source-text fallback covers every test-defining declaration (loom#
   ])("counts a TypeScript runner call with a modifier: %s", (line) => {
     expect(countNewTests(patch("src/window.test.ts", `+${line}`)).ts).toBe(1);
   });
+
+  const LUA = "tests/core/window_spec.lua";
+
+  it.each([
+    'it("rejects late alerts", function()',
+    "it('rejects late alerts', function()",
+    "it([[rejects late alerts]], function()",
+    'it(("handles %s"):format(kind), function()',
+    "it(title, function()",
+    'test("rejects late alerts", function()',
+    'spec("rejects late alerts", function()',
+    'T["rejects late alerts"] = function()',
+    'T["window"]["rejects late alerts"] = function()',
+    "function test_rejects_late_alerts()",
+    "function TestWindow:testRejectsLateAlerts()",
+    "function TestWindow.test_rejects_late_alerts()",
+  ])("counts a Lua test declared by %s", (line) => {
+    expect(countNewTests(patch(LUA, `+  ${line}`))).toMatchObject({ lua: 1, total: 1 });
+  });
+
+  it("counts each Lua runner call on a line, and one whose title opens the next line", () => {
+    expect(countNewTests(patch(
+      LUA,
+      '+  it("a", function() eq(1, 1) end) it("b", function() eq(2, 2) end)',
+      "+  it(",
+      '+    "wrapped title",',
+      "+    function() end",
+      "+  )",
+    )).lua).toBe(3);
+  });
+
+  it.each([
+    ["a skipped test", 'pending("later", function() end)'],
+    ["a suite", 'describe("window", function()'],
+    ["the runner's own definition", "function _G.it(name, fn)"],
+    ["a local helper named it", "local function it(name, fn) end"],
+    ["a method call named it", 'runner.it("x", function() end)'],
+    ["a self call named test", 'self:test("x")'],
+    ["a local luaunit-shaped function", "local function test_helper() end"],
+    ["a non-test function on a suite", "function TestWindow:setUp()"],
+    ["an ordinary table field", 'helpers["fixture"] = load_fixture()'],
+    ["a call in a comment", '-- it("x", function() end)'],
+    ["a call in a long comment", '--[[ it("x", function() end) ]]'],
+    ["a call in a string", 'local s = "it(x, function() end)"'],
+    ["a call in a long string", 'local s = [==[ it("x", function() end) ]==]'],
+  ])("does not count %s as a Lua test", (_shape, line) => {
+    expect(countNewTests(patch(LUA, `+  ${line}`)).lua).toBe(0);
+  });
+
+  it("does not count Lua runner calls outside a test source", () => {
+    expect(countNewTests(patch("lua/lookout/core/window.lua", '+  it("x", function() end)')).total).toBe(0);
+  });
+
+  it("observes a Lua acceptance spec's new tests and assertions together", () => {
+    const diff = patch(
+      "tests/acceptance/overlay_spec.lua",
+      '+describe("CT-2: Overlay", function()',
+      '+  it("AS-001: marks a line a PR changes", function()',
+      "+    local world = overlay_world.new()",
+      "+    eq({ kind = \"exact\" }, world:mark(12))",
+      "+  end)",
+      "+end)",
+    );
+    expect(countNewTests(diff)).toMatchObject({ lua: 1, total: 1 });
+    expect(countAssertions(diff)).toBe(1);
+  });
 });
 
 describe("assertions the stub guard recognises (loom#281)", () => {

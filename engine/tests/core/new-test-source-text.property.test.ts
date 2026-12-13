@@ -162,6 +162,24 @@ describe("countNewTests — property tests", () => {
     ));
   });
 
+  it("Lua runner calls count exactly, whatever their title, and a function named like a runner never does", () => {
+    const LUA = "tests/core/evidence_spec.lua";
+    fc.assert(fc.property(
+      fc.integer({ min: 1, max: 20 }),
+      fc.constantFrom("it", "test", "spec"),
+      fc.string({ maxLength: 30 }),
+      // A global `function test(` is luaunit's test, so the global form is drawn only for `it` and `spec`.
+      fc.constantFrom("function", "local function", "function _G.", "function M."),
+      (n, runner, title, declaration) => {
+        fc.pre(!(declaration === "function" && runner === "test"));
+        const quoted = `"${title.replaceAll("\\", "").replaceAll('"', "").replaceAll("\n", " ")}"`;
+        const calls = Array.from({ length: n }, () => `+  ${runner}(${quoted}, function() eq(1, 1) end)`);
+        const diff = patch(LUA, `+${declaration}${declaration.endsWith(".") ? "" : " "}${runner}(name, fn) end`, ...calls);
+        expect(countNewTests(diff)).toMatchObject({ lua: n, total: n });
+      },
+    ));
+  });
+
   it("Python Test* containers without test_* methods never count", () => {
     fc.assert(fc.property(
       fc.stringMatching(/^[A-Za-z][A-Za-z0-9]{0,24}$/),
@@ -460,7 +478,10 @@ describe("countAssertions — property tests", () => {
     fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 8 }),
-        fc.constantFrom("eq(1, 2)", "assert(fabricated)", "truthy(x)", "expect.equality(a, b)", "assert.are.same(a, b)"),
+        fc.constantFrom(
+          "eq(1, 2)", "assert(fabricated)", "truthy(x)", "expect.equality(a, b)", "assert.are.same(a, b)",
+          "it(title, function() end)", "T[name] = function()", "function test_fabricated()",
+        ),
         fc.array(fc.string({ maxLength: 30 }), { maxLength: 6 }),
         (level, evidence, filler) => {
           const equals = "=".repeat(level);
@@ -469,6 +490,7 @@ describe("countAssertions — property tests", () => {
           const inside = filler.map((line) => `+${line.replaceAll("\n", " ").replaceAll("]", "")}`);
           for (const opener of [`--[${equals}[`, `local docs = [${equals}[`]) {
             const diff = patch(LUA, `+${opener}`, ...inside, `+${evidence}`, `+${close}`, `+-- ${evidence}`);
+            expect(countNewTests(diff).total).toBe(0);
             expect(countAssertions(diff)).toBe(0);
           }
         },
