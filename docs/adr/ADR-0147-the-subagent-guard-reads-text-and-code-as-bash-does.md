@@ -2,8 +2,7 @@
 
 ## Status
 Accepted (2026-12-13). Closes loom#378 and the subagent-guard half of loom#315. Amends
-[ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) (the D6 fence's path rule). It skips
-one number because loom#380 claims the next one for work not yet pushed.
+[ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) (the D6 fence's path rule).
 
 ## Context
 `guard-subagent-authority` refused routine implementer and reviewer commands. Three causes accounted for them.
@@ -28,8 +27,8 @@ one number because loom#380 claims the next one for work not yet pushed.
    rejects. The guard's catch-all treated that throw as a match against every segment (loom#315). In bash a reversed
    range is empty. It is not malformed: `[t-r]` matches nothing, not even `t` or `r` (verified against bash 5.3).
 
-Reviewing the golden while fixing these found one more fail-open, present on main: a redirect fused to the word before
-it (`echo hi>/tmp/claude-subagents/agent.active`, `exec {fd}>…`) was not read as a write, because only a redirect
+Reviewing the guard differential golden while fixing these found one more fail-open: a redirect fused to the word
+before it (`echo hi>/tmp/claude-subagents/agent.active`, `exec {fd}>…`) was not read as a write, because only a redirect
 whose operator stood alone or after a file descriptor was.
 
 ## Options Considered
@@ -40,14 +39,14 @@ whose operator stood alone or after a file descriptor was.
    - Cons: `rm -rf '/tmp/claude-subagents'` is a quoted write. So is `python3 -c "shutil.rmtree('/tmp/claude-…')"`.
 3. **Treat text inside a word as literal, never a pattern.**
    - Cons: a program may expand it itself. `watch "rm -rf /tmp/claude-sub*"` and `flock /l -c "…"` hand it to a
-     shell, and `glob.glob("/tmp/claude-sub*")` expands it in code. An early version of this ADR took this option;
-     the golden review showed those as new fail-opens.
+     shell, and `glob.glob("/tmp/claude-sub*")` expands it in code. Each of those would be a fail-open.
 4. **Say how bash expands each piece, and parse which program reads each here-document (chosen).** The pieces stay as
    they are. Each one carries how far a pattern in it may reach. A here-document's body carries what reads it. The
    judgments then apply bash's own rules to that structure.
 
 ## Decision
-- **Every path piece says how the shell expands it** (`PieceExpansion` in `core/subagent-authority.ts`).
+- **Every path piece says how the shell expands it** (`PieceExpansion` in `core/shell-path-pieces.ts`; what a piece
+  reaches is judged in `core/subagent-authority.ts`).
   - `globbed`: a shell word's whole view, its fused redirect target, a `NAME=` value, and each part of a word that an
     unquoted metacharacter (`;`, `&`, `|`, `(`, `)`, `<`, `>`) cuts off (`wordsBetweenMetacharacters`). bash reads
     `(rm -rf /tm*)` as a subshell around the word `/tm*`, so the part is a word of its own. A globbed pattern reaches
@@ -64,17 +63,19 @@ whose operator stood alone or after a file descriptor was.
   descriptor, a `{name}`, or a word (`echo hi>f`). A duplication onto a descriptor or a close (`>&2`, `>&-`) writes
   no file.
 - **A here-document's body says which program reads it** (`HeredocBody` in `core/shell-heredoc.ts`).
-  - `commandsExecuteStdin` returns what the opener's group runs on stdin: `shell` (a shell, busybox, `xargs`, or a
-    variable that may hold either), `code` with the interpreter, or `data`.
-  - A body that reaches a shell anywhere in its group is shell, however many interpreters also read it.
-  - A `code` body keeps its interpreter and the command text that reads it. It also keeps the substitutions an
-    unquoted delimiter leaves live, which run as shell before the interpreter starts. Its `program` is the text the
-    interpreter receives, each live substitution standing as its opaque output. So `python3 <<EOF` holding `$(cmd)`
+  - `commandsExecuteStdin` returns what the opener's group runs on stdin (`StdinRun`): `shell` (a shell, busybox,
+    `xargs`, or a variable that may hold either), `code` with the interpreter, or `data`.
+  - A body that reaches a shell anywhere in its group is shell, however many interpreters also read it. One function
+    (`strongest`) owns that order: shell over code over data.
+  - A `code` body (`HeredocCode`) keeps its interpreter and the command text that reads it. It also keeps the
+    substitutions an unquoted delimiter leaves live, which run as shell before the interpreter starts. Its `program`
+    is the text the interpreter receives, each live substitution standing as its opaque output. One constructor
+    (`codeBody`) derives both from the body's text and quoting, and no other code can build one. So `python3 <<EOF` holding `$(cmd)`
     is judged as `python3 -c "$(cmd)"` is. bash runs no process substitution in a here-document: `<(…)` and `>(…)`
     there are text.
   - `guard-state-file` reads every executing body as shell text, as before.
 - **Interpreter code is judged as code, in every form** (`judgeCode`). That covers `-c`/`-e` text, a pipe, a
-  here-string, an input redirect, and now a here-document.
+  here-string, an input redirect, and a here-document.
   - `codeAuthorityReason` refuses a writing helper operation, a hook route or an engine authority module, as before.
     This closes the here-document fail-open.
   - `codeTouches` judges each code token as an embedded written path, plus any root written verbatim. An interpreter
@@ -94,13 +95,15 @@ whose operator stood alone or after a file descriptor was.
   protected path through a here-document, `-c`, a here-string or a pipe.
 - Newly refused: a redirect fused to the word before it (the fail-open above), a Python here-document that invokes a
   writing helper operation (`interpreter-authority-code`), and code that names a protected path, its ancestor or a
-  hook route in a body main had parsed as shell. A verify import inside a here-document is reported to Pi's import
+  hook route in a body previously parsed as shell. A verify import inside a here-document is reported to Pi's import
   gate as unresolved.
-- The guard differential golden moved on 158 of 14657 commands; each was reviewed. Every move toward allow is a body
-  bash hands an interpreter as text that main had parsed as shell lines. The body may sit under a quoted delimiter,
+- At acceptance the guard differential golden moved on 158 of 14657 commands, and each was reviewed. Every move
+  toward allow is a body bash hands an interpreter as text that the guard had previously parsed as shell lines. The body may sit under a quoted delimiter,
   hold a process substitution bash never runs in a here-document, or run to the end of the input because no line is
   exactly its delimiter. `tests/core/guard-differential.test.ts` pins one command of each kind of move.
-- `tests/core/subagent-authority-code.property.test.ts` pins precision and soundness over generated code.
+- `tests/core/subagent-authority-code.property.test.ts` pins precision and soundness over generated code, the
+  soundness in every form an interpreter is handed code and for every kind of authority path.
+  `tests/core/shell-path-pieces.test.ts` pins which pieces a word or code token yields and how each expands.
   `tests/core/shell-match-views.test.ts` pins bracket matching against bash's own `case`.
 - **Cost:** from the direct parent of a protected directory (a shell in `/tmp`), an embedded relative `*` matches the
   protected directory's name. So `sed 's/a/b * c/' x` or a Javadoc `*/` in a quoted script is refused there. Any

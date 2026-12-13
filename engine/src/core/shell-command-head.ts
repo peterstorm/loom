@@ -574,8 +574,8 @@ export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): 
   return resolved === null ? null : { cut: command.cut, ...resolved };
 }
 
-/** A `NAME=value` word: before the head, an assignment prefix of the command. */
-const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/** A `NAME=value` word: an assignment — before the head, a prefix of the command. */
+export const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** Leading words that are compound syntax, never a command head. */
 const HEAD_KEYWORDS = new Set([

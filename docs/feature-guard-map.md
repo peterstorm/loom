@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 720 src files / ~195.7k lines TS; `engine/tests/` holds 1118 TS files / ~306.0k lines (fixtures and helpers included), of which 967 test files are executed (943 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 721 src files / ~195.7k lines TS; `engine/tests/` holds 1119 TS files / ~306.2k lines (fixtures and helpers included), of which 968 test files are executed (944 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -367,6 +367,7 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory | guards missing brace/class/parameter spellings of a path |
+| `shell-path-pieces.ts` | where a path may hide in a word or a token of code, and whether the shell globs it there (`PieceExpansion`: a whole word is `globbed`, text inside one or code is `embedded`) | a Javadoc `/**` inside a quoted script read as a glob reaching `/tmp` (#378) |
 | `shell-write-targets.ts` | the ledger-side reader: redirect targets (`redirectTargetsOf`: by kind, valued by the normalizer), `tee`, `mv`/`git mv`/`cp` destinations (device streams never targets) | evidence missing writes the guard would see |
 
 `tests/core/guard-state-file-walkers.test.ts` pins the walker contracts so any future
@@ -381,7 +382,7 @@ orchestration authority: only read-only helper operations (the split **derived**
 each helper's operation table `subagent` trait, never a hand-copied list), read-only
 harness entrypoints, `.git` mutations restricted through `read-only-git.ts`.
 It reads text inside a word as bash does (ADR-0147). Each path piece carries its
-`PieceExpansion`. A `globbed` piece is a whole word, a fused redirect target, a `NAME=`
+`PieceExpansion` (`shell-path-pieces.ts`). A `globbed` piece is a whole word, a fused redirect target, a `NAME=`
 value, or a part an unquoted metacharacter cuts off, and it reaches every directory it may
 match. An `embedded` piece is a `--flag=` value, a piece of a quoted script or a code token.
 It matches at or inside an authority root but never reaches an ancestor of one. A redirect
@@ -1230,8 +1231,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **967 executed test files / ~306.0k lines** — 943 under `engine/tests/` (1118 TS files there
-  including fixtures and helpers; core 391 test files, handlers 214, pi 58,
+- **968 executed test files / ~306.2k lines** — 944 under `engine/tests/` (1119 TS files there
+  including fixtures and helpers; core 392 test files, handlers 214, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1654,7 +1655,7 @@ verify-slice.ts — which part of `npm run verify` one invocation runs ·
 wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
-shell-* (9 modules) — the shared bash grammar (see §4.4) ·
+shell-* (13 modules) — the shared bash grammar (see §4.4) ·
 owner-verification/* (21 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), mutation plan, outcome, verdict, integrity ·
 acceptance-contract/* (13 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks ·
 orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions

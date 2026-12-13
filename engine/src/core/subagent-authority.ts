@@ -60,7 +60,8 @@
  * writing helper operation or a hook route, or loads an engine authority
  * module, and judged on the paths its tokens name (`codeTouches`).
  *
- * The shell globs a whole word, never text inside one (`PieceExpansion`): a
+ * The shell globs a whole word, never text inside one (`PieceExpansion`,
+ * core/shell-path-pieces): a
  * word's whole view, its fused redirect target, a part its unquoted
  * metacharacters cut off and a `NAME=` value (globbed where the name is later
  * read unquoted) are patterns, which may reach above an authority root. A
@@ -133,6 +134,7 @@ import { substitutionViews } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
 import {
   analyzeCommandHead,
+  ASSIGNMENT_WORD,
   commandNamesRebound,
   commandWords,
   hasReadOnlyHead,
@@ -170,7 +172,9 @@ import {
   SH_FAMILY_HEADS,
   splitHeredocs,
   type HeredocBody,
+  type HeredocCode,
 } from "./shell-heredoc";
+import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
   collapseVariants,
   hasRuntimePart,
@@ -561,27 +565,9 @@ function globTouches(path: string, root: AuthorityRoot, reach: boolean, policy: 
   return root.entries.some((entry) => segmentGlobMatches(next, entry, policy));
 }
 
-/**
- * How the shell takes one candidate piece of a word:
- * - `globbed` — a whole word (a word's view, a fused redirect's target, a part
- *   the word's unquoted metacharacters cut off, a `NAME=` value), which the
- *   shell may expand as a pattern. A quoted word is judged so too (its views
- *   are quote-collapsed, and a program may expand it itself: `find -path`);
- * - `embedded` — text inside a word (a `--flag=` value, a fused short option,
- *   a piece a quoted argument separates) or a token of a program's code. The
- *   shell never globs it, but a program may (`watch "rm -rf /x/*"`,
- *   `glob.glob(…)`), so a pattern there still names what it matches at or
- *   inside an authority root. Through a wildcard it never reaches an ancestor
- *   of one: a Javadoc opener `/**` in a quoted `sed` script or a `[^}]*`
- *   regex in `perl -ne` code names no directory above a root (#378, #315).
- *   A substitution's stand-in tag may still: it stands for any text.
- */
-type PieceExpansion = "globbed" | "embedded";
-
-/** One place a path may hide in a word view, and how the shell expands it. */
-type PathPiece = Readonly<{ text: string; expansion: PieceExpansion }>;
-
-/** The authority path one candidate word piece may reach, or null. */
+/** The authority path one candidate word piece may reach, or null: a
+ *  `globbed` piece through every directory its pattern may match, an
+ *  `embedded` one only at or inside a root (`PieceExpansion`). */
 function candidateTouches(piece: PathPiece, scope: PathScope, runtime: boolean, reach: boolean): string | null {
   if (piece.text === "") return null;
   let path = piece.text;
@@ -620,81 +606,6 @@ function candidateTouches(piece: PathPiece, scope: PathScope, runtime: boolean, 
   return null;
 }
 
-/** The characters that separate a path embedded in a longer text: whitespace,
- *  quotes, parens, commas, `;`, `=`, redirect and pipe characters. */
-const EMBEDDED_SEPARATORS = /[\s'"`(),;=<>|&]+/;
-
-/** Is a piece the separators leave punctuation, naming no path: empty, or
- *  slashes alone (`sed 's/a/"&"/'`, `a / b`, a `//` comment)? Only a WHOLE
- *  view of `/` names the root. */
-const isPunctuation = (piece: string): boolean => /^\/*$/.test(piece);
-
-/** Where a word view comes from: a word of a shell command (its whole view
- *  may be globbed), or a token of a program's code (the shell globs none of it). */
-type WordOrigin = "shell-word" | "code";
-
-/** The characters that end a word wherever the shell reads them unquoted. */
-const SHELL_METACHARACTERS: ReadonlySet<string> = new Set([";", "&", "|", "(", ")", "<", ">"]);
-
-/** The parts a raw word's unquoted metacharacters cut it into, or none when
- *  it holds none. The head tokenizer can leave one on a word (`(rm -rf /x*)`
- *  gives `/x*)`); to the shell each part is a word of its own. */
-function wordsBetweenMetacharacters(word: string): readonly string[] {
-  const parts: string[] = [];
-  let quote: string | null = null;
-  let start = 0;
-  for (let index = 0; index < word.length; index++) {
-    const char = word[index];
-    if (char === "\\" && quote !== "'") index++;
-    else if (quote === null && (char === '"' || char === "'")) quote = char;
-    else if (char === quote) quote = null;
-    else if (quote === null && SHELL_METACHARACTERS.has(char)) {
-      parts.push(word.slice(start, index));
-      start = index + 1;
-    }
-  }
-  return start === 0 ? [] : [...parts, word.slice(start)].filter((part) => part !== "");
-}
-
-/** Where a path may hide inside one word view: the view itself, a
- *  `--flag=`/`VAR=`/`of=` value, a fused short option (`-o<path>`), a fused
- *  redirect target, and the pieces an inline program or quoted argument
- *  separates (`EMBEDDED_SEPARATORS`). A shell word's whole view, its fused
- *  redirect target and a `NAME=` value are `globbed` — the value of a name
- *  the guard may not follow is globbed wherever the name is read unquoted
- *  (`T=/tm[p]; rm -rf $T`); every other piece is `embedded`
- *  (`PieceExpansion`). A text that is several pieces is judged globbed. */
-function pathPieces(view: string, origin: WordOrigin): readonly PathPiece[] {
-  const whole: PieceExpansion = origin === "shell-word" ? "globbed" : "embedded";
-  const pieces = new Map<string, PieceExpansion>();
-  const add = (text: string, expansion: PieceExpansion): void => {
-    if (text !== "" && pieces.get(text) !== "globbed") pieces.set(text, expansion);
-  };
-  add(view, whole);
-  const equals = view.indexOf("=");
-  if (equals !== -1) add(view.slice(equals + 1), ASSIGNMENT_WORD.test(view) ? whole : "embedded");
-  if (/^-[A-Za-z]./.test(view) && !view.startsWith("--")) add(view.slice(2), "embedded");
-  const fused = splitFusedRedirect(view);
-  if (fused !== null) add(fused.rest.replace(/^(?:&>>?|[0-9]*(?:>>|>\||<>|>&|>|<))/, ""), whole);
-  for (const piece of view.split(EMBEDDED_SEPARATORS)) if (!isPunctuation(piece)) add(piece, "embedded");
-  return [...pieces].map(([text, expansion]) => ({ text, expansion }));
-}
-
-/** Every piece a spelled word may hide a path in: each part its unquoted
- *  metacharacters cut off, globbed, and the pieces of each view
- *  (`pathPieces`); null when a view is unbounded. */
-function wordPieces(spelled: string, origin: WordOrigin): readonly PathPiece[] | null {
-  const views = wordViews(spelled);
-  if (views === null) return null;
-  const cut: PathPiece[] = [];
-  for (const part of origin === "shell-word" ? wordsBetweenMetacharacters(spelled) : []) {
-    const partViews = wordViews(part);
-    if (partViews === null) return null;
-    cut.push(...partViews.map((text): PathPiece => ({ text, expansion: "globbed" })));
-  }
-  return [...cut, ...views.flatMap((view) => pathPieces(view, origin))];
-}
-
 /** Does the word expand a parameter outside quotes, where the shell splits
  *  its value on `IFS`? */
 function expandsUnquoted(word: string): boolean {
@@ -711,8 +622,9 @@ function expandsUnquoted(word: string): boolean {
 
 /** The authority path a raw word may reach (any view, any piece, as written
  *  or with a bound variable's value in place of its expansion), or null, by
- *  the word's role (`WordRole`) and where it comes from (`WordOrigin`). */
-function wordTouches(word: string, scope: PathScope, role: WordRole, origin: WordOrigin = "shell-word"): string | null {
+ *  the word's role (`WordRole`) and where it comes from (`WordOrigin`), which
+ *  every caller names: a token of code is never a globbed shell word. */
+function wordTouches(word: string, scope: PathScope, role: WordRole, origin: WordOrigin): string | null {
   const bound = boundSpellings(word, scope);
   // More spellings than the guard builds, or a bound value the line's `IFS`
   // may split anywhere (`IFS=:; T=x:/tmp; rm -rf $T`; a quoted read is never
@@ -895,8 +807,6 @@ const plainReference = (name: string): string => `\\$(?:\\{${name}\\}|${name}(?!
  *  `declaration` (an argument of `export`, `declare`, …: it binds and may
  *  export). */
 type Assignment = Readonly<{ name: string; value: string; form: "bare" | "prefix" | "declaration" }>;
-
-const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** Builtins whose `NAME=value` arguments are assignments, like a leading one. */
 const DECLARATION_HEADS: ReadonlySet<string> = new Set(["export", "declare", "typeset", "local", "readonly"]);
@@ -1125,21 +1035,20 @@ function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<s
   const words = segmentWords(segment).filter((word) => !judged.has(unquote(word)));
   const roles = wordRoles(words, scope.shell.inertNames);
   for (const [index, word] of words.entries()) {
-    const touched = wordTouches(word, scope, roles[index] ?? "reaches");
+    const touched = wordTouches(word, scope, roles[index] ?? "reaches", "shell-word");
     if (touched !== null) return touched;
   }
   const text = words.join(" ");
   return textNamesRoot(collapseVariants(text)?.join("\n") ?? text, scope);
 }
 
-/** The authority path a program's code may reach, or null: each token its
- *  separators leave (`EMBEDDED_SEPARATORS`) judged as an embedded written path
- *  (`PieceExpansion`: the shell globs no code, but the program may) and a root
- *  written verbatim anywhere in it. A token that is punctuation (`isPunctuation`) names
- *  nothing, as between a word's separators (`pathPieces`). */
+/** The authority path a program's code may reach, or null: each of its tokens
+ *  (`codeTokens`) judged as an embedded written path (`PieceExpansion`: the
+ *  shell globs no code, but the program may) and a root written verbatim
+ *  anywhere in it. */
 function codeTouches(code: string, scope: PathScope): string | null {
-  for (const token of code.split(EMBEDDED_SEPARATORS)) {
-    const touched = isPunctuation(token) ? null : wordTouches(token, scope, "reaches", "code");
+  for (const token of codeTokens(code)) {
+    const touched = wordTouches(token, scope, "reaches", "code");
     if (touched !== null) return touched;
   }
   return textNamesRoot(code, scope);
@@ -1773,9 +1682,6 @@ type ParsedLine =
 /** A line that parsed. */
 type ParsedText = Extract<ParsedLine, { kind: "parsed" }>;
 
-/** A heredoc body another interpreter reads as its program. */
-type HeredocCode = Extract<HeredocBody, { kind: "code" }>;
-
 const isHeredocCode = (body: HeredocBody): body is HeredocCode => body.kind === "code";
 
 /** Parses one line of a command's tree at its nesting depth: a text cut from
@@ -1976,7 +1882,7 @@ function judgeSegment(
   }
 
   const redirectTouch = redirectTargets(segment)
-    .map((target) => wordTouches(target, scope, "reaches"))
+    .map((target) => wordTouches(target, scope, "reaches", "shell-word"))
     .find((touched) => touched !== null) ?? null;
   // A typed line that may rebind a command name (`hash -p /bin/rm cat`, an
   // alias, a function, `PATH`, a loader variable) may run anything under a
