@@ -271,10 +271,10 @@ resume        restart       recover-orphan abandon       submit       correlate
 complete      decide        disposition    remediate     attest
 reopen-task   rescope-task  add-dependency amend-export-binding
 add-task      withdraw-task relocate-phase-artifacts
-refresh-skeletons
+refresh-skeletons adopt-red-window-waivers
 ```
 
-`status`, `brief`, `inspect` are read-only. `restart` is the exhausted-Wave-reviewer path; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138).
+`status`, `brief`, `inspect` are read-only. `restart` is the exhausted-Wave-reviewer path; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138); `adopt-red-window-waivers` gives a pending Task an older engine added inside an Acceptance Contract's red window the waiver `add-task` now stamps (ADR-0146).
 
 ### 5.2 The four actions
 

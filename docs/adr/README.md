@@ -100,7 +100,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0083](ADR-0083-a-run-records-its-friction-and-a-retro-reads-it-first.md) | A run records its friction, and a retro reads it first | Accepted (2026-11-17) | — |
 | [ADR-0084](ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md) | Wave reviewer payloads carry no packet identity; the issued subject binds it | Accepted (2026-11-17) | partly supersedes ADR-0009; restart reissue bullet superseded by ADR-0089; prior roster bullet amended by ADR-0110 |
 | [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | amended by ADR-0127 |
-| [ADR-0086](ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md) | A Task joins the active Wave through a plan edit | Accepted (2026-11-18) | supersedes the Forward Fix fallback of ADR-0077 |
+| [ADR-0086](ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md) | A Task joins the active Wave through a plan edit | Accepted (2026-11-18) | supersedes the Forward Fix fallback of ADR-0077; amended by ADR-0132, ADR-0146 |
 | [ADR-0087](ADR-0087-the-spec-is-amended-by-an-audited-operation.md) | The spec is amended by an audited operation | Accepted (2026-11-18) | — |
 | [ADR-0088](ADR-0088-acceptance-tests-run-through-declared-runtime-seams.md) | Acceptance tests run through declared runtime seams | Accepted (2026-11-18) | amended by ADR-0109, ADR-0140 |
 | [ADR-0089](ADR-0089-wave-gate-restart-carries-accepted-review-evidence.md) | Wave Gate restart carries accepted review evidence and reissues only exhausted slots | Accepted (2026-11-18) | partly supersedes ADR-0084; amended by ADR-0091 |
@@ -159,4 +159,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) | A removal travels with the files that reference it | Accepted (2026-12-10) | closes loom#365; amends ADR-0133, ADR-0134; amended by ADR-0145 |
 | [ADR-0144](ADR-0144-a-task-that-declares-only-test-files-owes-the-tests-only-proof.md) | A Task that declares only test files owes the tests-only Proof | Accepted (2026-12-10) | — |
 | [ADR-0145](ADR-0145-a-dependency-that-already-ran-answers-no-removal.md) | A dependency that already ran answers no removal | Accepted (2026-12-10) | closes loom#373; amends ADR-0143 |
+| [ADR-0146](ADR-0146-a-task-added-inside-a-red-window-carries-the-red-window-waiver.md) | A Task added inside a red window carries the red-window waiver | Accepted (2026-12-13) | amends ADR-0086 |
 | [ADR-0148](ADR-0148-the-state-guard-cuts-a-glob-at-a-metacharacter.md) | The state guard cuts a glob at a metacharacter, and substitution output alone names nothing | Accepted (2026-12-13) | — |

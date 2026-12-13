@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
   addTask,
+  adoptRedWindowWaivers,
   parseAddTaskArgs,
   parseWithdrawTaskArgs,
   withdrawTask,
@@ -34,15 +35,21 @@ import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { implementationEscalatedLineage } from "../fixtures/implementation-escalation";
 import { awaitingRedContract } from "../fixtures/stop-check-plan-fixtures";
 import {
+  addedBeforeTheRule,
   distillPass as pass,
+  failedOnRegression,
   implemented,
   legacyForwardFixAudit,
   legacyForwardFixGraph,
+  redWindowGraph,
   sealedTask as completed,
   sealedWaveGraph as sealed,
+  WINDOW_ADD_ARGS,
   waveTask as task,
   withTask,
 } from "../fixtures/sealed-wave";
+import { redWindowPolicy, redWindowTaskIds } from "../../src/core/acceptance-contract";
+import { REQUIRED_VERIFICATION_POLICY, taskVerificationPolicy } from "../../src/core/verification-policy";
 import {
   activeWaveGateFixture,
   completedWaveGateFixture,
@@ -687,6 +694,165 @@ describe("a Forward Fix an older State File carries", () => {
     });
     expect(loads(graph).ok).toBe(true);
     expect(added(graph).task.id).toBe("T6");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The red-window rule (docs/executable-models-enforcement.md, "Red window")
+// ---------------------------------------------------------------------------
+
+const ENGINE_WAIVER = { kind: "waived", reason: "acceptance-red-window" } as const;
+const windowRequest = (extra: readonly string[] = []): AddTaskRequest => parsedRequest([...WINDOW_ADD_ARGS, ...extra]);
+const obligationKinds = (candidate: Task): readonly string[] => candidate.proof.obligations.map(({ kind }) => kind);
+/** Whether population would put a Task of `graph`'s roster inside some contract's red window. */
+const populationWindows = (graph: TaskGraph, taskId: string): boolean =>
+  redWindowTaskIds(graph.acceptance_contracts ?? [], graph.tasks).has(taskId);
+
+describe("addTask applies the red-window rule population applies", () => {
+  it("waives regression as acceptance-red-window for a Task added to a Wave inside a contract's red window", () => {
+    const { graph: after, task: extra } = added(redWindowGraph(3), windowRequest());
+    expect(extra.id).toBe("T7");
+    expect(extra.verification_policy).toEqual({ regression: ENGINE_WAIVER, new_tests: { kind: "required" } });
+    expect(obligationKinds(extra)).not.toContain("regression-test-pass");
+    // The one rule population stamps: the added Task's policy is what population gives a Task of its Wave.
+    expect(populationWindows(after, "T7")).toBe(true);
+    expect(taskVerificationPolicy(extra)).toEqual(redWindowPolicy(REQUIRED_VERIFICATION_POLICY, populationWindows(after, "T4")));
+    expect(loads(after).ok).toBe(true);
+  });
+
+  it.each<[number, "required" | "waived"]>([
+    [1, "required"],
+    [2, "waived"],
+    [3, "waived"],
+    [5, "waived"],
+  ])("with CT-1's last claimant in Wave %i, the Task added to Wave 2 carries regression %s", (claimantWave, kind) => {
+    const { graph: after, task: extra } = added(redWindowGraph(claimantWave), windowRequest());
+    expect(extra.verification_policy?.regression).toEqual(kind === "waived" ? ENGINE_WAIVER : { kind: "required" });
+    expect(obligationKinds(extra).includes("regression-test-pass")).toBe(kind === "required");
+    expect(loads(after).ok).toBe(true);
+  });
+
+  it("owes regression in a graph with no Acceptance Contract", () => {
+    expect(added(sealed()).task.verification_policy?.regression).toEqual({ kind: "required" });
+  });
+
+  it("keeps the request's new-tests choice inside the window", () => {
+    const { task: extra } = added(redWindowGraph(3), windowRequest(["--new-tests", "existing-tests-sufficient"]));
+    expect(extra.verification_policy).toEqual({
+      regression: ENGINE_WAIVER,
+      new_tests: { kind: "waived", reason: "existing-tests-sufficient" },
+    });
+  });
+
+  it("replays a red-window addition: the recorded Task, waiver and all, still matches the request", () => {
+    const first = added(redWindowGraph(3), windowRequest());
+    expect(decided(first.graph, windowRequest())).toEqual({ kind: "already-added", edit: first.edit });
+  });
+
+  it("waives regression exactly when some contract's window covers the active Wave (property)", () => {
+    fc.assert(fc.property(
+      fc.integer({ min: 1, max: 6 }),
+      fc.constantFrom<readonly string[]>([], ["--new-tests", "existing-tests-sufficient"]),
+      (claimantWave, extra) => {
+        const graph = redWindowGraph(claimantWave);
+        const { graph: after, task: joined } = added(graph, windowRequest(extra));
+        const authored = parsedRequest([...WINDOW_ADD_ARGS, ...extra]).newTests;
+        expect(joined.verification_policy?.regression).toEqual(claimantWave >= 2 ? ENGINE_WAIVER : { kind: "required" });
+        expect(joined.verification_policy?.new_tests.kind).toBe(authored === "required" ? "required" : "waived");
+        expect(populationWindows(after, joined.id)).toBe(claimantWave >= 2);
+        for (const original of graph.tasks.filter(({ id }) => id !== "T3")) expect(byId(after, original.id)).toEqual(original);
+      },
+    ));
+  });
+});
+
+describe("adoptRedWindowWaivers: a Task added before the rule reached add-task", () => {
+  /** The red-window scenario with T7 added by an engine before the rule. */
+  const beforeTheRule = (claimantWave = 3): TaskGraph => addedBeforeTheRule(added(redWindowGraph(claimantWave), windowRequest()).graph, "T7");
+  /** The live case: T7 dispatched once, failed only on its regression run, and owed its retry. */
+  const failedBeforeTheRule = (): TaskGraph => withTask(beforeTheRule(), "T7", failedOnRegression);
+  const adopted = (graph: TaskGraph) => {
+    const result = adoptRedWindowWaivers(graph);
+    if (!result.ok) throw new Error(`expected an adoption, got ${result.error.kind}: ${result.error.message}`);
+    return result.value;
+  };
+
+  it("the pre-rule fixtures are State Files the engine loads, owing a regression pass inside the window", () => {
+    for (const graph of [beforeTheRule(), failedBeforeTheRule()]) {
+      expect(loads(graph).ok).toBe(true);
+      expect(byId(graph, "T7").verification_policy?.regression).toEqual({ kind: "required" });
+      expect(obligationKinds(byId(graph, "T7"))).toContain("regression-test-pass");
+    }
+    expect(byId(failedBeforeTheRule(), "T7").proof.state).toBe("failed");
+  });
+
+  it("stamps the waiver on a dispatched Task that failed its regression run, re-derives its Proof, and keeps its attempt history", () => {
+    const graph = failedBeforeTheRule();
+    const outcome = adopted(graph);
+    if (outcome.kind !== "adopted") throw new Error("expected an adoption");
+    expect(outcome.taskIds).toEqual(["T7"]);
+    const before = byId(graph, "T7");
+    const after = byId(outcome.graph, "T7");
+    expect(after.verification_policy).toEqual({ regression: ENGINE_WAIVER, new_tests: { kind: "required" } });
+    expect(after.proof.state).toBe("pending");
+    expect(obligationKinds(after)).toEqual(obligationKinds(before).filter((kind) => kind !== "regression-test-pass"));
+    const { verification_policy: _policy, proof: _proof, ...rest } = after;
+    const { verification_policy: _priorPolicy, proof: _priorProof, ...priorRest } = before;
+    expect(rest).toEqual(priorRest);
+    for (const original of graph.tasks.filter(({ id }) => id !== "T7")) expect(byId(outcome.graph, original.id)).toEqual(original);
+    const { tasks: _tasks, ...graphRest } = outcome.graph;
+    const { tasks: _priorTasks, ...priorGraphRest } = graph;
+    expect(graphRest).toEqual(priorGraphRest);
+    expect(loads(outcome.graph).ok).toBe(true);
+    // Attempt 2 is still owed, and is judged without the full-suite run.
+    const retry = deriveTaskImplementationDispatch(after, undefined);
+    expect(retry.kind === "dispatch" && retry.dispatch.kind).toBe("retry-implementation");
+  });
+
+  it("leaves a never-dispatched Task exactly as add-task now writes it, so a replay of its request still matches", () => {
+    const now = added(redWindowGraph(3), windowRequest());
+    const outcome = adopted(beforeTheRule());
+    if (outcome.kind !== "adopted") throw new Error("expected an adoption");
+    expect(byId(outcome.graph, "T7")).toEqual(now.task);
+    expect(isUntouchedJoinedTask(byId(outcome.graph, "T7"))).toBe(true);
+    expect(decided(outcome.graph, windowRequest())).toEqual({ kind: "already-added", edit: now.edit });
+  });
+
+  it("is idempotent: a second adoption finds nothing owed", () => {
+    const outcome = adopted(failedBeforeTheRule());
+    if (outcome.kind !== "adopted") throw new Error("expected an adoption");
+    expect(adopted(outcome.graph)).toEqual({ kind: "nothing-owed" });
+  });
+
+  it("finds nothing owed for a Task added outside every red window, or added under the rule", () => {
+    expect(adopted(beforeTheRule(1))).toEqual({ kind: "nothing-owed" });
+    expect(adopted(added(redWindowGraph(3), windowRequest()).graph)).toEqual({ kind: "nothing-owed" });
+  });
+
+  it("never touches a populated Task, an authored waiver, a settled added Task or an attested one", () => {
+    const authored = { regression: { kind: "waived", reason: "documentation-only" }, new_tests: { kind: "required" } } as const;
+    // T4 is populated and inside the window: whatever it carries is population's, not this recovery's.
+    const populated = withTask(withTask(beforeTheRule(), "T4", (candidate) => ({ ...candidate, verification_policy: authored })), "T7", implemented);
+    expect(adopted(populated)).toEqual({ kind: "nothing-owed" });
+    expect(adopted(withTask(beforeTheRule(), "T7", (candidate) => ({ ...candidate, implementation_attestation: true })))).toEqual({ kind: "nothing-owed" });
+    const outcome = adopted(withTask(beforeTheRule(), "T4", (candidate) => ({ ...candidate, verification_policy: authored })));
+    if (outcome.kind !== "adopted") throw new Error("expected an adoption");
+    expect(outcome.taskIds).toEqual(["T7"]);
+    expect(byId(outcome.graph, "T4").verification_policy).toEqual(authored);
+  });
+
+  it("refuses while an implementation is reserved, naming the holder, and writes nothing", () => {
+    const result = adoptRedWindowWaivers({ ...failedBeforeTheRule(), executing_tasks: ["T4"] });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe("implementation-active");
+      expect(result.error.message).toContain("T4");
+    }
+  });
+
+  it("refuses outside the execute Phase", () => {
+    const result = adoptRedWindowWaivers({ ...failedBeforeTheRule(), current_phase: "decompose" });
+    expect(result.ok === false && result.error.kind).toBe("not-executing");
   });
 });
 

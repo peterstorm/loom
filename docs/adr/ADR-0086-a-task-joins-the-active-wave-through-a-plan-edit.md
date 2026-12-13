@@ -2,7 +2,10 @@
 
 ## Status
 Accepted (2026-11-18). Implements loom#199, Cause 2 (second part). Supersedes the Forward Fix fallback of
-[ADR-0077](ADR-0077-a-judgement-lands-while-its-subject-is-open-and-is-fixed-forward-otherwise.md).
+[ADR-0077](ADR-0077-a-judgement-lands-while-its-subject-is-open-and-is-fixed-forward-otherwise.md). Amended by
+[ADR-0132](ADR-0132-an-added-task-traces-through-its-plan-edit-and-decompose-refuses-a-wave-that-traces-nowhere.md)
+and by [ADR-0146](ADR-0146-a-task-added-inside-a-red-window-carries-the-red-window-waiver.md) (an added Task's
+regression requirement follows the red-window rule).
 
 ## Context
 [ADR-0081](ADR-0081-the-active-wave-plan-is-edited-by-audited-operations.md) made the active Wave's plan editable:

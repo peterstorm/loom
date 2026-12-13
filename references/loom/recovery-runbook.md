@@ -124,6 +124,16 @@ Name a path a completed Wave wrote with `--sealed-file`, any other with `--file`
 
 Then return to the Phase 5 loop: status owes the new Task's dispatch (render it with `brief`, adding the breach as `--note`s), and the judge's next attempt once it settles. The preconditions and what the helper writes are in `docs/reference/recovery.md` ("Adding a Task to the active Wave").
 
+## An added Task that owes a regression pass inside a red window
+
+A Task added to a Wave inside an Acceptance Contract's red window carries the engine-only regression waiver `acceptance-red-window`, as its populated siblings do. An older engine added such Tasks with `regression: required`: their attempts fail `proof:regression-tests-failed` or `proof:untrusted-regression-tests-failed` on the contract's pending acceptance testcases, which later Waves turn green. Never spend the retry on that, and never relax the acceptance tests. With the user's approval, after `adopt-engine-revision` if the graph is pinned to the older engine, run:
+
+```bash
+bun {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-red-window-waivers
+```
+
+It takes no arguments. It gives every such pending added Task the waiver and the Proof it derives, and keeps its attempt history and owed retry. It refuses while a subagent is active, an implementation is reserved or a Wave Gate run is live, and changes nothing when nothing is owed. Then re-render the Task's brief and dispatch it. The full contract is in `docs/reference/recovery.md` (Bringing an added Task under the red-window rule).
+
 ## Advisories at the Wave Gate pause
 
 Approval is refused until every advisory the request issued has a decision that closes it. Record the user's decision on each, with its reason, on the TaskGraph:
@@ -185,7 +195,7 @@ The guard's list also holds `store-test-evidence`, `reconcile-implementation-pro
 - `orchestration status`, `contract-status`, `retro-facts` and `stop-check-plan --task <id>`: pure reads of the State File that write only to stdout. `retro-facts [--wave <N>] [--graph <path>]` prints the friction the run recorded, for `/retro`. `contract-status` takes no arguments and prints each Acceptance Contract's freeze state, roster and due Waves. `stop-check-plan` prints what the Acceptance Stop Check would do at that Task's stop, or the one reason the check is off; it refuses an unknown Task id with a non-zero exit. See `docs/reference/helpers.md`.
 - `panel-contract` (the architecture panel): it writes only into a run directory under the runs root it is given (`.claude/specs/{date_slug}/panel-runs/`). Invoked against a guarded path it is blocked like anything else.
 - `accept-plan-design-review` (Phase 3.6): its arguments name only a runs root under `.claude/reviews/`, and its one State File write goes through the engine's locked writer.
-- The audited plan edits `orchestration rescope-task`, `add-dependency`, `amend-export-binding`, `add-task` and `withdraw-task`, the audited relocation `orchestration relocate-phase-artifacts`, and the skeleton migration `orchestration refresh-skeletons`. Each writes the State File through the engine's locked writer, only when the section above that names it applies.
+- The audited plan edits `orchestration rescope-task`, `add-dependency`, `amend-export-binding`, `add-task` and `withdraw-task`, the audited relocation `orchestration relocate-phase-artifacts`, the skeleton migration `orchestration refresh-skeletons`, and the red-window migration `orchestration adopt-red-window-waivers`. Each writes the State File through the engine's locked writer, only when the section above that names it applies.
 
 Everything else is driven by hooks.
 

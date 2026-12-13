@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 719 src files / ~195.2k lines TS; `engine/tests/` holds 1114 TS files / ~305.2k lines (fixtures and helpers included), of which 963 test files are executed (939 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 720 src files / ~195.4k lines TS; `engine/tests/` holds 1115 TS files / ~305.6k lines (fixtures and helpers included), of which 964 test files are executed (940 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 174 docs incl. **145 ADRs** (index test-enforced) | — |
+| `docs/` | 175 docs incl. **146 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1096,7 +1096,10 @@ record, and a helper:
   Task has to fail first, and a Task the plan missed needs no sealed path; a cycle is
   refused at write time. The forward-fix dispatch hold is gone — an older State File's
   forward-fix audit reads as its held Tasks depending on the fix Task, so a paused run
-  resumes on this engine without a migration; one mechanism instead of two.
+  resumes on this engine without a migration; one mechanism instead of two. An added
+  Task follows the red-window rule population applies (`redWindowPolicy`, ADR-0146):
+  inside a contract's red window it carries `acceptance-red-window`, and
+  `adopt-red-window-waivers` brings one an older engine added under the rule.
 - **Spec amendment (ADR-0087, #220).** `helper amend-spec --from <proposed> --reason`
   changes the specification's text while the run is live: it records a spec-amended audit
   (both Spec Index observations, rewritten/added/withdrawn ids, the completed claims owed
@@ -1219,8 +1222,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **963 executed test files / ~305.2k lines** — 939 under `engine/tests/` (1114 TS files there
-  including fixtures and helpers; core 388 test files, handlers 213, pi 58,
+- **964 executed test files / ~305.6k lines** — 940 under `engine/tests/` (1115 TS files there
+  including fixtures and helpers; core 388 test files, handlers 214, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1229,7 +1232,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (145 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (146 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1733,7 +1736,7 @@ pinning-test-scan (the repository's tests that reference each declared file), re
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
-rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, refresh-skeletons), programs/ (37
+rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, adopt-red-window-waivers, refresh-skeletons), programs/ (37
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests,

@@ -4,14 +4,22 @@
  * active with T3, a budget judge whose first attempt failed, and an unrelated
  * pending T4. Proven by the State File parser, so it is a graph the engine
  * loads. `legacyForwardFixGraph` is the same run as a State File the retired
- * `add-forward-fix` wrote: fix Task T5 holding T3.
+ * `add-forward-fix` wrote: fix Task T5 holding T3. `redWindowGraph` is the
+ * scenario inside Acceptance Contract CT-1's red window, and
+ * `addedBeforeTheRule` an added Task as an engine before the red-window rule
+ * reached add-task wrote it.
  */
+import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { nonEmpty } from "../../src/core/orchestration-contract";
+import { evaluateProofObligations, redThenGreenScope } from "../../src/core/proof-obligations";
+import { pendingAuthoredTask } from "../../src/core/task-graph-population";
 import { parseTaskId, type TaskId } from "../../src/core/task-id";
+import { serializeVerificationPolicy, taskVerificationPolicy } from "../../src/core/verification-policy";
 import type { ForwardFixAudit, Task, TaskGraph } from "../../src/types";
 import { semanticAttemptReceipt } from "./implementation-settlement";
-import { completedWaveGateFixture, protectedGraphFixture, satisfiedProof, taskFixture } from "./task-lifecycle";
+import { frozenContract } from "./stop-check-plan-fixtures";
+import { completedWaveGateFixture, protectedGraphFixture, satisfiedProof, taskFixture, trustedPassEvidence } from "./task-lifecycle";
 
 /** A pending implementer Task of `wave` owning `file_list`; `extra` replaces any field. */
 export const waveTask = (id: string, wave: number, file_list: readonly string[], extra: Partial<Task> = {}): Task => taskFixture({
@@ -99,6 +107,95 @@ export const distillPass = (taskId: string): Task => taskFixture({
   id: taskId, description: "Distill pass for Wave 2", agent: "distill-agent", wave: 2, depends_on: [],
   file_list: ["src/other.ts"], spec_anchors: [], spec_contributions: [], review_status: "pending",
 });
+
+// ---------------------------------------------------------------------------
+// The scenario inside an Acceptance Contract's red window
+// ---------------------------------------------------------------------------
+
+/**
+ * CT-1, frozen by Wave 1's gate: T1 wrote its types file and acceptance file,
+ * and AS-001 is completed by whichever Task claims it. Its red window runs
+ * from Wave 1 through the claimant's Wave.
+ */
+export const windowContract = (): AcceptanceContract => frozenContract({
+  id: "CT-1",
+  contractTask: "T1",
+  types: "src/serve.ts",
+  files: [{ path: "tests/serve.acceptance.test.ts", anchors: ["AS-001"] }],
+  roster: [{ file: "tests/serve.acceptance.test.ts", name: "serve > AS-001: answers within budget", anchors: ["AS-001"] }],
+});
+
+/**
+ * The scenario with CT-1 (written by T1) and its claimant T6 in
+ * `claimantWave`, so the active Wave 2 sits inside CT-1's red window exactly
+ * when `claimantWave` is 2 or later. Proven by the State File parser.
+ */
+export function redWindowGraph(claimantWave: number): TaskGraph {
+  const graph = sealedWaveGraph();
+  const claimant = claimantWave === 1
+    ? { ...sealedTask("T6", ["src/claim.ts"]), spec_anchors: ["AS-001"] }
+    : waveTask("T6", claimantWave, ["src/claim.ts"], { spec_anchors: ["AS-001"] });
+  return protectedGraphFixture({
+    ...graph,
+    tasks: [
+      sealedTask("T1", ["src/serve.ts", "tests/serve.acceptance.test.ts"]),
+      ...graph.tasks.filter(({ id }) => id !== "T1"),
+      claimant,
+    ],
+    acceptance_contracts: [windowContract()],
+    wave_gates: { ...graph.wave_gates, ...(claimantWave > 2 ? { [String(claimantWave)]: newWaveGate() } : {}) },
+  });
+}
+
+/** The add-task arguments the red-window suites add T7 with: the recompute code, with T3 waiting for it. */
+export const WINDOW_ADD_ARGS: readonly string[] = Object.freeze([
+  "--sealed-file", "src/recompute.ts", "--file", "src/recompute.test.ts", "--before", "T3",
+  "--description", "Lower the recompute peak", "--reason", "T3's budget test fails on src/recompute.ts",
+]);
+
+/**
+ * `graph` with its added Task `taskId` as an engine before the red-window
+ * rule reached add-task wrote it: the same record, through the same builder,
+ * but always outside every red window, so it owes a regression pass.
+ */
+export function addedBeforeTheRule(graph: TaskGraph, taskId: string): TaskGraph {
+  const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
+  return withTask(graph, taskId, (added) => pendingAuthoredTask(
+    {
+      id: added.id,
+      description: added.description,
+      agent: added.agent,
+      wave: added.wave,
+      depends_on: added.depends_on,
+      plan_context: added.plan_context,
+      verification_policy: serializeVerificationPolicy({ ...taskVerificationPolicy(added), regression: { kind: "required" } }),
+      file_list: added.file_list ?? [],
+    },
+    scope,
+    false,
+  ));
+}
+
+/**
+ * `candidate` after its first attempt failed only on its regression run, the
+ * live T137 case: pending, owed the engine-authorized retry, its failed Proof
+ * evaluated over its own obligations, and the failure recorded.
+ */
+export function failedOnRegression(candidate: Task): Task {
+  if (candidate.status !== "pending" || candidate.revalidation_required === true) throw new Error("the fixture attempt starts from a pending Task");
+  const files = candidate.file_list ?? [];
+  const proof = evaluateProofObligations(candidate.proof.obligations, trustedPassEvidence(files, { testResult: { verdict: "trusted-fail" } }));
+  if (proof.state !== "failed") throw new Error("the fixture attempt must fail its regression run");
+  return {
+    ...candidate,
+    proof,
+    retry_count: 1,
+    failure_reason: "proof:regression-tests-failed",
+    implementation_attempt_history: [semanticAttemptReceipt(candidate.id, 1, [])],
+    implementation_retry_protocol: 2,
+    implementation_retry_history_start: 0,
+  };
+}
 
 /** The scenario as an older State File carries it: fix Task T5 on the roster and its audit holding T3. */
 export function legacyForwardFixGraph(overrides: Partial<TaskGraph> = {}): TaskGraph {
