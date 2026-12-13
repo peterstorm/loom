@@ -455,6 +455,38 @@ describe("countAssertions — property tests", () => {
     );
   });
 
+  it("Lua comments, long comments and long strings of any level never expose evidence", () => {
+    const LUA = "tests/core/evidence_spec.lua";
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 8 }),
+        fc.constantFrom("eq(1, 2)", "assert(fabricated)", "truthy(x)", "expect.equality(a, b)", "assert.are.same(a, b)"),
+        fc.array(fc.string({ maxLength: 30 }), { maxLength: 6 }),
+        (level, evidence, filler) => {
+          const equals = "=".repeat(level);
+          const close = `]${equals}]`;
+          // Filler never closes the bracket early: drop every `]` from it.
+          const inside = filler.map((line) => `+${line.replaceAll("\n", " ").replaceAll("]", "")}`);
+          for (const opener of [`--[${equals}[`, `local docs = [${equals}[`]) {
+            const diff = patch(LUA, `+${opener}`, ...inside, `+${evidence}`, `+${close}`, `+-- ${evidence}`);
+            expect(countAssertions(diff)).toBe(0);
+          }
+        },
+      ),
+    );
+  });
+
+  it("a Lua assertion after a closed long bracket of any level always counts", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 8 }), fc.string({ maxLength: 30 }), (level, prose) => {
+        const equals = "=".repeat(level);
+        const body = prose.replaceAll("\n", " ").replaceAll("]", "");
+        const diff = patch("tests/core/evidence_spec.lua", `+--[${equals}[ ${body} ]${equals}] eq(actual, expected)`);
+        expect(countAssertions(diff)).toBe(1);
+      }),
+    );
+  });
+
   it("max 1 assertion per line", () => {
     // Even if a line contains multiple assertion keywords, it should count at most 1
     fc.assert(

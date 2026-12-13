@@ -157,6 +157,7 @@ const isTestSourcePath = (path: string): boolean =>
   /(?:Test|Tests|Spec)\.java$/.test(path) ||
   /(?:^|\/)(?:test_[^/]+|[^/]+_test)\.py$/.test(path) ||
   /\.(?:test|spec)\.[jt]sx?$/.test(path) ||
+  /(?:^|\/)[^/]+_(?:spec|test)\.lua$/.test(path) ||
   /\.rs$/.test(path);
 
 /**
@@ -245,13 +246,14 @@ function parseGitPatchPath(raw: string, prefix: "a/" | "b/"): GitPatchPath | nul
 const isHunkHeader = (line: string): boolean =>
   /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(?: .*)?$/.test(line);
 
-const languageOfTestSource = (path: string | null): "java" | "ts" | "python" | "rust" | "unknown" | null => {
+const languageOfTestSource = (path: string | null): "java" | "ts" | "python" | "rust" | "lua" | "unknown" | null => {
   if (path === null) return null; // Lexical projection only; never evidence.
   if (!isTestSourcePath(path)) return "unknown";
   if (path.endsWith(".java")) return "java";
   if (/\.[jt]sx?$/.test(path)) return "ts";
   if (path.endsWith(".py")) return "python";
   if (path.endsWith(".rs")) return "rust";
+  if (path.endsWith(".lua")) return "lua";
   return "unknown";
 };
 
@@ -449,6 +451,8 @@ type AssertionLexicalState = Readonly<{
   jsxAttributeQuote: JsxAttributeQuote;
   jsxExpressionDepth: number;
   jsxExpressionOwnerDepth: number;
+  /** The level (count of `=`) of the Lua long bracket (`[==[ … ]==]`, a long string or a `--[[` long comment) still open. */
+  luaLongBracketLevel: number | null;
 }>;
 
 const INITIAL_ASSERTION_STATE: AssertionLexicalState = Object.freeze({
@@ -461,6 +465,7 @@ const INITIAL_ASSERTION_STATE: AssertionLexicalState = Object.freeze({
   jsxAttributeQuote: null,
   jsxExpressionDepth: 0,
   jsxExpressionOwnerDepth: 0,
+  luaLongBracketLevel: null,
 });
 
 const isTripleQuote = (quote: AssertionQuote): quote is "'''" | '"""' =>
@@ -559,12 +564,75 @@ const beginsRustRawString = (line: string, index: number): Readonly<{ length: nu
   return match === null ? null : Object.freeze({ length: match[0].length, hashes: match[1].length });
 };
 
+/** The `=` count of a Lua long bracket opening (`[[`, `[==[`) at `index`, or null. */
+const luaLongBracketOpening = (line: string, index: number): number | null => {
+  const match = /^\[(=*)\[/.exec(line.slice(index));
+  return match === null ? null : match[1].length;
+};
+
+/**
+ * Project one Lua line: `--` line comments, `--[==[ … ]==]` long comments and
+ * `[==[ … ]==]` long strings (both may span lines) and short strings are
+ * dropped. Lua has no C-style block or `//` comment, backtick or triple quote,
+ * so the C-family rules of `assertionCodeLine` would misread `a // b` (floor
+ * division).
+ */
+function luaCodeLine(
+  line: string,
+  initial: AssertionLexicalState,
+): Readonly<{ code: string; state: AssertionLexicalState }> {
+  let longBracketLevel = initial.luaLongBracketLevel;
+  let quote = initial.quote;
+  let escaped = false;
+  let code = "";
+
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (longBracketLevel !== null) {
+      const closing = `]${"=".repeat(longBracketLevel)}]`;
+      const end = line.indexOf(closing, index);
+      if (end === -1) break;
+      longBracketLevel = null;
+      index = end + closing.length - 1;
+      continue;
+    }
+    if (quote !== null) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "-" && line[index + 1] === "-") {
+      const level = luaLongBracketOpening(line, index + 2);
+      if (level === null) break;
+      longBracketLevel = level;
+      index += 2 + level + 1;
+      continue;
+    }
+    const level = luaLongBracketOpening(line, index);
+    if (level !== null) {
+      longBracketLevel = level;
+      index += level + 1;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    code += char;
+  }
+  // A short string ends at the physical line unless a trailing `\` continues it.
+  if (quote !== null && !escaped) quote = null;
+  return Object.freeze({ code, state: Object.freeze({ ...initial, quote, luaLongBracketLevel: longBracketLevel }) });
+}
+
 /** Project executable code while retaining language lexical and TSX structure across lines. */
 function assertionCodeLine(
   line: string,
   initial: AssertionLexicalState,
   path: string | null,
 ): Readonly<{ code: string; state: AssertionLexicalState }> {
+  if (languageOfTestSource(path) === "lua") return luaCodeLine(line, initial);
   let blockCommentDepth = initial.blockCommentDepth;
   let quote = initial.quote;
   let rustRawStringHashes = initial.rustRawStringHashes;
@@ -732,6 +800,7 @@ function assertionCodeLine(
     jsxAttributeQuote,
     jsxExpressionDepth,
     jsxExpressionOwnerDepth,
+    luaLongBracketLevel: initial.luaLongBracketLevel,
   });
   return Object.freeze({ code, state });
 }
@@ -847,6 +916,15 @@ const TYPESCRIPT_ASSERTION = /\bexpect(?:TypeOf)?\s*\(|\.should\b|\bassert(?:\.\
 const PYTHON_ASSERTION = /(assert\w*\(|assert [^=]|self\.assert|pytest\.raises)/;
 /** Every assertion macro: `assert!`, `assert_eq!`, `assert_matches!`, proptest's `prop_assert…!`. */
 const RUST_ASSERTION = /assert\w*!/;
+/**
+ * `assert(` and luassert's `assert.are.same(`/`assert.is_true(` (busted,
+ * plenary), luaunit's `assert_equal(`, mini.test's `expect.equality(`, and the
+ * Neovim-ecosystem helpers `eq(`, `neq(` and `truthy(`. A property runner such
+ * as `property(n, gen, prop)` is not a check itself: its body's assertions are.
+ */
+const LUA_ASSERTION = /\b(?:assert[\w.:]*|expect[\w.:]*|eq|neq|truthy)\s*\(/;
+/** A Lua function declaration (`function eq(`, `local function M.truthy(`) names a helper; it asserts nothing. */
+const LUA_FUNCTION_DECLARATION = /\bfunction\s+[\w.:]+\s*\(/g;
 /** The jqwik annotations whose method may return its check as a boolean. */
 const JQWIK_CHECK_ANNOTATIONS: ReadonlySet<string> = Object.freeze(new Set(["Property", "Example"]));
 const BOOLEAN_METHOD_DECLARATION = /\b(?:boolean|Boolean)\s+[A-Za-z_$][\w$]*\s*\(/;
@@ -877,6 +955,7 @@ export function countAssertions(diffContent: string): number {
     if (language === "ts" && TYPESCRIPT_ASSERTION.test(code)) count++;
     if (language === "python" && PYTHON_ASSERTION.test(code)) count++;
     if (language === "rust" && RUST_ASSERTION.test(code)) count++;
+    if (language === "lua" && LUA_ASSERTION.test(code.replace(LUA_FUNCTION_DECLARATION, "function("))) count++;
   }
 
   return count;
