@@ -383,3 +383,40 @@ describe("the state guard cuts a glob at a metacharacter, and substitution outpu
     expect(decisionKinds(command).state).toBe(decisionKinds(variable).state);
   });
 });
+
+/**
+ * #378 and #315 (ADR-0147): a here-document an interpreter reads is that
+ * interpreter's program, never shell lines, and a part of a word that an
+ * unquoted metacharacter cuts off is a word of its own. These pin one command
+ * of each kind of move the change made in the golden.
+ */
+describe("a here-document is its reader's program; a metacharacter cuts a word (ADR-0147)", () => {
+  /**
+   * Toward allow: each body was judged as shell lines. Each command now gets
+   * exactly the decisions of the same program handed to the interpreter as
+   * `-c` text, or of the same body with the text bash never expands in a
+   * here-document spelled plainly. The state guard still reads an executing
+   * body as shell, so its verdict holds.
+   */
+  it.each<[string, string, string, readonly string[]]>([
+    // A quoted delimiter: the body is the program verbatim, as single-quoted `-c` text is.
+    ["python3 - <<'EOF'\n$(rm -rf .claude/state)\nEOF", "python3 -c '$(rm -rf .claude/state)'", "block", ALLOWED],
+    ["python3 - <<\"EOF\"\neval 'cat /opt/loom/mach$(printf ate)'\nEOF", "python3 -c \"eval 'cat /opt/loom/mach\\$(printf ate)'\"", "allow", ALLOWED],
+    // bash runs no process substitution in a here-document: `>(…)` and `<(…)` are text.
+    ["python3 - <<-EOF\nreadonly T=>(cp ~/x)\nEOF", "python3 - <<-EOF\nreadonly T=x\nEOF", "allow", ALLOWED],
+    ["python3 - <<-EOF\nlocal T=<(pwd)\nEOF", "python3 - <<-EOF\nlocal T=x\nEOF", "allow", ALLOWED],
+  ])("%j is judged as %j", (command, respelling, state, subagent) => {
+    expect(decisionKinds(command)).toEqual({ state, subagent });
+    expect(decisionKinds(command)).toEqual(decisionKinds(respelling));
+  });
+
+  /** Toward block: code naming a protected path, its ancestor or an authority route, and a word a metacharacter cut. */
+  it.each<[string, string, string, readonly string[]]>([
+    ["code naming a protected path", "python3 - <<\"EOF\"\nmv $@ >> ${IFS?/tmp/claude-subagents/x.evidence.jsonl}\nEOF", "allow", WRITES_EVERYWHERE],
+    ["code naming a run", "python3 - <<EOF\nbuiltin cd >(uniq /audits/run-1)\nEOF", "allow", ["authority-path-write", "authority-path-write", "allow"]],
+    ["code naming a hook route", "python3 - << EOF\nbun /opt/loom/engine/src/cli.ts subagent-stop x\nEOF", "allow", ["interpreter-authority-code", "interpreter-authority-code", "interpreter-authority-code"]],
+    ["a word an unquoted paren cuts", "/(JZ2", "allow", WRITES_EVERYWHERE],
+  ])("refuses %s: %j", (_kind, command, state, subagent) => {
+    expect(decisionKinds(command)).toEqual({ state, subagent });
+  });
+});

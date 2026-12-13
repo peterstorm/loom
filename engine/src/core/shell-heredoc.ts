@@ -1,7 +1,9 @@
 /**
  * The here-document layer of the shell grammar: which heredoc bodies are
  * inert data and which are executed (a body fed to an interpreter that reads
- * its program from stdin, or an unquoted body's live substitutions).
+ * its program from stdin, or an unquoted body's live substitutions), and
+ * whether an executed body is shell text or another interpreter's code
+ * (`HeredocBody`).
  *
  *  - openerLineGroups — heredoc opener-line group cut at depth 0 on
  *    `; && || &` with compound tracking ({ }, ( ), if/fi, while…done,
@@ -17,9 +19,15 @@
  * guard strips heredoc bodies the same way.
  */
 
+import { match } from "ts-pattern";
 import { findClosingBacktick, findClosingParen } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
 import { analyzeCommandHead, headBase, resolvedCommand, resolvedInterpreter, unquote } from "./shell-command-head";
+import { OPAQUE_PART, renderWordParts } from "./shell-word-parts";
+
+/** A substitution's output as the code an interpreter receives shows it: the
+ *  opaque tag, any text. */
+const OPAQUE_OUTPUT = renderWordParts([OPAQUE_PART]);
 
 /** Substitution nesting deeper than this on a guarded line is nobody's
  *  legitimate command — fail closed rather than recurse further. */
@@ -41,11 +49,57 @@ interface HeredocOpener {
   readonly quoted: boolean;
   /** `<<-`: leading tabs are stripped from body and terminator lines. */
   readonly minus: boolean;
-  /** True when the body is fed to a code interpreter (see
-   *  HEREDOC_SCRIPT_HEADS): the body is then a SCRIPT, not data, and must be
-   *  judged as full command text — including inside a QUOTED delimiter. */
-  readonly script: boolean;
+  /** Who reads the body (`heredocFeed`): a shell or another interpreter runs
+   *  it as a program — even under a QUOTED delimiter — or it is data. */
+  readonly feed: HeredocFeed;
 }
+
+/**
+ * What the commands that own a heredoc do with its body:
+ *  - `data` — input, not a program;
+ *  - `code` — another interpreter's program (`python3 - << 'EOF'`), read by
+ *    `reader`, the opener's pipe-chain group;
+ *  - `shell` — shell text: a shell's script, `xargs` arguments, a reader +
+ *    executor compound, or a route the scan cannot read (nesting too deep).
+ * `shell` outranks `code`, which outranks `data`: a program read as shell
+ * text is the fail-closed reading, so a body two members may run is read as
+ * the stronger one.
+ */
+type HeredocFeed =
+  | Readonly<{ kind: "data" }>
+  | Readonly<{ kind: "code"; interpreter: string; reader: string }>
+  | Readonly<{ kind: "shell" }>;
+
+/** The feed one run of commands gives its stdin (`HeredocFeed` before the
+ *  run is known as an opener's group). */
+type StdinRun =
+  | Readonly<{ kind: "data" }>
+  | Readonly<{ kind: "code"; interpreter: string }>
+  | Readonly<{ kind: "shell" }>;
+
+const DATA_RUN: Readonly<{ kind: "data" }> = Object.freeze({ kind: "data" });
+const SHELL_RUN: Readonly<{ kind: "shell" }> = Object.freeze({ kind: "shell" });
+
+/**
+ * One heredoc body a judgment reads as a program:
+ *  - `shell` — text a shell runs: a shell's script body, or a substitution
+ *    live in an unquoted data body;
+ *  - `code` — the program another interpreter (`interpreter`, in the command
+ *    group `reader`) reads from the body. Under an unquoted delimiter the
+ *    shell first runs the substitutions in it (`substitutions`, shell text),
+ *    and the interpreter receives `program`: the body with each one replaced
+ *    by its output, the opaque tag. `text` is the body as written.
+ */
+export type HeredocBody =
+  | Readonly<{ kind: "shell"; text: string }>
+  | Readonly<{
+      kind: "code";
+      text: string;
+      program: string;
+      interpreter: string;
+      reader: string;
+      substitutions: readonly string[];
+    }>;
 
 /** Command heads whose heredoc stdin CAN be EXECUTED as a script (shell
  *  interpreters and language runtimes that read their program from stdin
@@ -189,20 +243,23 @@ function interpreterExecutesStdin(head: string, args: readonly string[]): boolea
 }
 
 /** Does this simple command's head turn stdin into executed content?
- *  "script": stdin is a program/commands (an interpreter without its own
- *  program source, or xargs, which turns stdin lines into command
- *  arguments); "data": stdin is input data; null: not an interpreter. */
-type StdinVerdict = "script" | "data" | null;
+ *  "shell": stdin is shell text (a shell without its own program source, or
+ *  xargs, which turns stdin lines into command arguments); "code": stdin is
+ *  another interpreter's program; "data": stdin is input data; null: not an
+ *  interpreter. */
+type StdinVerdict = "shell" | "code" | "data" | null;
 
 /** A command resolved through its wrapper chain (resolvedInterpreter). */
 type ResolvedCommand = Readonly<{ head: string; args: readonly string[] }>;
 
 /** The stdin verdict of an ALREADY-RESOLVED command — callers unwrap the
- *  wrapper chain once and judge the command it lands on. */
+ *  wrapper chain once and judge the command it lands on. A busybox that runs
+ *  its stdin runs it under one of its shell applets. */
 function stdinVerdict(resolved: ResolvedCommand): StdinVerdict {
-  if (resolved.head === "xargs") return "script";
+  if (resolved.head === "xargs") return "shell";
   if (!HEREDOC_SCRIPT_HEADS.has(resolved.head)) return null;
-  return interpreterExecutesStdin(resolved.head, resolved.args) ? "script" : "data";
+  if (!interpreterExecutesStdin(resolved.head, resolved.args)) return "data";
+  return SH_FAMILY_HEADS.has(resolved.head) || resolved.head === "busybox" ? "shell" : "code";
 }
 
 /** Does this simple command run an INTERPRETER that reads its program from
@@ -212,7 +269,9 @@ function stdinVerdict(resolved: ResolvedCommand): StdinVerdict {
  *  guards treat as an executed program of their own. */
 export const readsProgramFromStdin = (head: string, args: readonly string[]): boolean => {
   const resolved = resolvedInterpreter(head, args);
-  return resolved !== null && resolved.head !== "xargs" && stdinVerdict(resolved) === "script";
+  if (resolved === null || resolved.head === "xargs") return false;
+  const verdict = stdinVerdict(resolved);
+  return verdict === "shell" || verdict === "code";
 };
 
 /** The token right after an interpreter's inline-program flag (`-c`, `-e`,
@@ -442,27 +501,29 @@ function textReadsStdinViaSubstitution(text: string): boolean {
   return false;
 }
 
-/** Does the pipe-chain group that owns a heredoc opener execute the body?
- *  Any of: an interpreter head consuming stdin as its program; xargs (body
- *  lines become command arguments); or a compound that reads stdin into a
- *  variable — or through a substitution — and then executes it
- *  (`while read l; do eval "$l"; done`, `read x; sh -c "$x"`,
- *  `eval "$(cat)"`). Every simple command in the group is examined —
- *  including INSIDE braces/parens/loops, because a `;` there is a compound
- *  internal, not a group cut.
+/** Who the commands of a heredoc opener's group have run the body, in
+ *  `HeredocFeed`'s order (shell over code over data). Shell: a shell head
+ *  consuming stdin as its program; xargs (body lines become command
+ *  arguments); or a compound that reads stdin into a variable — or through a
+ *  substitution — and then executes it (`while read l; do eval "$l"; done`,
+ *  `read x; sh -c "$x"`, `eval "$(cat)"`). Code: another interpreter head
+ *  consuming stdin as its program, on no shell route. Every simple command in
+ *  the group is examined — including INSIDE braces/parens/loops, because a
+ *  `;` there is a compound internal, not a group cut.
  *
  *  Documented residual: a reader on the OPENER line whose executor appears
  *  AFTER the terminator on a later line (`read x << 'EOF' … EOF` then
  *  `eval "$x"`) — the executor is not on the opener line the group scan
  *  sees, and tracking variable flow across the body is out of scope.
  */
-function commandsExecuteStdin(text: string, depth: number): boolean {
-  if (depth > MAX_SUBSTITUTION_DEPTH) return true; // recursion bound: fail closed
+function commandsExecuteStdin(text: string, depth: number): StdinRun {
+  if (depth > MAX_SUBSTITUTION_DEPTH) return SHELL_RUN; // recursion bound: fail closed
   const commands = splitCommandSegmentsWithOps(text)
     .map((s) => s.text)
     .filter((t) => t.trim() !== "");
   let readsStdin = false;
   let executesVar = false;
+  let code: StdinRun | null = null;
   for (const raw of commands) {
     if (textReadsStdinViaSubstitution(raw)) readsStdin = true;
     const analyzed = analyzeCommandHead(raw, "head-judgment");
@@ -476,7 +537,7 @@ function commandsExecuteStdin(text: string, depth: number): boolean {
       // script feed on its own. (`eval` takes a string argument, not a file,
       // and reaches stdin only through the substitution path handled above.)
       if ((head === "source" || head === ".") && args.some((a) => isFdDevicePath(a))) {
-        return true;
+        return SHELL_RUN;
       }
       executesVar = true; continue;
     }
@@ -487,41 +548,52 @@ function commandsExecuteStdin(text: string, depth: number): boolean {
     const resolved = resolvedCommand(analyzed);
     if (resolved === null) continue;
     const verdict = stdinVerdict(resolved);
-    if (verdict === "script") return true;
+    if (verdict === "shell") return SHELL_RUN;
+    if (verdict === "code") { code ??= { kind: "code", interpreter: resolved.head }; continue; }
     if (verdict === "data") {
-      // A variable-fed inline program participates in the reader+executor
-      // compound (`while read l; do sh -c "$l"; done`).
-      if (inlineProgramIsVariable(resolved.head, resolved.args)) { executesVar = true; continue; }
-      // A LITERAL inline program inherits this command's stdin. Recurse into
-      // it: if the program is itself a stdin-reading interpreter
-      // (`bash -c 'sh'`, `bash -c 'python3'`) or a reader+executor pair
-      // (`bash -c 'eval "$(cat)"'`), the heredoc body is a script even
-      // though the OUTER interpreter's own stdin is data (`bash -c 'sh
-      // file.sh'` feeds the script's stdin and stays data). Verified against
-      // real bash: each recurrence below executes the body.
-      const program = inlineProgramArg(resolved.head, resolved.args);
-      if (program !== null && commandsExecuteStdin(program, depth + 1)) return true;
+      const inner = inlineProgramRun(resolved, depth);
+      if (inner === "executes-variable") { executesVar = true; continue; }
+      if (inner.kind === "shell") return SHELL_RUN;
+      if (inner.kind === "code") code ??= inner;
     }
   }
-  return readsStdin && executesVar;
+  if (readsStdin && executesVar) return SHELL_RUN;
+  return code ?? DATA_RUN;
 }
 
-/** Is the heredoc opener at `openerPos` inside a pipe-chain group that
- *  executes the body as a script? Pipe-linked members share the body's fate
+/** What an interpreter whose own stdin is data runs of it through its inline
+ *  program. A variable-fed program joins the reader+executor compound
+ *  (`while read l; do sh -c "$l"; done`). A LITERAL program inherits the
+ *  command's stdin and is recursed into: if it is itself a stdin-reading
+ *  interpreter (`bash -c 'sh'`, `bash -c 'python3'`) or a reader+executor
+ *  pair (`bash -c 'eval "$(cat)"'`), the heredoc body is a program even
+ *  though the OUTER interpreter's stdin is data (`bash -c 'sh file.sh'` feeds
+ *  the script's stdin and stays data). Verified against real bash: each such
+ *  recurrence executes the body. */
+function inlineProgramRun(resolved: ResolvedCommand, depth: number): StdinRun | "executes-variable" {
+  if (inlineProgramIsVariable(resolved.head, resolved.args)) return "executes-variable";
+  const program = inlineProgramArg(resolved.head, resolved.args);
+  return program === null ? DATA_RUN : commandsExecuteStdin(program, depth + 1);
+}
+
+/** Who runs the body of the heredoc opener at `openerPos`: its pipe-chain
+ *  group's stdin run. Pipe-linked members share the body's fate
  *  (`cat << 'X' | bash` really runs the body under bash); `&&`/`;`/`&` at
  *  depth 0 cut the group (`cat << 'A' && bash << 'B'` — A is data, B is a
  *  script), but compound internals never do (`{ cat << 'X'; } | bash` and
  *  `while read l; do eval \"$l\"; done << 'X'` still execute).
  *  Quote/substitution-aware so `echo "a|bash"` never classifies. */
-function heredocBodyIsScript(line: string, openerPos: number): boolean {
+function heredocFeed(line: string, openerPos: number): HeredocFeed {
   for (const group of openerLineGroups(line)) {
     if (openerPos < group.start || openerPos > group.end) continue;
     // Depth 0: the group slice is the TOP of the stdin-execution check —
     // pipe members share the body's fate, and recursion into inline `-c`
     // programs starts from here (see commandsExecuteStdin).
-    return commandsExecuteStdin(line.slice(group.start, group.end), 0);
+    const reader = line.slice(group.start, group.end);
+    const run = commandsExecuteStdin(reader, 0);
+    return run.kind === "code" ? { kind: "code", interpreter: run.interpreter, reader: reader.trim() } : run;
   }
-  return false;
+  return DATA_RUN;
 }
 
 /**
@@ -548,7 +620,7 @@ function heredocBodyIsScript(line: string, openerPos: number): boolean {
  */
 export function splitHeredocs(text: string): HeredocSplit {
   const n = text.length;
-  const bodies: string[] = [];
+  const bodies: HeredocBody[] = [];
   let stripped = "";
   let unparseable = false;
   let pos = 0;
@@ -597,8 +669,9 @@ export function splitHeredocs(text: string): HeredocSplit {
 interface HeredocSplit {
   /** The command text with every heredoc body and `<<` construct removed. */
   readonly stripped: string;
-  /** Body text still judged as command text: script bodies and live substitutions. */
-  readonly bodies: readonly string[];
+  /** The bodies still judged as programs: shell and code script bodies, and
+   *  the live substitutions of unquoted data bodies. */
+  readonly bodies: readonly HeredocBody[];
   /** An unclosed span was met — the caller fails closed. */
   readonly unparseable: boolean;
 }
@@ -616,8 +689,8 @@ function danglingHeredocRemainder(
 ): BodyHarvest {
   const rest = text.slice(bodyStart);
   if (rest === "") return { bodies: [], unclosed: false };
-  const script = heredocBodyIsScript(text.slice(lineStart, lineEndAt), cursor - lineStart);
-  return heredocBodyContribution(rest, { script, quoted: false });
+  const feed = heredocFeed(text.slice(lineStart, lineEndAt), cursor - lineStart);
+  return heredocBodyContribution(rest, { feed, quoted: false });
 }
 
 /** Every heredoc opener on one opener line, or `unparseable` when a span
@@ -642,7 +715,7 @@ function collectLineOpeners(text: string, firstOpener: number, lineStart: number
       delimiter: word.delimiter,
       quoted: word.quoted,
       minus: word.minus,
-      script: heredocBodyIsScript(openerLine, cur - lineStart),
+      feed: heredocFeed(openerLine, cur - lineStart),
     });
     const more = scanPastHeredocSpans(text, word.end, lineEndAt);
     if (more.unparseable) return { kind: "unparseable" };
@@ -669,20 +742,31 @@ function openerLineWithoutHeredocs(
   return kept + text.slice(last, lineEndAt);
 }
 
-type BodyHarvest = Readonly<{ bodies: readonly string[]; unclosed: boolean }>;
+type BodyHarvest = Readonly<{ bodies: readonly HeredocBody[]; unclosed: boolean }>;
+
+const shellBody = (text: string): HeredocBody => ({ kind: "shell", text });
 
 /** What one heredoc body contributes to judging. The body is data — BUT a
- *  SCRIPT body (heredoc fed to an interpreter) is full command text and gets
- *  judged wholesale, and an UNQUOTED data body still runs its substitutions
- *  (live commands). Quoted data bodies are opaque. */
+ *  body a shell runs is full shell text and gets judged wholesale; a body
+ *  another interpreter runs is that interpreter's program, together with the
+ *  substitutions the shell runs in it first under an unquoted delimiter; and
+ *  an UNQUOTED data body still runs its substitutions (live commands).
+ *  Quoted data bodies are opaque. */
 function heredocBodyContribution(
   body: string,
-  feed: Readonly<{ script: boolean; quoted: boolean }>,
+  { feed, quoted }: Readonly<{ feed: HeredocFeed; quoted: boolean }>,
 ): BodyHarvest {
   if (body === "") return { bodies: [], unclosed: false };
-  if (feed.script) return { bodies: [body], unclosed: false };
-  if (!feed.quoted) return scanHeredocBodySubstitutions(body);
-  return { bodies: [], unclosed: false };
+  const live = quoted ? { bodies: [], unclosed: false, opaque: body } : scanHeredocBodySubstitutions(body);
+  return match(feed)
+    .returnType<BodyHarvest>()
+    .with({ kind: "shell" }, () => ({ bodies: [shellBody(body)], unclosed: false }))
+    .with({ kind: "code" }, ({ interpreter, reader }) => ({
+      bodies: [{ kind: "code", text: body, program: live.opaque, interpreter, reader, substitutions: live.bodies }],
+      unclosed: live.unclosed,
+    }))
+    .with({ kind: "data" }, () => ({ bodies: live.bodies.map(shellBody), unclosed: live.unclosed }))
+    .exhaustive();
 }
 
 /** The line at or after `from` that terminates `opener`'s body (`-1` when
@@ -711,9 +795,9 @@ function consumeHeredocBodies(
   text: string,
   openers: readonly HeredocOpener[],
   from: number,
-): Readonly<{ bodies: readonly string[]; unparseable: boolean; next: number }> {
+): Readonly<{ bodies: readonly HeredocBody[]; unparseable: boolean; next: number }> {
   const n = text.length;
-  const bodies: string[] = [];
+  const bodies: HeredocBody[] = [];
   let unparseable = false;
   let bodyPos = from;
   for (const g of openers) {
@@ -845,29 +929,26 @@ function scanPastHeredocSpans(
  *  literal data there, so openers are found quote-INSENSITIVELY (only `\`
  *  escapes `$` and `` ` `` — verified against bash); the closing `)`/backtick
  *  is still found with the quote-aware closers because the inside of a
- *  substitution is a real command context again. */
+ *  substitution is a real command context again. `opaque` is the body as the
+ *  reading program receives it: each substitution replaced by its output. */
 function scanHeredocBodySubstitutions(body: string): {
   readonly bodies: readonly string[];
   readonly unclosed: boolean;
+  readonly opaque: string;
 } {
   const found: string[] = [];
+  let opaque = "";
+  let from = 0;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
     if (c === "\\") { i++; continue; }
-    if (c === "$" && body[i + 1] === "(") {
-      const close = findClosingParen(body, i + 2);
-      if (close === -1) return { bodies: found, unclosed: true };
-      found.push(body.slice(i + 2, close));
-      i = close;
-      continue;
-    }
-    if (c === "`") {
-      const close = findClosingBacktick(body, i + 1);
-      if (close === -1) return { bodies: found, unclosed: true };
-      found.push(body.slice(i + 1, close));
-      i = close;
-      continue;
-    }
+    const span = commandSubstitutionAt(body, i);
+    if (span === null) continue;
+    if (span.close === -1) return { bodies: found, unclosed: true, opaque: opaque + body.slice(from) };
+    found.push(body.slice(span.bodyStart, span.close));
+    opaque += body.slice(from, i) + OPAQUE_OUTPUT;
+    from = span.close + 1;
+    i = span.close;
   }
-  return { bodies: found, unclosed: false };
+  return { bodies: found, unclosed: false, opaque: opaque + body.slice(from) };
 }

@@ -173,6 +173,13 @@ export const isWildcardStandIn = (character: string): boolean =>
 export const holdsGlob = (text: string): boolean =>
   [...text].some((character) => character === "[" || isWildcardStandIn(character));
 
+/** Does the text hold a tag that stands in like `*` (a substitution's opaque
+ *  output)? Text the shell never globs — inside a word, in a program's code —
+ *  is a pattern only through such a tag: its own `*`, `?` and `[` are the
+ *  characters they spell. */
+export const holdsStandInTag = (text: string): boolean =>
+  [...text].some((character) => tagMeaningAt(character)?.standsIn === true);
+
 /** Text the shell completes at runtime: an expansion, a backtick, or a tag
  *  the codec says is completed at runtime (a substitution's opaque output). */
 export const hasRuntimePart = (word: string): boolean => /[$`]/.test(word) || holdsRuntimeTag(word);
@@ -235,12 +242,34 @@ function leadingDotReachable(glob: string): boolean {
 /** A literal character as a pattern matching exactly itself. */
 const literalPattern = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** A bracket expression's body (after any `!`/`^`) as the inside of a regex
+ *  class, as bash reads it: each character itself, and a range from one
+ *  character to another — EMPTY when the second sorts before the first
+ *  (`[t-r]` matches nothing, not even t or r; verified against bash 5.3). A
+ *  dash first or last is itself. */
+function bracketClass(body: string): string {
+  const escaped = (c: string): string => c.replace(/[\]\\^[-]/g, "\\$&");
+  let out = "";
+  for (let i = 0; i < body.length; i++) {
+    const from = body[i] as string;
+    const to = body[i + 2];
+    if (body[i + 1] === "-" && to !== undefined) {
+      if (from <= to) out += `${escaped(from)}-${escaped(to)}`;
+      i += 2;
+    } else {
+      out += escaped(from);
+    }
+  }
+  return out;
+}
+
 /** fnmatch one path segment: does the glob segment (bash `*`/`?`/`[…]`, none
  *  crossing `/`, plus a tag that stands in like `*`: a substitution's opaque
  *  output) match the literal segment exactly? A tag that does not stand in (a
  *  known word's) matches only itself, as a literal character would. Bash's
  *  leading-dot rule applies unless `policy` says a dotglob switch may be on. A
- *  malformed class fails closed (matches). */
+ *  bracket body is read as bash reads it (`bracketClass`: a reversed range is
+ *  empty); a class the regex engine still cannot build fails closed (matches). */
 export function segmentGlobMatches(glob: string, literal: string, policy: LeadingDotPolicy): boolean {
   if (policy === "explicit-only" && literal.startsWith(".") && !leadingDotReachable(glob)) return false;
   let re = "^";
@@ -254,7 +283,10 @@ export function segmentGlobMatches(glob: string, literal: string, policy: Leadin
       const close = glob.indexOf("]", i + 1);
       if (close === -1) { re += "\\["; continue; }
       const body = glob.slice(i + 1, close);
-      re += "[" + (body.startsWith("!") ? "^" + body.slice(1) : body).replace(/\\/g, "\\\\") + "]";
+      const negated = body.startsWith("!") || body.startsWith("^");
+      const members = bracketClass(negated ? body.slice(1) : body);
+      // An empty class matches nothing; negated, it matches any one character.
+      re += members === "" ? (negated ? "[^/]" : "(?!)") : `[${negated ? "^" : ""}${members}]`;
       i = close;
     } else {
       re += literalPattern(c);
