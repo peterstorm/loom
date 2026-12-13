@@ -819,6 +819,62 @@ describe("assertions the stub guard recognises (loom#281)", () => {
       "+    prop_assert_eq!(a, b);",
     ))).toBe(2);
   });
+
+  it.each([
+    "assert(result.ok, \"expected ok\")",
+    "assert.are.same({ 1, 2 }, xs)",
+    "assert.is_true(window.open)",
+    "assert_equal(4, n)",
+    "expect.equality(4, n)",
+    "MiniTest.expect.error(function() run() end)",
+    "eq(4, n)",
+    "t.eq(4, n)",
+    "neq(4, n)",
+    "truthy(window.open, \"open\")",
+  ])("counts the Lua assertion %s", (line) => {
+    expect(countAssertions(patch("tests/core/window_spec.lua", `+    ${line}`))).toBe(1);
+  });
+
+  it.each([
+    "tests/core/window_spec.lua",
+    "spec/window_spec.lua",
+    "lua/window_spec.lua",
+    "lua/window_test.lua",
+  ])("treats %s as a Lua test source", (path) => {
+    expect(countAssertions(patch(path, "+  eq(4, n)"))).toBe(1);
+  });
+
+  it("does not count Lua assertions outside a test source", () => {
+    expect(countAssertions(patch("lua/lookout/core/window.lua", "+  assert(n > 0, \"positive\")"))).toBe(0);
+  });
+
+  it("does not launder an empty Lua test through comments, strings or helper definitions", () => {
+    expect(countAssertions(patch(
+      "tests/core/window_spec.lua",
+      '+  it("eq(a, b) holds", function() end)',
+      "+  -- eq(4, n)",
+      "+  --[[ assert(x)",
+      "+       truthy(y) ]]",
+      "+  --[==[ eq(1, 1) ]] still a comment",
+      "+  ]==]",
+      "+  local doc = [[",
+      "+    assert(x)",
+      "+  ]]",
+      "+  local s = 'expect.equality(1, 1)'",
+      "+  local function eq(expected, actual) end",
+      "+  function M.truthy(v) end",
+      "+  property(100, gen, function(case) end)",
+    ))).toBe(0);
+  });
+
+  it("counts Lua assertions after a long comment or long string closes on the same line", () => {
+    expect(countAssertions(patch(
+      "tests/core/window_spec.lua",
+      "+  --[[ note ]] eq(4, n)",
+      "+  local s = [==[ ]] ]==] truthy(s)",
+      "+  local q = a // b; eq(q, 2)",
+    ))).toBe(3);
+  });
 });
 
 describe("createdDiffFiles (pure)", () => {
