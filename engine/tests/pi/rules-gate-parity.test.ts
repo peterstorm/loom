@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { decideRulesGate, type GatePorts, type GateDecision } from "../../src/core/rules-gate";
+import { decideRulesGate, NO_SCRATCHPAD, type GatePorts, type GateDecision } from "../../src/core/rules-gate";
 import { parseTranscriptEvents } from "../../src/handlers/pre-tool-use/claude-transcript-events";
 import { piContextEvents } from "../../../pi/rules-gate";
 
@@ -87,9 +87,9 @@ const piEntries = (steps: Step[]): SessionEntry[] => {
 };
 
 const claudeDecision = (steps: Step[]): GateDecision =>
-  decideRulesGate({ target: TARGET, events: parseTranscriptEvents(claudeJsonl(steps)), pendingCallId: "edit-1", dirs: DIRS }, ports);
+  decideRulesGate({ target: TARGET, events: parseTranscriptEvents(claudeJsonl(steps)), pendingCallId: "edit-1", dirs: DIRS, scratchpad: NO_SCRATCHPAD }, ports);
 const piDecision = (steps: Step[]): GateDecision =>
-  decideRulesGate({ target: TARGET, events: piContextEvents(piEntries(steps)), pendingCallId: "edit-1", dirs: DIRS }, ports);
+  decideRulesGate({ target: TARGET, events: piContextEvents(piEntries(steps)), pendingCallId: "edit-1", dirs: DIRS, scratchpad: NO_SCRATCHPAD }, ports);
 
 const scenarios: ReadonlyArray<readonly [string, Step[], GateDecision["kind"]]> = [
   ["full context", FULL, "allow"],

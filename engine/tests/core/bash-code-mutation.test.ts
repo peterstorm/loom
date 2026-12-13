@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstBashCodeMutationTarget } from "../../src/core/bash-code-mutation";
+import { bashCodeMutationTargets, firstBashCodeMutationTarget } from "../../src/core/bash-code-mutation";
 
 describe("firstBashCodeMutationTarget", () => {
   it("does not combine an artifact copy with a later read-only TypeScript CLI invocation", () => {
@@ -40,5 +40,19 @@ describe("firstBashCodeMutationTarget", () => {
 
   it("ignores non-code redirection targets", () => {
     expect(firstBashCodeMutationTarget("echo hi > notes.md")).toBeNull();
+  });
+});
+
+// #315: the rules gate judges the first target outside the session scratchpad,
+// so it needs every code path a command writes, not only the first.
+describe("bashCodeMutationTargets", () => {
+  it.each<[string, readonly string[]]>([
+    ["echo x > /s/p.ts && sed -i s/a/b/ src/a.ts", ["/s/p.ts", "src/a.ts"]],
+    ["echo x > a.ts 2> b.ts", ["a.ts", "b.ts"]],
+    ["cp a.ts b.ts && echo x > log.ts", ["b.ts", "log.ts"]],
+    ["ls; cat README.md", []],
+  ])("%s writes %j", (command, targets) => {
+    expect(bashCodeMutationTargets(command)).toEqual(targets);
+    expect(firstBashCodeMutationTarget(command)).toBe(targets[0] ?? null);
   });
 });

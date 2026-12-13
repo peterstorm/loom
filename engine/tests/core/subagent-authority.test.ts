@@ -504,6 +504,9 @@ describe("known gaps (documented bypass classes, allowed by design)", () => {
     ["a symlink whose target the shell builds at runtime, created on the same line", 'T=$(cat /tmp/p); ln -s "${T}its/run-1" /tmp/l; echo x > /tmp/l/ledger.json'],
     ["an executed interpreter script file", "/repo/tool.py"],
     ["an interpreter's own script FILE (only literal code is scanned)", "python3 tool.py"],
+    // ADR-0150: an inline program's word is code, never a path argument, so a path the shell completes
+    // inside it at runtime is judged as code alone.
+    ["inline code holding a path the shell completes at runtime", "perl -e \"chdir '$D'; unlink 'ledger.json'\""],
     // Embedded text reaches above a root only through a substitution's output (#378): a pattern a
     // program expands itself is refused where it names a root or what is inside one, never where
     // it names only an ancestor.

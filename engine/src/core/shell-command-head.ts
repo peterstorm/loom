@@ -136,7 +136,7 @@ function withoutRedirects(words: readonly string[]): readonly string[] {
   for (let index = 0; index < words.length; index++) {
     const word = words[index] as string;
     if (PURE_REDIRECT.test(word)) index++;
-    else if (!FUSED_REDIRECT.test(word)) kept.push(word);
+    else if (!isFusedRedirect(word)) kept.push(word);
   }
   return kept;
 }
@@ -327,7 +327,7 @@ export function isRedirectsOnly(text: string): boolean {
   for (let k = 0; k < words.length; k++) {
     const w = words[k] as string;
     if (PURE_REDIRECT.test(w)) { k++; continue; }
-    if (!FUSED_REDIRECT.test(w)) return false;
+    if (!isFusedRedirect(w)) return false;
   }
   return true;
 }
@@ -509,7 +509,7 @@ export type ResolvedCommand = Readonly<{
 /** Resolve a simple command's head through the wrapper chain to the
  *  interpreter it actually runs, or null when the chain does not land on a
  *  recognized head. Same unwrap the heredoc stdin verdicts use — exposed
- *  so the inline-program checks (`inlineProgramArg`, variable detection,
+ *  so the inline-program checks (`inlinePrograms`, variable detection,
  *  stdin-inheritance recursion) apply to the RESOLVED interpreter rather
  *  than the wrapper that merely fronted it (`sudo bash -c 'sh'`,
  *  `env -S 'bash -c "sh"'`). A launcher's directory option (`env -C DIR`,
@@ -685,8 +685,14 @@ export function splitFusedRedirect(word: string): { readonly head: string; reado
 
 /** A word that is ONLY a redirect operator; its target/delimiter is the next word. */
 const PURE_REDIRECT = /^(?:[0-9]*[<>]{1,2}|<<<|&>+|<<-|<>)$/;
-/** A word that is a redirect fused with its target (`3>file`, `2>&1`, `<<'EOF'`). */
-const FUSED_REDIRECT = /^(?:[0-9]+[<>]|[<>]|&>)[^\s]*$/;
+/** A word that is a redirect fused with its target (`3>file`, `2>&1`,
+ *  `&>out`, `<<'EOF'`, `<<<'a b'`): it opens, after an optional fd number,
+ *  with an UNQUOTED redirect operator. A quoted `<`/`>` is word text, so
+ *  `perl -e '<STDIN>; …'` keeps its program word. */
+const isFusedRedirect = (word: string): boolean => {
+  const fused = splitFusedRedirect(word);
+  return fused !== null && /^[0-9]*$/.test(fused.head);
+};
 
 /** The argument words among the words after a head: redirect operators and
  *  their targets/delimiters are consumed (`<< 'EOF'`, `3>file`, `2>&1`), and
@@ -698,7 +704,7 @@ function argumentWords(words: readonly string[]): readonly string[] {
     const w = words[k] as string;
     if (w === "" || w === ")" || w === "}") continue; // compound closes are syntax, never args
     if (PURE_REDIRECT.test(w)) { k++; continue; } // operator + target/delimiter
-    if (FUSED_REDIRECT.test(w)) continue; // `3>file`, `2>&1`, `<<'EOF'`
+    if (isFusedRedirect(w)) continue; // `3>file`, `2>&1`, `<<'EOF'`
     args.push(w);
   }
   return args;
@@ -771,7 +777,7 @@ export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cu
     // a real word after it. A `)` followed only by redirects is a subshell
     // close (`( x ) << 'EOF'`), not a pattern terminator.
     if (words[i + 1] === ")" && i + 2 < words.length && words[i + 2] !== ")" &&
-        !PURE_REDIRECT.test(words[i + 2]) && !FUSED_REDIRECT.test(words[i + 2])) {
+        !PURE_REDIRECT.test(words[i + 2]) && !isFusedRedirect(words[i + 2])) {
       i += 2;
       continue;
     }

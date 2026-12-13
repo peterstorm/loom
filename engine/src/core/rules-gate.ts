@@ -24,6 +24,9 @@
  *     command is stored verbatim — rewriting it would change what ran. The gate
  *     proves the marker exists; the substance is judged in review.
  *
+ * A target inside the session's own scratchpad (`SessionScratchpad`) is no
+ * project code, so nothing is required before it is written (#315).
+ *
  * Evidence is whatever survives the LAST compaction boundary — after compaction
  * the rules are out of the model's context, so they must be read and stated again.
  *
@@ -163,6 +166,66 @@ export function collectEvidence(
 }
 
 // ---------------------------------------------------------------------------
+// The session scratchpad
+// ---------------------------------------------------------------------------
+
+declare const SESSION_ID: unique symbol;
+
+/** A harness session id that can name one directory: non-empty, no `/`, not
+ *  `.` or `..`. Minted only by `claudeCodeScratchpad`. */
+type SessionId = string & { readonly [SESSION_ID]: true };
+
+/**
+ * Where the harness keeps the session's throwaway files (#315): scripts,
+ * probes and intermediate output, never project code.
+ * - `claude-code` — `<temp root>/claude-<uid>/<project>/<session id>/scratchpad/`,
+ *   directly under one of `tempRoots` (canonical, absolute, no trailing `/`):
+ *   the same shape anywhere else, a project directory included, is no
+ *   scratchpad;
+ * - `none` — the harness keeps no scratchpad (Pi), so no target is in one.
+ */
+export type SessionScratchpad =
+  | Readonly<{ kind: "claude-code"; sessionId: SessionId; tempRoots: readonly string[] }>
+  | Readonly<{ kind: "none" }>;
+
+export const NO_SCRATCHPAD: SessionScratchpad = Object.freeze({ kind: "none" });
+
+/** The Claude Code scratchpad of the session a hook payload's `session_id`
+ *  names, under the canonical temp directories the shell resolved; none when
+ *  the id is no string that can name one directory, or no temp root is an
+ *  absolute directory below `/`. */
+export function claudeCodeScratchpad(sessionId: unknown, tempRoots: readonly string[]): SessionScratchpad {
+  if (typeof sessionId !== "string" || sessionId === "" || sessionId === "." || sessionId === ".." || sessionId.includes("/")) {
+    return NO_SCRATCHPAD;
+  }
+  const roots = [...new Set(tempRoots.map((root) => root.replace(/\/+$/, "")))].filter((root) => root.startsWith("/"));
+  if (roots.length === 0) return NO_SCRATCHPAD;
+  // The one mint of the brand.
+  return { kind: "claude-code", sessionId: sessionId as SessionId, tempRoots: roots };
+}
+
+const CLAUDE_TEMP_DIRECTORY = /^claude-\d+$/;
+
+/** Is the canonical path a file inside the session's scratchpad (at any depth)? */
+export function inSessionScratchpad(canonical: string, scratchpad: SessionScratchpad): boolean {
+  if (scratchpad.kind === "none") return false;
+  return scratchpad.tempRoots.some((root) => {
+    if (!canonical.startsWith(`${root}/`)) return false;
+    const [user = "", project = "", session, pad, first = ""] = canonical.slice(root.length + 1).split("/");
+    return CLAUDE_TEMP_DIRECTORY.test(user) && project !== "" && session === scratchpad.sessionId && pad === "scratchpad" && first !== "";
+  });
+}
+
+/**
+ * The one target a call is gated on, of every code path it writes: the first
+ * outside the session's scratchpad, else the first. A command that writes a
+ * scratchpad probe and project code is gated on the project code.
+ */
+export function targetToGate(targets: readonly [string, ...string[]], scratchpad: SessionScratchpad, ports: Pick<GatePorts, "canonicalPath">): string {
+  return targets.find((target) => !inSessionScratchpad(ports.canonicalPath(target), scratchpad)) ?? targets[0];
+}
+
+// ---------------------------------------------------------------------------
 // Requirements
 // ---------------------------------------------------------------------------
 
@@ -244,6 +307,8 @@ export type GateQuery = Readonly<{
   /** `tool_use_id` of the gated call, to exclude evidence from its own message. */
   pendingCallId: string | undefined;
   dirs: GateDirs;
+  /** The session's scratchpad: a target inside it requires nothing. */
+  scratchpad: SessionScratchpad;
 }>;
 
 /** The events that are tool calls — each carries a `callId` and its assistant `messageId`. */
@@ -256,6 +321,7 @@ const messageIdOfCall = (events: readonly TranscriptEvent[], callId: string | un
   events.filter(isToolCall).find((e) => e.callId === callId)?.messageId;
 
 export function decideRulesGate(query: GateQuery, ports: GatePorts): GateDecision {
+  if (inSessionScratchpad(ports.canonicalPath(query.target), query.scratchpad)) return { kind: "allow" };
   const requirements = requirementsFor(query.target, query.dirs, ports);
   if (requirements.length === 0) return { kind: "allow" };
 

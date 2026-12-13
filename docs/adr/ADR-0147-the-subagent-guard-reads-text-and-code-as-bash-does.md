@@ -2,7 +2,9 @@
 
 ## Status
 Accepted (2026-12-13). Closes loom#378 and the subagent-guard half of loom#315. Amends
-[ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) (the D6 fence's path rule).
+[ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) (the D6 fence's path rule). Amended by
+[ADR-0150](ADR-0150-an-interpreter-s-inline-programs-are-read-by-its-own-option-grammar.md) (an interpreter's inline
+programs are read by its own option grammar).
 
 ## Context
 `guard-subagent-authority` refused routine implementer and reviewer commands. Three causes accounted for them.

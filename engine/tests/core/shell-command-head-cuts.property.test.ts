@@ -75,3 +75,35 @@ describe("a builtin reached through a wrapper", () => {
     }), { numRuns: 300 });
   });
 });
+
+/**
+ * #315: a redirect is a word that opens, after an optional fd number, with an
+ * UNQUOTED operator. Both cuts consume it with its target, however its target
+ * is quoted (`<<<'a b'`), and keep a quoted `<`/`>` as the word text it is —
+ * the program of `perl -e '<STDIN>'` is an argument.
+ */
+describe("both cuts read a redirect by its unquoted operator", () => {
+  it.each<[string, readonly string[]]>([
+    ["cat <<<'a b'", []],
+    ["cat 2>'/tmp/a b' x", ["x"]],
+    ["cat &>'o u t' x", ["x"]],
+    ["cat 2>&1 x", ["x"]],
+    ["perl -e '<STDIN>'", ["-e", "<STDIN>"]],
+    ["node -e \">1\" x", ["-e", ">1", "x"]],
+    ["echo a'<'b", ["a'<'b"]],
+  ])("%j has the arguments %j", (line, args) => {
+    expect(analyzeCommandHead(line, "head-judgment")?.args).toEqual(args);
+    expect(analyzeCommandHead(line, "as-bash-splits")?.args.map(unquote)).toEqual(args);
+  });
+
+  const target = fc.stringMatching(/^[a-z0-9 ./]{1,8}$/).map((text) => `'${text}'`);
+  const operator = fc.constantFrom("<", ">", ">>", "2>", "&>", "<<<", "1>");
+
+  it("drops a fused redirect with any quoted target, and keeps every other word", () => {
+    fc.assert(fc.property(fc.array(plainWord, { maxLength: 3 }), operator, target, fc.array(plainWord, { maxLength: 3 }), (before, op, quoted, after) => {
+      const plain = analyzeCommandHead(["cat", ...before, ...after].join(" "), "head-judgment")?.args;
+      const redirected = analyzeCommandHead(["cat", ...before, `${op}${quoted}`, ...after].join(" "), "head-judgment")?.args;
+      expect(redirected).toEqual(plain);
+    }), { numRuns: 500 });
+  });
+});

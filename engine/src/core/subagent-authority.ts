@@ -53,12 +53,14 @@
  * decision time through the filesystem port, bounded and regular-file-only; an
  * unreadable one refuses only a line that concerns authority; a script FILE is
  * judged on the paths it names literally); an interpreter's literal code
- * (`python -c`, `node -e/-p`, `bun -e`, `perl -e`, `ruby -e`, awk programs,
- * code fed through a pipe, a here-string or an input redirect, and a
- * here-document the interpreter reads as its program, `python3 - <<'EOF'`) is
- * judged as code, never as shell lines (#378, #315): refused when it invokes a
- * writing helper operation or a hook route, or loads an engine authority
- * module, and judged on the paths its tokens name (`codeTouches`).
+ * (every inline program its option grammar takes, core/shell-inline-program:
+ * `python -c`, `python3 -Sc`, `node -pe`, `perl -lne … -e …`, `php -R`,
+ * an awk program; code fed through a pipe, a here-string or an input
+ * redirect; and a here-document the interpreter reads as its program,
+ * `python3 - <<'EOF'`) is judged as code, never as shell lines or path
+ * arguments (#378, #315): refused when it invokes a writing helper operation
+ * or a hook route, or loads an engine authority module, and judged on the
+ * paths its tokens name (`codeTouches`).
  *
  * The shell globs a whole word, never text inside one (`PieceExpansion`,
  * core/shell-path-pieces): a
@@ -109,8 +111,10 @@
  * a variable (its target is unknown, and an unknown directory is judged by
  * authority entry names alone), physical `cd` through a symlink after an
  * earlier `cd` on the line, interpreter code built at runtime (base64, string
- * concatenation), names spelled in `printf` escapes, a script whose text is
- * runtime-built and then run, a symlink to a run created on the same line with
+ * concatenation) or holding a path the shell completes at runtime (`perl -e
+ * "chdir '$D'; unlink 'ledger.json'"`: an inline program's word is code, never
+ * a path argument, ADR-0150), names spelled in `printf` escapes, a script
+ * whose text is runtime-built and then run, a symlink to a run created on the same line with
  * a runtime-built target, an interpreter's own script FILE (only literal
  * code is scanned), and an embedded pattern (`PieceExpansion`) that a program
  * expands itself and that matches only an ANCESTOR of an authority root
@@ -166,14 +170,13 @@ import {
   type WrittenMove,
 } from "./shell-directory-moves";
 import {
-  inlineProgramArg,
   MAX_SUBSTITUTION_DEPTH,
   readsProgramFromStdin,
-  SH_FAMILY_HEADS,
   splitHeredocs,
   type HeredocBody,
   type HeredocCode,
 } from "./shell-heredoc";
+import { inlinePrograms, readInlinePrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
   collapseVariants,
@@ -1029,8 +1032,8 @@ function wordRoles(words: readonly string[], inertNames: ReadonlySet<string>): r
 }
 
 /** The authority path a segment's words may reach, or null. `judged` names
- *  the words already judged as programs of their own (`bash -c '…'`), which
- *  are not this segment's path arguments. */
+ *  the words already judged as programs of their own (`bash -c '…'`, `perl
+ *  -ne '…'`), which are not this segment's path arguments. */
 function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<string> = new Set()): string | null {
   const words = segmentWords(segment).filter((word) => !judged.has(unquote(word)));
   const roles = wordRoles(words, scope.shell.inertNames);
@@ -1347,8 +1350,8 @@ type ExecutedPrograms = Readonly<{ programs: readonly string[]; words: ReadonlyS
 function executedPrograms(head: string, args: readonly string[]): ExecutedPrograms {
   const none = { programs: [], words: new Set<string>() };
   if (SH_FAMILY_HEADS.has(head)) {
-    const program = inlineProgramArg(head, args);
-    return program === null ? none : { programs: [program], words: new Set([program]) };
+    const programs = inlinePrograms(head, args).map(({ text }) => text);
+    return { programs, words: new Set(programs) };
   }
   if (head === "eval") return { programs: [args.join(" ")], words: new Set(args) };
   if (head === "xargs") {
@@ -1374,11 +1377,10 @@ function executedPrograms(head: string, args: readonly string[]): ExecutedProgra
 
 // ── Programs a segment is FED (scripts, pipes, here-strings, interpreters) ───
 
-/** Interpreters whose literal program text is scanned for authority code. */
+/** Interpreters whose program fed through stdin is scanned for authority code. */
 const CODE_INTERPRETERS: ReadonlySet<string> = new Set([
   "python", "python2", "python3", "node", "nodejs", "bun", "deno", "perl", "ruby", "php", "lua", "luajit", "Rscript", "R",
 ]);
-const AWK_HEADS: ReadonlySet<string> = new Set(["awk", "gawk", "mawk", "nawk", "busybox-awk"]);
 /** Pipe producers whose OUTPUT is their file arguments' content. */
 const FILE_READERS: ReadonlySet<string> = new Set(["cat", "tac", "head", "tail", "less", "more"]);
 /** Shell-family flags that take a value before the script word. */
@@ -1394,6 +1396,24 @@ type FedProgram =
 
 /** Code of another interpreter a segment runs: fed to it, or a here-document it reads. */
 type InterpreterCode = Extract<FedProgram, { kind: "code" }>;
+
+/**
+ * A program a segment's own words hand an interpreter other than a shell
+ * (`perl -lne '…'`, `python3 -Sc '…'`, an awk program: `inlinePrograms`),
+ * and the argument word that holds it, as the head judgment cuts it. The
+ * program is judged as code (`judgeCode`); its word is no path argument of
+ * the segment (`judgeSegment`), as a shell's `-c` program is not.
+ */
+type InlineCode = Readonly<{ code: InterpreterCode; word: string }>;
+
+/** The inline programs a segment's command hands a non-shell interpreter. */
+function inlineCodeOf(command: SegmentCommand): readonly InlineCode[] {
+  if (SH_FAMILY_HEADS.has(command.head)) return [];
+  return inlinePrograms(command.head, command.args).map(({ text, word }) => ({
+    code: { kind: "code", text, source: `${command.head}'s inline program`, from: "literal" },
+    word,
+  }));
+}
 
 /** Where the shell will look for a script word: each directory the line may
  *  run in for a relative word, `~` against home; null when it cannot know. */
@@ -1478,55 +1498,28 @@ function pipedText(producers: readonly string[], scope: PathScope, filesystem: L
   });
 }
 
-/** The first program operand of an awk invocation (after its options). */
-function awkProgram(args: readonly string[]): string | null {
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index];
-    if (arg === "-f") return null; // a program FILE: not literal code
-    if (["-F", "-v", "-i", "-l"].includes(arg)) { index++; continue; }
-    if (arg.startsWith("-")) continue;
-    return arg;
-  }
-  return null;
-}
-
 /**
  * Every program a segment is FED, beyond its own words: a shell's script file
  * (`bash x.sh`, `source x`, `. x`, an executed `./x.sh`), what a shell or an
  * interpreter that reads its program from stdin receives through a pipe, a
- * here-string or an input redirect, and an interpreter's literal code (`-c`,
- * `-e`, an awk program).
+ * here-string or an input redirect, and an interpreter's inline code
+ * (`SegmentSite.inlineCode`).
  */
-function fedPrograms(
-  chain: readonly string[],
-  index: number,
-  scope: PathScope,
-  filesystem: LiteralFilesystem,
-): readonly FedProgram[] {
-  const segment = chain[index];
-  const { literalHead, head, args: words } = segmentCommand(segment);
-  // A redirect fused with quoted text (`<<<'a b'`) survives the head
-  // tokenizer as an argument word: it is stdin syntax, never a program word.
-  const args = words.filter((word) => !/^\d*[<>]/.test(word) && !word.startsWith("&>"));
+function fedPrograms(site: SegmentSite, scope: PathScope, filesystem: LiteralFilesystem): readonly FedProgram[] {
+  const { segment, chain, index, command, inlineCode } = site;
+  const { literalHead, head, args } = command;
   const fed: FedProgram[] = [...executedFilePrograms(literalHead, scope, filesystem)];
   const shell = SH_FAMILY_HEADS.has(head);
   if (head === "source" || head === ".") {
     const word = args[0];
     if (word !== undefined) fed.push(...readScriptWord(word, scope, filesystem, "shell"));
   }
-  if (shell && inlineProgramArg(head, args) === null) {
+  if (shell && !readInlinePrograms(head, args).programOption) {
     const script = shellScriptWord(args);
     if (script !== null && !script.startsWith("/dev/")) fed.push(...readScriptWord(script, scope, filesystem, "shell"));
   }
+  fed.push(...inlineCode.map(({ code }) => code));
   const interpreter = CODE_INTERPRETERS.has(head);
-  if (interpreter) {
-    const inline = inlineProgramArg(head, args);
-    if (inline !== null) fed.push({ kind: "code", text: inline, source: `${head}'s inline program`, from: "literal" });
-  }
-  if (AWK_HEADS.has(head)) {
-    const program = awkProgram(args);
-    if (program !== null) fed.push({ kind: "code", text: program, source: "the awk program", from: "literal" });
-  }
   if ((shell || interpreter) && readsProgramFromStdin(head, args)) {
     const kind = shell ? "shell" as const : "code" as const;
     for (const text of hereStrings(segment)) fed.push({ kind, text, source: "a here-string", from: "literal" });
@@ -1624,6 +1617,8 @@ type SegmentSite = Readonly<{
   chain: readonly string[];
   index: number;
   command: SegmentCommand;
+  /** The programs the command's own words hand an interpreter, judged as code. */
+  inlineCode: readonly InlineCode[];
   /** The directory move the segment's words write (`writtenMove`), read once
    *  here: inertness reads its operand, and the walk and admission read where
    *  it leads once the line's bindings place it (`scopedLine`). */
@@ -1734,7 +1729,7 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
         const command = segmentCommand(segment);
         const { programs, words } = executedPrograms(command.head, command.args);
         return {
-          segment, known, opBefore, opAfter, chain, index, command,
+          segment, known, opBefore, opAfter, chain, index, command, inlineCode: inlineCodeOf(command),
           move: writtenMove(segment), executed: { programs: programs.map(deeper), words },
         };
       });
@@ -1807,13 +1802,9 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
 /** Judge every program a segment is fed: shell text as lines of their own,
  *  interpreter code by its literal authority content, and an unreadable
  *  script by whether the LINE may concern authority at all. */
-function judgeFedPrograms(
-  line: ParsedText,
-  { segment, chain, index }: SegmentSite,
-  context: LiteralContext,
-  scope: PathScope,
-): Judged {
-  for (const program of fedPrograms(chain, index, scope, context.filesystem)) {
+function judgeFedPrograms(line: ParsedText, site: SegmentSite, context: LiteralContext, scope: PathScope): Judged {
+  const { segment } = site;
+  for (const program of fedPrograms(site, scope, context.filesystem)) {
     const judged = match(program)
       .returnType<Judged>()
       .with({ kind: "shell" }, ({ text, from }) =>
@@ -1858,7 +1849,7 @@ function segmentCommand(segment: string): SegmentCommand {
 }
 
 function judgeSegment(
-  { segment, known, command: { head, args }, executed }: SegmentSite,
+  { segment, known, command: { head, args }, executed, inlineCode }: SegmentSite,
   move: DirectoryMove,
   context: LiteralContext,
   scope: PathScope,
@@ -1896,7 +1887,9 @@ function judgeSegment(
     isReadOnlySubcommandInvocation(command, (word) => pinnedStaticSpelling(word, pinnedValue)));
   return {
     kind: "judged",
-    facts: { segment, readOnly, touches: segmentTouches(segment, scope, executed.words), redirectTouch },
+    // A program the segment executes or hands an interpreter is judged as
+    // that program, never as one of the segment's paths.
+    facts: { segment, readOnly, touches: segmentTouches(segment, scope, new Set([...executed.words, ...inlineCode.map(({ word }) => word)])), redirectTouch },
   };
 }
 
@@ -2145,8 +2138,8 @@ function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine
   }
   for (const chain of chains) {
     for (const { site, scope } of chain) {
-      const { segment, chain: texts, index, command: { head, args }, executed } = site;
-      for (const program of fedPrograms(texts, index, scope, context.filesystem)) {
+      const { segment, command: { head, args }, executed } = site;
+      for (const program of fedPrograms(site, scope, context.filesystem)) {
         found.push(...match(program)
           .returnType<readonly FoundVerifyInvocation[]>()
           .with({ kind: "shell" }, ({ text, source }) =>
@@ -2171,8 +2164,9 @@ export const securityAuditVerifyInvocations = (
   context: SubagentAuthorityContext,
 ): readonly SecurityAuditVerifyInvocation[] => readAuthorityLine(command, context).verifyInvocations();
 
-/** The refusal text both harnesses show the subagent: the rule, the segment,
- *  and what to do instead. */
+/** The refusal text both harnesses show the subagent: the rule that matched
+ *  (by its name), why — with the exact path, helper, route or harness it
+ *  judged — the segment, and what to do instead. */
 export function renderSubagentAuthorityRefusal(
   refusal: SubagentAuthorityRefusal,
   context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
@@ -2202,6 +2196,7 @@ export function renderSubagentAuthorityRefusal(
     .join("; ");
   const lines = [
     "BLOCKED by loom guard-subagent-authority (ADR-0067 D6): subagents may not change audit or orchestration authority.",
+    `Rule: ${refusal.rule}`,
     reason,
     `Offending segment: ${JSON.stringify(refusal.segment)}`,
   ];

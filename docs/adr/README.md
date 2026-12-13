@@ -163,3 +163,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0147](ADR-0147-the-subagent-guard-reads-text-and-code-as-bash-does.md) | The subagent guard reads text inside a word, and an interpreter's code, as bash does | Accepted (2026-12-13) | closes loom#378; amends ADR-0067 |
 | [ADR-0148](ADR-0148-the-state-guard-cuts-a-glob-at-a-metacharacter.md) | The state guard cuts a glob at a metacharacter, and substitution output alone names nothing | Accepted (2026-12-13) | — |
 | [ADR-0149](ADR-0149-a-comments-only-reopening-owes-comment-only-implementation-changes.md) | A comments-only reopening owes comment-only implementation changes | Accepted (2026-12-13) | amends ADR-0093 |
+| [ADR-0150](ADR-0150-an-interpreter-s-inline-programs-are-read-by-its-own-option-grammar.md) | An interpreter's inline programs are read by its own option grammar | Accepted (2026-12-13) | closes loom#315; amends ADR-0147 |

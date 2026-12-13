@@ -17,15 +17,26 @@
  * the transcript keeps verbatim.
  * Subagents are exempt — they carry the rules in their task prompt and the
  * orchestrator owns compliance (`agent_id` is set only inside a subagent).
+ * So is the session's own scratchpad, named by the call's `session_id` under a
+ * canonical temp directory (`claudeCodeScratchpad`): throwaway files are no
+ * project code. A Bash command is gated on the first code path it writes
+ * outside that scratchpad (`targetToGate`).
  */
 
 import { readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { HookHandler, HookResult, PreToolUseInput } from "../../types";
 import { blockResult, passthroughResult } from "../../types";
-import { firstBashCodeMutationTarget } from "../../core/bash-code-mutation";
-import { decideRulesGate, renderGateBlock, type GateDirs, type GatePorts } from "../../core/rules-gate";
+import { bashCodeMutationTargets } from "../../core/bash-code-mutation";
+import {
+  claudeCodeScratchpad,
+  decideRulesGate,
+  renderGateBlock,
+  targetToGate,
+  type GateDirs,
+  type GatePorts,
+} from "../../core/rules-gate";
 import { parseTranscriptEvents } from "./claude-transcript-events";
 import { LOOM_PACKAGE_ROOT } from "../../utils/loom-package-root";
 import { pathMayExist } from "../../utils/path-presence";
@@ -35,21 +46,22 @@ const gateDisabled = (): boolean => process.env["LOOM_GATE"] === "off" || proces
 
 const MAX_ACTION_CHARS = 120;
 
-type GatedCall = Readonly<{ target: string; action: string }>;
+/** Every code path the call writes, in order, and how the block names the call. */
+type GatedCall = Readonly<{ targets: readonly [string, ...string[]]; action: string }>;
 
-/** Which path would this tool call write? `undefined` = not a code-mutating call. */
+/** Which paths would this tool call write? `undefined` = not a code-mutating call. */
 const gatedCall = (input: PreToolUseInput): GatedCall | undefined => {
   const filePath = input.tool_input["file_path"];
   const command = input.tool_input["command"];
   if (["Edit", "Write", "MultiEdit"].includes(input.tool_name)) {
     return typeof filePath === "string" && filePath !== ""
-      ? { target: filePath, action: `${input.tool_name === "Write" ? "write" : "edit"} ${filePath}` }
+      ? { targets: [filePath], action: `${input.tool_name === "Write" ? "write" : "edit"} ${filePath}` }
       : undefined;
   }
   if (input.tool_name !== "Bash" || typeof command !== "string") return undefined;
-  const target = firstBashCodeMutationTarget(command);
+  const [first, ...rest] = bashCodeMutationTargets(command);
   const shown = command.length > MAX_ACTION_CHARS ? `${command.slice(0, MAX_ACTION_CHARS)}…` : command;
-  return target === null ? undefined : { target, action: `mutate code files via bash: ${shown}` };
+  return first === undefined ? undefined : { targets: [first, ...rest], action: `mutate code files via bash: ${shown}` };
 };
 
 /**
@@ -60,6 +72,30 @@ export const gateDirs = (): GateDirs => ({
   rulesDir: process.env["LOOM_RULES_DIR"] ?? join(LOOM_PACKAGE_ROOT, "rules"),
   skillsDir: process.env["LOOM_SKILLS_DIR"] ?? join(LOOM_PACKAGE_ROOT, "skills"),
 });
+
+/**
+ * The canonical form of an absolute path that may not exist yet: its nearest
+ * existing ancestor resolved through every symlink, with the missing rest
+ * appended. A new file under a symlinked directory is named where it will
+ * really be written, never by the link's lexical shape.
+ */
+const canonicalOf = (absolute: string): string => {
+  const missing: string[] = [];
+  for (let at = resolve(absolute); ; at = dirname(at)) {
+    try {
+      return join(realpathSync(at), ...missing);
+    } catch {
+      if (dirname(at) === at) return resolve(absolute);
+      missing.unshift(basename(at));
+    }
+  }
+};
+
+/** The canonical temp directories a Claude Code scratchpad may sit under. */
+const claudeTempRoots = (ports: GatePorts): readonly string[] =>
+  [tmpdir(), "/tmp", process.env["CLAUDE_CODE_TMPDIR"]]
+    .filter((root): root is string => typeof root === "string" && isAbsolute(root))
+    .map(ports.canonicalPath);
 
 const countLines = (content: string): number =>
   content === "" ? 0 : content.split("\n").length - (content.endsWith("\n") ? 1 : 0);
@@ -72,13 +108,7 @@ export const filesystemPorts = (cwd: string): GatePorts => {
       const absolute = raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : isAbsolute(raw) ? raw : join(cwd, raw);
       const cached = realpaths.get(absolute);
       if (cached !== undefined) return cached;
-      const resolved = (() => {
-        try {
-          return realpathSync(absolute);
-        } catch {
-          return resolve(absolute);
-        }
-      })();
+      const resolved = canonicalOf(absolute);
       realpaths.set(absolute, resolved);
       return resolved;
     },
@@ -110,14 +140,17 @@ const decide = (input: PreToolUseInput, call: GatedCall): HookResult => {
   if (transcript instanceof Error) {
     return blockResult(`loom-rules-gate: cannot read transcript ${input.transcript_path}: ${transcript.message} — failing closed (set LOOM_GATE=off to bypass)`);
   }
+  const ports = filesystemPorts(input.cwd ?? process.cwd());
+  const scratchpad = claudeCodeScratchpad(input.session_id, claudeTempRoots(ports));
   const decision = decideRulesGate(
     {
-      target: call.target,
+      target: targetToGate(call.targets, scratchpad, ports),
       events: parseTranscriptEvents(transcript),
       pendingCallId: input.tool_use_id,
       dirs: gateDirs(),
+      scratchpad,
     },
-    filesystemPorts(input.cwd ?? process.cwd()),
+    ports,
   );
   return decision.kind === "allow" ? passthroughResult() : blockResult(renderGateBlock(decision, call.action, "claude-code"));
 };

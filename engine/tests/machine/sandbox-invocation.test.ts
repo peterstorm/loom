@@ -60,6 +60,9 @@ describe("SandboxRun — the receipt binds to the invocation that runs the scrip
     ["two nonces", `scripts/security-sandbox.sh --nonce ${NONCE} --nonce ${OTHER} -- repro`],
     ["a malformed nonce", `scripts/security-sandbox.sh --nonce ${NONCE}xyz -- repro`],
     ["bash -c naming the script as text", `bash -c 'true' scripts/security-sandbox.sh --nonce ${NONCE}`],
+    // ADR-0150: `-c` in any cluster makes the first operand program text, never the script.
+    ["bash -ec naming the script as text", `bash -ec 'true' scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    ["sh -xc naming the script as text", `sh -xc 'true' scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
     ["a lookalike script", `scripts/my-security-sandbox.sh --nonce ${NONCE} -- repro`],
     ["a comment", `true # scripts/security-sandbox.sh --nonce ${NONCE}`],
   ])("mints nothing from %s", (_form, command) => {

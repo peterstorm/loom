@@ -40,13 +40,8 @@ const commandName = (token: string): string => {
   return normalized.slice(normalized.lastIndexOf("/") + 1);
 };
 
-const redirectionTarget = (segment: string): string | null => {
-  for (const match of segment.matchAll(REDIRECT_TARGET)) {
-    const target = normalizeToken(match[1] ?? "");
-    if (isCodePath(target)) return target;
-  }
-  return null;
-};
+const redirectionTargets = (segment: string): readonly string[] =>
+  [...segment.matchAll(REDIRECT_TARGET)].map((match) => normalizeToken(match[1] ?? "")).filter(isCodePath);
 
 const mutatorTarget = (segment: string): string | null => {
   const tokens = tokensOf(segment);
@@ -65,18 +60,19 @@ const mutatorTarget = (segment: string): string | null => {
 };
 
 /**
- * First code path targeted by a recognized Bash mutation, or null.
+ * Every code path a recognized Bash mutation targets, in command order: each
+ * segment's code redirect targets, then its mutator's destination.
  *
  * Mutation evidence is chain-local: a mutator in one `&&`/`||`/`;` command
  * cannot borrow a `.ts` argument from a later read-only command. Pipes stay
  * within one segment so `cat patch.diff | patch src/file.ts` is still caught.
  */
-export function firstBashCodeMutationTarget(command: string): string | null {
-  for (const segment of command.split(CHAIN_BOUNDARY)) {
-    const redirected = redirectionTarget(segment);
-    if (redirected !== null) return redirected;
+export function bashCodeMutationTargets(command: string): readonly string[] {
+  return command.split(CHAIN_BOUNDARY).flatMap((segment) => {
     const mutated = mutatorTarget(segment);
-    if (mutated !== null) return mutated;
-  }
-  return null;
+    return mutated === null ? redirectionTargets(segment) : [...redirectionTargets(segment), mutated];
+  });
 }
+
+/** First code path targeted by a recognized Bash mutation, or null. */
+export const firstBashCodeMutationTarget = (command: string): string | null => bashCodeMutationTargets(command)[0] ?? null;

@@ -123,6 +123,57 @@ describe("rules-gate handler", () => {
     expect(r.kind === "block" && r.message).toContain("mutate code files via bash");
   });
 
+  describe("the session's own scratchpad (#315)", () => {
+    // The scratchpad sits directly under the OS temp directory, which the
+    // handler reads from TMPDIR; here that is the suite's own directory.
+    const savedTmpdir = process.env["TMPDIR"];
+    let scratch = "";
+    beforeAll(() => {
+      process.env["TMPDIR"] = dir;
+      scratch = join(dir, "claude-1000", "-home-u-repo", "session-1", "scratchpad");
+      mkdirSync(scratch, { recursive: true });
+      writeFileSync(join(scratch, "probe.ts"), "export {};\n");
+    });
+    afterAll(() => {
+      if (savedTmpdir === undefined) delete process.env["TMPDIR"]; else process.env["TMPDIR"] = savedTmpdir;
+    });
+    const call = (session: string, over: Record<string, unknown>) => handler(payload({ ...over, session_id: session }), []);
+
+    it("exempts an edit and a sed of an existing probe, by the payload's session_id, and gates every other session's", async () => {
+      writeFileSync(transcript, "");
+      const probe = join(scratch, "probe.ts");
+      expect((await call("session-1", { tool_input: { file_path: probe } })).kind).toBe("passthrough");
+      expect((await call("session-1", { tool_name: "Bash", tool_input: { command: `sed -i s/a/b/ ${probe}` } })).kind).toBe("passthrough");
+      expect((await call("session-2", { tool_input: { file_path: probe } })).kind).toBe("block");
+    });
+
+    it("exempts a Write that creates a new file there", async () => {
+      writeFileSync(transcript, "");
+      const created = { tool_name: "Write", tool_input: { file_path: join(scratch, "new", "probe.ts") } };
+      expect((await call("session-1", created)).kind).toBe("passthrough");
+      expect((await call("session-2", created)).kind).toBe("block");
+    });
+
+    it("gates a new file under a scratchpad symlink that leads into the project", async () => {
+      writeFileSync(transcript, "");
+      symlinkSync(join(dir, "repo-src"), join(scratch, "escape"));
+      mkdirSync(join(dir, "repo-src"));
+      expect((await call("session-1", { tool_name: "Write", tool_input: { file_path: join(scratch, "escape", "new.ts") } })).kind).toBe("block");
+    });
+
+    it("gates a Bash command that writes a probe and then project code", async () => {
+      writeFileSync(transcript, "");
+      const command = `echo x > ${join(scratch, "probe.ts")} && sed -i s/a/b/ ${target}`;
+      expect((await call("session-1", { tool_name: "Bash", tool_input: { command } })).kind).toBe("block");
+    });
+
+    it("does not take the scratchpad's shape inside a project for the scratchpad", async () => {
+      writeFileSync(transcript, "");
+      const lookalike = join(dir, "repo", "claude-1000", "x", "session-1", "scratchpad", "mod.ts");
+      expect((await call("session-1", { tool_name: "Write", tool_input: { file_path: lookalike } })).kind).toBe("block");
+    });
+  });
+
   it("exempts subagents", async () => {
     writeFileSync(transcript, "");
     expect((await handler(payload({ agent_id: "agent-1" }), [])).kind).toBe("passthrough");

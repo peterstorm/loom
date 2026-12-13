@@ -30,7 +30,7 @@ import {
 } from "../core/shell-command";
 import { scanSubstitutions } from "../core/shell-substitution";
 import { headBase, resolvedInterpreter, shellWords, unquote } from "../core/shell-command-head";
-import { SH_FAMILY_HEADS } from "../core/shell-heredoc";
+import { inlinePrograms, SH_FAMILY_HEADS } from "../core/shell-inline-program";
 import { extractShellWriteTargets } from "../core/shell-write-targets";
 import { parseEngineTestRunReceipt } from "../core/engine-test-run";
 import { recordedComparisons } from "../core/testcase-comparison";
@@ -378,10 +378,13 @@ function sandboxScriptArgs(words: readonly string[]): readonly string[] | null {
   if (resolved === null) return null;
   if (resolved.head === SANDBOX_SCRIPT) return resolved.args;
   if (!SH_FAMILY_HEADS.has(resolved.head)) return null;
-  // `bash [-x …] scripts/security-sandbox.sh …`: the first operand is the script.
+  // `bash [-x …] scripts/security-sandbox.sh …`: the first operand is the
+  // script — unless an inline program (`-c`, in any cluster) makes it the
+  // program text instead.
+  if (inlinePrograms(resolved.head, resolved.args).length > 0) return null;
   const at = resolved.args.findIndex((arg) => !unquote(arg).startsWith("-"));
   const script = at === -1 ? undefined : resolved.args[at];
-  if (script === undefined || resolved.args.slice(0, at).some((arg) => unquote(arg) === "-c")) return null;
+  if (script === undefined) return null;
   return headBase(unquote(script)) === SANDBOX_SCRIPT ? resolved.args.slice(at + 1) : null;
 }
 
