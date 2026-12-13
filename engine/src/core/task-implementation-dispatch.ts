@@ -9,7 +9,7 @@ import type { ReceiptFault } from "./attempt-fault";
 import { distillPromptAppendix, taskRolePolicy } from "./distill-task";
 import { canonicalRecord, type NonEmpty } from "./orchestration-contract";
 import { testsOnlyPassProof } from "./proof-obligations";
-import { testsOnlyDispatchAppendix } from "./reopen-scope";
+import { reopenScopeDispatchAppendix } from "./reopen-scope";
 import { taskVerificationPolicy } from "./verification-policy";
 
 export type TaskImplementationDispatchDerivation =
@@ -71,7 +71,7 @@ export function deriveTaskImplementationDispatch(
   }
   if (taskRolePolicy(task).dispatchAppendix === "distill") appendices.push(distillPromptAppendix(task));
   if (task.reopen_scope !== undefined) {
-    appendices.push(testsOnlyDispatchAppendix(task.reopen_scope, testsOnlyPassProof(taskVerificationPolicy(task))));
+    appendices.push(reopenScopeDispatchAppendix(task.reopen_scope, testsOnlyPassProof(taskVerificationPolicy(task))));
   }
   const dispatch: WaveImplementationDispatch = disposition.kind === "initial"
     ? canonicalRecord({

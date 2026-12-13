@@ -55,6 +55,7 @@ export const ORCHESTRATION_OPERATIONS = Object.freeze({
   attest: Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "reopen-task": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "rescope-task": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
+  "rescope-reopening": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "add-dependency": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "amend-export-binding": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "relocate-phase-artifacts": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),

@@ -54,6 +54,7 @@ import type {
   WaveReopeningAudit,
   ReopenedTaskIds,
   TaskReopeningAudit,
+  PendingReopeningRescopeAudit,
   EngineRevisionAdoption,
   EngineRevisionPin,
   WavePlanEdit,
@@ -95,7 +96,10 @@ import {
   taskRedThenGreenEra,
   testFileTaskFiles,
   testsOnlyScopeOfProof,
+  commentsOnlyScopeOfProof,
+  frozenRedThenGreenEra,
   type ArtifactScopeInput,
+  type CommentsOnlyProofScope,
   writtenContract,
   type RedThenGreenScope,
   type ProofObligation,
@@ -107,11 +111,16 @@ import {
 } from "./core/proof-obligations";
 import {
   classifyTestsOnlyScope,
+  commentsOnlyProofScope,
+  isCommentsOnlyScope,
   parseReopenBaseline,
-  parseTestsOnlyScope,
+  parseReopenScope,
   partitionsFileList,
+  reopenProofScope,
   reopeningNeedsOf,
+  type ReopenProofScope,
 } from "./core/reopen-scope";
+import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import { declaredAsGone, declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
 import {
@@ -1196,9 +1205,12 @@ function parseTaskReopeningAudit(
   if (abandonedRunId !== null && !abandonedRunId.ok) {
     return toParseResult(abandonedRunId, `${label}.abandonedRunId`);
   }
-  // Only a tests-only reopening records what it needed (ADR-0093): an absent
-  // field is the default full re-implementation, never spelled out.
-  if (record.needs !== undefined && record.needs !== "tests") return parseErr(`${label}.needs must be "tests" when present`);
+  // Only a scoped reopening records what it needed (ADR-0093, ADR-0147): an
+  // absent field is the default full re-implementation, never spelled out.
+  const needs = record.needs;
+  if (needs !== undefined && needs !== "tests" && needs !== "comments") {
+    return parseErr(`${label}.needs must be "tests" or "comments" when present`);
+  }
   return parseOk(Object.freeze({
     schemaVersion: 1,
     kind: "implemented-tasks-reopened",
@@ -1206,7 +1218,7 @@ function parseTaskReopeningAudit(
     ...reopenedIds.value,
     reason: reason.value,
     abandonedRunId: abandonedRunId === null ? null : abandonedRunId.value,
-    ...(record.needs === "tests" ? { needs: "tests" as const } : {}),
+    ...(needs === undefined ? {} : { needs }),
   }));
 }
 
@@ -1225,6 +1237,61 @@ function parseTaskReopeningHistory(
       "task_reopening_history names one abandoned Wave Gate run in two audits",
     ),
   );
+}
+
+const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "taskId", "reopening", "needs", "reason"] as const;
+
+/**
+ * One re-scope of a pending full reopening to comments only (ADR-0147): exact
+ * fields, a Task of its Wave, and a `reopening` position whose audit is a
+ * full (no `needs`) reopening of that Wave that named the Task. A second
+ * re-scope of the same Task's reopening is refused: the operation answers a
+ * repeat without writing.
+ */
+function parsePendingReopeningRescope(
+  raw: unknown,
+  label: string,
+  tasks: readonly ParsedTask[],
+  reopenings: readonly TaskReopeningAudit[],
+  earlier: readonly PendingReopeningRescopeAudit[],
+): ParseResult<PendingReopeningRescopeAudit> {
+  if (!isRecord(raw)) return parseErr(`${label} must be an object`);
+  const record = raw as Record<string, unknown>;
+  const fieldsError = exactFieldsError(record, PENDING_REOPENING_RESCOPE_FIELDS, [], label);
+  if (fieldsError !== null) return parseErr(fieldsError);
+  if (record.schemaVersion !== 1 || record.kind !== "pending-reopening-rescoped") return parseErr(`${label} has invalid schema or kind`);
+  if (record.needs !== "comments") return parseErr(`${label}.needs must be "comments"`);
+  const wave = parseIntegerBound(record.wave, `${label}.wave`, 1, "an integer >= 1 within the safe-integer range");
+  if (!wave.ok) return parseErr(wave.error);
+  const taskId = parseTaskIdAt(record.taskId, `${label}.taskId`);
+  if (!taskId.ok) return taskId;
+  if (!tasks.some((task) => task.id === taskId.value && task.wave === wave.value)) {
+    return parseErr(`${label}.taskId: ${taskId.value} is not a Task of Wave ${wave.value}`);
+  }
+  const reopening = parseIntegerBound(record.reopening, `${label}.reopening`, 0, "a task_reopening_history position");
+  if (!reopening.ok) return parseErr(reopening.error);
+  const audit = reopenings[reopening.value];
+  if (audit === undefined) return parseErr(`${label}.reopening names no task_reopening_history entry`);
+  if (audit.wave !== wave.value || !audit.reopenedTaskIds.includes(taskId.value) || sweptDistillTaskIdsOf(audit).includes(taskId.value)) {
+    return parseErr(`${label}.reopening names a reopening that did not name ${taskId.value} in Wave ${wave.value}`);
+  }
+  if (reopeningNeedsOf(audit) !== "implementation") {
+    return parseErr(`${label}.reopening names a reopening that already recorded needs "${reopeningNeedsOf(audit)}"`);
+  }
+  if (earlier.some((entry) => entry.reopening === reopening.value && entry.taskId === taskId.value)) {
+    return parseErr(`${label} re-scopes ${taskId.value}'s reopening ${reopening.value} a second time`);
+  }
+  const reason = parseBoundedReason(record.reason, label);
+  if (!reason.ok) return reason;
+  return parseOk(Object.freeze({
+    schemaVersion: 1,
+    kind: "pending-reopening-rescoped",
+    wave: wave.value,
+    taskId: taskId.value,
+    reopening: reopening.value,
+    needs: "comments",
+    reason: reason.value,
+  }));
 }
 
 const TASK_RESCOPED_EDIT_FIELDS = [
@@ -2644,53 +2711,67 @@ function distillTaskPerWaveError(tasks: readonly ParsedTask[]): string | null {
   return null;
 }
 
+/** Its words in a refusal. */
+const scopeWords = (scope: ReopenProofScope): string => "testsOnly" in scope ? "tests-only" : "comments-only";
+
 /**
- * The tests-only scope a stored Task's Proof was derived under, or null
- * (ADR-0093): its `reopen_scope` while one is in force, which must parse
- * against `file_list`, sit on a pending Task, and carry a captured
- * `reopen_baseline` once an attempt has registered; or, once the lineage
- * settled implemented, the scope its tests-only Proof records. Either way the
- * Task must be one a tests-only reopening could scope: no attestation, no
+ * The reopen scope a stored Task's Proof was derived under, or null (ADR-0093,
+ * ADR-0147): its `reopen_scope` while one is in force, which must parse
+ * against `file_list` and sit on a pending Task (a tests-only one with a
+ * captured `reopen_baseline` once an attempt has registered, a comments-only
+ * one with none: it is measured from its Review Basis fingerprints); or, once
+ * the lineage settled implemented, the scope its Proof records. Either way
+ * the Task must be one a scoped reopening could scope: no attestation, no
  * Distill Task, no Acceptance Contract writer. A waived regression is allowed
  * (ADR-0106): the obligation match below then requires `test-files-pass` in
- * place of `regression-test-pass`. That the scope names a tests-only
- * reopening of this Task and matches the frozen classification is proven
- * against the TaskGraph (`testsOnlyLinkError`).
+ * place of `regression-test-pass`. That the scope names a reopening of this
+ * Task that backs it and matches the frozen classification is proven against
+ * the TaskGraph (`reopenScopeLinkError`).
  */
-function taskTestsOnlyScope(
+function taskReopenScope(
   t: Readonly<Record<string, unknown>>,
   proof: TaskProof,
   task: Readonly<{ id: TaskId; status: TaskStatus; fileList: readonly string[]; deleted: readonly string[] }>,
   scope: RedThenGreenScope,
   label: string,
-): ParseResult<TestsOnlyReading> {
-  const refused = (problem: string): ParseResult<TestsOnlyReading> => parseErr(`${label}: ${problem}`);
+): ParseResult<ReopenScopeReading> {
+  const refused = (problem: string): ParseResult<ReopenScopeReading> => parseErr(`${label}: ${problem}`);
   const reading = t.reopen_scope !== undefined
-    ? liveTestsOnlyScope(t, task.status, task.fileList, task.deleted)
-    : settledTestsOnlyScope(task.status, proof, task.fileList, task.deleted);
+    ? liveReopenScope(t, task.status, task.fileList, task.deleted)
+    : settledReopenScope(task.status, proof, task.fileList, task.deleted);
   if (!reading.ok) return refused(reading.error);
-  if (reading.value.scope === null) return reading;
-  if (t.implementation_attestation === true) return refused("a tests-only Task cannot be in attestation mode");
-  if (isDistillTask(t)) return refused("a Distill Task cannot be reopened for tests only");
-  if (writtenContract(scope, task.id) !== undefined) return refused("an Acceptance Contract writer cannot be reopened for tests only");
+  const read = reading.value.scope;
+  if (read === null) return reading;
+  if (t.implementation_attestation === true) return refused(`a ${scopeWords(read)} Task cannot be in attestation mode`);
+  if (isDistillTask(t)) return refused(`a Distill Task cannot be reopened ${"testsOnly" in read ? "for tests only" : "for comments only"}`);
+  if (writtenContract(scope, task.id) !== undefined) {
+    return refused(`an Acceptance Contract writer cannot be reopened ${"testsOnly" in read ? "for tests only" : "for comments only"}`);
+  }
   return reading;
 }
 
-/** The tests-only scope a stored Task's Proof was derived under, and the live reopening fields that carry it. */
-type TestsOnlyReading = Readonly<{
-  scope: TestsOnlyScope | null;
+/** The reopen scope a stored Task's Proof was derived under, and the live reopening fields that carry it. */
+type ReopenScopeReading = Readonly<{
+  scope: ReopenProofScope | null;
   reopening: Partial<Pick<Task, "reopen_scope" | "reopen_baseline">>;
 }>;
 
-/** A pending Task's live `reopen_scope`, with its `reopen_baseline` captured once an attempt registered. */
-function liveTestsOnlyScope(
+/** A pending Task's live `reopen_scope`: a tests-only one with its `reopen_baseline` captured once an attempt registered, a comments-only one with none. */
+function liveReopenScope(
   t: Readonly<Record<string, unknown>>,
   status: TaskStatus,
   fileList: readonly string[],
   deleted: readonly string[],
-): ParseResult<TestsOnlyReading> {
-  const parsed = toParseResult(parseTestsOnlyScope(t.reopen_scope, fileList, deleted, "reopen_scope"));
+): ParseResult<ReopenScopeReading> {
+  const parsed = toParseResult(parseReopenScope(t.reopen_scope, fileList, deleted, "reopen_scope"));
   if (!parsed.ok) return parsed;
+  if (isCommentsOnlyScope(parsed.value)) {
+    if (status !== "pending") return parseErr("a comments-only reopen_scope requires pending status; its lineage's settlement ends it");
+    if (t.reopen_baseline !== undefined) {
+      return parseErr("a comments-only reopen_scope carries no reopen_baseline: it is measured from its Review Basis fingerprints");
+    }
+    return parseOk({ scope: { commentsOnly: commentsOnlyProofScope(parsed.value) }, reopening: { reopen_scope: parsed.value } });
+  }
   if (status !== "pending") return parseErr("a tests-only reopen_scope requires pending status; its lineage's settlement ends it");
   const baseline = t.reopen_baseline === undefined ? parseOk(undefined) : toParseResult(parseReopenBaseline(t.reopen_baseline, fileList));
   if (!baseline.ok) return baseline;
@@ -2698,58 +2779,126 @@ function liveTestsOnlyScope(
     return parseErr("a registered tests-only attempt requires its captured reopen_baseline");
   }
   return parseOk({
-    scope: parsed.value,
+    scope: { testsOnly: parsed.value },
     reopening: { reopen_scope: parsed.value, ...present("reopen_baseline", baseline.value) },
   });
 }
 
-/** The scope an implemented or completed Task's settled tests-only Proof records, or null. */
-function settledTestsOnlyScope(
+/**
+ * The scope an implemented or completed Task's settled scoped Proof records,
+ * or null. A comments-only Proof records its implementation files; its test
+ * files are the rest of `file_list`, less its deleted test files.
+ */
+function settledReopenScope(
   status: TaskStatus,
   proof: TaskProof,
   fileList: readonly string[],
   deleted: readonly string[],
-): ParseResult<TestsOnlyReading> {
-  const settled = status === "implemented" || status === "completed" ? testsOnlyScopeOfProof(proof.obligations) : null;
-  return settled === null || partitionsFileList(settled.testFiles, settled.implementationFiles, fileList, deleted)
-    ? parseOk({ scope: settled, reopening: {} })
-    : parseErr("a settled tests-only Proof's test and implementation files must partition file_list, less its deleted test files, in its order");
+): ParseResult<ReopenScopeReading> {
+  if (status !== "implemented" && status !== "completed") return parseOk({ scope: null, reopening: {} });
+  const tests = testsOnlyScopeOfProof(proof.obligations);
+  if (tests !== null) {
+    return partitionsFileList(tests.testFiles, tests.implementationFiles, fileList, deleted)
+      ? parseOk({ scope: { testsOnly: tests }, reopening: {} })
+      : parseErr("a settled tests-only Proof's test and implementation files must partition file_list, less its deleted test files, in its order");
+  }
+  const comments = commentsOnlyScopeOfProof(proof.obligations);
+  if (comments === null) return parseOk({ scope: null, reopening: {} });
+  const testFiles = fileList.filter((file) => !comments.implementationFiles.includes(file) && !deleted.includes(file));
+  return partitionsFileList(testFiles, comments.implementationFiles, fileList, deleted)
+    ? parseOk({ scope: { commentsOnly: { ...comments, testFiles } }, reopening: {} })
+    : parseErr("a settled comments-only Proof's implementation files must be file_list entries, in its order");
 }
 
 /**
- * Every tests-only scope the Tasks carry or their settled Proofs record,
- * proven against data the scope does not supply (ADR-0093): the audit at its
- * `reopening` position is a `needs: "tests"` reopening of the Task's Wave
- * that named the Task, and its two file lists are exactly the frozen
- * Test-File Classification of the Task's `file_list`. The first violation, or
- * null.
+ * Every reopen scope the Tasks carry or their settled Proofs record, proven
+ * against data the scope does not supply (ADR-0093, ADR-0147): the audit at
+ * its `reopening` position reopened the Task in its Wave (not as a swept
+ * Distill Task) and backs the scope (a tests-only scope a `needs: "tests"`
+ * audit; a comments-only one a `needs: "comments"` audit, or a full
+ * reopening that `reopening_rescope_history` re-scoped for this Task), and its
+ * file lists are exactly the frozen Test-File Classification of the Task's
+ * `file_list`. The first violation, or null.
  */
-function testsOnlyLinkError(
+function reopenScopeLinkError(
   tasks: readonly ParsedTask[],
-  audits: readonly TaskReopeningAudit[] | undefined,
+  audits: readonly TaskReopeningAudit[],
+  rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
   for (const parsed of tasks) {
-    const settled = parsed.status === "implemented" || parsed.status === "completed";
-    const claimed = parsed.reopen_scope ?? (settled && parsed.proof !== undefined ? testsOnlyScopeOfProof(parsed.proof.obligations) : null);
+    const claimed = claimedReopenScope(parsed);
     if (claimed === null) continue;
-    const label = `Task ${parsed.id}: tests-only reopening ${claimed.reopening}`;
-    const audit = audits?.[claimed.reopening];
+    const reopening = "testsOnly" in claimed ? claimed.testsOnly.reopening : claimed.commentsOnly.reopening;
+    const label = `Task ${parsed.id}: ${scopeWords(claimed)} reopening ${reopening}`;
+    const audit = audits[reopening];
     if (audit === undefined) return `${label} names no task_reopening_history entry`;
-    if (reopeningNeedsOf(audit) !== "tests") return `${label} names a reopening that did not record needs "tests"`;
     const named = (ids: readonly string[]) => ids.some((taskId) => taskId === parsed.id);
     if (audit.wave !== parsed.wave || !named(audit.reopenedTaskIds) || named(sweptDistillTaskIdsOf(audit))) {
       return `${label} names a reopening that did not name this Task`;
     }
-    const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
-    if (!frozen.ok || !canonicalStructuralEquals(frozen.value, claimed)) {
-      return `${label}'s test and implementation files are not the frozen Test-File Classification of its file_list`;
-    }
+    const error = "testsOnly" in claimed
+      ? testsOnlyLinkError(parsed, claimed.testsOnly, audit, manifest)
+      : commentsOnlyLinkError(parsed, claimed.commentsOnly, audit, rescopes, manifest);
+    if (error !== null) return `${label}${error}`;
   }
   return null;
 }
 
-/** A stored Task's lifecycle arm, the live tests-only reopening fields its Proof was derived under, and its status fields. */
+/** The scope a parsed Task carries, or its settled Proof records. */
+function claimedReopenScope(parsed: ParsedTask): ReopenProofScope | null {
+  if (parsed.reopen_scope !== undefined) {
+    return reopenProofScope(parsed.reopen_scope);
+  }
+  if ((parsed.status !== "implemented" && parsed.status !== "completed") || parsed.proof === undefined) return null;
+  const tests = testsOnlyScopeOfProof(parsed.proof.obligations);
+  if (tests !== null) return { testsOnly: tests };
+  const comments = commentsOnlyScopeOfProof(parsed.proof.obligations);
+  return comments === null ? null : { commentsOnly: { ...comments, testFiles: [] } };
+}
+
+/** A tests-only scope's audit and classification check, as a suffix of its label, or null. */
+function testsOnlyLinkError(
+  parsed: ParsedTask,
+  claimed: TestsOnlyScope,
+  audit: TaskReopeningAudit,
+  manifest: FrozenVerificationManifest | undefined,
+): string | null {
+  if (reopeningNeedsOf(audit) !== "tests") return ` names a reopening that did not record needs "tests"`;
+  const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
+  return frozen.ok && canonicalStructuralEquals(frozen.value, claimed)
+    ? null
+    : "'s test and implementation files are not the frozen Test-File Classification of its file_list";
+}
+
+/**
+ * A comments-only scope's backing and classification check, as a suffix of
+ * its label, or null. A settled Proof records only its implementation files,
+ * so only a live scope's test files are compared.
+ */
+function commentsOnlyLinkError(
+  parsed: ParsedTask,
+  claimed: CommentsOnlyProofScope,
+  audit: TaskReopeningAudit,
+  rescopes: readonly PendingReopeningRescopeAudit[],
+  manifest: FrozenVerificationManifest | undefined,
+): string | null {
+  const needs = reopeningNeedsOf(audit);
+  const rescoped = rescopes.some(({ reopening, taskId }) => reopening === claimed.reopening && taskId === parsed.id);
+  if (needs !== "comments" && !(needs === "implementation" && rescoped)) {
+    return ` names a reopening that neither recorded needs "comments" nor was re-scoped to comments for this Task`;
+  }
+  const era = frozenRedThenGreenEra(manifest);
+  if (era.kind === "not-owed") return " names no frozen Test-File Classification to split its file_list";
+  const frozen = classifyTaskFiles(parsed.file_list ?? [], era.testFiles, undefined, declaredAsGone(parsed));
+  const live = parsed.reopen_scope !== undefined;
+  return canonicalStructuralEquals(frozen.implementationFiles, claimed.implementationFiles) &&
+      (!live || canonicalStructuralEquals(frozen.testFiles, claimed.testFiles))
+    ? null
+    : "'s implementation and test files are not the frozen Test-File Classification of its file_list";
+}
+
+/** A stored Task's lifecycle arm, the live reopening fields its Proof was derived under, and its status fields. */
 type StoredLifecycle = Readonly<{
   lifecycle: TaskLifecycle;
   reopening: Partial<Pick<Task, "reopen_scope" | "reopen_baseline">>;
@@ -2777,7 +2926,7 @@ function parseStoredLifecycle(
     return parseErr(`${label}: reopen_baseline belongs to a tests-only reopen_scope and cannot stand without one`);
   }
   if (t.proof === undefined) {
-    if (t.reopen_scope !== undefined) return parseErr(`${label}: a tests-only reopen_scope requires the Proof its scope derives`);
+    if (t.reopen_scope !== undefined) return parseErr(`${label}: a reopen_scope requires the Proof its scope derives`);
     if (status !== "pending") return parseErr(`${label}: ${status} lifecycle requires a frozen Proof`);
     const proof = derivePendingTaskProof({
       verificationPolicy: verification.policy,
@@ -2794,14 +2943,14 @@ function parseStoredLifecycle(
   }
   const proof = toParseResult(parseTaskProof(t.proof));
   if (!proof.ok) return parseErr(`${label}: invalid proof: ${proof.error}`);
-  const testsOnly = taskTestsOnlyScope(t, proof.value, { id, status, fileList, deleted: declaredDeletions(shape) }, scope, label);
-  if (!testsOnly.ok) return testsOnly;
+  const reopened = taskReopenScope(t, proof.value, { id, status, fileList, deleted: declaredDeletions(shape) }, scope, label);
+  if (!reopened.ok) return reopened;
   const derivation = { t, id, fileList, deleted: declaredDeletions(shape), policy: verification.policy, scope };
-  if (!storedObligationsDerived(proof.value.obligations, derivation, testsOnly.value.scope)) {
+  if (!storedObligationsDerived(proof.value.obligations, derivation, reopened.value.scope)) {
     return parseErr(`${label}: proof obligations do not exactly match verification policy and file_list`);
   }
   const lifecycle = storedLifecycle(status, proof.value, revalidation, label);
-  return lifecycle.ok ? parseOk({ lifecycle: lifecycle.value, reopening: testsOnly.value.reopening, statusFields }) : lifecycle;
+  return lifecycle.ok ? parseOk({ lifecycle: lifecycle.value, reopening: reopened.value.reopening, statusFields }) : lifecycle;
 }
 
 /** What a stored Task's obligations are derived from. */
@@ -2817,7 +2966,7 @@ type StoredProofDerivation = Readonly<{
 /**
  * Whether stored obligations are exactly what the one expectation rule
  * (`taskArtifactScope`) derives: a Distill Task's exactly task-completed and
- * behaviour-preserved, a tests-only Task's exactly its scope's, and a
+ * behaviour-preserved, a scoped reopening's exactly its scope's, and a
  * Test-File Task's exactly its test files' (ADR-0144).
  *
  * A Test-File Task's Proof frozen before ADR-0144 was derived like every
@@ -2830,7 +2979,7 @@ type StoredProofDerivation = Readonly<{
 function storedObligationsDerived(
   stored: readonly ProofObligation[],
   { t, id, fileList, deleted, policy, scope }: StoredProofDerivation,
-  testsOnly: TestsOnlyScope | null,
+  reopenScope: ReopenProofScope | null,
 ): boolean {
   const derive = (artifactScope: ArtifactScopeInput): readonly ProofObligation[] => deriveProofObligations({
     verificationPolicy: policy,
@@ -2838,7 +2987,7 @@ function storedObligationsDerived(
     ...artifactScope,
     redThenGreen: taskRedThenGreenEra(scope, id),
   });
-  if (testsOnly !== null) return proofObligationsMatch(stored, derive({ testsOnly }));
+  if (reopenScope !== null) return proofObligationsMatch(stored, derive(reopenScope));
   const expectation = { agent: t.agent, implementation_attestation: t.implementation_attestation };
   const testFileTask = testFileTaskFiles(scope, declaredTaskFiles({ ...expectation, id, file_list: fileList, deleted_files: deleted }));
   if (proofObligationsMatch(stored, derive(taskArtifactScope(expectation, testFileTask)))) return true;
@@ -2941,6 +3090,7 @@ function proofObligationsMatch(actual: readonly ProofObligation[], expected: rea
       case "test-file-task-changed":
       case "implementation-files-unchanged":
       case "test-files-pass":
+      case "implementation-changes-comment-only":
         return canonicalStructuralEquals(obligation, derived);
       default: {
         const unreachable: never = obligation;
@@ -3696,7 +3846,7 @@ function parseTaskGraphAuthorityFields(
 
 /** The append-only audit histories' wire fields. */
 type TaskGraphHistory = Pick<TaskGraph,
-  | "wave_reopening_history" | "task_reopening_history" | "forward_fix_history" | "forward_fix_withdrawals"
+  | "wave_reopening_history" | "task_reopening_history" | "reopening_rescope_history" | "forward_fix_history" | "forward_fix_withdrawals"
   | "retro_records" | "advisory_dispositions" | "orphaned_wave_gate_history" | "spec_trace_wave_gate_retirements"
   | "retired_wave_review_runs" | "spec_trace_amendments" | "spec_amendments" | "wave_plan_edits"
   | "phase_artifact_relocations"
@@ -3751,10 +3901,10 @@ function activeWaveGateInstallationAuditConflict(
 }
 
 /**
- * The history fields, then every tests-only scope (live or recorded in a
- * settled Proof) proven against the reopening audit it names and the frozen
- * classification (ADR-0093): the audits are the only independent record of
- * which reopenings were tests-only.
+ * The history fields, then every reopen scope (live or recorded in a settled
+ * Proof) proven against the reopening audit it names, its re-scope, and the
+ * frozen classification (ADR-0093, ADR-0147): the audits are the only
+ * independent record of which reopenings were scoped.
  */
 function parseTaskGraphLinkedHistory(
   obj: Record<string, unknown>,
@@ -3766,19 +3916,27 @@ function parseTaskGraphLinkedHistory(
   if (!audits.ok) return audits;
   const retirements = parseTaskGraphRetirementLogs(obj, authority, tasks);
   if (!retirements.ok) return retirements;
-  const testsOnlyLink = testsOnlyLinkError(tasks, audits.value.task_reopening_history, verificationManifest);
-  return testsOnlyLink === null ? parseOk({ ...audits.value, ...retirements.value }) : parseErr(testsOnlyLink);
+  const scopeLink = reopenScopeLinkError(
+    tasks,
+    audits.value.task_reopening_history ?? [],
+    audits.value.reopening_rescope_history ?? [],
+    verificationManifest,
+  );
+  return scopeLink === null ? parseOk({ ...audits.value, ...retirements.value }) : parseErr(scopeLink);
 }
 
 /** The reopening, plan-edit, Forward Fix, retro, advisory and Phase Artifact relocation logs, each against the roster it names. */
 function parseTaskGraphAuditLogs(obj: Record<string, unknown>, tasks: readonly ParsedTask[]): ParseResult<Pick<TaskGraph,
-  | "wave_reopening_history" | "task_reopening_history" | "wave_plan_edits" | "forward_fix_history"
+  | "wave_reopening_history" | "task_reopening_history" | "reopening_rescope_history" | "wave_plan_edits" | "forward_fix_history"
   | "forward_fix_withdrawals" | "retro_records" | "advisory_dispositions" | "phase_artifact_relocations"
 >> {
   const reopeningHistory = parseWaveReopeningHistory(obj.wave_reopening_history);
   if (!reopeningHistory.ok) return reopeningHistory;
   const taskReopeningHistory = parseTaskReopeningHistory(obj.task_reopening_history, tasks);
   if (!taskReopeningHistory.ok) return taskReopeningHistory;
+  const rescopeHistory = parseOptionalLog<PendingReopeningRescopeAudit>(obj.reopening_rescope_history, "reopening_rescope_history",
+    (entry, label, earlier) => parsePendingReopeningRescope(entry, label, tasks, taskReopeningHistory.value ?? [], earlier));
+  if (!rescopeHistory.ok) return rescopeHistory;
   const wavePlanEdits = parseWavePlanEdits(obj.wave_plan_edits, tasks);
   if (!wavePlanEdits.ok) return wavePlanEdits;
   const forwardFixHistory = parseForwardFixHistory(obj.forward_fix_history, tasks);
@@ -3795,6 +3953,7 @@ function parseTaskGraphAuditLogs(obj: Record<string, unknown>, tasks: readonly P
   return parseOk({
     ...present("wave_reopening_history", reopeningHistory.value),
     ...present("task_reopening_history", taskReopeningHistory.value),
+    ...present("reopening_rescope_history", rescopeHistory.value),
     ...present("wave_plan_edits", wavePlanEdits.value),
     ...present("forward_fix_history", forwardFixHistory.value),
     ...present("forward_fix_withdrawals", forwardFixWithdrawals.value),
@@ -4397,7 +4556,8 @@ const STORED_TASK_GRAPH_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   wave_gates: true, github_issue: true, github_repo: true, spec_check: true, wave_review_epoch: true,
   verification_manifest: true, test_evidence: true, engine_revision: true, wave_plan_edits: true,
   retro_records: true, advisory_dispositions: true, active_wave_completion_suite: true, active_wave_gate: true,
-  wave_gate_history: true, wave_reopening_history: true, task_reopening_history: true, forward_fix_history: true,
+  wave_gate_history: true, wave_reopening_history: true, task_reopening_history: true, reopening_rescope_history: true,
+  forward_fix_history: true,
   forward_fix_withdrawals: true, orphaned_wave_gate_history: true, spec_trace_wave_gate_retirements: true,
   retired_wave_review_runs: true, spec_trace_amendments: true, spec_amendments: true, acceptance_contracts: true,
   owner_obligations: true, export_bindings: true, skeletons: true, phase_artifact_relocations: true, updated_at: true,

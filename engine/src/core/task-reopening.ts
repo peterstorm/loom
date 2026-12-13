@@ -22,9 +22,12 @@
  * completed, and an abandoned run names no successor.
  *
  * A reopening names what the Finding needs (ADR-0093): a full
- * re-implementation by default, or, with `--needs tests`, new or
- * strengthened tests only, whose Proof owes no I6 order and fails on any
- * production write (`core/reopen-scope`).
+ * re-implementation by default; with `--needs tests`, new or strengthened
+ * tests only, whose Proof owes no I6 order and fails on any production write
+ * (`core/reopen-scope`); or, with `--needs comments` (ADR-0147), a fix to
+ * comments only, whose Proof owes no I6 order, passing tests, and fails on
+ * any implementation change beyond comments since the Review Basis
+ * (`core/comments-only-reopening`).
  *
  * Pure: the shell supplies the locked graph and proves quiescence.
  */
@@ -34,17 +37,23 @@ import { isFlagToken } from "./cli-flag-token";
 import { declaredAsGone } from "./declared-deletions";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult, NonEmpty } from "./orchestration-contract";
-import { redThenGreenScope, writtenContract, type TestsOnlyScope } from "./proof-obligations";
-import { classifyTestsOnlyScope, REOPEN_NEEDS, reopeningNeedsOf, type ReopenNeeds } from "./reopen-scope";
+import {
+  commentsOnlyTargetScope,
+  NO_COMMENT_SCOPE_OBSERVATIONS,
+  type CommentScopeObservations,
+  type CommentsOnlyRefusalKind,
+} from "./comments-only-reopening";
+import { redThenGreenScope, writtenContract } from "./proof-obligations";
+import { classifyTestsOnlyScope, REOPEN_NEEDS, reopeningNeedsOf, type ReopenNeeds, type ReopenScope } from "./reopen-scope";
 import { parseTaskId, type TaskId } from "./task-id";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
 import {
-  NO_TESTS_ONLY_SCOPES,
+  NO_REOPEN_SCOPES,
   reopenableWave,
   reopenedTaskIdsOf,
   returnWaveTasksToRevalidation,
   type ReopenableWave,
-  type TestsOnlyScopes,
+  type ReopenScopes,
   type WaveReopeningRefusal,
 } from "./task-revalidation";
 import type { Task, TaskGraph, TaskReopeningAudit } from "../types";
@@ -57,9 +66,16 @@ export type TaskReopeningRequest = Readonly<{
   /** Distinct Task ids, in the order the operator named them. */
   taskIds: NonEmpty<TaskId>;
   reason: string;
-  /** What the Finding needs (ADR-0093): `implementation` (the default) or `tests` only. */
-  needs: ReopenNeeds;
-}>;
+}> & ReopeningNeedsRequest;
+
+/**
+ * What the Finding needs (ADR-0093, ADR-0147): `implementation` (the
+ * default) or `tests` only, or `comments` only with the Wave Gate runs root
+ * its Review Basis is read from. Only a comments-only request names one.
+ */
+export type ReopeningNeedsRequest =
+  | Readonly<{ needs: Exclude<ReopenNeeds, "comments">; runsRoot?: never }>
+  | Readonly<{ needs: "comments"; runsRoot: string }>;
 
 export type TaskReopeningRefusalKind =
   | "not-executing"
@@ -78,7 +94,9 @@ export type TaskReopeningRefusalKind =
   | "tests-only-distill-task"
   | "tests-only-contract-task"
   | "tests-only-unclassified"
-  | "tests-only-no-test-files";
+  | "tests-only-no-test-files"
+  /** A `--needs comments` target that a comments-only Proof cannot judge (ADR-0147). */
+  | CommentsOnlyRefusalKind;
 
 export type TaskReopeningRefusal = Readonly<{ kind: TaskReopeningRefusalKind; message: string }>;
 
@@ -93,24 +111,42 @@ export type TaskReopening =
   | Readonly<{ kind: "already-reopened"; audit: TaskReopeningAudit }>;
 
 export const TASK_REOPENING_USAGE =
-  'Usage: helper orchestration reopen-task --wave <N> --task <task-id> [--task <task-id>]... --reason "<the Finding to fix>" [--needs implementation|tests]';
+  'Usage: helper orchestration reopen-task --wave <N> --task <task-id> [--task <task-id>]... --reason "<the Finding to fix>" [--needs implementation|tests|comments] [--runs-root <dir> (with --needs comments)]';
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
 const refuse = (kind: TaskReopeningRefusalKind, message: string): DomainResult<never, TaskReopeningRefusal> =>
   freeze({ ok: false as const, error: freeze({ kind, message }) });
 const WAVE_NUMBER = /^[1-9][0-9]*$/;
 
-const REOPENING_FLAGS = ["--wave", "--task", "--reason", "--needs"] as const;
+const REOPENING_FLAGS = ["--wave", "--task", "--reason", "--needs", "--runs-root"] as const;
 type ReopeningFlag = (typeof REOPENING_FLAGS)[number];
 const isReopeningFlag = (flag: string | undefined): flag is ReopeningFlag =>
   REOPENING_FLAGS.some((known) => known === flag);
 const parseNeeds = (raw: string): ReopenNeeds | undefined => REOPEN_NEEDS.find((needs) => needs === raw);
 
 /**
+ * `--needs` with its `--runs-root`: required by `comments`, which reads the
+ * Review Basis from its Run Directory, and refused beside any other needs.
+ * Shared with `rescope-reopening`'s parse.
+ */
+export function needsRequest(needs: ReopenNeeds, runsRoot: string | undefined): DomainResult<ReopeningNeedsRequest, string> {
+  if (needs === "comments") {
+    return runsRoot === undefined
+      ? freeze({ ok: false as const, error: "--needs comments reads the Review Basis from its Run Directory, so name the Wave Gate runs root with --runs-root" })
+      : freeze({ ok: true as const, value: freeze({ needs, runsRoot }) });
+  }
+  return runsRoot === undefined
+    ? freeze({ ok: true as const, value: freeze({ needs }) })
+    : freeze({ ok: false as const, error: "--runs-root is read only with --needs comments" });
+}
+
+/**
  * Exactly one `--wave <N>`, one or more distinct `--task <id>`, one non-blank
- * `--reason` of at most `MAX_TASK_REOPENING_REASON_LENGTH` characters, and at
- * most one `--needs implementation|tests` (absent is `implementation`), in any
- * order. A value that is itself a flag is refused.
+ * `--reason` of at most `MAX_TASK_REOPENING_REASON_LENGTH` characters, at most
+ * one `--needs implementation|tests|comments` (absent is `implementation`),
+ * and, exactly when it is `comments`, one `--runs-root` naming the Wave Gate
+ * runs root the Review Basis is read from, in any order. A value that is
+ * itself a flag is refused.
  */
 export function parseTaskReopeningArgs(args: readonly string[]): DomainResult<TaskReopeningRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${TASK_REOPENING_USAGE}` });
@@ -132,7 +168,9 @@ export function parseTaskReopeningArgs(args: readonly string[]): DomainResult<Ta
   const reason = single.get("--reason")?.trim();
   const rawNeeds = single.get("--needs");
   const needs = rawNeeds === undefined ? "implementation" : parseNeeds(rawNeeds);
-  if (needs === undefined) return fail(`--needs must be ${REOPEN_NEEDS.join(" or ")}, not '${rawNeeds}'`);
+  if (needs === undefined) return fail(`--needs must be implementation, tests or comments, not '${rawNeeds}'`);
+  const scoped = needsRequest(needs, single.get("--runs-root"));
+  if (!scoped.ok) return fail(scoped.error);
   if (wave === undefined || !WAVE_NUMBER.test(wave) || !Number.isSafeInteger(Number(wave))) {
     return fail("--wave must name the active Wave as a positive integer");
   }
@@ -148,7 +186,7 @@ export function parseTaskReopeningArgs(args: readonly string[]): DomainResult<Ta
   if (reason.length > MAX_TASK_REOPENING_REASON_LENGTH) {
     return fail(`--reason is longer than ${MAX_TASK_REOPENING_REASON_LENGTH} characters`);
   }
-  return freeze({ ok: true as const, value: freeze({ wave: Number(wave), taskIds, reason, needs }) });
+  return freeze({ ok: true as const, value: freeze({ wave: Number(wave), taskIds, reason, ...scoped.value }) });
 }
 
 /** The Distill Tasks an audit says the engine swept back; none when it records none. */
@@ -268,11 +306,10 @@ function targetRefusal(graph: TaskGraph, request: TaskReopeningRequest): DomainR
  * Each scope names the audit this reopening appends, at the end of
  * `task_reopening_history`.
  */
-function testsOnlyScopes(graph: TaskGraph, request: TaskReopeningRequest): DomainResult<TestsOnlyScopes, TaskReopeningRefusal> {
-  if (request.needs === "implementation") return freeze({ ok: true as const, value: NO_TESTS_ONLY_SCOPES });
+function testsOnlyScopes(graph: TaskGraph, request: TaskReopeningRequest): DomainResult<ReopenScopes, TaskReopeningRefusal> {
   const writers = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
   const reopening = (graph.task_reopening_history ?? []).length;
-  const scopes = new Map<string, TestsOnlyScope>();
+  const scopes = new Map<string, ReopenScope>();
   for (const id of request.taskIds) {
     const task = graph.tasks.find((candidate) => candidate.id === id);
     if (task === undefined) return refuse("unknown-task", `${id} is not a Task of this TaskGraph`);
@@ -295,22 +332,64 @@ function testsOnlyScopes(graph: TaskGraph, request: TaskReopeningRequest): Domai
 }
 
 /**
+ * Each named Task's comments-only scope under `--needs comments` (ADR-0147),
+ * from what the shell observed of its Review Basis and worktree, or the first
+ * target, in request order, that cannot take one (`commentsOnlyTargetScope`).
+ * Each scope names the audit this reopening appends.
+ */
+function commentsOnlyScopes(
+  graph: TaskGraph,
+  request: TaskReopeningRequest,
+  observed: CommentScopeObservations,
+): DomainResult<ReopenScopes, TaskReopeningRefusal> {
+  const reopening = (graph.task_reopening_history ?? []).length;
+  const scopes = new Map<string, ReopenScope>();
+  for (const id of request.taskIds) {
+    const task = graph.tasks.find((candidate) => candidate.id === id);
+    if (task === undefined) return refuse("unknown-task", `${id} is not a Task of this TaskGraph`);
+    const scope = commentsOnlyTargetScope(graph, task, reopening, observed.get(id), "reopen it without --needs comments");
+    if (!scope.ok) return scope;
+    scopes.set(id, scope.value);
+  }
+  return freeze({ ok: true as const, value: scopes });
+}
+
+/** The scope each named Task returns under, by what the request needs. */
+function reopenScopes(
+  graph: TaskGraph,
+  request: TaskReopeningRequest,
+  observed: CommentScopeObservations,
+): DomainResult<ReopenScopes, TaskReopeningRefusal> {
+  switch (request.needs) {
+    case "implementation": return freeze({ ok: true as const, value: NO_REOPEN_SCOPES });
+    case "tests": return testsOnlyScopes(graph, request);
+    case "comments": return commentsOnlyScopes(graph, request, observed);
+    default: {
+      const unreachable: never = request;
+      return unreachable;
+    }
+  }
+}
+
+/**
  * Reopen implemented Tasks of the active Wave for re-implementation, or
  * refuse with the exact precondition that failed: the shared Wave-reopening
  * precondition (`reopenableWave`), then this operation's own Wave and target
- * checks, then, under `--needs tests`, whether each named Task's Proof can be
- * tests-only. Replaying a committed reopening whose Tasks still await
+ * checks, then, under `--needs tests` or `--needs comments`, whether each
+ * named Task's Proof can be scoped so. `observed` is what the shell read of
+ * each target's Review Basis and worktree, for `--needs comments` only. Replaying a committed reopening whose Tasks still await
  * re-implementation changes nothing, and is answered first: a re-dispatched
  * reopened Task holds a reservation the precondition would refuse. A repeat
  * naming other `--needs` is refused just as early.
  *
- * Under `--needs tests` the transition returns each named Task under its
- * tests-only scope, with the pending Proof that scope derives, in one rewrite
- * (ADR-0093); the audit records `needs: "tests"`.
+ * Under a scoped `--needs` the transition returns each named Task under its
+ * scope, with the pending Proof that scope derives, in one rewrite (ADR-0093,
+ * ADR-0147); the audit records the needs.
  */
 export function reopenImplementedTasks(
   graph: TaskGraph,
   request: TaskReopeningRequest,
+  observed: CommentScopeObservations = NO_COMMENT_SCOPE_OBSERVATIONS,
 ): DomainResult<TaskReopening, TaskReopeningRefusal> {
   const repeat = repeatOutcome(graph, request);
   if (repeat !== null) return repeat;
@@ -318,7 +397,7 @@ export function reopenImplementedTasks(
   if (!reopenable.ok) return waveReopeningRefusal(reopenable.error);
   const refusal = waveRefusal(reopenable.value, request) ?? targetRefusal(graph, request);
   if (refusal !== null) return refusal;
-  const scopes = testsOnlyScopes(graph, request);
+  const scopes = reopenScopes(graph, request, observed);
   if (!scopes.ok) return scopes;
 
   const reopened = returnWaveTasksToRevalidation(reopenable.value, request.taskIds, scopes.value);
@@ -336,7 +415,7 @@ export function reopenImplementedTasks(
     ...reopenedIds,
     reason: request.reason,
     abandonedRunId: reopenable.value.abandonedRunId,
-    ...(request.needs === "tests" ? { needs: "tests" as const } : {}),
+    ...(request.needs === "implementation" ? {} : { needs: request.needs }),
   });
   return freeze({
     ok: true as const,

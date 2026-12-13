@@ -27,7 +27,9 @@
  *                               --reason <text>
  *   helper orchestration attest --task <task-id> --reason <text>
  *   helper orchestration reopen-task --wave <N> --task <task-id> [--task <task-id>]...
- *                               --reason <text> [--needs implementation|tests]
+ *                               --reason <text> [--needs implementation|tests|comments] [--runs-root <dir>]
+ *   helper orchestration rescope-reopening --wave <N> --task <task-id> --needs comments --runs-root <dir>
+ *                               --reason <text>
  *   helper orchestration rescope-task --task <task-id> [--add-file <path>]... [--add-sealed-file <path>]... [--remove-file <path>]...
  *                               --reason <text>
  *   helper orchestration add-dependency --task <task-id> --on <task-id> [--on <task-id>]... --reason <text>
@@ -221,6 +223,7 @@ import { remediateOperation } from "./remediate-implementation-escalation";
 import { attestOperation } from "./attest-implementation";
 import { reopenTaskOperation } from "./reopen-task";
 import { rescopeTaskOperation } from "./rescope-task";
+import { rescopeReopeningOperation } from "./rescope-reopening";
 import { addDependencyOperation } from "./add-dependency";
 import { amendExportBindingOperation } from "./amend-export-binding";
 import { relocatePhaseArtifactsOperation } from "./relocate-phase-artifacts";
@@ -251,9 +254,13 @@ const OPERATOR_OPERATIONS_USAGE: readonly string[] = [
   "          (retires the exact terminal implementation escalation so the next status offers a fresh attempt-1 dispatch; prior receipts stay in history)",
   "  attest   --task <task-id> --reason <text>",
   "          (arms implementation re-attestation: rewrites the Task's pending proof to attested obligations + regression-only policy; the next dispatch runs a verify-only child whose writes settle as drift, never as attested)",
-  "  reopen-task --wave <N> --task <task-id> [--task <task-id>]... --reason <text> [--needs implementation|tests]",
+  "  reopen-task --wave <N> --task <task-id> [--task <task-id>]... --reason <text> [--needs implementation|tests|comments] [--runs-root <dir>]",
   "          (after abandoning the Wave's run: returns implemented Tasks of the active Wave to revalidation so status owes each a fresh dispatch; Findings stay as prior Findings, other Tasks stay implemented; audited and idempotent;",
-  "           --needs tests: the Finding needs new or strengthened tests only, so the Proof owes changed test files, no implementation-file change and passing tests, and no red-then-green order)",
+  "           --needs tests: the Finding needs new or strengthened tests only, so the Proof owes changed test files, no implementation-file change and passing tests, and no red-then-green order;",
+  "           --needs comments --runs-root <dir>: the Finding is the text of a comment only, so the Proof owes implementation files that differ from the Review Basis read from <dir> only in comments, and passing tests, and no red-then-green order)",
+  "  rescope-reopening --wave <N> --task <task-id> --needs comments --runs-root <dir> --reason <text>",
+  "          (re-scopes a Task reopened for re-implementation and still pending its attempt or retry to comments only, as reopen-task --needs comments would have:",
+  "          keeps its attempt history and owed retry; refused while a gate is live, an attempt is reserved, or an implementation file already changed beyond comments; audited and idempotent)",
   "  rescope-task --task <task-id> [--add-file <path>]... [--add-sealed-file <path>]... [--remove-file <path>]... --reason <text>",
   "          (adds files to, or removes files from, a pending Task of the active Wave or a later one, such as a new-tests Task with no test file;",
   "          a path a completed Wave sealed joins only through --add-sealed-file; a package manifest and its lockfile stay on one Task;",
@@ -1970,6 +1977,7 @@ const TASK_GRAPH_OPERATIONS = Object.freeze({
   attest: attestOperation,
   "reopen-task": reopenTaskOperation,
   "rescope-task": rescopeTaskOperation,
+  "rescope-reopening": rescopeReopeningOperation,
   "add-dependency": addDependencyOperation,
   "amend-export-binding": amendExportBindingOperation,
   "relocate-phase-artifacts": relocatePhaseArtifactsOperation,

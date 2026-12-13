@@ -13,16 +13,14 @@
  * is left as it is.
  */
 
-import { taskGraphPath } from "../../config";
 import {
   ADOPT_RED_WINDOW_WAIVERS_USAGE,
   adoptRedWindowWaivers,
   type RedWindowAdoption,
   type RedWindowAdoptionRefusal,
 } from "../../core/task-addition";
-import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
-import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
+import { graphSubagentActivity, updateQuiescentGraph, type SubagentActivity } from "./subagent-quiescence";
 
 const COMMAND = "adopt-red-window-waivers";
 const OPERATION = "red-window waiver adoption";
@@ -50,19 +48,14 @@ export function createAdoptRedWindowWaiversOperation(
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     if (args.length > 0) return { kind: "error", message: `${COMMAND} takes no arguments. ${ADOPT_RED_WINDOW_WAIVERS_USAGE}` };
-    const statePath = taskGraphPath();
-    const manager = StateManager.fromPath(statePath);
-    if (manager === null) return { kind: "error", message: `${COMMAND}: No task graph at ${statePath}` };
-    const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
-    if (refusal !== null) return { kind: "error", message: `${COMMAND}: ${refusal}` };
     try {
-      const outcome = await manager.updateAndReturn((locked) => {
-        assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
+      const outcome = await updateQuiescentGraph(COMMAND, OPERATION, subagentActive, (locked) => {
         const decided = adoptRedWindowWaivers(locked);
         if (!decided.ok) throw new AdoptionRefused(decided.error);
         return { state: decided.value.kind === "adopted" ? decided.value.graph : locked, value: decided.value };
       });
-      process.stdout.write(outcomeMessage(outcome));
+      if (!outcome.ok) return { kind: "error", message: outcome.error };
+      process.stdout.write(outcomeMessage(outcome.value));
       return { kind: "allow" };
     } catch (error) {
       if (error instanceof AdoptionRefused) {

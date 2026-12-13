@@ -16,13 +16,13 @@ import { nonEmpty, type DomainResult, type NonEmpty, type OrchestrationRunId } f
 import type { Phase } from "./phases";
 import {
   derivePendingTaskProof,
-  isTestsOnlyProof,
+  isReopenScopedProof,
   redThenGreenScope,
   taskRedThenGreenEra,
   testFileTaskFiles,
   type RedThenGreenScope,
-  type TestsOnlyScope,
 } from "./proof-obligations";
+import type { ReopenScope } from "./reopen-scope";
 import { retainedReviewBasis } from "./review-narrowing";
 import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import { parseTaskId, type TaskId } from "./task-id";
@@ -51,38 +51,41 @@ import type { ReopenedTaskIds, Task, TaskGraph } from "../types";
  * a fresh pending Proof under its current policy (attestation's, with new
  * tests waived) and its agent's normal declared-artifact expectation.
  *
- * A tests-only reopening (ADR-0093) ends here too, for the same reason: a
- * Task in one has its scope and reopen baseline dropped, and a Task whose
- * settled Proof was derived under one gets the Proof its policy derives.
+ * A scoped reopening, tests-only (ADR-0093) or comments-only (ADR-0147),
+ * ends here too, for the same reason: a Task in one has its scope and reopen
+ * baseline dropped, and a Task whose settled Proof was derived under one gets
+ * the Proof its policy derives.
  *
- * `testsOnly` is the scope a tests-only Task Reopening returns this Task
+ * `reopenScope` is the scope a scoped Task Reopening returns this Task
  * under: the Task then carries it and the pending Proof it derives, in this
  * one rewrite. Without it the returned Task is a full re-implementation.
  */
 export function returnToRevalidation(
   task: Task,
   scope: RedThenGreenScope,
-  testsOnly?: TestsOnlyScope,
+  reopenScope?: ReopenScope,
 ): Task {
   // The exits from the modes `armImplementationAttestation` (implementation-lifecycle)
-  // and a tests-only Task Reopening (task-reopening) enter.
+  // and a scoped Task Reopening (task-reopening) enter.
   const { implementation_attestation: attested, reopen_scope: scoped, reopen_baseline: _baseline, ...unscoped } = task;
-  const rederive = testsOnly !== undefined || attested === true || scoped !== undefined ||
-    isTestsOnlyProof(task.proof.obligations);
+  const rederive = reopenScope !== undefined || attested === true || scoped !== undefined ||
+    isReopenScopedProof(task.proof.obligations);
   const proof = rederive
     ? derivePendingTaskProof({
         verificationPolicy: taskVerificationPolicy(task),
         declaredArtifacts: task.file_list ?? [],
-        ...(testsOnly === undefined
-          // Read without the attestation and reopening this return ends, so a Test-File Task leaves either for its own Proof.
-          ? taskArtifactScope(unscoped, testFileTaskFiles(scope, declaredTaskFiles(unscoped)))
-          : { testsOnly }),
+        // Read without the attestation and reopening this return ends, so a
+        // Test-File Task leaves either for its own Proof; a new scope wins.
+        ...taskArtifactScope(
+          reopenScope === undefined ? unscoped : { ...unscoped, reopen_scope: reopenScope },
+          testFileTaskFiles(scope, declaredTaskFiles(unscoped)),
+        ),
         redThenGreen: taskRedThenGreenEra(scope, task.id),
       })
     : task.proof;
   return {
     ...unscoped,
-    ...(testsOnly === undefined ? {} : { reopen_scope: testsOnly }),
+    ...(reopenScope === undefined ? {} : { reopen_scope: reopenScope }),
     // The cleared acceptance stays as the Review Basis (ADR-0094).
     ...retainedReviewBasis(task),
     status: "pending",
@@ -98,11 +101,11 @@ export function returnToRevalidation(
   };
 }
 
-/** The tests-only scope each returned Task takes, by Task id (ADR-0093). */
-export type TestsOnlyScopes = ReadonlyMap<string, TestsOnlyScope>;
+/** The scope each returned Task takes, by Task id: tests-only (ADR-0093) or comments-only (ADR-0147). */
+export type ReopenScopes = ReadonlyMap<string, ReopenScope>;
 
 /** A revalidation that returns every Task as a full re-implementation. */
-export const NO_TESTS_ONLY_SCOPES: TestsOnlyScopes = new Map();
+export const NO_REOPEN_SCOPES: ReopenScopes = new Map();
 
 declare const REOPENABLE_WAVE: unique symbol;
 
@@ -313,14 +316,15 @@ export type WaveRevalidation = Readonly<{ graph: TaskGraph; returned: Revalidati
  * Task resets; then the gate bits that judged the Wave are cleared and its
  * block re-derived. The other Tasks of the Wave keep their status.
  *
- * `testsOnly` maps a returned Task to the tests-only scope it returns under
- * (ADR-0093); a Task it does not name returns as a full re-implementation.
- * Only Task Reopening names any; Contract Revision passes `NO_TESTS_ONLY_SCOPES`.
+ * `scopes` maps a returned Task to the reopen scope it returns under
+ * (ADR-0093, ADR-0147); a Task it does not name returns as a full
+ * re-implementation.
+ * Only Task Reopening names any; Contract Revision passes `NO_REOPEN_SCOPES`.
  */
 export function returnWaveTasksToRevalidation(
   reopenable: ReopenableWave,
   taskIds: readonly string[],
-  testsOnly: TestsOnlyScopes,
+  scopes: ReopenScopes,
 ): WaveRevalidation {
   const { graph, wave, abandonedRunId } = reopenable;
   const retired = retireUnownedWaveReviewAuthority(graph, wave, abandonedRunId);
@@ -328,7 +332,7 @@ export function returnWaveTasksToRevalidation(
   const scope = redThenGreenScope(retired.verification_manifest, retired.acceptance_contracts ?? []);
   const returnedIds = new Set<string>(returnedTaskIds(returned));
   const tasks = retired.tasks.map((task) =>
-    returnedIds.has(task.id) ? returnToRevalidation(task, scope, testsOnly.get(task.id)) : task);
+    returnedIds.has(task.id) ? returnToRevalidation(task, scope, scopes.get(task.id)) : task);
   const existing = retired.wave_gates[String(wave)] ?? newWaveGate();
   const gate = {
     ...existing,

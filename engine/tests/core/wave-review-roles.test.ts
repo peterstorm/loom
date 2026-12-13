@@ -40,6 +40,7 @@ import {
 } from "../../src/core/wave-review-carry-plan";
 import { parseNarrowedReviews } from "../../src/core/wave-review-carry-audit";
 import {
+  basisFrozenFiles,
   basisReadOf,
   narrowedReviewsOf,
   planReviewRoles,
@@ -83,14 +84,14 @@ const BEFORE = { "src/t1.ts": SOURCE, "src/t1.test.ts": TEST };
 const COMMENT_EDIT = { ...BEFORE, "src/t1.ts": SOURCE.replace("Adds one.", "Adds exactly one.") };
 
 /** The acceptance a basis run recorded of `task` over `files`. */
-function basisAcceptance(task: Task, files = BEFORE, narrowing?: CurrentAcceptedReviewAuthority["narrowing"]): CurrentAcceptedReviewAuthority {
+function basisAcceptance(task: Task, files: Readonly<Record<string, string>> = BEFORE, narrowing?: CurrentAcceptedReviewAuthority["narrowing"]): CurrentAcceptedReviewAuthority {
   const bytes = observe(task, files);
   return { generation: 0, packet_id: PACKET, head_sha: bytes.headSha, scope: bytes.scope, run_id: "run.previous",
     authority_digest: DIGEST_A, reviewer_protocol: V4, ...(narrowing === undefined ? {} : { narrowing }) };
 }
 
 /** What the shell would read from the basis run's packets of `task` over `files`. */
-function basisView(task: Task, files = BEFORE, roles: readonly string[] = BASE_WAVE_REVIEW_AGENTS): BasisPacketView {
+function basisView(task: Task, files: Readonly<Record<string, string>> = BEFORE, roles: readonly string[] = BASE_WAVE_REVIEW_AGENTS): BasisPacketView {
   return {
     runId: "run.previous", packetId: PACKET, roles,
     frozenSource: waveFrozenSource(observe(task, files)),
@@ -136,6 +137,32 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
     expect(narrowedChoices(plan(task, COMMENT_EDIT))).toEqual([[["code-reviewer", "comment-analyzer"], ["comment"]]]);
   });
 
+  it("a Lua header fix issues comment-analyzer and the comment Finding's owner, with a spec edit adding the test roles (ADR-0147)", () => {
+    const LUA = "--- Review submission planning.\nlocal M = {}\nfunction M.title(s) return \"-- \" .. s end\nreturn M\n";
+    const SPEC = "it('titles', function() end)\n";
+    const luaBefore = { "lua/review.lua": LUA, "src/t1.test.ts": SPEC };
+    const task = implemented({
+      file_list: ["lua/review.lua", "src/t1.test.ts"], files_modified: ["lua/review.lua", "src/t1.test.ts"],
+      findings: [advisoryBy("comment-analyzer")], advisory_findings: ["comment-analyzer advisory"],
+    });
+    const reopenedBy = (owned: Task): Task => ({ ...owned, review_basis: basisAcceptance(owned, luaBefore) });
+    const reopened = reopenedBy(task);
+    const planOf = (subject: Task, now: Readonly<Record<string, string>>) => planReviewRoles({
+      graph: graphFixture([subject]), taskIds: ["T1"], carried: new Set(), freshReview: false,
+      workspaces: [observe(subject, now)], bases: new Map([["T1", { ok: true, value: basisView(subject, luaBefore) }]]),
+    });
+    const planFor = (now: Readonly<Record<string, string>>) => planOf(reopened, now);
+    const header = { ...luaBefore, "lua/review.lua": LUA.replace("--- Review submission planning.", "--- Plans a review's submission.\n-- Pure.") };
+    expect(narrowedChoices(planFor(header))).toEqual([[["comment-analyzer"], ["comment"]]]);
+    // The comment Finding's owner reviews it: a code-reviewer advisory adds code-reviewer to comment-analyzer.
+    const codeOwned = reopenedBy({ ...task, findings: [advisoryBy("code-reviewer")], advisory_findings: ["code-reviewer advisory"] });
+    expect(narrowedChoices(planOf(codeOwned, header))).toEqual([[["code-reviewer", "comment-analyzer"], ["comment"]]]);
+    expect(narrowedChoices(planFor({ ...header, "src/t1.test.ts": `${SPEC}it('again', function() end)\n` })))
+      .toEqual([[["code-reviewer", "pr-test-analyzer", "comment-analyzer"], ["comment", "test"]]]);
+    expect(planFor({ ...luaBefore, "lua/review.lua": LUA.replace("\"-- \"", "\"--- \"") }))
+      .toMatchObject([{ kind: "full", reason: { kind: "change", change: { kind: "changed", classes: ["code"] } } }]);
+  });
+
   it("a code change, an unchanged Task, --fresh-review and an unsettled review all issue the full roster", () => {
     expect(plan(implemented(), { ...BEFORE, "src/t1.ts": SOURCE.replace("= 1", "= 2") }))
       .toMatchObject([{ kind: "full", roster: BASE_WAVE_REVIEW_AGENTS, reason: { kind: "change", change: { kind: "changed", classes: ["code"] } } }]);
@@ -154,6 +181,20 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
     const otherPacket = { ...basisView(implemented()), packetId: "2".repeat(64) };
     expect(plan(implemented(), COMMENT_EDIT, { bases: new Map([["T1", { ok: true, value: otherPacket }]]) }))
       .toMatchObject([{ kind: "full", reason: { kind: "basis-mismatch" } }]);
+  });
+
+  it("reads the bytes a basis froze only once the read is proven to be that basis (ADR-0147)", () => {
+    const reopened: Task = { ...implemented(), review_basis: basisAcceptance(implemented()) };
+    const basis = reviewBasisOf(reopened)!;
+    expect(basisFrozenFiles(reopened, basis, { ok: true, value: basisView(reopened) })).toEqual({
+      ok: true, value: [{ path: "src/t1.test.ts", content: { kind: "text", text: TEST } }, { path: "src/t1.ts", content: { kind: "text", text: SOURCE } }],
+    });
+    expect(basisFrozenFiles(reopened, basis, { ok: false, error: "gone" })).toEqual({ ok: false, error: "gone" });
+    expect(basisFrozenFiles(reopened, basis, { ok: true, value: { ...basisView(reopened), packetId: "2".repeat(64) } }))
+      .toEqual({ ok: false, error: "basis run run.previous: the packets read are not the basis Review Packet" });
+    const forged = basisView(reopened, { ...BEFORE, "src/t1.ts": "export const other = 1;\n" });
+    expect(basisFrozenFiles(reopened, basis, { ok: true, value: forged }))
+      .toMatchObject({ ok: false, error: expect.stringContaining("not the accepted head") });
   });
 
   it("a carried Task is never narrowed", () => {

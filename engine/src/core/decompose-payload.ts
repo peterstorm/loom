@@ -40,7 +40,7 @@ import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/id
 import { answerRoleErrors, parsePlanObligationRefs, type PlanObligationRef } from "./plan-obligations";
 import { parsePinningWaivers, type PinningWaiver } from "./pinning-tests";
 import { isRecord } from "./plain-record";
-import { DOC_SUFFIXES, reviewedFileClass } from "./review-change";
+import { DOC_SUFFIXES, reviewedFileClass } from "./reviewed-file";
 import { parseRemovedSymbols, type NamedRemoval } from "./removals";
 import type { AuthoredTask } from "./task-graph-population";
 import { parseTaskId } from "./task-id";

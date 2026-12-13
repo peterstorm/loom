@@ -32,6 +32,10 @@ import {
   type TaskByteScopeOutcome,
 } from "./implementation-completion";
 import { compareStrings } from "./ordering";
+import { fail, type ParseResult } from "./parse-result";
+import { isRecord } from "./plain-record";
+import { changedBeyondComments, type CommentScopeFile } from "./reopen-scope";
+import { parseCommentFingerprint, type CommentFingerprint } from "./reviewed-file";
 import { samePlanPath } from "./plan-path-match";
 import { environmentFault, type AttemptFault, type EnvironmentFault } from "./attempt-fault";
 import { ENVIRONMENT_BLOCK_CAP, type EnvironmentBlockStanding } from "./environment-block-cap";
@@ -96,6 +100,10 @@ type TaskLocalByteObservationFields = Readonly<{
    *  baseline (ADR-0093): the delta a tests-only Proof judges. Empty for a
    *  Task with no tests-only scope. */
   reopenScopeChangedPaths: readonly ReviewPath[];
+  /** A comments-only scope's implementation files whose bytes differ from
+   *  their Review Basis fingerprint beyond comments (ADR-0147): what a
+   *  comments-only Proof judges. Empty for a Task with no such scope. */
+  commentScopeBeyondComments: readonly ReviewPath[];
   /** Task-scope bytes changed, or exact observation was unavailable. */
   taskBytesChangedOrUnobservable: boolean;
   /** Unowned foreign paths still different from the retained repository boundary. */
@@ -117,6 +125,11 @@ export type TaskLocalObservationInput = Readonly<{
    *  artifacts (ADR-0093); absent for every other Task. The two travel
    *  together, so neither can be supplied without the other. */
   reopenScope?: Readonly<{ baseline: unknown; current: unknown }>;
+  /** A comments-only Task's scope files beside the comment fingerprint the
+   *  shell read of each one now, as `{path: fingerprint}` (ADR-0147); absent
+   *  for every other Task. A file the shell did not fingerprint counts as
+   *  changed beyond comments. */
+  commentScope?: Readonly<{ files: readonly CommentScopeFile[]; current: unknown }>;
   /** Every skeleton the engine recorded writing, each beside what its path
    *  holds now (FR-012): bytes still equal to the record's are the engine's,
    *  never the implementer's. Required, so no caller can skip the
@@ -246,16 +259,20 @@ export function buildTaskLocalByteObservation(
   const reopen = input.reopenScope === undefined
     ? NO_REOPEN_SCOPE
     : compareExactBaselines(input.reopenScope.baseline, input.reopenScope.current, "reopenScope");
+  const comments = input.commentScope === undefined
+    ? NO_COMMENT_SCOPE
+    : commentScopeBeyondComments(input.commentScope.files, input.commentScope.current);
   const errors = [
     ...(attempt.ok ? [] : attempt.errors),
     ...(proof.ok ? [] : proof.errors),
     ...(reopen.ok ? [] : reopen.errors),
+    ...(comments.ok ? [] : comments.errors),
     ...(parserPaths.ok ? [] : parserPaths.errors),
     ...(priorPaths.ok ? [] : priorPaths.errors),
     ...(repositoryPaths.ok ? [] : repositoryPaths.errors),
     ...(siblingPaths.ok ? [] : siblingPaths.errors),
   ];
-  if (errors.length > 0 || !attempt.ok || !proof.ok || !reopen.ok || !parserPaths.ok || !priorPaths.ok ||
+  if (errors.length > 0 || !attempt.ok || !proof.ok || !reopen.ok || !comments.ok || !parserPaths.ok || !priorPaths.ok ||
       !repositoryPaths.ok || !siblingPaths.ok) {
     return unavailableTaskLocalByteObservation(
       environmentFault("byte-observation-unavailable", errors.join("; ")),
@@ -308,6 +325,7 @@ export function buildTaskLocalByteObservation(
     cumulativeModifiedPaths: cumulative,
     cumulativeProofArtifactChanges: proofChanged,
     reopenScopeChangedPaths: reopen.changed,
+    commentScopeBeyondComments: comments.value,
     taskBytesChangedOrUnobservable: attempt.changed.length > 0,
     unresolvedRepositoryPaths,
     invalidationBytesChanged: attempt.changed.length > 0 || unresolvedRepositoryPaths.length > 0,
@@ -321,6 +339,28 @@ const mintTaskLocalByteObservation = (fields: TaskLocalByteObservationFields): T
 /** The comparison of a Task with no tests-only scope: nothing changed since a reopening it never had. */
 const NO_REOPEN_SCOPE: Readonly<{ ok: true; changed: readonly ReviewPath[] }> = freeze({ ok: true, changed: frozenArray([]) });
 
+/** The comparison of a Task with no comments-only scope: no file it could change beyond comments. */
+const NO_COMMENT_SCOPE: ParseResult<readonly ReviewPath[]> = freeze({ ok: true, value: frozenArray([]) });
+
+/**
+ * A comments-only scope's files that changed beyond comments since their
+ * Review Basis (ADR-0147), from the fingerprints the shell read now: a
+ * `{path: fingerprint}` record whose every entry must parse, so a malformed
+ * read is an unavailable observation, never a pass.
+ */
+function commentScopeBeyondComments(files: readonly CommentScopeFile[], raw: unknown): ParseResult<readonly ReviewPath[]> {
+  if (!isRecord(raw)) return fail(["commentScope.current must be an object of path to fingerprint"]);
+  const current = new Map<string, CommentFingerprint>();
+  const errors: string[] = [];
+  for (const [path, value] of Object.entries(raw)) {
+    const fingerprint = parseCommentFingerprint(value, `commentScope.current[${JSON.stringify(path)}]`);
+    if (fingerprint.ok) current.set(path, fingerprint.value);
+    else errors.push(...fingerprint.errors);
+  }
+  if (errors.length > 0) return fail(errors);
+  return parsePaths(changedBeyondComments(files, current), "commentScope.files");
+}
+
 /** The byte observation of an attempt the environment `fault` kept from being observed. */
 export function unavailableTaskLocalByteObservation(
   fault: EnvironmentFault,
@@ -333,6 +373,7 @@ export function unavailableTaskLocalByteObservation(
     cumulativeModifiedPaths: frozenArray(cumulativeModifiedPaths),
     cumulativeProofArtifactChanges: frozenArray([]),
     reopenScopeChangedPaths: frozenArray([]),
+    commentScopeBeyondComments: frozenArray([]),
     taskBytesChangedOrUnobservable: true,
     unresolvedRepositoryPaths: frozenArray([]),
     invalidationBytesChanged: true,
@@ -807,11 +848,13 @@ export function settleObservedImplementation(
       // or as a change `behaviour-preserved` owes tests for, not as a clean
       // verification. A Distill Task never reads the cumulative delta, which
       // is its siblings' implementation and not what this attempt changed.
-      // A tests-only Task reads the raw delta since its reopening (ADR-0093).
+      // A tests-only Task reads the raw delta since its reopening (ADR-0093);
+      // a comments-only one its files changed beyond comments (ADR-0147).
       filesModified: proofArtifactChanges(taskArtifactScope(task, testFileTaskOfProof(task.proof.obligations)), {
         attemptScope: bytes.attemptScopeChangedPaths,
         cumulative: bytes.cumulativeProofArtifactChanges,
         sinceReopen: bytes.reopenScopeChangedPaths,
+        beyondComments: bytes.commentScopeBeyondComments,
       }),
       newTestsWritten: normalized.newTests.written,
       newTestEvidence: normalized.newTests.evidence,

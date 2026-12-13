@@ -5,6 +5,8 @@ Accepted (2026-11-18). Implements loom#213, Cause 3. Builds on ADR-0045.
 
 Amended by [ADR-0106](ADR-0106-a-tests-only-reopening-under-a-waived-regression-owes-a-passing-run-of-its-test-files.md) (2026-11-29): `--needs tests` no longer refuses a Task whose policy waives regression. Its tests-only Proof owes `test-files-pass`, a trusted passing run of the scope's test files after the attempt's last write to them, in place of `regression-test-pass`. Where this record names the tests-only-regression-waived refusal or the required regression below, read ADR-0106.
 
+Amended by [ADR-0147](ADR-0147-a-comments-only-reopening-owes-comment-only-implementation-changes.md) (2026-12-13): `--needs` gains a third scope, `comments`, for a Finding about a comment in an implementation file. Its Proof owes comment-only implementation changes since the Task's Review Basis and passing tests, never the I6 order, and `rescope-reopening` re-scopes a pending full reopening to it. Where this record says `--needs` is `implementation` or `tests`, read ADR-0147.
+
 ## Context
 `reopen-task` (ADR-0045) returns an implemented Task to revalidation and keeps its Proof. A Task with `new_tests: required` in an I6-era graph keeps its `red-then-green` obligation, which needs a write to an implementation file after a failing run. INV-4's surviving mutants in #213 needed only new matrix-test rows. That fix has no implementation write, so it fails `implementation-write-missing`, or it invites a cosmetic production edit to manufacture the order. The recovery took five dispatches for one test row: attest, a brief bug, escalation, remediate, re-attest.
 

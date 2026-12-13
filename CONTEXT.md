@@ -231,7 +231,7 @@ The Wave Gate check that an owned plan invariant has one implementation: its mat
 _Avoid_: Mutation testing (alone — it is one half), owner check (informal)
 
 **Reopen Scope**:
-What a Task reopening says the **Finding** needs: a full re-implementation (the default), or tests only (`reopen-task --needs tests`). A tests-only **Task**'s **Proof Obligations** are a changed test file, no changed implementation file and passing tests, with no red-then-green order; the scope ends when its attempts settle.
+What a Task reopening says the **Finding** needs: a full re-implementation (the default), tests only (`reopen-task --needs tests`), or comments only (`--needs comments`). A tests-only **Task**'s **Proof Obligations** are a changed test file, no changed implementation file and passing tests; a comments-only **Task**'s are implementation changes that touch only comments since its **Review Basis** and passing tests. Neither owes a red-then-green order; the scope ends when its attempts settle. A pending full reopening can be re-scoped to comments only (`rescope-reopening`).
 _Avoid_: test-only mode, needs flag, light reopen
 
 ### Requirements and contracts

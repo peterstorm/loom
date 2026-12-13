@@ -11,8 +11,12 @@
  * (`GraphActivity`), so they can never disagree.
  */
 
+import { taskGraphPath } from "../../config";
 import type { GraphActivity } from "../../core/graph-activity";
+import type { DomainResult } from "../../core/orchestration-contract";
 import { observeGraphActivity } from "../../machine/ledger";
+import { StateManager } from "../../state-manager";
+import type { TaskGraph } from "../../types";
 
 /** Whether this TaskGraph is quiescent, or what holds it: the injected probe
  *  the evidence ledger answers in production and a test fake answers in the
@@ -38,6 +42,7 @@ export type QuiescentOperation =
   | "engine-run test evidence adoption"
   | "engine revision adoption"
   | "red-window waiver adoption"
+  | "reopening re-scope"
   | "skeleton refresh"
   | "advisory disposition";
 
@@ -57,6 +62,7 @@ const SETTLE: Readonly<Record<QuiescentOperation, string>> = Object.freeze({
   "engine-run test evidence adoption": "wait for it to settle and retry",
   "engine revision adoption": "wait for it to settle and retry",
   "red-window waiver adoption": "wait for it to settle and retry",
+  "reopening re-scope": "wait for it to settle and retry",
   "skeleton refresh": "wait for it to settle and retry",
   "advisory disposition": "wait for it to settle and retry",
 });
@@ -84,4 +90,30 @@ export function assertQuiescentUnderLock(
   if (activity.kind === "held") {
     throw new Error(`A subagent became active before the ${operation} could commit (${activity.holders})`);
   }
+}
+
+/**
+ * One operator operation over the protected TaskGraph under the protocol:
+ * open the graph at the configured path, refuse while a subagent is active,
+ * then run `decide` inside one StateManager update that re-checks quiescence
+ * under the lock and commits the state it returns. A missing graph and an
+ * active subagent are the error, prefixed with `command`; whatever `decide`
+ * throws aborts the update unwritten and propagates for the caller to word.
+ */
+export async function updateQuiescentGraph<T>(
+  command: string,
+  operation: QuiescentOperation,
+  subagentActive: SubagentActivity,
+  decide: (locked: TaskGraph, statePath: string) => Readonly<{ state: TaskGraph; value: T }>,
+): Promise<DomainResult<T, string>> {
+  const statePath = taskGraphPath();
+  const manager = StateManager.fromPath(statePath);
+  if (manager === null) return { ok: false, error: `${command}: No task graph at ${statePath}` };
+  const refusal = subagentActiveRefusal(subagentActive, statePath, operation);
+  if (refusal !== null) return { ok: false, error: `${command}: ${refusal}` };
+  const value = await manager.updateAndReturn((locked) => {
+    assertQuiescentUnderLock(subagentActive, statePath, operation);
+    return decide(locked, statePath);
+  });
+  return { ok: true, value };
 }

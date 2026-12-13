@@ -22,6 +22,7 @@
  * Pure: the shell reads the template, rules, graph and spec and passes them in.
  */
 
+import { isCommentsOnlyScope } from "./reopen-scope";
 import type { LoomCommands } from "./loom-cli-command";
 import { AGENT_CATALOG, type LoomAgentName } from "./model-profiles";
 import { canonicalRecord, type DomainResult, type NonEmpty } from "./orchestration-contract";
@@ -282,6 +283,21 @@ function testsOnlyReopeningLine(passProof: TestsOnlyPassProof): string {
 }
 
 /**
+ * What a comments-only reopening (ADR-0147) does to the policy lines above
+ * it: the Proof it derived owes no `new_tests` observation and no I6 order,
+ * only implementation changes confined to comments since the Review Basis and
+ * `testsOnlyPassProof`'s passing-tests proof. The files and the full
+ * statement are in the dispatch's comments-only appendix.
+ */
+function commentsOnlyReopeningLine(passProof: TestsOnlyPassProof): string {
+  return "**Reopened for comments only (ADR-0147) — BINDING.** This attempt's Proof replaces `new_tests` and I6 with two obligations: " +
+    "every implementation file differs from the bytes the Wave Gate reviewed only in its comments (a documentation file only in its " +
+    `text), and ${testsPassClause(passProof)}. No red-then-green order is owed and no new test: edit the comment the Finding names ` +
+    "directly. Any other change to an implementation file fails the attempt as `implementation-changes-beyond-comments`. The " +
+    "Implementation Retry Context lists the files.";
+}
+
+/**
  * What a Test-File Task (ADR-0144) does to the policy lines above it: every
  * file it declares is a test file, so its Proof owes no `new_tests`
  * observation and no I6 order, only a changed test file and
@@ -305,15 +321,16 @@ function testsPassClause(passProof: TestsOnlyPassProof): string {
     .exhaustive();
 }
 
-/** Which tests-only Proof, if any, a Task's brief states: a tests-only reopening's or a Test-File Task's. */
+/** Which scoped Proof, if any, a Task's brief states: a tests-only or comments-only reopening's, or a Test-File Task's. */
 type TestsOnlyBrief =
   | Readonly<{ kind: "none" }>
   | Readonly<{ kind: "reopening" }>
+  | Readonly<{ kind: "comments-reopening" }>
   | Readonly<{ kind: "test-file-task"; files: NonEmpty<string> }>;
 
-/** A live tests-only reopening first; else the Test-File Task the frozen Proof records (`testFileTaskOfProof`). */
+/** A live scoped reopening first; else the Test-File Task the frozen Proof records (`testFileTaskOfProof`). */
 function testsOnlyBriefOf(task: Task): TestsOnlyBrief {
-  if (task.reopen_scope !== undefined) return { kind: "reopening" };
+  if (task.reopen_scope !== undefined) return { kind: isCommentsOnlyScope(task.reopen_scope) ? "comments-reopening" : "reopening" };
   const files = testFileTaskOfProof(task.proof.obligations);
   return files === null ? { kind: "none" } : { kind: "test-file-task", files };
 }
@@ -347,6 +364,7 @@ function verificationPolicyLines(policy: VerificationPolicy, testsOnly: TestsOnl
     .returnType<readonly string[]>()
     .with({ kind: "none" }, () => [])
     .with({ kind: "reopening" }, () => ["", testsOnlyReopeningLine(testsOnlyPassProof(policy))])
+    .with({ kind: "comments-reopening" }, () => ["", commentsOnlyReopeningLine(testsOnlyPassProof(policy))])
     .with({ kind: "test-file-task" }, ({ files }) => ["", testFileTaskLine(files, testsOnlyPassProof(policy))])
     .exhaustive();
   return [
@@ -1199,8 +1217,8 @@ function taskOwnerCheckSection(
 export const ENGINE_RUN_FILE_PLACEHOLDER = "<test file>";
 
 /**
- * The test files the engine-run command names: a tests-only Task's frozen
- * ones (it owes no I6, ADR-0093), a Test-File Task's (ADR-0144), an I6-owing
+ * The test files the engine-run command names: a scoped reopening's frozen
+ * ones (it owes no I6, ADR-0093, ADR-0147), a Test-File Task's (ADR-0144), an I6-owing
  * Task's classified ones, or none.
  */
 function namedEngineRunFiles(task: Task, manifest: FrozenVerificationManifest | undefined): readonly string[] {

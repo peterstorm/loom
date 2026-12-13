@@ -12,7 +12,6 @@ import {
 } from "../../src/core/agent-catalog-projections";
 import {
   classifyReviewChange,
-  reviewedFileClass,
   reviewedScopeClass,
   selectReviewRoles,
   type ChangeClass,
@@ -20,8 +19,16 @@ import {
   type ReviewChangeSide,
   type ReviewContextFacts,
   type ReviewedFile,
-  type ReviewedFileClass,
 } from "../../src/core/review-change";
+import {
+  commentFingerprint,
+  fingerprintChangeClass,
+  parseCommentFingerprint,
+  reviewFileContentOfBytes,
+  reviewedFileClass,
+  type ReviewedFileClass,
+  type ReviewFileContent,
+} from "../../src/core/reviewed-file";
 import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
 
 const CONTEXT: ReviewContextFacts = {
@@ -240,6 +247,98 @@ describe("reviewedFileClass is the one file classifier of the Change Class and t
       if (change.kind !== "changed") return;
       expect(changeClassFor[reviewedFileClass(file, DEFAULT_TEST_FILE_SUFFIXES)]).toContain(change.classes[0]);
     }));
+  });
+});
+
+/**
+ * Lua (ADR-0147): the Change Class reads Lua comments, so a Lua header fix
+ * narrows to `comment-analyzer` as a TypeScript one does.
+ */
+describe("classifyReviewChange reads Lua comments", () => {
+  const LUA = "--- The review module.\n-- Pure core.\nlocal M = {}\nfunction M.title(s) return \"-- \" .. s end --[[ helper ]]\nreturn M\n";
+  const lua = (body: string): ReviewChangeSide => side({ "lua/lookout/core/review.lua": body });
+
+  it("a Lua line- or long-comment edit is comment-only", () => {
+    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("The review module.", "Review submission planning.")), DEFAULT_TEST_FILE_SUFFIXES))
+      .toEqual({ kind: "changed", classes: ["comment"] });
+    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("--[[ helper ]]", "--[==[ the title helper\n]==]")), DEFAULT_TEST_FILE_SUFFIXES))
+      .toEqual({ kind: "changed", classes: ["comment"] });
+    expect(classifyReviewChange(lua(LUA), lua(`--[[\nA new header.\n]]\n${LUA}`), DEFAULT_TEST_FILE_SUFFIXES))
+      .toEqual({ kind: "changed", classes: ["comment"] });
+  });
+
+  it("an edit to a string that holds `--`, or to code, is code", () => {
+    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("\"-- \"", "\"--- \"")), DEFAULT_TEST_FILE_SUFFIXES))
+      .toEqual({ kind: "changed", classes: ["code"] });
+    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("local M = {}", "local M = { x = 1 }")), DEFAULT_TEST_FILE_SUFFIXES))
+      .toEqual({ kind: "changed", classes: ["code"] });
+  });
+
+  it("a Lua spec file edit is a test change by the frozen classification", () => {
+    const before = side({ "tests/core/review_spec.lua": "describe('x', function() end)\n" });
+    const next = side({ "tests/core/review_spec.lua": "describe('x', function() it('y', function() end) end)\n" });
+    expect(classifyReviewChange(before, next, ["_spec.lua"])).toEqual({ kind: "changed", classes: ["test"] });
+  });
+});
+
+/**
+ * One classifier, two inputs (ADR-0147): a comments-only reopening judges a
+ * file from fingerprints the State File keeps, the Change Class from bytes;
+ * `fingerprintChangeClass` is the rule both apply.
+ */
+describe("fingerprintChangeClass is the Change Class of two fingerprints", () => {
+  const content = (body: string | null): ReviewFileContent =>
+    body === null ? { kind: "absent" } : { kind: "text", text: body };
+
+  it("fingerprints absent, text and binary content by their bytes, and a lexed source by its stripped form", () => {
+    expect(commentFingerprint("src/a.ts", { kind: "absent" })).toEqual({ kind: "absent" });
+    const ts = commentFingerprint("src/a.ts", content("// c\nx;\n"));
+    expect(ts).toMatchObject({ kind: "file", sha256: expect.stringMatching(/^[0-9a-f]{64}$/), stripped: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(commentFingerprint("src/a.py", content("# c\nx = 1\n"))).toMatchObject({ kind: "file", stripped: null });
+    expect(commentFingerprint("assets/a.png", { kind: "binary", base64: "AAEC" })).toMatchObject({ kind: "file", stripped: null });
+    // The same bytes fingerprint alike whichever way the view holds them.
+    expect(commentFingerprint("a.txt", { kind: "binary", base64: Buffer.from("hi").toString("base64") }).kind).toBe("file");
+    expect(commentFingerprint("a.txt", { kind: "binary", base64: Buffer.from("hi").toString("base64") }))
+      .toEqual({ ...commentFingerprint("a.txt", content("hi")), stripped: null });
+  });
+
+  it("decodes bytes the way a reviewed workspace does: UTF-8 is text, anything else binary, nothing absent", () => {
+    expect(reviewFileContentOfBytes(null)).toEqual({ kind: "absent" });
+    expect(reviewFileContentOfBytes(Buffer.from("-- c\n"))).toEqual({ kind: "text", text: "-- c\n" });
+    expect(reviewFileContentOfBytes(Uint8Array.from([0xff, 0xfe, 0x00]))).toEqual({ kind: "binary", base64: "//4A" });
+  });
+
+  it("an unreadable path is never comment-only, not even against itself", () => {
+    expect(fingerprintChangeClass("src/a.ts", { kind: "not-a-file" }, { kind: "not-a-file" }, [])).toBe("code");
+    expect(fingerprintChangeClass("src/a.ts", { kind: "absent" }, { kind: "absent" }, [])).toBeNull();
+  });
+
+  it("property: over bytes, it agrees with the Change Class of the same files", () => {
+    const path = fc.constantFrom("src/a.ts", "lua/a.lua", "src/a.test.ts", "docs/a.md", "a.py", "A.java");
+    const body = fc.option(fc.constantFrom(
+      "x = 1\n", "-- c\nx = 1\n", "// c\nx = 1;\n", "x = 1 --[[ c ]]\n", "/* c */ x = 1;\n", "s = '--'\n", "s = \"//\"\n", "x = 2\n",
+    ), { nil: null });
+    fc.assert(fc.property(path, body, body, (file, before, next) => {
+      const viaBytes = classifyReviewChange(
+        { files: [{ path: file, content: content(before) }], context: CONTEXT },
+        { files: [{ path: file, content: content(next) }], context: CONTEXT },
+        DEFAULT_TEST_FILE_SUFFIXES,
+      );
+      const viaFingerprints = fingerprintChangeClass(
+        file, commentFingerprint(file, content(before)), commentFingerprint(file, content(next)), DEFAULT_TEST_FILE_SUFFIXES,
+      );
+      expect(viaBytes).toEqual(viaFingerprints === null ? { kind: "unchanged" } : { kind: "changed", classes: [viaFingerprints] });
+    }));
+  });
+
+  it("parses a stored fingerprint exactly, refusing what no capture issues", () => {
+    const stored = commentFingerprint("lua/a.lua", content("-- c\nx = 1\n"));
+    expect(parseCommentFingerprint(JSON.parse(JSON.stringify(stored)), "f")).toEqual({ ok: true, value: stored });
+    expect(parseCommentFingerprint({ kind: "absent" }, "f")).toEqual({ ok: true, value: { kind: "absent" } });
+    expect(parseCommentFingerprint({ kind: "not-a-file" }, "f")).toEqual({ ok: true, value: { kind: "not-a-file" } });
+    expect(parseCommentFingerprint({ kind: "file", sha256: "nope", stripped: null }, "f")).toMatchObject({ ok: false });
+    expect(parseCommentFingerprint({ kind: "file", sha256: "a".repeat(64), stripped: null, extra: 1 }, "f")).toMatchObject({ ok: false });
+    expect(parseCommentFingerprint({ kind: "other" }, "f")).toMatchObject({ ok: false });
   });
 });
 
