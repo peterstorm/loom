@@ -746,6 +746,7 @@ export function populateTaskGraph(
     wave_gate_history: _staleWaveGateHistory,
     wave_reopening_history: _staleWaveReopeningHistory,
     task_reopening_history: _staleTaskReopeningHistory,
+    reopening_rescope_history: _staleReopeningRescopeHistory,
     forward_fix_history: _staleForwardFixHistory,
     forward_fix_withdrawals: _staleForwardFixWithdrawals,
     orphaned_wave_gate_history: _staleOrphanedWaveGateHistory,

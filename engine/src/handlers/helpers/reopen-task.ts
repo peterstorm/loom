@@ -1,20 +1,26 @@
 /**
  * `helper orchestration reopen-task`: reopen implemented Tasks of the active
- * Wave for re-implementation, or with `--needs tests` for tests only
- * (ADR-0093), so a Wave Gate advisory or surviving critical on them can be
- * fixed after the run is abandoned. A thin shell over the pure
- * `reopenImplementedTasks`: refuse while a subagent is active, then decide and
- * commit in one StateManager update that re-checks quiescence under the lock.
+ * Wave for re-implementation, with `--needs tests` for tests only (ADR-0093),
+ * or with `--needs comments` for comments only (ADR-0149), so a Wave Gate
+ * advisory or surviving critical on them can be fixed after the run is
+ * abandoned. A thin shell over the pure `reopenImplementedTasks`: refuse while
+ * a subagent is active, then decide and commit in one StateManager update that
+ * re-checks quiescence under the lock. Under `--needs comments` it reads, under
+ * that lock, each target's Review Basis from `--runs-root` and its files from
+ * the worktree (`observeCommentScopes`), and the core decides from those.
  */
 
-import { taskGraphPath } from "../../config";
+import { observeTaskGraphProjectBoundary, taskGraphPath } from "../../config";
+import { NO_COMMENT_SCOPE_OBSERVATIONS } from "../../core/comments-only-reopening";
+import { resolveBaseDirectory } from "../../utils/no-follow-fs";
+import { observeCommentScopes } from "./comment-scope-observation";
 import {
   parseTaskReopeningArgs,
   reopenImplementedTasks,
   sweptDistillTaskIdsOf,
   type TaskReopening,
 } from "../../core/task-reopening";
-import { reopeningNeedsOf } from "../../core/reopen-scope";
+import { reopeningNeedsOf, type ReopenNeeds } from "../../core/reopen-scope";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
@@ -30,13 +36,18 @@ function outcomeMessage(outcome: TaskReopening): string {
     ? ""
     : ` The engine reopened ${sweptIds.join(", ")} with them: it is the Wave's distill pass ` +
       "and is dispatched again once the other Tasks settle.";
-  const scope = reopeningNeedsOf(outcome.audit) === "tests"
-    ? " for tests only: each attempt owes changed test files, no change to an implementation file and passing tests, " +
-      "and no red-then-green order"
-    : " for re-implementation";
+  const scope = NEEDS_TEXT[reopeningNeedsOf(outcome.audit)];
   return `Wave ${wave}: ${tasks} reopened${scope}.${swept} Run helper orchestration brief --task <id> ` +
     "(with --note for the Finding to fix) to dispatch each, then start a fresh Wave Gate once they settle.\n";
 }
+
+const NEEDS_TEXT: Readonly<Record<ReopenNeeds, string>> = Object.freeze({
+  implementation: " for re-implementation",
+  tests: " for tests only: each attempt owes changed test files, no change to an implementation file and passing tests, " +
+    "and no red-then-green order",
+  comments: " for comments only: each attempt owes implementation files that differ from the reviewed bytes only in their " +
+    "comments, and passing tests, and no red-then-green order",
+});
 
 /** The operation over an injected subagent probe; production uses the evidence ledger. */
 export function createReopenTaskOperation(
@@ -53,7 +64,15 @@ export function createReopenTaskOperation(
     try {
       const outcome = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
-        const decided = reopenImplementedTasks(locked, request.value);
+        const observed = request.value.needs === "comments"
+          ? observeCommentScopes(
+              locked,
+              request.value.taskIds,
+              request.value.runsRoot,
+              resolveBaseDirectory(observeTaskGraphProjectBoundary(statePath).root),
+            )
+          : NO_COMMENT_SCOPE_OBSERVATIONS;
+        const decided = reopenImplementedTasks(locked, request.value, observed);
         if (!decided.ok) throw new Error(decided.error.message);
         return { state: decided.value.kind === "reopened" ? decided.value.graph : locked, value: decided.value };
       });

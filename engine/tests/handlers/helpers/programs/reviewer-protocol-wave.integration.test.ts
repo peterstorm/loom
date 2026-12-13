@@ -48,7 +48,8 @@ import { supersedeAbandonedWaveGateReview } from "../../../../src/core/wave-gate
 import type { RegisteredWaveGateProgram } from "../../../../src/core/wave-gate-program";
 import { observeRestartCarry } from "../../../../src/handlers/helpers/programs/wave-gate-replacement";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "../../../../src/core/wave-frozen-source";
-import { graphFixture, taskFixture, trustedPassEvidence } from "../../../fixtures/task-lifecycle";
+import { graphFixture, i6SatisfiedTaskFixture, protectedGraphFixture, taskFixture, trustedPassEvidence } from "../../../fixtures/task-lifecycle";
+import { i6RunnerManifest } from "../../../fixtures/i6-runner-manifest";
 import { git as gitWithEnvironment, PINNED_COMMIT_DATES } from "../../../fixtures/git-repository";
 import { facadeParentEnvironment, type FacadeParent } from "../../../fixtures/facade-parent";
 import { expectParentIndependentIssuance, withoutEmissionRouteDelta } from "../../../fixtures/emission-route-delta";
@@ -177,18 +178,21 @@ async function contractWave(p: ReturnType<typeof project>): Promise<void> {
 }
 
 /** One implemented Wave 1 Task with satisfied proof over `declaredFiles`. */
+/** `era` "i6" builds the Task as a graph frozen with a Test-File Classification holds it (red-then-green shown). */
 function implementedTask(id: string, declaredFiles: readonly string[], modified: string,
-  trace: Pick<Task, "spec_anchors" | "spec_contributions">, priors: readonly Finding[] = []): Task {
+  trace: Pick<Task, "spec_anchors" | "spec_contributions">, priors: readonly Finding[] = [], era: "pre-i6" | "i6" = "pre-i6"): Task {
+  const input = { id, description: `review fixture ${id}`, agent: "code-implementer-agent", wave: 1,
+    depends_on: [], status: "implemented" as const, file_list: [...declaredFiles], files_modified: [modified],
+    ...trace, test_result: { verdict: "trusted-pass" as const },
+    test_evidence: "fixture checks passed", new_test_observation: parseNewTestEvidence(true, "fixture tests present"),
+    review_generation: 0, review_status: "pending" as const, findings: [...priors],
+    critical_findings: priors.filter(({ severity }) => severity === "critical").map(({ claim }) => claim), advisory_findings: [],
+  };
+  if (era === "i6") return i6SatisfiedTaskFixture(input);
   const proof = evaluateTaskProof({ declaredArtifactExpectation: "changed", newTestsRequired: true, declaredArtifacts: declaredFiles },
     trustedPassEvidence(declaredFiles));
   if (proof.state !== "satisfied") throw new Error("fixture requires actual satisfied proof construction");
-  return taskFixture({ id, description: `review fixture ${id}`, agent: "code-implementer-agent", wave: 1,
-    depends_on: [], status: "implemented", proof, file_list: [...declaredFiles], files_modified: [modified],
-    ...trace, test_result: { verdict: "trusted-pass" },
-    test_evidence: "fixture checks passed", new_test_observation: parseNewTestEvidence(true, "fixture tests present"),
-    review_generation: 0, review_status: "pending", findings: [...priors],
-    critical_findings: priors.filter(({ severity }) => severity === "critical").map(({ claim }) => claim), advisory_findings: [],
-  });
+  return taskFixture({ ...input, proof });
 }
 
 /** `secondTask` adds T2 over `src/y.ts`, contributing to the Requirement T1 completes. */
@@ -1380,22 +1384,23 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
   const fileOfTask = (id: string) => `src/${id.toLowerCase()}.ts`;
   const advisoryOn = (id: string): ReviewerDraftV2 => ({ ...advisory, file: fileOfTask(id), claim: ` advisory on ${id} ` });
 
-  /** A six-Task Wave 1 over one file each, all implemented. */
-  function sixTaskProject() {
+  /** A six-Task Wave 1 over one file each, all implemented; `era` "i6" freezes a Test-File Classification. */
+  function sixTaskProject(era: "pre-i6" | "i6" = "pre-i6") {
     const p = project();
     for (const id of SIX) writeFileSync(join(p.root, fileOfTask(id)), `export const ${id.toLowerCase()} = 1;\n`);
     git(p.root, ["add", "src"]);
     git(p.root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "six"]);
     const tasks = SIX.map((id) => implementedTask(id, [fileOfTask(id)], fileOfTask(id),
-      id === "T1" ? { spec_anchors: ["FR-001", "AS-001"], spec_contributions: [] } : { spec_anchors: [], spec_contributions: ["FR-001"] }));
-    const state: TaskGraph = { ...graphFixture(tasks), spec_file: join(p.root, "spec.md"), plan_file: join(p.root, "plan.md"), spec_trace_version: 2 };
+      id === "T1" ? { spec_anchors: ["FR-001", "AS-001"], spec_contributions: [] } : { spec_anchors: [], spec_contributions: ["FR-001"] }, [], era));
+    const manifested = era === "i6" ? protectedGraphFixture({ ...graphFixture([]), tasks, verification_manifest: i6RunnerManifest(), spec_trace_version: 2 }) : graphFixture(tasks);
+    const state: TaskGraph = { ...manifested, spec_file: join(p.root, "spec.md"), plan_file: join(p.root, "plan.md"), spec_trace_version: 2 };
     writeFileSync(p.statePath, JSON.stringify(value(parseTaskGraph(state))));
     return p;
   }
 
   /** The advisory round behind #213: every roster accepted, T1 and T6 each left one advisory, then abandoned. */
-  async function abandonedAdvisoryRound() {
-    const p = sixTaskProject();
+  async function abandonedAdvisoryRound(era: "pre-i6" | "i6" = "pre-i6") {
+    const p = sixTaskProject(era);
     const { handle, action } = await start(p, "run.first");
     const [specCheck, ...reviewers] = action.requests!;
     expect(reviewers).toHaveLength(SIX.length * BASE_WAVE_REVIEW_AGENTS.length);
@@ -1570,6 +1575,63 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     expect(settled.findings).toEqual([]);
     expect(settled.resolved_findings?.at(-1)?.resolution).toMatchObject({ expected_agents: ["code-reviewer", "comment-analyzer"],
       narrowed_from: BASE_WAVE_REVIEW_AGENTS });
+  }, 180_000);
+
+  it("ADR-0149: a comment fix is reopened for comments only from the real Review Basis, and a stuck full reopening is re-scoped to it", async () => {
+    const p = await abandonedAdvisoryRound("i6");
+    const t5Path = join(p.root, fileOfTask("T5"));
+    const t6Path = join(p.root, fileOfTask("T6"));
+    const helper = (args: readonly string[]) => cliResult(p, args, "", "claude-code");
+    const stateBytes = () => readFileSync(p.statePath, "utf8");
+
+    // reopen-task --needs comments reads T5's Review Basis (run.first) from --runs-root, and names it when absent.
+    const reopenT5 = ["reopen-task", "--wave", "1", "--task", "T5", "--needs", "comments", "--reason", "T5's header comment"];
+    const before = stateBytes();
+    const unnamed = await helper(reopenT5);
+    expect(unnamed.status).not.toBe(0);
+    expect(unnamed.stderr).toContain("--needs comments reads the Review Basis");
+    const wrongRoot = await helper([...reopenT5, "--runs-root", join(p.root, "nowhere")]);
+    expect(wrongRoot.status).not.toBe(0);
+    expect(wrongRoot.stderr).toContain("T5's Review Basis could not be read: basis run run.first");
+    expect(stateBytes()).toBe(before);
+    const reopened = await helper([...reopenT5, "--runs-root", p.runsRoot]);
+    expect(reopened.status, reopened.stderr).toBe(0);
+    const t5 = graph(p).tasks[4]!;
+    expect(t5.review_basis?.run_id).toBe("run.first");
+    expect(t5.reopen_scope).toMatchObject({ needs: "comments", implementationFiles: [{ path: "src/t5.ts", before: { kind: "file" } }], testFiles: [], reopening: 0 });
+    expect(t5.proof?.obligations.map(({ kind }) => kind)).toEqual(["task-completed", "regression-test-pass", "implementation-changes-comment-only"]);
+
+    // T6 was reopened by default; its comment fix is in the worktree. A code edit first is refused by name.
+    const request = value(parseTaskReopeningArgs(["--wave", "1", "--task", "T6", "--reason", "fix the advisory"]));
+    await new StateManager(p.statePath).update((locked) => {
+      const outcome = reopenImplementedTasks(locked, request);
+      if (!outcome.ok || outcome.value.kind !== "reopened") throw new Error(JSON.stringify(outcome));
+      return outcome.value.graph;
+    });
+    const rescope = ["rescope-reopening", "--wave", "1", "--task", "T6", "--needs", "comments", "--runs-root", p.runsRoot,
+      "--reason", "T6:code-reviewer-1: comment fix only"];
+    writeFileSync(t6Path, "export const t6 = 2;\n");
+    const pending = stateBytes();
+    const refused = await helper(rescope);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("comments-only-code-changed");
+    expect(refused.stderr).toContain("src/t6.ts");
+    expect(stateBytes()).toBe(pending);
+
+    writeFileSync(t6Path, "// the T6 constant\nexport const t6 = 1;\n");
+    const done = await helper(rescope);
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.stdout).toContain("is re-scoped to comments only");
+    const t6 = graph(p).tasks[5]!;
+    expect(t6.reopen_scope).toMatchObject({ needs: "comments", implementationFiles: [{ path: "src/t6.ts" }], reopening: 1 });
+    expect(graph(p).reopening_rescope_history).toEqual([{ schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: "T6",
+      reopening: 1, needs: "comments", reason: "T6:code-reviewer-1: comment fix only" }]);
+    const rescoped = stateBytes();
+    const replay = await helper(rescope);
+    expect(replay.status, replay.stderr).toBe(0);
+    expect(replay.stdout).toContain("nothing changed");
+    expect(stateBytes()).toBe(rescoped);
+    expect(readFileSync(t5Path, "utf8")).toBe("export const t5 = 1;\n");
   }, 180_000);
 
   it("--fresh-review carries nothing: every reviewed Task is issued, and the registration is exactly a carry-free start's", async () => {

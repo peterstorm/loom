@@ -7,7 +7,6 @@ import type {
   PendingTaskProof,
   SatisfiedTaskProof,
   TaskProof,
-  TestsOnlyScope,
 } from "./core/proof-obligations";
 import type {
   ImplementationAttemptAuthority,
@@ -17,7 +16,7 @@ import type {
 import type { ImplementationAttemptContext } from "./core/implementation-retry";
 import type { StoredVerificationPolicy } from "./core/verification-policy";
 import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
-import type { RecordedReopenNeeds } from "./core/reopen-scope";
+import type { RecordedReopenNeeds, ReopenScope } from "./core/reopen-scope";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
 import type {
   AcceptedWaveCompletionReceipt,
@@ -563,20 +562,25 @@ interface TaskCommonMetadataBase {
    */
   readonly implementation_attestation?: true;
   /**
-   * A tests-only reopening in force (ADR-0093, `reopen-task --needs tests`):
-   * the Task's frozen Test-File Classification and the position of the
-   * reopening's audit in `task_reopening_history`. Its Proof owes changed test
-   * files, unchanged implementation files and regression, and no I6 order.
-   * Absent is a full re-implementation. Load-locked to its Proof's
-   * obligations, to that audit and to the frozen classification; cleared when
-   * the reopened lineage settles implemented or escalated.
+   * A scoped reopening in force: tests only (ADR-0093, `reopen-task --needs
+   * tests`) or comments only (ADR-0149, `--needs comments`, or a pending
+   * reopening re-scoped by `rescope-reopening`). Either carries the Task's
+   * frozen Test-File Classification and the position of the reopening's audit
+   * in `task_reopening_history`; a comments-only one also carries the Review
+   * Basis fingerprint of each implementation file. A tests-only Proof owes
+   * changed test files, unchanged implementation files and passing tests; a
+   * comments-only Proof owes comment-only implementation changes and passing
+   * tests; neither owes an I6 order. Absent is a full re-implementation.
+   * Load-locked to its Proof's obligations, to that audit (or its re-scope)
+   * and to the frozen classification; cleared when the reopened lineage
+   * settles implemented or escalated.
    */
-  readonly reopen_scope?: TestsOnlyScope;
+  readonly reopen_scope?: ReopenScope;
   /**
    * The declared-artifact snapshot of `file_list` the first attempt after a
    * tests-only reopening registered with: what that lineage's attempts are
-   * measured from. Only beside `reopen_scope`; absent until that attempt
-   * registers, and refused while an attempt is registered without it.
+   * measured from. Only beside a tests-only `reopen_scope`; absent until that
+   * attempt registers, and refused while an attempt is registered without it.
    */
   readonly reopen_baseline?: readonly DeclaredArtifactBaseline[];
   /** Immutable exact receipts; append-only settlement audit in wire order. */
@@ -836,11 +840,30 @@ export type TaskReopeningAudit = Readonly<{
    *  retired; null when no abandoned run was still on the graph (none had
    *  registered, or an earlier reopening already retired it). */
   abandonedRunId: OrchestrationRunId | null;
-  /** What the reopening said the Finding needs (ADR-0093). Recorded only for
-   *  `tests`; absent is the default full re-implementation, so an audit of a
-   *  reopening that named no `--needs` is byte-identical to before. */
+  /** What the reopening said the Finding needs (ADR-0093, ADR-0149).
+   *  Recorded only for `tests` and `comments`; absent is the default full
+   *  re-implementation, so an audit of a reopening that named no `--needs` is
+   *  byte-identical to before. */
   needs?: RecordedReopenNeeds;
 }> & ReopenedTaskIds;
+
+/** Immutable audit of one Task, reopened for a full re-implementation and
+ * still pending its retry, that the operator re-scoped to comments only
+ * (`helper orchestration rescope-reopening`, ADR-0149). It names the
+ * reopening it narrows by its position in `task_reopening_history`, which
+ * stays as it was: the reopening happened, and this audit is what lets the
+ * Task's comments-only `reopen_scope` cite it. */
+export type PendingReopeningRescopeAudit = Readonly<{
+  schemaVersion: 1;
+  kind: "pending-reopening-rescoped";
+  wave: number;
+  taskId: TaskId;
+  /** The `task_reopening_history` position of the full reopening narrowed. */
+  reopening: number;
+  needs: "comments";
+  /** The operator's non-blank reason, at most 512 characters. */
+  reason: string;
+}>;
 
 /** Immutable audit of one Forward Fix, the retired operation that appended
  * `fixTaskId` to the active `wave` to change `sealedPaths`, code a completed
@@ -1649,6 +1672,10 @@ export interface TaskGraph {
    *  for re-implementation (`helper orchestration reopen-task`). Dropped by
    *  re-population. */
   readonly task_reopening_history?: readonly TaskReopeningAudit[];
+  /** Append-only audit of pending full reopenings the operator re-scoped to
+   *  comments only (`helper orchestration rescope-reopening`, ADR-0149).
+   *  Dropped by re-population with the reopenings it narrows. */
+  readonly reopening_rescope_history?: readonly PendingReopeningRescopeAudit[];
   /** Append-only audit of Forward Fix Tasks appended to the active Wave by the
    *  retired add-forward-fix (ADR-0086; read, never written); each audit holds
    *  its judges' dispatch until its fix settles. Dropped by re-population. */

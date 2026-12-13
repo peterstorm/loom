@@ -271,10 +271,10 @@ resume        restart       recover-orphan abandon       submit       correlate
 complete      decide        disposition    remediate     attest
 reopen-task   rescope-task  add-dependency amend-export-binding
 add-task      withdraw-task relocate-phase-artifacts
-refresh-skeletons adopt-red-window-waivers
+refresh-skeletons adopt-red-window-waivers rescope-reopening
 ```
 
-`status`, `brief`, `inspect` are read-only. `restart` is the exhausted-Wave-reviewer path; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138); `adopt-red-window-waivers` gives a pending Task an older engine added inside an Acceptance Contract's red window the waiver `add-task` now stamps (ADR-0146).
+`status`, `brief`, `inspect` are read-only. `restart` is the exhausted-Wave-reviewer path; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138); `adopt-red-window-waivers` gives a pending Task an older engine added inside an Acceptance Contract's red window the waiver `add-task` now stamps (ADR-0146); `rescope-reopening` re-scopes a pending full reopening of a comment fix to comments only, keeping its attempt history (ADR-0149).
 
 ### 5.2 The four actions
 
@@ -462,7 +462,7 @@ preparing → review issuance → awaiting-review-results → awaiting-refutatio
 **6.9.3 Review packet creation and roster derivation.** For every Wave Task except the Distill Task, the engine creates the immutable Review Packet at the Task's current Review Generation and derives the roster — never configured, always derived (`core/wave-review-authority.ts`):
 
 - Base five: `code-reviewer`, `silent-failure-hunter`, `pr-test-analyzer`, `type-design-analyzer`, `comment-analyzer`.
-- Less `pr-test-analyzer` when the Task's review scope (`file_list` ∪ `files_modified`) holds only documents (ADR-0114, `reviewedScopeClassOf`). One file classifier (`reviewedFileClass`, `core/review-change.ts`), shared with the §6.9.1 Change Class, decides it: a test file by the frozen Test-File Classification, then a `.md`/`.mdx`/`.markdown`/`.rst`/`.adoc`/`.txt` document; everything else, config included, is source. Tests-only, source and mixed scopes keep all five. A Review Run installed before the rule keeps the roster it was issued (the `pre-rule-run-issued-with-it` reason).
+- Less `pr-test-analyzer` when the Task's review scope (`file_list` ∪ `files_modified`) holds only documents (ADR-0114, `reviewedScopeClassOf`). One file classifier (`reviewedFileClass`, `core/reviewed-file.ts`), shared with the §6.9.1 Change Class, decides it: a test file by the frozen Test-File Classification, then a `.md`/`.mdx`/`.markdown`/`.rst`/`.adoc`/`.txt` document; everything else, config included, is source. Tests-only, source and mixed scopes keep all five. A Review Run installed before the rule keeps the roster it was issued (the `pre-rule-run-issued-with-it` reason).
 - `architecture-tech-lead` appended last when the Task touches an owned Invariant's family (`owner-map` section, ADR-0047/ADR-0039) **or** writes an Acceptance Contract's types file (`contract-surface` section, ADR-0069): it is issued in addition to the roster (six, or five when the Task's files are all documents), and a Task that has both reasons gets it once. Each reason is also a fixed, digest-bound packet section rendered from the same derivation, so a section and the roster cannot disagree.
 - A re-reviewed Task: the narrowed roster of §6.9.1.
 
@@ -594,7 +594,7 @@ Determinism is scoped to what Loom can observe and own ([Architecture §Honest l
 | Review packets, generations | `core/review-packet.ts` |
 | Reviewer protocol descriptors (v2/v3/v4/v5) | `core/reviewer-contract.ts`, `core/standalone-lineage-contract.ts` |
 | Findings, admission, aggregation | `core/review-output.ts`, `core/findings.ts` |
-| Wave review roster/narrowing/carry | `core/wave-review-authority.ts`, `core/review-narrowing.ts`, `core/review-change.ts`, `core/wave-review-roles.ts`, `core/wave-review-carry.ts`, `core/wave-review-carry-plan.ts`, `core/review-subject.ts`, `core/retired-wave-review-runs.ts` |
+| Wave review roster/narrowing/carry | `core/wave-review-authority.ts`, `core/review-narrowing.ts`, `core/review-change.ts`, `core/reviewed-file.ts`, `core/wave-review-roles.ts`, `core/wave-review-carry.ts`, `core/wave-review-carry-plan.ts`, `core/review-subject.ts`, `core/retired-wave-review-runs.ts` |
 | Wave Gate machine, readiness, status | `core/wave-gate-machine.ts`, `core/wave-gate-checks.ts`, `core/wave-completion-suite-readiness.ts`, `core/wave-gate-preparation.ts`, `core/wave-gate-registration.ts`, `core/loom-status.ts` |
 | Panels (architecture + refutation) | `core/panel-kernel.ts`, `core/panel-contract.ts`, `core/panel-program.ts`, `core/review-panel.ts`, `core/persistent-panel.ts` |
 | Standalone review & lineage | `core/standalone-review.ts`, `core/standalone-review-scope.ts`, `core/standalone-lineage-contract.ts`, `core/standalone-disposition-machine.ts` |

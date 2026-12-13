@@ -208,10 +208,12 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
   --reason "<why: the Finding to fix>"
 
 # 2. Reopen each affected implemented Task of the active Wave. Add
-#    --needs tests when new test rows close the Finding (below).
+#    --needs tests when new test rows close the Finding, or
+#    --needs comments --runs-root <runs-root> when a comment fix does (below).
 bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration reopen-task \
   --wave <N> --task <task-id> [--task <task-id>]... \
-  --reason "<the Finding to fix>" [--needs implementation|tests]
+  --reason "<the Finding to fix>" [--needs implementation|tests|comments] \
+  [--runs-root "<exact-active_wave_gate.runsRoot>"]
 
 # 3. Dispatch each reopened Task from its brief, carrying the Finding.
 bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration brief \
@@ -261,6 +263,40 @@ with other `--needs` while its Tasks still await their attempt is refused
 (`needs-conflict`). The scope lasts through a retry and ends when the lineage
 settles `implemented` or escalates. An escalated tests-only Task becomes a full
 re-implementation, so `remediate` dispatches one.
+
+When the Finding is about a comment in an implementation file (a stale or wrong
+header or doc comment, typically comment-analyzer's), reopen with `--needs
+comments --runs-root <runs-root>` (ADR-0149), naming the runs root of the
+abandoned run. That attempt's Proof is measured from the Task's Review Basis,
+the bytes the reviewers read, which the engine reads from that run. Every
+implementation file may differ from them only in comments, a documentation file
+may change freely, test files may change, and the tests must pass (regression,
+or `test-files-pass` under a regression waiver). It owes no red-then-green
+order and no new test. A non-comment change fails the attempt as
+`implementation-changes-beyond-comments`, naming the files; changing a string
+that holds `--` or `//` is a code change. The engine reads TypeScript,
+JavaScript, Java and Lua comments; any other implementation file must stay
+byte-identical. `--needs comments` refuses what `--needs tests` refuses, a
+Task with no implementation file, a Task with no Review Basis or whose basis run
+cannot be read, and a Task whose implementation files already differ from the
+basis beyond comments. The next Wave Gate narrows the Task's review to
+comment-analyzer and the owners of its prior Findings (ADR-0094).
+
+A Task already reopened in full for a comment fix, and stuck on
+`red-then-green-unproven` because a comment edit shows no red, is re-scoped
+in place, keeping its attempt history and owed retry:
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
+  --wave <N> --task <task-id> --needs comments \
+  --runs-root "<runs-root>" --reason "<the comment Finding>"
+```
+
+It refuses while a Wave Gate run, an implementation reservation, attempt or
+subagent is live, for a Task not pending under a full reopening of the active
+Wave, an escalated one (`remediate` it), and a Task whose files already
+differ from the basis beyond comments. Repeating it changes nothing. Then
+dispatch the retry from its brief (step 3).
 
 ## Reviewer evidence
 

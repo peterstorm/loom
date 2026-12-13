@@ -29,6 +29,7 @@ import {
 } from '../../../core/wave-review-roles';
 import type { RetiredWaveReviewRun, Task, TaskGraph } from '../../../types';
 import { observeReviewedWorkspace } from '../reviewed-workspace';
+import { loadBasisPackets } from '../comment-scope-observation';
 import { runFullTierWaveLint } from '../lint-wave-gate';
 import { preflightWaveGateRuntimeSeams } from '../wave-completion-suite';
 import { failed, type FacadeDriveResult } from './program-result';
@@ -105,26 +106,6 @@ function successorCarryOf(
     workspaces: observeReviewedWorkspace(reviewed),
   });
   return { ...(plan.succession === undefined ? {} : { succession: plan.succession }), notCarried: plan.notCarried };
-}
-
-/**
- * The Review Packets run `runId` issued its Wave reviewers, read from its Run
- * Directory under `runsRoot`, each with the role its request named; or why
- * they could not be read.
- */
-function loadBasisPackets(runsRoot: string, runId: string): DomainResult<readonly BasisPacket[], string> {
-  const opened = openRunDirectory(runsRoot, runId);
-  if (!opened.ok) return { ok: false, error: opened.error.message };
-  const requests = opened.value.readIssuedRequests();
-  if (!requests.ok) return { ok: false, error: requests.error.message };
-  const packets: BasisPacket[] = [];
-  for (const request of requests.value) {
-    if (request.program !== "wave-gate" || request.attempt !== 1 || request.role === "spec-check-invoker") continue;
-    const packet = opened.value.readContext(request.contextDigest);
-    if (!packet.ok) return { ok: false, error: packet.error.message };
-    packets.push(Object.freeze({ role: request.role, packet: packet.value }));
-  }
-  return { ok: true, value: Object.freeze(packets) };
 }
 
 /**

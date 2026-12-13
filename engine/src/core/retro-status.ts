@@ -44,6 +44,7 @@ export function renderWaveDigest(digest: WaveFriction): string {
     ["Wave Gate run", "Wave Gate runs", gateRunCount(digest)],
     ["Task reopening", "Task reopenings", digest.taskReopenings],
     ["tests-only reopening", "tests-only reopenings", digest.testsOnlyReopenings],
+    ["comments-only reopening", "comments-only reopenings", digest.commentsOnlyReopenings],
     ["Wave reopening", "Wave reopenings", digest.waveReopenings],
     ["plan edit", "plan edits", digest.planEdits],
     ["Forward Fix", "Forward Fixes", digest.forwardFixes],

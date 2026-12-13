@@ -85,6 +85,18 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-task \
 
 A file a completed Wave sealed joins only through `--add-sealed-file`. A Task whose attempt deletes a test file the plan retires declares it with `--delete-file` (a Declared Deletion, ADR-0134): once the file is gone, no run owes it. A package manifest and its lockfile belong to one Task: move a member off the Task that holds it first, then add the whole set to the Task that takes it. Then dispatch the Task from its brief. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending Task).
 
+## A reopened comment fix fails red-then-green
+
+A Task reopened in full (`reopen-task` without `--needs`, or `--needs implementation`) for a Finding about a comment settles `retry-required` with `proof:red-then-green-unproven`: a comment edit changes no behaviour, so it shows no red. Do not spend its retry on a cosmetic test, and do not attest. With the user's approval, re-scope its pending reopening to comments only, naming the runs root of the run that reviewed it:
+
+```bash
+bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
+  --wave <N> --task <task-id> --needs comments \
+  --runs-root "<runs root of the reviewing run>" --reason "<the comment Finding>"
+```
+
+The attempt then owes implementation changes that touch only comments since the Task's Review Basis, and passing tests; no red-then-green, no new test. Its attempt history and owed retry are kept. It refuses while a Wave Gate run, reservation, attempt or subagent is live, for an escalated Task (`remediate` it), and when the Task's files already differ from the reviewed bytes beyond comments (revert those changes first). Repeating it changes nothing. Then dispatch the retry from its brief. For a comment Finding on an `implemented` Task, reopen with `--needs comments --runs-root <dir>` from the start. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending full reopening to comments).
+
 ## One Task of the Wave must run after another
 
 With the user's approval, make the order an engine-enforced dependency instead of an operator note:

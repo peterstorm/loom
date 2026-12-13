@@ -53,6 +53,10 @@ const CASES: { readonly [Kind in ProofFailure["kind"]]: Case } = {
     failure: { kind: "implementation-files-changed", artifacts: ["src/order.ts"] },
     label: "proof:implementation-files-changed",
   },
+  "implementation-changes-beyond-comments": {
+    failure: { kind: "implementation-changes-beyond-comments", artifacts: ["lua/review.lua"] },
+    label: "proof:implementation-changes-beyond-comments",
+  },
   "test-files-pass-unproven": {
     failure: { kind: "test-files-pass-unproven", gap: { kind: "test-file-failed", run: { index: 3, command: "run" }, file: "src/order.test.ts", failed: 1 } },
     label: "proof:test-files-pass-unproven:test-file-failed",

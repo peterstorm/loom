@@ -50,7 +50,8 @@ function proofFailureMessage(failure: ProofFailure): string {
       ({ kind, artifact }) => `${kind}:${artifact}`)
     .with({ kind: P.union("untrusted-regression-tests-failed", "untrusted-regression-pass") },
       ({ kind, label }) => `${kind}:${label}`)
-    .with({ kind: "implementation-files-changed" }, ({ kind, artifacts }) => `${kind}:${artifacts.join(",")}`)
+    .with({ kind: P.union("implementation-files-changed", "implementation-changes-beyond-comments") },
+      ({ kind, artifacts }) => `${kind}:${artifacts.join(",")}`)
     .with({ kind: "test-files-pass-unproven" }, ({ kind, gap }) => `${kind}:${describeTestFilesPassGap(gap)}`)
     .with({
       kind: P.union(

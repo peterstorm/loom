@@ -23,28 +23,74 @@
 
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
 import { parseDeclaredArtifactBaseline } from "./artifact-baseline";
-import { nonEmpty, type DomainResult } from "./orchestration-contract";
+import { mapNonEmpty, nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
-import { frozenRedThenGreenEra, type TestsOnlyPassProof, type TestsOnlyScope } from "./proof-obligations";
+import {
+  commentsOnlyScopeRunsTests,
+  frozenRedThenGreenEra,
+  type CommentsOnlyProofScope,
+  type TestsOnlyPassProof,
+  type TestsOnlyScope,
+} from "./proof-obligations";
 import type { DeclaredAsGone } from "./declared-deletions";
+import { fingerprintChangeClass, parseCommentFingerprint, reviewedFileClass, type CommentFingerprint } from "./reviewed-file";
 import { classifyTaskFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
+import type { VerificationPolicy } from "./verification-policy";
 
-/** What `reopen-task --needs` names: the default full re-implementation, or tests only. */
-export const REOPEN_NEEDS = ["implementation", "tests"] as const;
+/** What `reopen-task --needs` names: the default full re-implementation, tests only, or comments only (ADR-0149). */
+export const REOPEN_NEEDS = ["implementation", "tests", "comments"] as const;
 export type ReopenNeeds = (typeof REOPEN_NEEDS)[number];
 
-/** The needs a reopening audit records: only a tests-only one spells its needs out. */
+/** The needs a reopening audit records: only a scoped one spells its needs out. */
 export type RecordedReopenNeeds = Exclude<ReopenNeeds, "implementation">;
 
 /** What a reopening audit says it needed: `implementation` when it records none. */
 export const reopeningNeedsOf = (audit: Readonly<{ needs?: RecordedReopenNeeds }>): ReopenNeeds =>
   audit.needs ?? "implementation";
 
+/** One implementation file of a comments-only scope: its path and the fingerprint its Review Basis froze. */
+export type CommentScopeFile = Readonly<{ path: string; before: CommentFingerprint }>;
+
+/**
+ * A comments-only reopening (ADR-0149): the Task's `file_list` split by the
+ * frozen Test-File Classification, each implementation file with the
+ * fingerprint of the bytes its Review Basis froze (the bytes the Finding was
+ * raised against, and the ones the next Wave Gate narrows against), and the
+ * position of the audit that backs it in `task_reopening_history`. Its Proof
+ * owes implementation changes that touch only comments, and passing tests.
+ */
+export type CommentsOnlyScope = Readonly<{
+  needs: "comments";
+  implementationFiles: NonEmpty<CommentScopeFile>;
+  testFiles: readonly string[];
+  reopening: number;
+}>;
+
+/** The scope a reopening put a Task under: tests only (ADR-0093) or comments only (ADR-0149). */
+export type ReopenScope = TestsOnlyScope | CommentsOnlyScope;
+
+/** Whether `scope` is a comments-only one: the one scope that records its needs. */
+export const isCommentsOnlyScope = (scope: ReopenScope): scope is CommentsOnlyScope => scope.needs === "comments";
+
+/** What a comments-only scope's Proof is derived from: its files' paths and its reopening. */
+export const commentsOnlyProofScope = (scope: CommentsOnlyScope): CommentsOnlyProofScope => Object.freeze({
+  implementationFiles: mapNonEmpty(scope.implementationFiles, ({ path }) => path),
+  testFiles: scope.testFiles,
+  reopening: scope.reopening,
+});
+
+/** The Proof scope a Reopen Scope derives its Proof from, keyed by its kind. */
+export type ReopenProofScope = Readonly<{ testsOnly: TestsOnlyScope }> | Readonly<{ commentsOnly: CommentsOnlyProofScope }>;
+
+/** The Proof scope `scope` derives its Proof from. */
+export const reopenProofScope = (scope: ReopenScope): ReopenProofScope =>
+  isCommentsOnlyScope(scope) ? { commentsOnly: commentsOnlyProofScope(scope) } : { testsOnly: scope };
+
 /** The Task fields this module reads and writes; an absent scope is a full re-implementation. */
 export type ReopenScopeSource = Readonly<{
-  reopen_scope?: TestsOnlyScope;
-  /** Absent until the first attempt after the reopening registers. */
+  reopen_scope?: ReopenScope;
+  /** A tests-only scope's: absent until the first attempt after the reopening registers. */
   reopen_baseline?: readonly DeclaredArtifactBaseline[];
 }>;
 
@@ -83,17 +129,113 @@ export function classifyTestsOnlyScope(
   });
 }
 
+/** Why a Task's `file_list` cannot be split for a comments-only scope (ADR-0149), whatever the shell observes. */
+export type CommentsOnlyPartitionRefusal =
+  /** The TaskGraph froze no Test-File Classification (populated before I6). */
+  | Readonly<{ kind: "classification-unfrozen" }>
+  /** No `file_list` entry is an implementation file under the frozen classification. */
+  | Readonly<{ kind: "no-implementation-files" }>
+  /** The policy waives regression and no test file is left to prove the tests pass. */
+  | Readonly<{ kind: "no-test-files-to-run" }>;
+
+/** A `file_list` split under the frozen Test-File Classification: the files a comments-only scope measures and runs. */
+export type CommentsOnlyPartition = Readonly<{ implementationFiles: NonEmpty<string>; testFiles: readonly string[] }>;
+
+/** Why the observed bytes cannot carry a comments-only scope over a partition (ADR-0149). */
+export type CommentsOnlyClassificationRefusal =
+  /** The shell observed no basis or worktree fingerprint of this implementation file. */
+  | Readonly<{ kind: "file-unobserved"; path: string }>
+  /** These implementation files already differ from the Review Basis beyond their comments. */
+  | Readonly<{ kind: "code-changed"; artifacts: NonEmpty<string> }>;
+
+/** One `file_list` path as the shell observed it: its Review Basis fingerprint and its worktree one now. */
+export type ObservedCommentFile = Readonly<{ before: CommentFingerprint; current: CommentFingerprint }>;
+
+/**
+ * The implementation files of `files` whose `current` fingerprint differs
+ * from the Review Basis beyond their comments, in order: the one judgement a
+ * comments-only reopening and its settlement both make (ADR-0149). It is the
+ * Change Class rule (`fingerprintChangeClass`) applied to files already known
+ * to be implementation files, so a comment change and a documentation change
+ * are within comments, and a file not observed is beyond them.
+ */
+export function changedBeyondComments(
+  files: readonly CommentScopeFile[],
+  current: ReadonlyMap<string, CommentFingerprint>,
+): readonly string[] {
+  return Object.freeze(files.flatMap(({ path, before }) => {
+    const now = current.get(path);
+    return now === undefined || fingerprintChangeClass(path, before, now, []) === "code" ? [path] : [];
+  }));
+}
+
+/**
+ * The split of `fileList` a comments-only scope measures and runs, or why it
+ * has none. The split is the frozen Test-File Classification (deleted test
+ * files dropped, as a tests-only scope drops them); it refuses a list with no
+ * implementation file and a waived regression with no test file to run. It
+ * reads nothing the shell observes, so these refusals come first.
+ */
+export function commentsOnlyPartition(
+  fileList: readonly string[],
+  manifest: FrozenVerificationManifest | undefined,
+  deleted: DeclaredAsGone,
+  policy: VerificationPolicy,
+): DomainResult<CommentsOnlyPartition, CommentsOnlyPartitionRefusal> {
+  const refuse = (error: CommentsOnlyPartitionRefusal) => Object.freeze({ ok: false as const, error: Object.freeze(error) });
+  const era = frozenRedThenGreenEra(manifest);
+  if (era.kind === "not-owed") return refuse({ kind: "classification-unfrozen" });
+  const classification = classifyTaskFiles(fileList, era.testFiles, undefined, deleted);
+  const implementationFiles = nonEmpty(classification.implementationFiles);
+  if (implementationFiles === null) return refuse({ kind: "no-implementation-files" });
+  if (!commentsOnlyScopeRunsTests({ testFiles: classification.testFiles }, policy)) return refuse({ kind: "no-test-files-to-run" });
+  return Object.freeze({ ok: true as const, value: Object.freeze({ implementationFiles, testFiles: classification.testFiles }) });
+}
+
+/**
+ * The comments-only scope over `partition` for the reopening audited at
+ * `reopening`, from the fingerprints the shell observed of each
+ * implementation file in the Review Basis and the worktree, or why it cannot
+ * be one: a file the basis froze no bytes of, or one that already changed
+ * beyond its comments since the basis, which the scope could not tell from
+ * the attempt's own change.
+ */
+export function classifyCommentsOnlyScope(
+  partition: CommentsOnlyPartition,
+  reopening: number,
+  observed: ReadonlyMap<string, ObservedCommentFile>,
+): DomainResult<CommentsOnlyScope, CommentsOnlyClassificationRefusal> {
+  const refuse = (error: CommentsOnlyClassificationRefusal) => Object.freeze({ ok: false as const, error: Object.freeze(error) });
+  const scoped: CommentScopeFile[] = [];
+  for (const path of partition.implementationFiles) {
+    const seen = observed.get(path);
+    if (seen === undefined) return refuse({ kind: "file-unobserved", path });
+    scoped.push(Object.freeze({ path, before: seen.before }));
+  }
+  const [first, ...rest] = scoped;
+  if (first === undefined) throw new Error("invariant: a comments-only partition names an implementation file");
+  const files: NonEmpty<CommentScopeFile> = [first, ...rest];
+  const current = new Map([...observed].map(([path, { current: now }]) => [path, now] as const));
+  const changed = nonEmpty([...changedBeyondComments(files, current)]);
+  if (changed !== null) return refuse({ kind: "code-changed", artifacts: changed });
+  return Object.freeze({
+    ok: true as const,
+    value: Object.freeze({ needs: "comments" as const, implementationFiles: files, testFiles: partition.testFiles, reopening }),
+  });
+}
+
 /**
  * The Task with its reopen baseline captured from the first attempt after the
  * reopening: `proofBaseline` is that registration's declared-artifact snapshot
- * of `file_list`. A captured baseline is kept on every later attempt, and a
- * Task with no tests-only scope is returned as it is.
+ * of `file_list`. A captured baseline is kept on every later attempt. A Task
+ * with no tests-only scope is returned as it is: a comments-only scope is
+ * measured from the Review Basis fingerprints it already carries.
  */
 export function withCapturedReopenBaseline<T extends ReopenScopeSource>(
   task: T,
   proofBaseline: readonly DeclaredArtifactBaseline[],
 ): T {
-  if (task.reopen_scope === undefined || task.reopen_baseline !== undefined) return task;
+  if (task.reopen_scope === undefined || isCommentsOnlyScope(task.reopen_scope) || task.reopen_baseline !== undefined) return task;
   return { ...task, reopen_baseline: Object.freeze(proofBaseline.map((entry) => Object.freeze({ ...entry }))) };
 }
 
@@ -108,7 +250,7 @@ export type ReopenBaselineRefusal = Readonly<{ kind: "reopen-baseline-uncaptured
 export function attemptReopenBaseline(
   task: ReopenScopeSource,
 ): DomainResult<readonly DeclaredArtifactBaseline[] | null, ReopenBaselineRefusal> {
-  if (task.reopen_scope === undefined) return Object.freeze({ ok: true as const, value: null });
+  if (task.reopen_scope === undefined || isCommentsOnlyScope(task.reopen_scope)) return Object.freeze({ ok: true as const, value: null });
   return task.reopen_baseline === undefined
     ? Object.freeze({
         ok: false as const,
@@ -170,6 +312,111 @@ export function testsOnlyDispatchAppendix(scope: TestsOnlyScope, passProof: Test
     "Implementation files (off limits):",
     bullets(scope.implementationFiles, "None."),
   ].join("\n");
+}
+
+/** How the dispatch names one implementation file of a comments-only scope: what may change in it. */
+function commentScopeFileLine({ path, before }: CommentScopeFile): string {
+  if (reviewedFileClass(path, []) === "doc") return `- \`${path}\` (documentation: its text may change)`;
+  return before.kind === "file" && before.stripped !== null
+    ? `- \`${path}\` (comments only)`
+    : `- \`${path}\` (no comment reading for this file: leave it byte-identical)`;
+}
+
+/**
+ * What a comments-only attempt is told with its dispatch (ADR-0149): the
+ * spawn gate binds it, status prints it in the dispatch it owes, and the
+ * brief renders it. `passProof` is `testsOnlyPassProof` of the Task's policy.
+ */
+export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof: TestsOnlyPassProof): string {
+  return [
+    "## Comments-only reopening (BINDING, ADR-0149)",
+    "This Task was reopened for comments only: the Finding it fixes is the text of a comment or a document in your implementation files, " +
+      "not their behaviour. Fix that text, and change nothing else in your implementation files.",
+    "Settlement proves, against the bytes the Wave Gate reviewed (the Task's Review Basis):",
+    "1. every implementation file differs from them only in its comments, and a documentation file only in its text. Any other change " +
+      "(code, a string, layout inside a string, or anything in a file whose comments the engine does not read) fails the attempt as " +
+      "`implementation-changes-beyond-comments`, naming the files. A change you fully revert leaves no difference;",
+    `2. ${testsOnlyPassLine(passProof)}`,
+    "No red-then-green order and no new test is owed: a comment edit changes no behaviour, so edit the comment directly, with no red run first, " +
+      "and do not write a test that asserts comment text. A failure kind an attempt before this scope recorded (such as " +
+      "`red-then-green-unproven`) is not this attempt's to satisfy: only the two proofs above settle it, and no baseline restore is owed. " +
+      "Your test files may change. If the Finding cannot be closed by editing comments, " +
+      "stop and say so in your report: the orchestrator reopens the Task for a full re-implementation.",
+    "",
+    "Implementation files (comments only):",
+    ...scope.implementationFiles.map(commentScopeFileLine),
+    "",
+    "Test files (yours to change):",
+    bullets(scope.testFiles, "None."),
+  ].join("\n");
+}
+
+/** The dispatch appendix of a reopen scope: tests-only (ADR-0093) or comments-only (ADR-0149). */
+export function reopenScopeDispatchAppendix(scope: ReopenScope, passProof: TestsOnlyPassProof): string {
+  return isCommentsOnlyScope(scope) ? commentsOnlyDispatchAppendix(scope, passProof) : testsOnlyDispatchAppendix(scope, passProof);
+}
+
+/**
+ * Parse a stored `reopen_scope` against the Task's `file_list` and Declared
+ * Deletions: a comments-only scope when it records `needs`, else a tests-only
+ * one.
+ */
+export function parseReopenScope(
+  raw: unknown,
+  fileList: readonly string[],
+  deleted: readonly string[],
+  path = "reopen_scope",
+): ParseResult<ReopenScope> {
+  return isRecord(raw) && raw.needs !== undefined
+    ? parseCommentsOnlyScope(raw, fileList, deleted, path)
+    : parseTestsOnlyScope(raw, fileList, deleted, path);
+}
+
+/**
+ * Parse a stored comments-only `reopen_scope`: `needs: "comments"`, its
+ * implementation files (each with a parsed Review Basis fingerprint) and test
+ * files partitioning `file_list` less its deleted test files, in its order,
+ * at least one implementation file, and a `task_reopening_history` position.
+ * Whether that position backs a comments-only scope of this Task, and whether
+ * the lists are the frozen classification's, is the TaskGraph's to prove.
+ */
+export function parseCommentsOnlyScope(
+  raw: unknown,
+  fileList: readonly string[],
+  deleted: readonly string[],
+  path = "reopen_scope",
+): ParseResult<CommentsOnlyScope> {
+  if (!isRecord(raw)) return fail([`${path} must be an object`]);
+  const surplus = Object.keys(raw).filter((key) => !["needs", "implementationFiles", "testFiles", "reopening"].includes(key));
+  if (surplus.length > 0) return fail([`${path} contains unexpected field(s): ${surplus.sort().join(", ")}`]);
+  if (raw.needs !== "comments") return fail([`${path}.needs must be "comments" when present`]);
+  const tests = stringList(raw.testFiles);
+  if (tests === null) return fail([`${path}.testFiles must be an array of strings`]);
+  if (!Array.isArray(raw.implementationFiles)) return fail([`${path}.implementationFiles must be an array`]);
+  const errors: string[] = [];
+  const files: CommentScopeFile[] = [];
+  raw.implementationFiles.forEach((entry: unknown, index) => {
+    const at = `${path}.implementationFiles[${index}]`;
+    if (!isRecord(entry) || typeof entry.path !== "string" || entry.path.length === 0 ||
+        Object.keys(entry).some((key) => key !== "path" && key !== "before")) {
+      errors.push(`${at} must be exactly {path, before}`);
+      return;
+    }
+    const before = parseCommentFingerprint(entry.before, `${at}.before`);
+    if (!before.ok) errors.push(...before.errors);
+    else files.push(Object.freeze({ path: entry.path, before: before.value }));
+  });
+  if (errors.length > 0) return fail(errors);
+  const implementationFiles = nonEmpty(files);
+  if (implementationFiles === null) return fail([`${path}.implementationFiles must name at least one implementation file`]);
+  if (!partitionsFileList(tests, files.map(({ path: file }) => file), fileList, deleted)) {
+    return fail([`${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files, in its order`]);
+  }
+  const reopening = raw.reopening;
+  if (typeof reopening !== "number" || !Number.isSafeInteger(reopening) || reopening < 0) {
+    return fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
+  }
+  return ok(Object.freeze({ needs: "comments" as const, implementationFiles, testFiles: tests, reopening }));
 }
 
 /**

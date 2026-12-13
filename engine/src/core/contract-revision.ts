@@ -49,7 +49,7 @@ import { installSkeletonRecords } from "./skeleton/records";
 import { renderSkeletonRevisionLines } from "./skeleton/status";
 import type { SkeletonRecord } from "./skeleton/types";
 import {
-  NO_TESTS_ONLY_SCOPES,
+  NO_REOPEN_SCOPES,
   reopenableWave,
   returnedTaskIds,
   returnWaveTasksToRevalidation,
@@ -271,7 +271,7 @@ export function reviseAcceptanceContract(
   const revalidated = returnWaveTasksToRevalidation(
     reopenable.value,
     claimants.filter((task) => task.wave === wave && task.status === "implemented").map(({ id }) => id),
-    NO_TESTS_ONLY_SCOPES,
+    NO_REOPEN_SCOPES,
   );
   const revision: ContractRevision = freeze({
     revision: contract.revisions.length + 1,

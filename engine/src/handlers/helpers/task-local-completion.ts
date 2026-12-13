@@ -19,7 +19,8 @@ import {
 import type { ImplementationAttemptAuthority } from "../../core/implementation-completion";
 import { environmentFault } from "../../core/attempt-fault";
 import type { DeclaredArtifactBaseline } from "../../core/artifact-baseline";
-import { attemptReopenBaseline } from "../../core/reopen-scope";
+import { attemptReopenBaseline, isCommentsOnlyScope } from "../../core/reopen-scope";
+import { readCommentFingerprint } from "./comment-scope-observation";
 import { sha256Bytes } from "../../core/digest";
 import { parseGitSha } from "../../core/git-sha";
 import { isEngineOwnedRuntimePath } from "../../core/engine-runtime-paths";
@@ -103,7 +104,8 @@ function requireTaskBaselines(task: Task): DomainResult<RequiredTaskBaselines, M
 }
 
 /** The no-follow read of one repository leaf under the resolved root: the seam
- *  the engine-skeleton observation reads every recorded path through. */
+ *  the engine-skeleton observation reads every recorded path through, and a
+ *  comments-only scope's implementation files are fingerprinted through (ADR-0149). */
 export type RepositoryLeafReader = (realRoot: string, path: string) => DomainResult<RepositoryLeaf, string>;
 
 export type TaskLocalCompletionPorts = Readonly<{
@@ -219,12 +221,25 @@ function observeAvailableTaskScope(
             current: captureDeclaredArtifactBaseline(args.repositoryRoot, baselines.reopen.map(({ artifact }) => artifact)),
           },
         };
+    // A comments-only Task's implementation files, fingerprinted now beside
+    // the Review Basis fingerprints its scope carries (ADR-0149).
+    const scope = args.task.reopen_scope;
+    const commentScope = scope === undefined || !isCommentsOnlyScope(scope)
+      ? {}
+      : {
+          commentScope: {
+            files: scope.implementationFiles,
+            current: Object.fromEntries(scope.implementationFiles.map(({ path }) =>
+              [path, readCommentFingerprint(args.repositoryRoot, path, ports.readSkeletonLeaf)])),
+          },
+        };
     observed = buildTaskLocalByteObservation({
       attemptBaseline: baselines.attempt,
       currentAttemptScope,
       proofBaseline: baselines.proof,
       currentProofScope,
       ...reopenScope,
+      ...commentScope,
       parserModifiedPaths,
       priorAttributedPaths,
       repositoryChangedPaths,

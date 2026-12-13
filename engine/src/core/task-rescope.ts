@@ -40,7 +40,7 @@ import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, testFileTaskFiles, type TestsOnlyScope } from "./proof-obligations";
 import { parseReviewPath } from "./review-packet";
-import { classifyTestsOnlyScope } from "./reopen-scope";
+import { classifyTestsOnlyScope, isCommentsOnlyScope } from "./reopen-scope";
 import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
@@ -80,6 +80,8 @@ export type TaskRescopeRefusal = Readonly<{
     | "tests-only-attempted"
     /** The new file list leaves a tests-only Task no test file to change (ADR-0093). */
     | "tests-only-no-test-files"
+    /** A comments-only Task's scope is the Review Basis's reviewed files (ADR-0149); a re-scope would leave files it never reviewed. */
+    | "comments-only-rescoped"
     | "path-not-addable"
     | "path-not-removable"
     /** A `--delete-file` path the resulting file list does not hold (ADR-0134). */
@@ -342,6 +344,9 @@ function rescopedReopenScope(
   files: Readonly<{ fileList: readonly string[]; deleted: readonly string[] }>,
 ): DomainResult<TestsOnlyScope | undefined, TaskRescopeRefusal> {
   if (task.reopen_scope === undefined) return freeze({ ok: true as const, value: undefined });
+  if (isCommentsOnlyScope(task.reopen_scope)) {
+    return refuse("comments-only-rescoped", `${task.id} is reopened for comments only; a re-scope cannot keep its Review Basis`);
+  }
   const deletions = declaredAsGone({ deleted_files: files.deleted });
   const scope = classifyTestsOnlyScope(files.fileList, graph.verification_manifest, task.reopen_scope.reopening, deletions);
   return scope.ok
@@ -386,6 +391,10 @@ export function rescopeTask(
   }
   if (isDistillTask(task)) return refuse("distill-task", `${task.id} is a Distill Task; the engine derives its scope`);
   if (task.implementation_attestation === true) return refuse("attested", `${task.id} is armed for attestation; a re-scoped Task needs a fresh implementation, not an attestation`);
+  if (task.reopen_scope !== undefined && isCommentsOnlyScope(task.reopen_scope)) {
+    return refuse("comments-only-rescoped", `${task.id} is reopened for comments only, measured from the files its Review Basis ` +
+      "reviewed; a re-scope would add files that basis never froze, so let the lineage settle (or reopen it fully) first");
+  }
   if (task.reopen_baseline !== undefined) {
     return refuse("tests-only-attempted", `${task.id} is reopened for tests only and an attempt already measures from its reopen ` +
       "baseline; a re-scope would move what that baseline covers, so let the lineage settle first");

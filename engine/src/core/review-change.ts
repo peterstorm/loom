@@ -25,22 +25,21 @@ import {
   type WaveReviewRole,
   type WaveReviewRoster,
 } from "./agent-catalog-projections";
-import { commentStrippedSource } from "./comment-lexer";
 import { NARROWING_CHANGE_CLASSES, type NarrowingChangeClass } from "./findings-shape";
 import { canonicalStructuralEquals, isNonEmpty, type NonEmpty } from "./orchestration-contract";
-import { isTestFileBySuffixes } from "./test-file-classification";
+import {
+  commentFingerprint,
+  fingerprintChangeClass,
+  reviewedFileClass,
+  type FileChangeClass,
+  type ReviewFileContent,
+} from "./reviewed-file";
 
 /** The kinds of change one reviewed file can show, in report order. */
-export const CHANGE_CLASSES = Object.freeze([...NARROWING_CHANGE_CLASSES, "code"] as const);
+export const CHANGE_CLASSES = Object.freeze([...NARROWING_CHANGE_CLASSES, "code"] as const satisfies readonly FileChangeClass[]);
 
 /** One kind of change: comment-only, doc-only, test-only or code. */
 export type ChangeClass = NarrowingChangeClass | "code";
-
-/** A reviewed file's content as the view holds it. */
-export type ReviewFileContent =
-  | Readonly<{ kind: "absent" }>
-  | Readonly<{ kind: "text"; text: string }>
-  | Readonly<{ kind: "binary"; base64: string }>;
 
 /** One reviewed file. */
 export type ReviewedFile = Readonly<{ path: string; content: ReviewFileContent }>;
@@ -81,34 +80,6 @@ export type ReviewChange =
   | Readonly<{ kind: "context-changed" }>
   | Readonly<{ kind: "changed"; classes: NonEmpty<ChangeClass> }>;
 
-/** Documentation files: a change to one is a doc change, and only they may carry a documentation-only waiver. */
-export const DOC_SUFFIXES: readonly string[] = Object.freeze([".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"]);
-
-/**
- * Sources whose comments `commentStrippedSource` (core/comment-lexer.ts) reads: C-family comment
- * syntax with JavaScript's strings, templates and regular expressions, or
- * Java's strings. JSX and TSX are not here: `//` in JSX text is text.
- */
-const COMMENT_LEXED_SUFFIXES = Object.freeze([".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".java"]);
-
-const endsWithAny = (path: string, suffixes: readonly string[]): boolean => {
-  const lower = path.toLowerCase();
-  return suffixes.some((suffix) => lower.endsWith(suffix));
-};
-
-/**
- * What one reviewed file is: a test file by the frozen Test-File
- * Classification, else a documentation file by suffix, else source. Config,
- * build files, binaries and anything unrecognised are source.
- */
-export type ReviewedFileClass = "test" | "doc" | "source";
-
-/** The class of the reviewed file at `path` (see `ReviewedFileClass`): the one file classifier. */
-export function reviewedFileClass(path: string, testFileSuffixes: readonly string[]): ReviewedFileClass {
-  if (isTestFileBySuffixes(path, testFileSuffixes)) return "test";
-  return endsWithAny(path, DOC_SUFFIXES) ? "doc" : "source";
-}
-
 /**
  * What a Task's whole reviewed scope holds (ADR-0114): only documents, or
  * behaviour (some source or test file). An empty scope proves nothing and
@@ -127,19 +98,14 @@ export function reviewedScopeClass({ paths, testFileSuffixes }: ReviewedScope): 
     : "behaviour";
 }
 
-/** The class of one file's change, or null when its content is unchanged. */
+/** The class of one file's change, or null when its content is unchanged: the fingerprint rule over bytes. */
 function fileChangeClass(
   path: string,
   before: ReviewFileContent,
   after: ReviewFileContent,
   testFileSuffixes: readonly string[],
 ): ChangeClass | null {
-  if (canonicalStructuralEquals(before, after)) return null;
-  const fileClass = reviewedFileClass(path, testFileSuffixes);
-  if (fileClass !== "source") return fileClass;
-  if (before.kind !== "text" || after.kind !== "text" || !endsWithAny(path, COMMENT_LEXED_SUFFIXES)) return "code";
-  const stripped = commentStrippedSource(before.text);
-  return stripped !== null && stripped === commentStrippedSource(after.text) ? "comment" : "code";
+  return fingerprintChangeClass(path, commentFingerprint(path, before), commentFingerprint(path, after), testFileSuffixes);
 }
 
 const sameContext = (before: ReviewContextFacts, after: ReviewContextFacts): boolean =>

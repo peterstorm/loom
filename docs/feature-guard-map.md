@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 721 src files / ~195.7k lines TS; `engine/tests/` holds 1119 TS files / ~306.2k lines (fixtures and helpers included), of which 968 test files are executed (944 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 726 src files / ~197.3k lines TS; `engine/tests/` holds 1122 TS files / ~307.6k lines (fixtures and helpers included), of which 970 test files are executed (946 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 176 docs incl. **147 ADRs** (index test-enforced) | — |
+| `docs/` | 177 docs incl. **148 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -640,8 +640,8 @@ security-hunter). Key mechanics:
   **Residual:** a change made and undone while the runner runs is invisible to
   before/after snapshots. The Bash guard (§4.4) and the sole-invocation minting rule
   narrow it.
-- **Reopen scope (ADR-0093, #234, loom#213 Cause 3).** `reopen-task --needs
-  implementation|tests` (default `implementation`) records what the Finding needs before the
+- **Reopen scope (ADR-0093, #234, loom#213 Cause 3; ADR-0149).** `reopen-task --needs
+  implementation|tests|comments` (default `implementation`) records what the Finding needs before the
   re-dispatch. Under `tests`, each named Task carries a protected `reopen_scope`
   (`core/reopen-scope.ts`: the `TestsOnlyScope` — the frozen Test-File Classification's test
   and implementation lists plus the reopening's audit position) and its Proof is derived
@@ -656,6 +656,18 @@ security-hunter). Key mechanics:
   terminally: `implemented` keeps the satisfied Proof as the record, escalation drops it and
   re-derives the default pending Proof, any return to revalidation drops it. A graph that
   never names `--needs` is unchanged byte for byte.
+  Under `comments` (ADR-0149, `--runs-root` required) the scope is a `CommentsOnlyScope`: each
+  implementation file with its comment fingerprint in the Task's Review Basis, read from the
+  basis run and proven to be the basis, and the test files. The Proof is `task-completed`,
+  regression (or `test-files-pass` under a waiver) and `implementation-changes-comment-only`:
+  settlement fingerprints each implementation file and fails one whose change since the basis
+  is code (`implementation-changes-beyond-comments`), by the same classifier the re-review's
+  roster narrowing uses, so the Proof and the re-review judge the same bytes. No I6 is owed,
+  so the red-then-green guard admits the write. A reopening over files already changed beyond
+  comments is refused (`comments-only-code-changed`). `rescope-reopening` re-scopes a
+  pending full reopening to comments under the quiescence protocol, keeping attempt history,
+  and is audited in `reopening_rescope_history`, which the State File checks against the
+  reopening it cites.
 
 ### 4.7 Review authority
 
@@ -840,7 +852,7 @@ longer fits the derived roster widens to the whole roster — loudly, never sile
 Task (above) is never narrowed.
 
 A first review follows the same file classes (ADR-0114, loom#285): `reviewedFileClass`
-(`core/review-change.ts`) is the one classifier the Change Class and the derived roster both
+(`core/reviewed-file.ts`) is the one classifier the Change Class and the derived roster both
 ask — a test file by the frozen Test-File Classification, then a document by suffix, else
 source (config included). `reviewedScopeClassOf` and `reviewChangeOf`
 (`core/wave-review-authority.ts`) are its only graph-bound callers, so both read the same frozen
@@ -1186,9 +1198,10 @@ per-mechanism *why it works* and *what remains*.
 | 39 | Advisory decisions die with the gate run | Advisory dispositions recorded on the TaskGraph, anchored to reviewed bytes (ADR-0090, #224) | Abandon loses nothing; a decided advisory is reissued only when its bytes change | — |
 | 40 | A fresh start re-reviews every accepted Task | Succession carry by a Subject Digest sealed into the acceptance (ADR-0091, #225) | Carries only when the whole review subject is unchanged; `--fresh-review` opts out | Pre-digest acceptances reviewed in full once |
 | 41 | A test-row fix pays for a full re-implementation | Reopen scope: `reopen-task --needs tests` derives a tests-only Proof (ADR-0093, #234) | Implementation files unchanged is proven, not instructed; no cosmetic write can satisfy it | A graph that never names `--needs` is byte-identical |
-| 42 | A one-line comment fix re-issues five reviewers | Roster narrowing against the Review Basis (ADR-0094, #233) | Comment/doc/test classes issued only the roles they need; selection frozen into the registration | Unreadable or missing basis ⇒ full roster; JSX/TSX and non-C-family comments count as code |
+| 42 | A one-line comment fix re-issues five reviewers | Roster narrowing against the Review Basis (ADR-0094, #233) | Comment/doc/test classes issued only the roles they need; selection frozen into the registration | Unreadable or missing basis ⇒ full roster; JSX/TSX and comments outside the C family and Lua count as code |
 | 43 | A document-only Task is issued `pr-test-analyzer` on its first review | The derived roster follows the review scope's file classes (ADR-0114, #285) | One classifier shared with the Change Class; only `pr-test-analyzer` drops, and only for an all-document scope | Config and unrecognised files count as source; pre-rule acceptances of documents Tasks are re-reviewed once (Subject Digest drift) |
 | 44 | Agent stages a red or green over bytes it puts back (loom#323) | Run Scope on every engine run: live attempts' scope bytes snapshotted before and after the runner (ADR-0127) | An attesting attempt counts only runs over its attempt baseline; an I6 red counts only over pre-implementation bytes | A change made and undone while the runner runs; agent-command graphs record no Run Scope |
+| 45 | A comment fix cannot satisfy I6, and a tests-only reopening forbids it | Reopen scope `comments`, measured from the Review Basis; `rescope-reopening` recovers a stuck full reopening (ADR-0149) | Comment-only change proven per file by the ADR-0094 classifier; a code change fails by name; attempt history kept | No Review Basis or unreadable basis run ⇒ refused; files no lexer reads must stay byte-identical |
 
 ---
 
@@ -1231,8 +1244,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **968 executed test files / ~306.2k lines** — 944 under `engine/tests/` (1119 TS files there
-  including fixtures and helpers; core 392 test files, handlers 214, pi 58,
+- **970 executed test files / ~307.6k lines** — 946 under `engine/tests/` (1122 TS files there
+  including fixtures and helpers; core 393 test files, handlers 215, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1241,7 +1254,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (147 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (148 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

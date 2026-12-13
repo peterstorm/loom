@@ -25,9 +25,9 @@ import {
   type ReviewChangeSide,
   type ReviewContextFacts,
   type ReviewedFile,
-  type ReviewFileContent,
   type SectionFact,
 } from "./review-change";
+import { reviewFileContentOfBytes, type ReviewFileContent } from "./reviewed-file";
 import { basisAuthorityOf, reviewBasisOf } from "./review-narrowing";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION, type WaveFrozenSource } from "./wave-frozen-source";
@@ -192,15 +192,8 @@ const full = (task: Task, roster: WaveReviewRoster, reason: FullRosterReason): T
   Object.freeze({ taskId: task.id, kind: "full", roster, reason: Object.freeze(reason) });
 
 /** A file's content as the view holds it, from observed bytes. */
-function observedContent(contentBase64: string | null): ReviewFileContent {
-  if (contentBase64 === null) return Object.freeze({ kind: "absent" });
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(contentBase64, "base64"));
-    return Object.freeze({ kind: "text", text });
-  } catch {
-    return Object.freeze({ kind: "binary", base64: contentBase64 });
-  }
-}
+const observedContent = (contentBase64: string | null): ReviewFileContent =>
+  reviewFileContentOfBytes(contentBase64 === null ? null : Buffer.from(contentBase64, "base64"));
 
 /** A frozen-source file as the view holds it. */
 function frozenFile(file: WaveFrozenSource["files"][number]): ReviewedFile {
@@ -284,6 +277,24 @@ function basisMismatch(task: Task, basis: CurrentAcceptedReviewAuthority, view: 
   return canonicalStructuralEquals(view.frozenSource.files.map(({ path }) => path), basis.scope)
     ? null
     : "the basis frozen source is not the accepted scope";
+}
+
+/**
+ * The bytes `task`'s Review Basis froze, file by file, once the read `view` is
+ * proven to be that basis (the same proof a narrowing makes): the bytes a
+ * comments-only reopening measures its implementation files from (ADR-0149).
+ * Why the basis was not read, or is not this one, otherwise.
+ */
+export function basisFrozenFiles(
+  task: Task,
+  basis: CurrentAcceptedReviewAuthority,
+  view: BasisObservation,
+): DomainResult<readonly ReviewedFile[], string> {
+  if (!view.ok) return view;
+  const mismatch = basisMismatch(task, basis, view.value);
+  return mismatch === null
+    ? { ok: true, value: Object.freeze(view.value.frozenSource.files.map(frozenFile)) }
+    : { ok: false, error: `basis run ${basis.run_id}: ${mismatch}` };
 }
 
 /** The roster a consulted Task is issued from its read basis, and why. */

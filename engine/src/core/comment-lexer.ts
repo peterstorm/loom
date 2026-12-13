@@ -1,8 +1,11 @@
 /**
- * The comment lexer behind a comment-only Change Class (ADR-0094):
- * `commentStrippedSource` removes C-family comments from a TypeScript,
- * JavaScript or Java source and normalises the whitespace between tokens, so
- * two sources that differ only in comments and layout strip to the same text.
+ * The comment lexers behind a comment-only Change Class (ADR-0094) and a
+ * comments-only reopening (ADR-0149): `commentStrippedSource` removes C-family
+ * comments from a TypeScript, JavaScript or Java source,
+ * `luaCommentStrippedSource` removes Lua comments, and each normalises the
+ * whitespace between tokens, so two sources that differ only in comments and
+ * layout strip to the same text. `commentStrippedSourceOf` picks the lexer by
+ * the file's path, and is the one entry point a caller classifies a file by.
  *
  * Conservative: wherever it cannot read a source with certainty it returns no
  * stripped form, and the caller counts the file as code.
@@ -48,6 +51,12 @@ type Lexer = {
   /** Inside a template literal's text, or in code. */
   mode: "code" | "template";
 };
+
+/** A lexer at the start of `source`, in code. */
+const newLexer = (source: string): Lexer => ({
+  source, index: 0, out: "", pendingSpace: false, pendingBreak: false, previous: "", previousWord: "",
+  divisionOnLine: false, substitutions: [], mode: "code",
+});
 
 /** The separator the pending whitespace emits before the next token. */
 function pendingSeparator(lexer: Lexer): string {
@@ -210,10 +219,7 @@ function tokenStep(lexer: Lexer, char: string): boolean {
  */
 export function commentStrippedSource(source: string): string | null {
   if (UNREAD_LINE_TERMINATOR.test(source)) return null;
-  const lexer: Lexer = {
-    source, index: 0, out: "", pendingSpace: false, pendingBreak: false, previous: "", previousWord: "",
-    divisionOnLine: false, substitutions: [], mode: "code",
-  };
+  const lexer = newLexer(source);
   while (lexer.index < source.length) {
     const char = source[lexer.index] as string;
     const next = source[lexer.index + 1] ?? "";
@@ -274,4 +280,125 @@ function regexEnd(source: string, start: number): number | null {
     }
   }
   return null;
+}
+
+/**
+ * The level of the Lua long bracket opening at `start` (`[`, then that many
+ * `=`, then `[`), or null when none opens there.
+ */
+function longBracketLevel(source: string, start: number): number | null {
+  if (source[start] !== "[") return null;
+  let index = start + 1;
+  while (source[index] === "=") index += 1;
+  return source[index] === "[" ? index - start - 1 : null;
+}
+
+/** The index after the long bracket of `level` opened at `start`, or null when it never closes. */
+function longBracketEnd(source: string, start: number, level: number): number | null {
+  const close = `]${"=".repeat(level)}]`;
+  const end = source.indexOf(close, start + level + 2);
+  return end < 0 ? null : end + close.length;
+}
+
+/** One Lua comment or blank, consumed: "next", "refuse" when it cannot be read, "token" when code starts here. */
+function luaTriviaStep(lexer: Lexer, char: string, next: string): "next" | "refuse" | "token" {
+  const { source, index } = lexer;
+  if (char === "\n") {
+    lexer.pendingBreak = true;
+    lexer.index += 1;
+    return "next";
+  }
+  if (char === " " || char === "\t" || char === "\f" || char === "\v" || char === "\r") {
+    lexer.pendingSpace = true;
+    lexer.index += 1;
+    return "next";
+  }
+  if (char !== "-" || next !== "-") return "token";
+  const level = longBracketLevel(source, index + 2);
+  if (level === null) {
+    const end = source.indexOf("\n", index);
+    lexer.index = end < 0 ? source.length : end;
+    return "next";
+  }
+  const end = longBracketEnd(source, index + 2, level);
+  if (end === null) return "refuse";
+  const spansLine = source.slice(index, end).includes("\n");
+  lexer.pendingBreak ||= spansLine;
+  lexer.pendingSpace ||= !spansLine;
+  lexer.index = end;
+  return "next";
+}
+
+/** One Lua code token: a short or long string, or one character; false when it cannot be read. */
+function luaTokenStep(lexer: Lexer, char: string): boolean {
+  const { source, index } = lexer;
+  if (char === "'" || char === "\"") {
+    // A backslash escapes the next character, as `quotedEnd` reads it. The
+    // `\z` escape, which skips a following line break, ends the read there.
+    const end = quotedEnd(source, index, char);
+    if (end !== null) emitCode(lexer, source.slice(index, end));
+    return end !== null;
+  }
+  if (char === "[") {
+    const level = longBracketLevel(source, index);
+    if (level !== null) {
+      const end = longBracketEnd(source, index, level);
+      if (end !== null) emitCode(lexer, source.slice(index, end));
+      return end !== null;
+    }
+    // `[=` that opens no long bracket is not Lua.
+    if (source[index + 1] === "=") return false;
+  }
+  // A backslash outside a string is not Lua either.
+  if (char === "\\") return false;
+  emitCode(lexer, char);
+  return true;
+}
+
+/**
+ * A Lua `source` with its comments removed and the whitespace between code
+ * tokens normalised as `commentStrippedSource` normalises it, or null when it
+ * cannot be read with certainty.
+ *
+ * A `--` outside a string opens a comment: a long comment when a long bracket
+ * (`[[`, `[==[`) follows, closed by the bracket of the same level, else a line
+ * comment. Short strings (with their escapes) and long strings are kept
+ * verbatim, so a `--` inside one is string text. A removed long comment leaves
+ * a line break if it spanned one, otherwise a space.
+ *
+ * Null for a source holding a lone carriage return, U+2028 or U+2029; an
+ * unterminated short string, long string or long comment; a short string
+ * holding a line break (the `\z` escape included); `[=` that opens no long
+ * bracket; and a backslash outside a string. Idempotent.
+ */
+export function luaCommentStrippedSource(source: string): string | null {
+  if (UNREAD_LINE_TERMINATOR.test(source)) return null;
+  const lexer = newLexer(source);
+  while (lexer.index < source.length) {
+    const char = source[lexer.index] as string;
+    const next = source[lexer.index + 1] ?? "";
+    const trivia = luaTriviaStep(lexer, char, next);
+    if (trivia === "refuse" || (trivia === "token" && !luaTokenStep(lexer, char))) return null;
+  }
+  return lexer.out;
+}
+
+/** The suffixes of the sources each lexer reads. JSX and TSX are read by none: `//` in JSX text is text. */
+const C_FAMILY_SUFFIXES: readonly string[] = Object.freeze([".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".java"]);
+const LUA_SUFFIXES: readonly string[] = Object.freeze([".lua"]);
+
+const endsWithAny = (path: string, suffixes: readonly string[]): boolean => {
+  const lower = path.toLowerCase();
+  return suffixes.some((suffix) => lower.endsWith(suffix));
+};
+
+/**
+ * `text`, the content of the file at `path`, with its comments removed by the
+ * lexer of its language: the C-family lexer for TypeScript, JavaScript and
+ * Java, the Lua lexer for Lua. Null when no lexer reads the language, or when
+ * the lexer cannot read the text with certainty.
+ */
+export function commentStrippedSourceOf(path: string, text: string): string | null {
+  if (endsWithAny(path, C_FAMILY_SUFFIXES)) return commentStrippedSource(text);
+  return endsWithAny(path, LUA_SUFFIXES) ? luaCommentStrippedSource(text) : null;
 }

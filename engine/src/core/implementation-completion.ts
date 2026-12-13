@@ -1012,6 +1012,7 @@ export function proofFailureKind(failure: ProofFailure): string {
           "declared-artifact-drifted",
           "test-files-not-changed",
           "implementation-files-changed",
+          "implementation-changes-beyond-comments",
         ),
       },
       ({ kind }) => `proof:${kind}`,

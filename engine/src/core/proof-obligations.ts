@@ -68,7 +68,13 @@ export type ProofObligation =
   | Readonly<{ kind: "implementation-files-unchanged"; implementationFiles: readonly string[] }>
   /** A tests-only attempt whose policy waives regression (ADR-0106): a trusted
    *  run after its last write to `testFiles` ran each of them and passed. */
-  | Readonly<{ kind: "test-files-pass"; testFiles: NonEmpty<string> }>;
+  | Readonly<{ kind: "test-files-pass"; testFiles: NonEmpty<string> }>
+  /** A comments-only attempt (ADR-0149): no `implementationFiles` entry changed
+   *  since the Review Basis beyond its comments (a documentation file may
+   *  change), for the reopening the TaskGraph audits at `reopening`. */
+  | Readonly<{ kind: "implementation-changes-comment-only"; implementationFiles: NonEmpty<string>; reopening: number }>;
+
+type CommentOnlyObligation = Extract<ProofObligation, { kind: "implementation-changes-comment-only" }>;
 
 type TestFilesPassObligation = Extract<ProofObligation, { kind: "test-files-pass" }>;
 type TestFilesChangedObligation = Extract<ProofObligation, { kind: "test-files-changed" }>;
@@ -105,8 +111,25 @@ export function testsOnlyPassProof(policy: VerificationPolicy): TestsOnlyPassPro
  * Proof derivation and the settled Proof's record share.
  */
 export type TestsOnlyScope = Readonly<{
+  /** Absent: a tests-only scope is the reopen scope that records no needs (ADR-0149). */
+  needs?: never;
   testFiles: NonEmpty<string>;
   implementationFiles: readonly string[];
+  reopening: number;
+}>;
+
+/**
+ * What a comments-only reopening's Proof is derived from (ADR-0149): the
+ * reopened Task's `file_list` split by the frozen Test-File Classification
+ * (at least one implementation file; test files may be none), and
+ * `reopening`, the position of the reopening's audit in
+ * `task_reopening_history`. Its Proof owes comment-only implementation changes
+ * and passing tests, and no I6 order. The Task's `reopen_scope` carries this
+ * with the Review Basis fingerprint of each implementation file.
+ */
+export type CommentsOnlyProofScope = Readonly<{
+  implementationFiles: NonEmpty<string>;
+  testFiles: readonly string[];
   reopening: number;
 }>;
 
@@ -346,10 +369,12 @@ const isDeclaredArtifactExpectation = (value: unknown): value is DeclaredArtifac
  * `taskArtifactScope` is the one reader of a Task that builds it.
  */
 export type ArtifactScopeInput =
-  | Readonly<{ declaredArtifactExpectation: DeclaredArtifactExpectation; testsOnly?: never; testFileTask?: never }>
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly: TestsOnlyScope; testFileTask?: never }>
+  | Readonly<{ declaredArtifactExpectation: DeclaredArtifactExpectation; testsOnly?: never; testFileTask?: never; commentsOnly?: never }>
+  | Readonly<{ declaredArtifactExpectation?: never; testsOnly: TestsOnlyScope; testFileTask?: never; commentsOnly?: never }>
   /** A Test-File Task (ADR-0144): its test files, the whole of its kept `file_list` (`testFileTaskFiles`). */
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask: NonEmpty<string> }>;
+  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask: NonEmpty<string>; commentsOnly?: never }>
+  /** A comments-only reopening (ADR-0149). */
+  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask?: never; commentsOnly: CommentsOnlyProofScope }>;
 
 /**
  * Small decomposition-owned input from which obligations are deterministically
@@ -497,7 +522,9 @@ export type ProofFailure =
   | Readonly<{ kind: "test-files-not-changed" }>
   | Readonly<{ kind: "implementation-files-changed"; artifacts: NonEmpty<string> }>
   /** No trusted run after the last test-file write passed the scope's test files (ADR-0106). */
-  | Readonly<{ kind: "test-files-pass-unproven"; gap: TestFilesPassGap }>;
+  | Readonly<{ kind: "test-files-pass-unproven"; gap: TestFilesPassGap }>
+  /** Implementation files that changed since the Review Basis beyond their comments (ADR-0149). */
+  | Readonly<{ kind: "implementation-changes-beyond-comments"; artifacts: NonEmpty<string> }>;
 
 /** The base ProofFailure kinds whose minted `proof:` labels mark a retry
  *  receipt as terminal attestation drift. `satisfies` binds each entry to a
@@ -637,7 +664,9 @@ export type ProofEvidence =
   | Readonly<{ kind: "implementation-files-unchanged" }>
   /** The first passing run after the epoch's last write to a scope test file,
    *  and that file, or null when the epoch wrote none (ADR-0106). */
-  | Readonly<{ kind: "test-files-pass"; run: RunRef; lastTestWrite: string | null }>;
+  | Readonly<{ kind: "test-files-pass"; run: RunRef; lastTestWrite: string | null }>
+  /** No implementation file changed beyond its comments since the Review Basis (ADR-0149). */
+  | Readonly<{ kind: "implementation-changes-comment-only" }>;
 
 /**
  * Why a Distill Task's attempt is known to have preserved behaviour
@@ -744,6 +773,7 @@ export function deriveProofObligations(input: ProofObligationInput): NonEmpty<Pr
   const artifacts = normalizedPaths(input.declaredArtifacts);
   const policy = input.verificationPolicy ?? verificationPolicyFromLegacy(input.newTestsRequired);
   if (input.testsOnly !== undefined) return testsOnlyObligations(input.testsOnly, policy);
+  if (input.commentsOnly !== undefined) return commentsOnlyObligations(input.commentsOnly, policy);
   if (input.testFileTask !== undefined) return testFileTaskObligations(input.testFileTask, policy);
   const expectation = input.declaredArtifactExpectation;
   const tail: ProofObligation[] = [
@@ -770,6 +800,33 @@ function testsOnlyObligations(scope: TestsOnlyScope, policy: VerificationPolicy)
     Object.freeze({ kind: "implementation-files-unchanged", implementationFiles: Object.freeze([...scope.implementationFiles]) }),
   );
 }
+
+/**
+ * A comments-only scope's Proof (ADR-0149): completion, the tests-only
+ * passing-tests proof, then `implementation-changes-comment-only`. It owes no
+ * new tests and no I6 order: a comment edit changes no behaviour, so no run
+ * could be red before it. Under a regression waiver the passing-tests proof
+ * runs the scope's test files, so a scope without one under a waiver cannot
+ * be derived: Task Reopening and the State File refuse it first.
+ */
+function commentsOnlyObligations(scope: CommentsOnlyProofScope, policy: VerificationPolicy): NonEmpty<ProofObligation> {
+  const comments: ProofObligation = Object.freeze({
+    kind: "implementation-changes-comment-only",
+    implementationFiles: mapNonEmpty(scope.implementationFiles, (file) => file),
+    reopening: scope.reopening,
+  });
+  if (requiresRegression(policy)) return nonEmptyOf<ProofObligation>(Object.freeze({ kind: "task-completed" }), REGRESSION_OBLIGATION, comments);
+  const testFiles = nonEmpty([...scope.testFiles]);
+  if (testFiles === null) throw new Error("invariant: a comments-only scope under a regression waiver names a test file to run");
+  return nonEmptyOf<ProofObligation>(Object.freeze({ kind: "task-completed" }), testsPassObligation(testFiles, policy), comments);
+}
+
+/**
+ * Whether a comments-only scope can be derived under `policy`: it has a test
+ * file to run whenever the policy waives regression (ADR-0106, ADR-0149).
+ */
+export const commentsOnlyScopeRunsTests = (scope: Pick<CommentsOnlyProofScope, "testFiles">, policy: VerificationPolicy): boolean =>
+  requiresRegression(policy) || scope.testFiles.length > 0;
 
 /**
  * A Test-File Task's Proof (ADR-0144): completion, the tests-only
@@ -1061,6 +1118,27 @@ const evaluateImplementationFilesUnchanged = (
       });
 };
 
+/**
+ * The `implementation-changes-comment-only` arm (ADR-0149): the observed
+ * changes of a comments-only attempt are its implementation files that changed
+ * since the Review Basis beyond their comments (`proofArtifactChanges`), so
+ * any of the obligation's files among them fails it, named. A comment change,
+ * a documentation change and a test change are not among them.
+ */
+const evaluateImplementationChangesCommentOnly = (
+  obligation: CommentOnlyObligation,
+  observed: ObservedProofEvidence,
+): EvaluatedProofResult => {
+  const beyond = nonEmpty(obligation.implementationFiles.filter((file) => changedPaths(observed).includes(file)));
+  return beyond === null
+    ? Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "implementation-changes-comment-only" }) })
+    : Object.freeze({
+        state: "failed",
+        obligation,
+        failure: Object.freeze({ kind: "implementation-changes-beyond-comments", artifacts: beyond }),
+      });
+};
+
 const TEST_FILES_PASS_LEDGER_UNAVAILABLE: ProofFailure = Object.freeze({
   kind: "test-files-pass-unproven",
   gap: Object.freeze({ kind: "ledger-unavailable" }),
@@ -1176,6 +1254,8 @@ const evaluateOne = (
       return evaluateImplementationFilesUnchanged(obligation, observed);
     case "test-files-pass":
       return evaluateTestFilesPass(obligation, observed.testFilesPass);
+    case "implementation-changes-comment-only":
+      return evaluateImplementationChangesCommentOnly(obligation, observed);
     default:
       return assertNever(obligation);
   }
@@ -1216,6 +1296,24 @@ export function owedTestFilesPass(obligations: readonly ProofObligation[]): Test
 /** Whether a Proof was derived under a tests-only scope (ADR-0093). */
 export const isTestsOnlyProof = (obligations: readonly ProofObligation[]): boolean =>
   testsOnlyScopeOfProof(obligations) !== null;
+
+/**
+ * The comments-only scope a Proof was derived under (ADR-0149), read back from
+ * its `implementation-changes-comment-only` obligation, or null. The test
+ * files are not recorded there: the State File proves the claim against the
+ * reopening audit it names and the frozen classification, which name them.
+ */
+export function commentsOnlyScopeOfProof(
+  obligations: readonly ProofObligation[],
+): Pick<CommentsOnlyProofScope, "implementationFiles" | "reopening"> | null {
+  const comments = obligations.find((obligation): obligation is CommentOnlyObligation =>
+    obligation.kind === "implementation-changes-comment-only");
+  return comments === undefined ? null : Object.freeze({ implementationFiles: comments.implementationFiles, reopening: comments.reopening });
+}
+
+/** Whether a Proof was derived under a reopen scope, tests-only (ADR-0093) or comments-only (ADR-0149). */
+export const isReopenScopedProof = (obligations: readonly ProofObligation[]): boolean =>
+  isTestsOnlyProof(obligations) || commentsOnlyScopeOfProof(obligations) !== null;
 
 type SatisfiedProofResult = Extract<EvaluatedProofResult, { state: "satisfied" }>;
 
@@ -1304,6 +1402,35 @@ const parseNonEmptyString = (raw: unknown, path: string): ProofParseResult<strin
     ? ok(raw.trim())
     : fail([`${path} must be a non-empty string`]);
 
+/** A `task_reopening_history` position a scoped obligation names. */
+const parseReopeningPosition = (raw: unknown, path: string): ProofParseResult<number> =>
+  typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0
+    ? ok(raw)
+    : fail([`${path} must be a non-negative safe integer (a task_reopening_history position)`]);
+
+/** The obligations that name the reopening whose scope owes them (ADR-0093, ADR-0149); null for any other kind. */
+function parseReopenScopedObligation(raw: Readonly<Record<string, unknown>>, path: string): ProofParseResult<ProofObligation> | null {
+  if (raw.kind === "test-files-changed") {
+    return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "testFiles", "reopening"], () => {
+      const testFiles = parseNonEmptyDistinctPaths(raw.testFiles, `${path}.testFiles`);
+      if (!testFiles.ok) return testFiles;
+      const reopening = parseReopeningPosition(raw.reopening, `${path}.reopening`);
+      return reopening.ok ? ok(Object.freeze({ kind: "test-files-changed", testFiles: testFiles.value, reopening: reopening.value })) : reopening;
+    });
+  }
+  if (raw.kind === "implementation-changes-comment-only") {
+    return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "implementationFiles", "reopening"], () => {
+      const implementationFiles = parseNonEmptyDistinctPaths(raw.implementationFiles, `${path}.implementationFiles`);
+      if (!implementationFiles.ok) return implementationFiles;
+      const reopening = parseReopeningPosition(raw.reopening, `${path}.reopening`);
+      return reopening.ok
+        ? ok(Object.freeze({ kind: "implementation-changes-comment-only", implementationFiles: implementationFiles.value, reopening: reopening.value }))
+        : reopening;
+    });
+  }
+  return null;
+}
+
 export function parseProofObligation(raw: unknown, path = "obligation"): ProofParseResult<ProofObligation> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
   if (raw.kind === "task-completed" || raw.kind === "regression-test-pass" || raw.kind === "new-tests" ||
@@ -1317,16 +1444,6 @@ export function parseProofObligation(raw: unknown, path = "obligation"): ProofPa
     return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "artifact"], () => {
       const artifact = parseNonEmptyString(raw.artifact, `${path}.artifact`);
       return artifact.ok ? ok(Object.freeze({ kind, artifact: artifact.value })) : artifact;
-    });
-  }
-  if (raw.kind === "test-files-changed") {
-    return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "testFiles", "reopening"], () => {
-      const testFiles = parseNonEmptyDistinctPaths(raw.testFiles, `${path}.testFiles`);
-      if (!testFiles.ok) return testFiles;
-      const reopening = raw.reopening;
-      return typeof reopening === "number" && Number.isSafeInteger(reopening) && reopening >= 0
-        ? ok(Object.freeze({ kind: "test-files-changed", testFiles: testFiles.value, reopening }))
-        : fail([`${path}.reopening must be a non-negative safe integer (a task_reopening_history position)`]);
     });
   }
   if (raw.kind === "test-file-task-changed") {
@@ -1349,7 +1466,9 @@ export function parseProofObligation(raw: unknown, path = "obligation"): ProofPa
       return testFiles.ok ? ok(Object.freeze({ kind: "test-files-pass", testFiles: testFiles.value })) : testFiles;
     });
   }
-  return fail([`${path}.kind must be task-completed, regression-test-pass, new-tests, red-then-green, attempt-scope-attested, declared-artifact-changed, declared-artifact-attested, behaviour-preserved, test-files-changed, test-file-task-changed, implementation-files-unchanged, or test-files-pass`]);
+  const reopenScoped = parseReopenScopedObligation(raw, path);
+  if (reopenScoped !== null) return reopenScoped;
+  return fail([`${path}.kind must be task-completed, regression-test-pass, new-tests, red-then-green, attempt-scope-attested, declared-artifact-changed, declared-artifact-attested, behaviour-preserved, test-files-changed, test-file-task-changed, implementation-files-unchanged, test-files-pass, or implementation-changes-comment-only`]);
 }
 
 /** An array of distinct non-empty paths, in the order given (possibly empty). */
@@ -1900,10 +2019,10 @@ function parseArtifactProofFailure(raw: Record<string, unknown>, path: string): 
           ? ok(Object.freeze({ kind: "declared-artifact-contract-violated", artifact: artifact.value, violations: violations.value }))
           : fail([...(artifact.ok ? [] : artifact.errors), ...(violations.ok ? [] : violations.errors)]);
       }))
-    .with("implementation-files-changed", () =>
+    .with(P.union("implementation-files-changed", "implementation-changes-beyond-comments"), (kind) =>
       parseExactRecordArm<ProofFailure>(raw, path, ["kind", "artifacts"], () => {
         const artifacts = parseNonEmptyDistinctPaths(raw.artifacts, `${path}.artifacts`);
-        return artifacts.ok ? ok(Object.freeze({ kind: "implementation-files-changed", artifacts: artifacts.value })) : artifacts;
+        return artifacts.ok ? ok(Object.freeze({ kind, artifacts: artifacts.value })) : artifacts;
       }))
     .otherwise(() => fail([`${path}.kind is not a recognized proof failure`]));
 }
@@ -1994,7 +2113,8 @@ function parseDeclaredArtifactChangedEvidence(raw: Record<string, unknown>, path
 
 export function parseProofEvidence(raw: unknown, path = "evidence"): ProofParseResult<ProofEvidence> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
-  if (raw.kind === "task-completed" || raw.kind === "attempt-scope-attested" || raw.kind === "implementation-files-unchanged") {
+  if (raw.kind === "task-completed" || raw.kind === "attempt-scope-attested" || raw.kind === "implementation-files-unchanged" ||
+      raw.kind === "implementation-changes-comment-only") {
     const kind = raw.kind;
     return parseExactRecordArm<ProofEvidence>(raw, path, ["kind"], () => ok(Object.freeze({ kind })));
   }
@@ -2103,6 +2223,11 @@ function failureMatchesObligation(result: Extract<EvaluatedProofResult, { state:
     case "test-files-pass":
       return result.failure.kind === "test-files-pass-unproven" &&
         testFilesPassGapWithin(result.failure.gap, result.obligation.testFiles);
+    case "implementation-changes-comment-only": {
+      const { implementationFiles } = result.obligation;
+      return result.failure.kind === "implementation-changes-beyond-comments" &&
+        result.failure.artifacts.every((artifact) => implementationFiles.includes(artifact));
+    }
     default:
       return assertNever(result.obligation);
   }

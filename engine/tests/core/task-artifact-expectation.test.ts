@@ -78,6 +78,7 @@ describe("proofArtifactChanges", () => {
     attemptScope: ["src/attempt.ts"],
     cumulative: ["src/attempt.ts", "src/sibling.ts"],
     sinceReopen: ["src/attempt.test.ts"],
+    beyondComments: ["src/attempt.lua"],
   };
   const expecting = (declaredArtifactExpectation: DeclaredArtifactExpectation) => ({ declaredArtifactExpectation });
 
@@ -98,6 +99,11 @@ describe("proofArtifactChanges", () => {
     expect(proofArtifactChanges({ testsOnly }, changes)).toBe(changes.sinceReopen);
   });
 
+  it("judges a comments-only Proof by its files changed beyond comments since the Review Basis (ADR-0149)", () => {
+    const commentsOnly = { implementationFiles: ["src/attempt.lua"] as const, testFiles: [], reopening: 0 };
+    expect(proofArtifactChanges({ commentsOnly }, changes)).toBe(changes.beyondComments);
+  });
+
   it("judges a Test-File Task's Proof by the cumulative delta: it has no earlier implementation to miscount (ADR-0144)", () => {
     expect(proofArtifactChanges({ testFileTask: ["src/attempt.test.ts"] }, changes)).toBe(changes.cumulative);
   });
@@ -114,6 +120,13 @@ describe("taskArtifactScope", () => {
   it("is the Task's one scope value for a Task with one, whatever the Test-File Task answer", () => {
     expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, null)).toEqual({ testsOnly: scope });
     expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, ["src/a.test.ts"])).toEqual({ testsOnly: scope });
+  });
+
+  it("is a comments-only scope's paths and reopening for a Task under one (ADR-0149)", () => {
+    const before = { kind: "file", sha256: "a".repeat(64), stripped: "b".repeat(64) } as const;
+    const comments = { needs: "comments", implementationFiles: [{ path: "src/a.lua", before }], testFiles: ["src/a_spec.lua"], reopening: 2 } as const;
+    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: comments }, ["src/a_spec.lua"]))
+      .toEqual({ commentsOnly: { implementationFiles: ["src/a.lua"], testFiles: ["src/a_spec.lua"], reopening: 2 } });
   });
 
   it("is the Test-File Task's test files for a changed-expectation Task, and never overrides attestation or a Distill Task (ADR-0144)", () => {

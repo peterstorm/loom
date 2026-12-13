@@ -42,7 +42,7 @@ import {
   type TaskProof,
 } from "../../src/core/proof-obligations";
 import type { TestFileResult } from "../../src/core/red-then-green-types";
-import { parseReopenBaseline, reopeningNeedsOf, testsOnlyDispatchAppendix } from "../../src/core/reopen-scope";
+import { parseReopenBaseline, reopeningNeedsOf, reopenScopeDispatchAppendix } from "../../src/core/reopen-scope";
 import { parseReportSummary } from "../../src/core/structured-test-report";
 import {
   settleExactImplementation,
@@ -80,6 +80,7 @@ import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { renderI6Brief } from "../fixtures/i6-brief";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
+import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { value } from "../fixtures/parse-result";
 import {
@@ -88,10 +89,8 @@ import {
   protectedGraphFixture,
   satisfiedProof,
   shownRedThenGreen,
-  siblingTaskFixture,
   trustedPassEvidence,
 } from "../fixtures/task-lifecycle";
-import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 
 const IMPL = "src/order.ts";
 const TEST = "src/order.test.ts";
@@ -197,7 +196,7 @@ describe("parseTaskReopeningArgs --needs", () => {
   });
 
   it.each([
-    [["--wave", "1", "--task", "T1", "--reason", "r", "--needs", "docs"], "--needs must be implementation or tests, not 'docs'"],
+    [["--wave", "1", "--task", "T1", "--reason", "r", "--needs", "docs"], "--needs must be implementation, tests or comments, not 'docs'"],
     [["--wave", "1", "--task", "T1", "--reason", "r", "--needs", "tests", "--needs", "tests"], "--needs is given twice"],
     [["--wave", "1", "--task", "T1", "--reason", "r", "--needs"], "--needs needs a value"],
   ] as const)("refuses %j", (args, problem) => {
@@ -274,12 +273,6 @@ describe("reopenImplementedTasks --needs tests", () => {
     expect(roundTrip(second).ok).toBe(true);
   });
 
-  const legacyGraph = (tasks: readonly Task[]): TaskGraph => protectedGraphFixture({
-    spec_trace_version: 2, current_phase: "execute", verification_manifest: preI6DefaultVerificationManifest(), phase_artifacts: {}, skipped_phases: [],
-    spec_file: null, plan_file: null, current_wave: 1, executing_tasks: [], tasks, wave_gates: { "1": newWaveGate() },
-  });
-  const legacyImplemented = (id: string): Task =>
-    siblingTaskFixture({ id, wave: 1, status: "implemented", spec_anchors: [], spec_contributions: [], review_status: "passed" });
   it("scopes a Task whose policy waives regression, owing a passing run of its test files instead (ADR-0106)", () => {
     const t1 = byId(committed(waivedGraph()), "T1");
     expect(t1.reopen_scope).toEqual(SCOPE);
@@ -293,10 +286,10 @@ describe("reopenImplementedTasks --needs tests", () => {
         status: "implemented", verification_policy: NEW_TESTS_WAIVED, review_status: "passed", proof: satisfiedUnder(NEW_TESTS_WAIVED, [IMPL]),
       }),
     ]), "T1", "tests-only-no-test-files", "names no test file"],
-    ["a TaskGraph frozen before the Test-File Classification", () => legacyGraph([legacyImplemented("T1")]),
+    ["a TaskGraph frozen before the Test-File Classification", () => preI6Graph([preI6Implemented("T1")]),
       "T1", "tests-only-unclassified", "Test-File Classification"],
-    ["a Distill Task", () => legacyGraph([
-      legacyImplemented("T1"),
+    ["a Distill Task", () => preI6Graph([
+      preI6Implemented("T1"),
       distillTaskFixture({ id: "T9", wave: 1, scope: [fileOf("T1")], status: "implemented" }),
     ]), "T9", "tests-only-distill-task", "Distill Task"],
     ["an Acceptance Contract writer", () => ({
@@ -821,7 +814,7 @@ describe("a tests-only reopening under a waived regression, from reopening to se
     expect(appendix).toContain("3. your test files pass (`test-files-pass`). Regression is waived (`acceptance-red-window`)");
     expect(appendix).toContain("fail none and exit 0");
     expect(appendix).not.toContain("by your final verification run (regression)");
-    expect(testsOnlyDispatchAppendix(t1.reopen_scope!, { kind: "regression-test-pass" }))
+    expect(reopenScopeDispatchAppendix(t1.reopen_scope!, { kind: "regression-test-pass" }))
       .toContain("3. your tests pass, by your final verification run (regression).");
   });
 
