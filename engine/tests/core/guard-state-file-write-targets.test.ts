@@ -378,8 +378,8 @@ describe("an engine helper's quoted literal glob argument (ADR-0142)", () => {
 
   it.each([
     ["unquoted globs: bash expands them before the helper runs", `${RESCOPE} ${removals("")} --reason "r"`],
-    ["a command substitution", `${RESCOPE} --remove-file "$(sed -n 1p file)" --reason "r"`],
-    ["a command substitution beside quoted globs", `${RESCOPE} ${removals("'")} --remove-file "$(sed -n 1p file)" --reason "r"`],
+    ["a command substitution completing guarded text", `${RESCOPE} --remove-file "$(sed -n 1p file)"/state --reason "r"`],
+    ["a command substitution beside quoted globs", `${RESCOPE} ${removals("'")} --remove-file .claude/"$(sed -n 1p file)" --reason "r"`],
     ["a double-quoted glob holding an expansion", `${RESCOPE} --remove-file "$X/.claude/stat*" --reason "r"`],
     ["a redirect into guarded state", `${RESCOPE} ${removals("'")} --reason r > ${GUARDED}`],
     ["a literal guarded path argument", `${RESCOPE} --remove-file '.claude/state/active_task_graph.json' --reason r`],
@@ -426,6 +426,124 @@ describe("an engine helper's quoted literal glob argument (ADR-0142)", () => {
       const call = (pick: "plain" | "globbed"): string =>
         `${RESCOPE} ${paths.map((path) => `--remove-file ${quote}${path[pick]}${quote}`).join(" ")} --reason r`;
       expect(guardDecision(call("globbed"))).toBe(guardDecision(call("plain")));
+    }));
+  });
+});
+
+/**
+ * A word ends where an unquoted metacharacter stands (`;`, `&`, `|`, `(`, `)`,
+ * `<`, `>`), so `(rm -rf .claude/stat*)` globs the word `.claude/stat*`. The
+ * front gate cut its glob tokens on whitespace alone, so a glued `)` or `;}`
+ * stayed in the last path segment, `stat*)` matched no guarded name and the
+ * line was allowed. The cut parts are now tested beside the whitespace
+ * tokens, never instead of them: a quoted pattern a program expands itself
+ * (`find -path '/tmp/[!;]laude-subagents'`) keeps its reading.
+ */
+describe("a glob glued to a metacharacter is still a glob over guarded state", () => {
+  it.each([
+    ["a subshell", "(rm -rf .claude/stat*)"],
+    ["a group", "{ rm -rf .claude/stat*;}"],
+    ["a background job", "rm -rf .claude/stat*&"],
+    ["a pipe", "rm -rf .claude/stat*|cat"],
+    ["a list", "rm -rf .claude/stat*&&true"],
+    ["a subshell over the subagent dir", "(rm -rf /tmp/claude-sub*)"],
+    ["a redirect glued after the glob", "rm -rf .claude/stat*>/dev/null"],
+    ["a glob a subshell runs, its paren glued before it", "(.claude/stat*/run)"],
+    ["a glob a pipe runs, glued after the bar", "echo x|.claude/stat*/run"],
+    ["a quoted pattern holding a metacharacter, which find expands", "find / -path '/tmp/[!;]laude-subagents' -delete"],
+  ])("blocks: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+
+  it.each([
+    ["a subshell over unguarded files", "(rm -rf src/*.tmp)"],
+    ["a group reading guarded state", "{ cat .claude/stat*/x.json;}"],
+  ])("allows: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("allow");
+  });
+
+  it("judges a glob glued into a subshell as it judges the same subshell naming the path", () => {
+    // The state guard admits no read inside a subshell, spaced or not; the glob no longer escapes that judgment.
+    expect(guardDecision("(ls .claude/stat*)")).toBe(guardDecision("(ls .claude/state)"));
+    expect(guardDecision("( ls .claude/stat* )")).toBe(guardDecision("( ls .claude/state )"));
+  });
+
+  it("property: a guarded glob blocks however a metacharacter is glued to it", () => {
+    const glued = fc.constantFrom(
+      (word: string) => `(rm -rf ${word})`,
+      (word: string) => `{ rm -rf ${word};}`,
+      (word: string) => `rm -rf ${word}&`,
+      (word: string) => `rm -rf ${word}|cat`,
+      (word: string) => `rm -rf ${word}&&true`,
+      (word: string) => `rm -rf ${word}>/dev/null`,
+      (word: string) => `true;rm -rf ${word}`,
+    );
+    const guardedGlob = fc.constantFrom(".claude/state", "/tmp/claude-subagents")
+      .chain((dir) => fc.integer({ min: dir.lastIndexOf("/") + 2, max: dir.length - 1 }).map((cut) => `${dir.slice(0, cut)}*`));
+    fc.assert(fc.property(guardedGlob, glued, (word, wrap) => {
+      expect(guardDecision(`rm -rf ${word}`), word).toBe("block");
+      expect(guardDecision(wrap(word)), wrap(word)).toBe("block");
+    }));
+  });
+});
+
+/**
+ * ADR-0148: a word that is only a substitution's output carries no literal
+ * text, so it names nothing guarded, as `$X` names nothing. Matched like `*`,
+ * it put every such line in scope, because it matches the one-segment guarded
+ * `.loom`. A substitution still reaches guarded state through the literal text
+ * its output completes and through the text its body spells.
+ */
+describe("a substitution's output standing alone names nothing", () => {
+  it.each([
+    ["kill by a looked-up pid", "kill $(pgrep x)"],
+    ["cd to the repository root", "cd $(git rev-parse --show-toplevel) && npm test"],
+    ["a loop over changed files", "for f in $(git diff --name-only); do npx prettier --write $f; done"],
+    ["the same loop glued to its semicolon", "for f in $(git diff --name-only);do npx prettier --write $f;done"],
+    ["an unknowable rm target", "rm -rf $(cat f)"],
+    ["the same target glued to a metacharacter", "rm -rf $(cat f);"],
+    ["a backtick", "rm -rf `cat f`"],
+    ["a path of outputs only", "rm -rf ./$(cat f)/$(cat g)"],
+    ["an output as a parameter default", "rm -rf ${Z:-$(cat f)}"],
+  ])("allows: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("allow");
+  });
+
+  it.each([
+    ["output completing a guarded name", "rm -rf .claude/stat$(printf e)"],
+    ["output completing a guarded name, glued", "rm -rf .claude/stat$(printf e);"],
+    ["output before a guarded segment", "rm -rf $(cat f)/state"],
+    ["output before a guarded segment, in a subshell", "(rm -rf $(cat f)/state)"],
+    ["a body that spells a guarded dir", "rm -rf $(echo .loom)"],
+    ["a body that writes guarded state", "x=$(rm -rf .claude/state)"],
+  ])("blocks: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+
+  it("property: a word of substitution output gets the verdict of the same word spelled with variables", () => {
+    const wrapped = fc.constantFrom(
+      (word: string) => `rm -rf ${word}`,
+      (word: string) => `(rm -rf ${word})`,
+      (word: string) => `rm -rf ${word};`,
+      (word: string) => `{ rm -rf ${word};}`,
+      (word: string) => `rm -rf ${word}|cat`,
+      (word: string) => `touch ${word}&`,
+      (word: string) => `kill ${word}`,
+      (word: string) => `echo x > ${word}`,
+      (word: string) => `cd ${word} && npm test`,
+      (word: string) => `for f in ${word}; do npx prettier --write $f; done`,
+    );
+    const spelled = fc.constantFrom(
+      ["$(cat f)", "$X"],
+      ["`cat f`", "$X"],
+      ['"$(cat f)"', '"$X"'],
+      ["$(cat f)/$(cat g)", "$X/$Y"],
+      ["./$(cat f)", "./$X"],
+      ["$(cat f)$(cat g)", "$X$Y"],
+      ["${Z:-$(cat f)}", "$X"],
+    );
+    fc.assert(fc.property(wrapped, spelled, (wrap, [output, variable]) => {
+      expect(guardDecision(wrap(output)), wrap(output)).toBe(guardDecision(wrap(variable)));
     }));
   });
 });

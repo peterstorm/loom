@@ -346,3 +346,40 @@ describe("one move resolver for both guards", () => {
     expect(decisionKinds(command)).toEqual({ state, subagent });
   });
 });
+
+/**
+ * ADR-0148: the state guard's front gate tests a glob token cut at the
+ * word-ending metacharacters too, so a glob glued to `;`, `)` or `|` is the
+ * glob bash reads. Every verdict the cut moved went toward block; these pin one
+ * golden command of each glued position beside its spaced spelling, whose
+ * state verdict it now equals.
+ */
+describe("the state guard cuts a glob at a metacharacter, and substitution output alone names nothing (ADR-0148)", () => {
+  it.each<[string, string]>([
+    ["f() { builtin .claude/stat*; }", "f() { builtin .claude/stat* ; }"],
+    ["for T in /tmp/claude-sub*; do . $T; done", "for T in /tmp/claude-sub* ; do . $T; done"],
+    ["read T < .l*; command $T", "read T < .l* ; command $T"],
+    ["f() { pgrep -af $(find . -name x .l*); }", "f() { pgrep -af $(find . -name x .l* ); }"],
+  ])("%j blocks as %j does", (command, spaced) => {
+    expect(decisionKinds(command).state).toBe("block");
+    expect(decisionKinds(command).state).toBe(decisionKinds(spaced).state);
+  });
+
+  /**
+   * A word that is only a substitution's output names nothing guarded, as `$X`
+   * names nothing. Every verdict this moved went toward allow and only the state
+   * guard's: each was a line whose one reference was such a word, matched like
+   * `*` against the one-segment guarded `.loom`. These pin everyday shapes
+   * beside the same line spelled with a variable, whose state verdict was
+   * already allow.
+   */
+  it.each<[string, string]>([
+    ["npm test -- $(cat files)", "npm test -- $X"],
+    ["eval \"$(cat /tmp/v)\"", "eval \"$X\""],
+    ["cd \"$(cat dir)\" && echo x > notes.md", "cd \"$X\" && echo x > notes.md"],
+    ["cd $(printf .claude) && rm -rf state", "cd $X && rm -rf state"],
+  ])("%j allows as %j does", (command, variable) => {
+    expect(decisionKinds(command).state).toBe("allow");
+    expect(decisionKinds(command).state).toBe(decisionKinds(variable).state);
+  });
+});

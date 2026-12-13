@@ -160,3 +160,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0144](ADR-0144-a-task-that-declares-only-test-files-owes-the-tests-only-proof.md) | A Task that declares only test files owes the tests-only Proof | Accepted (2026-12-10) | — |
 | [ADR-0145](ADR-0145-a-dependency-that-already-ran-answers-no-removal.md) | A dependency that already ran answers no removal | Accepted (2026-12-10) | closes loom#373; amends ADR-0143 |
 | [ADR-0146](ADR-0146-a-task-added-inside-a-red-window-carries-the-red-window-waiver.md) | A Task added inside a red window carries the red-window waiver | Accepted (2026-12-13) | amends ADR-0086 |
+| [ADR-0148](ADR-0148-the-state-guard-cuts-a-glob-at-a-metacharacter.md) | The state guard cuts a glob at a metacharacter, and substitution output alone names nothing | Accepted (2026-12-13) | — |

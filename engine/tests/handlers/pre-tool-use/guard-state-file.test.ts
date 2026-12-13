@@ -58,10 +58,9 @@ describe("guard-state-file — property tests", () => {
   });
 
   it("commands not referencing state files → always allow", () => {
-    // Process substitution is dynamic expansion too: its unknown output is an
-    // opaque wildcard that may name the one-segment `.loom` dir, so a bare
-    // `<()` command word blocks (macOS CI, counterexample `<()`).
-    expect(guardDecision("<()")).toBe("block");
+    // A bare process substitution is only substitution output, which names
+    // nothing guarded (ADR-0148), so it allows like any line naming no state.
+    expect(guardDecision("<()")).toBe("allow");
     fc.assert(
       fc.property(
         fc.string({ minLength: 1, maxLength: 200 }).filter(
@@ -1138,9 +1137,9 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
     expect(guardDecision(`while read l; do sh -c 'echo hi'; done << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`read x; eval "$x" << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`echo "$(cat)" << 'EOF'\n${prose}\nEOF`)).toBe("allow");
-    // A one-segment guarded `.loom` directory means the conservative
-    // substitution-as-wildcard view can reach protected authority here.
-    expect(guardDecision(`eval "$(printf 'x')" << 'EOF'\n${prose}\nEOF`)).toBe("block");
+    // A word that is only substitution output names nothing, as `"$X"` names nothing (ADR-0148).
+    expect(guardDecision(`eval "$(printf 'x')" << 'EOF'\n${prose}\nEOF`)).toBe("allow");
+    expect(guardDecision(`eval "$X" << 'EOF'\n${prose}\nEOF`)).toBe("allow");
   });
 
   it("a `<<` inside ${…} word text is not a heredoc opener (concealment fails closed)", () => {
