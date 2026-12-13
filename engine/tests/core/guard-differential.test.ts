@@ -346,3 +346,22 @@ describe("one move resolver for both guards", () => {
     expect(decisionKinds(command)).toEqual({ state, subagent });
   });
 });
+
+/**
+ * ADR-0148: the state guard's front gate tests a glob token cut at the
+ * word-ending metacharacters too, so a glob glued to `;`, `)` or `|` is the
+ * glob bash reads. Every verdict this moved went toward block; these pin one
+ * golden command of each glued position beside its spaced spelling, whose
+ * state verdict it now equals.
+ */
+describe("the state guard cuts a glob at a metacharacter (ADR-0148)", () => {
+  it.each<[string, string]>([
+    ["f() { builtin .claude/stat*; }", "f() { builtin .claude/stat* ; }"],
+    ["for T in /tmp/claude-sub*; do . $T; done", "for T in /tmp/claude-sub* ; do . $T; done"],
+    ["read T < .l*; command $T", "read T < .l* ; command $T"],
+    ["f() { pgrep -af $(find . -name x .l*); }", "f() { pgrep -af $(find . -name x .l* ); }"],
+  ])("%j blocks as %j does", (command, spaced) => {
+    expect(decisionKinds(command).state).toBe("block");
+    expect(decisionKinds(command).state).toBe(decisionKinds(spaced).state);
+  });
+});

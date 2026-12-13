@@ -429,3 +429,74 @@ describe("an engine helper's quoted literal glob argument (ADR-0142)", () => {
     }));
   });
 });
+
+/**
+ * A word ends where an unquoted metacharacter stands (`;`, `&`, `|`, `(`, `)`,
+ * `<`, `>`), so `(rm -rf .claude/stat*)` globs the word `.claude/stat*`. The
+ * front gate cut its glob tokens on whitespace alone, so a glued `)` or `;}`
+ * stayed in the last path segment, `stat*)` matched no guarded name and the
+ * line was allowed. The cut parts are now tested beside the whitespace
+ * tokens, never instead of them: a quoted pattern a program expands itself
+ * (`find -path '/tmp/[!;]laude-subagents'`) keeps its reading.
+ */
+describe("a glob glued to a metacharacter is still a glob over guarded state", () => {
+  it.each([
+    ["a subshell", "(rm -rf .claude/stat*)"],
+    ["a group", "{ rm -rf .claude/stat*;}"],
+    ["a background job", "rm -rf .claude/stat*&"],
+    ["a pipe", "rm -rf .claude/stat*|cat"],
+    ["a list", "rm -rf .claude/stat*&&true"],
+    ["a subshell over the subagent dir", "(rm -rf /tmp/claude-sub*)"],
+    ["a redirect glued after the glob", "rm -rf .claude/stat*>/dev/null"],
+    ["a glob a subshell runs, its paren glued before it", "(.claude/stat*/run)"],
+    ["a glob a pipe runs, glued after the bar", "echo x|.claude/stat*/run"],
+    ["a quoted pattern holding a metacharacter, which find expands", "find / -path '/tmp/[!;]laude-subagents' -delete"],
+  ])("blocks: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+
+  it.each([
+    ["a subshell over unguarded files", "(rm -rf src/*.tmp)"],
+    ["a group reading guarded state", "{ cat .claude/stat*/x.json;}"],
+  ])("allows: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("allow");
+  });
+
+  it("judges a glob glued into a subshell as it judges the same subshell naming the path", () => {
+    // The state guard admits no read inside a subshell, spaced or not; the glob no longer escapes that judgment.
+    expect(guardDecision("(ls .claude/stat*)")).toBe(guardDecision("(ls .claude/state)"));
+    expect(guardDecision("( ls .claude/stat* )")).toBe(guardDecision("( ls .claude/state )"));
+  });
+
+  it("property: a guarded glob blocks however a metacharacter is glued to it", () => {
+    const glued = fc.constantFrom(
+      (word: string) => `(rm -rf ${word})`,
+      (word: string) => `{ rm -rf ${word};}`,
+      (word: string) => `rm -rf ${word}&`,
+      (word: string) => `rm -rf ${word}|cat`,
+      (word: string) => `rm -rf ${word}&&true`,
+      (word: string) => `rm -rf ${word}>/dev/null`,
+      (word: string) => `true;rm -rf ${word}`,
+    );
+    const guardedGlob = fc.constantFrom(".claude/state", "/tmp/claude-subagents")
+      .chain((dir) => fc.integer({ min: dir.lastIndexOf("/") + 2, max: dir.length - 1 }).map((cut) => `${dir.slice(0, cut)}*`));
+    fc.assert(fc.property(guardedGlob, glued, (word, wrap) => {
+      expect(guardDecision(`rm -rf ${word}`), word).toBe("block");
+      expect(guardDecision(wrap(word)), wrap(word)).toBe("block");
+    }));
+  });
+});
+
+/**
+ * ADR-0148: a part that is only a substitution's output is not cut loose. As a
+ * spaced word the opaque output puts the line in scope (it may be `.loom`);
+ * glued to a metacharacter it does not. Pinned so the open precision question
+ * about the opaque tag is decided deliberately, never by drift.
+ */
+describe("KNOWN GAP: a substitution's output glued to a metacharacter", () => {
+  it("is out of scope where its spaced spelling is in scope", () => {
+    expect(guardDecision("rm -rf $(cat f);")).toBe("allow");
+    expect(guardDecision("rm -rf $(cat f) ;")).toBe("block");
+    expect(guardDecision("for f in $(git diff --name-only); do npx prettier --write $f; done")).toBe("allow");
+  });
+});

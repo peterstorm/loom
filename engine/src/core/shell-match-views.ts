@@ -441,6 +441,35 @@ function foldDotSegments(view: string): string {
   }
 }
 
+/** A run of the metacharacters that end a bash word where they stand unquoted. */
+const WORD_ENDING_METACHARACTERS = /[;&|()<>]+/;
+
+/**
+ * The glob tokens of a matching view: each whitespace-cut token, and beside it
+ * each part a word-ending metacharacter cuts from it. bash ends a word at an
+ * unquoted `;`, `&`, `|`, `(`, `)`, `<` or `>`, so `(rm -rf .claude/stat*)`
+ * globs the word `.claude/stat*`; as one token, the glued `)` would sit in the
+ * last path segment and match no guarded name. The view is quote-collapsed, so
+ * it cannot tell a quoted metacharacter from an unquoted one: the parts are
+ * tested beside the uncut token, never instead of it, and a quoted pattern a
+ * program expands itself (`find -path '/tmp/[!;]laude-subagents'`) keeps its
+ * reading. Additive, like every base view of referencesPattern.
+ *
+ * A part that is only a substitution's output (`$(cat f);`) is not cut loose:
+ * standing alone, an opaque output matches every one-segment guarded
+ * directory (`.loom`), so cutting it would put every `for x in $(…); do`
+ * loop in scope. That is a precision decision of its own, and this cut does
+ * not make it (ADR-0148).
+ */
+const globTokens = (view: string): readonly string[] =>
+  view.split(/\s+/).flatMap((token) => {
+    const parts = token.split(WORD_ENDING_METACHARACTERS);
+    return parts.length > 1 ? [token, ...parts.filter((part) => !onlySubstitutionOutput(part))] : [token];
+  });
+
+/** Is this text nothing but substitution outputs that stand in like `*` (the empty part included)? */
+const onlySubstitutionOutput = (part: string): boolean => [...part].every((unit) => tagMeaningAt(unit)?.standsIn === true);
+
 /**
  * Does the text reference a guarded path under EVERY bash word-expansion that
  * can reassemble a guarded literal (quote collapse, substitution-to-empty,
@@ -484,7 +513,7 @@ export function referencesPattern(
       const view = collapseSingleCharClass(raw).replace(/\/{2,}/g, "/");
       for (const spelled of [view, foldDotSegments(view)]) {
         if (pattern.test(spelled)) return true;
-        for (const token of spelled.split(/\s+/)) {
+        for (const token of globTokens(spelled)) {
           if (tokenGlobHitsGuardedDir(token, dirs, policy)) return true;
         }
       }

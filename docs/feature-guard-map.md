@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 719 src files / ~195.1k lines TS; `engine/tests/` holds 1114 TS files / ~305.0k lines (fixtures and helpers included), of which 963 test files are executed (939 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 719 src files / ~195.2k lines TS; `engine/tests/` holds 1114 TS files / ~305.1k lines (fixtures and helpers included), of which 963 test files are executed (939 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 173 docs incl. **144 ADRs** (index test-enforced) | — |
+| `docs/` | 174 docs incl. **145 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -316,7 +316,10 @@ the State File through the old contract). Design, verified in source:
   text starts with `-` stays opaque (it could be an option). Path views also fold `.` and
   `x/..` segments beside the unfolded spelling.
 - Pattern tests run against a **quote-collapsed view** (`.cl'aude'/state/active_'task_graph'.json`
-  still names the file) — collapse only errs fail-closed.
+  still names the file) — collapse only errs fail-closed. A glob token is also tested cut at
+  the word-ending metacharacters, beside the uncut token, so `(rm -rf .claude/stat*)` globs the
+  state directory as its spaced spelling does; a part that is only a substitution's output is not
+  cut loose (ADR-0148, `globTokens`).
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
   judged depth-capped, then replaced by placeholders that preserve guarded-token
   status; unbalanced substitution syntax fails closed. A substitution's output is a
@@ -1212,7 +1215,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **963 executed test files / ~305.0k lines** — 939 under `engine/tests/` (1114 TS files there
+- **963 executed test files / ~305.1k lines** — 939 under `engine/tests/` (1114 TS files there
   including fixtures and helpers; core 388 test files, handlers 213, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
@@ -1222,7 +1225,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (144 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (145 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
