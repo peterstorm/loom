@@ -187,6 +187,7 @@ const sourceTextDetails = (tests: TestCount): string => [
   tests.ts > 0 ? `ts: ${tests.ts} it/test` : "",
   tests.python > 0 ? `python: ${tests.python} test functions` : "",
   tests.rust > 0 ? `rust: ${tests.rust} test attributes` : "",
+  tests.lua > 0 ? `lua: ${tests.lua} it/test` : "",
 ].filter(Boolean).join("; ");
 
 const presentParts = (...parts: readonly (string | null)[]): string =>

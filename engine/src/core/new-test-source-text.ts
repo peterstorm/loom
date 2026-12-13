@@ -143,6 +143,7 @@ export interface TestCount {
   readonly ts: number;
   readonly python: number;
   readonly rust: number;
+  readonly lua: number;
   readonly total: number;
 }
 
@@ -355,6 +356,26 @@ const appliesAnnotationIn = (code: string, names: ReadonlySet<string>): boolean 
 const RUST_TEST_ATTRIBUTE =
   /#\[\s*(?:[A-Za-z_]\w*\s*::\s*)*(?:test|rstest|test_case|quickcheck|wasm_bindgen_test)\b/;
 
+/** A Lua function declaration (`function eq(`, `function M.truthy(`) names a function; it neither declares a test nor asserts. */
+const LUA_FUNCTION_DECLARATION = /\bfunction\s+[\w.:]+\s*\(/g;
+/** A busted or plenary runner call, `it(` or its aliases `test(` and `spec(`; `pending(` declares a test that does not run. */
+const LUA_RUNNER_CALL = /(?<![\w.:])(?:it|test|spec)\s*\(/g;
+/** A mini.test case, `T["name"] = function(`: its title projected away, it reads `T[] = function(`. */
+const LUA_MINI_TEST_CASE = /\w(?:\s*\[\s*\])+\s*=\s*function\s*\(/g;
+/** A luaunit test function, global (`function test_x(`) or on a suite (`function TestSuite:testX(`); a `local` one is never collected. */
+const LUA_LUAUNIT_TEST = /(?<!\blocal\s+)\bfunction\s+(?:Test\w*[.:])?[Tt]est\w*\s*\(/g;
+
+/** Projected Lua code with each function declaration's name dropped, so a helper named `it` or `eq` reads as an anonymous function. */
+const withoutLuaFunctionNames = (code: string): string => code.replace(LUA_FUNCTION_DECLARATION, "function(");
+
+const matchCount = (code: string, pattern: RegExp): number => code.match(pattern)?.length ?? 0;
+
+/** The Lua test declarations on one projected line: runner calls, mini.test cases and luaunit test functions. */
+const luaTestDeclarations = (code: string): number =>
+  matchCount(withoutLuaFunctionNames(code), LUA_RUNNER_CALL) +
+  matchCount(code, LUA_MINI_TEST_CASE) +
+  matchCount(code, LUA_LUAUNIT_TEST);
+
 const NO_FILES: ReadonlySet<string> = Object.freeze(new Set<string>());
 
 /** The added lines of every file but those in `excluded`; a line of an unattributable entry is kept, as every count drops it anyway. */
@@ -381,6 +402,7 @@ export function countNewTests(
   let ts = 0;
   let python = 0;
   let rust = 0;
+  let lua = 0;
   let runnerCall = IDLE_RUNNER_CALL;
 
   for (const line of lines) {
@@ -398,9 +420,10 @@ export function countNewTests(
     // accepts an empty helper-only class that pytest collects as zero tests.
     if (language === "python" && /\bdef\s+test_/.test(code)) python++;
     if (language === "rust" && RUST_TEST_ATTRIBUTE.test(code)) rust++;
+    if (language === "lua") lua += luaTestDeclarations(code);
   }
 
-  return { java, ts, python, rust, total: java + ts + python + rust };
+  return { java, ts, python, rust, lua, total: java + ts + python + rust + lua };
 }
 
 /** The simple names of every annotation an added Java test-source line applies, outside `decidedByRun` (pure). */
@@ -923,8 +946,6 @@ const RUST_ASSERTION = /assert\w*!/;
  * as `property(n, gen, prop)` is not a check itself: its body's assertions are.
  */
 const LUA_ASSERTION = /\b(?:assert[\w.:]*|expect[\w.:]*|eq|neq|truthy)\s*\(/;
-/** A Lua function declaration (`function eq(`, `local function M.truthy(`) names a helper; it asserts nothing. */
-const LUA_FUNCTION_DECLARATION = /\bfunction\s+[\w.:]+\s*\(/g;
 /** The jqwik annotations whose method may return its check as a boolean. */
 const JQWIK_CHECK_ANNOTATIONS: ReadonlySet<string> = Object.freeze(new Set(["Property", "Example"]));
 const BOOLEAN_METHOD_DECLARATION = /\b(?:boolean|Boolean)\s+[A-Za-z_$][\w$]*\s*\(/;
@@ -955,7 +976,7 @@ export function countAssertions(diffContent: string): number {
     if (language === "ts" && TYPESCRIPT_ASSERTION.test(code)) count++;
     if (language === "python" && PYTHON_ASSERTION.test(code)) count++;
     if (language === "rust" && RUST_ASSERTION.test(code)) count++;
-    if (language === "lua" && LUA_ASSERTION.test(code.replace(LUA_FUNCTION_DECLARATION, "function("))) count++;
+    if (language === "lua" && LUA_ASSERTION.test(withoutLuaFunctionNames(code))) count++;
   }
 
   return count;
