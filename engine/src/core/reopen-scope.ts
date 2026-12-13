@@ -153,8 +153,11 @@ export function reopenProofScope(scope: ReopenScope): ReopenProofScope {
 }
 
 /** The kind of a Proof scope, as `reopenScopeKind` names a stored one. */
-export const reopenProofScopeKind = (scope: ReopenProofScope): ReopenScopeKind =>
-  scope.testsOnly !== undefined ? "tests-only" : scope.commentsOnly !== undefined ? "comments-only" : "refactor";
+export function reopenProofScopeKind(scope: ReopenProofScope): ReopenScopeKind {
+  if (scope.testsOnly !== undefined) return "tests-only";
+  if (scope.commentsOnly !== undefined) return "comments-only";
+  return "refactor";
+}
 
 /** The `task_reopening_history` position a Proof scope cites. */
 export const reopenProofScopeReopening = (scope: ReopenProofScope): number =>
