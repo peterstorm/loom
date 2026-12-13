@@ -266,7 +266,7 @@ re-implementation, so `remediate` dispatches one.
 
 When the Finding is about a comment in an implementation file (a stale or wrong
 header or doc comment, typically comment-analyzer's), reopen with `--needs
-comments --runs-root <runs-root>` (ADR-0147), naming the runs root of the
+comments --runs-root <runs-root>` (ADR-0149), naming the runs root of the
 abandoned run. That attempt's Proof is measured from the Task's Review Basis,
 the bytes the reviewers read, which the engine reads from that run. Every
 implementation file may differ from them only in comments, a documentation file

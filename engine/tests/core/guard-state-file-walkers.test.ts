@@ -179,7 +179,7 @@ describe("guard-state-file walker divergence net", () => {
     // interpreter-fed heredoc MUST be returned as a script body so decide()
     // judges it as command text.
     const split = splitHeredocs(`bash -c 'sh' << 'BODY'\necho x > .claude/state/x\nBODY`);
-    expect(split.bodies).toEqual(["echo x > .claude/state/x\n"]);
+    expect(split.bodies).toEqual([{ kind: "shell", text: "echo x > .claude/state/x\n" }]);
     const data = splitHeredocs(`bash -c 'echo hi' << 'EOF'\nprose\nEOF`);
     expect(data.bodies).toEqual([]); // quoted DATA body: opaque
   });
@@ -194,8 +194,8 @@ describe("guard-state-file walker divergence net", () => {
     // An unquoted `>&` binds its `&`, so the pipe keeps `bash` in `cat`'s group
     // and the body is a script. A walk that dropped the `>` it just read would
     // cut at the `&` and lose the pipe member.
-    expect(splitHeredocs("cat << 'EOF' 2>&1 | bash\nbody\nEOF").bodies).toEqual(["body\n"]);
-    expect(splitHeredocs("cat << 'EOF' >&2 | bash\nbody\nEOF").bodies).toEqual(["body\n"]);
+    expect(splitHeredocs("cat << 'EOF' 2>&1 | bash\nbody\nEOF").bodies).toEqual([{ kind: "shell", text: "body\n" }]);
+    expect(splitHeredocs("cat << 'EOF' >&2 | bash\nbody\nEOF").bodies).toEqual([{ kind: "shell", text: "body\n" }]);
   });
 });
 

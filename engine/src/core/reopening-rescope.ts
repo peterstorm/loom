@@ -1,5 +1,5 @@
 /**
- * Re-scoping a pending full reopening to comments only (ADR-0147): the
+ * Re-scoping a pending full reopening to comments only (ADR-0149): the
  * recovery for a Task an operator reopened with the default `--needs
  * implementation` to fix a Finding that touched only a comment. Such a Task
  * owes the I6 red-then-green order, which a comment fix cannot show (no run

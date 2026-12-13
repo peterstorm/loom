@@ -1,5 +1,5 @@
 /**
- * A reopening for comments only (ADR-0147): `reopen-task --needs comments`
+ * A reopening for comments only (ADR-0149): `reopen-task --needs comments`
  * reopens a Task whose Finding is the text of a comment, and
  * `rescope-reopening` narrows a pending full reopening to the same scope. Its
  * Proof is measured from the bytes the Wave Gate reviewed (the Task's Review
@@ -264,7 +264,7 @@ describe("reopenImplementedTasks --needs comments", () => {
     const derivation = deriveTaskImplementationDispatch(byId(committed(graph()), "T1"), undefined);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     const appendix = derivation.dispatch.promptAppendix ?? "";
-    expect(appendix).toContain("## Comments-only reopening (BINDING, ADR-0147)");
+    expect(appendix).toContain("## Comments-only reopening (BINDING, ADR-0149)");
     expect(appendix).toContain("change nothing else in your implementation files");
     expect(appendix).toContain("`implementation-changes-beyond-comments`");
     expect(appendix).toContain("2. your tests pass, by your final verification run (regression).");
@@ -785,7 +785,7 @@ describe("rescopePendingReopening: the recovery for a pending full reopening of 
     const derivation = deriveTaskImplementationDispatch(t1, undefined);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     expect(derivation.dispatch.kind).toBe("retry-implementation");
-    expect(derivation.dispatch.promptAppendix).toContain("## Comments-only reopening (BINDING, ADR-0147)");
+    expect(derivation.dispatch.promptAppendix).toContain("## Comments-only reopening (BINDING, ADR-0149)");
     expect(derivation.dispatch.promptAppendix).toContain("is not this attempt's to satisfy");
   });
 
@@ -958,8 +958,8 @@ describe("retro facts count comments-only reopenings apart", () => {
 describe("the brief for a comments-only attempt", () => {
   it("states the comments-only obligations and owes no I6 section", () => {
     const prompt = renderI6Brief(byId(committed(graph()), "T1"));
-    expect(prompt).toContain("Reopened for comments only (ADR-0147) — BINDING.");
-    expect(prompt).toContain("Comments-only reopening (BINDING, ADR-0147)");
+    expect(prompt).toContain("Reopened for comments only (ADR-0149) — BINDING.");
+    expect(prompt).toContain("Comments-only reopening (BINDING, ADR-0149)");
     expect(prompt).not.toContain("I6 red-then-green — BINDING");
     expect(prompt).toContain("and your tests pass (regression).");
   });
@@ -968,7 +968,7 @@ describe("the brief for a comments-only attempt", () => {
     const outcome = rescoped(stuckOnRedThenGreen());
     if (outcome.kind !== "rescoped") throw new Error("expected a re-scope");
     const prompt = renderI6Brief(byId(outcome.graph, "T1"));
-    expect(prompt).toContain("Reopened for comments only (ADR-0147) — BINDING.");
+    expect(prompt).toContain("Reopened for comments only (ADR-0149) — BINDING.");
     expect(prompt).not.toContain("I6 red-then-green — BINDING");
     expect(prompt).not.toContain("git restore --source");
   });

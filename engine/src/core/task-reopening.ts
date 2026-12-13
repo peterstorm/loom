@@ -24,7 +24,7 @@
  * A reopening names what the Finding needs (ADR-0093): a full
  * re-implementation by default; with `--needs tests`, new or strengthened
  * tests only, whose Proof owes no I6 order and fails on any production write
- * (`core/reopen-scope`); or, with `--needs comments` (ADR-0147), a fix to
+ * (`core/reopen-scope`); or, with `--needs comments` (ADR-0149), a fix to
  * comments only, whose Proof owes no I6 order, passing tests, and fails on
  * any implementation change beyond comments since the Review Basis
  * (`core/comments-only-reopening`).
@@ -69,7 +69,7 @@ export type TaskReopeningRequest = Readonly<{
 }> & ReopeningNeedsRequest;
 
 /**
- * What the Finding needs (ADR-0093, ADR-0147): `implementation` (the
+ * What the Finding needs (ADR-0093, ADR-0149): `implementation` (the
  * default) or `tests` only, or `comments` only with the Wave Gate runs root
  * its Review Basis is read from. Only a comments-only request names one.
  */
@@ -95,7 +95,7 @@ export type TaskReopeningRefusalKind =
   | "tests-only-contract-task"
   | "tests-only-unclassified"
   | "tests-only-no-test-files"
-  /** A `--needs comments` target that a comments-only Proof cannot judge (ADR-0147). */
+  /** A `--needs comments` target that a comments-only Proof cannot judge (ADR-0149). */
   | CommentsOnlyRefusalKind;
 
 export type TaskReopeningRefusal = Readonly<{ kind: TaskReopeningRefusalKind; message: string }>;
@@ -332,7 +332,7 @@ function testsOnlyScopes(graph: TaskGraph, request: TaskReopeningRequest): Domai
 }
 
 /**
- * Each named Task's comments-only scope under `--needs comments` (ADR-0147),
+ * Each named Task's comments-only scope under `--needs comments` (ADR-0149),
  * from what the shell observed of its Review Basis and worktree, or the first
  * target, in request order, that cannot take one (`commentsOnlyTargetScope`).
  * Each scope names the audit this reopening appends.
@@ -384,7 +384,7 @@ function reopenScopes(
  *
  * Under a scoped `--needs` the transition returns each named Task under its
  * scope, with the pending Proof that scope derives, in one rewrite (ADR-0093,
- * ADR-0147); the audit records the needs.
+ * ADR-0149); the audit records the needs.
  */
 export function reopenImplementedTasks(
   graph: TaskGraph,

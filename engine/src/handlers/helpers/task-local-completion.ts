@@ -105,7 +105,7 @@ function requireTaskBaselines(task: Task): DomainResult<RequiredTaskBaselines, M
 
 /** The no-follow read of one repository leaf under the resolved root: the seam
  *  the engine-skeleton observation reads every recorded path through, and a
- *  comments-only scope's implementation files are fingerprinted through (ADR-0147). */
+ *  comments-only scope's implementation files are fingerprinted through (ADR-0149). */
 export type RepositoryLeafReader = (realRoot: string, path: string) => DomainResult<RepositoryLeaf, string>;
 
 export type TaskLocalCompletionPorts = Readonly<{
@@ -222,7 +222,7 @@ function observeAvailableTaskScope(
           },
         };
     // A comments-only Task's implementation files, fingerprinted now beside
-    // the Review Basis fingerprints its scope carries (ADR-0147).
+    // the Review Basis fingerprints its scope carries (ADR-0149).
     const scope = args.task.reopen_scope;
     const commentScope = scope === undefined || !isCommentsOnlyScope(scope)
       ? {}

@@ -1,6 +1,6 @@
 /**
  * The comment lexers behind a comment-only Change Class (ADR-0094) and a
- * comments-only reopening (ADR-0147): `commentStrippedSource` removes C-family
+ * comments-only reopening (ADR-0149): `commentStrippedSource` removes C-family
  * comments from a TypeScript, JavaScript or Java source,
  * `luaCommentStrippedSource` removes Lua comments, and each normalises the
  * whitespace between tokens, so two sources that differ only in comments and

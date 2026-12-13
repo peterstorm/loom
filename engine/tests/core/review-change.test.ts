@@ -251,7 +251,7 @@ describe("reviewedFileClass is the one file classifier of the Change Class and t
 });
 
 /**
- * Lua (ADR-0147): the Change Class reads Lua comments, so a Lua header fix
+ * Lua (ADR-0149): the Change Class reads Lua comments, so a Lua header fix
  * narrows to `comment-analyzer` as a TypeScript one does.
  */
 describe("classifyReviewChange reads Lua comments", () => {
@@ -282,7 +282,7 @@ describe("classifyReviewChange reads Lua comments", () => {
 });
 
 /**
- * One classifier, two inputs (ADR-0147): a comments-only reopening judges a
+ * One classifier, two inputs (ADR-0149): a comments-only reopening judges a
  * file from fingerprints the State File keeps, the Change Class from bytes;
  * `fingerprintChangeClass` is the rule both apply.
  */

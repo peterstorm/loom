@@ -1,5 +1,5 @@
 /**
- * `helper orchestration rescope-reopening` (ADR-0147): re-scope a Task that
+ * `helper orchestration rescope-reopening` (ADR-0149): re-scope a Task that
  * was reopened for a full re-implementation, and still awaits its attempt or
  * retry, to comments only, when the Finding it fixes touched only a comment.
  * Its attempt then owes comment-only implementation changes since its Review

@@ -51,7 +51,7 @@ import type { ReopenedTaskIds, Task, TaskGraph } from "../types";
  * a fresh pending Proof under its current policy (attestation's, with new
  * tests waived) and its agent's normal declared-artifact expectation.
  *
- * A scoped reopening, tests-only (ADR-0093) or comments-only (ADR-0147),
+ * A scoped reopening, tests-only (ADR-0093) or comments-only (ADR-0149),
  * ends here too, for the same reason: a Task in one has its scope and reopen
  * baseline dropped, and a Task whose settled Proof was derived under one gets
  * the Proof its policy derives.
@@ -101,7 +101,7 @@ export function returnToRevalidation(
   };
 }
 
-/** The scope each returned Task takes, by Task id: tests-only (ADR-0093) or comments-only (ADR-0147). */
+/** The scope each returned Task takes, by Task id: tests-only (ADR-0093) or comments-only (ADR-0149). */
 export type ReopenScopes = ReadonlyMap<string, ReopenScope>;
 
 /** A revalidation that returns every Task as a full re-implementation. */
@@ -317,7 +317,7 @@ export type WaveRevalidation = Readonly<{ graph: TaskGraph; returned: Revalidati
  * block re-derived. The other Tasks of the Wave keep their status.
  *
  * `scopes` maps a returned Task to the reopen scope it returns under
- * (ADR-0093, ADR-0147); a Task it does not name returns as a full
+ * (ADR-0093, ADR-0149); a Task it does not name returns as a full
  * re-implementation.
  * Only Task Reopening names any; Contract Revision passes `NO_REOPEN_SCOPES`.
  */

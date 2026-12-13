@@ -1,5 +1,5 @@
 /**
- * Whether a Task can be put under a comments-only scope (ADR-0147), the one
+ * Whether a Task can be put under a comments-only scope (ADR-0149), the one
  * rule Task Reopening (`reopen-task --needs comments`) and the re-scope of a
  * pending full reopening (`rescope-reopening`) both apply, from what the
  * shell observed of the Task's Review Basis and worktree.
@@ -26,7 +26,7 @@ import { taskVerificationPolicy } from "./verification-policy";
 import type { Task, TaskGraph } from "../types";
 
 /**
- * What the shell observed of one target's Review Basis (ADR-0147): the basis
+ * What the shell observed of one target's Review Basis (ADR-0149): the basis
  * it read with each frozen file's basis and worktree fingerprints, the Task
  * holding no basis, or why the basis packets could not be read or proven.
  */

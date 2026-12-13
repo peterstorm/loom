@@ -1,4 +1,4 @@
-# ADR-0147: A comments-only reopening owes comment-only implementation changes
+# ADR-0149: A comments-only reopening owes comment-only implementation changes
 
 ## Status
 Accepted (2026-12-13). Amends [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md): `reopen-task --needs`
@@ -75,7 +75,7 @@ either. The Review Basis does: the accepted review's Review Packets freeze the e
   settles it only by its attempt. `attest` refuses it, and `rescope-task` refuses it
   (`comments-only-rescoped`): its file list is the one the basis froze. The scope carries no `reopen_baseline`:
   every attempt, a retry included, is measured from the basis fingerprints the scope stores. The dispatch appendix
-  ("Comments-only reopening (BINDING, ADR-0147)") lists each implementation file with the edit it allows (comments
+  ("Comments-only reopening (BINDING, ADR-0149)") lists each implementation file with the edit it allows (comments
   only, any text for a documentation file, or none for a file no lexer reads), names the failure, and says a prior
   failure kind such as `red-then-green-unproven` is not this attempt's to satisfy.
 - **Recovery: `helper orchestration rescope-reopening --wave <N> --task <id> --needs comments --runs-root <dir>

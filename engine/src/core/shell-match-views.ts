@@ -173,6 +173,13 @@ export const isWildcardStandIn = (character: string): boolean =>
 export const holdsGlob = (text: string): boolean =>
   [...text].some((character) => character === "[" || isWildcardStandIn(character));
 
+/** Does the text hold a tag that stands in like `*` (a substitution's opaque
+ *  output)? Text the shell never globs — inside a word, in a program's code —
+ *  is a pattern only through such a tag: its own `*`, `?` and `[` are the
+ *  characters they spell. */
+export const holdsStandInTag = (text: string): boolean =>
+  [...text].some((character) => tagMeaningAt(character)?.standsIn === true);
+
 /** Text the shell completes at runtime: an expansion, a backtick, or a tag
  *  the codec says is completed at runtime (a substitution's opaque output). */
 export const hasRuntimePart = (word: string): boolean => /[$`]/.test(word) || holdsRuntimeTag(word);
@@ -235,12 +242,34 @@ function leadingDotReachable(glob: string): boolean {
 /** A literal character as a pattern matching exactly itself. */
 const literalPattern = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** A bracket expression's body (after any `!`/`^`) as the inside of a regex
+ *  class, as bash reads it: each character itself, and a range from one
+ *  character to another — EMPTY when the second sorts before the first
+ *  (`[t-r]` matches nothing, not even t or r; verified against bash 5.3). A
+ *  dash first or last is itself. */
+function bracketClass(body: string): string {
+  const escaped = (c: string): string => c.replace(/[\]\\^[-]/g, "\\$&");
+  let out = "";
+  for (let i = 0; i < body.length; i++) {
+    const from = body[i] as string;
+    const to = body[i + 2];
+    if (body[i + 1] === "-" && to !== undefined) {
+      if (from <= to) out += `${escaped(from)}-${escaped(to)}`;
+      i += 2;
+    } else {
+      out += escaped(from);
+    }
+  }
+  return out;
+}
+
 /** fnmatch one path segment: does the glob segment (bash `*`/`?`/`[…]`, none
  *  crossing `/`, plus a tag that stands in like `*`: a substitution's opaque
  *  output) match the literal segment exactly? A tag that does not stand in (a
  *  known word's) matches only itself, as a literal character would. Bash's
  *  leading-dot rule applies unless `policy` says a dotglob switch may be on. A
- *  malformed class fails closed (matches). */
+ *  bracket body is read as bash reads it (`bracketClass`: a reversed range is
+ *  empty); a class the regex engine still cannot build fails closed (matches). */
 export function segmentGlobMatches(glob: string, literal: string, policy: LeadingDotPolicy): boolean {
   if (policy === "explicit-only" && literal.startsWith(".") && !leadingDotReachable(glob)) return false;
   let re = "^";
@@ -254,7 +283,10 @@ export function segmentGlobMatches(glob: string, literal: string, policy: Leadin
       const close = glob.indexOf("]", i + 1);
       if (close === -1) { re += "\\["; continue; }
       const body = glob.slice(i + 1, close);
-      re += "[" + (body.startsWith("!") ? "^" + body.slice(1) : body).replace(/\\/g, "\\\\") + "]";
+      const negated = body.startsWith("!") || body.startsWith("^");
+      const members = bracketClass(negated ? body.slice(1) : body);
+      // An empty class matches nothing; negated, it matches any one character.
+      re += members === "" ? (negated ? "[^/]" : "(?!)") : `[${negated ? "^" : ""}${members}]`;
       i = close;
     } else {
       re += literalPattern(c);
@@ -264,13 +296,32 @@ export function segmentGlobMatches(glob: string, literal: string, policy: Leadin
   try { return new RegExp(re).test(literal); } catch { return true; }
 }
 
+/** A run of the metacharacters that end a bash word where they stand unquoted. */
+const WORD_ENDING_METACHARACTERS = /[;&|()<>]+/;
+
+/** Is this path segment nothing but substitution outputs that stand in like `*`,
+ *  and the word-ending metacharacters a glued spelling leaves in the uncut
+ *  token (`$(cat f)/$(cat g))`)? Neither is text a guarded name holds. */
+const onlySubstitutionOutput = (segment: string): boolean =>
+  [...segment].every((unit) => tagMeaningAt(unit)?.standsIn === true || WORD_ENDING_METACHARACTERS.test(unit));
+
 /** Could this token — an unquoted glob (star/question/`[…]`) — expand to a
  *  path that reaches AT or INTO one of the given guarded dirs? True when the
  *  dir's segments are a leading fnmatch of the token's, so a globbed state-dir
  *  prefix or a `rm /tmp/<star>` both enter scope even though no literal
  *  survives collapse. `.` segments are dropped first — `./.l*` names exactly
  *  what `.l*` names, so a leading `./` cannot shift the alignment past the
- *  guarded dir. */
+ *  guarded dir.
+ *
+ *  A token whose every segment is only substitution output (`$(cat f)`,
+ *  `./$(a)/$(b)`) names nothing: it carries no literal text, so it could name
+ *  any path at all. Matched like `*`, it would put every line that uses a
+ *  substitution's output as a word in scope (`kill $(pgrep x)`, every
+ *  `for f in $(…); do` loop), because it matches each one-segment guarded
+ *  directory (`.loom`). A substitution's output reaches guarded state through
+ *  the literal text it completes (`.claude/stat$(printf e)`) or through the
+ *  text its body spells (`$(echo .loom)`, the substitutions-literal view), and
+ *  both are still read (ADR-0148). */
 function tokenGlobHitsGuardedDir(
   token: string,
   dirs: readonly (readonly string[])[],
@@ -278,6 +329,7 @@ function tokenGlobHitsGuardedDir(
 ): boolean {
   if (!holdsGlob(token)) return false;
   const tok = token.split("/").filter((s) => s !== "" && s !== ".");
+  if (tok.every(onlySubstitutionOutput)) return false;
   return dirs.some(
     (dir) => tok.length >= dir.length && dir.every((seg, k) => segmentGlobMatches(tok[k], seg, policy)),
   );
@@ -442,6 +494,23 @@ function foldDotSegments(view: string): string {
 }
 
 /**
+ * The glob tokens of a matching view: each whitespace-cut token, and beside it
+ * each part a word-ending metacharacter cuts from it. bash ends a word at an
+ * unquoted `;`, `&`, `|`, `(`, `)`, `<` or `>`, so `(rm -rf .claude/stat*)`
+ * globs the word `.claude/stat*`; as one token, the glued `)` would sit in the
+ * last path segment and match no guarded name. The view is quote-collapsed, so
+ * it cannot tell a quoted metacharacter from an unquoted one: the parts are
+ * tested beside the uncut token, never instead of it, and a quoted pattern a
+ * program expands itself (`find -path '/tmp/[!;]laude-subagents'`) keeps its
+ * reading. Additive, like every base view of referencesPattern (ADR-0148).
+ */
+const globTokens = (view: string): readonly string[] =>
+  view.split(/\s+/).flatMap((token) => {
+    const parts = token.split(WORD_ENDING_METACHARACTERS);
+    return parts.length > 1 ? [token, ...parts] : [token];
+  });
+
+/**
  * Does the text reference a guarded path under EVERY bash word-expansion that
  * can reassemble a guarded literal (quote collapse, substitution-to-empty,
  * brace expansion, single-char class reveal) or reach a guarded directory via a
@@ -484,7 +553,7 @@ export function referencesPattern(
       const view = collapseSingleCharClass(raw).replace(/\/{2,}/g, "/");
       for (const spelled of [view, foldDotSegments(view)]) {
         if (pattern.test(spelled)) return true;
-        for (const token of spelled.split(/\s+/)) {
+        for (const token of globTokens(spelled)) {
           if (tokenGlobHitsGuardedDir(token, dirs, policy)) return true;
         }
       }

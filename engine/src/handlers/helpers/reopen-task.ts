@@ -1,7 +1,7 @@
 /**
  * `helper orchestration reopen-task`: reopen implemented Tasks of the active
  * Wave for re-implementation, with `--needs tests` for tests only (ADR-0093),
- * or with `--needs comments` for comments only (ADR-0147), so a Wave Gate
+ * or with `--needs comments` for comments only (ADR-0149), so a Wave Gate
  * advisory or surviving critical on them can be fixed after the run is
  * abandoned. A thin shell over the pure `reopenImplementedTasks`: refuse while
  * a subagent is active, then decide and commit in one StateManager update that

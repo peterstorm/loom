@@ -52,7 +52,7 @@ export type TaskFriction = Readonly<{
   reopenings: number;
   /** Of those, the reopenings for tests only (ADR-0093). */
   testsOnlyReopenings: number;
-  /** Of those, the reopenings for comments only, named so or re-scoped to it (ADR-0147). */
+  /** Of those, the reopenings for comments only, named so or re-scoped to it (ADR-0149). */
   commentsOnlyReopenings: number;
   /** Audited plan edits of it: re-scopes and added dependencies. */
   planEdits: number;
@@ -83,7 +83,7 @@ export type WaveFriction = Readonly<{
   taskReopenings: number;
   /** Of those, the reopenings for tests only (ADR-0093). */
   testsOnlyReopenings: number;
-  /** Of those, the reopenings for comments only, named so or re-scoped to it (ADR-0147). */
+  /** Of those, the reopenings for comments only, named so or re-scoped to it (ADR-0149). */
   commentsOnlyReopenings: number;
   forwardFixes: number;
   forwardFixWithdrawals: number;

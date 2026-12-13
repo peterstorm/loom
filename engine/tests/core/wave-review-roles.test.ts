@@ -137,7 +137,7 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
     expect(narrowedChoices(plan(task, COMMENT_EDIT))).toEqual([[["code-reviewer", "comment-analyzer"], ["comment"]]]);
   });
 
-  it("a Lua header fix issues comment-analyzer and the comment Finding's owner, with a spec edit adding the test roles (ADR-0147)", () => {
+  it("a Lua header fix issues comment-analyzer and the comment Finding's owner, with a spec edit adding the test roles (ADR-0149)", () => {
     const LUA = "--- Review submission planning.\nlocal M = {}\nfunction M.title(s) return \"-- \" .. s end\nreturn M\n";
     const SPEC = "it('titles', function() end)\n";
     const luaBefore = { "lua/review.lua": LUA, "src/t1.test.ts": SPEC };
@@ -183,7 +183,7 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
       .toMatchObject([{ kind: "full", reason: { kind: "basis-mismatch" } }]);
   });
 
-  it("reads the bytes a basis froze only once the read is proven to be that basis (ADR-0147)", () => {
+  it("reads the bytes a basis froze only once the read is proven to be that basis (ADR-0149)", () => {
     const reopened: Task = { ...implemented(), review_basis: basisAcceptance(implemented()) };
     const basis = reviewBasisOf(reopened)!;
     expect(basisFrozenFiles(reopened, basis, { ok: true, value: basisView(reopened) })).toEqual({

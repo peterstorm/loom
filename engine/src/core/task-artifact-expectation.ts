@@ -49,7 +49,7 @@ export type ArtifactScopeSource = ArtifactExpectationSource & Readonly<{ reopen_
 /**
  * What a Task's declared artifacts owe, as the Proof derivation takes it: a
  * tests-only reopening's scope (ADR-0093) or a comments-only one's
- * (ADR-0147) while one is in force; else a
+ * (ADR-0149) while one is in force; else a
  * Test-File Task's test files (ADR-0144); else its
  * `DeclaredArtifactExpectation`. Every derivation of a Task's obligations
  * spreads this, so none can derive a tests-only Task's Proof as a full
@@ -101,7 +101,7 @@ export type ObservedArtifactChanges<Path extends string> = Readonly<{
  * - a Test-File Task (ADR-0144) reads the cumulative delta, as `changed` does:
  *   it has no earlier implementation to miscount, and an earlier attempt's
  *   test change still counts on a verify-only retry.
- * - a comments-only scope (ADR-0147) reads its implementation files that
+ * - a comments-only scope (ADR-0149) reads its implementation files that
  *   changed beyond their comments since the Review Basis: what its one scope
  *   obligation judges. A comment change, a documentation change and a test
  *   change are not in it, and a retry is measured from the same basis.

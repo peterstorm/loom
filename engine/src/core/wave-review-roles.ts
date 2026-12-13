@@ -282,7 +282,7 @@ function basisMismatch(task: Task, basis: CurrentAcceptedReviewAuthority, view: 
 /**
  * The bytes `task`'s Review Basis froze, file by file, once the read `view` is
  * proven to be that basis (the same proof a narrowing makes): the bytes a
- * comments-only reopening measures its implementation files from (ADR-0147).
+ * comments-only reopening measures its implementation files from (ADR-0149).
  * Why the basis was not read, or is not this one, otherwise.
  */
 export function basisFrozenFiles(

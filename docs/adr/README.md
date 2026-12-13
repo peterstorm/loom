@@ -81,7 +81,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0064](ADR-0064-bun-reports-file-identity-and-console-collection-errors.md) | Bun reports — file identity from the `file` attribute, collection errors from the console | Accepted (2026-11-09) | — |
 | [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
-| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120 |
+| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147 |
 | [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130 |
 | [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | amended by ADR-0114 |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
@@ -107,7 +107,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0090](ADR-0090-advisory-decisions-are-recorded-on-the-taskgraph.md) | Advisory decisions are recorded on the TaskGraph and suppress reissue while their bytes hold | Accepted (2026-11-18) | amended by ADR-0131 |
 | [ADR-0091](ADR-0091-a-fresh-wave-gate-carries-unchanged-tasks-accepted-reviews.md) | A fresh Wave Gate carries unchanged Tasks' accepted reviews | Accepted (2026-11-18) | amends ADR-0089; extended by ADR-0094 |
 | [ADR-0092](ADR-0092-owner-verification-runs-at-the-stop-of-a-task-that-writes-the-family.md) | Owner Verification runs at the stop of a Task that writes the family | Accepted (2026-11-18) | — |
-| [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md) | A reopen names what the Finding needs | Accepted (2026-11-18) | amended by ADR-0106, ADR-0147 |
+| [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md) | A reopen names what the Finding needs | Accepted (2026-11-18) | amended by ADR-0106, ADR-0149 |
 | [ADR-0094](ADR-0094-a-re-reviewed-tasks-roster-follows-what-changed.md) | A re-reviewed Task's roster follows what changed | Accepted (2026-11-18) | extends ADR-0091; extended by ADR-0114 |
 | [ADR-0095](ADR-0095-the-linter-measures-functions-through-a-lazy-compiler-seam.md) | The linter measures functions through a lazy compiler seam | Accepted (2026-11-18) | amends ADR-0042 |
 | [ADR-0096](ADR-0096-each-panel-has-one-driver-and-the-manual-review-helpers-retire.md) | Each panel has one driver, and the manual review helpers retire | Accepted (2026-11-20) | partly supersedes ADR-0030; amends ADR-0004, ADR-0018, ADR-0029; amended by ADR-0098 |
@@ -160,4 +160,6 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0144](ADR-0144-a-task-that-declares-only-test-files-owes-the-tests-only-proof.md) | A Task that declares only test files owes the tests-only Proof | Accepted (2026-12-10) | — |
 | [ADR-0145](ADR-0145-a-dependency-that-already-ran-answers-no-removal.md) | A dependency that already ran answers no removal | Accepted (2026-12-10) | closes loom#373; amends ADR-0143 |
 | [ADR-0146](ADR-0146-a-task-added-inside-a-red-window-carries-the-red-window-waiver.md) | A Task added inside a red window carries the red-window waiver | Accepted (2026-12-13) | amends ADR-0086 |
-| [ADR-0147](ADR-0147-a-comments-only-reopening-owes-comment-only-implementation-changes.md) | A comments-only reopening owes comment-only implementation changes | Accepted (2026-12-13) | amends ADR-0093 |
+| [ADR-0147](ADR-0147-the-subagent-guard-reads-text-and-code-as-bash-does.md) | The subagent guard reads text inside a word, and an interpreter's code, as bash does | Accepted (2026-12-13) | closes loom#378; amends ADR-0067 |
+| [ADR-0148](ADR-0148-the-state-guard-cuts-a-glob-at-a-metacharacter.md) | The state guard cuts a glob at a metacharacter, and substitution output alone names nothing | Accepted (2026-12-13) | — |
+| [ADR-0149](ADR-0149-a-comments-only-reopening-owes-comment-only-implementation-changes.md) | A comments-only reopening owes comment-only implementation changes | Accepted (2026-12-13) | amends ADR-0093 |

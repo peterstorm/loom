@@ -44,7 +44,7 @@ export type ImplementationLifecycleError =
   | Readonly<{ kind: "already-attested"; taskId: string }>
   | Readonly<{ kind: "distill-task-not-attestable"; taskId: string }>
   /** A tests-only reopening is in force (ADR-0093): it owes changed test files, attestation owes none. */
-  /** A Task under a reopen scope, tests-only (ADR-0093) or comments-only (ADR-0147). */
+  /** A Task under a reopen scope, tests-only (ADR-0093) or comments-only (ADR-0149). */
   | Readonly<{ kind: "tests-only-not-attestable"; taskId: string }>
   | Readonly<{ kind: "proof-already-satisfied"; taskId: string }>
   | Readonly<{ kind: "attestation-context-invalid"; taskId: string; detail: string }>

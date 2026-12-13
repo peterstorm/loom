@@ -101,7 +101,7 @@ type TaskLocalByteObservationFields = Readonly<{
    *  Task with no tests-only scope. */
   reopenScopeChangedPaths: readonly ReviewPath[];
   /** A comments-only scope's implementation files whose bytes differ from
-   *  their Review Basis fingerprint beyond comments (ADR-0147): what a
+   *  their Review Basis fingerprint beyond comments (ADR-0149): what a
    *  comments-only Proof judges. Empty for a Task with no such scope. */
   commentScopeBeyondComments: readonly ReviewPath[];
   /** Task-scope bytes changed, or exact observation was unavailable. */
@@ -126,7 +126,7 @@ export type TaskLocalObservationInput = Readonly<{
    *  together, so neither can be supplied without the other. */
   reopenScope?: Readonly<{ baseline: unknown; current: unknown }>;
   /** A comments-only Task's scope files beside the comment fingerprint the
-   *  shell read of each one now, as `{path: fingerprint}` (ADR-0147); absent
+   *  shell read of each one now, as `{path: fingerprint}` (ADR-0149); absent
    *  for every other Task. A file the shell did not fingerprint counts as
    *  changed beyond comments. */
   commentScope?: Readonly<{ files: readonly CommentScopeFile[]; current: unknown }>;
@@ -344,7 +344,7 @@ const NO_COMMENT_SCOPE: ParseResult<readonly ReviewPath[]> = freeze({ ok: true, 
 
 /**
  * A comments-only scope's files that changed beyond comments since their
- * Review Basis (ADR-0147), from the fingerprints the shell read now: a
+ * Review Basis (ADR-0149), from the fingerprints the shell read now: a
  * `{path: fingerprint}` record whose every entry must parse, so a malformed
  * read is an unavailable observation, never a pass.
  */
@@ -849,7 +849,7 @@ export function settleObservedImplementation(
       // verification. A Distill Task never reads the cumulative delta, which
       // is its siblings' implementation and not what this attempt changed.
       // A tests-only Task reads the raw delta since its reopening (ADR-0093);
-      // a comments-only one its files changed beyond comments (ADR-0147).
+      // a comments-only one its files changed beyond comments (ADR-0149).
       filesModified: proofArtifactChanges(taskArtifactScope(task, testFileTaskOfProof(task.proof.obligations)), {
         attemptScope: bytes.attemptScopeChangedPaths,
         cumulative: bytes.cumulativeProofArtifactChanges,

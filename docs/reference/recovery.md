@@ -151,7 +151,7 @@ The scope lasts through a retry, which is measured from the same baseline, so a 
 
 ### A Finding that needs only a comment fix
 
-When the Finding is about a comment in an implementation file (a stale or wrong header or doc comment), add `--needs comments` and name the runs root of the run that reviewed the Task ([ADR-0147](../adr/ADR-0147-a-comments-only-reopening-owes-comment-only-implementation-changes.md)):
+When the Finding is about a comment in an implementation file (a stale or wrong header or doc comment), add `--needs comments` and name the runs root of the run that reviewed the Task ([ADR-0149](../adr/ADR-0149-a-comments-only-reopening-owes-comment-only-implementation-changes.md)):
 
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \

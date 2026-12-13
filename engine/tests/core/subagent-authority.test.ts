@@ -504,6 +504,13 @@ describe("known gaps (documented bypass classes, allowed by design)", () => {
     ["a symlink whose target the shell builds at runtime, created on the same line", 'T=$(cat /tmp/p); ln -s "${T}its/run-1" /tmp/l; echo x > /tmp/l/ledger.json'],
     ["an executed interpreter script file", "/repo/tool.py"],
     ["an interpreter's own script FILE (only literal code is scanned)", "python3 tool.py"],
+    // Embedded text reaches above a root only through a substitution's output (#378): a pattern a
+    // program expands itself is refused where it names a root or what is inside one, never where
+    // it names only an ancestor.
+    ["an ancestor pattern a program hands to a shell", 'watch "rm -rf /tm*"'],
+    ["an ancestor pattern an interpreter expands itself", "python3 -c 'import glob,shutil; [shutil.rmtree(p) for p in glob.glob(\"/tm*\")]'"],
+    // A substitution's output is matched as one path segment, in code as in a word (ADR-0113).
+    ["a substitution's output standing for a deeper path in code", "python3 <<EOF\nopen(\"$(echo /tmp/claude-subagents)/x\", \"w\")\nEOF"],
   ])("%s", (_name, command) => {
     expect(verdict(command)).toBe("allow");
   });
@@ -1658,5 +1665,115 @@ describe("decideProtectedPathWrite: the protected-path judgment as its own entry
 
   it("fails closed on every other refusal the guard reaches, naming no path where the rule names none", () => {
     expect(judge("claude -p 'restore it'")).toEqual({ segment: "claude -p 'restore it'", path: null });
+  });
+});
+
+/**
+ * #378 and #315: the shell globs a whole word, never text inside one, and
+ * runs a here-document as shell only when a shell reads it. A Javadoc `/**`
+ * inside a quoted `sed` script, a `[^}]*` regex in `perl -ne` code, and a
+ * Python here-document assigning `pi` or `claude` were refused as a glob over
+ * `/tmp` or a nested harness. Each is read as what bash makes of it; every
+ * real write onto a protected directory, in each of those forms, is still
+ * refused. (`subagent-authority-code.property.test.ts` holds the same two
+ * claims over generated code.)
+ */
+describe("text the shell never globs, and code it never runs as shell (#378, #315)", () => {
+  const python = (code: string): string => `python3 - <<'EOF'\n${code}\nEOF`;
+
+  it.each([
+    ["a Javadoc opener in a quoted sed script", "sed -i '1i /** doc */' src/Foo.java"],
+    ["a Javadoc opener in a sed substitution", "sed -i 's#^class#/** doc */\\nclass#' src/Foo.java"],
+    ["a Javadoc opener in perl -pi code", "perl -pi -e 's#^class#/** doc */ class#' src/Foo.java"],
+    ["a Javadoc here-document written to a file", "cat > src/Foo.java <<'EOF'\n/** Javadoc */\nclass Foo {}\nEOF"],
+    ["a Javadoc opener in a commit message", 'git commit -m "docs: /** fix */"'],
+    ["a negated class in perl -ne code", "perl -ne 'print if /[^}]*/' src/a.ts"],
+    ["a negated class between two literals", "perl -0ne 'print if /a[^}]*b/' src/a.ts"],
+    ["a sed delete pattern ending in $", "sed -i \"/^  ['output-read', false],$/d\" src/x.ts"],
+    ["a glob inside a long option value", "mvn -q test -Dtest='Foo*' 2>&1 | tail -30"],
+    ["a glob after = in an option", "tool --include=/** src"],
+    ["Python printing a Javadoc opener", python('print("/** doc */")')],
+    ["Python assigning pi", python("pi = 3.14159")],
+    ["Python assigning claude", python("claude = make_client()")],
+    ["Python dividing", python("ratio = total / count  # a / b")],
+    ["node reading a template string", "node - <<'EOF'\nconst x = `${a}`;\nEOF"],
+    ["Python with an unbalanced paren in a string", python('if x:\n    print("(unbalanced")')],
+    ["a pipe of Python code", "cat <<'EOF' | python3\nprint(\"/** doc */\")\nEOF"],
+  ])("allows: %s", (_name, command) => {
+    expect(verdict(command)).toBe("allow");
+  });
+
+  it.each([
+    ["a whole-word glob over the subagent dir", "rm -rf /tmp/claude-sub*"],
+    ["a quoted whole word naming it", "rm -rf '/tmp/claude-subagents'"],
+    ["a quoted whole-word glob, which a program may expand itself", "find / -path '/tmp/claude-sub*' -delete"],
+    ["an option value naming it", "cp x --target-directory=/tmp/claude-subagents"],
+    ["a substitution completing an option value", "cp x --target-directory=/$(echo tmp)/claude-subagents"],
+    ["a fused redirect glob", "echo x >/tmp/claude-sub*/x"],
+    ["Python removing it in a here-document", python("import shutil; shutil.rmtree('/tmp/claude-subagents')")],
+    ["node removing a run's ledger", `node - <<'EOF'\nrequire('fs').rmSync('${R}/ledger.json')\nEOF`],
+    ["Python removing it through python -c", "python3 -c \"import shutil; shutil.rmtree('/tmp/claude-subagents')\""],
+    ["a here-string of Python removing it", "python3 <<< \"import shutil; shutil.rmtree('/tmp/claude-subagents')\""],
+    ["a pipe of Python removing it", "echo \"import shutil; shutil.rmtree('/tmp/claude-subagents')\" | python3"],
+    ["a shell here-document still run as shell", "bash <<'EOF'\nrm -rf /tmp/claude-subagents\nEOF"],
+    ["a pipe from a here-document into a shell", "cat <<'EOF' | sh\nrm -rf /tmp/claude-subagents\nEOF"],
+    // Embedded text is still a pattern to a program that expands it, at or inside a root.
+    ["a pattern a program hands to a shell", 'watch "rm -rf /tmp/claude-sub*"'],
+    ["a pattern flock runs through a shell", 'flock /tmp/l -c "rm -rf /tmp/claude-sub*/x"'],
+    ["a pattern an interpreter expands itself", "python3 -c 'import glob,shutil; [shutil.rmtree(p) for p in glob.glob(\"/tmp/claude-sub*\")]'"],
+    // A part a word's unquoted metacharacter cuts off is a word of its own to the shell.
+    ["a subshell's glob over an ancestor, its paren glued on", "(rm -rf /tm*)"],
+    ["a subshell's glob over the subagent dir, its paren glued on", "(rm -rf /tmp/claude-sub*)"],
+    // Whatever is fused before an output operator, its operand is written (`echo hi>f`).
+    ["a redirect fused to the word before it", "echo hi>/tmp/claude-subagents/agent.active"],
+    ["a glob redirect fused to the word before it", "echo hi>/tm*/claude-subagents/agent.active"],
+    ["a named-fd redirect", "exec {fd}>/tmp/claude-subagents/agent.active"],
+  ])("refuses: %s", (_name, command) => {
+    expect(verdict(command)).toBe("authority-path-write");
+  });
+
+  it("reads an unquoted here-document's substitution output in the code as `python3 -c \"$(cmd)\"` reads it", () => {
+    const fromTmp = context({ cwd: "/tmp" });
+    expect(verdict("python3 -c \"$(cat f)\"", fromTmp)).toBe("authority-path-write");
+    expect(verdict("python3 - <<EOF\n$(cat f)\nEOF", fromTmp)).toBe("authority-path-write");
+    // Under a quoted delimiter the text is the code itself: Python never runs it as a substitution.
+    expect(verdict("python3 - <<'EOF'\n$(cat f)\nEOF", fromTmp)).toBe("allow");
+  });
+
+  it("keeps an fd duplication a write of no file", () => {
+    expect(verdict("echo hi>&2")).toBe("allow");
+    expect(verdict("cmd x>&-")).toBe("allow");
+  });
+
+  it("refuses a Python here-document that invokes a writing helper operation, naming the interpreter that reads it", () => {
+    expect(refusalOf(python("import subprocess\nsubprocess.run(['loom','helper','security-audit','submit'])"))).toEqual({
+      rule: "interpreter-authority-code",
+      segment: "python3 - <<'EOF'",
+      reason: "the here-document python3 reads: the code invokes `helper security-audit submit`",
+    });
+  });
+
+  it("allows a Python here-document that runs a read-only helper operation", () => {
+    expect(verdict(python("import subprocess\nsubprocess.run(['loom','helper','security-audit','status'])"))).toBe("allow");
+  });
+
+  it("a here-document a shell and an interpreter both read is judged as shell", () => {
+    expect(verdict("cat <<'EOF' | tee /dev/stderr | bash\nclaude -p hi\nEOF")).toBe("nested-harness");
+  });
+
+  it("finds a verify import in a Python here-document, as unresolved", () => {
+    const found = securityAuditVerifyInvocations(
+      python(`import os\nos.system('loom helper security-audit verify --out ${R} --from run.a')`),
+      context(),
+    );
+    expect(found).toEqual([{ kind: "unresolved", segment: "python3 - <<'EOF'", reason: "the here-document python3 reads may import a verification run" }]);
+  });
+
+  it("protected-path judgment reads a Python here-document as code too (ADR-0127)", () => {
+    const { protectedDirectories: _protected, runs: _runs, ...bare } = context();
+    const paths = nonEmptyOf("/repo/src/ledger.ts");
+    expect(decideProtectedPathWrite(python("pi = 3.14\nprint('/** doc */')"), bare, paths)).toBeNull();
+    expect(decideProtectedPathWrite(python("import os; os.remove('/repo/src/ledger.ts')"), bare, paths))
+      .toEqual({ segment: "python3 - <<'EOF'", path: "/repo/src/ledger.ts" });
   });
 });

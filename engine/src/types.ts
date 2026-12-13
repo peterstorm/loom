@@ -563,7 +563,7 @@ interface TaskCommonMetadataBase {
   readonly implementation_attestation?: true;
   /**
    * A scoped reopening in force: tests only (ADR-0093, `reopen-task --needs
-   * tests`) or comments only (ADR-0147, `--needs comments`, or a pending
+   * tests`) or comments only (ADR-0149, `--needs comments`, or a pending
    * reopening re-scoped by `rescope-reopening`). Either carries the Task's
    * frozen Test-File Classification and the position of the reopening's audit
    * in `task_reopening_history`; a comments-only one also carries the Review
@@ -840,7 +840,7 @@ export type TaskReopeningAudit = Readonly<{
    *  retired; null when no abandoned run was still on the graph (none had
    *  registered, or an earlier reopening already retired it). */
   abandonedRunId: OrchestrationRunId | null;
-  /** What the reopening said the Finding needs (ADR-0093, ADR-0147).
+  /** What the reopening said the Finding needs (ADR-0093, ADR-0149).
    *  Recorded only for `tests` and `comments`; absent is the default full
    *  re-implementation, so an audit of a reopening that named no `--needs` is
    *  byte-identical to before. */
@@ -849,7 +849,7 @@ export type TaskReopeningAudit = Readonly<{
 
 /** Immutable audit of one Task, reopened for a full re-implementation and
  * still pending its retry, that the operator re-scoped to comments only
- * (`helper orchestration rescope-reopening`, ADR-0147). It names the
+ * (`helper orchestration rescope-reopening`, ADR-0149). It names the
  * reopening it narrows by its position in `task_reopening_history`, which
  * stays as it was: the reopening happened, and this audit is what lets the
  * Task's comments-only `reopen_scope` cite it. */
@@ -1673,7 +1673,7 @@ export interface TaskGraph {
    *  re-population. */
   readonly task_reopening_history?: readonly TaskReopeningAudit[];
   /** Append-only audit of pending full reopenings the operator re-scoped to
-   *  comments only (`helper orchestration rescope-reopening`, ADR-0147).
+   *  comments only (`helper orchestration rescope-reopening`, ADR-0149).
    *  Dropped by re-population with the reopenings it narrows. */
   readonly reopening_rescope_history?: readonly PendingReopeningRescopeAudit[];
   /** Append-only audit of Forward Fix Tasks appended to the active Wave by the

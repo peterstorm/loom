@@ -1577,7 +1577,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
       narrowed_from: BASE_WAVE_REVIEW_AGENTS });
   }, 180_000);
 
-  it("ADR-0147: a comment fix is reopened for comments only from the real Review Basis, and a stuck full reopening is re-scoped to it", async () => {
+  it("ADR-0149: a comment fix is reopened for comments only from the real Review Basis, and a stuck full reopening is re-scoped to it", async () => {
     const p = await abandonedAdvisoryRound("i6");
     const t5Path = join(p.root, fileOfTask("T5"));
     const t6Path = join(p.root, fileOfTask("T6"));

@@ -80,7 +80,7 @@ export type TaskRescopeRefusal = Readonly<{
     | "tests-only-attempted"
     /** The new file list leaves a tests-only Task no test file to change (ADR-0093). */
     | "tests-only-no-test-files"
-    /** A comments-only Task's scope is the Review Basis's reviewed files (ADR-0147); a re-scope would leave files it never reviewed. */
+    /** A comments-only Task's scope is the Review Basis's reviewed files (ADR-0149); a re-scope would leave files it never reviewed. */
     | "comments-only-rescoped"
     | "path-not-addable"
     | "path-not-removable"

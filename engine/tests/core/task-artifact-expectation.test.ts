@@ -99,7 +99,7 @@ describe("proofArtifactChanges", () => {
     expect(proofArtifactChanges({ testsOnly }, changes)).toBe(changes.sinceReopen);
   });
 
-  it("judges a comments-only Proof by its files changed beyond comments since the Review Basis (ADR-0147)", () => {
+  it("judges a comments-only Proof by its files changed beyond comments since the Review Basis (ADR-0149)", () => {
     const commentsOnly = { implementationFiles: ["src/attempt.lua"] as const, testFiles: [], reopening: 0 };
     expect(proofArtifactChanges({ commentsOnly }, changes)).toBe(changes.beyondComments);
   });
@@ -122,7 +122,7 @@ describe("taskArtifactScope", () => {
     expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, ["src/a.test.ts"])).toEqual({ testsOnly: scope });
   });
 
-  it("is a comments-only scope's paths and reopening for a Task under one (ADR-0147)", () => {
+  it("is a comments-only scope's paths and reopening for a Task under one (ADR-0149)", () => {
     const before = { kind: "file", sha256: "a".repeat(64), stripped: "b".repeat(64) } as const;
     const comments = { needs: "comments", implementationFiles: [{ path: "src/a.lua", before }], testFiles: ["src/a_spec.lua"], reopening: 2 } as const;
     expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: comments }, ["src/a_spec.lua"]))

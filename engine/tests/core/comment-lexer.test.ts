@@ -144,7 +144,7 @@ describe("commentStrippedSource is sound against the TypeScript parser", () => {
 });
 
 /**
- * Lua (ADR-0147): `--` line comments and `--[[ ]]` / `--[==[ ]==]` long
+ * Lua (ADR-0149): `--` line comments and `--[[ ]]` / `--[==[ ]==]` long
  * comments, read beside Lua's short and long strings, so a comment marker
  * inside a string is never taken for a comment.
  */

@@ -306,16 +306,33 @@ notice naming why and which policy applies.
   every directory the feeding segment may run in — the Pi import gate below
   reads them in the same places);
   `find -exec` and `xargs`; and interpreter code (`python -c`, `node -e/-p`,
-  `bun -e`, `perl -e`, `ruby -e`, awk) that invokes a writing helper operation
-  or a hook route, or imports an engine authority module.
+  `bun -e`, `perl -e`, `ruby -e`, awk, code fed through a pipe, here-string or
+  input redirect, and a here-document the interpreter reads as its program,
+  `python3 - <<'EOF'`), judged as code and never as shell lines: refused when it
+  invokes a writing helper operation or a hook route, imports an engine
+  authority module, or names an authority path (ADR-0147).
+- **What the shell globs.** A whole word is a pattern that reaches every
+  directory it may match: its view, a fused redirect target, a `NAME=` value
+  (globbed where the name is read unquoted), and each part an unquoted
+  metacharacter cuts off (`(rm -rf /tm*)`). Text inside a word — a `--flag=`
+  value, a fused short option, a piece of a quoted script, a token of code — is
+  not globbed by the shell, but a program may expand it (`watch`, `flock -c`,
+  `glob.glob`): there a pattern is matched at or inside an authority root and
+  never reaches an ancestor of one. So a Javadoc `/**` in a `sed` script or a
+  `[^}]*` regex in `perl -ne` code names no directory, while
+  `watch "rm -rf /tmp/claude-sub*"` is refused. A redirect fused to the word
+  before it (`echo hi>f`) is a write. A bracket expression is matched as bash
+  matches it: a reversed range such as `[t-r]` is empty (ADR-0147).
 
 A refused subagent is told to return its result to the parent session, which
 runs every write. The guard is **defence in depth, not the proof**: it reads
 shell strings, and it does not see a command or helper name the shell builds
 from pieces (`eval "$a $b"`), a variable whose value it cannot see (built at
 runtime, set by a shell profile, or inherited with a value that does not
-splice) holding an authority path, interpreter code built at runtime, names
-spelled in `printf` escapes, or a script whose text is runtime-built.
+splice) holding an authority path, interpreter code built at runtime, a
+pattern inside a word or code that matches only an ancestor of an authority
+root (`glob.glob("/tm*")`), names spelled in
+`printf` escapes, or a script whose text is runtime-built.
 `engine/tests/core/subagent-authority.test.ts` pins each of these as a known
 gap. It also trusts that the harness gives the agent's shell the environment
 it gives the hook. State an earlier Bash call leaves behind (`HOME`, `CDPATH`,

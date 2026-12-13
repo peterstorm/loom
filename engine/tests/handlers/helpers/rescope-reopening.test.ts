@@ -1,5 +1,5 @@
 /**
- * `helper orchestration rescope-reopening` as a shell (ADR-0147), over an
+ * `helper orchestration rescope-reopening` as a shell (ADR-0149), over an
  * injected subagent probe and a real State File: its route, and that every
  * refusal (arguments, an active subagent, a decided refusal) leaves the
  * State File byte-identical. The re-scope itself, read from a real Review

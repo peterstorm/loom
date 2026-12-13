@@ -1205,7 +1205,7 @@ function parseTaskReopeningAudit(
   if (abandonedRunId !== null && !abandonedRunId.ok) {
     return toParseResult(abandonedRunId, `${label}.abandonedRunId`);
   }
-  // Only a scoped reopening records what it needed (ADR-0093, ADR-0147): an
+  // Only a scoped reopening records what it needed (ADR-0093, ADR-0149): an
   // absent field is the default full re-implementation, never spelled out.
   const needs = record.needs;
   if (needs !== undefined && needs !== "tests" && needs !== "comments") {
@@ -1242,7 +1242,7 @@ function parseTaskReopeningHistory(
 const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "taskId", "reopening", "needs", "reason"] as const;
 
 /**
- * One re-scope of a pending full reopening to comments only (ADR-0147): exact
+ * One re-scope of a pending full reopening to comments only (ADR-0149): exact
  * fields, a Task of its Wave, and a `reopening` position whose audit is a
  * full (no `needs`) reopening of that Wave that named the Task. A second
  * re-scope of the same Task's reopening is refused: the operation answers a
@@ -2716,7 +2716,7 @@ const scopeWords = (scope: ReopenProofScope): string => "testsOnly" in scope ? "
 
 /**
  * The reopen scope a stored Task's Proof was derived under, or null (ADR-0093,
- * ADR-0147): its `reopen_scope` while one is in force, which must parse
+ * ADR-0149): its `reopen_scope` while one is in force, which must parse
  * against `file_list` and sit on a pending Task (a tests-only one with a
  * captured `reopen_baseline` once an attempt has registered, a comments-only
  * one with none: it is measured from its Review Basis fingerprints); or, once
@@ -2812,7 +2812,7 @@ function settledReopenScope(
 
 /**
  * Every reopen scope the Tasks carry or their settled Proofs record, proven
- * against data the scope does not supply (ADR-0093, ADR-0147): the audit at
+ * against data the scope does not supply (ADR-0093, ADR-0149): the audit at
  * its `reopening` position reopened the Task in its Wave (not as a swept
  * Distill Task) and backs the scope (a tests-only scope a `needs: "tests"`
  * audit; a comments-only one a `needs: "comments"` audit, or a full
@@ -3903,7 +3903,7 @@ function activeWaveGateInstallationAuditConflict(
 /**
  * The history fields, then every reopen scope (live or recorded in a settled
  * Proof) proven against the reopening audit it names, its re-scope, and the
- * frozen classification (ADR-0093, ADR-0147): the audits are the only
+ * frozen classification (ADR-0093, ADR-0149): the audits are the only
  * independent record of which reopenings were scoped.
  */
 function parseTaskGraphLinkedHistory(

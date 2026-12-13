@@ -38,7 +38,7 @@ import { classifyTaskFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { VerificationPolicy } from "./verification-policy";
 
-/** What `reopen-task --needs` names: the default full re-implementation, tests only, or comments only (ADR-0147). */
+/** What `reopen-task --needs` names: the default full re-implementation, tests only, or comments only (ADR-0149). */
 export const REOPEN_NEEDS = ["implementation", "tests", "comments"] as const;
 export type ReopenNeeds = (typeof REOPEN_NEEDS)[number];
 
@@ -53,7 +53,7 @@ export const reopeningNeedsOf = (audit: Readonly<{ needs?: RecordedReopenNeeds }
 export type CommentScopeFile = Readonly<{ path: string; before: CommentFingerprint }>;
 
 /**
- * A comments-only reopening (ADR-0147): the Task's `file_list` split by the
+ * A comments-only reopening (ADR-0149): the Task's `file_list` split by the
  * frozen Test-File Classification, each implementation file with the
  * fingerprint of the bytes its Review Basis froze (the bytes the Finding was
  * raised against, and the ones the next Wave Gate narrows against), and the
@@ -67,7 +67,7 @@ export type CommentsOnlyScope = Readonly<{
   reopening: number;
 }>;
 
-/** The scope a reopening put a Task under: tests only (ADR-0093) or comments only (ADR-0147). */
+/** The scope a reopening put a Task under: tests only (ADR-0093) or comments only (ADR-0149). */
 export type ReopenScope = TestsOnlyScope | CommentsOnlyScope;
 
 /** Whether `scope` is a comments-only one: the one scope that records its needs. */
@@ -129,7 +129,7 @@ export function classifyTestsOnlyScope(
   });
 }
 
-/** Why a Task's `file_list` cannot be split for a comments-only scope (ADR-0147), whatever the shell observes. */
+/** Why a Task's `file_list` cannot be split for a comments-only scope (ADR-0149), whatever the shell observes. */
 export type CommentsOnlyPartitionRefusal =
   /** The TaskGraph froze no Test-File Classification (populated before I6). */
   | Readonly<{ kind: "classification-unfrozen" }>
@@ -141,7 +141,7 @@ export type CommentsOnlyPartitionRefusal =
 /** A `file_list` split under the frozen Test-File Classification: the files a comments-only scope measures and runs. */
 export type CommentsOnlyPartition = Readonly<{ implementationFiles: NonEmpty<string>; testFiles: readonly string[] }>;
 
-/** Why the observed bytes cannot carry a comments-only scope over a partition (ADR-0147). */
+/** Why the observed bytes cannot carry a comments-only scope over a partition (ADR-0149). */
 export type CommentsOnlyClassificationRefusal =
   /** The shell observed no basis or worktree fingerprint of this implementation file. */
   | Readonly<{ kind: "file-unobserved"; path: string }>
@@ -154,7 +154,7 @@ export type ObservedCommentFile = Readonly<{ before: CommentFingerprint; current
 /**
  * The implementation files of `files` whose `current` fingerprint differs
  * from the Review Basis beyond their comments, in order: the one judgement a
- * comments-only reopening and its settlement both make (ADR-0147). It is the
+ * comments-only reopening and its settlement both make (ADR-0149). It is the
  * Change Class rule (`fingerprintChangeClass`) applied to files already known
  * to be implementation files, so a comment change and a documentation change
  * are within comments, and a file not observed is beyond them.
@@ -323,13 +323,13 @@ function commentScopeFileLine({ path, before }: CommentScopeFile): string {
 }
 
 /**
- * What a comments-only attempt is told with its dispatch (ADR-0147): the
+ * What a comments-only attempt is told with its dispatch (ADR-0149): the
  * spawn gate binds it, status prints it in the dispatch it owes, and the
  * brief renders it. `passProof` is `testsOnlyPassProof` of the Task's policy.
  */
 export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof: TestsOnlyPassProof): string {
   return [
-    "## Comments-only reopening (BINDING, ADR-0147)",
+    "## Comments-only reopening (BINDING, ADR-0149)",
     "This Task was reopened for comments only: the Finding it fixes is the text of a comment or a document in your implementation files, " +
       "not their behaviour. Fix that text, and change nothing else in your implementation files.",
     "Settlement proves, against the bytes the Wave Gate reviewed (the Task's Review Basis):",
@@ -351,7 +351,7 @@ export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof
   ].join("\n");
 }
 
-/** The dispatch appendix of a reopen scope: tests-only (ADR-0093) or comments-only (ADR-0147). */
+/** The dispatch appendix of a reopen scope: tests-only (ADR-0093) or comments-only (ADR-0149). */
 export function reopenScopeDispatchAppendix(scope: ReopenScope, passProof: TestsOnlyPassProof): string {
   return isCommentsOnlyScope(scope) ? commentsOnlyDispatchAppendix(scope, passProof) : testsOnlyDispatchAppendix(scope, passProof);
 }

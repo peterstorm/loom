@@ -1,6 +1,6 @@
 /**
  * What one reviewed file is, and how its change is classed (ADR-0094,
- * ADR-0147): the one file classifier (`reviewedFileClass`), a file's content
+ * ADR-0149): the one file classifier (`reviewedFileClass`), a file's content
  * as a view holds it, its `CommentFingerprint`, and the per-file Change Class
  * rule over two fingerprints (`fingerprintChangeClass`). The Wave Gate's
  * roster narrowing (`review-change`) and a comments-only reopening's Proof
@@ -57,7 +57,7 @@ export function reviewedFileClass(path: string, testFileSuffixes: readonly strin
 export type FileChangeClass = Exclude<ReviewedFileClass, "source"> | "comment" | "code";
 
 /**
- * What a Change Class judgement reads of one side of a file (ADR-0147): the
+ * What a Change Class judgement reads of one side of a file (ADR-0149): the
  * file is absent; something other than a regular file is there, which is
  * never read; or the file's bytes, by their SHA-256, with the SHA-256 of
  * their comment-stripped form when a comment lexer reads the file's language
@@ -117,7 +117,7 @@ const sameContent = (before: CommentFingerprint, after: CommentFingerprint): boo
  * `test`, a documentation file `doc`, and a source whose comment-stripped
  * form, when a lexer read it, is unchanged `comment`. Anything else is `code`,
  * a file created, deleted or not read included. The one rule of the Change
- * Class (ADR-0094) and of a comments-only reopening's Proof (ADR-0147).
+ * Class (ADR-0094) and of a comments-only reopening's Proof (ADR-0149).
  */
 export function fingerprintChangeClass(
   path: string,

@@ -505,10 +505,12 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
   // are judged BEFORE the stripped-text front gate so a body substitution
   // (`$(rm .claude/state/…)` inside `cat << EOF … EOF`) cannot hide behind a
   // stripped text that otherwise references nothing guarded. Quoted bodies
-  // contribute nothing (opaque data).
+  // contribute nothing (opaque data). A body another interpreter runs is
+  // judged here as the whole text it is, like a shell's: its substitutions
+  // are inside that text.
   if (depth > MAX_SUBSTITUTION_DEPTH) return BLOCK;
   for (const body of hd.bodies) {
-    if (decideAt(body, depth + 1, scope).kind === "block") return BLOCK;
+    if (decideAt(body.text, depth + 1, scope).kind === "block") return BLOCK;
   }
 
   // Lines that never reference a guarded path are not this guard's business.
