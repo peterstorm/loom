@@ -11,6 +11,15 @@ import {
 } from "../../src/core/verification-manifest";
 import { isPlainRecord } from "../../src/core/plain-record";
 
+/**
+ * Digests the engine computed before any optional schema-2 key existed: the
+ * population default's, and that of the operator file
+ * `{"schemaVersion":2,"kind":"loom-verification-manifest","checks":[]}`.
+ * Adding an optional key must move neither.
+ */
+export const POPULATION_DEFAULT_DIGEST = "a4408176dc5df5ebd1f6ad9459ea9a0f71a92b9aa8b23467fc38ed04420bbbea";
+export const EMPTY_OPERATOR_DIGEST = "5c90251769e3af9a2d0eac4d90593921c9f699edd26723265dec762de6f191cc";
+
 /** An empty schema-2 operator manifest with `document`'s keys. */
 export const sourceDocument = (document: Readonly<Record<string, unknown>>): Record<string, unknown> =>
   ({ schemaVersion: 2, kind: "loom-verification-manifest", checks: [], ...document });

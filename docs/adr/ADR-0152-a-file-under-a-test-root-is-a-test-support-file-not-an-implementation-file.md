@@ -50,18 +50,21 @@ test support root. It is neither a test file nor an implementation file.**
 - `{kind: "java-test-source"}` matches a Java file under a Java test source root (src/test/java, at any module
   depth), read by the one Java source-root rule (`javaFileIdentityOf`). Population freezes it whenever a frozen suffix
   ends in `.java`.
-- `{kind: "path-prefix", prefix}` matches any path under the repository-relative directory `prefix`. It is frozen
+- `{kind: "path-prefix", prefix}` matches any path under the repository-relative directory `prefix`, a
+  `SupportRootPrefix` that only `supportRootPrefixOf` mints, so a root is canonical by construction. It is frozen
   from the operator's schema-2 manifest key `testSupportRoots`, an array of such directories (for example
   `["test/fixtures"]`).
 
 `supportRoots` enters the manifest digest only when present. A manifest frozen before this record carries none, and
 it keeps its bytes, its digest and its two-way classification. No stored graph changes meaning.
 
-The frozen parse admits:
+The classification's `source` label names where its suffixes come from, not its roots: an operator file that
+declares `testSupportRoots` but no `testFileSuffixes` freezes the engine-default suffixes, labelled
+`engine-default`, with its declared roots. The frozen parse admits:
 
 - `java-test-source` only beside a `.java` suffix;
-- `path-prefix` only under an operator-file source;
-- no roots at all under the engine-default source, which declares nothing.
+- roots only under a manifest frozen from an operator file;
+- no roots at all in a manifest with no operator file (the population default), which declares nothing.
 
 **One reader.** `testFileClassOf(path, testFiles)` answers `test`, `test-support` or `implementation`, with the
 suffix rule first. `classifyTaskFiles` gains `testSupportFiles`. Every reader that holds the frozen classification
@@ -69,8 +72,9 @@ asks one of the two:
 
 - **Distill scope:** the Distill Task's scope is its Wave's implementation files only (the alert-bridge symptom).
 - **Reopen scopes:** the tests-only, comments-only and refactor scopes list test and implementation files only.
-  `partitionsFileList` takes the support files the scope leaves out. A settled comments-only scope's test files
-  exclude them.
+  `partitionsFileList` reads a `ScopedFileList` (the `file_list`, its Declared Deletions and its Test Support Files,
+  built by `scopedFileListOf` from the frozen era), so no caller can transpose the lists. A settled comments-only
+  scope's test files exclude the support files.
 - **I6, the green baseline and the in-flight guard:** a write to a Test Support File is not an implementation write.
 - **The brief and status:** the I6 section and the Red-Then-Green Status list the Test Support Files.
 
@@ -93,5 +97,5 @@ asks one of the two:
 - A Task whose `file_list` holds test files and Test Support Files but no implementation file is a Test-File Task
   (ADR-0144): it owes the tests-only Proof, never I6.
 - The Task mutation check mutates no Test Support File and hands none to the runner as a test.
-- The Skeleton production files (`productionFiles`) still include Test Support Files: a fixture another Task compiles
-  against may hold export bindings, as before this record.
+- The Skeleton production files (`productionFiles`) still include Test Support Files: they read the classifier's
+  `nonTestFiles` view, because a fixture another Task compiles against may hold export bindings.

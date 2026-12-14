@@ -15,21 +15,16 @@ import {
   parseVerificationManifest,
 } from "../../src/core/verification-manifest";
 import {
+  EMPTY_OPERATOR_DIGEST as PRE_FEATURE_EMPTY_OPERATOR_DIGEST,
+  POPULATION_DEFAULT_DIGEST as PRE_FEATURE_DEFAULT_DIGEST,
   frozenDocument as frozen,
   sourceDocument as source,
   sourceRefusal as refusal,
   storedManifest as stored,
 } from "../fixtures/manifest-documents";
 
-/**
- * Digests computed by the engine before this key existed: the population
- * default's, the pre-I6 default's, and that of the operator file
- * `{"schemaVersion":2,"kind":"loom-verification-manifest","checks":[]}`.
- * Adding the key must move none of them.
- */
-const PRE_FEATURE_DEFAULT_DIGEST = "a4408176dc5df5ebd1f6ad9459ea9a0f71a92b9aa8b23467fc38ed04420bbbea";
+/** The pre-I6 default's digest, computed by the engine before this key existed; adding the key must not move it. */
 const PRE_I6_DEFAULT_DIGEST = "f151b9015dd8afd2c9ff94add17a86f6b5a9b0408931b31af70e9d4629823d6c";
-const PRE_FEATURE_EMPTY_OPERATOR_DIGEST = "5c90251769e3af9a2d0eac4d90593921c9f699edd26723265dec762de6f191cc";
 
 const DIGEST_MISMATCH = "frozenVerificationManifest.manifestDigest does not match its canonical authority";
 

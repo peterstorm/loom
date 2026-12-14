@@ -457,7 +457,7 @@ describe("the State File proves a refactor Task", () => {
   it("parses the scope back as the one the target rule decides", () => {
     const state = graph();
     expect(refactorTargetScope(state, byId(state, "T1"), 0, "x")).toEqual({ ok: true, value: SCOPE });
-    expect(parseReopenScope(JSON.parse(JSON.stringify(SCOPE)), FILES, [], [])).toEqual({ ok: true, value: SCOPE });
+    expect(parseReopenScope(JSON.parse(JSON.stringify(SCOPE)), { fileList: FILES, deleted: [], support: [] })).toEqual({ ok: true, value: SCOPE });
   });
 });
 

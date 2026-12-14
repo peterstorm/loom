@@ -40,7 +40,10 @@ import {
   ENGINE_DEFAULT_TEST_FILES,
   JAVA_TEST_SOURCE_ROOT,
   namesJavaTestFiles,
+  supportRootPrefixOf,
+  type EngineDefaultTestFiles,
   type FrozenTestFiles,
+  type SupportRootPrefix,
   type TestSupportRoot,
 } from "./test-file-classification";
 import type { OwnerCheckAuthority } from "./owner-check-authority";
@@ -143,16 +146,12 @@ export type VerificationManifest =
       affectedRunner?: AffectedRunner;
       testFileSuffixes?: NonEmpty<string>;
       /** Repository-relative directories whose files are Test Support Files (ADR-0152). */
-      testSupportRoots?: NonEmpty<string>;
+      testSupportRoots?: NonEmpty<SupportRootPrefix>;
       /** Whether population adds each Wave's Distill Task (ADR-0068); absent means `on`. */
       distillPass?: DistillPassSetting;
       /** Whether a Task's stop asks for its mutation check (ADR-0071); absent means `on`. */
       taskMutationCheck?: TaskMutationCheckSetting;
     }>;
-
-/** The engine default's classification: the only one an engine-default source may
- *  carry. That source declares nothing, so it carries no test support root. */
-type EngineDefaultTestFiles = FrozenTestFiles & Readonly<{ source: "engine-default"; supportRoots?: never }>;
 
 type FrozenVerificationManifestBase = Readonly<{
   schemaVersion: typeof VERIFICATION_MANIFEST_SCHEMA_VERSION;
@@ -171,7 +170,10 @@ type FrozenVerificationManifestBase = Readonly<{
  * TaskGraph frozen before it lacks it, and that absence is exactly the
  * pre-I6 era. Its `supportRoots` (ADR-0152) appear only under an operator
  * file: the Java root beside a `.java` suffix, and the operator's declared
- * `testSupportRoots`.
+ * `testSupportRoots`. A manifest with no operator file carries the engine
+ * default with no root (`EngineDefaultTestFiles`); an operator file that
+ * declares roots but no suffixes carries the `engine-default` suffix label
+ * with its roots.
  *
  * `distillPass` is the operator's distill-pass switch (ADR-0068), frozen only
  * when the operator file declares it; `distillPassSetting` reads it, absent
@@ -551,15 +553,6 @@ function parseTestFileSuffixes(raw: unknown, path: string): Parsed<NonEmpty<stri
   return errors.length === 0 ? success(suffixes) : failure(errors);
 }
 
-/**
- * Whether a test support root names a repository-relative directory in its
- * one canonical form: forward slashes, no leading or trailing slash, and no
- * empty, `.` or `..` segment. Canonical, because the frozen form is digested
- * and compared as written.
- */
-const isCanonicalSupportPrefix = (prefix: string): boolean =>
-  prefix.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..") && !prefix.includes("\\");
-
 const SUPPORT_PREFIX_ERROR = "must be a repository-relative directory: forward slashes, no leading or trailing slash, no empty, . or .. segment";
 
 /**
@@ -567,15 +560,17 @@ const SUPPORT_PREFIX_ERROR = "must be a repository-relative directory: forward s
  * repository-relative directories in canonical form. Declared order is kept,
  * since it is what the operator froze and what the digest covers.
  */
-function parseTestSupportRoots(raw: unknown, path: string): Parsed<NonEmpty<string>> {
-  const prefixes = Array.isArray(raw) && raw.every((prefix): prefix is string => typeof prefix === "string")
+function parseTestSupportRoots(raw: unknown, path: string): Parsed<NonEmpty<SupportRootPrefix>> {
+  const declared = Array.isArray(raw) && raw.every((prefix): prefix is string => typeof prefix === "string")
     ? nonEmpty(raw)
     : null;
-  if (prefixes === null) return failure([`${path} must be a non-empty array of strings`]);
-  const errors = prefixes.flatMap((prefix, index) => isCanonicalSupportPrefix(prefix) ? [] : [`${path}[${index}] ${SUPPORT_PREFIX_ERROR}`]);
-  const repeated = repeatedValues(prefixes);
+  if (declared === null) return failure([`${path} must be a non-empty array of strings`]);
+  const parsed = declared.map(supportRootPrefixOf);
+  const errors = parsed.flatMap((prefix, index) => prefix === null ? [`${path}[${index}] ${SUPPORT_PREFIX_ERROR}`] : []);
+  const repeated = repeatedValues(declared);
   if (repeated.length > 0) errors.push(`${path} repeats roots: ${repeated.join(", ")}`);
-  return errors.length === 0 ? success(prefixes) : failure(errors);
+  const prefixes = nonEmpty(parsed.filter((prefix): prefix is SupportRootPrefix => prefix !== null));
+  return errors.length === 0 && prefixes !== null ? success(prefixes) : failure(errors);
 }
 
 /** One frozen support root: exactly one `TestSupportRoot` arm. */
@@ -590,8 +585,8 @@ function parseFrozenSupportRoot(raw: unknown, path: string): ElementResult<TestS
   if (kind !== "path-prefix") return freeze({ ok: false, errors: [`${path}.kind must be java-test-source or path-prefix`] });
   const record = parseExactRecord(raw, ["kind", "prefix"], path);
   if (!record.ok) return freeze({ ok: false, errors: exactRecordErrors(record, path, "an object") });
-  const { prefix } = record.value;
-  return typeof prefix === "string" && isCanonicalSupportPrefix(prefix)
+  const prefix = typeof record.value.prefix === "string" ? supportRootPrefixOf(record.value.prefix) : null;
+  return prefix !== null
     ? freeze({ ok: true, value: freeze({ kind: "path-prefix" as const, prefix }) })
     : freeze({ ok: false, errors: [`${path}.prefix ${SUPPORT_PREFIX_ERROR}`] });
 }

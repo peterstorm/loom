@@ -83,10 +83,10 @@ describe("the scopes a reopening classifies", () => {
 
 describe("the stored partition", () => {
   it("leaves a Test Support File out of both lists by name", () => {
-    expect(partitionsFileList([TEST], [MAIN], FILE_LIST, [], [FIXTURE])).toBe(true);
-    expect(partitionsFileList([TEST], [MAIN], FILE_LIST, [], [])).toBe(false);
-    expect(partitionsFileList([TEST], [MAIN, FIXTURE], FILE_LIST, [], [FIXTURE])).toBe(false);
-    expect(partitionsFileList([FIXTURE, TEST], [MAIN], FILE_LIST, [], [FIXTURE])).toBe(false);
+    expect(partitionsFileList([TEST], [MAIN], { fileList: FILE_LIST, deleted: [], support: [FIXTURE] })).toBe(true);
+    expect(partitionsFileList([TEST], [MAIN], { fileList: FILE_LIST, deleted: [], support: [] })).toBe(false);
+    expect(partitionsFileList([TEST], [MAIN, FIXTURE], { fileList: FILE_LIST, deleted: [], support: [FIXTURE] })).toBe(false);
+    expect(partitionsFileList([FIXTURE, TEST], [MAIN], { fileList: FILE_LIST, deleted: [], support: [FIXTURE] })).toBe(false);
   });
 
   it("property: every classified scope parses back against its file list's Test Support Files", () => {
@@ -102,7 +102,7 @@ describe("the stored partition", () => {
         classifyRefactorScope(fileList, JAVA, 0, NONE_GONE),
       ].flatMap((result) => (result.ok ? [result.value] : []));
       for (const scope of scopes) {
-        expect(parseReopenScope(JSON.parse(JSON.stringify(scope)), fileList, [], support)).toEqual({ ok: true, value: scope });
+        expect(parseReopenScope(JSON.parse(JSON.stringify(scope)), { fileList, deleted: [], support })).toEqual({ ok: true, value: scope });
         expect(reopenScopeSupportFiles(scope, fileList, [])).toEqual(support);
       }
     }), { numRuns: 200 });

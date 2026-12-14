@@ -1069,12 +1069,6 @@ export function redThenGreenRemedy(
   ];
 }
 
-/**
- * The I6 section's Declared Deletions among the test files (ADR-0134): none
- * when the Task deletes no test file. Settlement drops a deleted test file
- * from the green only once it observes the file gone, so one left on disk is
- * still owed.
- */
 /** The Test Support Files section (ADR-0152), only when there are any, so a brief without them reads as before. */
 function testSupportFilesLines(support: readonly string[]): readonly string[] {
   if (support.length === 0) return [];
@@ -1082,10 +1076,16 @@ function testSupportFilesLines(support: readonly string[]): readonly string[] {
     "",
     "Test support files (fixtures and helpers under a test root, ADR-0152): change them freely at any step. " +
       "A write to one is never the first implementation write, and no run must execute them.",
-    bulleted(support, "None."),
+    support.map((path) => `- ${path}`).join("\n"),
   ];
 }
 
+/**
+ * The I6 section's Declared Deletions among the test files (ADR-0134): none
+ * when the Task deletes no test file. Settlement drops a deleted test file
+ * from the green only once it observes the file gone, so one left on disk is
+ * still owed.
+ */
 function deletedTestFilesLines(deleted: readonly string[]): readonly string[] {
   if (deleted.length === 0) return [];
   return [

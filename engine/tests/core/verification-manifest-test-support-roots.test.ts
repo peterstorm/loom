@@ -17,6 +17,8 @@ import {
   type FrozenVerificationManifest,
 } from "../../src/core/verification-manifest";
 import {
+  EMPTY_OPERATOR_DIGEST as PRE_FEATURE_EMPTY_OPERATOR_DIGEST,
+  POPULATION_DEFAULT_DIGEST as PRE_FEATURE_DEFAULT_DIGEST,
   frozenDocument as frozen,
   sourceDocument as source,
   sourceRefusal as refusal,
@@ -39,8 +41,6 @@ const PRE_FEATURE_JAVA: Readonly<Record<string, unknown>> = Object.freeze({
   projectChecks: [],
   testFiles: { source: "operator-manifest", suffixes: ["Test.java"] },
 });
-const PRE_FEATURE_DEFAULT_DIGEST = "a4408176dc5df5ebd1f6ad9459ea9a0f71a92b9aa8b23467fc38ed04420bbbea";
-const PRE_FEATURE_EMPTY_OPERATOR_DIGEST = "5c90251769e3af9a2d0eac4d90593921c9f699edd26723265dec762de6f191cc";
 
 const FIXTURE = "svc/src/test/java/com/acme/testfixtures/BrandStates.java";
 const DIGEST_MISMATCH = "frozenVerificationManifest.manifestDigest does not match its canonical authority";

@@ -375,8 +375,10 @@ export function attemptReopenBaseline(
     : Object.freeze({ ok: true as const, value: task.reopen_baseline });
 }
 
+const pathBullets = (paths: readonly string[]): string => paths.map((path) => `- \`${path}\``).join("\n");
+
 const bullets = (paths: readonly string[], none: string): string =>
-  paths.length === 0 ? `- ${none}` : paths.map((path) => `- \`${path}\``).join("\n");
+  paths.length === 0 ? `- ${none}` : pathBullets(paths);
 
 /**
  * The Test Support Files of `fileList` under the frozen era (ADR-0152): the
@@ -388,6 +390,25 @@ export function testSupportFilesOf(fileList: readonly string[], era: FrozenRedTh
     ? Object.freeze([])
     : Object.freeze(fileList.filter((file) => testFileClassOf(file, era.testFiles) === "test-support"));
 }
+
+/**
+ * A Task's `file_list` as a reopen scope partitions it: its entries, its
+ * Declared Deletions, and its Test Support Files (ADR-0152), which no scope
+ * lists. Named, so a caller cannot transpose two of the lists;
+ * `scopedFileListOf` derives the support files from the frozen era.
+ */
+export type ScopedFileList = Readonly<{
+  fileList: readonly string[];
+  deleted: readonly string[];
+  support: readonly string[];
+}>;
+
+/** `fileList` with its Declared Deletions, and its Test Support Files under the frozen era. */
+export const scopedFileListOf = (
+  fileList: readonly string[],
+  deleted: readonly string[],
+  era: FrozenRedThenGreenEra,
+): ScopedFileList => Object.freeze({ fileList, deleted, support: testSupportFilesOf(fileList, era) });
 
 /**
  * The Test Support Files a stored scope leaves out of both its lists, as a
@@ -406,7 +427,7 @@ export function reopenScopeSupportFiles(scope: ReopenScope, fileList: readonly s
 const supportFilesSection = (supportFiles: readonly string[]): readonly string[] =>
   supportFiles.length === 0
     ? []
-    : ["", "Test support files (yours to change: no run executes them, and a change to one is never an implementation change, ADR-0152):", bullets(supportFiles, "None.")];
+    : ["", "Test support files (yours to change: no run executes them, and a change to one is never an implementation change, ADR-0152):", pathBullets(supportFiles)];
 
 /**
  * What proves a tests-only attempt's tests pass, as its dispatch states it
@@ -550,22 +571,21 @@ export function reopenScopeDispatchAppendix(scope: ReopenScope, passProof: Tests
 }
 
 /**
- * Parse a stored `reopen_scope` against the Task's `file_list`, Declared
- * Deletions and Test Support Files (`support`, ADR-0152: the entries no list
- * holds): a refactor scope when it records `needs: "refactor"`, a
- * comments-only one when it records any other `needs`, else a tests-only one.
+ * Parse a stored `reopen_scope` against the Task's scoped `file_list`
+ * (`ScopedFileList`: its Declared Deletions, and its Test Support Files,
+ * ADR-0152, which no list holds): a refactor scope when it records
+ * `needs: "refactor"`, a comments-only one when it records any other `needs`,
+ * else a tests-only one.
  */
 export function parseReopenScope(
   raw: unknown,
-  fileList: readonly string[],
-  deleted: readonly string[],
-  support: readonly string[],
+  files: ScopedFileList,
   path = "reopen_scope",
 ): ParseResult<ReopenScope> {
-  if (isRecord(raw) && raw.needs === "refactor") return parseRefactorScope(raw, fileList, deleted, support, path);
+  if (isRecord(raw) && raw.needs === "refactor") return parseRefactorScope(raw, files, path);
   return isRecord(raw) && raw.needs !== undefined
-    ? parseCommentsOnlyScope(raw, fileList, deleted, support, path)
-    : parseTestsOnlyScope(raw, fileList, deleted, support, path);
+    ? parseCommentsOnlyScope(raw, files, path)
+    : parseTestsOnlyScope(raw, files, path);
 }
 
 /**
@@ -578,9 +598,7 @@ export function parseReopenScope(
  */
 export function parseRefactorScope(
   raw: unknown,
-  fileList: readonly string[],
-  deleted: readonly string[],
-  support: readonly string[],
+  files: ScopedFileList,
   path = "reopen_scope",
 ): ParseResult<RefactorScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
@@ -595,7 +613,7 @@ export function parseRefactorScope(
   if (provenTests === null || implementationFiles === null) {
     return fail([`${path}.testFiles and ${path}.implementationFiles must each name at least one file`]);
   }
-  if (!partitionsFileList(tests, implementations, fileList, deleted, support)) return fail([partitionError(path)]);
+  if (!partitionsFileList(tests, implementations, files)) return fail([partitionError(path)]);
   const reopening = parseReopeningPosition(raw.reopening, path);
   if (!reopening.ok) return reopening;
   return ok(Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles: provenTests, reopening: reopening.value }));
@@ -612,9 +630,7 @@ export function parseRefactorScope(
  */
 export function parseCommentsOnlyScope(
   raw: unknown,
-  fileList: readonly string[],
-  deleted: readonly string[],
-  support: readonly string[],
+  files: ScopedFileList,
   path = "reopen_scope",
 ): ParseResult<CommentsOnlyScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
@@ -625,7 +641,7 @@ export function parseCommentsOnlyScope(
   if (tests === null) return fail([`${path}.testFiles must be an array of strings`]);
   if (!Array.isArray(raw.implementationFiles)) return fail([`${path}.implementationFiles must be an array`]);
   const errors: string[] = [];
-  const files: CommentScopeFile[] = [];
+  const scopeFiles: CommentScopeFile[] = [];
   raw.implementationFiles.forEach((entry: unknown, index) => {
     const at = `${path}.implementationFiles[${index}]`;
     if (!isRecord(entry) || typeof entry.path !== "string" || entry.path.length === 0 ||
@@ -635,12 +651,12 @@ export function parseCommentsOnlyScope(
     }
     const before = parseCommentFingerprint(entry.before, `${at}.before`);
     if (!before.ok) errors.push(...before.errors);
-    else files.push(Object.freeze({ path: entry.path, before: before.value }));
+    else scopeFiles.push(Object.freeze({ path: entry.path, before: before.value }));
   });
   if (errors.length > 0) return fail(errors);
-  const implementationFiles = nonEmpty(files);
+  const implementationFiles = nonEmpty(scopeFiles);
   if (implementationFiles === null) return fail([`${path}.implementationFiles must name at least one implementation file`]);
-  if (!partitionsFileList(tests, files.map(({ path: file }) => file), fileList, deleted, support)) return fail([partitionError(path)]);
+  if (!partitionsFileList(tests, implementationFiles.map(({ path: file }) => file), files)) return fail([partitionError(path)]);
   const reopening = parseReopeningPosition(raw.reopening, path);
   if (!reopening.ok) return reopening;
   return ok(Object.freeze({ needs: "comments" as const, implementationFiles, testFiles: tests, reopening: reopening.value }));
@@ -656,9 +672,7 @@ export function parseCommentsOnlyScope(
  */
 export function parseTestsOnlyScope(
   raw: unknown,
-  fileList: readonly string[],
-  deleted: readonly string[],
-  support: readonly string[],
+  files: ScopedFileList,
   path = "reopen_scope",
 ): ParseResult<TestsOnlyScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
@@ -669,7 +683,7 @@ export function parseTestsOnlyScope(
   const { tests, implementations } = lists.value;
   const provenTests = nonEmpty(tests);
   if (provenTests === null) return fail([`${path}.testFiles must name at least one test file`]);
-  if (!partitionsFileList(tests, implementations, fileList, deleted, support)) return fail([partitionError(path)]);
+  if (!partitionsFileList(tests, implementations, files)) return fail([partitionError(path)]);
   const reopening = parseReopeningPosition(raw.reopening, path);
   if (!reopening.ok) return reopening;
   return ok(Object.freeze({ testFiles: Object.freeze(provenTests), implementationFiles: implementations, reopening: reopening.value }));
@@ -737,7 +751,7 @@ const stringList = (raw: unknown): readonly string[] | null =>
     : null;
 
 /**
- * Whether `tests` and `implementations` split `fileList` exactly, less its
+ * Whether `tests` and `implementations` split `files.fileList` exactly, less its
  * deleted test files and its Test Support Files (`support`, ADR-0152): every
  * other entry in one of them, none in both, each list in `fileList`'s order.
  * A Declared Deletion `implementations` does not hold may be in neither list;
@@ -749,9 +763,7 @@ const stringList = (raw: unknown): readonly string[] | null =>
 export function partitionsFileList(
   tests: readonly string[],
   implementations: readonly string[],
-  fileList: readonly string[],
-  deleted: readonly string[],
-  support: readonly string[],
+  { fileList, deleted, support }: ScopedFileList,
 ): boolean {
   const scoped = fileList.filter((file) => !support.includes(file) && (!deleted.includes(file) || implementations.includes(file)));
   const listed = new Set([...tests, ...implementations]);

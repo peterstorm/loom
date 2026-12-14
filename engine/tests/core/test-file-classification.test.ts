@@ -28,7 +28,10 @@ import {
   classifyDeclaredTaskFiles,
   classifyTaskFiles,
   isTestFileBySuffixes,
+  nonTestFiles,
+  supportRootPrefixOf,
   testFileClassOf,
+  type SupportRootPrefix,
   type TestSupportRoot,
 } from "../../src/core/test-file-classification";
 import { declaredAsGone } from "../../src/core/declared-deletions";
@@ -261,7 +264,12 @@ describe("INV-2: every sibling entry point agrees with the owner", () => {
 describe("loom#379, ADR-0152: a file under a frozen test support root is a Test Support File", () => {
   const JAVA_SUFFIXES = ["Test.java", "IT.java"] as const;
   const JAVA: FrozenTestFiles = Object.freeze({ source: "operator-manifest", suffixes: JAVA_SUFFIXES, supportRoots: [JAVA_TEST_SOURCE_ROOT] as const });
-  const FIXTURES: TestSupportRoot = Object.freeze({ kind: "path-prefix", prefix: "test/fixtures" });
+  const prefixOf = (raw: string): SupportRootPrefix => {
+    const prefix = supportRootPrefixOf(raw);
+    if (prefix === null) throw new Error(`not a canonical support root prefix: ${raw}`);
+    return prefix;
+  };
+  const FIXTURES: TestSupportRoot = Object.freeze({ kind: "path-prefix", prefix: prefixOf("test/fixtures") });
   const PREFIXED: FrozenTestFiles = Object.freeze({ ...ENGINE_DEFAULT_TEST_FILES, supportRoots: [FIXTURES] as const });
   const BRAND_STATES = "alert/src/test/java/com/acme/testfixtures/BrandStates.java";
 
@@ -300,6 +308,33 @@ describe("loom#379, ADR-0152: a file under a frozen test support root is a Test 
     expect(testFileClassOf("svc/src/test/java/com/acme/BrandTest.java", JAVA)).toBe("test");
   });
 
+  it.each(["test/fixtures", "a", "it/support/deep", "src/test/java"])("mints a canonical support root prefix: %s", (raw) => {
+    expect(supportRootPrefixOf(raw)).toBe(raw);
+  });
+
+  it.each(["", "/abs", "trailing/", "a//b", "./a", "a/./b", "a/../b", "..", "a\\b"])(
+    "refuses a non-canonical support root prefix, which no path could ever match as written: %j",
+    (raw) => {
+      expect(supportRootPrefixOf(raw)).toBeNull();
+    },
+  );
+
+  it("property: a minted prefix round-trips its segments, and a path under it is a Test Support File", () => {
+    const segment = fc.stringMatching(/^[a-z][a-z0-9_-]{0,6}$/);
+    fc.assert(fc.property(fc.array(segment, { minLength: 1, maxLength: 4 }), segment, (segments, name) => {
+      const prefix = prefixOf(segments.join("/"));
+      expect(prefix.split("/")).toEqual(segments);
+      const testFiles: FrozenTestFiles = { ...ENGINE_DEFAULT_TEST_FILES, supportRoots: [{ kind: "path-prefix", prefix }] };
+      expect(testFileClassOf(`${prefix}/${name}.json`, testFiles)).toBe("test-support");
+      expect(testFileClassOf(`${prefix}x/${name}.json`, testFiles)).toBe("implementation");
+    }), { numRuns: 200 });
+  });
+
+  it("the non-test view is the implementation and Test Support Files together, in file_list order", () => {
+    const fileList = ["svc/src/main/java/A.java", BRAND_STATES, "svc/src/test/java/ATest.java", "README.md"];
+    expect(nonTestFiles(fileList, JAVA)).toEqual(["svc/src/main/java/A.java", BRAND_STATES, "README.md"]);
+  });
+
   it("a deleted Test Support File stays one: only a deleted test file leaves for deletedTestFiles", () => {
     const classification = classifyTaskFiles([BRAND_STATES, "a/src/test/java/OldTest.java"], JAVA, undefined,
       declaredAsGone({ deleted_files: [BRAND_STATES, "a/src/test/java/OldTest.java"] }));
@@ -329,6 +364,8 @@ describe("loom#379, ADR-0152: a file under a frozen test support root is a Test 
       const classes = [tests, deletedTestFiles, testSupportFiles, implementationFiles];
       expect(classes.flat().toSorted()).toEqual([...fileList].sort());
       for (const files of classes) expect(files).toEqual(fileList.filter((file) => files.includes(file)));
+      expect(nonTestFiles(fileList, testFiles))
+        .toEqual(fileList.filter((file) => implementationFiles.includes(file) || testSupportFiles.includes(file)));
     }), { numRuns: 300 });
   });
 

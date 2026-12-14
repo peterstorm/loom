@@ -120,7 +120,8 @@ import {
   parseReopenScope,
   partitionsFileList,
   refactorProofScope,
-  testSupportFilesOf,
+  scopedFileListOf,
+  type ScopedFileList,
   reopenProofScope,
   reopenProofScopeKind,
   type ReopenScopeKind,
@@ -2756,10 +2757,10 @@ function taskReopenScope(
   label: string,
 ): ParseResult<ReopenScopeReading> {
   const refused = (problem: string): ParseResult<ReopenScopeReading> => parseErr(`${label}: ${problem}`);
-  const support = testSupportFilesOf(task.fileList, scope.era);
+  const files = scopedFileListOf(task.fileList, task.deleted, scope.era);
   const reading = t.reopen_scope !== undefined
-    ? liveReopenScope(t, task.status, task.fileList, task.deleted, support)
-    : settledReopenScope(task.status, proof, task.fileList, task.deleted, support);
+    ? liveReopenScope(t, task.status, files)
+    : settledReopenScope(task.status, proof, files);
   if (!reading.ok) return refused(reading.error);
   const read = reading.value.scope;
   if (read === null) return reading;
@@ -2783,11 +2784,9 @@ type ReopenScopeReading = Readonly<{
 function liveReopenScope(
   t: Readonly<Record<string, unknown>>,
   status: TaskStatus,
-  fileList: readonly string[],
-  deleted: readonly string[],
-  support: readonly string[],
+  files: ScopedFileList,
 ): ParseResult<ReopenScopeReading> {
-  const parsed = toParseResult(parseReopenScope(t.reopen_scope, fileList, deleted, support, "reopen_scope"));
+  const parsed = toParseResult(parseReopenScope(t.reopen_scope, files, "reopen_scope"));
   if (!parsed.ok) return parsed;
   if (isCommentsOnlyScope(parsed.value)) {
     if (status !== "pending") return parseErr("a comments-only reopen_scope requires pending status; its lineage's settlement ends it");
@@ -2798,7 +2797,7 @@ function liveReopenScope(
   }
   const kind = reopenScopeKind(parsed.value);
   if (status !== "pending") return parseErr(`a ${kind} reopen_scope requires pending status; its lineage's settlement ends it`);
-  const baseline = t.reopen_baseline === undefined ? parseOk(undefined) : toParseResult(parseReopenBaseline(t.reopen_baseline, fileList));
+  const baseline = t.reopen_baseline === undefined ? parseOk(undefined) : toParseResult(parseReopenBaseline(t.reopen_baseline, files.fileList));
   if (!baseline.ok) return baseline;
   if (baseline.value === undefined && (t.active_implementation_attempt !== undefined || t.attempt_artifact_baseline !== undefined)) {
     return parseErr(`a registered ${kind} attempt requires its captured reopen_baseline`);
@@ -2812,34 +2811,32 @@ function liveReopenScope(
 /**
  * The scope an implemented or completed Task's settled scoped Proof records,
  * or null. A comments-only Proof records its implementation files; its test
- * files are the rest of `file_list`, less its deleted test files and its Test
- * Support Files (`support`, ADR-0152), which no scope lists.
+ * files are the rest of `file_list`, less its Declared Deletions and its Test
+ * Support Files (ADR-0152), which no scope lists.
  */
 function settledReopenScope(
   status: TaskStatus,
   proof: TaskProof,
-  fileList: readonly string[],
-  deleted: readonly string[],
-  support: readonly string[],
+  files: ScopedFileList,
 ): ParseResult<ReopenScopeReading> {
   if (status !== "implemented" && status !== "completed") return parseOk({ scope: null, reopening: {} });
   const tests = testsOnlyScopeOfProof(proof.obligations);
   if (tests !== null) {
-    return partitionsFileList(tests.testFiles, tests.implementationFiles, fileList, deleted, support)
+    return partitionsFileList(tests.testFiles, tests.implementationFiles, files)
       ? parseOk({ scope: { testsOnly: tests }, reopening: {} })
       : parseErr(`a settled tests-only Proof's test and implementation files ${SETTLED_PARTITION}`);
   }
   const refactor = refactorScopeOfProof(proof.obligations);
   if (refactor !== null) {
-    return partitionsFileList(refactor.testFiles, refactor.implementationFiles, fileList, deleted, support)
+    return partitionsFileList(refactor.testFiles, refactor.implementationFiles, files)
       ? parseOk({ scope: { refactor }, reopening: {} })
       : parseErr(`a settled refactor Proof's test and implementation files ${SETTLED_PARTITION}`);
   }
   const comments = commentsOnlyScopeOfProof(proof.obligations);
   if (comments === null) return parseOk({ scope: null, reopening: {} });
-  const testFiles = fileList.filter((file) =>
-    !comments.implementationFiles.includes(file) && !deleted.includes(file) && !support.includes(file));
-  return partitionsFileList(testFiles, comments.implementationFiles, fileList, deleted, support)
+  const testFiles = files.fileList.filter((file) =>
+    !comments.implementationFiles.includes(file) && !files.deleted.includes(file) && !files.support.includes(file));
+  return partitionsFileList(testFiles, comments.implementationFiles, files)
     ? parseOk({ scope: { commentsOnly: { ...comments, testFiles } }, reopening: {} })
     : parseErr("a settled comments-only Proof's implementation files must be file_list entries, in its order");
 }

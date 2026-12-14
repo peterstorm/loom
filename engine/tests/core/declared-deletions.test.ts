@@ -91,17 +91,17 @@ describe("the tests-only scope leaves a deleted test file out, and keeps a delet
       if (!scope.ok) throw new Error(`expected a scope, got ${scope.error.kind}`);
       expect(scope.value.testFiles).toEqual(liveTests);
       expect(scope.value.implementationFiles).toEqual(fileList.filter((file) => !isTest(file)));
-      expect(partitionsFileList(scope.value.testFiles, scope.value.implementationFiles, fileList, deleted, [])).toBe(true);
-      expect(parseTestsOnlyScope(JSON.parse(JSON.stringify(scope.value)), fileList, deleted, [])).toEqual({ ok: true, value: scope.value });
+      expect(partitionsFileList(scope.value.testFiles, scope.value.implementationFiles, { fileList, deleted, support: [] })).toBe(true);
+      expect(parseTestsOnlyScope(JSON.parse(JSON.stringify(scope.value)), { fileList, deleted, support: [] })).toEqual({ ok: true, value: scope.value });
     }));
   });
 
   it("refuses a stored scope that still names a deleted test file", () => {
     const fileList = ["src/a.ts", "src/old.test.ts", "src/new.test.ts"];
     const stale = { testFiles: ["src/old.test.ts", "src/new.test.ts"], implementationFiles: ["src/a.ts"], reopening: 0 };
-    expect(partitionsFileList(stale.testFiles, stale.implementationFiles, fileList, ["src/old.test.ts"], [])).toBe(false);
-    expect(parseTestsOnlyScope(stale, fileList, ["src/old.test.ts"], [])).toMatchObject({ ok: false });
-    expect(parseTestsOnlyScope(stale, fileList, [], [])).toMatchObject({ ok: true });
+    expect(partitionsFileList(stale.testFiles, stale.implementationFiles, { fileList, deleted: ["src/old.test.ts"], support: [] })).toBe(false);
+    expect(parseTestsOnlyScope(stale, { fileList, deleted: ["src/old.test.ts"], support: [] })).toMatchObject({ ok: false });
+    expect(parseTestsOnlyScope(stale, { fileList, deleted: [], support: [] })).toMatchObject({ ok: true });
   });
 
   it("keeps a deleted implementation file among the implementation files", () => {

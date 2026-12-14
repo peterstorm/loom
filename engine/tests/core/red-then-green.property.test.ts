@@ -24,6 +24,7 @@ import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
 import {
   CLASSIFIED,
   CREATES_IMPL,
+  FIXTURE,
   IMPL,
   IMPLEMENTATION_WRITES,
   NON_QUALIFYING_RUNS,
@@ -290,5 +291,39 @@ describe("judgeRedThenGreen: worked cases", () => {
   it("FR-008: a green met only by a legacy fact reports untrusted-only", () => {
     expect(judge(renderAll(["red", "write-impl", "legacy-green"]), CLASSIFIED, ROOT, false, AGENT_COMMAND_EVIDENCE))
       .toEqual({ kind: "unproven", gap: { kind: "green-missing", untrustedOnly: true } });
+  });
+});
+
+// --- ADR-0152: a write to a Test Support File is never an implementation write ---
+
+describe("loom#379, ADR-0152: a Test Support File write leaves the I6 order untouched", () => {
+  /** The same Task under a frozen support root: its fixture is a Test Support File, not an implementation file. */
+  const SUPPORTED: TestFileClassification = Object.freeze({
+    ...CLASSIFIED,
+    testSupportFiles: Object.freeze([FIXTURE]),
+    implementationFiles: Object.freeze([IMPL]),
+  });
+  const judged = (steps: readonly Step[], classification: TestFileClassification) =>
+    judge(renderAll(steps), classification, ROOT, false, AGENT_COMMAND_EVIDENCE);
+  /** What the order reads of an observation, without the run positions a removed step shifts. */
+  const orderOf = (observation: ReturnType<typeof judged>) =>
+    observation.kind === "shown" ? { kind: "shown", implementationWrite: observation.implementationWrite } : observation;
+
+  it("a fixture written before the red is no first implementation write: the order still shows", () => {
+    const steps: readonly Step[] = ["write-fixture", "red", "write-impl", "green"];
+    expect(judged(steps, SUPPORTED)).toMatchObject({ kind: "shown", implementationWrite: IMPL });
+    expect(judged(steps, CLASSIFIED).kind).toBe("unproven");
+  });
+
+  it("a fixture written alone is no implementation write: a red then green without one still owes it", () => {
+    expect(judged(["red", "write-fixture", "green"], SUPPORTED))
+      .toEqual(judged(["red", "green"], SUPPORTED));
+  });
+
+  it("property: judging any epoch reads exactly as the same epoch with its fixture writes removed", () => {
+    fc.assert(fc.property(epochArb, (steps) => {
+      const withoutFixture = steps.filter((step) => step !== "write-fixture");
+      expect(orderOf(judged(steps, SUPPORTED))).toEqual(orderOf(judged(withoutFixture, SUPPORTED)));
+    }), { numRuns: 500 });
   });
 });

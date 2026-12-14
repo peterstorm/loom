@@ -21,6 +21,21 @@ import { normalizePlanPath } from "./plan-path-match";
 import type { TestFileClassification } from "./red-then-green-types";
 
 /**
+ * A repository-relative directory in its one canonical form: forward slashes,
+ * no leading or trailing slash, and no empty, `.` or `..` segment. Canonical,
+ * because a frozen root is digested and compared as written, and a path
+ * matches it by `startsWith(prefix + "/")`. Only `supportRootPrefixOf` mints one.
+ */
+export type SupportRootPrefix = string & Readonly<{ __brand: "SupportRootPrefix" }>;
+
+/** `raw` as a support root prefix when it is in canonical form, else null. */
+export function supportRootPrefixOf(raw: string): SupportRootPrefix | null {
+  const canonical = !raw.includes("\\") &&
+    raw.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+  return canonical ? (raw as SupportRootPrefix) : null;
+}
+
+/**
  * Where Test Support Files live (ADR-0152): a fixture, builder or harness that
  * no frozen suffix calls a test.
  *
@@ -32,7 +47,7 @@ import type { TestFileClassification } from "./red-then-green-types";
  */
 export type TestSupportRoot =
   | Readonly<{ kind: "java-test-source" }>
-  | Readonly<{ kind: "path-prefix"; prefix: string }>;
+  | Readonly<{ kind: "path-prefix"; prefix: SupportRootPrefix }>;
 
 /** The derived Java root, shared so every freeze seals the same value. */
 export const JAVA_TEST_SOURCE_ROOT: TestSupportRoot = Object.freeze({ kind: "java-test-source" });
@@ -43,6 +58,12 @@ export const JAVA_TEST_SOURCE_ROOT: TestSupportRoot = Object.freeze({ kind: "jav
  * The import runs only that way round, because the types file imports
  * `../types`, which imports the verification manifest that freezes this
  * value, so declaring it there would close a cycle between top-level domains.
+ *
+ * `source` names where the suffixes come from: an operator file's
+ * `testFileSuffixes`, or the engine default (no file, or a file that declares
+ * no suffixes). It says nothing about roots: an operator file that declares
+ * `testSupportRoots` but no suffixes freezes the engine-default suffixes, under
+ * the `engine-default` label, with its roots.
  *
  * `supportRoots` is absent on every classification frozen before ADR-0152 and
  * whenever no root applies: such a classification splits two ways, as it
@@ -62,9 +83,12 @@ export const DEFAULT_TEST_FILE_SUFFIXES: NonEmpty<string> = Object.freeze([
   ".spec.tsx",
 ] as const);
 
-/** The classification frozen for a manifest that declares no `testFileSuffixes`,
- *  a schema-1 manifest, or no manifest file at all. */
-export const ENGINE_DEFAULT_TEST_FILES: FrozenTestFiles & Readonly<{ source: "engine-default"; supportRoots?: never }> = Object.freeze({
+/** The engine default's classification with no root: the only one a manifest with no operator file carries. */
+export type EngineDefaultTestFiles = FrozenTestFiles & Readonly<{ source: "engine-default"; supportRoots?: never }>;
+
+/** The classification frozen for a manifest that declares no `testFileSuffixes`
+ *  and no `testSupportRoots`, a schema-1 manifest, or no manifest file at all. */
+export const ENGINE_DEFAULT_TEST_FILES: EngineDefaultTestFiles = Object.freeze({
   source: "engine-default",
   suffixes: DEFAULT_TEST_FILE_SUFFIXES,
 });
@@ -101,6 +125,15 @@ export function testFileClassOf(path: string, testFiles: FrozenTestFiles): TestF
     ? "test-support"
     : "implementation";
 }
+
+/**
+ * The `file_list` entries no frozen suffix calls a test, in `file_list` order:
+ * the implementation files and the Test Support Files together. A Skeleton
+ * reads this view (ADR-0152): a fixture another Task compiles against may
+ * hold export bindings.
+ */
+export const nonTestFiles = (fileList: readonly string[], testFiles: FrozenTestFiles): readonly string[] =>
+  Object.freeze(fileList.filter((file) => testFileClassOf(file, testFiles) !== "test"));
 
 /**
  * Partition a Task's `file_list` by the frozen classification, in `file_list`
