@@ -48,8 +48,8 @@ export type ArtifactScopeSource = ArtifactExpectationSource & Readonly<{ reopen_
 
 /**
  * What a Task's declared artifacts owe, as the Proof derivation takes it: a
- * tests-only reopening's scope (ADR-0093) or a comments-only one's
- * (ADR-0149) while one is in force; else a
+ * tests-only reopening's scope (ADR-0093), a comments-only one's (ADR-0149)
+ * or a refactor one's (ADR-0151) while one is in force; else a
  * Test-File Task's test files (ADR-0144); else its
  * `DeclaredArtifactExpectation`. Every derivation of a Task's obligations
  * spreads this, so none can derive a tests-only Task's Proof as a full
@@ -76,7 +76,7 @@ export type ObservedArtifactChanges<Path extends string> = Readonly<{
   attemptScope: readonly Path[];
   /** Declared paths whose bytes differ from the first Task baseline. */
   cumulative: readonly Path[];
-  /** Declared paths whose bytes differ from a tests-only reopening's baseline; empty without one. */
+  /** Declared paths whose bytes differ from a tests-only or refactor reopening's baseline; empty without one. */
   sinceReopen: readonly Path[];
   /** A comments-only scope's implementation files that changed since the Review Basis beyond their comments; empty without one. */
   beyondComments: readonly Path[];
@@ -105,6 +105,9 @@ export type ObservedArtifactChanges<Path extends string> = Readonly<{
  *   changed beyond their comments since the Review Basis: what its one scope
  *   obligation judges. A comment change, a documentation change and a test
  *   change are not in it, and a retry is measured from the same basis.
+ * - a refactor scope (ADR-0151) reads the raw delta against the reopening's
+ *   baseline, as a tests-only scope does: its `implementation-changed`
+ *   obligation asks what changed since the reopening, on every attempt.
  */
 export function proofArtifactChanges<Path extends string>(
   scope: ArtifactScopeInput,
@@ -112,6 +115,7 @@ export function proofArtifactChanges<Path extends string>(
 ): readonly Path[] {
   if (scope.testsOnly !== undefined) return changes.sinceReopen;
   if (scope.commentsOnly !== undefined) return changes.beyondComments;
+  if (scope.refactor !== undefined) return changes.sinceReopen;
   if (scope.testFileTask !== undefined) return changes.cumulative;
   const expectation = scope.declaredArtifactExpectation;
   switch (expectation) {

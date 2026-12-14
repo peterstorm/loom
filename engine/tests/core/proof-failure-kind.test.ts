@@ -61,6 +61,11 @@ const CASES: { readonly [Kind in ProofFailure["kind"]]: Case } = {
     failure: { kind: "test-files-pass-unproven", gap: { kind: "test-file-failed", run: { index: 3, command: "run" }, file: "src/order.test.ts", failed: 1 } },
     label: "proof:test-files-pass-unproven:test-file-failed",
   },
+  "implementation-not-changed": { failure: { kind: "implementation-not-changed" }, label: "proof:implementation-not-changed" },
+  "green-baseline-unproven": {
+    failure: { kind: "green-baseline-unproven", gap: { kind: "green-missing", untrustedOnly: false } },
+    label: "proof:green-baseline-unproven:green-missing",
+  },
 };
 
 describe("proofFailureKind", () => {
@@ -71,6 +76,13 @@ describe("proofFailureKind", () => {
   it("names an I6 failure by its unmet step", () => {
     expect(proofFailureKind({ kind: "red-then-green-unproven", gap: { kind: "ledger-unavailable" } }))
       .toBe("proof:red-then-green-unproven:ledger-unavailable");
+  });
+
+  it("names a green-baseline failure by its gap", () => {
+    expect(proofFailureKind({ kind: "green-baseline-unproven", gap: { kind: "implementation-write-missing" } }))
+      .toBe("proof:green-baseline-unproven:implementation-write-missing");
+    expect(proofFailureKind({ kind: "green-baseline-unproven", gap: { kind: "ledger-unavailable" } }))
+      .toBe("proof:green-baseline-unproven:ledger-unavailable");
   });
 
   it("names a test-files-pass failure by its gap", () => {

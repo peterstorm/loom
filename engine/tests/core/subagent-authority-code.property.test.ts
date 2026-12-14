@@ -53,11 +53,18 @@ const verdict = (command: string): string => {
  * protected one (`/`, `/tmp`, `/opt`, `/audits`, `..`), no authority entry and
  * no expansion (`$`, backtick, `~`): what it may hold is glob punctuation,
  * slashes, and words a shell would read as commands.
+ *
+ * A rooted token holds no wildcard: a rooted pattern of two wildcard segments
+ * reaches `/tmp/claude-subagents`, which the guard refuses in code as it
+ * refuses `/tmp/claude-sub*` (the soundness property's own targets), so it
+ * is not benign. Relative patterns stay: the working directory holds no
+ * authority path.
  */
 const TOKEN = fc.oneof(
   fc.constantFrom("pi", "claude", "rm", "-rf", "print", "x", "=", "3.14", "make_client()", "doc", "Javadoc"),
   fc.array(fc.constantFrom("/", "*", "?", "[", "]", "^", "}", "{", "a", "b", "c"), { minLength: 1, maxLength: 8 })
-    .map((characters) => characters.join("")),
+    .map((characters) => characters.join(""))
+    .filter((token) => !(token.startsWith("/") && /[*?[]/.test(token))),
 );
 
 /** Benign code: tokens on lines, separated as code separates them. */

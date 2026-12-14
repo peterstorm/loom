@@ -27,7 +27,8 @@ import {
 } from "../../core/implementation-completion";
 import type { NonEmpty } from "../../core/orchestration-contract";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
-import { owedTestFilesPass, type ProofEvaluationPolicy } from "../../core/proof-obligations";
+import { owedTestFilesPass, refactorScopeOfProof, type ProofEvaluationPolicy } from "../../core/proof-obligations";
+import { judgeGreenBaseline, type GreenBaselineObservation } from "../../core/green-baseline";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestration/distill-snapshot";
 import type { NewTestRunEvidence } from "../../core/new-test-observation";
 import { judgeRedThenGreen } from "../../core/red-then-green";
@@ -247,6 +248,28 @@ function judgeAttemptTestFilesPass(
   };
 }
 
+/**
+ * The green baseline for one settlement (ADR-0151): only a Task whose frozen
+ * Proof is a refactor scope's consults the ledger, judged over that scope's
+ * own files in the epoch this attempt's transport observed. An unreadable
+ * ledger is infrastructure, as it is for I6.
+ */
+function judgeAttemptGreenBaseline(
+  task: Task,
+  facts: ExactImplementationTransportFacts,
+  repositoryRoot: string,
+  testEvidence: TaskGraph["test_evidence"],
+): LedgerJudgment<GreenBaselineObservation> {
+  const scope = refactorScopeOfProof(task.proof.obligations);
+  if (scope === null) return { kind: "not-owed" };
+  const { ledger } = facts;
+  if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
+  return {
+    kind: "judged",
+    observation: judgeGreenBaseline(ledger.events, scope, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot, task)),
+  };
+}
+
 /** One live attempt, proven current and owed a settlement: what every observation below reads. */
 type SettlementContext = Readonly<{
   state: TaskGraph;
@@ -311,10 +334,10 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
     : observed(bytes);
 }
 
-/** What the transport did not carry and the shell observes: new tests, I6, test-files-pass and the contract observation. */
-type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "testFilesPass" | "contractTask">;
+/** What the transport did not carry and the shell observes: new tests, I6, test-files-pass, the green baseline and the contract observation. */
+type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "testFilesPass" | "greenBaseline" | "contractTask">;
 
-/** New-test evidence, the I6 and test-files-pass judgments and the Task's contract observation (conformance and freeze holds). */
+/** New-test evidence, the I6, test-files-pass and green-baseline judgments and the Task's contract observation (conformance and freeze holds). */
 function observeAttemptEvidence(
   context: SettlementContext,
   bytes: TaskLocalByteObservation,
@@ -345,6 +368,8 @@ function observeAttemptEvidence(
   if (redThenGreen.kind === "unavailable") return withheld(unavailable(state, facts, redThenGreen.fault, bytes));
   const testFilesPass = judgeAttemptTestFilesPass(task, facts, ports.repository.root, state.test_evidence);
   if (testFilesPass.kind === "unavailable") return withheld(unavailable(state, facts, testFilesPass.fault, bytes));
+  const greenBaseline = judgeAttemptGreenBaseline(task, facts, ports.repository.root, state.test_evidence);
+  if (greenBaseline.kind === "unavailable") return withheld(unavailable(state, facts, greenBaseline.fault, bytes));
   // Conformance against the frozen contracts (AD-5, INV-5) and the frozen
   // paths a contract writer holds (ADR-0104), in one read; a read failure is infrastructure.
   const contractTask = observeContractTask(ports.repository.root, state, task);
@@ -356,6 +381,7 @@ function observeAttemptEvidence(
     newTests: newTests.value,
     ...(redThenGreen.kind === "judged" ? { redThenGreen: redThenGreen.observation } : {}),
     ...(testFilesPass.kind === "judged" ? { testFilesPass: testFilesPass.observation } : {}),
+    ...(greenBaseline.kind === "judged" ? { greenBaseline: greenBaseline.observation } : {}),
     contractTask: contractTask.value,
   });
 }

@@ -1,4 +1,4 @@
-import { isCommentsOnlyScope } from "../../core/reopen-scope";
+import { reopenScopeKind, type ReopenScopeKind } from "../../core/reopen-scope";
 import { readFileSync } from "node:fs";
 import {
   storedNewTestEvidence,
@@ -297,11 +297,23 @@ function reconcileEra(task: Task, verificationManifest: FrozenVerificationManife
  * prints it beside each Task it left as it was (`reconciledTaskLine`), so an
  * unchanged failed Task never reads as one reconcile judged and failed again.
  */
-export type AttemptOnlySettlement = "distill-task" | "tests-only-reopening" | "comments-only-reopening" | "test-files-pass";
+export type AttemptOnlySettlement =
+  | "distill-task"
+  | "tests-only-reopening"
+  | "comments-only-reopening"
+  | "refactor-reopening"
+  | "test-files-pass";
+
+/** The settlement each reopen scope kind is judged by: spelled out, so a new kind fails to compile until it is named here. */
+const SCOPED_REOPENING_SETTLEMENT: Readonly<Record<ReopenScopeKind, AttemptOnlySettlement>> = Object.freeze({
+  "tests-only": "tests-only-reopening",
+  "comments-only": "comments-only-reopening",
+  refactor: "refactor-reopening",
+});
 
 export function attemptOnlySettlement(task: Task): AttemptOnlySettlement | null {
   if (taskRolePolicy(task).proofSettlement === "attempt-only") return "distill-task";
-  if (task.reopen_scope !== undefined) return isCommentsOnlyScope(task.reopen_scope) ? "comments-only-reopening" : "tests-only-reopening";
+  if (task.reopen_scope !== undefined) return SCOPED_REOPENING_SETTLEMENT[reopenScopeKind(task.reopen_scope)];
   return owedTestFilesPass(task.proof.obligations) === null ? null : "test-files-pass";
 }
 
@@ -309,6 +321,7 @@ const ATTEMPT_ONLY_TEXT: Readonly<Record<AttemptOnlySettlement, string>> = Objec
   "distill-task": "a Distill Task's behaviour-preserved is judged only by its attempt",
   "tests-only-reopening": "a tests-only reopening is judged only by its attempt",
   "comments-only-reopening": "a comments-only reopening is judged only by its attempt, against its Review Basis",
+  "refactor-reopening": "a refactor reopening is judged only by its attempt, whose ledger shows its green baseline",
   "test-files-pass": "test-files-pass is judged only from its attempt's ledger, which reconcile never reads",
 });
 

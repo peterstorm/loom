@@ -208,11 +208,12 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
   --reason "<why: the Finding to fix>"
 
 # 2. Reopen each affected implemented Task of the active Wave. Add
-#    --needs tests when new test rows close the Finding, or
-#    --needs comments --runs-root <runs-root> when a comment fix does (below).
+#    --needs tests when new test rows close the Finding,
+#    --needs comments --runs-root <runs-root> when a comment fix does, or
+#    --needs refactor when a behaviour-preserving change does (below).
 bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration reopen-task \
   --wave <N> --task <task-id> [--task <task-id>]... \
-  --reason "<the Finding to fix>" [--needs implementation|tests|comments] \
+  --reason "<the Finding to fix>" [--needs implementation|tests|comments|refactor] \
   [--runs-root "<exact-active_wave_gate.runsRoot>"]
 
 # 3. Dispatch each reopened Task from its brief, carrying the Finding.
@@ -297,6 +298,25 @@ subagent is live, for a Task not pending under a full reopening of the active
 Wave, an escalated one (`remediate` it), and a Task whose files already
 differ from the basis beyond comments. Repeating it changes nothing. Then
 dispatch the retry from its brief (step 3).
+
+When the Finding asks for a behaviour-preserving change to implementation
+files (a type narrowing, an exhaustive switch, a renamed local), reopen with
+`--needs refactor` (ADR-0151). No honest run is red before such a change, so
+the I6 order cannot be shown; the attempt owes the order I6 inverts instead,
+measured from the bytes its first attempt registers with: a trusted green run
+of the Task's test files before its first write to an implementation file, at
+least one changed implementation file, and passing tests (regression, or
+`test-files-pass` under a regression waiver). No red and no new test is
+owed. A write before the green fails the attempt as
+`proof:green-baseline-unproven:green-missing`; a red suite before the write is the
+same failure, because a change that turns red tests green is a fix, to be
+reopened in full. `--needs refactor` takes no `--runs-root`, and refuses
+what `--needs tests` refuses plus a Task with no implementation file and a
+Task with no test file of its own. A Task already reopened in full for such a
+Finding and stuck on `red-then-green-unproven` is re-scoped in place with
+`rescope-reopening --wave <N> --task <task-id> --needs refactor --reason
+"<the Finding>"` (no `--runs-root`), keeping its attempt history and owed
+retry.
 
 ## Reviewer evidence
 

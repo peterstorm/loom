@@ -22,7 +22,7 @@
  * Pure: the shell reads the template, rules, graph and spec and passes them in.
  */
 
-import { isCommentsOnlyScope } from "./reopen-scope";
+import { reopenScopeKind } from "./reopen-scope";
 import type { LoomCommands } from "./loom-cli-command";
 import { AGENT_CATALOG, type LoomAgentName } from "./model-profiles";
 import { canonicalRecord, type DomainResult, type NonEmpty } from "./orchestration-contract";
@@ -298,6 +298,24 @@ function commentsOnlyReopeningLine(passProof: TestsOnlyPassProof): string {
 }
 
 /**
+ * What a refactor reopening (ADR-0151) does to the policy lines above it: the
+ * Proof it derived owes no `new_tests` observation and no I6 order, only a
+ * green run of its test files before its first implementation write, a
+ * changed implementation file and `testsOnlyPassProof`'s passing-tests
+ * proof. The files and the full statement are in the dispatch's refactor
+ * appendix.
+ */
+function refactorReopeningLine(passProof: TestsOnlyPassProof): string {
+  return "**Reopened for a refactor (ADR-0151) — BINDING.** This attempt's Proof replaces `new_tests` and I6 with three obligations: " +
+    "a trusted test run of your test files passes before your first write to an implementation file " +
+    "(`green-before-implementation-write`), at least one implementation file changed since the reopening " +
+    `(\`implementation-changed\`), and ${testsPassClause(passProof)}. No red run is owed and no new test: run the tests green ` +
+    "first, then make the behaviour-preserving change the Finding names. An implementation write before that green is refused " +
+    "while you work, and one that lands anyway fails the attempt as `green-baseline-unproven`. The Implementation Retry " +
+    "Context lists both sets of files.";
+}
+
+/**
  * What a Test-File Task (ADR-0144) does to the policy lines above it: every
  * file it declares is a test file, so its Proof owes no `new_tests`
  * observation and no I6 order, only a changed test file and
@@ -321,16 +339,24 @@ function testsPassClause(passProof: TestsOnlyPassProof): string {
     .exhaustive();
 }
 
-/** Which scoped Proof, if any, a Task's brief states: a tests-only or comments-only reopening's, or a Test-File Task's. */
+/** Which scoped Proof, if any, a Task's brief states: a tests-only, comments-only or refactor reopening's, or a Test-File Task's. */
 type TestsOnlyBrief =
   | Readonly<{ kind: "none" }>
   | Readonly<{ kind: "reopening" }>
   | Readonly<{ kind: "comments-reopening" }>
+  | Readonly<{ kind: "refactor-reopening" }>
   | Readonly<{ kind: "test-file-task"; files: NonEmpty<string> }>;
 
 /** A live scoped reopening first; else the Test-File Task the frozen Proof records (`testFileTaskOfProof`). */
 function testsOnlyBriefOf(task: Task): TestsOnlyBrief {
-  if (task.reopen_scope !== undefined) return { kind: isCommentsOnlyScope(task.reopen_scope) ? "comments-reopening" : "reopening" };
+  if (task.reopen_scope !== undefined) {
+    return match(reopenScopeKind(task.reopen_scope))
+      .returnType<TestsOnlyBrief>()
+      .with("tests-only", () => ({ kind: "reopening" }))
+      .with("comments-only", () => ({ kind: "comments-reopening" }))
+      .with("refactor", () => ({ kind: "refactor-reopening" }))
+      .exhaustive();
+  }
   const files = testFileTaskOfProof(task.proof.obligations);
   return files === null ? { kind: "none" } : { kind: "test-file-task", files };
 }
@@ -365,6 +391,7 @@ function verificationPolicyLines(policy: VerificationPolicy, testsOnly: TestsOnl
     .with({ kind: "none" }, () => [])
     .with({ kind: "reopening" }, () => ["", testsOnlyReopeningLine(testsOnlyPassProof(policy))])
     .with({ kind: "comments-reopening" }, () => ["", commentsOnlyReopeningLine(testsOnlyPassProof(policy))])
+    .with({ kind: "refactor-reopening" }, () => ["", refactorReopeningLine(testsOnlyPassProof(policy))])
     .with({ kind: "test-file-task" }, ({ files }) => ["", testFileTaskLine(files, testsOnlyPassProof(policy))])
     .exhaustive();
   return [

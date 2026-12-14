@@ -52,6 +52,7 @@ import {
 } from "./proof-obligations";
 import type { RedThenGreenObservation } from "./red-then-green-types";
 import type { TestFilesPassObservation } from "./test-files-pass";
+import type { GreenBaselineObservation } from "./green-baseline";
 import { invalidateTaskReview } from "./review-output";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { isUntouchedSkeleton } from "./skeleton/outcomes";
@@ -96,9 +97,9 @@ type TaskLocalByteObservationFields = Readonly<{
   cumulativeModifiedPaths: readonly ReviewPath[];
   /** Declared paths whose bytes differ from the first Task baseline. */
   cumulativeProofArtifactChanges: readonly ReviewPath[];
-  /** Declared paths whose bytes differ from a tests-only reopening's
-   *  baseline (ADR-0093): the delta a tests-only Proof judges. Empty for a
-   *  Task with no tests-only scope. */
+  /** Declared paths whose bytes differ from a tests-only or refactor
+   *  reopening's baseline (ADR-0093, ADR-0151): the delta those Proofs judge.
+   *  Empty for a Task with neither scope. */
   reopenScopeChangedPaths: readonly ReviewPath[];
   /** A comments-only scope's implementation files whose bytes differ from
    *  their Review Basis fingerprint beyond comments (ADR-0149): what a
@@ -121,8 +122,8 @@ export type TaskLocalObservationInput = Readonly<{
   priorAttributedPaths: readonly unknown[];
   repositoryChangedPaths: readonly unknown[];
   siblingOwnedPaths: readonly unknown[];
-  /** A tests-only Task's reopen baseline beside the current snapshot of its
-   *  artifacts (ADR-0093); absent for every other Task. The two travel
+  /** A tests-only or refactor Task's reopen baseline beside the current
+   *  snapshot of its artifacts (ADR-0093, ADR-0151); absent for every other Task. The two travel
    *  together, so neither can be supplied without the other. */
   reopenScope?: Readonly<{ baseline: unknown; current: unknown }>;
   /** A comments-only Task's scope files beside the comment fingerprint the
@@ -252,7 +253,8 @@ export function buildTaskLocalByteObservation(
   const priorPaths = parsePaths(input.priorAttributedPaths, "priorAttributedPaths");
   const repositoryPaths = parsePaths(input.repositoryChangedPaths, "repositoryChangedPaths");
   const siblingPaths = parsePaths(input.siblingOwnedPaths, "siblingOwnedPaths");
-  // A tests-only Task's delta since its reopening (ADR-0093). Engine skeleton
+  // A tests-only or refactor Task's delta since its reopening (ADR-0093,
+  // ADR-0151). Engine skeleton
   // bytes are not subtracted: the reopened Task's skeletons were replaced by
   // its first implementation, so bytes back at a skeleton are a production
   // change since the reopening, not the engine's.
@@ -336,7 +338,7 @@ export function buildTaskLocalByteObservation(
 const mintTaskLocalByteObservation = (fields: TaskLocalByteObservationFields): TaskLocalByteObservation =>
   freeze(fields) as TaskLocalByteObservation;
 
-/** The comparison of a Task with no tests-only scope: nothing changed since a reopening it never had. */
+/** The comparison of a Task with no tests-only or refactor scope: nothing changed since a reopening it never had. */
 const NO_REOPEN_SCOPE: Readonly<{ ok: true; changed: readonly ReviewPath[] }> = freeze({ ok: true, changed: frozenArray([]) });
 
 /** The comparison of a Task with no comments-only scope: no file it could change beyond comments. */
@@ -407,6 +409,10 @@ export type IncomingImplementationEvidence = Readonly<{
    *  exactly when the Task's Proof owes `test-files-pass` and the settlement
    *  shell judged its ledger. */
   testFilesPass?: TestFilesPassObservation;
+  /** The green-baseline judgment over the attempt epoch (ADR-0151), present
+   *  exactly when the Task's Proof is a refactor scope's and the settlement
+   *  shell judged its ledger. */
+  greenBaseline?: GreenBaselineObservation;
   /** The settlement shell's one observation of the Task against the
    *  Acceptance Contracts: its conformance verdict (AD-5) and the frozen
    *  paths of the contracts it writes that hold a regular file (ADR-0104).
@@ -644,11 +650,11 @@ const RETIRED_ATTEMPT_BOUNDARY = Object.freeze({
 });
 
 /**
- * The Task once its tests-only lineage settled terminally (ADR-0093): no
- * scope, and, after an escalation, a fresh pending Proof derived from the
- * Task's policy, era and files, so it owes I6 unless the Task is a Test-File
- * Task, and `remediate` dispatches a full re-implementation instead of a
- * third tests-only attempt. A Test-File Task instead gets its Test-File Task Proof
+ * The Task once its scoped lineage settled terminally (ADR-0093, ADR-0149,
+ * ADR-0151): no scope, and, after an escalation, a fresh pending Proof derived
+ * from the Task's policy, era and files, so it owes I6 unless the Task is a
+ * Test-File Task, and `remediate` dispatches a full re-implementation instead
+ * of a third scoped attempt. A Test-File Task instead gets its Test-File Task Proof
  * (ADR-0144), which is not a reopening's: it names no reopening and owes no
  * `implementation-files-unchanged`. The escalation receipt keeps what failed.
  */
@@ -676,9 +682,9 @@ function transitionedTask(
   scope: RedThenGreenScope,
 ): Task {
   const settled = settledTask(task, transition, facts);
-  // A tests-only scope lasts for the reopened lineage: a retry or an
-  // infrastructure block keeps it, so attempt 2 is still tests-only and is
-  // measured from the same reopen baseline.
+  // A reopen scope lasts for the reopened lineage: a retry or an
+  // infrastructure block keeps it, so attempt 2 is judged under the same
+  // scope and measured from the same baseline.
   return transition.kind === "implemented" || transition.kind === "escalation-required"
     ? withoutReopenScope(settled, scope)
     : settled;
@@ -848,8 +854,9 @@ export function settleObservedImplementation(
       // or as a change `behaviour-preserved` owes tests for, not as a clean
       // verification. A Distill Task never reads the cumulative delta, which
       // is its siblings' implementation and not what this attempt changed.
-      // A tests-only Task reads the raw delta since its reopening (ADR-0093);
-      // a comments-only one its files changed beyond comments (ADR-0149).
+      // A tests-only or refactor Task reads the raw delta since its reopening
+      // (ADR-0093, ADR-0151); a comments-only one its files changed beyond
+      // comments (ADR-0149).
       filesModified: proofArtifactChanges(taskArtifactScope(task, testFileTaskOfProof(task.proof.obligations)), {
         attemptScope: bytes.attemptScopeChangedPaths,
         cumulative: bytes.cumulativeProofArtifactChanges,
@@ -860,6 +867,7 @@ export function settleObservedImplementation(
       newTestEvidence: normalized.newTests.evidence,
       ...(incoming.redThenGreen === undefined ? {} : { redThenGreen: incoming.redThenGreen }),
       ...(incoming.testFilesPass === undefined ? {} : { testFilesPass: incoming.testFilesPass }),
+      ...(incoming.greenBaseline === undefined ? {} : { greenBaseline: incoming.greenBaseline }),
       contractTask: incoming.contractTask,
       ...(incoming.restoredAfter === undefined ? {} : { restoredAfter: incoming.restoredAfter }),
     },

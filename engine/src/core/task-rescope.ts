@@ -29,6 +29,7 @@
  * says which, at which revision) and commits the result.
  */
 
+import { match } from "ts-pattern";
 import { isFlagToken } from "./cli-flag-token";
 import { isProtectedVerificationPath } from "./completion-suite";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
@@ -40,7 +41,13 @@ import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, testFileTaskFiles, type TestsOnlyScope } from "./proof-obligations";
 import { parseReviewPath } from "./review-packet";
-import { classifyTestsOnlyScope, isCommentsOnlyScope } from "./reopen-scope";
+import {
+  classifyRefactorScope,
+  classifyTestsOnlyScope,
+  isCommentsOnlyScope,
+  type RefactorClassificationRefusal,
+  type RefactorScope,
+} from "./reopen-scope";
 import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
@@ -80,6 +87,10 @@ export type TaskRescopeRefusal = Readonly<{
     | "tests-only-attempted"
     /** The new file list leaves a tests-only Task no test file to change (ADR-0093). */
     | "tests-only-no-test-files"
+    /** A refactor Task whose first attempt already captured its reopen baseline (ADR-0151). */
+    | "refactor-attempted"
+    /** The new file list leaves a refactor Task no test file to run green, or no implementation file to change (ADR-0151). */
+    | "refactor-unclassifiable"
     /** A comments-only Task's scope is the Review Basis's reviewed files (ADR-0149); a re-scope would leave files it never reviewed. */
     | "comments-only-rescoped"
     | "path-not-addable"
@@ -289,16 +300,16 @@ function baselineRefusal(task: PendingTask, added: readonly string[], observed: 
  * The Task with its new file list and Declared Deletions: a Proof re-derived
  * for it, the population baseline extended by `observed` (absent when the
  * Task had none), the attempt baseline cleared, and recorded skeleton
- * outcomes of removed paths dropped. A tests-only Task (ADR-0093) carries
- * `reopenScope`, its scope re-classified over the new file list, and its Proof
- * is derived from that scope.
+ * outcomes of removed paths dropped. A tests-only (ADR-0093) or refactor
+ * (ADR-0151) Task carries `reopenScope`, its scope re-classified over the new
+ * file list, and its Proof is derived from that scope.
  */
 function rescopedTask(
   graph: TaskGraph,
   task: PendingTask,
   files: Readonly<{ fileList: readonly string[]; deleted: readonly string[] }>,
   observed: ObservedBaselines | null,
-  reopenScope: TestsOnlyScope | undefined,
+  reopenScope: RescopedReopenScope | undefined,
 ): Task {
   const { fileList, deleted } = files;
   const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
@@ -333,21 +344,40 @@ function rescopedTask(
   });
 }
 
+/** Why a refactor Task's new file list cannot keep its scope, in the refusal's words: each refusal named, none read as another. */
+function refactorUnclassifiable(refusal: RefactorClassificationRefusal): string {
+  return match(refusal)
+    .with({ kind: "classification-unfrozen" }, () => "cannot be classified: the TaskGraph froze no Test-File Classification")
+    .with({ kind: "no-test-files" }, () => "would leave it no test file to run green under the frozen Test-File Classification")
+    .with({ kind: "no-implementation-files" }, () => "would leave it no implementation file to change under the frozen Test-File Classification")
+    .exhaustive();
+}
+
+/** The scope a re-scoped Task keeps: a tests-only or refactor one, re-classified over its new file list. */
+type RescopedReopenScope = TestsOnlyScope | RefactorScope;
+
 /**
- * A tests-only Task's scope over its new file list (ADR-0093), re-classified
- * by the frozen Test-File Classification and still awaiting its first
- * attempt (a captured one is refused before this); none for any other Task.
+ * A tests-only (ADR-0093) or refactor (ADR-0151) Task's scope over its new
+ * file list, re-classified by the frozen Test-File Classification and still
+ * awaiting its first attempt (a captured one is refused before this); none
+ * for any other Task.
  */
 function rescopedReopenScope(
   graph: TaskGraph,
   task: Task,
   files: Readonly<{ fileList: readonly string[]; deleted: readonly string[] }>,
-): DomainResult<TestsOnlyScope | undefined, TaskRescopeRefusal> {
+): DomainResult<RescopedReopenScope | undefined, TaskRescopeRefusal> {
   if (task.reopen_scope === undefined) return freeze({ ok: true as const, value: undefined });
   if (isCommentsOnlyScope(task.reopen_scope)) {
     return refuse("comments-only-rescoped", `${task.id} is reopened for comments only; a re-scope cannot keep its Review Basis`);
   }
   const deletions = declaredAsGone({ deleted_files: files.deleted });
+  if (task.reopen_scope.needs === "refactor") {
+    const refactor = classifyRefactorScope(files.fileList, graph.verification_manifest, task.reopen_scope.reopening, deletions);
+    return refactor.ok
+      ? freeze({ ok: true as const, value: refactor.value })
+      : refuse("refactor-unclassifiable", `${task.id} is reopened for a refactor, and its new file list ${refactorUnclassifiable(refactor.error)}`);
+  }
   const scope = classifyTestsOnlyScope(files.fileList, graph.verification_manifest, task.reopen_scope.reopening, deletions);
   return scope.ok
     ? freeze({ ok: true as const, value: scope.value })
@@ -396,7 +426,9 @@ export function rescopeTask(
       "reviewed; a re-scope would add files that basis never froze, so let the lineage settle (or reopen it fully) first");
   }
   if (task.reopen_baseline !== undefined) {
-    return refuse("tests-only-attempted", `${task.id} is reopened for tests only and an attempt already measures from its reopen ` +
+    const refactor = task.reopen_scope?.needs === "refactor";
+    return refuse(refactor ? "refactor-attempted" : "tests-only-attempted",
+      `${task.id} is reopened for ${refactor ? "a refactor" : "tests only"} and an attempt already measures from its reopen ` +
       "baseline; a re-scope would move what that baseline covers, so let the lineage settle first");
   }
   for (const { path, sealed } of additions) {

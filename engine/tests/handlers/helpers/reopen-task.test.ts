@@ -109,7 +109,7 @@ describe("reopen-task shell", () => {
 
   it("refuses an unknown --needs before reading any graph", async () => {
     const result = await createReopenTaskOperation(quiescentActivity)([...ARGS, "--needs", "everything"]);
-    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("--needs must be implementation, tests or comments") });
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("--needs must be implementation, tests, comments or refactor") });
   });
 
   it("refuses --needs comments without the runs root its Review Basis is read from, before reading any graph (ADR-0149)", async () => {

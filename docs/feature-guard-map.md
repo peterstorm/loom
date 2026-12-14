@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 727 src files / ~197.7k lines TS; `engine/tests/` holds 1124 TS files / ~308.1k lines (fixtures and helpers included), of which 972 test files are executed (948 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 731 src files / ~199.0k lines TS; `engine/tests/` holds 1128 TS files / ~309.7k lines (fixtures and helpers included), of which 975 test files are executed (951 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 178 docs incl. **149 ADRs** (index test-enforced) | — |
+| `docs/` | 179 docs incl. **150 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -260,7 +260,10 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   harnesses run: the Pi child's `tool_call` guard runs it for the Task its write grant names. It fails
   **open** through one rule: every unreadable input and fault is a `stand-down` naming why (a
   `systemMessage` on Claude Code, stderr on Pi), an unattributable caller and an unparseable session
-  id included; stop stays the I6 authority.
+  id included; stop stays the authority for the order the Task owes. Under a refactor reopening (ADR-0151) the same shell
+  reads the order the Task's Proof owes (`OwedOrder`) and refuses its first implementation write while
+  no bound green of the scope's test files is recorded (`decideRefactorWrite` over `readGreenBaseline`,
+  the fold its verdict reads).
 
 ### 4.4 The Bash guards and the shared shell grammar
 
@@ -671,6 +674,18 @@ security-hunter). Key mechanics:
   pending full reopening to comments under the quiescence protocol, keeping attempt history,
   and is audited in `reopening_rescope_history`, which the State File checks against the
   reopening it cites.
+  Under `refactor` (ADR-0151, no `--runs-root`) the scope is a `RefactorScope`: the frozen
+  classification's implementation and test files, both non-empty, measured from `reopen_baseline`
+  as a tests-only scope is. The Proof is `task-completed`, regression (or `test-files-pass`
+  under a waiver), `implementation-changed` and `green-before-implementation-write`: the
+  green-baseline judge (`core/green-baseline.ts`) reads the epoch through I6's
+  `readImplementationEpoch` and `isGreenRun` and requires a green over the pre-change bytes
+  (ADR-0127) before the first implementation write; a red before the write is no baseline. Its
+  gaps mint `proof:green-baseline-unproven:<gap>`, and the in-flight guard refuses the write that
+  would break the order. Distill Tasks, contract writers, unclassified graphs and file lists
+  with no test or no implementation file are refused; `rescope-reopening --needs refactor`
+  recovers a full reopening stuck on I6, and the State File proves the scope by the audit or
+  re-scope that recorded `needs: "refactor"`.
 
 ### 4.7 Review authority
 
@@ -1205,6 +1220,7 @@ per-mechanism *why it works* and *what remains*.
 | 43 | A document-only Task is issued `pr-test-analyzer` on its first review | The derived roster follows the review scope's file classes (ADR-0114, #285) | One classifier shared with the Change Class; only `pr-test-analyzer` drops, and only for an all-document scope | Config and unrecognised files count as source; pre-rule acceptances of documents Tasks are re-reviewed once (Subject Digest drift) |
 | 44 | Agent stages a red or green over bytes it puts back (loom#323) | Run Scope on every engine run: live attempts' scope bytes snapshotted before and after the runner (ADR-0127) | An attesting attempt counts only runs over its attempt baseline; an I6 red counts only over pre-implementation bytes | A change made and undone while the runner runs; agent-command graphs record no Run Scope |
 | 45 | A comment fix cannot satisfy I6, and a tests-only reopening forbids it | Reopen scope `comments`, measured from the Review Basis; `rescope-reopening` recovers a stuck full reopening (ADR-0149) | Comment-only change proven per file by the ADR-0094 classifier; a code change fails by name; attempt history kept | No Review Basis or unreadable basis run ⇒ refused; files no lexer reads must stay byte-identical |
+| 46 | A behaviour-preserving fix cannot show I6's red, so it fakes one or is attested (loom#380) | Reopen scope `refactor`: a green baseline before the first implementation write, held in flight; `rescope-reopening --needs refactor` recovers a stuck full reopening (ADR-0151) | I6's own epoch reading, green rule and byte binding, inverted; a red suite turned green fails as no baseline | A Task with no test file of its own cannot be scoped; a retry's green runs over the previous attempt's bytes |
 
 ---
 
@@ -1247,8 +1263,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **972 executed test files / ~308.1k lines** — 948 under `engine/tests/` (1124 TS files there
-  including fixtures and helpers; core 395 test files, handlers 215, pi 58,
+- **975 executed test files / ~309.7k lines** — 951 under `engine/tests/` (1128 TS files there
+  including fixtures and helpers; core 398 test files, handlers 215, pi 58,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 24 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1257,7 +1273,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (149 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (150 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

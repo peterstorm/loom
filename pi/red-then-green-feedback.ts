@@ -1,5 +1,6 @@
 /**
- * In-flight I6 feedback in a Pi child (ADR-0124): the Pi twin of Claude
+ * In-flight order feedback in a Pi child (ADR-0124; I6, or a refactor
+ * reopening's green baseline, ADR-0151): the Pi twin of Claude
  * Code's `guard-red-then-green` PreToolUse hook and of the notice
  * `record-evidence` returns.
  *
@@ -91,7 +92,7 @@ export function createPiRedThenGreenFeedback(
         .with({ kind: "admit" }, () => undefined)
         .with({ kind: "refuse" }, ({ message }) => Object.freeze({ block: true as const, reason: message }))
         .with({ kind: "stand-down" }, ({ reason }) => {
-          note(`loom(pi): red-then-green guard not judged, admitting the call (stop still judges I6): ${reason}`);
+          note(`loom(pi): red-then-green guard not judged, admitting the call (stop still judges the order): ${reason}`);
           return undefined;
         })
         .exhaustive();

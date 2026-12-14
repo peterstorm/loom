@@ -10,6 +10,7 @@ import {
   type ContractConformance,
 } from "./skeleton/conformance-verdict";
 import { declaredAsGone } from "./declared-deletions";
+import type { GreenBaselineGap, GreenBaselineObservation } from "./green-baseline";
 import { classifyTaskFiles, type FrozenTestFiles } from "./test-file-classification";
 import type { JudgedTestFilesPassGap, TestFileGap, TestFilesPassGap, TestFilesPassObservation } from "./test-files-pass";
 import type { FrozenVerificationManifest } from "./verification-manifest";
@@ -72,7 +73,16 @@ export type ProofObligation =
   /** A comments-only attempt (ADR-0149): no `implementationFiles` entry changed
    *  since the Review Basis beyond its comments (a documentation file may
    *  change), for the reopening the TaskGraph audits at `reopening`. */
-  | Readonly<{ kind: "implementation-changes-comment-only"; implementationFiles: NonEmpty<string>; reopening: number }>;
+  | Readonly<{ kind: "implementation-changes-comment-only"; implementationFiles: NonEmpty<string>; reopening: number }>
+  /** A refactor attempt (ADR-0151): at least one of `implementationFiles`
+   *  changed since the reopening the TaskGraph audits at `reopening`. */
+  | Readonly<{ kind: "implementation-changed"; implementationFiles: NonEmpty<string>; reopening: number }>
+  /** A refactor attempt (ADR-0151): a qualifying green run of `testFiles`, over
+   *  the pre-implementation bytes, before the epoch's first implementation write. */
+  | Readonly<{ kind: "green-before-implementation-write"; testFiles: NonEmpty<string> }>;
+
+type ImplementationChangedObligation = Extract<ProofObligation, { kind: "implementation-changed" }>;
+type GreenBeforeWriteObligation = Extract<ProofObligation, { kind: "green-before-implementation-write" }>;
 
 type CommentOnlyObligation = Extract<ProofObligation, { kind: "implementation-changes-comment-only" }>;
 
@@ -130,6 +140,21 @@ export type TestsOnlyScope = Readonly<{
 export type CommentsOnlyProofScope = Readonly<{
   implementationFiles: NonEmpty<string>;
   testFiles: readonly string[];
+  reopening: number;
+}>;
+
+/**
+ * What a refactor reopening's Proof is derived from (ADR-0151): the reopened
+ * Task's `file_list` split by the frozen Test-File Classification, at least
+ * one implementation file to change and at least one test file to show green
+ * before the change, and `reopening`, the position of the reopening's audit
+ * in `task_reopening_history`. Its Proof owes a changed implementation file,
+ * a green baseline before the first implementation write and passing tests,
+ * and no I6 order.
+ */
+export type RefactorProofScope = Readonly<{
+  implementationFiles: NonEmpty<string>;
+  testFiles: NonEmpty<string>;
   reopening: number;
 }>;
 
@@ -363,18 +388,21 @@ const isDeclaredArtifactExpectation = (value: unknown): value is DeclaredArtifac
 
 /**
  * What the declared artifacts owe: one `DeclaredArtifactExpectation`, a
- * tests-only reopening's scope (ADR-0093), or a Test-File Task's test files
- * (ADR-0144), exactly one of them. None may be left out, so no derivation
+ * tests-only (ADR-0093), comments-only (ADR-0149) or refactor (ADR-0151)
+ * reopening's scope, or a Test-File Task's test files (ADR-0144), exactly
+ * one of them. None may be left out, so no derivation
  * can drop a Task's scope by omission.
  * `taskArtifactScope` is the one reader of a Task that builds it.
  */
 export type ArtifactScopeInput =
-  | Readonly<{ declaredArtifactExpectation: DeclaredArtifactExpectation; testsOnly?: never; testFileTask?: never; commentsOnly?: never }>
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly: TestsOnlyScope; testFileTask?: never; commentsOnly?: never }>
+  | Readonly<{ declaredArtifactExpectation: DeclaredArtifactExpectation; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor?: never }>
+  | Readonly<{ declaredArtifactExpectation?: never; testsOnly: TestsOnlyScope; testFileTask?: never; commentsOnly?: never; refactor?: never }>
   /** A Test-File Task (ADR-0144): its test files, the whole of its kept `file_list` (`testFileTaskFiles`). */
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask: NonEmpty<string>; commentsOnly?: never }>
+  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask: NonEmpty<string>; commentsOnly?: never; refactor?: never }>
   /** A comments-only reopening (ADR-0149). */
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask?: never; commentsOnly: CommentsOnlyProofScope }>;
+  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask?: never; commentsOnly: CommentsOnlyProofScope; refactor?: never }>
+  /** A refactor reopening (ADR-0151). */
+  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor: RefactorProofScope }>;
 
 /**
  * Small decomposition-owned input from which obligations are deterministically
@@ -456,6 +484,13 @@ export interface ObservedProofFacts {
    */
   readonly testFilesPass?: TestFilesPassObservation;
   /**
+   * The green-baseline judgment over the attempt epoch's ledger (ADR-0151),
+   * present when the Task's Proof owes `green-before-implementation-write`
+   * and the settlement shell judged its ledger. Absent, that obligation fails
+   * as `ledger-unavailable`.
+   */
+  readonly greenBaseline?: GreenBaselineObservation;
+  /**
    * What the settlement shell observed of the Task against the Acceptance
    * Contracts. Required: both settlement paths (the exact settlement and
    * reconcile) decide it through one call to `observeContractTask`, so no path
@@ -524,7 +559,11 @@ export type ProofFailure =
   /** No trusted run after the last test-file write passed the scope's test files (ADR-0106). */
   | Readonly<{ kind: "test-files-pass-unproven"; gap: TestFilesPassGap }>
   /** Implementation files that changed since the Review Basis beyond their comments (ADR-0149). */
-  | Readonly<{ kind: "implementation-changes-beyond-comments"; artifacts: NonEmpty<string> }>;
+  | Readonly<{ kind: "implementation-changes-beyond-comments"; artifacts: NonEmpty<string> }>
+  /** No scope implementation file changed since the refactor reopening (ADR-0151). */
+  | Readonly<{ kind: "implementation-not-changed" }>
+  /** No qualifying green over the pre-implementation bytes preceded the first implementation write (ADR-0151). */
+  | Readonly<{ kind: "green-baseline-unproven"; gap: GreenBaselineGap }>;
 
 /** The base ProofFailure kinds whose minted `proof:` labels mark a retry
  *  receipt as terminal attestation drift. `satisfies` binds each entry to a
@@ -666,7 +705,11 @@ export type ProofEvidence =
    *  and that file, or null when the epoch wrote none (ADR-0106). */
   | Readonly<{ kind: "test-files-pass"; run: RunRef; lastTestWrite: string | null }>
   /** No implementation file changed beyond its comments since the Review Basis (ADR-0149). */
-  | Readonly<{ kind: "implementation-changes-comment-only" }>;
+  | Readonly<{ kind: "implementation-changes-comment-only" }>
+  /** The scope implementation files that changed since the refactor reopening, in obligation order (ADR-0151). */
+  | Readonly<{ kind: "implementation-changed"; changed: NonEmpty<string> }>
+  /** The first qualifying green before the epoch's first implementation write, and that write (ADR-0151). */
+  | Readonly<{ kind: "green-before-implementation-write"; green: RunRef; implementationWrite: string }>;
 
 /**
  * Why a Distill Task's attempt is known to have preserved behaviour
@@ -774,6 +817,7 @@ export function deriveProofObligations(input: ProofObligationInput): NonEmpty<Pr
   const policy = input.verificationPolicy ?? verificationPolicyFromLegacy(input.newTestsRequired);
   if (input.testsOnly !== undefined) return testsOnlyObligations(input.testsOnly, policy);
   if (input.commentsOnly !== undefined) return commentsOnlyObligations(input.commentsOnly, policy);
+  if (input.refactor !== undefined) return refactorObligations(input.refactor, policy);
   if (input.testFileTask !== undefined) return testFileTaskObligations(input.testFileTask, policy);
   const expectation = input.declaredArtifactExpectation;
   const tail: ProofObligation[] = [
@@ -819,6 +863,23 @@ function commentsOnlyObligations(scope: CommentsOnlyProofScope, policy: Verifica
   const testFiles = nonEmpty([...scope.testFiles]);
   if (testFiles === null) throw new Error("invariant: a comments-only scope under a regression waiver names a test file to run");
   return nonEmptyOf<ProofObligation>(Object.freeze({ kind: "task-completed" }), testsPassObligation(testFiles, policy), comments);
+}
+
+/**
+ * A refactor scope's Proof (ADR-0151): completion, the tests-only
+ * passing-tests proof, a changed implementation file, and a green baseline
+ * before the first implementation write. It owes no new tests and no I6
+ * order: a behaviour-preserving change has no red to show, and the green
+ * before it is what tells it from a fix.
+ */
+function refactorObligations(scope: RefactorProofScope, policy: VerificationPolicy): NonEmpty<ProofObligation> {
+  const testFiles = mapNonEmpty(scope.testFiles, (file) => file);
+  return nonEmptyOf<ProofObligation>(
+    Object.freeze({ kind: "task-completed" }),
+    testsPassObligation(testFiles, policy),
+    Object.freeze({ kind: "implementation-changed", implementationFiles: mapNonEmpty(scope.implementationFiles, (file) => file), reopening: scope.reopening }),
+    Object.freeze({ kind: "green-before-implementation-write", testFiles }),
+  );
 }
 
 /**
@@ -1139,6 +1200,45 @@ const evaluateImplementationChangesCommentOnly = (
       });
 };
 
+/**
+ * The `implementation-changed` arm (ADR-0151): satisfied by the scope
+ * implementation files whose bytes differ from the reopening's baseline, in
+ * obligation order. A write fully reverted leaves no difference.
+ */
+const evaluateImplementationChanged = (
+  obligation: ImplementationChangedObligation,
+  observed: ObservedProofEvidence,
+): EvaluatedProofResult => {
+  const changed = nonEmpty(obligation.implementationFiles.filter((file) => changedPaths(observed).includes(file)));
+  return changed === null
+    ? Object.freeze({ state: "failed", obligation, failure: Object.freeze({ kind: "implementation-not-changed" }) })
+    : Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "implementation-changed", changed }) });
+};
+
+const GREEN_BASELINE_LEDGER_UNAVAILABLE: ProofFailure = Object.freeze({
+  kind: "green-baseline-unproven",
+  gap: Object.freeze({ kind: "ledger-unavailable" }),
+});
+
+/**
+ * The `green-before-implementation-write` arm (ADR-0151): the shell's
+ * judgment of the attempt epoch (`judgeGreenBaseline`). No judgment at all
+ * is `ledger-unavailable`, which only this arm mints.
+ */
+const evaluateGreenBaseline = (
+  obligation: GreenBeforeWriteObligation,
+  observation: GreenBaselineObservation | undefined,
+): EvaluatedProofResult => {
+  if (observation === undefined) return Object.freeze({ state: "failed", obligation, failure: GREEN_BASELINE_LEDGER_UNAVAILABLE });
+  return observation.kind === "shown"
+    ? Object.freeze({
+        state: "satisfied",
+        obligation,
+        evidence: Object.freeze({ kind: "green-before-implementation-write", green: observation.green, implementationWrite: observation.implementationWrite }),
+      })
+    : Object.freeze({ state: "failed", obligation, failure: Object.freeze({ kind: "green-baseline-unproven", gap: observation.gap }) });
+};
+
 const TEST_FILES_PASS_LEDGER_UNAVAILABLE: ProofFailure = Object.freeze({
   kind: "test-files-pass-unproven",
   gap: Object.freeze({ kind: "ledger-unavailable" }),
@@ -1256,6 +1356,10 @@ const evaluateOne = (
       return evaluateTestFilesPass(obligation, observed.testFilesPass);
     case "implementation-changes-comment-only":
       return evaluateImplementationChangesCommentOnly(obligation, observed);
+    case "implementation-changed":
+      return evaluateImplementationChanged(obligation, observed);
+    case "green-before-implementation-write":
+      return evaluateGreenBaseline(obligation, observed.greenBaseline);
     default:
       return assertNever(obligation);
   }
@@ -1311,9 +1415,24 @@ export function commentsOnlyScopeOfProof(
   return comments === undefined ? null : Object.freeze({ implementationFiles: comments.implementationFiles, reopening: comments.reopening });
 }
 
-/** Whether a Proof was derived under a reopen scope, tests-only (ADR-0093) or comments-only (ADR-0149). */
+/**
+ * The refactor scope a Proof was derived under (ADR-0151), read back from its
+ * `implementation-changed` and `green-before-implementation-write`
+ * obligations, or null. Like a tests-only Proof it records both file lists;
+ * the State File proves the claim against the reopening audit it names and
+ * the frozen classification.
+ */
+export function refactorScopeOfProof(obligations: readonly ProofObligation[]): RefactorProofScope | null {
+  const changed = obligations.find((obligation): obligation is ImplementationChangedObligation => obligation.kind === "implementation-changed");
+  const green = obligations.find((obligation): obligation is GreenBeforeWriteObligation => obligation.kind === "green-before-implementation-write");
+  return changed === undefined || green === undefined
+    ? null
+    : Object.freeze({ implementationFiles: changed.implementationFiles, testFiles: green.testFiles, reopening: changed.reopening });
+}
+
+/** Whether a Proof was derived under a reopen scope: tests-only (ADR-0093), comments-only (ADR-0149) or refactor (ADR-0151). */
 export const isReopenScopedProof = (obligations: readonly ProofObligation[]): boolean =>
-  isTestsOnlyProof(obligations) || commentsOnlyScopeOfProof(obligations) !== null;
+  isTestsOnlyProof(obligations) || commentsOnlyScopeOfProof(obligations) !== null || refactorScopeOfProof(obligations) !== null;
 
 type SatisfiedProofResult = Extract<EvaluatedProofResult, { state: "satisfied" }>;
 
@@ -1408,7 +1527,7 @@ const parseReopeningPosition = (raw: unknown, path: string): ProofParseResult<nu
     ? ok(raw)
     : fail([`${path} must be a non-negative safe integer (a task_reopening_history position)`]);
 
-/** The obligations that name the reopening whose scope owes them (ADR-0093, ADR-0149); null for any other kind. */
+/** The obligations that name the reopening whose scope owes them (ADR-0093, ADR-0149, ADR-0151); null for any other kind. */
 function parseReopenScopedObligation(raw: Readonly<Record<string, unknown>>, path: string): ProofParseResult<ProofObligation> | null {
   if (raw.kind === "test-files-changed") {
     return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "testFiles", "reopening"], () => {
@@ -1416,6 +1535,16 @@ function parseReopenScopedObligation(raw: Readonly<Record<string, unknown>>, pat
       if (!testFiles.ok) return testFiles;
       const reopening = parseReopeningPosition(raw.reopening, `${path}.reopening`);
       return reopening.ok ? ok(Object.freeze({ kind: "test-files-changed", testFiles: testFiles.value, reopening: reopening.value })) : reopening;
+    });
+  }
+  if (raw.kind === "implementation-changed") {
+    return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "implementationFiles", "reopening"], () => {
+      const implementationFiles = parseNonEmptyDistinctPaths(raw.implementationFiles, `${path}.implementationFiles`);
+      if (!implementationFiles.ok) return implementationFiles;
+      const reopening = parseReopeningPosition(raw.reopening, `${path}.reopening`);
+      return reopening.ok
+        ? ok(Object.freeze({ kind: "implementation-changed", implementationFiles: implementationFiles.value, reopening: reopening.value }))
+        : reopening;
     });
   }
   if (raw.kind === "implementation-changes-comment-only") {
@@ -1460,15 +1589,16 @@ export function parseProofObligation(raw: unknown, path = "obligation"): ProofPa
         : implementationFiles;
     });
   }
-  if (raw.kind === "test-files-pass") {
+  if (raw.kind === "test-files-pass" || raw.kind === "green-before-implementation-write") {
+    const kind = raw.kind;
     return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "testFiles"], () => {
       const testFiles = parseNonEmptyDistinctPaths(raw.testFiles, `${path}.testFiles`);
-      return testFiles.ok ? ok(Object.freeze({ kind: "test-files-pass", testFiles: testFiles.value })) : testFiles;
+      return testFiles.ok ? ok(Object.freeze({ kind, testFiles: testFiles.value })) : testFiles;
     });
   }
   const reopenScoped = parseReopenScopedObligation(raw, path);
   if (reopenScoped !== null) return reopenScoped;
-  return fail([`${path}.kind must be task-completed, regression-test-pass, new-tests, red-then-green, attempt-scope-attested, declared-artifact-changed, declared-artifact-attested, behaviour-preserved, test-files-changed, test-file-task-changed, implementation-files-unchanged, test-files-pass, or implementation-changes-comment-only`]);
+  return fail([`${path}.kind must be task-completed, regression-test-pass, new-tests, red-then-green, attempt-scope-attested, declared-artifact-changed, declared-artifact-attested, behaviour-preserved, test-files-changed, test-file-task-changed, implementation-files-unchanged, test-files-pass, implementation-changes-comment-only, implementation-changed, or green-before-implementation-write`]);
 }
 
 /** An array of distinct non-empty paths, in the order given (possibly empty). */
@@ -1682,6 +1812,52 @@ function parseRedThenGreenObservation(
     return parseExactRecordArm<RedThenGreenObservation>(raw, path, ["kind", "gap"], () => {
       const gap = parseRedThenGreenGap(raw.gap, `${path}.gap`);
       return gap.ok ? ok(Object.freeze({ kind: "unproven", gap: gap.value })) : gap;
+    });
+  }
+  return fail([`${path}.kind must be shown or unproven`]);
+}
+
+/** The green and the implementation write after it, the two ordered green-baseline facts (ADR-0151). */
+type GreenBaselineFacts = Readonly<{ green: RunRef; implementationWrite: string }>;
+
+function parseGreenBaselineFacts(raw: Record<string, unknown>, path: string): ProofParseResult<GreenBaselineFacts> {
+  const green = parseRunRef(raw.green, `${path}.green`);
+  const implementationWrite = parseNonEmptyString(raw.implementationWrite, `${path}.implementationWrite`);
+  return green.ok && implementationWrite.ok
+    ? ok(Object.freeze({ green: green.value, implementationWrite: implementationWrite.value }))
+    : fail([green, implementationWrite].flatMap((parsed) => parsed.ok ? [] : parsed.errors));
+}
+
+function parseGreenBaselineGap(raw: unknown, path = "gap"): ProofParseResult<GreenBaselineGap> {
+  if (!isRecord(raw)) return fail([`${path} must be an object`]);
+  // `raw.kind` is wire data, an open domain: `.otherwise` names the unknown kind.
+  return match(raw.kind)
+    .returnType<ProofParseResult<GreenBaselineGap>>()
+    .with(P.union("implementation-write-missing", "ledger-unavailable"), (kind) =>
+      parseExactRecordArm<GreenBaselineGap>(raw, path, ["kind"], () => ok(Object.freeze({ kind }))))
+    .with("green-missing", (kind) =>
+      parseExactRecordArm<GreenBaselineGap>(raw, path, ["kind", "untrustedOnly"], () =>
+        typeof raw.untrustedOnly === "boolean"
+          ? ok(Object.freeze({ kind, untrustedOnly: raw.untrustedOnly }))
+          : fail([`${path}.untrustedOnly must be a boolean`])))
+    .otherwise(() => fail([`${path}.kind is not a recognized green-baseline gap`]));
+}
+
+function parseGreenBaselineObservation(raw: unknown, path = "greenBaseline"): ProofParseResult<GreenBaselineObservation> {
+  if (!isRecord(raw)) return fail([`${path} must be an object`]);
+  if (raw.kind === "shown") {
+    return parseExactRecordArm<GreenBaselineObservation>(raw, path, ["kind", "green", "implementationWrite"], () => {
+      const facts = parseGreenBaselineFacts(raw, path);
+      return facts.ok ? ok(Object.freeze({ kind: "shown", ...facts.value })) : facts;
+    });
+  }
+  if (raw.kind === "unproven") {
+    return parseExactRecordArm<GreenBaselineObservation>(raw, path, ["kind", "gap"], () => {
+      const gap = parseGreenBaselineGap(raw.gap, `${path}.gap`);
+      if (!gap.ok) return gap;
+      return gap.value.kind === "ledger-unavailable"
+        ? fail([`${path}.gap.kind ledger-unavailable is minted by proof evaluation, never by the judge`])
+        : ok(Object.freeze({ kind: "unproven", gap: gap.value }));
     });
   }
   return fail([`${path}.kind must be shown or unproven`]);
@@ -1911,7 +2087,7 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     "observed proof evidence",
     [
       "taskCompleted", "testResult", "filesModified", "newTestsWritten", "newTestEvidence", "redThenGreen",
-      "testFilesPass", "contractTask", "restoredAfter",
+      "testFilesPass", "greenBaseline", "contractTask", "restoredAfter",
     ],
     () => ok(true),
   );
@@ -1927,6 +2103,8 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
   if (redThenGreen !== undefined && !redThenGreen.ok) errors.push(...redThenGreen.errors);
   const testFilesPass = raw.testFilesPass === undefined ? undefined : parseTestFilesPassObservation(raw.testFilesPass);
   if (testFilesPass !== undefined && !testFilesPass.ok) errors.push(...testFilesPass.errors);
+  const greenBaseline = raw.greenBaseline === undefined ? undefined : parseGreenBaselineObservation(raw.greenBaseline);
+  if (greenBaseline !== undefined && !greenBaseline.ok) errors.push(...greenBaseline.errors);
   const contractTask = parseContractTaskObservation(raw.contractTask);
   if (!contractTask.ok) errors.push(...contractTask.errors);
 
@@ -1949,6 +2127,7 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     ...(typeof raw.newTestEvidence === "string" ? { newTestEvidence: raw.newTestEvidence } : {}),
     ...(redThenGreen?.ok ? { redThenGreen: redThenGreen.value } : {}),
     ...(testFilesPass?.ok ? { testFilesPass: testFilesPass.value } : {}),
+    ...(greenBaseline?.ok ? { greenBaseline: greenBaseline.value } : {}),
     contractTask: contractTask.value,
     ...changes.value,
   }));
@@ -1969,7 +2148,8 @@ export function parseProofFailure(raw: unknown, path = "failure"): ProofParseRes
     case "test-result-missing":
     case "new-tests-not-observed":
     case "attempt-scope-drifted":
-    case "test-files-not-changed": {
+    case "test-files-not-changed":
+    case "implementation-not-changed": {
       const kind = raw.kind;
       return parseExactRecordArm<ProofFailure>(raw, path, ["kind"], () =>
         ok(Object.freeze({ kind })));
@@ -1996,6 +2176,11 @@ export function parseProofFailure(raw: unknown, path = "failure"): ProofParseRes
       return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "gap"], () => {
         const gap = parseTestFilesPassGap(raw.gap, `${path}.gap`);
         return gap.ok ? ok(Object.freeze({ kind: "test-files-pass-unproven", gap: gap.value })) : gap;
+      });
+    case "green-baseline-unproven":
+      return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "gap"], () => {
+        const gap = parseGreenBaselineGap(raw.gap, `${path}.gap`);
+        return gap.ok ? ok(Object.freeze({ kind: "green-baseline-unproven", gap: gap.value })) : gap;
       });
     default:
       return parseArtifactProofFailure(raw, path);
@@ -2118,7 +2303,7 @@ export function parseProofEvidence(raw: unknown, path = "evidence"): ProofParseR
     const kind = raw.kind;
     return parseExactRecordArm<ProofEvidence>(raw, path, ["kind"], () => ok(Object.freeze({ kind })));
   }
-  if (raw.kind === "test-files-changed" || raw.kind === "test-file-task-changed") {
+  if (raw.kind === "test-files-changed" || raw.kind === "test-file-task-changed" || raw.kind === "implementation-changed") {
     const kind = raw.kind;
     return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "changed"], () => {
       const changed = parseNonEmptyDistinctPaths(raw.changed, `${path}.changed`);
@@ -2141,16 +2326,32 @@ export function parseProofEvidence(raw: unknown, path = "evidence"): ProofParseR
       return artifact.ok ? ok(Object.freeze({ kind: "declared-artifact-attested", artifact: artifact.value })) : artifact;
     });
   }
+  if (raw.kind === "behaviour-preserved") {
+    return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "basis"], () => {
+      const basis = parseBehaviourPreservedBasis(raw.basis, `${path}.basis`);
+      return basis.ok ? ok(Object.freeze({ kind: "behaviour-preserved", basis: basis.value })) : basis;
+    });
+  }
+  return parseLedgerJudgedEvidence(raw, path);
+}
+
+/**
+ * The evidence of an obligation judged from the attempt's ledger: I6's order,
+ * a refactor's green baseline (ADR-0151) and a passing run of the test files
+ * (ADR-0106), each the facts its judge recorded; anything else is not proof
+ * evidence.
+ */
+function parseLedgerJudgedEvidence(raw: Readonly<Record<string, unknown>>, path: string): ProofParseResult<ProofEvidence> {
   if (raw.kind === "red-then-green") {
     return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "red", "implementationWrite", "green"], () => {
       const facts = parseRedThenGreenFacts(raw, path);
       return facts.ok ? ok(Object.freeze({ kind: "red-then-green", ...facts.value })) : facts;
     });
   }
-  if (raw.kind === "behaviour-preserved") {
-    return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "basis"], () => {
-      const basis = parseBehaviourPreservedBasis(raw.basis, `${path}.basis`);
-      return basis.ok ? ok(Object.freeze({ kind: "behaviour-preserved", basis: basis.value })) : basis;
+  if (raw.kind === "green-before-implementation-write") {
+    return parseExactRecordArm<ProofEvidence>(raw, path, ["kind", "green", "implementationWrite"], () => {
+      const facts = parseGreenBaselineFacts(raw, path);
+      return facts.ok ? ok(Object.freeze({ kind: "green-before-implementation-write", ...facts.value })) : facts;
     });
   }
   if (raw.kind === "test-files-pass") {
@@ -2228,6 +2429,10 @@ function failureMatchesObligation(result: Extract<EvaluatedProofResult, { state:
       return result.failure.kind === "implementation-changes-beyond-comments" &&
         result.failure.artifacts.every((artifact) => implementationFiles.includes(artifact));
     }
+    case "implementation-changed":
+      return result.failure.kind === "implementation-not-changed";
+    case "green-before-implementation-write":
+      return result.failure.kind === "green-baseline-unproven";
     default:
       return assertNever(result.obligation);
   }
@@ -2240,6 +2445,10 @@ function evidenceMatchesObligation(result: Extract<EvaluatedProofResult, { state
       (result.obligation.kind === "test-file-task-changed" && result.evidence.kind === "test-file-task-changed")) {
     const { testFiles } = result.obligation;
     return result.evidence.changed.every((file) => testFiles.includes(file));
+  }
+  if (result.obligation.kind === "implementation-changed" && result.evidence.kind === "implementation-changed") {
+    const { implementationFiles } = result.obligation;
+    return result.evidence.changed.every((file) => implementationFiles.includes(file));
   }
   if (result.obligation.kind === "test-files-pass" && result.evidence.kind === "test-files-pass") {
     const write = result.evidence.lastTestWrite;
@@ -2359,6 +2568,7 @@ function parseProofParts(raw: Record<string, unknown>): ProofParseResult<ParsedP
   });
   errors.push(...coupledSetBasisErrors(results.value));
   errors.push(...testsOnlyShapeErrors(obligations.value, results.value));
+  errors.push(...refactorShapeErrors(obligations.value, results.value));
   return errors.length > 0
     ? fail(errors)
     : ok({ obligations: obligations.value, results: results.value });
@@ -2381,6 +2591,43 @@ function testsOnlyShapeErrors(obligations: readonly ProofObligation[], results: 
     ...(unchanged === reopening ? [] : ["proof implementation-files-unchanged and test-files-changed must stand together"]),
     ...(drifted ? ["proof changed-test-files results must carry their obligation exactly"] : []),
   ];
+}
+
+/**
+ * A Proof's refactor shape (ADR-0151): `implementation-changed` and
+ * `green-before-implementation-write` stand together or not at all; a
+ * refactor Proof owes no `red-then-green`, so a Task owes at most one order
+ * (the in-flight shell reads I6 first and would hide the green baseline);
+ * each result carries its obligation exactly, so a result cannot name other
+ * files or another reopening than its obligation; and a satisfied green
+ * baseline's first implementation write is one of the paired
+ * `implementation-changed` obligation's files (`greenWriteOutsideScope`): the
+ * judge only ever names a scope file, so a Proof that does not is not one it
+ * produced. An `implementation-changed` result's own files are pinned by
+ * `evidenceMatchesObligation`.
+ */
+function refactorShapeErrors(obligations: readonly ProofObligation[], results: readonly ProofObligationResult[]): readonly string[] {
+  const changed = obligations.find((obligation): obligation is ImplementationChangedObligation => obligation.kind === "implementation-changed");
+  const green = obligations.some(({ kind }) => kind === "green-before-implementation-write");
+  const drifted = obligations.some((obligation, index) =>
+    (obligation.kind === "implementation-changed" || obligation.kind === "green-before-implementation-write") &&
+    !canonicalStructuralEquals(results[index]?.obligation, obligation));
+  const bothOrders = green && obligations.some(({ kind }) => kind === "red-then-green");
+  return [
+    ...((changed !== undefined) === green ? [] : ["proof implementation-changed and green-before-implementation-write must stand together"]),
+    ...(bothOrders ? ["proof green-before-implementation-write and red-then-green cannot stand together: a refactor owes no red"] : []),
+    ...(drifted ? ["proof refactor results must carry their obligation exactly"] : []),
+    ...(changed === undefined ? [] : greenWriteOutsideScope(results, changed.implementationFiles)),
+  ];
+}
+
+/** The satisfied green baselines whose first implementation write is not one of `implementationFiles`, as refusals. */
+function greenWriteOutsideScope(results: readonly ProofObligationResult[], implementationFiles: NonEmpty<string>): readonly string[] {
+  return results.flatMap((result, index) =>
+    result.state === "satisfied" && result.evidence.kind === "green-before-implementation-write" &&
+      !implementationFiles.includes(result.evidence.implementationWrite)
+      ? [`proof.results[${index}].evidence.implementationWrite must be one of the refactor scope's implementation files`]
+      : []);
 }
 
 function parsePendingProof(parts: ParsedProofParts): ProofParseResult<PendingTaskProof> {

@@ -1,7 +1,8 @@
 /**
  * `helper orchestration reopen-task`: reopen implemented Tasks of the active
  * Wave for re-implementation, with `--needs tests` for tests only (ADR-0093),
- * or with `--needs comments` for comments only (ADR-0149), so a Wave Gate
+ * with `--needs comments` for comments only (ADR-0149), or with `--needs
+ * refactor` for a behaviour-preserving change (ADR-0151), so a Wave Gate
  * advisory or surviving critical on them can be fixed after the run is
  * abandoned. A thin shell over the pure `reopenImplementedTasks`: refuse while
  * a subagent is active, then decide and commit in one StateManager update that
@@ -47,6 +48,8 @@ const NEEDS_TEXT: Readonly<Record<ReopenNeeds, string>> = Object.freeze({
     "and no red-then-green order",
   comments: " for comments only: each attempt owes implementation files that differ from the reviewed bytes only in their " +
     "comments, and passing tests, and no red-then-green order",
+  refactor: " for a refactor: each attempt owes a green run of its test files before its first implementation write, a changed " +
+    "implementation file, and passing tests, and no red-then-green order",
 });
 
 /** The operation over an injected subagent probe; production uses the evidence ledger. */

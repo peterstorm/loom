@@ -1,10 +1,12 @@
 /**
- * `helper orchestration rescope-reopening` as a shell (ADR-0149), over an
- * injected subagent probe and a real State File: its route, and that every
- * refusal (arguments, an active subagent, a decided refusal) leaves the
- * State File byte-identical. The re-scope itself, read from a real Review
- * Basis, is driven end to end in the reviewer-protocol-wave integration suite;
- * the decision and its refusals are the core suite's (comments-only-reopening).
+ * `helper orchestration rescope-reopening` as a shell (ADR-0149, ADR-0151),
+ * over an injected subagent probe and a real State File: its route, that
+ * every refusal (arguments, an active subagent, a decided refusal) leaves the
+ * State File byte-identical, and a refactor re-scope committed without
+ * reading any Run Directory. The comments-only re-scope, read from a real
+ * Review Basis, is driven end to end in the reviewer-protocol-wave
+ * integration suite; the decisions and their refusals are the core suites'
+ * (comments-only-reopening, refactor-reopening).
  */
 
 import { readFileSync, rmSync } from "node:fs";
@@ -15,6 +17,8 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { graphFixture, siblingTaskFixture } from "../../fixtures/task-lifecycle";
+import { byId, reopeningGraph, reopeningOperations, reopenRequest } from "../../fixtures/scoped-reopening";
+import { parseTaskGraph } from "../../../src/state-file-wire";
 
 const savedStatePath = process.env.LOOM_STATE_PATH;
 const temporary: string[] = [];
@@ -45,7 +49,8 @@ describe("rescope-reopening: what it refuses without touching state", () => {
 
   it.each([
     [["--wave", "1", "--task", "T1", "--needs", "tests", "--runs-root", "runs", "--reason", "x"], "--needs must be comments"],
-    [["--wave", "1", "--task", "T1", "--needs", "comments", "--reason", "x"], "--runs-root must name"],
+    [["--wave", "1", "--task", "T1", "--needs", "comments", "--reason", "x"], "--needs comments reads the Review Basis from its Run Directory"],
+    [["--wave", "1", "--task", "T1", "--needs", "refactor", "--runs-root", "runs", "--reason", "x"], "--runs-root is read only with --needs comments"],
   ] as const)("refuses %j before reading state", async (args, problem) => {
     const statePath = stateFile();
     const before = readFileSync(statePath, "utf8");
@@ -68,6 +73,30 @@ describe("rescope-reopening: what it refuses without touching state", () => {
     const result = await createRescopeReopeningOperation(appearsUnderTheLock().probe)(ARGS);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("refused without changing state") });
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("re-scopes a pending full reopening to a refactor, reading no Run Directory, and the State File loads it", async () => {
+    const root = canonicalTempDir("loom-rescope-reopening-refactor-");
+    temporary.push(root);
+    const { committed } = reopeningOperations(reopenRequest(undefined, ["T1"], "advisory-3"));
+    const statePath = writeStateFile(root, JSON.stringify(committed(reopeningGraph())));
+    process.env.LOOM_STATE_PATH = statePath;
+    const written: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    const result = await createRescopeReopeningOperation(quiescentActivity)(
+      ["--wave", "1", "--task", "T1", "--needs", "refactor", "--reason", "advisory-3 is behaviour-preserving"],
+    );
+    expect(result).toEqual({ kind: "allow" });
+    const report = written.join("");
+    expect(report).toContain("is re-scoped to a refactor");
+    expect(report).toContain("a green run of src/order.test.ts before its first write to src/order.ts");
+    const parsed = parseTaskGraph(JSON.parse(readFileSync(statePath, "utf8")));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(byId(parsed.value, "T1").reopen_scope).toMatchObject({ needs: "refactor", reopening: 0 });
+    expect(parsed.value.reopening_rescope_history).toMatchObject([{ needs: "refactor", taskId: "T1", reopening: 0 }]);
   });
 
   it("reports a decided refusal by kind, with its remedy, and writes nothing", async () => {

@@ -4,6 +4,8 @@
 Accepted (2026-12-13). Amends [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md): `reopen-task --needs`
 gains a third scope, `comments`, and a Task already reopened for a full re-implementation can be re-scoped to it.
 
+Amended by [ADR-0151](ADR-0151-a-refactor-reopening-owes-a-green-baseline-not-a-red.md) (2026-12-13): `rescope-reopening --needs` also takes `refactor`, which reads no Review Basis and is refused `--runs-root`; its audit records the needs it re-scoped to, and the State File proves a scope only by a re-scope that recorded that scope's needs.
+
 ## Context
 A Wave Gate advisory about a comment in an implementation file (a comment-analyzer Finding: a stale or wrong header
 or doc comment) is closed by recording it `fixed` and reopening the Task (ADR-0093). Neither scope fits:

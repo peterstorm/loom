@@ -97,6 +97,17 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
 
 The attempt then owes implementation changes that touch only comments since the Task's Review Basis, and passing tests; no red-then-green, no new test. Its attempt history and owed retry are kept. It refuses while a Wave Gate run, reservation, attempt or subagent is live, for an escalated Task (`remediate` it), and when the Task's files already differ from the reviewed bytes beyond comments (revert those changes first). Repeating it changes nothing. Then dispatch the retry from its brief. For a comment Finding on an `implemented` Task, reopen with `--needs comments --runs-root <dir>` from the start. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending full reopening to comments).
 
+## A reopened refactor fails red-then-green
+
+A Task reopened in full for a Finding that asks for a behaviour-preserving change (a type narrowing, an exhaustive switch, a renamed local) settles `retry-required` with `proof:red-then-green-unproven`: a change that preserves behaviour shows no red. Do not spend its retry faking a red or writing a test that only asserts the new shape, and do not attest. With the user's approval, re-scope its pending reopening to a refactor:
+
+```bash
+bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
+  --wave <N> --task <task-id> --needs refactor --reason "<the Finding>"
+```
+
+The attempt then owes a trusted green run of the Task's test files before its first write to an implementation file, at least one changed implementation file, and passing tests; no red-then-green, no new test. Its attempt history and owed retry are kept. It takes no `--runs-root`, and refuses while a Wave Gate run, reservation, attempt or subagent is live, for an escalated Task (`remediate` it), and for a Task with no test file or no implementation file of its own. Repeating it changes nothing. Then dispatch the retry from its brief. For such a Finding on an `implemented` Task, reopen with `--needs refactor` from the start. If the tests are red before the change, it is not a refactor: let the full re-implementation run. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending full reopening to a refactor).
+
 ## One Task of the Wave must run after another
 
 With the user's approval, make the order an engine-enforced dependency instead of an operator note:

@@ -20,7 +20,7 @@ export const renderImplementationLifecycleError = (error: ImplementationLifecycl
       `Task ${taskId} is its Wave's distill pass, which proves behaviour-preserved and cannot be attested; ` +
         "a distill pass that changes nothing already settles")
     .with({ kind: "tests-only-not-attestable" }, ({ taskId }) =>
-      `Task ${taskId} is reopened for tests only or comments only, whose Proof is measured from the reopening and so cannot be ` +
+      `Task ${taskId} is reopened for tests only, comments only or a refactor, whose Proof is measured from the reopening and so cannot be ` +
         "attested; its scoped attempt settles it, and an escalation turns it into a full re-implementation")
     .with({ kind: "proof-already-satisfied" }, ({ taskId }) =>
       `Task ${taskId} already carries satisfied proof; nothing to attest`)

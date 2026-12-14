@@ -28,6 +28,7 @@ import {
 } from "./proof-obligations";
 import { compareStrings } from "./ordering";
 import { redThenGreenFailureKind } from "./red-then-green";
+import { greenBaselineFailureKind } from "./green-baseline";
 import { testFilesPassFailureKind } from "./test-files-pass";
 import {
   canonicalJson,
@@ -986,14 +987,15 @@ export function createEscalationRemediationReceipt(raw: unknown): Parsed<Escalat
 }
 
 /** The receipt failure kind a proof failure mints. An I6 failure names its
- *  unmet step, so each gap is a distinct kind (FR-009), and so does a
- *  test-files-pass failure (ADR-0106). A contract-violated
+ *  unmet step, so each gap is a distinct kind (FR-009), and so do a
+ *  test-files-pass failure (ADR-0106) and a green-baseline one (ADR-0151). A contract-violated
  *  failure carries its artifact and every violation that fits the receipt's
  *  reason bound (FR-021), which the semantic retry appendix renders. */
 export function proofFailureKind(failure: ProofFailure): string {
   return match(failure)
     .with({ kind: "red-then-green-unproven" }, ({ gap }) => redThenGreenFailureKind(gap))
     .with({ kind: "test-files-pass-unproven" }, ({ gap }) => testFilesPassFailureKind(gap))
+    .with({ kind: "green-baseline-unproven" }, ({ gap }) => greenBaselineFailureKind(gap))
     .with({ kind: "declared-artifact-contract-violated" }, (violated) =>
       contractViolatedFailureKind(violated, MAX_REASON_LENGTH))
     // Every other failure names only its kind. Listing each one makes a new
@@ -1013,6 +1015,7 @@ export function proofFailureKind(failure: ProofFailure): string {
           "test-files-not-changed",
           "implementation-files-changed",
           "implementation-changes-beyond-comments",
+          "implementation-not-changed",
         ),
       },
       ({ kind }) => `proof:${kind}`,

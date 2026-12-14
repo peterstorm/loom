@@ -1,11 +1,13 @@
 /**
  * PreToolUse handler: guard-red-then-green (ADR-0124)
  *
- * Refuses the write that would break an implementation attempt's
- * red-then-green order: the epoch's first write to a Task implementation
- * file while no qualifying red run is recorded. After such a write no
- * continuation of the epoch shows I6, so settlement would refuse the attempt;
- * refusing the write first costs the Agent one test run instead.
+ * Refuses the write that would break an implementation attempt's owed
+ * order: the epoch's first write to a Task implementation file while no
+ * qualifying red run is recorded (I6), or, under a refactor reopening
+ * (ADR-0151), while no green run of the scope's test files over the code
+ * before the change is. After such a write no continuation of the epoch shows
+ * the order, so settlement would refuse the attempt; refusing the write first
+ * costs the Agent one test run instead.
  *
  * The sequence is the shared shell's (`guardRedThenGreenCall`): the call's
  * pending FileWrite facts as the recorder would mint them, the caller's
@@ -13,7 +15,7 @@
  * (`claudeCallerRedThenGreenAttempt`), and the shared decision. This handler
  * only translates the verdict: a refusal is a block, a stand-down is a
  * passthrough whose `systemMessage` (and stderr line) names why the call went
- * unjudged. It fails OPEN: stop is the authority for I6, and a guard that
+ * unjudged. It fails OPEN: stop is the authority for the order, and a guard that
  * blocked on its own fault would deadlock a path stop accepts. It is not a
  * fail-closed route.
  */
@@ -45,7 +47,7 @@ const PRODUCTION: GuardRedThenGreenDeps = Object.freeze({
 });
 
 const standDown = (reason: string): HookResult =>
-  passthroughDiagnostic(`guard-red-then-green: not judged, admitting the call (stop still judges I6): ${reason}`);
+  passthroughDiagnostic(`guard-red-then-green: not judged, admitting the call (stop still judges the order): ${reason}`);
 
 export function runGuardRedThenGreen(stdin: string, deps: GuardRedThenGreenDeps = PRODUCTION): HookResult {
   const input = parsePreToolUseInput(stdin);

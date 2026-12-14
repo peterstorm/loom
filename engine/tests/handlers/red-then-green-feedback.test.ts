@@ -1,10 +1,11 @@
 /**
- * The in-flight I6 feedback shell (ADR-0124), over fixture ports: the one
+ * The in-flight order feedback shell (ADR-0124), over fixture ports: the one
  * sequence both harnesses run (pending writes, then the attempt, then the
- * shared decision), the one watch, and the one contract for a call it cannot
- * judge: a `stand-down` naming why, never a throw and never a silent admit.
- * It reads the attempt's Task, duty, classification, root, policy and epoch
- * exactly as settlement does.
+ * shared decision of the order the Task owes, I6 or a refactor reopening's
+ * green baseline, ADR-0151), the one watch, and the one contract for a call
+ * it cannot judge: a `stand-down` naming why, never a throw and never a
+ * silent admit. It reads the attempt's Task, duty, files, root, policy and
+ * epoch exactly as settlement does.
  */
 
 import { dirname, join } from "node:path";
@@ -16,7 +17,7 @@ import {
   claudeCallerRedThenGreenAttempt,
   claudeRedThenGreenAttempt,
   guardRedThenGreenCall,
-  observeRedThenGreenContext,
+  observeOwedOrder,
   redThenGreenStandDown,
   watchRedThenGreenCall,
   type ClaudeAttemptPorts,
@@ -28,12 +29,15 @@ import {
 import { epochOf, type SessionRegistry } from "../../src/machine";
 import type { MachineBinding } from "../../src/machine/evidence";
 import type { Evidence } from "../../src/machine/types";
-import type { TaskGraph } from "../../src/types";
+import type { Task, TaskGraph } from "../../src/types";
+import { derivePendingTaskProof } from "../../src/core/proof-obligations";
+import { REQUIRED_VERIFICATION_POLICY } from "../../src/core/verification-policy";
+import { taskFixture } from "../fixtures/task-lifecycle";
 import { declaredDeletionRoots } from "../fixtures/declared-deletion-roots";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { IMPLEMENTER_TYPE, agentIdOf, agentTypeOf, sessionIdOf } from "../fixtures/machine-identities";
-import { IMPL, ROOT, TEST_A, TEST_B, render, renderAll, type Step } from "../fixtures/red-then-green-epochs";
-import { OWED_ERA, i6Graph, requiredTask, waivedTask } from "../fixtures/red-then-green-status-fixtures";
+import { FIXTURE, IMPL, ROOT, TEST_A, TEST_B, render, renderAll, type Step } from "../fixtures/red-then-green-epochs";
+import { OWED_ERA, base, i6Graph, requiredTask, waivedTask } from "../fixtures/red-then-green-status-fixtures";
 import { inMemorySessionRegistry } from "../machine/fake-session-registry";
 
 const COMMANDS = loomCommandsAt("/loom");
@@ -126,18 +130,18 @@ describe("guardRedThenGreenCall: pending writes, then the attempt, then the deci
   });
 });
 
-describe("observeRedThenGreenContext", () => {
+describe("observeOwedOrder", () => {
   it("classifies the Task as settlement does, holding the run its graph's policy counts", () => {
-    expect(observeRedThenGreenContext(ATTEMPT, ports([], ENGINE_RUN))).toMatchObject({
-      kind: "owed",
+    expect(observeOwedOrder(ATTEMPT, ports([], ENGINE_RUN))).toMatchObject({
+      kind: "red-then-green-owed",
       context: {
         classification: { testFiles: [TEST_A, TEST_B] },
         repositoryRoot: ROOT,
         trustedRun: { policy: { kind: "engine-run", repositoryRoot: ROOT }, command: RUN_TESTS },
       },
     });
-    expect(observeRedThenGreenContext(ATTEMPT, ports([]))).toMatchObject({
-      kind: "owed",
+    expect(observeOwedOrder(ATTEMPT, ports([]))).toMatchObject({
+      kind: "red-then-green-owed",
       context: { trustedRun: { policy: { kind: "agent-command" } } },
     });
   });
@@ -259,7 +263,77 @@ describe("claudeCallerRedThenGreenAttempt: the recorder's attribution", () => {
   });
 });
 
-describe("observeRedThenGreenContext over Declared Deletions (loom#340, ADR-0134)", () => {
+describe("a refactor reopening owes its green baseline in flight (ADR-0151)", () => {
+  /** T3 under a refactor scope over the epoch vocabulary's files: green before the first write to IMPL or FIXTURE. */
+  const refactorTask = (): Task => taskFixture({
+    ...base("T3", 1, [IMPL, TEST_A, FIXTURE, TEST_B]),
+    proof: derivePendingTaskProof({
+      verificationPolicy: REQUIRED_VERIFICATION_POLICY,
+      declaredArtifacts: [IMPL, TEST_A, FIXTURE, TEST_B],
+      refactor: { implementationFiles: [IMPL, FIXTURE], testFiles: [TEST_A, TEST_B], reopening: 0 },
+      redThenGreen: OWED_ERA,
+    }),
+  });
+  const refactorGraph = (engineRun: boolean): TaskGraph => {
+    const graph = owedGraph(engineRun);
+    return { ...graph, tasks: [...graph.tasks, refactorTask()] };
+  };
+  const T3: RedThenGreenSource["attempt"] = () => ({ kind: "attempt", attempt: { ...ATTEMPT, taskId: "T3" } });
+  const refactorSource = (epoch: readonly Step[], engineRun = false): RedThenGreenSource =>
+    ({ attempt: T3, ports: () => ports(epoch, { loadGraph: () => refactorGraph(engineRun) }) });
+
+  it("reads the scope's own files, root and the run its graph's policy counts", () => {
+    expect(observeOwedOrder({ ...ATTEMPT, taskId: "T3" }, ports([], { loadGraph: () => refactorGraph(true) }))).toMatchObject({
+      kind: "green-baseline-owed",
+      context: {
+        files: { testFiles: [TEST_A, TEST_B], implementationFiles: [IMPL, FIXTURE] },
+        repositoryRoot: ROOT,
+        trustedRun: { policy: { kind: "engine-run" }, command: RUN_TESTS },
+      },
+    });
+  });
+
+  it("refuses the first implementation write before a green, by file tool or shell write, naming the engine run and the failure", () => {
+    for (const call of [WRITE_IMPL, SHELL_WRITE_IMPL]) {
+      const verdict = guardRedThenGreenCall(call, refactorSource(["write-test", "red"], true));
+      expect(verdict.kind).toBe("refuse");
+      if (verdict.kind !== "refuse") return;
+      expect(verdict.message).toContain("Loom refactor reopening (green baseline, ADR-0151)");
+      expect(verdict.message).toContain("proof:green-baseline-unproven:green-missing");
+      expect(verdict.message).toContain(RUN_TESTS);
+    }
+  });
+
+  it("admits the write once a green is recorded, every later write, and a test-file write before it", () => {
+    expect(guardRedThenGreenCall(WRITE_IMPL, refactorSource(["green"]))).toEqual({ kind: "admit" });
+    expect(guardRedThenGreenCall(WRITE_IMPL, refactorSource(["green", "write-impl"]))).toEqual({ kind: "admit" });
+    expect(guardRedThenGreenCall(claudePendingToolCall("Write", { file_path: TEST_A, content: "x" }, ROOT), refactorSource([])))
+      .toEqual({ kind: "admit" });
+  });
+
+  it("notices the write that broke the order where the refusal could not run, and is silent through green, write, green", () => {
+    const broken = watchRedThenGreenCall("Bash", refactorSource(["write-test"]));
+    if (broken.kind !== "watching") throw new Error("expected a watch");
+    expect(broken.noticeAfter([render("shell-write-impl", 1)]))
+      .toEqual({ kind: "notice", text: expect.stringContaining("proof:green-baseline-unproven:green-missing") });
+    const steps: readonly Step[] = ["green", "write-impl", "green"];
+    steps.forEach((step, index) => {
+      const watched = watchRedThenGreenCall("Write", refactorSource(steps.slice(0, index)));
+      if (watched.kind !== "watching") throw new Error("expected a watch");
+      expect(watched.noticeAfter([render(step, index)])).toEqual({ kind: "none" });
+    });
+  });
+
+  it("stands down, naming why, when the root cannot be resolved", () => {
+    const unrooted: RedThenGreenSource = {
+      attempt: T3,
+      ports: () => ports([], { loadGraph: () => refactorGraph(false), repositoryRoot: () => ({ ok: false, reason: "not a repository" }) }),
+    };
+    expect(guardRedThenGreenCall(WRITE_IMPL, unrooted)).toEqual({ kind: "stand-down", reason: expect.stringContaining("not a repository") });
+  });
+});
+
+describe("observeOwedOrder over Declared Deletions (loom#340, ADR-0134)", () => {
   const roots = declaredDeletionRoots("loom-i6-feedback-deleted-");
   /** The owed graph with T1 declaring TEST_B deleted. */
   const deletingGraph = (): TaskGraph => {
@@ -267,18 +341,18 @@ describe("observeRedThenGreenContext over Declared Deletions (loom#340, ADR-0134
     return { ...graph, tasks: graph.tasks.map((task) => task.id === "T1" ? { ...task, deleted_files: [TEST_B] } : task) };
   };
   const observeAt = (root: string) =>
-    observeRedThenGreenContext(ATTEMPT, ports([], { loadGraph: deletingGraph, repositoryRoot: () => ({ ok: true, root }) }));
+    observeOwedOrder(ATTEMPT, ports([], { loadGraph: deletingGraph, repositoryRoot: () => ({ ok: true, root }) }));
 
   it("leaves a gone deletion out of the run it holds, as settlement does", () => {
     expect(observeAt(roots.holding([TEST_A]))).toMatchObject({
-      kind: "owed",
+      kind: "red-then-green-owed",
       context: { classification: { testFiles: [TEST_A], deletedTestFiles: [TEST_B] }, trustedRun: { command: COMMANDS.runTests([TEST_A]) } },
     });
   });
 
   it("keeps a declared deletion still on disk a test file the green owes", () => {
     expect(observeAt(roots.holding([TEST_A, TEST_B]))).toMatchObject({
-      kind: "owed", context: { classification: { testFiles: [TEST_A, TEST_B], deletedTestFiles: [] } },
+      kind: "red-then-green-owed", context: { classification: { testFiles: [TEST_A, TEST_B], deletedTestFiles: [] } },
     });
   });
 
