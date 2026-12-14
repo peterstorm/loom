@@ -272,3 +272,32 @@ describe("green-baseline gaps as receipts and messages", () => {
     ]);
   });
 });
+
+// --- ADR-0152: a write to a Test Support File is never an implementation write ---
+
+describe("loom#379, ADR-0152: a Test Support File write leaves the green-baseline order untouched", () => {
+  /** A refactor scope lists no Test Support File: the fixture is in neither list. */
+  const SCOPED: RefactorFiles = { testFiles: [TEST_A, TEST_B], implementationFiles: [IMPL] };
+  const judged = (steps: readonly Step[], files: RefactorFiles) =>
+    judgeGreenBaseline(renderAll(steps), files, ROOT, false, AGENT_COMMAND_EVIDENCE);
+  /** What the order reads of an observation, without the run positions a removed step shifts. */
+  const orderOf = (observation: GreenBaselineObservation) =>
+    observation.kind === "shown" ? { kind: "shown", implementationWrite: observation.implementationWrite } : observation;
+
+  it("a fixture written before the green is no first implementation write: the baseline still shows", () => {
+    const steps: readonly Step[] = ["write-fixture", "green", "write-impl"];
+    expect(judged(steps, SCOPED)).toMatchObject({ kind: "shown", implementationWrite: IMPL });
+    expect(judged(steps, FILES)).toEqual({ kind: "unproven", gap: { kind: "green-missing", untrustedOnly: false } });
+  });
+
+  it("a fixture changed alone is no implementation change: the refactor still owes its implementation write", () => {
+    expect(judged(["green", "write-fixture"], SCOPED)).toEqual({ kind: "unproven", gap: { kind: "implementation-write-missing" } });
+  });
+
+  it("property: judging any epoch reads exactly as the same epoch with its fixture writes removed", () => {
+    fc.assert(fc.property(epochArb, (steps) => {
+      const withoutFixture = steps.filter((step) => step !== "write-fixture");
+      expect(orderOf(judged(steps, SCOPED))).toEqual(orderOf(judged(withoutFixture, SCOPED)));
+    }), { numRuns: 500 });
+  });
+});

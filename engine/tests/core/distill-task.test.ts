@@ -20,7 +20,7 @@ import {
 } from "../../src/core/distill-task";
 import { DECISION_RECORD_AGENT, DISTILL_AGENT } from "../../src/core/model-profiles";
 import type { FrozenRedThenGreenEra } from "../../src/core/proof-obligations";
-import { ENGINE_DEFAULT_TEST_FILES } from "../../src/core/test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES, JAVA_TEST_SOURCE_ROOT } from "../../src/core/test-file-classification";
 import type { TaskStatus } from "../../src/types";
 import { siblingTaskFixture, type SiblingTaskFixtureInput } from "../fixtures/task-lifecycle";
 
@@ -56,6 +56,25 @@ describe("planDistillTasks", () => {
     ];
     expect(plan(tasks, { contractTaskIds: new Set(["T1"]), frozenPaths: ["src/frozen-helper.ts"] })).toMatchObject([
       { scope: ["src/impl.ts"], sourceTaskIds: ["T2"] },
+    ]);
+  });
+
+  it("loom#379, ADR-0152: takes no Test Support File, so a Java fixture under src/test/java is never distilled", () => {
+    const java: FrozenRedThenGreenEra = {
+      kind: "owed-if-new-tests",
+      testFiles: { source: "operator-manifest", suffixes: ["Test.java"], supportRoots: [JAVA_TEST_SOURCE_ROOT] },
+    };
+    const tasks = [
+      source("T1", 6, ["alert/src/main/java/a/Brand.java", "alert/src/test/java/a/BrandTest.java", "alert/src/test/java/a/testfixtures/BrandStates.java"]),
+      source("T2", 6, ["alert/src/test/java/a/testfixtures/LevelRounds.java", "alert/src/test/java/a/LevelTest.java"]),
+    ];
+    expect(plan(tasks, { era: java })).toEqual([
+      { id: "T3", wave: 6, scope: ["alert/src/main/java/a/Brand.java"], sourceTaskIds: ["T1"], description: expect.stringContaining("Wave 6") },
+    ]);
+    // The same roster under the classification frozen before ADR-0152 still distills the fixtures.
+    const { supportRoots: _dropped, ...rootless } = java.testFiles;
+    expect(plan(tasks, { era: { kind: "owed-if-new-tests", testFiles: rootless } })[0]?.scope).toEqual([
+      "alert/src/main/java/a/Brand.java", "alert/src/test/java/a/testfixtures/BrandStates.java", "alert/src/test/java/a/testfixtures/LevelRounds.java",
     ]);
   });
 

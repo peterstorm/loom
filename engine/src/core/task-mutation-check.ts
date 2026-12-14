@@ -65,7 +65,7 @@ import {
 } from "./task-record";
 import { parseJunitTestcasesUnder } from "./report-run-root";
 import { frozenRedThenGreenEra } from "./proof-obligations";
-import { isTestFileBySuffixes } from "./test-file-classification";
+import { testFileClassOf } from "./test-file-classification";
 import { taskMutationCheckSetting, type AffectedRunner } from "./verification-manifest";
 import type { TaskGraph } from "../types";
 
@@ -179,15 +179,16 @@ export function taskMutationDuty(
   if (taskRolePolicy(task).taskMutationCheck === "exempt") return off("exempt-role");
   if (task.agent === DECISION_RECORD_AGENT) return off("decision-record-task");
   if (contractTaskIdsOf(graph).has(task.id)) return off("contract-task");
-  const { suffixes } = era.testFiles;
+  const classOf = (path: string) => testFileClassOf(path, era.testFiles);
   const declared = nonEmpty([...new Set((task.file_list ?? []).map(normalizePlanPath).filter(isRepoRelativePlanPath))]);
   // A Declared Deletion (ADR-0134) is digested, since its absence is part of
   // the bytes judged, but never mutated or handed to the runner: it is gone.
   const kept = retainedFiles(declared ?? [], declaredDeletions(task));
+  // A Test Support File (ADR-0152) is neither mutated nor run: no test asserts it.
   const mutable = nonEmpty(kept.filter((path) =>
-    isMutableSource(path) && !isTestFileBySuffixes(path, suffixes) && beneath(runner.cwd, path)));
+    isMutableSource(path) && classOf(path) === "implementation" && beneath(runner.cwd, path)));
   if (declared === null || mutable === null) return off("no-mutable-files");
-  const tests = Object.freeze(kept.filter((path) => isTestFileBySuffixes(path, suffixes) && beneath(runner.cwd, path)));
+  const tests = Object.freeze(kept.filter((path) => classOf(path) === "test" && beneath(runner.cwd, path)));
   const startSha = task.start_sha === undefined || task.start_sha === "" ? null : task.start_sha;
   return Object.freeze({ kind: "owed", taskId: task.id, wave: task.wave, startSha, runner, mutable, declared, tests });
 }

@@ -5,6 +5,11 @@ Accepted. Amended by [ADR-0098](ADR-0098-legacy-state-file-shapes-are-refused-at
 read-time fallbacks for a graph without a `verification_manifest` are deleted, so the pre-I6 default is no
 longer substituted on any read path.
 
+Amended by [ADR-0152](ADR-0152-a-file-under-a-test-root-is-a-test-support-file-not-an-implementation-file.md)
+(2026-12-14): the frozen classification gains optional test support roots, and a `file_list` splits three ways.
+A classification with no root, which is every one frozen before that record, splits two ways and digests as
+before, so this record's era marker and digest guarantees still hold.
+
 ## Context
 
 I6 (red-then-green) obliges a non-claimant implementation Task whose frozen verification policy says

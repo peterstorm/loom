@@ -35,6 +35,7 @@ export const REPORTED_UNRELATED = "tests/core/audit.test.ts";
 export const CLASSIFIED: TestFileClassification = Object.freeze({
   testFiles: Object.freeze([TEST_A, TEST_B]),
   deletedTestFiles: Object.freeze([]),
+  testSupportFiles: Object.freeze([]),
   implementationFiles: Object.freeze([IMPL, FIXTURE]),
   createdImplementationFiles: Object.freeze([]),
 });

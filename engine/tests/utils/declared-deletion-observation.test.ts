@@ -55,7 +55,7 @@ describe("observeTaskFiles: a Task's files as a judged run reads them", () => {
   it("reads as gone only the declarations observed absent: a declared file still on disk stays a test file", () => {
     expect(observeTaskFiles(roots.holding([KEPT]), task, ENGINE_DEFAULT_TEST_FILES)).toEqual({
       ok: true,
-      classification: { testFiles: [KEPT], deletedTestFiles: [GONE], implementationFiles: ["src/kept.ts"], createdImplementationFiles: [] },
+      classification: { testFiles: [KEPT], deletedTestFiles: [GONE], testSupportFiles: [], implementationFiles: ["src/kept.ts"], createdImplementationFiles: [] },
     });
   });
 

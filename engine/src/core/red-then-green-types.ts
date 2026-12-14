@@ -25,11 +25,14 @@ export type { TestFileResult, TestReportFiles } from "./structured-test-report";
 // --- Test-file classification (FR-013, FR-014) ---
 
 /**
- * A Task's `file_list`, partitioned by the frozen test-file pattern. Every
- * entry is in exactly one of `testFiles`, `deletedTestFiles` and
- * `implementationFiles`, in `file_list` order: a test file matches the
- * pattern, and every other entry (fixtures, helpers, type files included) is
- * an implementation file. `deletedTestFiles` are the test files that are
+ * A Task's `file_list`, partitioned by the frozen Test-File Classification.
+ * Every entry is in exactly one of `testFiles`, `deletedTestFiles`,
+ * `testSupportFiles` and `implementationFiles`, in `file_list` order: a test
+ * file matches a frozen suffix; a Test Support File (ADR-0152) matches none
+ * but sits under a frozen test support root (a fixture, a builder, a test
+ * resource); every other entry is an implementation file. A Test Support File
+ * is neither: no run must execute it, and writing it is test work, never an
+ * implementation write. `deletedTestFiles` are the test files that are
  * Declared Deletions the caller reads as gone (loom#340): no run must pass
  * them. `createdImplementationFiles` are the implementation files the Task
  * creates (FR-007a): those its Task-level `artifact_baseline` records as
@@ -39,6 +42,7 @@ export type { TestFileResult, TestReportFiles } from "./structured-test-report";
 export type TestFileClassification = Readonly<{
   testFiles: readonly string[];
   deletedTestFiles: readonly string[];
+  testSupportFiles: readonly string[];
   implementationFiles: readonly string[];
   createdImplementationFiles: readonly string[];
 }>;

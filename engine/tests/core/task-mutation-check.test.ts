@@ -84,6 +84,19 @@ describe("taskMutationDuty", () => {
     });
   });
 
+  it("loom#379, ADR-0152: never mutates a Test Support File and never hands it to the runner as a test", () => {
+    const FIXTURE = "src/fixtures/ledger-rows.ts";
+    const manifest = mutationManifest({ testSupportRoots: ["src/fixtures"] });
+    expect(taskMutationDuty(graphOf([task("T2", 2, [IMPL, FIXTURE, TEST])], { verification_manifest: manifest }), "T2")).toMatchObject({
+      kind: "owed",
+      mutable: [IMPL],
+      declared: [IMPL, FIXTURE, TEST],
+      tests: [TEST],
+    });
+    expect(taskMutationDuty(graphOf([task("T2", 2, [FIXTURE, TEST])], { verification_manifest: manifest }), "T2"))
+      .toEqual({ kind: "off", reason: "no-mutable-files" });
+  });
+
   it("carries a null base for a Task that records no start_sha", () => {
     expect(taskMutationDuty(graphOf([task("T2", 2, [IMPL])]), "T2")).toMatchObject({ kind: "owed", startSha: null });
   });

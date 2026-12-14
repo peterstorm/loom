@@ -18,6 +18,7 @@ import type { RedThenGreenGap, TestFileResult } from "../../src/core/red-then-gr
 import {
   GREEN_STEP,
   DELETED_TEST_FILES_HEADING,
+  TEST_SUPPORT_FILES_HEADING,
   IMPLEMENTATION_FILES_HEADING,
   IMPLEMENTATION_WRITE_STEP,
   LIVE_NONE,
@@ -72,6 +73,7 @@ import {
   waivedTask,
 } from "../fixtures/red-then-green-status-fixtures";
 import { graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
+import { operatorManifest } from "../fixtures/i6-runner-manifest";
 import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 
@@ -530,5 +532,19 @@ describe("renderRedThenGreenStatus over Declared Deletions (loom#340, ADR-0134)"
 
   it("prints no deleted section for a Task that deletes no test file", () => {
     expect(linesOf(input(OWED_GRAPH, "T1"))).not.toContain(DELETED_TEST_FILES_HEADING);
+  });
+});
+
+describe("renderRedThenGreenStatus over Test Support Files (loom#379, ADR-0152)", () => {
+  it("lists a fixture under a frozen support root apart from the implementation files the order binds", () => {
+    const manifest = operatorManifest({ schemaVersion: 2, testSupportRoots: ["engine/tests/fixtures"] });
+    const lines = linesOf(input(graphOf([requiredTask("T1", OWED_ERA)], manifest), "T1"));
+    expect(lines.slice(lines.indexOf(TEST_SUPPORT_FILES_HEADING), lines.indexOf(TEST_SUPPORT_FILES_HEADING) + 2))
+      .toEqual([TEST_SUPPORT_FILES_HEADING, `  ${FIXTURE}`]);
+    expect(lines.slice(lines.indexOf(IMPLEMENTATION_FILES_HEADING))).not.toContain(`  ${FIXTURE}`);
+  });
+
+  it("prints no support section under a classification with no support root", () => {
+    expect(linesOf(input(OWED_GRAPH, "T1"))).not.toContain(TEST_SUPPORT_FILES_HEADING);
   });
 });

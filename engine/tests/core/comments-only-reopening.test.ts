@@ -84,6 +84,7 @@ import { renderI6Brief } from "../fixtures/i6-brief";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
+import { mutationManifest } from "../fixtures/task-mutation";
 import { value } from "../fixtures/parse-result";
 import {
   activeWaveGateFixture,
@@ -282,7 +283,7 @@ describe("reopenImplementedTasks --needs comments", () => {
         { path: "src/orders.py", before: fingerprint("src/orders.py", "x = 1\n") },
       ],
     };
-    const appendix = commentsOnlyDispatchAppendix(scope, { kind: "regression-test-pass" });
+    const appendix = commentsOnlyDispatchAppendix(scope, { kind: "regression-test-pass" }, []);
     expect(appendix).toContain("- `docs/orders.md` (documentation: its text may change)");
     expect(appendix).toContain("- `src/orders.py` (no comment reading for this file: leave it byte-identical)");
   });
@@ -453,14 +454,17 @@ describe("which implementation files changed beyond comments", () => {
 
 // --- The attempt lifecycle: registration, settlement, the end of the scope ---
 
-const SNAP = (bytes: Bytes): readonly DeclaredArtifactBaseline[] =>
-  FILES.map((artifact) => ({ artifact, snapshot: { kind: "sha256" as const, digest: String((bytes[artifact] ?? "").length % 10).repeat(64) } }));
+const SNAP = (bytes: Bytes, paths: readonly string[] = FILES): readonly DeclaredArtifactBaseline[] =>
+  paths.map((artifact) => ({ artifact, snapshot: { kind: "sha256" as const, digest: String((bytes[artifact] ?? "").length % 10).repeat(64) } }));
+
+/** T1's declared files: the snapshots an attempt over it captures cover exactly these. */
+const t1Files = (state: TaskGraph): readonly string[] => byId(state, "T1").file_list ?? FILES;
 
 function authority(state: TaskGraph, semanticAttempt: 1 | 2, before: Bytes): ImplementationAttemptAuthority {
   return value(createImplementationAttemptAuthority({
     taskId: "T1", wave: 1, semanticAttempt, reservationId: `comments-only-${semanticAttempt}-${state.task_reopening_history?.length ?? 0}`,
     headSha: "a".repeat(40), reservedAt: `2026-12-13T00:00:0${semanticAttempt}.000Z`,
-    taskScopeBaseline: SNAP(before), dirtySetBaseline: [],
+    taskScopeBaseline: SNAP(before, t1Files(state)), dirtySetBaseline: [],
   }));
 }
 
@@ -470,7 +474,7 @@ function registered(state: TaskGraph, attempt: ImplementationAttemptAuthority, b
     ...state,
     executing_tasks: ["T1"],
     tasks: state.tasks.map((task) => task.id !== "T1" ? task : {
-      ...registerTaskExecutionBaseline(task, attempt.headSha, SNAP(before), SNAP(before), []),
+      ...registerTaskExecutionBaseline(task, attempt.headSha, SNAP(before, t1Files(state)), SNAP(before, t1Files(state)), []),
       active_implementation_attempt: attempt,
       implementation_retry_protocol: 2,
       implementation_retry_history_start: 0,
@@ -483,12 +487,12 @@ function registered(state: TaskGraph, attempt: ImplementationAttemptAuthority, b
 function observedBytes(state: TaskGraph, before: Bytes, after: Bytes, current?: unknown): TaskLocalByteObservation {
   const t1 = byId(state, "T1");
   const scope = t1.reopen_scope;
-  const written = FILES.filter((file) => before[file] !== after[file]);
+  const written = t1Files(state).filter((file) => before[file] !== after[file]);
   return buildTaskLocalByteObservation({
-    attemptBaseline: SNAP(before),
-    currentAttemptScope: SNAP(after),
+    attemptBaseline: SNAP(before, t1Files(state)),
+    currentAttemptScope: SNAP(after, t1Files(state)),
     proofBaseline: t1.artifact_baseline,
-    currentProofScope: SNAP(after),
+    currentProofScope: SNAP(after, t1Files(state)),
     ...(scope === undefined || scope.needs !== "comments" ? {} : {
       commentScope: {
         files: scope.implementationFiles,
@@ -588,6 +592,34 @@ describe("a comments-only attempt from reopening to settlement", () => {
     expect(again.reopen_scope).toBeUndefined();
     expect(kinds(again)).toContain("red-then-green");
     expect(isReopenScopedProof(again.proof!.obligations)).toBe(false);
+  });
+});
+
+describe("ADR-0152: a comments-only reopening of a Task that declares a Test Support File", () => {
+  const FIXTURE = "test/fixtures/orders.json";
+  const FIXTURED = [IMPL, TEST, FIXTURE] as const;
+  const fixturedGraph = (): TaskGraph => graph(
+    [reviewed("T1", FIXTURED), reviewed("T2", ["lua/pay.lua", "src/pay.test.ts"])],
+    { verification_manifest: mutationManifest({ testFileSuffixes: undefined, taskMutationCheck: "off", testSupportRoots: ["test/fixtures"] }) },
+  );
+
+  it("scopes the Task without its fixture, names the fixture in the dispatch and round-trips the live scope", () => {
+    const state = committed(fixturedGraph());
+    const t1 = byId(state, "T1");
+    expect(t1.reopen_scope).toEqual(SCOPE);
+    const derivation = deriveTaskImplementationDispatch(t1, undefined);
+    if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
+    expect(derivation.dispatch.promptAppendix?.split("Test support files (yours to change")[1]).toContain(`\`${FIXTURE}\``);
+    const parsed = roundTrip(state);
+    expect(parsed.ok, parsed.ok ? "" : parsed.error).toBe(true);
+    if (parsed.ok) expect(byId(parsed.value, "T1").reopen_scope).toEqual(SCOPE);
+  });
+
+  it("derives the settled Proof's test files without the fixture, so the settled Task still loads", () => {
+    const result = settledAt({ ...REVIEWED, [IMPL]: HEADER_FIX }, undefined, committed(fixturedGraph()));
+    expect(result.transition.kind).toBe("implemented");
+    expect(byId(result.state, "T1").reopen_scope).toBeUndefined();
+    expectLoads(result.state);
   });
 });
 
@@ -937,7 +969,7 @@ describe("operations beside a comments-only Task", () => {
   it("reads its scope back as the one the target rule decides", () => {
     const state = graph();
     expect(commentsOnlyTargetScope(state, byId(state, "T1"), 0, observation(REVIEWED), "x")).toEqual({ ok: true, value: SCOPE });
-    expect(parseReopenScope(JSON.parse(JSON.stringify(SCOPE)), FILES, [])).toEqual({ ok: true, value: SCOPE });
+    expect(parseReopenScope(JSON.parse(JSON.stringify(SCOPE)), { fileList: FILES, deleted: [], support: [] })).toEqual({ ok: true, value: SCOPE });
   });
 });
 

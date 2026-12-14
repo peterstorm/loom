@@ -20,7 +20,7 @@ import { compareStrings } from "./ordering";
 import { samePlanPath } from "./plan-path-match";
 import { TASK_ID_PATTERN } from "./task-id";
 import type { FrozenRedThenGreenEra } from "./proof-obligations";
-import { isTestFileBySuffixes } from "./test-file-classification";
+import { testFileClassOf } from "./test-file-classification";
 
 /**
  * What this module reads of a Task. It is declared here, not imported: the
@@ -182,7 +182,8 @@ const describeDistillTask = (wave: number, sources: NonEmpty<string>): string =>
  * numbered after the highest authored Task id.
  *
  * A Wave's sources are its Tasks other than Contract Tasks and ADR Tasks. Its
- * scope is their implementation files (the frozen classification decides),
+ * scope is their implementation files (the frozen classification decides:
+ * never a test file, and never a Test Support File, ADR-0152),
  * minus every entry that is not a repository path (a glob or directory a
  * graph populated before ADR-0142 may hold: nothing can distill a pattern),
  * minus every frozen contract path: a test file in scope would let the
@@ -195,9 +196,9 @@ export function planDistillTasks(input: DistillPlanInput): DistillPlan {
   const { era } = input;
   if (input.setting === "off") return PASS_OFF;
   if (era.kind === "not-owed") return NO_FROZEN_CLASSIFICATION;
-  const { suffixes } = era.testFiles;
   const inScope = (path: string): boolean =>
-    !isPatternEntry(path) && !isTestFileBySuffixes(path, suffixes) && !input.frozenPaths.some((frozen) => samePlanPath(frozen, path));
+    !isPatternEntry(path) && testFileClassOf(path, era.testFiles) === "implementation" &&
+    !input.frozenPaths.some((frozen) => samePlanPath(frozen, path));
   const firstId = Math.max(0, ...input.tasks.map(({ id }) => taskNumber(id))) + 1;
   const waves = [...new Set(input.tasks.map(({ wave }) => wave))].sort((left, right) => left - right);
   const scoped = waves.flatMap((wave) => {

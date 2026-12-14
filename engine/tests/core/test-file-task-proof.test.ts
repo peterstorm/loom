@@ -63,7 +63,7 @@ import { parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
 import { fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
-import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
+import { i6RunnerManifest, operatorManifest } from "../fixtures/i6-runner-manifest";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { value } from "../fixtures/parse-result";
 import { protectedGraphFixture } from "../fixtures/task-lifecycle";
@@ -166,6 +166,28 @@ describe("the Test-File Task rule", () => {
         expect(owing.kind === "not-owed" && owing.exemption.kind === "test-file-task").toBe(expected !== null);
       },
     ), { numRuns: 300 });
+  });
+
+  describe("loom#379, ADR-0152: a Test Support File is neither a test file nor an implementation file", () => {
+    const FIXTURE = "src/fixtures/a.json";
+    const rooted = redThenGreenScope(operatorManifest({ schemaVersion: 2, testSupportRoots: ["src/fixtures"] }), []);
+    const owingOf = (fileList: readonly string[]) => redThenGreenOwing(rooted, files(fileList), value(parseVerificationPolicy({
+      regression: { kind: "required" }, new_tests: { kind: "required" },
+    })));
+
+    it("a Task that declares test files and a fixture, and no implementation file, is a Test-File Task naming only its tests", () => {
+      expect(testFileTaskFiles(rooted, files([A_TEST, FIXTURE]))).toEqual([A_TEST]);
+      expect(owingOf([A_TEST, FIXTURE])).toEqual({ kind: "not-owed", exemption: { kind: "test-file-task" } });
+    });
+
+    it("a Task that declares only a fixture keeps no test file: it is no Test-File Task, and I6 stays owed", () => {
+      expect(testFileTaskFiles(rooted, files([FIXTURE]))).toBeNull();
+      expect(owingOf([FIXTURE])).toEqual({ kind: "owed" });
+    });
+
+    it("without the root the fixture is an implementation file again, so the same Task owes I6", () => {
+      expect(testFileTaskFiles(scope, files([A_TEST, FIXTURE]))).toBeNull();
+    });
   });
 });
 

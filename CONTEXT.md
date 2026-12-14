@@ -219,8 +219,12 @@ An engine-authored requirement a Task must discharge before its status can becom
 _Avoid_: Checklist item, self-report, completion claim
 
 **Verification Manifest**:
-The operator-owned `.loom/verification-manifest.json`: the fixed Wave completion commands and optional settings (acceptance runner, affected runner, test-file suffixes, distill-pass and Task-mutation-check switches). Population freezes it, so no Agent can supply command authority; an absent file freezes the engine default of reserved checks only.
+The operator-owned `.loom/verification-manifest.json`: the fixed Wave completion commands and optional settings (acceptance runner, affected runner, test-file suffixes, test support roots, distill-pass and Task-mutation-check switches). Population freezes it, so no Agent can supply command authority; an absent file freezes the engine default of reserved checks only.
 _Avoid_: Test script, model command, shell command, CI config; for its settings: related-tests command, affected script, distill flag, skip-distill, simplifier toggle, mutation flag, skip-mutation
+
+**Test Support File**:
+A file a **Task** declares that no frozen test-file suffix calls a test, under a frozen test support root: a Java file under src/test/java when a suffix ends in `.java`, or a file beneath a directory the operator declares in `testSupportRoots`. A fixture, builder, harness or test resource. It is neither a test file nor an implementation file: no run must execute it, a write to it is never an implementation write, it is never distilled, and a scoped reopening lists it in neither of its file lists (ADR-0111, ADR-0152).
+_Avoid_: fixture file (alone — the class is decided by the frozen roots, not by a name), helper test, test helper implementation file
 
 **Distill Task**:
 The one engine-added **Task** a **Wave** may carry: a fresh Agent applies the `distill` Skill to the files the Wave's other Tasks implemented, after they settle and before the **Wave Gate**. It has no Requirement trace, is exempt from Wave review, and may legitimately change nothing.

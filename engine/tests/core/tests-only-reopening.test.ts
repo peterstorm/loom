@@ -752,7 +752,7 @@ describe("a tests-only reopening under a waived regression, from reopening to se
     expect(appendix).toContain("3. your test files pass (`test-files-pass`). Regression is waived (`acceptance-red-window`)");
     expect(appendix).toContain("fail none and exit 0");
     expect(appendix).not.toContain("by your final verification run (regression)");
-    expect(reopenScopeDispatchAppendix(t1.reopen_scope!, { kind: "regression-test-pass" }))
+    expect(reopenScopeDispatchAppendix(t1.reopen_scope!, { kind: "regression-test-pass" }, []))
       .toContain("3. your tests pass, by your final verification run (regression).");
   });
 
