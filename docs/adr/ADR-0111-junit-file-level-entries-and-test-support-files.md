@@ -4,6 +4,10 @@
 Accepted (2026-12-01). Amends ADR-0037 (the collection-error rule) and ADR-0028 (what the affected stop check
 runs). Fixes loom#280 and loom#264.
 
+Widened by [ADR-0152](ADR-0152-a-file-under-a-test-root-is-a-test-support-file-not-an-implementation-file.md)
+(2026-12-14): a Test Support File is any file under a frozen test support root, and the frozen classification
+splits it from the implementation files. This record's reach rule still reads Java support files only.
+
 ## Context
 Two Java/Maven runs (alert-bridge) showed that the engine misread JUnit testcase entries that are not tests.
 

@@ -36,13 +36,14 @@ import {
   commentsOnlyScopeRunsTests,
   frozenRedThenGreenEra,
   type CommentsOnlyProofScope,
+  type FrozenRedThenGreenEra,
   type RefactorProofScope,
   type TestsOnlyPassProof,
   type TestsOnlyScope,
 } from "./proof-obligations";
 import type { DeclaredAsGone } from "./declared-deletions";
 import { fingerprintChangeClass, parseCommentFingerprint, reviewedFileClass, type CommentFingerprint } from "./reviewed-file";
-import { classifyTaskFiles } from "./test-file-classification";
+import { classifyTaskFiles, testFileClassOf } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { VerificationPolicy } from "./verification-policy";
 
@@ -182,7 +183,8 @@ export type TestsOnlyClassificationRefusal =
 /**
  * The tests-only scope of `fileList` for the reopening audited at
  * `reopening`: the list split by the TaskGraph's frozen Test-File
- * Classification (INV-2's one classifier), or why it cannot be one.
+ * Classification (INV-2's one classifier), or why it cannot be one. A Test
+ * Support File (ADR-0152) is in neither list: the attempt may change it.
  *
  * `deleted` is the Task's Declared Deletions, every one read as gone
  * (`declaredAsGone`, ADR-0134): a scope is planned, nothing is observed. A
@@ -377,6 +379,36 @@ const bullets = (paths: readonly string[], none: string): string =>
   paths.length === 0 ? `- ${none}` : paths.map((path) => `- \`${path}\``).join("\n");
 
 /**
+ * The Test Support Files of `fileList` under the frozen era (ADR-0152): the
+ * entries a reopen scope lists as neither a test nor an implementation file.
+ * None before I6 or under a classification frozen with no support root.
+ */
+export function testSupportFilesOf(fileList: readonly string[], era: FrozenRedThenGreenEra): readonly string[] {
+  return era.kind === "not-owed"
+    ? Object.freeze([])
+    : Object.freeze(fileList.filter((file) => testFileClassOf(file, era.testFiles) === "test-support"));
+}
+
+/**
+ * The Test Support Files a stored scope leaves out of both its lists, as a
+ * dispatch names them: the `file_list` entries in neither list that are not
+ * Declared Deletions. The scope's parse proved its lists partition the rest.
+ */
+export function reopenScopeSupportFiles(scope: ReopenScope, fileList: readonly string[], deleted: readonly string[]): readonly string[] {
+  const listed = new Set<string>([
+    ...scope.testFiles,
+    ...(isCommentsOnlyScope(scope) ? scope.implementationFiles.map(({ path }) => path) : scope.implementationFiles),
+  ]);
+  return Object.freeze(fileList.filter((file) => !listed.has(file) && !deleted.includes(file)));
+}
+
+/** The dispatch section naming a scope's Test Support Files, or nothing when it has none, so a scope without them reads as before. */
+const supportFilesSection = (supportFiles: readonly string[]): readonly string[] =>
+  supportFiles.length === 0
+    ? []
+    : ["", "Test support files (yours to change: no run executes them, and a change to one is never an implementation change, ADR-0152):", bullets(supportFiles, "None.")];
+
+/**
  * What proves a tests-only attempt's tests pass, as its dispatch states it
  * (ADR-0093, ADR-0106): the regression run, or under a regression waiver a
  * passing trusted run of the test files after the last edit to them.
@@ -404,7 +436,7 @@ function assertNever(value: never): never {
  * `passProof` is `testsOnlyPassProof` of the Task's policy, the one answer the
  * Proof derivation reads too.
  */
-export function testsOnlyDispatchAppendix(scope: TestsOnlyScope, passProof: TestsOnlyPassProof): string {
+export function testsOnlyDispatchAppendix(scope: TestsOnlyScope, passProof: TestsOnlyPassProof, supportFiles: readonly string[]): string {
   return [
     "## Tests-only reopening (BINDING, ADR-0093)",
     "This Task was reopened for tests only: the Finding it fixes needs new or strengthened tests, not new production code. " +
@@ -422,6 +454,7 @@ export function testsOnlyDispatchAppendix(scope: TestsOnlyScope, passProof: Test
     "",
     "Implementation files (off limits):",
     bullets(scope.implementationFiles, "None."),
+    ...supportFilesSection(supportFiles),
   ].join("\n");
 }
 
@@ -438,7 +471,7 @@ function commentScopeFileLine({ path, before }: CommentScopeFile): string {
  * spawn gate binds it, status prints it in the dispatch it owes, and the
  * brief renders it. `passProof` is `testsOnlyPassProof` of the Task's policy.
  */
-export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof: TestsOnlyPassProof): string {
+export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof: TestsOnlyPassProof, supportFiles: readonly string[]): string {
   return [
     "## Comments-only reopening (BINDING, ADR-0149)",
     "This Task was reopened for comments only: the Finding it fixes is the text of a comment or a document in your implementation files, " +
@@ -459,6 +492,7 @@ export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof
     "",
     "Test files (yours to change):",
     bullets(scope.testFiles, "None."),
+    ...supportFilesSection(supportFiles),
   ].join("\n");
 }
 
@@ -467,7 +501,7 @@ export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof
  * binds it, status prints it in the dispatch it owes, and the brief renders
  * it. `passProof` is `testsOnlyPassProof` of the Task's policy.
  */
-export function refactorDispatchAppendix(scope: RefactorScope, passProof: TestsOnlyPassProof): string {
+export function refactorDispatchAppendix(scope: RefactorScope, passProof: TestsOnlyPassProof, supportFiles: readonly string[]): string {
   return [
     "## Refactor reopening (BINDING, ADR-0151)",
     "This Task was reopened for a refactor: the Finding it fixes needs a change to your implementation files that preserves " +
@@ -493,44 +527,51 @@ export function refactorDispatchAppendix(scope: RefactorScope, passProof: TestsO
     "",
     "Test files (run them green first):",
     bullets(scope.testFiles, "None."),
+    ...supportFilesSection(supportFiles),
   ].join("\n");
 }
 
-/** The dispatch appendix of a reopen scope: tests-only (ADR-0093), comments-only (ADR-0149) or refactor (ADR-0151). */
-export function reopenScopeDispatchAppendix(scope: ReopenScope, passProof: TestsOnlyPassProof): string {
+/**
+ * The dispatch appendix of a reopen scope: tests-only (ADR-0093), comments-only
+ * (ADR-0149) or refactor (ADR-0151), naming `supportFiles` (ADR-0152) when there
+ * are any.
+ */
+export function reopenScopeDispatchAppendix(scope: ReopenScope, passProof: TestsOnlyPassProof, supportFiles: readonly string[]): string {
   switch (scope.needs) {
     case undefined:
-      return testsOnlyDispatchAppendix(scope, passProof);
+      return testsOnlyDispatchAppendix(scope, passProof, supportFiles);
     case "comments":
-      return commentsOnlyDispatchAppendix(scope, passProof);
+      return commentsOnlyDispatchAppendix(scope, passProof, supportFiles);
     case "refactor":
-      return refactorDispatchAppendix(scope, passProof);
+      return refactorDispatchAppendix(scope, passProof, supportFiles);
     default:
       return assertNever(scope);
   }
 }
 
 /**
- * Parse a stored `reopen_scope` against the Task's `file_list` and Declared
- * Deletions: a refactor scope when it records `needs: "refactor"`, a
+ * Parse a stored `reopen_scope` against the Task's `file_list`, Declared
+ * Deletions and Test Support Files (`support`, ADR-0152: the entries no list
+ * holds): a refactor scope when it records `needs: "refactor"`, a
  * comments-only one when it records any other `needs`, else a tests-only one.
  */
 export function parseReopenScope(
   raw: unknown,
   fileList: readonly string[],
   deleted: readonly string[],
+  support: readonly string[],
   path = "reopen_scope",
 ): ParseResult<ReopenScope> {
-  if (isRecord(raw) && raw.needs === "refactor") return parseRefactorScope(raw, fileList, deleted, path);
+  if (isRecord(raw) && raw.needs === "refactor") return parseRefactorScope(raw, fileList, deleted, support, path);
   return isRecord(raw) && raw.needs !== undefined
-    ? parseCommentsOnlyScope(raw, fileList, deleted, path)
-    : parseTestsOnlyScope(raw, fileList, deleted, path);
+    ? parseCommentsOnlyScope(raw, fileList, deleted, support, path)
+    : parseTestsOnlyScope(raw, fileList, deleted, support, path);
 }
 
 /**
  * Parse a stored refactor `reopen_scope` (ADR-0151): `needs: "refactor"`, its
  * implementation and test files partitioning `file_list` less its deleted
- * test files, in its order, each list non-empty, and a
+ * test files and its Test Support Files, in its order, each list non-empty, and a
  * `task_reopening_history` position. Whether that position backs a refactor
  * scope of this Task, and whether the lists are the frozen classification's,
  * is the TaskGraph's to prove.
@@ -539,6 +580,7 @@ export function parseRefactorScope(
   raw: unknown,
   fileList: readonly string[],
   deleted: readonly string[],
+  support: readonly string[],
   path = "reopen_scope",
 ): ParseResult<RefactorScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
@@ -553,7 +595,7 @@ export function parseRefactorScope(
   if (provenTests === null || implementationFiles === null) {
     return fail([`${path}.testFiles and ${path}.implementationFiles must each name at least one file`]);
   }
-  if (!partitionsFileList(tests, implementations, fileList, deleted)) return fail([partitionError(path)]);
+  if (!partitionsFileList(tests, implementations, fileList, deleted, support)) return fail([partitionError(path)]);
   const reopening = parseReopeningPosition(raw.reopening, path);
   if (!reopening.ok) return reopening;
   return ok(Object.freeze({ needs: "refactor" as const, implementationFiles, testFiles: provenTests, reopening: reopening.value }));
@@ -562,8 +604,9 @@ export function parseRefactorScope(
 /**
  * Parse a stored comments-only `reopen_scope`: `needs: "comments"`, its
  * implementation files (each with a parsed Review Basis fingerprint) and test
- * files partitioning `file_list` less its deleted test files, in its order,
- * at least one implementation file, and a `task_reopening_history` position.
+ * files partitioning `file_list` less its deleted test files and its Test
+ * Support Files, in its order, at least one implementation file, and a
+ * `task_reopening_history` position.
  * Whether that position backs a comments-only scope of this Task, and whether
  * the lists are the frozen classification's, is the TaskGraph's to prove.
  */
@@ -571,6 +614,7 @@ export function parseCommentsOnlyScope(
   raw: unknown,
   fileList: readonly string[],
   deleted: readonly string[],
+  support: readonly string[],
   path = "reopen_scope",
 ): ParseResult<CommentsOnlyScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
@@ -596,7 +640,7 @@ export function parseCommentsOnlyScope(
   if (errors.length > 0) return fail(errors);
   const implementationFiles = nonEmpty(files);
   if (implementationFiles === null) return fail([`${path}.implementationFiles must name at least one implementation file`]);
-  if (!partitionsFileList(tests, files.map(({ path: file }) => file), fileList, deleted)) return fail([partitionError(path)]);
+  if (!partitionsFileList(tests, files.map(({ path: file }) => file), fileList, deleted, support)) return fail([partitionError(path)]);
   const reopening = parseReopeningPosition(raw.reopening, path);
   if (!reopening.ok) return reopening;
   return ok(Object.freeze({ needs: "comments" as const, implementationFiles, testFiles: tests, reopening: reopening.value }));
@@ -605,7 +649,8 @@ export function parseCommentsOnlyScope(
 /**
  * Parse a stored `reopen_scope` against the Task's `file_list` and Declared
  * Deletions: the two lists partition `file_list` in its order, less its
- * deleted test files (`partitionsFileList`), at least one test file, and a
+ * deleted test files and its Test Support Files (`partitionsFileList`), at
+ * least one test file, and a
  * `task_reopening_history` position. Whether that position audits a
  * tests-only reopening of this Task is the TaskGraph's to prove.
  */
@@ -613,6 +658,7 @@ export function parseTestsOnlyScope(
   raw: unknown,
   fileList: readonly string[],
   deleted: readonly string[],
+  support: readonly string[],
   path = "reopen_scope",
 ): ParseResult<TestsOnlyScope> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
@@ -623,7 +669,7 @@ export function parseTestsOnlyScope(
   const { tests, implementations } = lists.value;
   const provenTests = nonEmpty(tests);
   if (provenTests === null) return fail([`${path}.testFiles must name at least one test file`]);
-  if (!partitionsFileList(tests, implementations, fileList, deleted)) return fail([partitionError(path)]);
+  if (!partitionsFileList(tests, implementations, fileList, deleted, support)) return fail([partitionError(path)]);
   const reopening = parseReopeningPosition(raw.reopening, path);
   if (!reopening.ok) return reopening;
   return ok(Object.freeze({ testFiles: Object.freeze(provenTests), implementationFiles: implementations, reopening: reopening.value }));
@@ -652,7 +698,7 @@ function parseFileLists(
 }
 
 const partitionError = (path: string): string =>
-  `${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files, in its order`;
+  `${path}.testFiles and ${path}.implementationFiles must partition file_list, less its deleted test files and its test support files, in its order`;
 
 /** A stored scope's `reopening`: a `task_reopening_history` position. */
 function parseReopeningPosition(raw: unknown, path: string): ParseResult<number> {
@@ -692,10 +738,11 @@ const stringList = (raw: unknown): readonly string[] | null =>
 
 /**
  * Whether `tests` and `implementations` split `fileList` exactly, less its
- * deleted test files: every other entry in one of them, none in both, each
- * list in `fileList`'s order. A Declared Deletion `implementations` does not
- * hold may be in neither list. This is the shape only: which deletions are
- * test files is the frozen classification's to say, so whether a deleted
+ * deleted test files and its Test Support Files (`support`, ADR-0152): every
+ * other entry in one of them, none in both, each list in `fileList`'s order.
+ * A Declared Deletion `implementations` does not hold may be in neither list;
+ * a Test Support File is in neither. This is the shape only: which deletions
+ * are test files is the frozen classification's to say, so whether a deleted
  * implementation file was left out is proven against the TaskGraph
  * (`classifyTestsOnlyScope`, through the State File's tests-only link check).
  */
@@ -704,8 +751,9 @@ export function partitionsFileList(
   implementations: readonly string[],
   fileList: readonly string[],
   deleted: readonly string[],
+  support: readonly string[],
 ): boolean {
-  const scoped = fileList.filter((file) => !deleted.includes(file) || implementations.includes(file));
+  const scoped = fileList.filter((file) => !support.includes(file) && (!deleted.includes(file) || implementations.includes(file)));
   const listed = new Set([...tests, ...implementations]);
   return listed.size === tests.length + implementations.length &&
     listed.size === scoped.length && scoped.every((file) => listed.has(file)) &&

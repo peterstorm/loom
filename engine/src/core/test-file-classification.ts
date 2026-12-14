@@ -1,20 +1,41 @@
 /**
- * The one test-file classifier (INV-2). Whether a path is a test file is
- * decided here, against a frozen suffix list or the engine default, and
- * nowhere else: the verification manifest freezes the default from here, the
- * I6 settlement split and brief section classify a Task's `file_list` here
- * (with the implementation files the Task creates, FR-007a), and the
- * programmatic linter's test-file skip asks here.
+ * The one test-file classifier (INV-2). Whether a path is a test file, a Test
+ * Support File or an implementation file is decided here, against a frozen
+ * classification or the engine default, and nowhere else: the verification
+ * manifest freezes the default from here, the I6 settlement split and brief
+ * section classify a Task's `file_list` here (with the implementation files
+ * the Task creates, FR-007a), and the programmatic linter's test-file skip
+ * asks here.
  *
  * A suffix list, not globs or regexes: it matches the existing default form,
- * needs no matcher dependency, and digests canonically (AD-12).
+ * needs no matcher dependency, and digests canonically (AD-12). Test support
+ * roots are a closed union for the same reason (ADR-0152).
  */
 
+import { match } from "ts-pattern";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
 import { declaredAsGone, type DeletionsReadAsGone } from "./declared-deletions";
 import type { NonEmpty } from "./orchestration-contract";
+import { javaFileIdentityOf } from "./owner-verification/language";
 import { normalizePlanPath } from "./plan-path-match";
 import type { TestFileClassification } from "./red-then-green-types";
+
+/**
+ * Where Test Support Files live (ADR-0152): a fixture, builder or harness that
+ * no frozen suffix calls a test.
+ *
+ * - `java-test-source`: a Java file under a Java test source root
+ *   (src/test/java, at any module depth), by the one Java source-root rule.
+ *   Population freezes it beside a `.java` suffix.
+ * - `path-prefix`: any file under the repository-relative directory `prefix`,
+ *   frozen from the operator manifest's `testSupportRoots`.
+ */
+export type TestSupportRoot =
+  | Readonly<{ kind: "java-test-source" }>
+  | Readonly<{ kind: "path-prefix"; prefix: string }>;
+
+/** The derived Java root, shared so every freeze seals the same value. */
+export const JAVA_TEST_SOURCE_ROOT: TestSupportRoot = Object.freeze({ kind: "java-test-source" });
 
 /**
  * The frozen test-file classification. Declared here, by its owner: CT-2's
@@ -22,10 +43,15 @@ import type { TestFileClassification } from "./red-then-green-types";
  * The import runs only that way round, because the types file imports
  * `../types`, which imports the verification manifest that freezes this
  * value, so declaring it there would close a cycle between top-level domains.
+ *
+ * `supportRoots` is absent on every classification frozen before ADR-0152 and
+ * whenever no root applies: such a classification splits two ways, as it
+ * always did, and digests as it always did.
  */
 export type FrozenTestFiles = Readonly<{
   source: "operator-manifest" | "engine-default";
   suffixes: NonEmpty<string>;
+  supportRoots?: NonEmpty<TestSupportRoot>;
 }>;
 
 /** The engine's default test-file suffixes, used when a manifest declares none. */
@@ -38,7 +64,7 @@ export const DEFAULT_TEST_FILE_SUFFIXES: NonEmpty<string> = Object.freeze([
 
 /** The classification frozen for a manifest that declares no `testFileSuffixes`,
  *  a schema-1 manifest, or no manifest file at all. */
-export const ENGINE_DEFAULT_TEST_FILES: FrozenTestFiles & Readonly<{ source: "engine-default" }> = Object.freeze({
+export const ENGINE_DEFAULT_TEST_FILES: FrozenTestFiles & Readonly<{ source: "engine-default"; supportRoots?: never }> = Object.freeze({
   source: "engine-default",
   suffixes: DEFAULT_TEST_FILE_SUFFIXES,
 });
@@ -49,10 +75,37 @@ export function isTestFileBySuffixes(path: string, suffixes: readonly string[]):
   return suffixes.some((suffix) => normalized.endsWith(suffix));
 }
 
+/** Whether a suffix list names Java test files, so the Java test source root applies. */
+export const namesJavaTestFiles = (suffixes: readonly string[]): boolean =>
+  suffixes.some((suffix) => suffix.endsWith(".java"));
+
+/** Whether a normalized path sits under one support root. */
+const isUnderSupportRoot = (path: string, root: TestSupportRoot): boolean =>
+  match(root)
+    .with({ kind: "java-test-source" }, () => javaFileIdentityOf(path)?.root.sourceRoot === "test")
+    .with({ kind: "path-prefix" }, ({ prefix }) => path.startsWith(`${prefix}/`))
+    .exhaustive();
+
+/** The class of one path under a frozen classification (ADR-0152). */
+export type TestFileClass = "test" | "test-support" | "implementation";
+
+/**
+ * The class of `path`: a test file when a frozen suffix matches, whatever
+ * root it sits under; otherwise a Test Support File when it sits under a
+ * frozen support root; otherwise an implementation file.
+ */
+export function testFileClassOf(path: string, testFiles: FrozenTestFiles): TestFileClass {
+  if (isTestFileBySuffixes(path, testFiles.suffixes)) return "test";
+  const normalized = normalizePlanPath(path);
+  return (testFiles.supportRoots ?? []).some((root) => isUnderSupportRoot(normalized, root))
+    ? "test-support"
+    : "implementation";
+}
+
 /**
  * Partition a Task's `file_list` by the frozen classification, in `file_list`
- * order. Every entry that is not a test file (fixtures, helpers and type files
- * included) is an implementation file (FR-013).
+ * order (FR-013, ADR-0152): each entry is a test file, a Test Support File or
+ * an implementation file, as `testFileClassOf` reads it.
  *
  * The created implementation files are the implementation files `baseline`
  * records as missing (FR-007a). `baseline` is the Task-level
@@ -69,7 +122,8 @@ export function isTestFileBySuffixes(path: string, suffixes: readonly string[]):
  * a run is judged (`ObservedAbsent`: settlement and the in-flight feedback,
  * through `observeTaskFiles`). A deleted test file is no test file a run must
  * pass: it leaves `testFiles` for `deletedTestFiles`. A deleted implementation
- * file stays an implementation file, since removing code is writing it.
+ * file stays an implementation file, since removing code is writing it, and a
+ * deleted Test Support File stays a Test Support File.
  */
 export function classifyTaskFiles(
   fileList: readonly string[],
@@ -77,17 +131,20 @@ export function classifyTaskFiles(
   baseline: readonly DeclaredArtifactBaseline[] | undefined,
   deleted: DeletionsReadAsGone,
 ): TestFileClassification {
-  const isTest = (file: string): boolean => isTestFileBySuffixes(file, testFiles.suffixes);
+  const classed = fileList.map((file) => ({ file, fileClass: testFileClassOf(file, testFiles) }));
+  const filesOf = (fileClass: TestFileClass): readonly string[] =>
+    classed.filter((entry) => entry.fileClass === fileClass).map(({ file }) => file);
   const missing = new Set(
     (baseline ?? []).filter(({ snapshot }) => snapshot.kind === "missing").map(({ artifact }) => normalizePlanPath(artifact)),
   );
   const gone = new Set(deleted.paths.map(normalizePlanPath));
   const isGone = (file: string): boolean => gone.has(normalizePlanPath(file));
-  const implementationFiles = Object.freeze(fileList.filter((file) => !isTest(file)));
-  const declaredTests = fileList.filter(isTest);
+  const implementationFiles = Object.freeze(filesOf("implementation"));
+  const declaredTests = filesOf("test");
   return Object.freeze({
     testFiles: Object.freeze(declaredTests.filter((file) => !isGone(file))),
     deletedTestFiles: Object.freeze(declaredTests.filter(isGone)),
+    testSupportFiles: Object.freeze(filesOf("test-support")),
     implementationFiles,
     createdImplementationFiles: Object.freeze(implementationFiles.filter((file) => missing.has(normalizePlanPath(file)))),
   });

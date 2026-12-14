@@ -93,10 +93,12 @@ export type GreenBaselineFailureKind = `proof:green-baseline-unproven:${GreenBas
 export const greenBaselineFailureKind = (gap: GreenBaselineGap): GreenBaselineFailureKind =>
   `proof:green-baseline-unproven:${gap.kind}`;
 
-/** The classification the shared epoch reading takes: a refactor scope deletes and creates nothing it judges. */
+/** The classification the shared epoch reading takes: a refactor scope deletes and creates nothing it judges,
+ *  and lists no Test Support File, so a write to one is no implementation write (ADR-0152). */
 const classificationOf = (files: RefactorFiles): TestFileClassification => Object.freeze({
   testFiles: files.testFiles,
   deletedTestFiles: Object.freeze([]),
+  testSupportFiles: Object.freeze([]),
   implementationFiles: files.implementationFiles,
   createdImplementationFiles: Object.freeze([]),
 });

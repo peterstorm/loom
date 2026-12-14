@@ -35,14 +35,21 @@ import {
   type ElementResult,
   type UnknownRecord,
 } from "./plain-record";
-import { DEFAULT_TEST_FILE_SUFFIXES, ENGINE_DEFAULT_TEST_FILES, type FrozenTestFiles } from "./test-file-classification";
+import {
+  DEFAULT_TEST_FILE_SUFFIXES,
+  ENGINE_DEFAULT_TEST_FILES,
+  JAVA_TEST_SOURCE_ROOT,
+  namesJavaTestFiles,
+  type FrozenTestFiles,
+  type TestSupportRoot,
+} from "./test-file-classification";
 import type { OwnerCheckAuthority } from "./owner-check-authority";
 
 export const VERIFICATION_MANIFEST_SOURCE_PATH = ".loom/verification-manifest.json" as const;
 export const VERIFICATION_MANIFEST_SCHEMA_VERSION = 1 as const;
 /** Source schema 2 adds the optional `acceptanceRunner`, `affectedRunner`,
- *  `testFileSuffixes`, `distillPass` and `taskMutationCheck`; schema 1 stays
- *  valid and means none of them. */
+ *  `testFileSuffixes`, `testSupportRoots`, `distillPass` and
+ *  `taskMutationCheck`; schema 1 stays valid and means none of them. */
 export const VERIFICATION_MANIFEST_RUNNER_SCHEMA_VERSION = 2 as const;
 export const VERIFICATION_MANIFEST_KIND = "loom-verification-manifest" as const;
 
@@ -126,6 +133,7 @@ export type VerificationManifest =
       acceptanceRunner?: never;
       affectedRunner?: never;
       testFileSuffixes?: never;
+      testSupportRoots?: never;
       distillPass?: never;
       taskMutationCheck?: never;
     }>
@@ -134,14 +142,17 @@ export type VerificationManifest =
       acceptanceRunner?: AcceptanceRunner;
       affectedRunner?: AffectedRunner;
       testFileSuffixes?: NonEmpty<string>;
+      /** Repository-relative directories whose files are Test Support Files (ADR-0152). */
+      testSupportRoots?: NonEmpty<string>;
       /** Whether population adds each Wave's Distill Task (ADR-0068); absent means `on`. */
       distillPass?: DistillPassSetting;
       /** Whether a Task's stop asks for its mutation check (ADR-0071); absent means `on`. */
       taskMutationCheck?: TaskMutationCheckSetting;
     }>;
 
-/** The engine default's classification: the only one an engine-default source may carry. */
-type EngineDefaultTestFiles = FrozenTestFiles & Readonly<{ source: "engine-default" }>;
+/** The engine default's classification: the only one an engine-default source may
+ *  carry. That source declares nothing, so it carries no test support root. */
+type EngineDefaultTestFiles = FrozenTestFiles & Readonly<{ source: "engine-default"; supportRoots?: never }>;
 
 type FrozenVerificationManifestBase = Readonly<{
   schemaVersion: typeof VERIFICATION_MANIFEST_SCHEMA_VERSION;
@@ -158,7 +169,9 @@ type FrozenVerificationManifestBase = Readonly<{
  * `testFiles` is the frozen test-file classification (FR-014). Every freeze
  * made since it existed carries it, the engine default included; only a
  * TaskGraph frozen before it lacks it, and that absence is exactly the
- * pre-I6 era.
+ * pre-I6 era. Its `supportRoots` (ADR-0152) appear only under an operator
+ * file: the Java root beside a `.java` suffix, and the operator's declared
+ * `testSupportRoots`.
  *
  * `distillPass` is the operator's distill-pass switch (ADR-0068), frozen only
  * when the operator file declares it; `distillPassSetting` reads it, absent
@@ -516,6 +529,10 @@ function reportConflicts(
   ];
 }
 
+/** The values a list holds more than once, each named once, sorted. */
+const repeatedValues = (values: readonly string[]): readonly string[] =>
+  [...new Set(values.filter((value, index) => values.indexOf(value) !== index))].sort(compareStrings);
+
 /**
  * Operator test-file suffixes: a non-empty list of distinct, non-empty
  * suffixes, none naming a directory. Declared order is kept, since it is
@@ -529,9 +546,79 @@ function parseTestFileSuffixes(raw: unknown, path: string): Parsed<NonEmpty<stri
   const errors = suffixes.flatMap((suffix, index) => suffix === "" || /[\\/]/.test(suffix)
     ? [`${path}[${index}] must be a non-empty suffix without a path separator`]
     : []);
-  const repeated = [...new Set(suffixes.filter((suffix, index) => suffixes.indexOf(suffix) !== index))].sort(compareStrings);
+  const repeated = repeatedValues(suffixes);
   if (repeated.length > 0) errors.push(`${path} repeats suffixes: ${repeated.join(", ")}`);
   return errors.length === 0 ? success(suffixes) : failure(errors);
+}
+
+/**
+ * Whether a test support root names a repository-relative directory in its
+ * one canonical form: forward slashes, no leading or trailing slash, and no
+ * empty, `.` or `..` segment. Canonical, because the frozen form is digested
+ * and compared as written.
+ */
+const isCanonicalSupportPrefix = (prefix: string): boolean =>
+  prefix.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..") && !prefix.includes("\\");
+
+const SUPPORT_PREFIX_ERROR = "must be a repository-relative directory: forward slashes, no leading or trailing slash, no empty, . or .. segment";
+
+/**
+ * Operator test support roots (ADR-0152): a non-empty list of distinct
+ * repository-relative directories in canonical form. Declared order is kept,
+ * since it is what the operator froze and what the digest covers.
+ */
+function parseTestSupportRoots(raw: unknown, path: string): Parsed<NonEmpty<string>> {
+  const prefixes = Array.isArray(raw) && raw.every((prefix): prefix is string => typeof prefix === "string")
+    ? nonEmpty(raw)
+    : null;
+  if (prefixes === null) return failure([`${path} must be a non-empty array of strings`]);
+  const errors = prefixes.flatMap((prefix, index) => isCanonicalSupportPrefix(prefix) ? [] : [`${path}[${index}] ${SUPPORT_PREFIX_ERROR}`]);
+  const repeated = repeatedValues(prefixes);
+  if (repeated.length > 0) errors.push(`${path} repeats roots: ${repeated.join(", ")}`);
+  return errors.length === 0 ? success(prefixes) : failure(errors);
+}
+
+/** One frozen support root: exactly one `TestSupportRoot` arm. */
+function parseFrozenSupportRoot(raw: unknown, path: string): ElementResult<TestSupportRoot> {
+  const kind = isPlainRecord(raw) ? raw.kind : undefined;
+  if (kind === "java-test-source") {
+    const record = parseExactRecord(raw, ["kind"], path);
+    return record.ok
+      ? freeze({ ok: true, value: JAVA_TEST_SOURCE_ROOT })
+      : freeze({ ok: false, errors: exactRecordErrors(record, path, "an object") });
+  }
+  if (kind !== "path-prefix") return freeze({ ok: false, errors: [`${path}.kind must be java-test-source or path-prefix`] });
+  const record = parseExactRecord(raw, ["kind", "prefix"], path);
+  if (!record.ok) return freeze({ ok: false, errors: exactRecordErrors(record, path, "an object") });
+  const { prefix } = record.value;
+  return typeof prefix === "string" && isCanonicalSupportPrefix(prefix)
+    ? freeze({ ok: true, value: freeze({ kind: "path-prefix" as const, prefix }) })
+    : freeze({ ok: false, errors: [`${path}.prefix ${SUPPORT_PREFIX_ERROR}`] });
+}
+
+/** A stable key per root, so a repeated root is named. */
+const supportRootKey = (root: TestSupportRoot): string =>
+  match(root)
+    .with({ kind: "java-test-source" }, () => "java-test-source")
+    .with({ kind: "path-prefix" }, ({ prefix }) => `path-prefix:${prefix}`)
+    .exhaustive();
+
+/**
+ * Frozen support roots: a non-empty list of distinct roots, the Java root only
+ * beside a suffix that names Java test files (ADR-0152).
+ */
+function parseFrozenSupportRoots(raw: unknown, suffixes: readonly string[], path: string): Parsed<NonEmpty<TestSupportRoot>> {
+  const collected = collectDenseArray(raw, path, parseFrozenSupportRoot);
+  if (collected.kind === "not-array") return failure([`${path} must be an array`]);
+  const roots = nonEmpty(collected.values);
+  const errors = [...collected.errors];
+  if (roots === null) return failure(errors.length > 0 ? errors : [`${path} must be a non-empty array`]);
+  const repeated = repeatedValues(roots.map(supportRootKey));
+  if (repeated.length > 0) errors.push(`${path} repeats roots: ${repeated.join(", ")}`);
+  if (roots.some(({ kind }) => kind === "java-test-source") && !namesJavaTestFiles(suffixes)) {
+    errors.push(`${path} may hold java-test-source only beside a .java suffix`);
+  }
+  return errors.length === 0 ? success(roots) : failure(errors);
 }
 
 /** An operator switch: exactly one of its `settings`. */
@@ -552,18 +639,31 @@ const parseTaskMutationCheck = (raw: unknown, path: string): Parsed<TaskMutation
 const TEST_FILES_SOURCES: ReadonlySet<unknown> = new Set<FrozenTestFiles["source"]>(["operator-manifest", "engine-default"]);
 
 function parseFrozenTestFiles(raw: unknown, path: string): Parsed<FrozenTestFiles> {
-  const record = exactRecord(raw, ["source", "suffixes"], path);
+  const declared = declaredKeys(raw, ["supportRoots"] as const);
+  const record = exactRecord(raw, ["source", "suffixes", ...declared], path);
   if (!record.ok) return record;
   const { source } = record.value;
   const suffixes = parseTestFileSuffixes(record.value.suffixes, `${path}.suffixes`);
+  const roots = suffixes.ok
+    ? optionalKey(declared, "supportRoots", () =>
+        parseFrozenSupportRoots(record.value.supportRoots, suffixes.value, `${path}.supportRoots`))
+    : null;
   const errors = [
     ...(TEST_FILES_SOURCES.has(source) ? [] : [`${path}.source must be operator-manifest or engine-default`]),
-    ...(suffixes.ok ? [] : suffixes.error.errors),
+    ...errorsOf(suffixes, roots),
   ];
   return errors.length === 0 && suffixes.ok
-    ? success(freeze({ source: source as FrozenTestFiles["source"], suffixes: suffixes.value }))
+    ? success(testFilesOf(source as FrozenTestFiles["source"], suffixes.value, valueOrNull(roots)))
     : failure(errors);
 }
+
+/** A classification with its support roots only when there are any, so a
+ *  rootless one keeps the exact pre-ADR-0152 form. */
+const testFilesOf = (
+  source: FrozenTestFiles["source"],
+  suffixes: NonEmpty<string>,
+  supportRoots: NonEmpty<TestSupportRoot> | null,
+): FrozenTestFiles => freeze({ source, suffixes, ...(supportRoots === null ? {} : { supportRoots }) });
 
 const isEngineDefaultSuffixes = (suffixes: readonly string[]): boolean =>
   suffixes.length === DEFAULT_TEST_FILE_SUFFIXES.length &&
@@ -577,9 +677,12 @@ const engineDefaultTestFilesErrors = (testFiles: FrozenTestFiles | null): readon
   testFiles?.source === "engine-default" && !isEngineDefaultSuffixes(testFiles.suffixes) ? [NOT_ENGINE_DEFAULT_TEST_FILES] : [];
 
 /** The canonical classification: an `engine-default` label always means the
- *  shared engine default, never the suffixes a stored form carried. */
+ *  shared engine default's suffixes, never the suffixes a stored form carried;
+ *  the support roots an operator file froze beside them stay. */
 const canonicalTestFiles = (testFiles: FrozenTestFiles | null): FrozenTestFiles | null =>
-  testFiles?.source === "engine-default" ? ENGINE_DEFAULT_TEST_FILES : testFiles;
+  testFiles?.source === "engine-default"
+    ? testFilesOf("engine-default", ENGINE_DEFAULT_TEST_FILES.suffixes, testFiles.supportRoots ?? null)
+    : testFiles;
 
 function parseChecks(raw: unknown, path: string): Parsed<readonly VerificationManifestCheck[]> {
   const collected = collectDenseArray(raw, path, (value, elementPath) => toElementResult(parseCheck(value, elementPath)));
@@ -610,7 +713,9 @@ const errorsOf = (...results: readonly (Parsed<unknown> | null)[]): readonly str
 /** The value of an optional key that parsed, or null when it was not declared. */
 const valueOrNull = <T>(result: Parsed<T> | null): T | null => result?.ok === true ? result.value : null;
 
-const SOURCE_OPTIONAL_KEYS = ["acceptanceRunner", "affectedRunner", "testFileSuffixes", "distillPass", "taskMutationCheck"] as const;
+const SOURCE_OPTIONAL_KEYS = [
+  "acceptanceRunner", "affectedRunner", "testFileSuffixes", "testSupportRoots", "distillPass", "taskMutationCheck",
+] as const;
 const FROZEN_OPTIONAL_KEYS = ["acceptanceRunner", "affectedRunner", "testFiles", "distillPass", "taskMutationCheck"] as const;
 
 function parseDocument(raw: unknown): Parsed<VerificationManifest> {
@@ -637,11 +742,13 @@ function parseDocument(raw: unknown): Parsed<VerificationManifest> {
     parseRunner(record.value.affectedRunner, "verificationManifest.affectedRunner", AFFECTED_RUNNER_ROLE));
   const suffixes = optionalKey(declared, "testFileSuffixes", () =>
     parseTestFileSuffixes(record.value.testFileSuffixes, "verificationManifest.testFileSuffixes"));
+  const supportRoots = optionalKey(declared, "testSupportRoots", () =>
+    parseTestSupportRoots(record.value.testSupportRoots, "verificationManifest.testSupportRoots"));
   const distillPass = optionalKey(declared, "distillPass", () =>
     parseDistillPass(record.value.distillPass, "verificationManifest.distillPass"));
   const taskMutationCheck = optionalKey(declared, "taskMutationCheck", () =>
     parseTaskMutationCheck(record.value.taskMutationCheck, "verificationManifest.taskMutationCheck"));
-  errors.push(...errorsOf(checks, acceptance, affected, suffixes, distillPass, taskMutationCheck));
+  errors.push(...errorsOf(checks, acceptance, affected, suffixes, supportRoots, distillPass, taskMutationCheck));
   if (!checks.ok || errors.length > 0) return failure(errors);
   const conflicts = reportConflicts(
     valueOrNull(acceptance), valueOrNull(affected), checks.value.map(({ report }) => report), "verificationManifest",
@@ -655,6 +762,7 @@ function parseDocument(raw: unknown): Parsed<VerificationManifest> {
         ...(acceptance?.ok === true ? { acceptanceRunner: acceptance.value } : {}),
         ...(affected?.ok === true ? { affectedRunner: affected.value } : {}),
         ...(suffixes?.ok === true ? { testFileSuffixes: suffixes.value } : {}),
+        ...(supportRoots?.ok === true ? { testSupportRoots: supportRoots.value } : {}),
         ...(distillPass?.ok === true ? { distillPass: distillPass.value } : {}),
         ...(taskMutationCheck?.ok === true ? { taskMutationCheck: taskMutationCheck.value } : {}),
       })
@@ -682,6 +790,21 @@ function runnerAuthorityJson(runner: AcceptanceRunner): JsonValue {
     cwd: runner.cwd,
     timeoutMs: runner.timeoutMs,
     report: { kind: runner.report.kind, path: runner.report.path },
+  };
+}
+
+/** A frozen classification's canonical digest form. Absent support roots add
+ *  no key, so a classification frozen before ADR-0152 keeps its digest. */
+function testFilesAuthorityJson({ source, suffixes, supportRoots }: FrozenTestFiles): JsonValue {
+  return {
+    source,
+    suffixes,
+    ...(supportRoots === undefined ? {} : {
+      supportRoots: supportRoots.map((root): JsonValue => match(root)
+        .with({ kind: "java-test-source" }, ({ kind }) => ({ kind }))
+        .with({ kind: "path-prefix" }, ({ kind, prefix }) => ({ kind, prefix }))
+        .exhaustive()),
+    }),
   };
 }
 
@@ -721,7 +844,7 @@ function manifestAuthorityJson(
     projectChecks,
     ...(acceptanceRunner === null ? {} : { acceptanceRunner: runnerAuthorityJson(acceptanceRunner) }),
     ...(affectedRunner === null ? {} : { affectedRunner: runnerAuthorityJson(affectedRunner) }),
-    ...(testFiles === null ? {} : { testFiles: { source: testFiles.source, suffixes: testFiles.suffixes } }),
+    ...(testFiles === null ? {} : { testFiles: testFilesAuthorityJson(testFiles) }),
     ...(distillPass === null ? {} : { distillPass }),
     ...(taskMutationCheck === null ? {} : { taskMutationCheck }),
   };
@@ -817,6 +940,21 @@ function rawByteDigest(bytes: Uint8Array): ArtifactDigest {
   return parsed.value;
 }
 
+/**
+ * The classification an operator file freezes: its suffixes or the engine
+ * default's, with the Java test source root beside a `.java` suffix, then its
+ * declared `testSupportRoots` in declared order (ADR-0152).
+ */
+function frozenOperatorTestFiles(manifest: VerificationManifest): FrozenTestFiles {
+  const suffixes = manifest.testFileSuffixes;
+  const declaredRoots = (manifest.testSupportRoots ?? []).map((prefix): TestSupportRoot => freeze({ kind: "path-prefix" as const, prefix }));
+  const derived = suffixes !== undefined && namesJavaTestFiles(suffixes) ? [JAVA_TEST_SOURCE_ROOT] : [];
+  const roots = nonEmpty([...derived, ...declaredRoots]);
+  return suffixes === undefined
+    ? testFilesOf("engine-default", ENGINE_DEFAULT_TEST_FILES.suffixes, roots)
+    : testFilesOf("operator-manifest", suffixes, roots);
+}
+
 /** Decode, parse, and freeze exact operator-file bytes into protected authority. */
 export function freezeVerificationManifest(rawBytes: unknown): Parsed<I6EraVerificationManifest> {
   return total(() => {
@@ -844,9 +982,7 @@ export function freezeVerificationManifest(rawBytes: unknown): Parsed<I6EraVerif
       checks: parsed.value.checks.map(projectCheck),
       acceptanceRunner: parsed.value.acceptanceRunner ?? null,
       affectedRunner: parsed.value.affectedRunner ?? null,
-      testFiles: parsed.value.testFileSuffixes === undefined
-        ? ENGINE_DEFAULT_TEST_FILES
-        : freeze({ source: "operator-manifest" as const, suffixes: parsed.value.testFileSuffixes }),
+      testFiles: frozenOperatorTestFiles(parsed.value),
       distillPass: parsed.value.distillPass ?? null,
       taskMutationCheck: parsed.value.taskMutationCheck ?? null,
     }));
@@ -964,6 +1100,9 @@ function frozenFieldErrors(fields: FrozenFields): string[] {
   }
   if (engineDefault && valueOrNull(testFiles)?.source === "operator-manifest") {
     errors.push("frozenVerificationManifest engine-default source cannot carry an operator-manifest testFiles");
+  }
+  if (engineDefault && valueOrNull(testFiles)?.supportRoots !== undefined) {
+    errors.push("frozenVerificationManifest engine-default source cannot carry test support roots");
   }
   if (engineDefault && distillPass !== null) {
     errors.push("frozenVerificationManifest engine-default source cannot carry a distillPass setting");

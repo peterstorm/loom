@@ -1075,6 +1075,17 @@ export function redThenGreenRemedy(
  * from the green only once it observes the file gone, so one left on disk is
  * still owed.
  */
+/** The Test Support Files section (ADR-0152), only when there are any, so a brief without them reads as before. */
+function testSupportFilesLines(support: readonly string[]): readonly string[] {
+  if (support.length === 0) return [];
+  return [
+    "",
+    "Test support files (fixtures and helpers under a test root, ADR-0152): change them freely at any step. " +
+      "A write to one is never the first implementation write, and no run must execute them.",
+    bulleted(support, "None."),
+  ];
+}
+
 function deletedTestFilesLines(deleted: readonly string[]): readonly string[] {
   if (deleted.length === 0) return [];
   return [
@@ -1137,7 +1148,7 @@ function redThenGreenSection(
       `1. **Red.** A trusted test run in which ${TESTCASE_RED}` +
         (created.length === 0 ? " A collection or import error with no failing testcase is not red." : createdFilesRed(created)),
       "   The red counts only over implementation bytes you have not yet changed: every implementation file below must hold the bytes it held when this attempt began, or the bytes the Task's proof baseline records (what the I6 repair restores). A red over an implementation file you changed, moved or deleted first is no red (ADR-0127).",
-      "2. **First implementation write.** Your first write to any implementation file below, by a file tool or a shell command (a baseline restore of your own files via `git restore` mints no FileWrite and is exempt). Fixtures, helpers and type files count; writing a test file never does.",
+      "2. **First implementation write.** Your first write to any implementation file below, by a file tool or a shell command (a baseline restore of your own files via `git restore` mints no FileWrite and is exempt). Helpers and type files count; writing a test file, or a test support file listed below, never does.",
       "3. **Green.** A later trusted run that exits 0 in which every one of your test files runs at least one testcase and none fails or fails to collect.",
       "",
       "Test files:",
@@ -1146,6 +1157,7 @@ function redThenGreenSection(
       "",
       "Implementation files:",
       bulleted(classification.implementationFiles, "None."),
+      ...testSupportFilesLines(classification.testSupportFiles),
       "",
       input.testEvidence === undefined
         ? "Only ledger runs with an exit code and a parsed structured report count, under every evaluation policy: a run without its report, a chained, piped or redirected run, and transcript test evidence never satisfy a step. " +

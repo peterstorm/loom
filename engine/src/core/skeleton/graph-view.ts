@@ -12,13 +12,15 @@
 import { taskRolePolicy } from "../distill-task";
 import { observableEntries } from "../file-list-entry";
 import { frozenRedThenGreenEra } from "../proof-obligations";
-import { classifyDeclaredTaskFiles, ENGINE_DEFAULT_TEST_FILES } from "../test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES, testFileClassOf } from "../test-file-classification";
 import type { Task, TaskGraph } from "../../types";
 
 /**
  * A Task's production files: its non-test file_list paths, in file_list
  * order, under the graph's frozen test-file classification (the engine
- * default for a graph frozen before the classification existed). A glob a
+ * default for a graph frozen before the classification existed). A Test
+ * Support File (ADR-0152) is one: a fixture another Task compiles against
+ * may hold export bindings, and a Skeleton for it, as before that record. A glob a
  * graph populated before ADR-0142 may hold (`unobservableGlobOf`) is no
  * production file: no skeleton is written, observed or judged at it.
  * `notPathEntries` names those entries for the readers that report them.
@@ -26,7 +28,7 @@ import type { Task, TaskGraph } from "../../types";
 export function productionFiles(graph: TaskGraph, task: Task): readonly string[] {
   const era = frozenRedThenGreenEra(graph.verification_manifest);
   const testFiles = era.kind === "owed-if-new-tests" ? era.testFiles : ENGINE_DEFAULT_TEST_FILES;
-  return observableEntries(classifyDeclaredTaskFiles(task, testFiles).implementationFiles);
+  return observableEntries((task.file_list ?? []).filter((file) => testFileClassOf(file, testFiles) !== "test"));
 }
 
 /**

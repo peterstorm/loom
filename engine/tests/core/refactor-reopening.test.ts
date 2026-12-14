@@ -457,7 +457,7 @@ describe("the State File proves a refactor Task", () => {
   it("parses the scope back as the one the target rule decides", () => {
     const state = graph();
     expect(refactorTargetScope(state, byId(state, "T1"), 0, "x")).toEqual({ ok: true, value: SCOPE });
-    expect(parseReopenScope(JSON.parse(JSON.stringify(SCOPE)), FILES, [])).toEqual({ ok: true, value: SCOPE });
+    expect(parseReopenScope(JSON.parse(JSON.stringify(SCOPE)), FILES, [], [])).toEqual({ ok: true, value: SCOPE });
   });
 });
 
@@ -876,7 +876,7 @@ describe("the brief for a refactor attempt", () => {
   it("states test-files-pass in place of regression under a regression waiver (ADR-0106)", () => {
     const prompt = renderI6Brief(byId(committed(waivedGraph()), "T1"));
     expect(prompt).toContain("your test files pass (`test-files-pass`): regression is waived (`acceptance-red-window`)");
-    expect(reopenScopeDispatchAppendix(byId(committed(waivedGraph()), "T1").reopen_scope!, { kind: "test-files-pass", waiver: "acceptance-red-window" }))
+    expect(reopenScopeDispatchAppendix(byId(committed(waivedGraph()), "T1").reopen_scope!, { kind: "test-files-pass", waiver: "acceptance-red-window" }, []))
       .toContain("3. **Still green.**");
   });
 });

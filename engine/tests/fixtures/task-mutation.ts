@@ -42,6 +42,8 @@ export type MutationManifestOverrides = Readonly<{
   cwd?: string;
   /** The frozen Test-File Classification; `.test.ts` by default. */
   testFileSuffixes?: readonly string[];
+  /** The operator's test support roots (ADR-0152); none by default. */
+  testSupportRoots?: readonly string[];
 }>;
 
 /** A frozen operator manifest under which an implementation Task owes the check, as population freezes it. */

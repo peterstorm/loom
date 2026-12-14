@@ -282,7 +282,7 @@ describe("reopenImplementedTasks --needs comments", () => {
         { path: "src/orders.py", before: fingerprint("src/orders.py", "x = 1\n") },
       ],
     };
-    const appendix = commentsOnlyDispatchAppendix(scope, { kind: "regression-test-pass" });
+    const appendix = commentsOnlyDispatchAppendix(scope, { kind: "regression-test-pass" }, []);
     expect(appendix).toContain("- `docs/orders.md` (documentation: its text may change)");
     expect(appendix).toContain("- `src/orders.py` (no comment reading for this file: leave it byte-identical)");
   });
@@ -937,7 +937,7 @@ describe("operations beside a comments-only Task", () => {
   it("reads its scope back as the one the target rule decides", () => {
     const state = graph();
     expect(commentsOnlyTargetScope(state, byId(state, "T1"), 0, observation(REVIEWED), "x")).toEqual({ ok: true, value: SCOPE });
-    expect(parseReopenScope(JSON.parse(JSON.stringify(SCOPE)), FILES, [])).toEqual({ ok: true, value: SCOPE });
+    expect(parseReopenScope(JSON.parse(JSON.stringify(SCOPE)), FILES, [], [])).toEqual({ ok: true, value: SCOPE });
   });
 });
 

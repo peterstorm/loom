@@ -1,7 +1,8 @@
 /**
- * INV-2 matrix: whether a path is a test file is decided only by
- * `core/test-file-classification.ts`, against the frozen suffixes or the
- * engine default.
+ * INV-2 matrix: whether a path is a test file, a Test Support File
+ * (ADR-0152) or an implementation file is decided only by
+ * `core/test-file-classification.ts`, against the frozen classification or
+ * the engine default.
  *
  * One set of `file_list`s runs, under the engine default and under operator
  * suffixes, through the owner (`isTestFileBySuffixes`, `classifyTaskFiles`)
@@ -23,9 +24,12 @@ import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline"
 import {
   DEFAULT_TEST_FILE_SUFFIXES,
   ENGINE_DEFAULT_TEST_FILES,
+  JAVA_TEST_SOURCE_ROOT,
   classifyDeclaredTaskFiles,
   classifyTaskFiles,
   isTestFileBySuffixes,
+  testFileClassOf,
+  type TestSupportRoot,
 } from "../../src/core/test-file-classification";
 import { declaredAsGone } from "../../src/core/declared-deletions";
 import type { FrozenStopCheckManifestFields, FrozenTestFiles } from "../../src/core/affected-stop-check-types";
@@ -107,6 +111,7 @@ describe("INV-2: the owner module", () => {
         "engine/tests/core/ledger.test.ts.snap",
       ],
       deletedTestFiles: [],
+      testSupportFiles: [],
       createdImplementationFiles: [],
     });
   });
@@ -152,6 +157,7 @@ describe("loom#340, ADR-0134: a Declared Deletion read as gone is no test file a
     expect(classifyTaskFiles(fileList, ENGINE_DEFAULT_TEST_FILES, undefined, declaredAsGone({ deleted_files: ["src/legacy.ts", "src/legacy.test.ts"] }))).toEqual({
       testFiles: ["src/new.test.ts"],
       deletedTestFiles: ["src/legacy.test.ts"],
+      testSupportFiles: [],
       implementationFiles: ["src/legacy.ts"],
       createdImplementationFiles: [],
     });
@@ -229,7 +235,8 @@ describe("INV-2: every sibling entry point agrees with the owner", () => {
   it("AS-018: FR-014: a declared testFileSuffixes list freezes as the operator's pattern, and a file is a test file exactly when it matches it", () => {
     const testFiles = frozenTestFiles({ schemaVersion: 2, testFileSuffixes: OPERATOR_SUFFIXES });
 
-    expect(testFiles).toEqual({ source: "operator-manifest", suffixes: OPERATOR_SUFFIXES });
+    // A .java suffix freezes the Java test source root beside it (ADR-0152); this list holds no Java fixture.
+    expect(testFiles).toEqual({ source: "operator-manifest", suffixes: OPERATOR_SUFFIXES, supportRoots: [JAVA_TEST_SOURCE_ROOT] });
     expect(classifyTaskFiles(FILE_LIST, testFiles, undefined, NOTHING_GONE)).toEqual({
       testFiles: [
         "engine/tests/core/ledger.spec.ts",
@@ -238,6 +245,7 @@ describe("INV-2: every sibling entry point agrees with the owner", () => {
       ],
       implementationFiles: FILE_LIST.filter((file) => !OPERATOR_SUFFIXES.some((suffix) => file.endsWith(suffix))),
       deletedTestFiles: [],
+      testSupportFiles: [],
       createdImplementationFiles: [],
     });
   });
@@ -247,5 +255,110 @@ describe("INV-2: every sibling entry point agrees with the owner", () => {
       expect(isTestFile(file), file).toBe(isTestFileBySuffixes(file, DEFAULT_TEST_FILE_SUFFIXES));
     }
     expect(FILE_LIST.filter(isTestFile)).toEqual(classifyTaskFiles(FILE_LIST, frozenTestFiles("no-manifest-file"), undefined, NOTHING_GONE).testFiles);
+  });
+});
+
+describe("loom#379, ADR-0152: a file under a frozen test support root is a Test Support File", () => {
+  const JAVA_SUFFIXES = ["Test.java", "IT.java"] as const;
+  const JAVA: FrozenTestFiles = Object.freeze({ source: "operator-manifest", suffixes: JAVA_SUFFIXES, supportRoots: [JAVA_TEST_SOURCE_ROOT] as const });
+  const FIXTURES: TestSupportRoot = Object.freeze({ kind: "path-prefix", prefix: "test/fixtures" });
+  const PREFIXED: FrozenTestFiles = Object.freeze({ ...ENGINE_DEFAULT_TEST_FILES, supportRoots: [FIXTURES] as const });
+  const BRAND_STATES = "alert/src/test/java/com/acme/testfixtures/BrandStates.java";
+
+  it("reads the alert-bridge fixtures as Test Support Files, the tests as tests and main sources as implementation", () => {
+    const fileList = [
+      "alert/src/main/java/com/acme/Brand.java",
+      BRAND_STATES,
+      "alert/src/test/java/com/acme/BrandTest.java",
+      "alert/src/test/java/com/acme/BrandIT.java",
+      "src/test/java/LevelRounds.java",
+    ];
+    expect(classifyTaskFiles(fileList, JAVA, undefined, NOTHING_GONE)).toEqual({
+      testFiles: ["alert/src/test/java/com/acme/BrandTest.java", "alert/src/test/java/com/acme/BrandIT.java"],
+      deletedTestFiles: [],
+      testSupportFiles: [BRAND_STATES, "src/test/java/LevelRounds.java"],
+      implementationFiles: ["alert/src/main/java/com/acme/Brand.java"],
+      createdImplementationFiles: [],
+    });
+  });
+
+  it("the Java root reads only Java sources under a test source root: a test resource stays an implementation file", () => {
+    expect(testFileClassOf("svc/src/test/resources/brand.json", JAVA)).toBe("implementation");
+    expect(testFileClassOf("svc/src/test/java", JAVA)).toBe("implementation");
+    expect(testFileClassOf("svc/src/main/java/com/acme/Fixtures.java", JAVA)).toBe("implementation");
+  });
+
+  it("a path-prefix root holds the files beneath its directory, never a sibling that shares its spelling", () => {
+    expect(testFileClassOf("test/fixtures/brand.ts", PREFIXED)).toBe("test-support");
+    expect(testFileClassOf("./test/fixtures/deep/brand.json", PREFIXED)).toBe("test-support");
+    expect(testFileClassOf("test/fixtures-old/brand.ts", PREFIXED)).toBe("implementation");
+    expect(testFileClassOf("test/fixtures", PREFIXED)).toBe("implementation");
+  });
+
+  it("a frozen suffix wins over every root: a test under a support root is still a test", () => {
+    expect(testFileClassOf("test/fixtures/brand.test.ts", PREFIXED)).toBe("test");
+    expect(testFileClassOf("svc/src/test/java/com/acme/BrandTest.java", JAVA)).toBe("test");
+  });
+
+  it("a deleted Test Support File stays one: only a deleted test file leaves for deletedTestFiles", () => {
+    const classification = classifyTaskFiles([BRAND_STATES, "a/src/test/java/OldTest.java"], JAVA, undefined,
+      declaredAsGone({ deleted_files: [BRAND_STATES, "a/src/test/java/OldTest.java"] }));
+    expect(classification.testSupportFiles).toEqual([BRAND_STATES]);
+    expect(classification.deletedTestFiles).toEqual(["a/src/test/java/OldTest.java"]);
+  });
+
+  it("a Test Support File is never a created implementation file, whatever its baseline", () => {
+    expect(classifyTaskFiles([BRAND_STATES], JAVA, [{ artifact: BRAND_STATES, snapshot: { kind: "missing" } }], NOTHING_GONE)
+      .createdImplementationFiles).toEqual([]);
+  });
+
+  const stem = fc.stringMatching(/^[a-z]{1,5}(\/[a-z]{1,5}){0,2}$/);
+  const path = fc.tuple(
+    fc.constantFrom("", "svc/", "test/fixtures/", "test/fixturesx/"),
+    fc.constantFrom("", "src/test/java/", "src/main/java/", "src/test/resources/"),
+    stem,
+    fc.constantFrom(".ts", ".test.ts", ".java", "Test.java", ".json"),
+  ).map(([module, root, name, suffix]) => `${module}${root}${name}${suffix}`);
+  const classifications = fc.constantFrom<FrozenTestFiles>(ENGINE_DEFAULT_TEST_FILES, PREFIXED, JAVA,
+    Object.freeze({ ...JAVA, supportRoots: [JAVA_TEST_SOURCE_ROOT, FIXTURES] as const }));
+
+  it("the split is a partition of file_list: every entry in exactly one class, each class in file_list order", () => {
+    fc.assert(fc.property(fc.uniqueArray(path, { maxLength: 10 }), classifications, (fileList, testFiles) => {
+      const { testFiles: tests, deletedTestFiles, testSupportFiles, implementationFiles } =
+        classifyTaskFiles(fileList, testFiles, undefined, NOTHING_GONE);
+      const classes = [tests, deletedTestFiles, testSupportFiles, implementationFiles];
+      expect(classes.flat().toSorted()).toEqual([...fileList].sort());
+      for (const files of classes) expect(files).toEqual(fileList.filter((file) => files.includes(file)));
+    }), { numRuns: 300 });
+  });
+
+  it("a classification frozen with no support root splits exactly as the two-way suffix rule always did", () => {
+    fc.assert(fc.property(fc.uniqueArray(path, { maxLength: 10 }), classifications, (fileList, testFiles) => {
+      const { supportRoots: _dropped, ...rootless } = testFiles;
+      const classification = classifyTaskFiles(fileList, rootless, undefined, NOTHING_GONE);
+      expect(classification.testSupportFiles).toEqual([]);
+      expect(classification.implementationFiles).toEqual(fileList.filter((file) => !isTestFileBySuffixes(file, testFiles.suffixes)));
+    }), { numRuns: 300 });
+  });
+
+  it("adding a support root only moves implementation files to Test Support Files: the test files never change", () => {
+    fc.assert(fc.property(fc.uniqueArray(path, { maxLength: 10 }), (fileList) => {
+      const { supportRoots: _dropped, ...rootless } = JAVA;
+      const before = classifyTaskFiles(fileList, rootless, undefined, NOTHING_GONE);
+      const after = classifyTaskFiles(fileList, JAVA, undefined, NOTHING_GONE);
+      expect(after.testFiles).toEqual(before.testFiles);
+      expect([...after.implementationFiles, ...after.testSupportFiles].toSorted()).toEqual([...before.implementationFiles].sort());
+    }), { numRuns: 300 });
+  });
+
+  it("FR-014: an operator file freezes the Java root beside a .java suffix, then its declared roots in declared order", () => {
+    expect(frozenTestFiles({ schemaVersion: 2, testFileSuffixes: JAVA_SUFFIXES, testSupportRoots: ["test/fixtures", "it/support"] }))
+      .toEqual({
+        source: "operator-manifest",
+        suffixes: JAVA_SUFFIXES,
+        supportRoots: [JAVA_TEST_SOURCE_ROOT, FIXTURES, { kind: "path-prefix", prefix: "it/support" }],
+      });
+    expect(frozenTestFiles({ schemaVersion: 2, testSupportRoots: ["test/fixtures"] })).toEqual(PREFIXED);
+    expect(frozenTestFiles({ schemaVersion: 2, testFileSuffixes: [".spec.ts"] })).toEqual({ source: "operator-manifest", suffixes: [".spec.ts"] });
   });
 });

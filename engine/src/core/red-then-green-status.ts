@@ -142,6 +142,8 @@ export const NO_TEST_FILES = "test files: none";
 export const NO_IMPLEMENTATION_FILES = "implementation files: none";
 /** Shown only when the Task declares a test file deleted (ADR-0134). */
 export const DELETED_TEST_FILES_HEADING = "deleted test files (no run must pass them):";
+/** Test Support Files (ADR-0152): neither run nor an implementation write. */
+export const TEST_SUPPORT_FILES_HEADING = "test support files (never run, never an implementation write):";
 
 export const LIVE_PREFIX = "live attempt:";
 export const LIVE_NONE = `${LIVE_PREFIX} none`;
@@ -269,12 +271,13 @@ const headerLine = ({ taskId, wave, status, duty }: KnownTaskView): string =>
 const fileSection = (heading: string, none: readonly string[], files: readonly string[]): readonly string[] =>
   files.length === 0 ? none : [heading, ...files.map((file) => `${INDENT}${file}`)];
 
-/** The files section appears only when the duty is owed; its deleted test files only when there are any. */
+/** The files section appears only when the duty is owed; its deleted test files and Test Support Files only when there are any. */
 const fileLines = (duty: DutyView): readonly string[] =>
   duty.kind === "owed"
     ? [
         ...fileSection(TEST_FILES_HEADING, [NO_TEST_FILES], duty.classification.testFiles),
         ...fileSection(DELETED_TEST_FILES_HEADING, [], duty.classification.deletedTestFiles),
+        ...fileSection(TEST_SUPPORT_FILES_HEADING, [], duty.classification.testSupportFiles),
         ...fileSection(IMPLEMENTATION_FILES_HEADING, [NO_IMPLEMENTATION_FILES], duty.classification.implementationFiles),
       ]
     : [];
