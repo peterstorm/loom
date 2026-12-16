@@ -95,28 +95,59 @@ function isPlausibleSpecifier(specifier: string | undefined): specifier is strin
 }
 
 /**
- * Extracts import specifiers from TypeScript/JavaScript/Java source.
+ * The import syntax a source file is written in. A Java file imports only with
+ * `import pkg.Name;`; reading it with the script grammar as well took a string
+ * literal such as `"read export from '%s'"` for a TS `from '…'` import and
+ * reported `%s` as a cross-boundary import.
+ *
+ * The rule reads the script extensions and `.java` (its registration in
+ * `programmatic/index.ts`), so those are the two grammars. A language whose
+ * imports end without `;` (Kotlin, Scala) needs its own reader before the
+ * rule reads its files.
+ */
+export type ImportGrammar = "java" | "script";
+
+/** The grammar of a file the rule reads: `.java` is Java, every script extension is script. */
+export function importGrammarOf(filePath: string): ImportGrammar {
+  return filePath.endsWith(".java") ? "java" : "script";
+}
+
+// TS/JS: import/require with quoted specifier
+// The keyword must start a token. Without the leading guard, the bare word
+// `from` INSIDE a string literal matches — a union like
+// `"renamed-from" | "renamed-to"` yielded the phantom specifier `" | "` and
+// reported it as a cross-boundary import. A real `from`/`import`/`require`
+// is always at the start of a line or preceded by one of the characters in
+// the guard class `[\s})*;,=]` — whitespace, `}`, `)`, `*`, `;`, `,`, `=`
+// (as in `} from`, `* as ns from`, `= require(`).
+const SCRIPT_IMPORT_RE = /(?:^|[\s})*;,=])(?:from|import|require)\s*\(?["']([^"']+)["']\)?/;
+// Java: import com.example.Foo; or import static com.example.Foo.bar; or import java.util.*;
+const JAVA_IMPORT_RE = /^\s*import\s+(?:static\s+)?([\w.*]+)\s*;/;
+
+/** The specifier one line imports in each grammar, or undefined. A Record, so a new grammar is a compile error until it has a reader. */
+const IMPORT_ON_LINE: Readonly<Record<ImportGrammar, (line: string) => string | undefined>> = Object.freeze({
+  java: (line) => JAVA_IMPORT_RE.exec(line)?.[1],
+  script: (line) => {
+    const specifier = SCRIPT_IMPORT_RE.exec(line)?.[1];
+    return isPlausibleSpecifier(specifier) ? specifier : undefined;
+  },
+});
+
+/**
+ * Extracts import specifiers from source written in `grammar`.
  * Handles:
- *   - TS/JS: import ... from "specifier", import "specifier", require("specifier")
- *   - Java: import com.example.package.Class;
+ *   - script (TS/JS): import ... from "specifier", import "specifier", require("specifier")
+ *   - java: import com.example.package.Class;
+ *
+ * Callers holding a file path use `importsOfFile`, which picks the grammar.
  */
 export function extractImports(
-  content: string
+  content: string,
+  grammar: ImportGrammar,
 ): readonly { line: number; specifier: string; text: string }[] {
   const lines = content.split("\n");
   const imports: { line: number; specifier: string; text: string }[] = [];
-
-  // TS/JS: import/require with quoted specifier
-  // The keyword must start a token. Without the leading guard, the bare word
-  // `from` INSIDE a string literal matches — a union like
-  // `"renamed-from" | "renamed-to"` yielded the phantom specifier `" | "` and
-  // reported it as a cross-boundary import. A real `from`/`import`/`require`
-  // is always at the start of a line or preceded by one of the characters in
-  // the guard class `[\s})*;,=]` — whitespace, `}`, `)`, `*`, `;`, `,`, `=`
-  // (as in `} from`, `* as ns from`, `= require(`).
-  const tsImportRe = /(?:^|[\s})*;,=])(?:from|import|require)\s*\(?["']([^"']+)["']\)?/;
-  // Java: import com.example.Foo; or import static com.example.Foo.bar; or import java.util.*;
-  const javaImportRe = /^\s*import\s+(?:static\s+)?([\w.*]+)\s*;/;
+  const importOn = IMPORT_ON_LINE[grammar];
 
   let inBlockComment = false;
 
@@ -134,19 +165,21 @@ export function extractImports(
     }
     if (trimmed.startsWith("//")) continue;
 
-    const tsMatch = tsImportRe.exec(line);
-    if (tsMatch && isPlausibleSpecifier(tsMatch[1])) {
-      imports.push({ line: i + 1, specifier: tsMatch[1], text: line });
-      continue;
-    }
-
-    const javaMatch = javaImportRe.exec(line);
-    if (javaMatch) {
-      imports.push({ line: i + 1, specifier: javaMatch[1], text: line });
+    const specifier = importOn(line);
+    if (specifier !== undefined) {
+      imports.push({ line: i + 1, specifier, text: line });
     }
   }
 
   return imports;
+}
+
+/** The imports of the file at `filePath`, read in the grammar its extension names. */
+export function importsOfFile(
+  filePath: string,
+  content: string,
+): readonly { line: number; specifier: string; text: string }[] {
+  return extractImports(content, importGrammarOf(filePath));
 }
 
 /**
@@ -327,7 +360,7 @@ export function handler(
   }
   const violations: Violation[] = [];
 
-  for (const imp of extractImports(content)) {
+  for (const imp of importsOfFile(filePath, content)) {
     const resolved = resolveImportPath(relativeFile, imp.specifier);
     const violation = checkBoundaryViolation(relativeFile, resolved, boundaries);
 
