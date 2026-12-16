@@ -27,6 +27,8 @@ type Step =
   | { kind: "skill"; name: string }
   | { kind: "write"; path: string }
   | { kind: "text"; text: string }
+  // The marker stated in a shell call: Claude's Bash `description`; Pi's bash has no such field.
+  | { kind: "statement"; text: string; failed?: true }
   | { kind: "slash"; name: string }
   | { kind: "compact" };
 
@@ -53,6 +55,7 @@ const claudeJsonl = (steps: Step[]): string =>
       case "skill": return [msg([{ type: "tool_use", id, name: "Skill", input: { skill: s.name } }]), res()];
       case "write": return [msg([{ type: "tool_use", id, name: "Write", input: { file_path: s.path } }]), res()];
       case "text": return [msg([{ type: "text", text: s.text }])];
+      case "statement": return [msg([{ type: "tool_use", id, name: "Bash", input: { command: "true", description: s.text } }]), res(s.failed)];
       case "slash": return [JSON.stringify({ type: "user", message: { content: `<command-name>/${s.name}</command-name>` } })];
       case "compact": return [JSON.stringify({ type: "system", subtype: "compact_boundary" })];
     }
@@ -74,6 +77,7 @@ const piEntries = (steps: Step[]): SessionEntry[] => {
       case "skill": return [{ type: "message", id: `u${i}`, message: { role: "user", content: `<skill name="${s.name.split(":").pop()}" location="/x/SKILL.md">…</skill>` } }];
       case "write": return [asst([{ type: "toolCall", id, name: "write", arguments: { path: s.path } }]), res()];
       case "text": return [asst([{ type: "text", text: s.text }])];
+      case "statement": return [asst([{ type: "toolCall", id, name: "bash", arguments: { command: "true" } }]), res(s.failed)];
       case "slash": return [{ type: "message", id: `u${i}`, message: { role: "user", content: `<skill name="${s.name.split(":").pop()}" location="/x/SKILL.md">…</skill>` } }];
       case "compact": return [];
     }
@@ -96,6 +100,7 @@ const scenarios: ReadonlyArray<readonly [string, Step[], GateDecision["kind"]]> 
   ["skill via slash command", [{ kind: "slash", name: "loom:deepen" }, ...without(FULL, (s) => s.kind === "skill" && s.name === "loom:deepen")], "allow"],
   ["missing marker", without(FULL, (s) => s === MARKER), "missing-marker"],
   ["marker names no rule", [...without(FULL, (s) => s === MARKER), { kind: "text", text: "LOOM: applying good vibes" }], "missing-marker"],
+  ["statement on a failed shell call", [...without(FULL, (s) => s === MARKER), { kind: "statement", text: "LOOM: applying architecture.md — x", failed: true }], "missing-marker"],
   ["evidence before compaction is discarded", [...FULL, { kind: "compact" }], "missing-context"],
   ["evidence re-established after compaction", [...FULL, { kind: "compact" }, ...FULL], "allow"],
 ];
@@ -106,5 +111,14 @@ describe("rules gate — Claude Code and Pi adapters agree", () => {
     const pi = piDecision(steps);
     expect(claude.kind).toBe(expected);
     expect(pi).toEqual(claude);
+  });
+
+  // The one deliberate divergence: Claude Code can reword pre-tool-call text into
+  // thinking, so its adapter maps Bash's `description` as a statement. Pi stores
+  // text as sent and its bash tool has no statement field, so nothing to map.
+  it("a completed shell statement counts in Claude Code only", () => {
+    const steps: Step[] = [...without(FULL, (s) => s === MARKER), { kind: "statement", text: "LOOM: applying architecture.md — x" }];
+    expect(claudeDecision(steps).kind).toBe("allow");
+    expect(piDecision(steps).kind).toBe("missing-marker");
   });
 });

@@ -17,7 +17,10 @@
  *     written by this session earlier (search before writing).
  *  4. ADHERENCE STATED — an assistant text `LOOM: applying <rule|skill> — <how>`
  *     naming a required rule or skill. The gate proves the marker exists; the
- *     substance is part of the work and is judged in review.
+ *     substance is part of the work and is judged in review. A harness may also
+ *     map a statement field of a tool call (`call-statement`); that counts only
+ *     once its call completed, and never from the gated call's own message —
+ *     the gated call cannot state its own adherence.
  *
  * Evidence is whatever survives the LAST compaction boundary — after compaction
  * the rules are out of the model's context, so they must be read and stated again.
@@ -71,6 +74,8 @@ export type TranscriptEvent =
   | Readonly<{ kind: "other-call"; callId: string; messageId: string }>
   | Readonly<{ kind: "result"; callId: string; ok: boolean }>
   | Readonly<{ kind: "text"; messageId: string; text: string }>
+  /** The model's own statement carried in a tool call's input (an adapter-allowlisted field). */
+  | Readonly<{ kind: "call-statement"; callId: string; messageId: string; text: string }>
   | Readonly<{ kind: "skill-command"; name: string }>;
 
 // ---------------------------------------------------------------------------
@@ -148,7 +153,9 @@ export function collectEvidence(
         e.kind === "skill-command" ? [e.name] : e.kind === "skill" && counts(e) ? [e.name] : [],
       ),
     ),
-    adherenceStated: events.some((e) => e.kind === "text" && statesAdherence(e.text)),
+    adherenceStated: events.some((e) =>
+      (e.kind === "text" || (e.kind === "call-statement" && counts(e))) && statesAdherence(e.text),
+    ),
   };
 }
 
@@ -222,9 +229,9 @@ export type GateQuery = Readonly<{
 }>;
 
 /** The assistant message that carries tool call `callId`, if it is in the transcript yet. */
-type ToolCallEvent = Exclude<TranscriptEvent, { kind: "result" | "text" | "skill-command" }>;
+type ToolCallEvent = Exclude<TranscriptEvent, { kind: "result" | "text" | "call-statement" | "skill-command" }>;
 const isToolCall = (e: TranscriptEvent): e is ToolCallEvent =>
-  e.kind !== "result" && e.kind !== "text" && e.kind !== "skill-command";
+  e.kind !== "result" && e.kind !== "text" && e.kind !== "call-statement" && e.kind !== "skill-command";
 
 const messageIdOfCall = (events: readonly TranscriptEvent[], callId: string | undefined): string | undefined =>
   events.filter(isToolCall).find((e) => e.callId === callId)?.messageId;
@@ -246,7 +253,16 @@ export function decideRulesGate(query: GateQuery, ports: GatePorts): GateDecisio
 const requirementLine = (r: Requirement, index: number): string =>
   `  ${index + 1}. ${r.paths[0] ?? `skill:${r.skillName ?? "?"}`}   (${r.why})`;
 
-export function renderGateBlock(decision: Exclude<GateDecision, { kind: "allow" }>, action: string): string {
+/**
+ * `statementHint`: a harness that maps `call-statement`s names where the model
+ * can state the marker instead (Claude Code: a Bash `description`). A harness
+ * without one passes nothing, so its models are never sent to a route it ignores.
+ */
+export function renderGateBlock(
+  decision: Exclude<GateDecision, { kind: "allow" }>,
+  action: string,
+  statementHint?: string,
+): string {
   return decision.kind === "missing-context"
     ? `BLOCKED by loom-rules-gate: you are about to ${action}, but the required Loom rules/skills are not in your current context.\n` +
         `Load each of these (rules with the Read tool, skills with the Skill tool), THEN retry the same operation:\n` +
@@ -260,7 +276,6 @@ export function renderGateBlock(decision: Exclude<GateDecision, { kind: "allow" 
         `State in a short text line which rule/skill applies to this change and the specific principle it honors, e.g.:\n` +
         `  LOOM: applying architecture.md — FC/IS: extraction stays pure, Either at the boundary\n` +
         `(must name at least one of: architecture, typescript-patterns, java-patterns, rust-patterns, ` +
-        `property-testing, deepen, distill — then retry). Once per context window is enough. ` +
-        `If a stated line does not register (a harness can store text before a tool call in another form), ` +
-        `put the marker in a tool call's \`description\` instead.`;
+        `property-testing, deepen, distill — then retry). Once per context window is enough.` +
+        (statementHint === undefined ? "" : `\n${statementHint}`);
 }

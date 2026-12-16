@@ -22,7 +22,7 @@ import type { HookHandler, HookResult, PreToolUseInput } from "../../types";
 import { blockResult, passthroughResult } from "../../types";
 import { firstBashCodeMutationTarget } from "../../core/bash-code-mutation";
 import { decideRulesGate, renderGateBlock, type GatePorts } from "../../core/rules-gate";
-import { parseTranscriptEvents } from "./claude-transcript-events";
+import { CLAUDE_STATEMENT_HINT, parseTranscriptEvents } from "./claude-transcript-events";
 import { LOOM_PACKAGE_ROOT } from "../../utils/loom-package-root";
 
 const gateDisabled = (): boolean => process.env["LOOM_GATE"] === "off" || process.env["LOOM_GATE"] === "0";
@@ -114,7 +114,9 @@ const decide = (input: PreToolUseInput, call: GatedCall): HookResult => {
     },
     filesystemPorts(input.cwd ?? process.cwd()),
   );
-  return decision.kind === "allow" ? passthroughResult() : blockResult(renderGateBlock(decision, call.action));
+  return decision.kind === "allow"
+    ? passthroughResult()
+    : blockResult(renderGateBlock(decision, call.action, CLAUDE_STATEMENT_HINT));
 };
 
 const handler: HookHandler = async (stdin) => {

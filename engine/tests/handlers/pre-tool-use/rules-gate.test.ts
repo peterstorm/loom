@@ -73,6 +73,13 @@ describe("rules-gate handler", () => {
     expect(r.kind === "block" && r.message).toContain("architecture.md");
   });
 
+  it("points a missing marker at Claude Code's Bash-description route", async () => {
+    writeFileSync(transcript, fullTranscript().split("\n").filter((l) => !l.includes("LOOM: applying")).join("\n"));
+    const r = await handler(payload(), []);
+    expect(r.kind).toBe("block");
+    expect(r.kind === "block" && r.message).toContain("`description` of a Bash call");
+  });
+
   it("passes non-code targets and non-mutating tools without reading the transcript", async () => {
     writeFileSync(transcript, "");
     expect((await handler(payload({ tool_input: { file_path: join(dir, "notes.md") } }), [])).kind).toBe("passthrough");

@@ -75,6 +75,10 @@ const skillCommands = (content: unknown): readonly TranscriptEvent[] => {
   return [...text.matchAll(SKILL_BLOCK_RE)].map((m): TranscriptEvent => ({ kind: "skill-command", name: stripNamespace(m[1] ?? "") }));
 };
 
+// No `call-statement`s: Pi stores assistant text as sent, so a stated marker
+// always registers, and its bash tool has no statement field (command, timeout).
+// Its block message therefore carries no statement hint.
+
 const messageEvents = (message: Record<string, unknown>, messageId: string): readonly TranscriptEvent[] => {
   if (message["role"] === "toolResult") {
     return [{ kind: "result", callId: asString(message["toolCallId"]), ok: message["isError"] !== true }];

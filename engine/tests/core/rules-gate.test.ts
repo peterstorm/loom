@@ -118,13 +118,42 @@ describe("decideRulesGate", () => {
     expect(decide([...lines, text("pending", "LOOM: applying distill — one move at a time"), toolUse("pending", "edit-1", "Edit", { file_path: TARGET })])).toEqual({ kind: "allow" });
   });
 
-  it("accepts the marker stated in a tool call's description", () => {
-    const lines = fullContext().filter((l) => l !== MARKER);
-    const stated = [
-      toolUse("d", "b1", "Bash", { command: "true", description: "LOOM: applying architecture.md — FC/IS: pure core" }),
-      result("b1"),
-    ];
-    expect(decide([...lines, ...stated])).toEqual({ kind: "allow" });
+  describe("marker stated in a Bash description (call-statement)", () => {
+    const STATED = "LOOM: applying architecture.md — FC/IS: pure core";
+    const noMarker = (): string[] => fullContext().filter((l) => l !== MARKER);
+    const bash = (m: string, id: string, description: string, command = "true"): string =>
+      toolUse(m, id, "Bash", { command, description });
+
+    it("counts once the Bash call completed", () => {
+      expect(decide([...noMarker(), bash("d", "b1", STATED), result("b1")])).toEqual({ kind: "allow" });
+    });
+
+    it("does not count a Bash call that errored or was denied", () => {
+      expect(decide([...noMarker(), bash("d", "b1", STATED), result("b1", true)])).toEqual({ kind: "missing-marker" });
+    });
+
+    it("does not count a Bash call with no result yet", () => {
+      expect(decide([...noMarker(), bash("d", "b1", STATED)])).toEqual({ kind: "missing-marker" });
+    });
+
+    it("lets no gated Bash write state its own adherence", () => {
+      const gated = bash("pending", "edit-1", STATED, `cat > ${TARGET}`);
+      expect(decide([...noMarker(), gated])).toEqual({ kind: "missing-marker" });
+    });
+
+    it("does not count a statement issued in the gated call's own message", () => {
+      const sameMessage = [bash("pending", "b1", STATED), result("b1"), toolUse("pending", "edit-1", "Edit", { file_path: TARGET })];
+      expect(decide([...noMarker(), ...sameMessage])).toEqual({ kind: "missing-marker" });
+    });
+
+    it("ignores a description field outside the allowlist (data, not a statement)", () => {
+      const task = [toolUse("t", "t1", "TaskCreate", { subject: "x", description: STATED }), result("t1")];
+      expect(decide([...noMarker(), ...task])).toEqual({ kind: "missing-marker" });
+    });
+
+    it("still requires the statement to name a rule or skill", () => {
+      expect(decide([...noMarker(), bash("d", "b1", "LOOM: applying good vibes"), result("b1")])).toEqual({ kind: "missing-marker" });
+    });
   });
 
   it("does not take a paraphrased thinking block for the marker", () => {
@@ -182,5 +211,9 @@ describe("renderGateBlock", () => {
   });
   it("shows the marker example for a missing marker", () => {
     expect(renderGateBlock({ kind: "missing-marker" }, "edit x")).toContain("LOOM: applying");
+  });
+  it("adds a harness's statement hint only when one is supplied", () => {
+    expect(renderGateBlock({ kind: "missing-marker" }, "edit x")).not.toContain("description");
+    expect(renderGateBlock({ kind: "missing-marker" }, "edit x", "use a Bash description")).toContain("use a Bash description");
   });
 });

@@ -736,7 +736,7 @@ The gate blocks a code mutation until the Loom rules and skills are in the main 
 2. The `deepen` and `distill` skills were loaded with the `Skill` tool (or the user ran their slash command).
 3. An existing target file was fully read, or written earlier in the session.
 4. An assistant text line `LOOM: applying <rule|skill> — <how>` names a required rule or skill.
-   Claude Code also takes the line from a tool call's `description` (e.g. a Bash call's): its "updates" thinking display can store the text before a tool call as a reworded `thinking` block, which the gate does not read and which loses the literal marker, while tool inputs are stored as sent.
+   Claude Code also takes the line from the `description` of a Bash call that completed successfully, outside the gated call's own message (an allowlist: a task's or issue's `description` is data and never counts). Its "updates" thinking display can store the text before a tool call as a reworded `thinking` block, which the gate does not read and which loses the literal marker, while tool inputs are stored as sent. Pi needs no such route: it stores text as sent, and its bash tool has no statement field.
 
 Evidence is read from the session transcript (`transcript_path`) and resets at the last compaction boundary, so after `/compact` the rules must be read and stated again. Non-code targets (`.md`, `.json`, …) are not gated. Bash is gated only through a path heuristic (redirects, `tee`, `cp`, `mv`, `sed -i`, `patch`, `rsync`, `install` onto a code file); an interpreter opening a file for write is not recognized.
 

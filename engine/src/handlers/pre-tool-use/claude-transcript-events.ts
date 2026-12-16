@@ -19,9 +19,23 @@ const positiveInt = (value: unknown, fallback: number): number =>
 
 const COMMAND_NAME_RE = /<command-name>\/?([^<\s]+)<\/command-name>/;
 
-const toolUseEvent = (block: Record<string, unknown>, messageId: string): TranscriptEvent => {
+/**
+ * Tool input fields that carry the model's own statement — an allowlist, so a
+ * field holding data (a task's or issue's `description`) never counts. Claude
+ * Code's "updates" thinking display can store the text before a tool call as a
+ * paraphrased `thinking` block, losing a literal `LOOM: applying …`; tool
+ * inputs are stored exactly as sent. Bash's `description` is the model's
+ * one-line account of what it is doing.
+ */
+const STATEMENT_FIELDS: Readonly<Record<string, string>> = { Bash: "description" };
+
+/** The block message's pointer to the statement route this adapter maps. */
+export const CLAUDE_STATEMENT_HINT =
+  "If a stated line does not register (Claude Code can store text before a tool call as reworded thinking), " +
+  "state it as the `description` of a Bash call that runs and succeeds before the retry.";
+
+const toolUseEvent = (block: Record<string, unknown>, input: Record<string, unknown>, messageId: string): TranscriptEvent => {
   const callId = asString(block["id"]);
-  const input = isRecord(block["input"]) ? block["input"] : {};
   const path = asString(input["file_path"]);
   switch (block["name"]) {
     case "Read":
@@ -43,17 +57,15 @@ const toolUseEvent = (block: Record<string, unknown>, messageId: string): Transc
   }
 };
 
-/**
- * A tool call's `description` (Bash, Agent, …) as stated text. Claude Code's
- * "updates" thinking display can store the assistant text that precedes a tool
- * call as a paraphrased `thinking` block, which loses a literal
- * `LOOM: applying …` marker; tool inputs are stored exactly as sent, so a
- * marker stated there survives.
- */
-const descriptionEvents = (block: Record<string, unknown>, messageId: string): readonly TranscriptEvent[] => {
+const statementEvents = (block: Record<string, unknown>, input: Record<string, unknown>, messageId: string): readonly TranscriptEvent[] => {
+  const field = STATEMENT_FIELDS[asString(block["name"])];
+  const text = field === undefined ? "" : asString(input[field]);
+  return text === "" ? [] : [{ kind: "call-statement", callId: asString(block["id"]), messageId, text }];
+};
+
+const toolUseEvents = (block: Record<string, unknown>, messageId: string): readonly TranscriptEvent[] => {
   const input = isRecord(block["input"]) ? block["input"] : {};
-  const description = asString(input["description"]);
-  return description === "" ? [] : [{ kind: "text", messageId, text: description }];
+  return [toolUseEvent(block, input, messageId), ...statementEvents(block, input, messageId)];
 };
 
 const assistantEvents = (entry: Record<string, unknown>): readonly TranscriptEvent[] => {
@@ -62,7 +74,7 @@ const assistantEvents = (entry: Record<string, unknown>): readonly TranscriptEve
   const messageId = asString(message["id"]) || asString(entry["uuid"]);
   return content.filter(isRecord).flatMap((block): readonly TranscriptEvent[] =>
     block["type"] === "tool_use"
-      ? [toolUseEvent(block, messageId), ...descriptionEvents(block, messageId)]
+      ? toolUseEvents(block, messageId)
       : block["type"] === "text" && typeof block["text"] === "string"
         ? [{ kind: "text", messageId, text: block["text"] }]
         : [],
