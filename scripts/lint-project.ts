@@ -87,7 +87,7 @@ const { coverageGapLine, coverageGaps, lintCoverage, lintFiles }: typeof LinterI
   await import(join(LOOM_ROOT, "engine/src/linter/index.ts"));
 const { inferStarterConfig, parseStoredConfig, TYPESCRIPT_LAYERS }: typeof StarterConfig =
   await import(join(LOOM_ROOT, "engine/src/linter/starter-config.ts"));
-const { extractImports, importGrammarOf }: typeof BoundaryRule =
+const { importsOfFile }: typeof BoundaryRule =
   await import(join(LOOM_ROOT, "engine/src/linter/programmatic/no-cross-boundary-imports.ts"));
 const { CLAUDE_PROJECT_RULES_DIR, PI_PROJECT_RULES_DIR, PROJECT_RULES_LAYOUTS, projectRulesLayout }: typeof LinterConfig =
   await import(join(LOOM_ROOT, "engine/src/linter/programmatic/config.ts"));
@@ -248,7 +248,7 @@ function projectLayout(config: LinterConfig.ProgrammaticConfig | null): StarterC
       java: ["pom.xml", "build.gradle", "build.gradle.kts"].some((name) => existsSync(join(PROJECT_ROOT, name))),
     },
     importsOf: new Map(files.filter(inLayer).map((file) =>
-      [file, extractImports(readFileSync(join(PROJECT_ROOT, file), "utf-8"), importGrammarOf(file)).map(({ specifier }) => specifier)])),
+      [file, importsOfFile(file, readFileSync(join(PROJECT_ROOT, file), "utf-8")).map(({ specifier }) => specifier)])),
     hasPlans: existsSync(join(PROJECT_ROOT, ".claude", "plans")),
   };
 }

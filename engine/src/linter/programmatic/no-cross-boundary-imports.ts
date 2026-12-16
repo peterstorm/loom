@@ -95,17 +95,21 @@ function isPlausibleSpecifier(specifier: string | undefined): specifier is strin
 }
 
 /**
- * The import syntax a source file is written in. A JVM file imports only with
+ * The import syntax a source file is written in. A Java file imports only with
  * `import pkg.Name;`; reading it with the script grammar as well took a string
  * literal such as `"read export from '%s'"` for a TS `from '…'` import and
  * reported `%s` as a cross-boundary import.
+ *
+ * The rule reads the script extensions and `.java` (its registration in
+ * `programmatic/index.ts`), so those are the two grammars. A language whose
+ * imports end without `;` (Kotlin, Scala) needs its own reader before the
+ * rule reads its files.
  */
-export type ImportGrammar = "jvm" | "script";
+export type ImportGrammar = "java" | "script";
 
-const JVM_EXTENSIONS: readonly string[] = Object.freeze([".java", ".kt", ".scala"]);
-
+/** The grammar of a file the rule reads: `.java` is Java, every script extension is script. */
 export function importGrammarOf(filePath: string): ImportGrammar {
-  return JVM_EXTENSIONS.some((extension) => filePath.endsWith(extension)) ? "jvm" : "script";
+  return filePath.endsWith(".java") ? "java" : "script";
 }
 
 // TS/JS: import/require with quoted specifier
@@ -118,12 +122,12 @@ export function importGrammarOf(filePath: string): ImportGrammar {
 // (as in `} from`, `* as ns from`, `= require(`).
 const SCRIPT_IMPORT_RE = /(?:^|[\s})*;,=])(?:from|import|require)\s*\(?["']([^"']+)["']\)?/;
 // Java: import com.example.Foo; or import static com.example.Foo.bar; or import java.util.*;
-const JVM_IMPORT_RE = /^\s*import\s+(?:static\s+)?([\w.*]+)\s*;/;
+const JAVA_IMPORT_RE = /^\s*import\s+(?:static\s+)?([\w.*]+)\s*;/;
 
 /** The specifier one line imports in each grammar, or undefined. A Record, so a new grammar is a compile error until it has a reader. */
 const IMPORT_ON_LINE: Readonly<Record<ImportGrammar, (line: string) => string | undefined>> = Object.freeze({
-  jvm: (line: string) => JVM_IMPORT_RE.exec(line)?.[1],
-  script: (line: string) => {
+  java: (line) => JAVA_IMPORT_RE.exec(line)?.[1],
+  script: (line) => {
     const specifier = SCRIPT_IMPORT_RE.exec(line)?.[1];
     return isPlausibleSpecifier(specifier) ? specifier : undefined;
   },
@@ -133,7 +137,9 @@ const IMPORT_ON_LINE: Readonly<Record<ImportGrammar, (line: string) => string | 
  * Extracts import specifiers from source written in `grammar`.
  * Handles:
  *   - script (TS/JS): import ... from "specifier", import "specifier", require("specifier")
- *   - jvm (Java, Kotlin, Scala): import com.example.package.Class;
+ *   - java: import com.example.package.Class;
+ *
+ * Callers holding a file path use `importsOfFile`, which picks the grammar.
  */
 export function extractImports(
   content: string,
@@ -166,6 +172,14 @@ export function extractImports(
   }
 
   return imports;
+}
+
+/** The imports of the file at `filePath`, read in the grammar its extension names. */
+export function importsOfFile(
+  filePath: string,
+  content: string,
+): readonly { line: number; specifier: string; text: string }[] {
+  return extractImports(content, importGrammarOf(filePath));
 }
 
 /**
@@ -346,7 +360,7 @@ export function handler(
   }
   const violations: Violation[] = [];
 
-  for (const imp of extractImports(content, importGrammarOf(filePath))) {
+  for (const imp of importsOfFile(filePath, content)) {
     const resolved = resolveImportPath(relativeFile, imp.specifier);
     const violation = checkBoundaryViolation(relativeFile, resolved, boundaries);
 

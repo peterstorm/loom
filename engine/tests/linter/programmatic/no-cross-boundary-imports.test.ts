@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   extractImports,
   importGrammarOf,
+  importsOfFile,
   resolveImportPath,
   checkBoundaryViolation,
   underPrefix,
@@ -156,9 +157,11 @@ describe("no-cross-boundary-imports", () => {
   });
 
   describe("extractImports", () => {
+    const scriptImports = (content: string) => extractImports(content, "script");
+
     it("extracts ESM import from", () => {
       const content = `import { foo } from "../core/bar";`;
-      const imports = extractImports(content, "script");
+      const imports = scriptImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("../core/bar");
       expect(imports[0].line).toBe(1);
@@ -166,35 +169,35 @@ describe("no-cross-boundary-imports", () => {
 
     it("extracts side-effect import", () => {
       const content = `import "node:path";`;
-      const imports = extractImports(content, "script");
+      const imports = scriptImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("node:path");
     });
 
     it("extracts require", () => {
       const content = `const x = require("fs");`;
-      const imports = extractImports(content, "script");
+      const imports = scriptImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("fs");
     });
 
     it("extracts dynamic import", () => {
       const content = `const mod = await import("./foo");`;
-      const imports = extractImports(content, "script");
+      const imports = scriptImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("./foo");
     });
 
     it("skips comment lines", () => {
       const content = `// import { foo } from "bad";\nimport { bar } from "./ok";`;
-      const imports = extractImports(content, "script");
+      const imports = scriptImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("./ok");
     });
 
     it("handles multi-line imports", () => {
       const content = `import {\n  foo,\n  bar,\n} from "../types";`;
-      const imports = extractImports(content, "script");
+      const imports = scriptImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("../types");
       expect(imports[0].line).toBe(4); // from is on line 4
@@ -202,7 +205,7 @@ describe("no-cross-boundary-imports", () => {
 
     it("returns empty for no imports", () => {
       const content = `const x = 42;\nconst y = x + 1;`;
-      expect(extractImports(content, "script")).toHaveLength(0);
+      expect(scriptImports(content)).toHaveLength(0);
     });
 
     it("ignores the word 'from' inside a string literal", () => {
@@ -210,12 +213,12 @@ describe("no-cross-boundary-imports", () => {
       // yielded the phantom specifier " | " and reported it as a
       // cross-boundary violation.
       const content = `type Change = "renamed-from" | "renamed-to" | "deleted";`;
-      expect(extractImports(content, "script")).toHaveLength(0);
+      expect(scriptImports(content)).toHaveLength(0);
     });
 
     it("ignores 'import' and 'require' inside string literals", () => {
       const content = `const message = "cannot import \\"x\\"";\nconst other = "require(\\"y\\") is banned";`;
-      expect(extractImports(content, "script")).toHaveLength(0);
+      expect(scriptImports(content)).toHaveLength(0);
     });
 
     it("still finds imports in every real form", () => {
@@ -226,7 +229,7 @@ describe("no-cross-boundary-imports", () => {
         `const b = require("./required");`,
       ].join("\n");
 
-      expect(extractImports(content, "script").map((entry) => entry.specifier)).toEqual([
+      expect(scriptImports(content).map((entry) => entry.specifier)).toEqual([
         "./side-effect",
         "./named",
         "./namespace",
@@ -412,9 +415,11 @@ describe("no-cross-boundary-imports", () => {
 
 describe("no-cross-boundary-imports (extended)", () => {
   describe("extractImports — Java", () => {
+    const javaImports = (content: string) => extractImports(content, "java");
+
     it("extracts Java package import", () => {
       const content = `import com.example.domain.User;`;
-      const imports = extractImports(content, "jvm");
+      const imports = javaImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("com.example.domain.User");
       expect(imports[0].line).toBe(1);
@@ -422,14 +427,14 @@ describe("no-cross-boundary-imports (extended)", () => {
 
     it("extracts Java static import", () => {
       const content = `import static org.junit.Assert.assertEquals;`;
-      const imports = extractImports(content, "jvm");
+      const imports = javaImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("org.junit.Assert.assertEquals");
     });
 
     it("extracts Java wildcard import", () => {
       const content = `import java.util.*;`;
-      const imports = extractImports(content, "jvm");
+      const imports = javaImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("java.util.*");
     });
@@ -442,15 +447,21 @@ describe("no-cross-boundary-imports (extended)", () => {
         `log.debug("Added {} roles from '{}' to '{}'", n, client, role);`,
         `import com.example.domain.User;`,
       ].join("\n");
-      expect(extractImports(content, "jvm").map((entry) => entry.specifier)).toEqual(["com.example.domain.User"]);
+      expect(javaImports(content).map((entry) => entry.specifier)).toEqual(["com.example.domain.User"]);
     });
 
-    it("chooses the grammar from the file extension", () => {
-      expect(importGrammarOf("src/main/java/com/example/Foo.java")).toBe("jvm");
-      expect(importGrammarOf("src/Foo.kt")).toBe("jvm");
-      expect(importGrammarOf("src/Foo.scala")).toBe("jvm");
+    it("chooses the grammar from the file extension the rule reads", () => {
+      expect(importGrammarOf("src/main/java/com/example/Foo.java")).toBe("java");
       expect(importGrammarOf("src/foo.ts")).toBe("script");
       expect(importGrammarOf("src/foo.mjs")).toBe("script");
+    });
+
+    it("reads a file's imports in its own grammar", () => {
+      const java = `String m = "read export from '%s'";\nimport com.example.domain.User;`;
+      expect(importsOfFile("src/main/java/com/example/X.java", java).map((entry) => entry.specifier))
+        .toEqual(["com.example.domain.User"]);
+      expect(importsOfFile("src/x.ts", `import { a } from "./named";`).map((entry) => entry.specifier))
+        .toEqual(["./named"]);
     });
 
     it("reports nothing for a Java message string inside a governed module", () => {
@@ -461,7 +472,7 @@ describe("no-cross-boundary-imports (extended)", () => {
 
     it("skips Java imports inside block comments", () => {
       const content = `/*\nimport com.example.bad.Thing;\n*/\nimport com.example.good.Thing;`;
-      const imports = extractImports(content, "jvm");
+      const imports = javaImports(content);
       expect(imports).toHaveLength(1);
       expect(imports[0].specifier).toBe("com.example.good.Thing");
     });
