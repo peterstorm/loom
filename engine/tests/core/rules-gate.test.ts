@@ -118,6 +118,25 @@ describe("decideRulesGate", () => {
     expect(decide([...lines, text("pending", "LOOM: applying distill — one move at a time"), toolUse("pending", "edit-1", "Edit", { file_path: TARGET })])).toEqual({ kind: "allow" });
   });
 
+  it("accepts the marker stated in a tool call's description", () => {
+    const lines = fullContext().filter((l) => l !== MARKER);
+    const stated = [
+      toolUse("d", "b1", "Bash", { command: "true", description: "LOOM: applying architecture.md — FC/IS: pure core" }),
+      result("b1"),
+    ];
+    expect(decide([...lines, ...stated])).toEqual({ kind: "allow" });
+  });
+
+  it("does not take a paraphrased thinking block for the marker", () => {
+    // Claude Code's "updates" display stores pre-tool-call text as reworded thinking.
+    const lines = fullContext().filter((l) => l !== MARKER);
+    const paraphrased = line({
+      type: "assistant",
+      message: { id: "th", content: [{ type: "thinking", thinking: "LOOM: applying architecture.md — pure core" }] },
+    });
+    expect(decide([...lines, paraphrased])).toEqual({ kind: "missing-marker" });
+  });
+
   it("discards all evidence before the last compaction boundary", () => {
     const d = decide([...fullContext(), boundary()]);
     expect(d.kind).toBe("missing-context");

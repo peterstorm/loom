@@ -43,13 +43,26 @@ const toolUseEvent = (block: Record<string, unknown>, messageId: string): Transc
   }
 };
 
+/**
+ * A tool call's `description` (Bash, Agent, …) as stated text. Claude Code's
+ * "updates" thinking display can store the assistant text that precedes a tool
+ * call as a paraphrased `thinking` block, which loses a literal
+ * `LOOM: applying …` marker; tool inputs are stored exactly as sent, so a
+ * marker stated there survives.
+ */
+const descriptionEvents = (block: Record<string, unknown>, messageId: string): readonly TranscriptEvent[] => {
+  const input = isRecord(block["input"]) ? block["input"] : {};
+  const description = asString(input["description"]);
+  return description === "" ? [] : [{ kind: "text", messageId, text: description }];
+};
+
 const assistantEvents = (entry: Record<string, unknown>): readonly TranscriptEvent[] => {
   const message = isRecord(entry["message"]) ? entry["message"] : {};
   const content = Array.isArray(message["content"]) ? message["content"] : [];
   const messageId = asString(message["id"]) || asString(entry["uuid"]);
   return content.filter(isRecord).flatMap((block): readonly TranscriptEvent[] =>
     block["type"] === "tool_use"
-      ? [toolUseEvent(block, messageId)]
+      ? [toolUseEvent(block, messageId), ...descriptionEvents(block, messageId)]
       : block["type"] === "text" && typeof block["text"] === "string"
         ? [{ kind: "text", messageId, text: block["text"] }]
         : [],

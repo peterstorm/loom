@@ -260,5 +260,7 @@ export function renderGateBlock(decision: Exclude<GateDecision, { kind: "allow" 
         `State in a short text line which rule/skill applies to this change and the specific principle it honors, e.g.:\n` +
         `  LOOM: applying architecture.md — FC/IS: extraction stays pure, Either at the boundary\n` +
         `(must name at least one of: architecture, typescript-patterns, java-patterns, rust-patterns, ` +
-        `property-testing, deepen, distill — then retry). Once per context window is enough.`;
+        `property-testing, deepen, distill — then retry). Once per context window is enough. ` +
+        `If a stated line does not register (a harness can store text before a tool call in another form), ` +
+        `put the marker in a tool call's \`description\` instead.`;
 }
