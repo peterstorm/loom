@@ -233,14 +233,28 @@ describe("judgeGreenBaseline: an engine-run green is bound to the code before th
       .toEqual({ kind: "shown", green: { index: 0, command: commandAt(0) }, implementationWrite: IMPL });
   });
 
-  it("refuses a green over bytes the attempt already rewrote, as an untrusted-only gap", () => {
+  it("refuses a green over bytes the attempt already rewrote: the rewrite is the first implementation write (loom#397)", () => {
+    expect(readGreenBaseline([engineGreen(REWRITTEN, 0), writeImpl], FILES, ROOT, POLICY))
+      .toEqual({ kind: "order-broken", implementationWrite: IMPL, untrustedRunSeen: false });
     expect(judgeGreenBaseline([engineGreen(REWRITTEN, 0), writeImpl], FILES, ROOT, false, POLICY))
-      .toEqual({ kind: "unproven", gap: { kind: "green-missing", untrustedOnly: true } });
+      .toEqual({ kind: "unproven", gap: { kind: "green-missing", untrustedOnly: false } });
   });
 
-  it("takes the first bound green when an unbound one came first", () => {
+  it("a green over restored bytes after a rewrite still follows the first implementation write", () => {
     expect(judgeGreenBaseline([engineGreen(REWRITTEN, 0), engineGreen(BOUND, 1), writeImpl], FILES, ROOT, false, POLICY))
-      .toEqual({ kind: "shown", green: { index: 1, command: commandAt(1) }, implementationWrite: IMPL });
+      .toEqual({ kind: "unproven", gap: { kind: "green-missing", untrustedOnly: false } });
+  });
+
+  it("loom#397: a refactor made outside Edit/Write is witnessed by the next run's bytes", () => {
+    expect(judgeGreenBaseline([engineGreen(BOUND, 0), engineGreen(REWRITTEN, 1)], FILES, ROOT, false, POLICY))
+      .toEqual({ kind: "shown", green: { index: 0, command: commandAt(0) }, implementationWrite: IMPL });
+  });
+
+  it("a green over unobserved bytes is untrusted before the write and witnesses no write", () => {
+    const UNOBSERVED: TestRunOrigin = { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST, scope: parseRunScope({ kind: "unobserved", reason: "old receipt" }) };
+    expect(readGreenBaseline([engineGreen(UNOBSERVED, 0)], FILES, ROOT, POLICY)).toEqual({ kind: "green-owed", untrustedRunSeen: true });
+    expect(judgeGreenBaseline([engineGreen(BOUND, 0), engineGreen(UNOBSERVED, 1)], FILES, ROOT, false, POLICY))
+      .toEqual({ kind: "unproven", gap: { kind: "implementation-write-missing" } });
   });
 
   it("does not count an agent-command green under the engine-run policy", () => {
