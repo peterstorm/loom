@@ -2,9 +2,11 @@
  * Canonical TypeScript and Java skeleton bytes (AD-8, AD-7; FR-006..FR-010).
  *
  * The bytes are a pure function of the input — target, frozen surface,
- * contract, resolved exports and (TypeScript) import style — so the same
- * input always yields the same bytes (FR-009), and regenerating from an
- * untouched skeleton's inputs reproduces it (FR-010). No formatter ever runs.
+ * contract, resolved exports and (TypeScript) import style and formatter
+ * layout — so the same input always yields the same bytes (FR-009), and
+ * regenerating from an untouched skeleton's inputs reproduces it (FR-010).
+ * No formatter ever runs: a `formatted` layout is printed here, as the
+ * project's Biome or Prettier would print it (ADR-0153).
  *
  * Common to both languages: LF line endings, one trailing newline, no
  * timestamps; one header comment naming the types file and the contract;
@@ -19,7 +21,10 @@
  *   `export const name: Alias = () => { throw … }`. Every string literal (the
  *   specifier and each throw's message) is written with the quote character
  *   of the acceptance tests' import of the types file, double when none
- *   imports it, escaped so it reads back as the same value (ADR-0138). A zero-parameter throwing
+ *   imports it, escaped so it reads back as the same value (ADR-0138). Under
+ *   a `formatted` layout the configured quote replaces it, and the import,
+ *   each declaration and each throw are broken where they exceed the line
+ *   width (ADR-0153); the `unformatted` layout keeps these bytes exactly. A zero-parameter throwing
  *   arrow is assignable to every function type and overload set, a generic
  *   call signature or an assertion included. Stage two refuses an alias with
  *   type parameters of its own, which a bare annotation cannot name, and one
@@ -41,7 +46,16 @@
 import { match } from "ts-pattern";
 import { sha256Hex } from "../digest";
 import { directoryOf } from "../owner-verification/repo-path";
-import type { GenerateSkeletonFn, JavaSkeletonInput, SpecifierStyle, StringQuote, TsImportStyle, TsSkeletonInput } from "./types";
+import type {
+  GenerateSkeletonFn,
+  JavaSkeletonInput,
+  SkeletonLayout,
+  SpecifierStyle,
+  StringQuote,
+  TrailingCommas,
+  TsImportStyle,
+  TsSkeletonInput,
+} from "./types";
 
 const header = (typesPath: string, contract: string): string =>
   `// Skeleton written by Loom from ${typesPath} (${contract}). Make these signatures work; keep each name and its type.`;
@@ -110,19 +124,101 @@ function relativeSpecifier(fromFile: string, toPath: string): string {
   return `${up === 0 ? "./" : "../".repeat(up)}${to.slice(shared).join("/")}`;
 }
 
-function typescriptBytes({ target, surface, contract, exports, importStyle }: TsSkeletonInput): string {
+/**
+ * How one TypeScript skeleton is printed. A `formatted` layout prints as the
+ * project's formatter does; `unformatted` is the same printer with no width
+ * limit, two-space indents, semicolons and one fixed quote, which reproduces
+ * the bytes of ADR-0055 and ADR-0138 exactly.
+ */
+type Printer = Readonly<{
+  /** The widest line the formatter keeps flat; unbounded when unformatted. */
+  lineWidth: number;
+  indent: string;
+  /** The columns a tab counts for when a line is measured. */
+  tabColumns: number;
+  quoteOf: (value: string) => StringQuote;
+  semicolon: "" | ";";
+  trailingCommas: TrailingCommas;
+  bracketSpacing: boolean;
+}>;
+
+const ALTERNATE_QUOTE: Readonly<Record<StringQuote, StringQuote>> = { "\"": "'", "'": "\"" };
+
+const occurrences = (value: string, quote: StringQuote): number => [...value].filter((character) => character === quote).length;
+
+/** The quote Biome and Prettier print `value` with: the preferred one, unless
+ *  the value holds more of it than of the other quote (fewer escapes). */
+const formatterQuote = (value: string, preferred: StringQuote): StringQuote => {
+  const alternate = ALTERNATE_QUOTE[preferred];
+  return occurrences(value, preferred) > occurrences(value, alternate) ? alternate : preferred;
+};
+
+function printerOf(layout: SkeletonLayout, quote: StringQuote): Printer {
+  return match(layout)
+    .with({ kind: "unformatted" }, (): Printer => ({
+      lineWidth: Number.POSITIVE_INFINITY,
+      indent: "  ",
+      tabColumns: 2,
+      quoteOf: () => quote,
+      semicolon: ";",
+      trailingCommas: "none",
+      bracketSpacing: true,
+    }))
+    .with({ kind: "formatted" }, ({ layout: { lineWidth, indent, quote: preferred, semicolons, trailingCommas, bracketSpacing } }): Printer => ({
+      lineWidth,
+      indent: indent.kind === "tab" ? "\t" : " ".repeat(indent.width),
+      tabColumns: indent.width,
+      quoteOf: (value) => formatterQuote(value, preferred),
+      semicolon: semicolons ? ";" : "",
+      trailingCommas,
+      bracketSpacing,
+    }))
+    .exhaustive();
+}
+
+/** Whether `line` fits the printer's width, a tab counting as the indent's columns. */
+const fits = (line: string, printer: Printer): boolean =>
+  [...line].reduce((columns, character) => columns + (character === "\t" ? printer.tabColumns : 1), 0) <= printer.lineWidth;
+
+const literalOf = (value: string, printer: Printer): string => stringLiteral(value, printer.quoteOf(value));
+
+/** The type import: flat when it fits or names one alias, else one alias per line. */
+function importLines(aliases: readonly string[], specifier: string, printer: Printer): readonly string[] {
+  const from = `from ${literalOf(specifier, printer)}${printer.semicolon}`;
+  const list = aliases.join(", ");
+  const flat = `import type ${printer.bracketSpacing ? `{ ${list} }` : `{${list}}`} ${from}`;
+  if (aliases.length < 2 || fits(flat, printer)) return [flat];
+  const last = aliases.length - 1;
+  const comma = (at: number): string => (at < last || printer.trailingCommas !== "none" ? "," : "");
+  return ["import type {", ...aliases.map((alias, at) => `${printer.indent}${alias}${comma(at)}`), `} ${from}`];
+}
+
+/** The throw at indentation `at`: flat when it fits, else its message on a line of its own. */
+function throwLines(name: string, at: string, printer: Printer): readonly string[] {
+  const message = literalOf(`unimplemented: ${name}`, printer);
+  const flat = `${at}throw new Error(${message})${printer.semicolon}`;
+  if (fits(flat, printer)) return [flat];
+  const comma = printer.trailingCommas === "all" ? "," : "";
+  return [`${at}throw new Error(`, `${at}${printer.indent}${message}${comma}`, `${at})${printer.semicolon}`];
+}
+
+/** One bound export: the arrow on the declaration's line when that fits, else broken after `=`. */
+function memberLines(name: string, alias: string, printer: Printer): readonly string[] {
+  const { indent, semicolon } = printer;
+  const head = `export const ${name}: ${alias} = () => {`;
+  if (fits(head, printer)) return [head, ...throwLines(name, indent, printer), `}${semicolon}`];
+  return [`export const ${name}: ${alias} =`, `${indent}() => {`, ...throwLines(name, indent.repeat(2), printer), `${indent}}${semicolon}`];
+}
+
+function typescriptBytes({ target, surface, contract, exports, importStyle, layout }: TsSkeletonInput): string {
   const { specifier: style, quote } = importStyle ?? DEFAULT_IMPORT_STYLE;
+  const printer = printerOf(layout, quote);
   const aliases = sortedUnique(exports.map(({ alias }) => alias));
   const specifier = relativeSpecifier(target.path, importedModulePath(surface.path, style));
   return fileOf([
     header(surface.path, contract),
-    `import type { ${aliases.join(", ")} } from ${stringLiteral(specifier, quote)};`,
-    ...exports.flatMap(({ name, alias }) => [
-      "",
-      `export const ${name}: ${alias} = () => {`,
-      `  throw new Error(${stringLiteral(`unimplemented: ${name}`, quote)});`,
-      "};",
-    ]),
+    ...importLines(aliases, specifier, printer),
+    ...exports.flatMap(({ name, alias }) => ["", ...memberLines(name, alias, printer)]),
   ]);
 }
 
