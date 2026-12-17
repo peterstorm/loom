@@ -113,6 +113,33 @@ const preImplementationBaselines = (bytes: AttemptBytes): readonly DeclaredBasel
     .exhaustive();
 
 /**
+ * What one run shows of one implementation file, measured against the
+ * pre-implementation baselines (ADR-0127, ADR-0153):
+ * - `pre-implementation`: its bytes are those of some baseline;
+ * - `written`: its bytes were observed, every baseline records the file, and
+ *   none holds those bytes;
+ * - `not-shown`: the run holds no bytes for it (it moved while the runner
+ *   ran, or the scope never named it), or a baseline records no entry for it.
+ */
+type ImplementationFileBytes = "pre-implementation" | "written" | "not-shown";
+
+/**
+ * The one per-file reading both byte rules derive from, or null when the run
+ * shows no bytes at all: its scope was unobserved, or the attempt is unbound.
+ */
+function preImplementationReading(scope: RunScope, bytes: AttemptBytes): ((file: string) => ImplementationFileBytes) | null {
+  const shown = shownBytes(scope);
+  const baselines = preImplementationBaselines(bytes);
+  if (shown === null || baselines.length === 0) return null;
+  return (file) => {
+    if (entryFor(shown, file) === undefined) return "not-shown";
+    const entries = baselines.map((baseline) => entryFor(baseline, file));
+    if (entries.some((entry) => entry !== undefined && shows(shown, entry))) return "pre-implementation";
+    return entries.every((entry) => entry !== undefined) ? "written" : "not-shown";
+  };
+}
+
+/**
  * Whether an I6 red ran over the code before this Task's implementation:
  * each implementation file holds its attempt-baseline bytes or its
  * proof-baseline bytes. A file the Task creates is missing in both, so its
@@ -125,14 +152,8 @@ export function runShowsPreImplementationBytes(
   bytes: AttemptBytes,
   implementationFiles: readonly string[],
 ): boolean {
-  const shown = shownBytes(scope);
-  const baselines = preImplementationBaselines(bytes);
-  if (shown === null || baselines.length === 0) return false;
-  return implementationFiles.every((file) =>
-    baselines.some((baseline) => {
-      const entry = entryFor(baseline, file);
-      return entry !== undefined && shows(shown, entry);
-    }));
+  const reading = preImplementationReading(scope, bytes);
+  return reading !== null && implementationFiles.every((file) => reading(file) === "pre-implementation");
 }
 
 /**
@@ -153,15 +174,8 @@ export function implementationFileShownWritten(
   bytes: AttemptBytes,
   implementationFiles: readonly string[],
 ): string | null {
-  const shown = shownBytes(scope);
-  const baselines = preImplementationBaselines(bytes);
-  if (shown === null || baselines.length === 0) return null;
-  return implementationFiles.find((file) =>
-    entryFor(shown, file) !== undefined &&
-    baselines.every((baseline) => {
-      const entry = entryFor(baseline, file);
-      return entry !== undefined && !shows(shown, entry);
-    })) ?? null;
+  const reading = preImplementationReading(scope, bytes);
+  return reading === null ? null : implementationFiles.find((file) => reading(file) === "written") ?? null;
 }
 
 /** What `attemptScope` reads of a Task. */

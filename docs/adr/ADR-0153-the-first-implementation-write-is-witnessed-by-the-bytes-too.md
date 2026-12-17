@@ -75,5 +75,11 @@ exact complements.** This is pinned by a property test. Their consequences:
   file ownership (one owner per file) already forbids that overlap, and per-Task isolation is loom#248.
 - The in-flight guard still refuses only ledger writes it can see before they happen. A Bash write that is not a
   redirect is still not refused before a red. The stop verdict judges it correctly afterwards.
-- Graphs populated before this record are judged by the new reading at their next settlement. Every verdict this
-  changes was a failure before and is either a pass or a more accurate failure now, so no settled Proof is reopened.
+- Graphs populated before this record are judged by the new reading at their next settlement. A verdict can change
+  either way:
+  - a failure can become a pass, for example a write made outside Edit/Write;
+  - a pass can become a failure. If it relied on an earlier run over rewritten or moved-away implementation bytes, for
+    example `[a red over moved-away bytes, a red over the original bytes, a write, a green]`, that first run now
+    witnesses the write, so the order is broken.
+
+  Settled Proofs are not reopened.

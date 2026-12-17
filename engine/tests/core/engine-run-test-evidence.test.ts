@@ -433,8 +433,9 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
     if (minted === undefined) throw new Error("expected an engine run");
     return minted;
   };
-  const run = (impl: { kind: "missing" } | typeof ORIGINAL | typeof IMPLEMENTED, exit: number, red: boolean): Evidence =>
-    runOver(parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: impl }] }), exit, red);
+  type ImplBytes = { kind: "missing" } | { kind: "sha256"; digest: string };
+  const implScope = (impl: ImplBytes): RunScope => parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: impl }] });
+  const run = (impl: ImplBytes, exit: number, red: boolean): Evidence => runOver(implScope(impl), exit, red);
   /** A red whose bytes were not observed: it shows no pre-implementation bytes and witnesses no write. */
   const unboundRed = (): Evidence => runOver(unobserved("the attempt scope could not be captured: EACCES"), 1, true);
   const write: Evidence = { kind: "FileWrite", path: IMPL, via: "tool" };
@@ -457,6 +458,32 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
   it("refuses a red whose bytes were not observed: the red is missing, on untrusted runs", () => {
     expect(judgeRedThenGreen([unboundRed(), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, false, POLICY))
       .toEqual({ kind: "unproven", gap: { kind: "red-missing", untrustedOnly: true } });
+  });
+
+  it("loom#397: an admitted run with no per-file report still witnesses the write, and counts as an untrusted run", () => {
+    const reportless: Evidence = {
+      kind: "TestRun",
+      origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST, scope: implScope(IMPLEMENTED) },
+      command: RUN_TESTS,
+      exit: 0,
+      report: null,
+    };
+    expect(readRedThenGreen([run(ORIGINAL, 1, true), reportless, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, POLICY)).toEqual({
+      progress: { kind: "shown", red: at(0), implementationWrite: IMPL, green: at(2) },
+      holdsUntrustedRun: true,
+    });
+  });
+
+  it("loom#397: a red over the proof baseline the I6 retry restores witnesses no write; the scripted implementation after it does", () => {
+    const FIRST = { kind: "sha256", digest: "5".repeat(64) } as const;
+    const retry = testEvidencePolicyOf(POPULATED.value, ROOT, {
+      attempt_artifact_baseline: [{ artifact: IMPL, snapshot: ORIGINAL }],
+      artifact_baseline: [{ artifact: IMPL, snapshot: FIRST }],
+    });
+    expect(readRedThenGreen([run(FIRST, 1, true), run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, retry)).toEqual({
+      progress: { kind: "shown", red: at(0), implementationWrite: IMPL, green: at(1) },
+      holdsUntrustedRun: false,
+    });
   });
 
   it("loom#397: shows red-then-green when the implementation was written outside Edit/Write and the next engine run observed it", () => {

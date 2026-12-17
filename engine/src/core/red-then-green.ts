@@ -82,7 +82,15 @@ export type QualifyingRun = Readonly<{
  *   script, `sed -i`, a formatter), so `runsFrom` is `i`, the witnessing run
  *   itself included.
  */
-export type ImplementationWrite = Readonly<{ path: string; runsFrom: number }>;
+export type ImplementationWrite = Readonly<{ witness: "ledger-write" | "observed-bytes"; path: string; runsFrom: number }>;
+
+/** A write the ledger recorded at index `index`: the runs after it start at the next fact. */
+const ledgerWrite = (path: string, index: number): ImplementationWrite =>
+  Object.freeze({ witness: "ledger-write", path, runsFrom: index + 1 });
+
+/** A write the run at index `runIndex` observed in the bytes: that run, and every later one, ran after it. */
+const observedWrite = (path: string, runIndex: number): ImplementationWrite =>
+  Object.freeze({ witness: "observed-bytes", path, runsFrom: runIndex });
 
 /** One epoch's facts, read once into the three things the steps consult. */
 export type EpochReading = Readonly<{
@@ -139,14 +147,15 @@ export function readImplementationEpoch(
     if (event.kind === "FileWrite" && firstImplementationWrite === null) {
       const relative = repositoryRelative(normalizePlanPath(event.path), repositoryRoot);
       const declared = relative === null ? undefined : implementationFiles.get(relative);
-      if (declared !== undefined) firstImplementationWrite = Object.freeze({ path: declared, runsFrom: index + 1 });
+      if (declared !== undefined) firstImplementationWrite = ledgerWrite(declared, index);
     }
     if (event.kind !== "TestRun") continue;
-    if (firstImplementationWrite === null) {
+    const admitted = admitsTestRun(policy, event);
+    if (admitted && firstImplementationWrite === null) {
       const written = runShowsImplementationWrite(policy, event, classification.implementationFiles);
-      if (written !== null) firstImplementationWrite = Object.freeze({ path: written, runsFrom: index });
+      if (written !== null) firstImplementationWrite = observedWrite(written, index);
     }
-    const results = admitsTestRun(policy, event) ? attributedResults(event, classification.testFiles, repositoryRoot) : null;
+    const results = admitted ? attributedResults(event, classification.testFiles, repositoryRoot) : null;
     if (results === null || event.exit === null) {
       holdsUntrustedRun = true;
       continue;
