@@ -428,12 +428,15 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
   const ORIGINAL = { kind: "sha256", digest: "1".repeat(64) } as const;
   const IMPLEMENTED = { kind: "sha256", digest: "3".repeat(64) } as const;
   const POLICY = testEvidencePolicyOf(POPULATED.value, ROOT, { attempt_artifact_baseline: [{ artifact: IMPL, snapshot: ORIGINAL }] });
-  const run = (impl: { kind: "missing" } | typeof ORIGINAL | typeof IMPLEMENTED, exit: number, red: boolean): Evidence => {
-    const scope = parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: impl }] });
+  const runOver = (scope: RunScope, exit: number, red: boolean): Evidence => {
     const [minted] = engineRuns(mint(RUN_TESTS, `${formatEngineTestRunReceipt(receipt({ exit, report: report([red ? failing(TEST_A) : passing(TEST_A)]), scope }))}\n`));
     if (minted === undefined) throw new Error("expected an engine run");
     return minted;
   };
+  const run = (impl: { kind: "missing" } | typeof ORIGINAL | typeof IMPLEMENTED, exit: number, red: boolean): Evidence =>
+    runOver(parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: impl }] }), exit, red);
+  /** A red whose bytes were not observed: it shows no pre-implementation bytes and witnesses no write. */
+  const unboundRed = (): Evidence => runOver(unobserved("the attempt scope could not be captured: EACCES"), 1, true);
   const write: Evidence = { kind: "FileWrite", path: IMPL, via: "tool" };
 
   it("shows red-then-green when the red ran over the implementation as the attempt began", () => {
@@ -441,9 +444,28 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
       .toMatchObject({ kind: "shown" });
   });
 
-  it("refuses a red that ran after the implementation was moved away and restored: the red is missing", () => {
-    expect(judgeRedThenGreen([run({ kind: "missing" }, 1, true), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, false, POLICY))
+  it("reads a red that ran with the implementation moved away as a red after the first implementation write: the move is a write (ADR-0153)", () => {
+    const epoch = [run({ kind: "missing" }, 1, true), write, run(IMPLEMENTED, 0, false)];
+    expect(judgeRedThenGreen(epoch, CLASSIFIED, ROOT, false, POLICY))
+      .toEqual({ kind: "unproven", gap: { kind: "red-after-first-implementation-write" } });
+    expect(readRedThenGreen(epoch, CLASSIFIED, ROOT, POLICY)).toEqual({
+      progress: { kind: "order-broken", implementationWrite: IMPL, laterRed: { index: 0, command: RUN_TESTS } },
+      holdsUntrustedRun: false,
+    });
+  });
+
+  it("refuses a red whose bytes were not observed: the red is missing, on untrusted runs", () => {
+    expect(judgeRedThenGreen([unboundRed(), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, false, POLICY))
       .toEqual({ kind: "unproven", gap: { kind: "red-missing", untrustedOnly: true } });
+  });
+
+  it("loom#397: shows red-then-green when the implementation was written outside Edit/Write and the next engine run observed it", () => {
+    expect(judgeRedThenGreen([run(ORIGINAL, 1, true), run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, false, POLICY)).toEqual({
+      kind: "shown",
+      red: { index: 0, command: RUN_TESTS },
+      implementationWrite: IMPL,
+      green: { index: 1, command: RUN_TESTS },
+    });
   });
 
   // The byte binding is the qualifying red's alone: a red after the first
@@ -463,14 +485,14 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
   });
 
   it("reads an unbound red before the write and a red after it as the red after the write, still marking the untrusted run", () => {
-    expect(readRedThenGreen([run({ kind: "missing" }, 1, true), write, run(IMPLEMENTED, 1, true)], CLASSIFIED, ROOT, POLICY)).toEqual({
+    expect(readRedThenGreen([unboundRed(), write, run(IMPLEMENTED, 1, true)], CLASSIFIED, ROOT, POLICY)).toEqual({
       progress: { kind: "order-broken", implementationWrite: IMPL, laterRed: at(2) },
       holdsUntrustedRun: true,
     });
   });
 
   it("selects the first bound red before the write, past an unbound one", () => {
-    expect(readRedThenGreen([run({ kind: "missing" }, 1, true), run(ORIGINAL, 1, true), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, POLICY))
+    expect(readRedThenGreen([unboundRed(), run(ORIGINAL, 1, true), write, run(IMPLEMENTED, 0, false)], CLASSIFIED, ROOT, POLICY))
       .toEqual({
         progress: { kind: "shown", red: at(1), implementationWrite: IMPL, green: at(3) },
         holdsUntrustedRun: true,
@@ -478,7 +500,7 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
   });
 
   it("owes a red while only an unbound one ran, and holds a bound one open before any write", () => {
-    expect(readRedThenGreen([run({ kind: "missing" }, 1, true)], CLASSIFIED, ROOT, POLICY))
+    expect(readRedThenGreen([unboundRed()], CLASSIFIED, ROOT, POLICY))
       .toEqual({ progress: { kind: "red-owed" }, holdsUntrustedRun: true });
     expect(readRedThenGreen([run(ORIGINAL, 1, true)], CLASSIFIED, ROOT, POLICY))
       .toEqual({ progress: { kind: "implementation-open", red: at(0), green: null }, holdsUntrustedRun: false });

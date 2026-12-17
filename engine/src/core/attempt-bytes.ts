@@ -135,6 +135,35 @@ export function runShowsPreImplementationBytes(
     }));
 }
 
+/**
+ * The first implementation file this run shows written (loom#397): its bytes
+ * were observed and match the entry of no pre-implementation baseline (the
+ * attempt's, nor the proof's when recorded). The run therefore ran after a
+ * write to it, whatever made the write: an Edit, a script, `sed -i`, a
+ * formatter. The bytes are their own witness, so a write the ledger never
+ * saw still counts.
+ *
+ * It fails closed toward "no witness": an unobserved scope, a file that moved
+ * during the run, an unbound attempt, or a baseline that records no entry
+ * for the file shows no write, and the judge then has only the ledger's
+ * FileWrite facts. Null when no implementation file is shown written.
+ */
+export function implementationFileShownWritten(
+  scope: RunScope,
+  bytes: AttemptBytes,
+  implementationFiles: readonly string[],
+): string | null {
+  const shown = shownBytes(scope);
+  const baselines = preImplementationBaselines(bytes);
+  if (shown === null || baselines.length === 0) return null;
+  return implementationFiles.find((file) =>
+    entryFor(shown, file) !== undefined &&
+    baselines.every((baseline) => {
+      const entry = entryFor(baseline, file);
+      return entry !== undefined && !shows(shown, entry);
+    })) ?? null;
+}
+
 /** What `attemptScope` reads of a Task. */
 export type AttemptScopeSource = Readonly<{
   file_list?: readonly string[];

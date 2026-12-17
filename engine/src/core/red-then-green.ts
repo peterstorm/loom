@@ -13,6 +13,11 @@
  * reads the stop verdict from that. The in-flight feedback reads the same
  * progress, so it cannot disagree with the verdict.
  *
+ * The first implementation write is witnessed by the ledger (a FileWrite
+ * fact) or by the bytes themselves (an engine run whose Run Scope shows an
+ * implementation file changed from its pre-implementation bytes, loom#397),
+ * so a write made by a script or `sed -i` is a write too.
+ *
  * The epoch reading (`readImplementationEpoch`) and the green rule
  * (`isGreenRun`) are shared with the refactor scope's green-baseline judge
  * (`green-baseline.ts`, ADR-0151), which asks the same facts in the other
@@ -34,7 +39,7 @@ import type {
   TestFileResult,
 } from "./red-then-green-types";
 import type { Evidence } from "../machine/types";
-import { admitsTestRun, redShowsPreImplementationBytes, type TestEvidencePolicy } from "./test-evidence-policy";
+import { admitsTestRun, redShowsPreImplementationBytes, runShowsImplementationWrite, type TestEvidencePolicy } from "./test-evidence-policy";
 
 /** The one spelling of the receipt failure-kind prefix every I6 gap mints. */
 const RED_THEN_GREEN_FAILURE_PREFIX = "proof:red-then-green-unproven:";
@@ -64,12 +69,31 @@ export type QualifyingRun = Readonly<{
   overPreImplementationBytes: boolean;
 }>;
 
+/**
+ * The epoch's first write to a Task implementation file, and where it falls
+ * among the epoch's runs: a run at ledger index `runsFrom` or later ran after
+ * it, every earlier run before it. Two facts witness a write, and the earlier
+ * one is the first write:
+ * - a ledger FileWrite at index `i` (an Edit/Write tool write, or a Bash
+ *   redirect target): `runsFrom` is `i + 1`;
+ * - an admitted engine run at index `i` whose Run Scope shows an
+ *   implementation file at bytes no pre-implementation baseline holds
+ *   (loom#397): the write happened before that run, whatever made it (a
+ *   script, `sed -i`, a formatter), so `runsFrom` is `i`, the witnessing run
+ *   itself included.
+ */
+export type ImplementationWrite = Readonly<{ path: string; runsFrom: number }>;
+
 /** One epoch's facts, read once into the three things the steps consult. */
 export type EpochReading = Readonly<{
   qualifyingRuns: readonly QualifyingRun[];
-  firstImplementationWrite: Readonly<{ index: number; path: string }> | null;
+  firstImplementationWrite: ImplementationWrite | null;
   holdsUntrustedRun: boolean;
 }>;
+
+/** Whether `run` ran before the epoch's first implementation write: every run does when the epoch has none. */
+export const precedesFirstImplementationWrite = (epoch: EpochReading, run: QualifyingRun): boolean =>
+  epoch.firstImplementationWrite === null || run.ref.index < epoch.firstImplementationWrite.runsFrom;
 
 /**
  * A run's recorded per-file results attributed to the declared `testFiles`
@@ -95,7 +119,8 @@ export function attributedResults(
 /**
  * One epoch read once: its qualifying runs (each with whether it ran over the
  * pre-implementation bytes, ADR-0127), its first write to a Task
- * implementation file, and whether it holds a TestRun that did not qualify.
+ * implementation file (`ImplementationWrite`: a ledger write, or one a run's
+ * observed bytes witness), and whether it holds a TestRun that did not qualify.
  */
 export function readImplementationEpoch(
   events: readonly Evidence[],
@@ -114,9 +139,13 @@ export function readImplementationEpoch(
     if (event.kind === "FileWrite" && firstImplementationWrite === null) {
       const relative = repositoryRelative(normalizePlanPath(event.path), repositoryRoot);
       const declared = relative === null ? undefined : implementationFiles.get(relative);
-      if (declared !== undefined) firstImplementationWrite = Object.freeze({ index, path: declared });
+      if (declared !== undefined) firstImplementationWrite = Object.freeze({ path: declared, runsFrom: index + 1 });
     }
     if (event.kind !== "TestRun") continue;
+    if (firstImplementationWrite === null) {
+      const written = runShowsImplementationWrite(policy, event, classification.implementationFiles);
+      if (written !== null) firstImplementationWrite = Object.freeze({ path: written, runsFrom: index });
+    }
     const results = admitsTestRun(policy, event) ? attributedResults(event, classification.testFiles, repositoryRoot) : null;
     if (results === null || event.exit === null) {
       holdsUntrustedRun = true;
@@ -169,8 +198,10 @@ const NO_TEST_FILES_READING: RedThenGreenReading = Object.freeze({
  * The epoch's reds, split at its first implementation write: the qualifying
  * red is the first one before the write that ran over the pre-implementation
  * bytes (ADR-0127), the one place that binding is applied. A red before the
- * write over other bytes (an implementation file moved away or rewritten) is
- * an untrusted run, never the red. A red after the write can never be the
+ * write that shows no pre-implementation bytes (its scope unobserved, or an
+ * implementation file moved while it ran) is an untrusted run, never the red;
+ * a red over rewritten bytes is not before the write at all, since it
+ * witnesses the write (ADR-0153). A red after the write can never be the
  * qualifying red, so it is not bound: it is the order fault's `laterRed`
  * whatever bytes it ran over. Greens are not bound here: only a red claims
  * the code before the implementation.
@@ -183,13 +214,12 @@ type EpochReds = Readonly<{
 
 function redsOf(epoch: EpochReading, classification: TestFileClassification): EpochReds {
   const createsImplementationFile = classification.createdImplementationFiles.length > 0;
-  const writeIndex = epoch.firstImplementationWrite?.index ?? Number.POSITIVE_INFINITY;
   const reds = epoch.qualifyingRuns.filter((run) => isRed(run, createsImplementationFile));
-  const beforeWrite = reds.filter((run) => run.ref.index < writeIndex);
+  const beforeWrite = reds.filter((run) => precedesFirstImplementationWrite(epoch, run));
   return Object.freeze({
     qualifying: beforeWrite.find((run) => run.overPreImplementationBytes),
     unboundBeforeWrite: beforeWrite.some((run) => !run.overPreImplementationBytes),
-    afterWrite: reds.find((run) => run.ref.index > writeIndex),
+    afterWrite: reds.find((run) => !precedesFirstImplementationWrite(epoch, run)),
   });
 }
 
@@ -197,16 +227,16 @@ function redsOf(epoch: EpochReading, classification: TestFileClassification): Ep
 function progressOf(epoch: EpochReading, reds: EpochReds, classification: TestFileClassification): RedThenGreenProgress {
   const red = reds.qualifying;
   const write = epoch.firstImplementationWrite;
-  const greenAfter = (index: number): QualifyingRun[] =>
-    epoch.qualifyingRuns.filter((run) => run.ref.index > index && isGreenRun(run, classification.testFiles));
+  const greensFrom = (index: number): QualifyingRun[] =>
+    epoch.qualifyingRuns.filter((run) => run.ref.index >= index && isGreenRun(run, classification.testFiles));
   if (write === null) {
     if (red === undefined) return Object.freeze({ kind: "red-owed" });
-    return Object.freeze({ kind: "implementation-open", red: red.ref, green: greenAfter(red.ref.index).at(-1)?.ref ?? null });
+    return Object.freeze({ kind: "implementation-open", red: red.ref, green: greensFrom(red.ref.index + 1).at(-1)?.ref ?? null });
   }
   if (red === undefined) {
     return Object.freeze({ kind: "order-broken", implementationWrite: write.path, laterRed: reds.afterWrite?.ref ?? null });
   }
-  const [green] = greenAfter(write.index);
+  const [green] = greensFrom(write.runsFrom);
   return green === undefined
     ? Object.freeze({ kind: "green-owed", red: red.ref, implementationWrite: write.path })
     : Object.freeze({ kind: "shown", red: red.ref, implementationWrite: write.path, green: green.ref });
