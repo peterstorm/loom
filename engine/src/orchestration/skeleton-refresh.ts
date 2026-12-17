@@ -25,12 +25,13 @@ import type {
   FrozenSurface,
   GeneratedSkeleton,
   ResolvedBinding,
+  SkeletonLayout,
   SkeletonOrigin,
   SkeletonRecord,
   TsImportStyle,
 } from "../core/skeleton/types";
 import type { TaskGraph } from "../types";
-import { observeFrozenSurface, observeImportStyle, type TypedContract } from "./frozen-surface-observation";
+import { observeFrozenSurface, observeImportStyle, observeSkeletonLayout, type TypedContract } from "./frozen-surface-observation";
 import {
   createSkeleton,
   leftoverClause,
@@ -52,12 +53,13 @@ export function generatedSkeleton(
   surface: FrozenSurface,
   binding: ResolvedBinding,
   importStyle: TsImportStyle | null,
+  layout: SkeletonLayout,
 ): DomainResult<GeneratedSkeleton | null, SkeletonProblem> {
   const target = skeletonLanguageOf(binding.path);
   if (target.kind === "unsupported") return { ok: true, value: null };
   const { contract, exports } = binding;
   if (target.language === "typescript" && surface.language === "typescript") {
-    return { ok: true, value: generateSkeleton({ language: "typescript", target, surface, contract, exports, importStyle }) };
+    return { ok: true, value: generateSkeleton({ language: "typescript", target, surface, contract, exports, importStyle, layout }) };
   }
   if (target.language === "java" && surface.language === "java") {
     return { ok: true, value: generateSkeleton({ language: "java", target, surface, contract, exports }) };
@@ -78,6 +80,7 @@ export type ContractCanonicalSkeletons = Readonly<{
  * problems of one never hide another's skeleton. An unreadable or
  * unparseable types file is the one problem, with no skeleton; failing to
  * read the acceptance files for the import style is an infrastructure error.
+ * TypeScript bytes take the repository formatter's layout (ADR-0153).
  */
 export function canonicalContractSkeletons(
   root: string,
@@ -88,9 +91,10 @@ export function canonicalContractSkeletons(
   if (!surface.ok) return { ok: true, value: Object.freeze({ candidates: Object.freeze([]), problems: Object.freeze([surface.error]) }) };
   const style = surface.value.language === "typescript" ? observeImportStyle(root, contract) : { ok: true as const, value: null };
   if (!style.ok) return style;
+  const layout = observeSkeletonLayout(root);
   const resolutions = bindings.map((binding) => resolveBindings(surface.value, [binding]));
   const generations = resolutions.flatMap((resolution) => (resolution.ok ? resolution.value : []))
-    .map((binding) => generatedSkeleton(surface.value, binding, style.value));
+    .map((binding) => generatedSkeleton(surface.value, binding, style.value, layout));
   const { typesSha256 } = surface.value;
   return {
     ok: true,

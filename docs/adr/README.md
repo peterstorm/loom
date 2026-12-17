@@ -69,7 +69,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0052](ADR-0052-completion-refusals-ride-declared-artifact-changed.md) | Completion refusals ride the existing declared-artifact-changed obligation | Accepted (2026-11-07) | amended by ADR-0098, ADR-0104 |
 | [ADR-0053](ADR-0053-typescript-surface-third-parse-only-compiler-seam.md) | TypeScript enters through a third parse-only compiler seam | Accepted (2026-11-07) | amends ADR-0042; amended by ADR-0108 |
 | [ADR-0054](ADR-0054-java-restricted-lexer-frozen-holder-and-static-final-constant.md) | Java restricted lexer, frozen holder shape and typed static final constant per binding | Accepted (2026-11-07) | — |
-| [ADR-0055](ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md) | Canonical skeleton bytes are deterministic and unformatted | Accepted (2026-11-07) | amended by ADR-0108, ADR-0138 |
+| [ADR-0055](ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md) | Canonical skeleton bytes are deterministic and unformatted | Accepted (2026-11-07) | amended by ADR-0108, ADR-0138, ADR-0153 |
 | [ADR-0056](ADR-0056-contract-stubs-at-the-contract-task-stop.md) | Contract stubs are written at the contract Task's SubagentStop | Accepted (2026-11-07) | — |
 | [ADR-0057](ADR-0057-contract-revision-refreshes-only-untouched-skeletons.md) | Contract Revision refreshes only untouched skeletons | Accepted (2026-11-07) | — |
 | [ADR-0058](ADR-0058-conformance-rules-syntactic-all-violations-listed.md) | Conformance rules are syntactic, list all violations and are scoped by production file and contract | Accepted (2026-11-07) | — |
@@ -151,7 +151,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0135](ADR-0135-a-derived-review-scope-leaves-out-orchestration-records.md) | A derived review scope leaves out Orchestration Records | Accepted (2026-12-07) | amends the derived scope of ADR-0022; narrows ADR-0143's term |
 | [ADR-0136](ADR-0136-a-frozen-java-type-is-shadowed-only-at-its-own-place.md) | A frozen Java type is shadowed only at its own place | Accepted (2026-12-08) | closes loom#341; amends ADR-0058 |
 | [ADR-0137](ADR-0137-a-coupled-file-set-owes-one-change-not-one-per-member.md) | A coupled file set owes one change, not one per member | Accepted (2026-12-08) | amends ADR-0082, ADR-0104 |
-| [ADR-0138](ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md) | A TypeScript skeleton quotes its strings as the acceptance tests do | Accepted (2026-12-09) | amends ADR-0055 |
+| [ADR-0138](ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md) | A TypeScript skeleton quotes its strings as the acceptance tests do | Accepted (2026-12-09) | amends ADR-0055; amended by ADR-0153 |
 | [ADR-0139](ADR-0139-a-changed-owner-with-no-mutation-site-is-unproven-not-verified.md) | A changed owner with no mutation site is unproven, not verified | Accepted (2026-12-09) | amends ADR-0036 |
 | [ADR-0140](ADR-0140-a-runtime-seam-a-later-wave-writes-is-checked-at-the-first-green-judgement.md) | A runtime seam a later Wave writes is checked at the first GREEN judgement | Accepted (2026-12-09) | amends ADR-0088, ADR-0109 |
 | [ADR-0141](ADR-0141-a-declared-leaf-symlink-is-snapshotted-as-the-link-never-followed.md) | A declared leaf symlink is snapshotted as the link, never followed | Accepted (2026-12-09) | — |
@@ -166,3 +166,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0150](ADR-0150-an-interpreter-s-inline-programs-are-read-by-its-own-option-grammar.md) | An interpreter's inline programs are read by its own option grammar | Accepted (2026-12-13) | closes loom#315; amends ADR-0147 |
 | [ADR-0151](ADR-0151-a-refactor-reopening-owes-a-green-baseline-not-a-red.md) | A refactor reopening owes a green baseline, not a red | Accepted (2026-12-13) | closes loom#380; amends ADR-0093, ADR-0124, ADR-0149 |
 | [ADR-0152](ADR-0152-a-file-under-a-test-root-is-a-test-support-file-not-an-implementation-file.md) | A file under a test root is a Test Support File, not an implementation file | Accepted (2026-12-14) | closes loom#379; amends ADR-0025; widens ADR-0111 |
+| [ADR-0153](ADR-0153-a-typescript-skeleton-is-laid-out-as-the-project-formatter-prints-it.md) | A TypeScript skeleton is laid out as the project formatter prints it | Accepted (2026-12-17) | amends ADR-0055, ADR-0138 |

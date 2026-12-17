@@ -43,7 +43,7 @@ import { resolveBindings } from "../core/skeleton/resolve";
 import type { ExportBinding, PathObservation, PathSkeletonOutcome, SkeletonOrigin } from "../core/skeleton/types";
 import type { TaskSkeletonRegistration } from "../core/validate-task-execution";
 import type { TaskGraph } from "../types";
-import { observeFrozenSurface, observeImportStyle, typedContract } from "./frozen-surface-observation";
+import { observeFrozenSurface, observeImportStyle, observeSkeletonLayout, typedContract } from "./frozen-surface-observation";
 import { observeSkeletonPaths } from "./skeleton-observation";
 import { frozenSkeletonPaths, generatedSkeleton, writePlanned, type RecordedWrite } from "./skeleton-refresh";
 import { renderSkeletonWriteResult } from "./skeleton-writer";
@@ -151,7 +151,8 @@ function contractCandidates(
   }
   const style = surface.value.language === "typescript" ? observeImportStyle(root, contract) : { ok: true as const, value: null };
   if (!style.ok) return { ok: false, error: [style.error] };
-  const generations = resolved.value.map((binding) => generatedSkeleton(surface.value, binding, style.value));
+  const layout = observeSkeletonLayout(root);
+  const generations = resolved.value.map((binding) => generatedSkeleton(surface.value, binding, style.value, layout));
   const mismatches = generations.flatMap((generation) => (generation.ok ? [] : [renderSkeletonProblem(generation.error)]));
   if (isNonEmpty(mismatches)) return { ok: false, error: mismatches };
   return {

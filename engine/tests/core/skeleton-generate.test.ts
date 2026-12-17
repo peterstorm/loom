@@ -20,12 +20,13 @@ import type {
   JavaSkeletonTarget,
   JavaTypesSurface,
   ResolvedExport,
+  SkeletonLayout,
   SpecifierStyle,
   StringQuote,
   TsSkeletonTarget,
   TsTypesSurface,
 } from "../../src/core/skeleton/types";
-import { identifier, unwrap } from "../fixtures/skeleton-builders";
+import { BIOME_RECLAW, formattedLayout, identifier, unwrap, type LayoutOptions } from "../fixtures/skeleton-builders";
 
 const TS_TYPES = "src/order/order-contract.ts";
 const JAVA_TYPES = "src/main/java/com/acme/order/OrderContract.java";
@@ -74,13 +75,16 @@ const javaTarget = (path: string): JavaSkeletonTarget => {
   return target;
 };
 
-/** A skeleton in `specifierStyle` (null: no acceptance import) and, with a style, `quote`. */
+const UNFORMATTED: SkeletonLayout = { kind: "unformatted" };
+
+/** A skeleton in `specifierStyle` (null: no acceptance import) and, with a style, `quote`, laid out in `layout`. */
 const generateTs = (
   path: string,
   exports: NonEmpty<ResolvedExport>,
   specifierStyle: SpecifierStyle | null = null,
   surface: TsTypesSurface = tsSurface(),
   quote: StringQuote = "\"",
+  layout: SkeletonLayout = UNFORMATTED,
 ): GeneratedSkeleton => generateSkeleton({
   language: "typescript",
   target: tsTarget(path),
@@ -88,6 +92,7 @@ const generateTs = (
   contract: "CT-1",
   exports,
   importStyle: specifierStyle === null ? null : { specifier: specifierStyle, quote },
+  layout,
 });
 
 const generateJava = (path: string, exports: NonEmpty<ResolvedExport>, surface: JavaTypesSurface = javaSurface()): GeneratedSkeleton =>
@@ -384,6 +389,205 @@ describe("generateSkeleton — the acceptance tests' quote (ADR-0138)", () => {
   it("ADR-0138: a Java skeleton has no quote to copy: its one string literal is always double-quoted", () => {
     const { bytes } = generateJava("src/main/java/com/acme/order/pricing/Pricing.java", exportsOf(["now", "NowFn"]));
     expect(bytes).toContain("throw new UnsupportedOperationException(\"unimplemented: now\");");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The project formatter's layout (ADR-0153)
+// ---------------------------------------------------------------------------
+
+const BROKER_TYPES = "packages/broker-api/src/broker-api-contract.ts";
+const BROKER_TYPES_TEXT = ["EncodeCallRequestFn", "EncodeOutcomeFn", "ParseCallRequestFn", "ParseOutcomeFn"]
+  .map((alias) => `export type ${alias} = (raw: string) => number;\n`).join("");
+
+const layoutArb = fc.record({
+  lineWidth: fc.integer({ min: 1, max: 160 }),
+  indent: fc.record({ kind: fc.constantFrom<"space" | "tab">("space", "tab"), width: fc.integer({ min: 1, max: 8 }) }),
+  quote: quoteArb,
+  semicolons: fc.boolean(),
+  trailingCommas: fc.constantFrom<LayoutOptions["trailingCommas"]>("all", "es5", "none"),
+  bracketSpacing: fc.boolean(),
+});
+
+/** `options` with every field `changes` names replaced. */
+const layoutWith = (changes: Partial<LayoutOptions>): SkeletonLayout => formattedLayout({ ...BIOME_RECLAW, ...changes });
+
+/** The columns `line` spans, a tab counting as `tabColumns`. */
+const widthOf = (line: string, tabColumns: number): number =>
+  [...line].reduce((columns, character) => columns + (character === "\t" ? tabColumns : 1), 0);
+
+/** Lines no formatter can break further: the header comment, a one-alias import, every line of a wrapped import,
+ *  a declaration broken after `=`, a lone message, and each opening and closing line of a broken form. */
+const UNBREAKABLE = [
+  /^\/\/ Skeleton written by Loom/,
+  /^import type \{ ?[A-Za-z0-9_]+ ?\} from /,
+  /^import type \{$/,
+  /^\s+[A-Za-z0-9_]+,?$/,
+  /^\} from /,
+  /^export const [A-Za-z0-9_]+: [A-Za-z0-9_]+ =$/,
+  /^\s*\(\) => \{$/,
+  /^\s*throw new Error\($/,
+  /^\s*["'].*["'],?$/,
+  /^\s*[})];?$/,
+];
+
+describe("generateSkeleton — the project formatter's layout (ADR-0153)", () => {
+  it("ADR-0153: reclaw's wire.ts: four aliases past 100 columns are imported one per line with a trailing comma, every literal single-quoted", () => {
+    const skeleton = generateTs(
+      "packages/broker-api/src/wire.ts",
+      exportsOf(["parseCallRequest", "ParseCallRequestFn"], ["encodeCallRequest", "EncodeCallRequestFn"], ["parseOutcome", "ParseOutcomeFn"], ["encodeOutcome", "EncodeOutcomeFn"]),
+      ".js",
+      tsSurface(BROKER_TYPES, BROKER_TYPES_TEXT),
+      "'",
+      formattedLayout(BIOME_RECLAW),
+    );
+    expect(skeleton.bytes).toBe([
+      `// Skeleton written by Loom from ${BROKER_TYPES} (CT-1). ${HEADER_TAIL}`,
+      "import type {",
+      "  EncodeCallRequestFn,",
+      "  EncodeOutcomeFn,",
+      "  ParseCallRequestFn,",
+      "  ParseOutcomeFn,",
+      "} from './broker-api-contract.js';",
+      "",
+      "export const parseCallRequest: ParseCallRequestFn = () => {",
+      "  throw new Error('unimplemented: parseCallRequest');",
+      "};",
+      "",
+      "export const encodeCallRequest: EncodeCallRequestFn = () => {",
+      "  throw new Error('unimplemented: encodeCallRequest');",
+      "};",
+      "",
+      "export const parseOutcome: ParseOutcomeFn = () => {",
+      "  throw new Error('unimplemented: parseOutcome');",
+      "};",
+      "",
+      "export const encodeOutcome: EncodeOutcomeFn = () => {",
+      "  throw new Error('unimplemented: encodeOutcome');",
+      "};",
+      "",
+    ].join("\n"));
+    expect(skeleton.sha256).toBe(sha256(skeleton.bytes));
+  });
+
+  it("ADR-0153: the configured quote replaces the default when no acceptance test imports the types file", () => {
+    const { bytes } = generateTs("src/order/pricing.ts", exportsOf(["now", "NowFn"]), null, tsSurface(), "\"", formattedLayout(BIOME_RECLAW));
+    expect(bytes).toContain("import type { NowFn } from './order-contract';\n");
+    expect(bytes).toContain("  throw new Error('unimplemented: now');\n");
+    expect(bytes).not.toContain("\"");
+  });
+
+  it("ADR-0153: the configured quote replaces the acceptance tests' quote too", () => {
+    const { bytes } = generateTs("src/order/pricing.ts", exportsOf(["now", "NowFn"]), ".js", tsSurface(), "'", layoutWith({ quote: "\"" }));
+    expect(bytes).toContain("import type { NowFn } from \"./order-contract.js\";\n");
+    expect(bytes).not.toContain("'");
+  });
+
+  it("ADR-0153: a literal holding more of the configured quote than of the other takes the other, as both formatters choose", () => {
+    const surface = tsSurface("src/it's/order-contract.ts");
+    const { bytes } = generateTs("src/order/pricing.ts", exportsOf(["now", "NowFn"]), null, surface, "\"", formattedLayout(BIOME_RECLAW));
+    expect(bytes).toContain("from \"../it's/order-contract\";\n");
+    expect(bytes).toContain("throw new Error('unimplemented: now');");
+  });
+
+  it("ADR-0153: an import that exactly fits the width stays on one line; one column narrower, it is wrapped", () => {
+    const exports = exportsOf(["now", "NowFn"], ["parseOrder", "ParseOrderFn"]);
+    const flat = "import type { NowFn, ParseOrderFn } from './order-contract';";
+    const at = (lineWidth: number): string => generateTs("src/order/pricing.ts", exports, null, tsSurface(), "\"", layoutWith({ lineWidth })).bytes;
+    expect(at(flat.length)).toContain(`\n${flat}\n`);
+    expect(at(flat.length - 1)).toContain("\nimport type {\n  NowFn,\n  ParseOrderFn,\n} from './order-contract';\n");
+  });
+
+  it("ADR-0153: an import of one alias is never wrapped, however narrow the width", () => {
+    const { bytes } = generateTs("src/order/pricing.ts", exportsOf(["now", "NowFn"]), null, tsSurface(), "\"", layoutWith({ lineWidth: 10 }));
+    expect(bytes).toContain("\nimport type { NowFn } from './order-contract';\n");
+  });
+
+  it("ADR-0153: a declaration that does not fit is broken after `=`, its body one level deeper", () => {
+    const surface = tsSurface(TS_TYPES, `${TS_TYPES_TEXT}export type ComputeTheOrderPriceFn = () => number;\n`);
+    const head = "export const price: ComputeTheOrderPriceFn = () => {";
+    const at = (lineWidth: number): string =>
+      generateTs("src/order/pricing.ts", exportsOf(["price", "ComputeTheOrderPriceFn"]), null, surface, "\"", layoutWith({ lineWidth })).bytes;
+    expect(at(head.length)).toContain(`\n${head}\n  throw new Error('unimplemented: price');\n};\n`);
+    expect(at(head.length - 1))
+      .toContain("\nexport const price: ComputeTheOrderPriceFn =\n  () => {\n    throw new Error('unimplemented: price');\n  };\n");
+  });
+
+  it("ADR-0153: a throw that does not fit puts its message on its own line, with a trailing comma only under `all`", () => {
+    const flat = "  throw new Error('unimplemented: now');";
+    const at = (changes: Partial<LayoutOptions>): string =>
+      generateTs("pricing.ts", exportsOf(["now", "NowFn"]), null, tsSurface(), "\"", layoutWith({ lineWidth: flat.length - 1, ...changes })).bytes;
+    expect(at({})).toContain("\nexport const now: NowFn = () => {\n  throw new Error(\n    'unimplemented: now',\n  );\n};\n");
+    expect(at({ trailingCommas: "es5" })).toContain("\n  throw new Error(\n    'unimplemented: now'\n  );\n");
+    expect(at({ trailingCommas: "none" })).toContain("\n  throw new Error(\n    'unimplemented: now'\n  );\n");
+    expect(generateTs("pricing.ts", exportsOf(["now", "NowFn"]), null, tsSurface(), "\"", layoutWith({ lineWidth: flat.length })).bytes)
+      .toContain(`\n${flat}\n`);
+  });
+
+  it("ADR-0153: a wrapped import ends without a comma only under `none`", () => {
+    const exports = exportsOf(["now", "NowFn"], ["parseOrder", "ParseOrderFn"]);
+    const at = (trailingCommas: LayoutOptions["trailingCommas"]): string =>
+      generateTs("src/order/pricing.ts", exports, null, tsSurface(), "\"", layoutWith({ lineWidth: 20, trailingCommas })).bytes;
+    expect(at("es5")).toContain("\n  ParseOrderFn,\n} from");
+    expect(at("none")).toContain("\n  ParseOrderFn\n} from");
+  });
+
+  it("ADR-0153: tabs indent, and a tab counts as the indent width when a line is measured", () => {
+    const tab = { kind: "tab", width: 4 } as const;
+    const flat = "\tthrow new Error('unimplemented: parseOrder');";
+    const width = flat.length - 1 + tab.width;
+    const at = (lineWidth: number): string =>
+      generateTs("pricing.ts", exportsOf(["parseOrder", "ParseOrderFn"]), null, tsSurface(), "\"", layoutWith({ indent: tab, lineWidth })).bytes;
+    expect(at(width)).toContain(`\n${flat}\n`);
+    expect(at(width - 1)).toContain("\n\tthrow new Error(\n\t\t'unimplemented: parseOrder',\n\t);\n");
+  });
+
+  it("ADR-0153: without semicolons and bracket spacing, no statement ends in `;` and the import braces hug their aliases", () => {
+    const { bytes } = generateTs("src/order/pricing.ts", exportsOf(["now", "NowFn"]), null, tsSurface(), "\"", layoutWith({ semicolons: false, bracketSpacing: false }));
+    expect(bytes).toBe([
+      `// Skeleton written by Loom from ${TS_TYPES} (CT-1). ${HEADER_TAIL}`,
+      "import type {NowFn} from './order-contract'",
+      "",
+      "export const now: NowFn = () => {",
+      "  throw new Error('unimplemented: now')",
+      "}",
+      "",
+    ].join("\n"));
+  });
+
+  it("ADR-0153: the formatted printer at an unbounded width, two spaces, semicolons and the acceptance tests' quote prints the unformatted bytes", () => {
+    fc.assert(fc.property(tsPathArb, exportsArb, styleArb, quoteArb, (path, pairs, style, quote) => {
+      const wide = layoutWith({ lineWidth: 1_000_000, indent: { kind: "space", width: 2 }, quote: style === null ? "\"" : quote, semicolons: true, bracketSpacing: true });
+      expect(generateTs(path, exportsOf(...pairs), style, tsSurface(), quote, wide).bytes)
+        .toBe(generateTs(path, exportsOf(...pairs), style, tsSurface(), quote).bytes);
+    }));
+  });
+
+  it("ADR-0153: under any layout every line fits the width, unless no formatter could break it further", () => {
+    fc.assert(fc.property(tsPathArb, exportsArb, styleArb, layoutArb, (path, pairs, style, options) => {
+      const { bytes } = generateTs(path, exportsOf(...pairs), style, tsSurface(), "\"", formattedLayout(options));
+      const overlong = bytes.split("\n").filter((line) => widthOf(line, options.indent.width) > options.lineWidth);
+      expect(overlong.filter((line) => !UNBREAKABLE.some((shape) => shape.test(line)))).toEqual([]);
+    }));
+  });
+
+  it("ADR-0153 / FR-008: under any layout the skeleton reads back as exactly the bound exports, each imported from the types file", () => {
+    fc.assert(fc.property(tsPathArb, exportsArb, layoutArb, (path, pairs, options) => {
+      const unformatted = unwrap(readTsImplementationSurface(path, generateTs(path, exportsOf(...pairs), ".js").bytes));
+      const { bytes } = generateTs(path, exportsOf(...pairs), ".js", tsSurface(), "\"", formattedLayout(options));
+      const surface = unwrap(readTsImplementationSurface(path, bytes));
+      expect(surface.exports).toEqual(unformatted.exports);
+      expect(surface.localDeclarations).toEqual([]);
+      expect(bytes.endsWith("\n") && !bytes.endsWith("\n\n") && !bytes.includes("\r")).toBe(true);
+    }));
+  });
+
+  it("ADR-0153 / FR-009: TypeScript bytes stay a pure function of the input, the layout included", () => {
+    fc.assert(fc.property(tsPathArb, exportsArb, styleArb, layoutArb, (path, pairs, style, options) => {
+      const first = generateTs(path, exportsOf(...pairs), style, tsSurface(), "'", formattedLayout(options));
+      expect(generateTs(path, exportsOf(...pairs), style, tsSurface(), "'", formattedLayout(options))).toEqual(first);
+      expect(first.sha256).toBe(sha256(first.bytes));
+    }));
   });
 });
 

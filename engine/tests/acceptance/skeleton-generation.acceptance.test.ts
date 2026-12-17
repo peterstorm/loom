@@ -117,11 +117,11 @@ const resolvedFor = (surface: FrozenSurface, bound: ExportBinding): ResolvedBind
 
 /** The spawn pipeline for one bound TypeScript path: types text → surface →
  *  resolution → target → canonical bytes. Every input is rebuilt from text on
- *  every call. */
+ *  every call. No formatter configuration governs these bytes (ADR-0153). */
 function generateTs(bound: ExportBinding, importStyle: TsImportStyle | null = null): GeneratedSkeleton {
   const surface = tsSurface();
   const { contract, exports } = resolvedFor(surface, bound);
-  return generateSkeleton({ language: "typescript", target: tsTarget(bound.path), surface, contract, exports, importStyle });
+  return generateSkeleton({ language: "typescript", target: tsTarget(bound.path), surface, contract, exports, importStyle, layout: { kind: "unformatted" } });
 }
 
 /** The same pipeline for one bound Java path. */
@@ -493,6 +493,7 @@ export const priceOrder: PriceOrderFn = () => {
       contract: "CT-1",
       exports,
       importStyle: null,
+      layout: { kind: "unformatted" },
     });
     const secondPath = (exports: ResolvedBinding["exports"]): JavaSkeletonInput => ({
       language: "java",

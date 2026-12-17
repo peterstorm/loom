@@ -8,6 +8,8 @@ Amended by [ADR-0108](ADR-0108-a-typescript-skeleton-binds-overloaded-and-generi
 
 Amended by [ADR-0138](ADR-0138-a-typescript-skeleton-quotes-its-strings-as-the-acceptance-tests-do.md) (2026-12-09): a TypeScript skeleton's string literals take the quote of the acceptance tests' import of the types file, observed with the specifier style, and `helper orchestration refresh-skeletons` brings untouched skeletons to new canonical bytes. Where this record says every literal is double-quoted or that the specifier style is the only shell input, read ADR-0138.
 
+Amended by [ADR-0153](ADR-0153-a-typescript-skeleton-is-laid-out-as-the-project-formatter-prints-it.md) (2026-12-17). The TypeScript bytes take one more input, the layout of the repository's Biome or Prettier configuration. They are printed as that formatter would print them, still by the pure generator, and no formatter runs. Without a configuration Loom can read, the bytes below are unchanged. Where this record says the layout is one fixed unformatted layout, read ADR-0153.
+
 ## Context
 G2 has the engine write a skeleton file for each export binding when a Task spawns. Each file is a compiling
 placeholder that implements a frozen contract alias and throws `unimplemented`. Contract stubs are also written

@@ -239,6 +239,41 @@ export type StringQuote = "\"" | "'";
  */
 export type TsImportStyle = Readonly<{ specifier: SpecifierStyle; quote: StringQuote }>
 
+/** A whole number of columns, at least one: minted only by `formatter-layout.ts`'s `columnsOf`. */
+export type Columns = number & { readonly __brand: "Columns" };
+
+/** One level of indentation: `width` spaces, or one tab the formatter counts as `width` columns. */
+export type IndentUnit = Readonly<{ kind: "space" | "tab"; width: Columns }>;
+
+/** Where the formatter puts a comma after the last item of a broken list:
+ *  `all` (call arguments too), `es5` (import lists, not call arguments), `none`. */
+export type TrailingCommas = "all" | "es5" | "none";
+
+/**
+ * The layout the project's formatter (Biome or Prettier) gives TypeScript,
+ * read from its configuration at the repository root (ADR-0153): the options
+ * a skeleton's bytes depend on, every default already applied.
+ */
+export type FormatterLayout = Readonly<{
+  lineWidth: Columns;
+  indent: IndentUnit;
+  quote: StringQuote;
+  semicolons: boolean;
+  trailingCommas: TrailingCommas;
+  bracketSpacing: boolean;
+}>;
+
+/**
+ * How a TypeScript skeleton is laid out (ADR-0153). `formatted`: as the
+ * project's formatter prints it, so the formatter's own check accepts the
+ * bytes. `unformatted`: no formatter configuration Loom can read governs the
+ * repository, so the skeleton keeps the fixed bytes of ADR-0055, its quote
+ * copied from the acceptance tests (ADR-0138).
+ */
+export type SkeletonLayout =
+  | Readonly<{ kind: "unformatted" }>
+  | Readonly<{ kind: "formatted"; layout: FormatterLayout }>;
+
 // ---------------------------------------------------------------------------
 // Implementation surfaces (read for conformance, AD-11)
 // ---------------------------------------------------------------------------
@@ -354,6 +389,8 @@ export type TsSkeletonInput = Readonly<{
   /** How the acceptance tests import the types file; null when none does,
    *  which means extensionless and double quotes. */
   importStyle: TsImportStyle | null;
+  /** The project formatter's layout; a `formatted` layout's quote replaces the import style's. */
+  layout: SkeletonLayout;
 }>;
 
 /** A Java skeleton carries no quote style: a Java string literal is always
