@@ -251,7 +251,8 @@ describe("skeletonLayoutOf — totality", () => {
   });
 });
 
-describe("observeSkeletonLayout — the repository root", () => {
+// The no-follow leaf reader needs POSIX anchored-filesystem operations, and Loom refuses win32.
+describe.skipIf(process.platform === "win32")("observeSkeletonLayout — the repository root", () => {
   const roots: string[] = [];
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
