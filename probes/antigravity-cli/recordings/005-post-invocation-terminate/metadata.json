@@ -1,0 +1,10 @@
+{
+  "id": 5,
+  "slug": "post-invocation-terminate",
+  "group": "decisions",
+  "title": "PostInvocation terminationBehavior terminate is accepted",
+  "sourceRun": "postinv-terminate",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

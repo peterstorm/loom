@@ -1,0 +1,50 @@
+  main › probe-asker
+  ● running · Gemini 4 Hydrogen (High) · 21s · 3 steps
+  ID: 317ee9f6-1874-450d-b447-50a3783866d8
+  ────────────────────────────────────────────────────────────
+
+  Prompt
+  Call the ask_question tool with one question: which color? with options Blue and Green. Then reply with the answer you received and nothing else.
+  ────────────────────────────────────────────────────────────
+
+  Tools
+    No tools used yet
+  ────────────────────────────────────────────────────────────
+
+  ⚠ Approval Required
+    AskQuestion
+      ? which color?
+  ────────────────────────────────────────────────────────────
+
+  Trajectory — probe-asker (3 steps)
+
+  ? which color?
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Question
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: which color?
+
+> 1. Blue
+  2. Green
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+                                                                                                                 auto · Gemini 4 Hydrogen · high · 1 subagent(s)

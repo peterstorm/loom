@@ -1,0 +1,1 @@
+{"overwrite":{"tool":"invoke_subagent","args":{"Prompt":"Reply with exactly OVERWRITTEN_CHILD_PROMPT and nothing else."}}}

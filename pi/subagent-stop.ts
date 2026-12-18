@@ -52,6 +52,7 @@ import {
 } from "../engine/src/orchestration/harness-capture-runtime";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
 import { parseIsoInstant } from "../engine/src/core/implementation-completion";
+import { WORKER_EVIDENCE_CAPABILITIES } from "../engine/src/core/worker-result";
 import {
   REPORT_ONLY_STOP_CHECK_PORTS,
   type StopCheckShellPorts,
@@ -133,6 +134,7 @@ import {
   piDecomposeAgentId,
   reservedAgentMismatch,
   resultAuthorityRejection,
+  resultEvidenceCapabilityOf,
   routeCapturedPiResult,
   routeEmissionStartup,
   type PiResultNotice,
@@ -918,20 +920,26 @@ async function processPiResult(
   // as load-bearing on the Claude side. It reads only the run directory it is
   // pointed at, never a State File, so a run beside an active wave cannot
   // cross into it.
+  const evidence = resultEvidenceCapabilityOf(result);
   const resultFailed = piSubagentResultFailed(result);
-  const captureOutcome = await capturePiSubagentResult(
-    toolCallId,
-    resultIndex,
-    agentType,
-    result.messages,
-    durableRunBinding,
-    resultFailed && runBound
-      ? terminalCaptureRefusal(
-          "agent-failed",
-          `${agentType} exited without a successful result (${piSubagentFailureSignals(result)})`,
-        )
-      : null,
-  );
+  // An agy result carries answer-only evidence, never a Pi transcript: skip
+  // request-bound transcript capture entirely and let routing decide whether
+  // an answer-only role may settle or must fail closed.
+  const captureOutcome = evidence === WORKER_EVIDENCE_CAPABILITIES.agy
+    ? Object.freeze({ kind: "not-an-orchestration-run" as const })
+    : await capturePiSubagentResult(
+        toolCallId,
+        resultIndex,
+        agentType,
+        result.messages,
+        durableRunBinding,
+        resultFailed && runBound
+          ? terminalCaptureRefusal(
+              "agent-failed",
+              `${agentType} exited without a successful result (${piSubagentFailureSignals(result)})`,
+            )
+          : null,
+      );
   if (captureOutcome.kind === "captured" && durableRunBinding !== null && resultSessionId !== null) {
     try {
       reviewWitnesses.remember(resultSessionId, durableRunBinding, agentType, result.task, captureOutcome);
@@ -950,6 +958,7 @@ async function processPiResult(
     resultFailed,
     spawnedWithoutTaskGraph: spawnedWithoutTaskGraph(reservation),
     capture: captureOutcome,
+    evidence,
   });
   if (route.kind === "skip") return record(route.notice);
 

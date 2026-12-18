@@ -1,0 +1,10 @@
+{
+  "id": 7,
+  "slug": "deny-write",
+  "group": "decisions",
+  "title": "PreToolUse deny blocks write_file without a PostToolUse hook",
+  "sourceRun": "deny-write",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

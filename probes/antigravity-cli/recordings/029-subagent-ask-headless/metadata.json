@@ -1,0 +1,10 @@
+{
+  "id": 29,
+  "slug": "subagent-ask-headless",
+  "group": "subagents",
+  "title": "Child ask_question in headless returns an empty auto-answer A1:",
+  "sourceRun": "subask-headless",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

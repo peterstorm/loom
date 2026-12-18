@@ -1,0 +1,10 @@
+{
+  "id": 27,
+  "slug": "subagent-native",
+  "group": "subagents",
+  "title": "invoke_subagent spawns a native child conversation with its own hooks and lineage",
+  "sourceRun": "sub1",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "out.ndjson is stream-json output (init, 13 step_update, result)."
+}

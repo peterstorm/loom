@@ -201,7 +201,14 @@ function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runne
 // Opening and removing the worktree
 // ---------------------------------------------------------------------------
 
+type OpenedBase = Readonly<{ directory: string; links: readonly string[]; root: CanonicalRepositoryRoot }>;
 type Opened = Readonly<{ directory: string; links: readonly string[]; workspace: MutationWorkspace }>;
+
+/** A generic detached worktree of one repository root, with its dirty bytes overlaid and node_modules shared. */
+export type IsolatedWorktreeSpec = Readonly<{
+  repositoryRoot: CanonicalRepositoryRoot;
+  runnerCwd: RepositoryRelativePath;
+}>;
 
 /** Remove the worktree: its node_modules links first (never followed), then Git's registration and the directory. Null when it is gone. */
 function remove(repositoryRoot: CanonicalRepositoryRoot, directory: string, links: readonly string[]): string | null {
@@ -262,31 +269,72 @@ function workspaceAt(root: CanonicalRepositoryRoot, ownerPath: ReviewPath, repor
   });
 }
 
-function open(spec: MutationWorkspaceSpec): DomainResult<Opened, OwnerInfrastructureFailure> {
+function openBase(
+  repositoryRoot: CanonicalRepositoryRoot,
+  runnerCwd: RepositoryRelativePath,
+  prefix: string,
+): DomainResult<OpenedBase, OwnerInfrastructureFailure> {
   let directory: string;
   try {
-    directory = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-owner-mutation-")));
+    directory = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   } catch (cause) {
     return failure(worktreeFailed(`the isolated copy's directory could not be made: ${describeCause(cause)}`));
   }
-  const abandon = (detail: string, links: readonly string[] = []): DomainResult<Opened, OwnerInfrastructureFailure> => {
-    const leftover = remove(spec.repositoryRoot, directory, links);
+  const abandon = (detail: string, links: readonly string[] = []): DomainResult<OpenedBase, OwnerInfrastructureFailure> => {
+    const leftover = remove(repositoryRoot, directory, links);
     return failure(worktreeFailed(leftover === null ? detail : `${detail}; cleanup: ${leftover}`));
   };
 
-  const added = git(spec.repositoryRoot, ["worktree", "add", "--detach", directory, "HEAD"]);
+  const added = git(repositoryRoot, ["worktree", "add", "--detach", directory, "HEAD"]);
   if (!added.ok) return abandon(`the isolated copy could not be made: ${added.error}`);
-  const overlaid = overlay(spec.repositoryRoot, directory);
+  const overlaid = overlay(repositoryRoot, directory);
   if (!overlaid.ok) return abandon(overlaid.error);
-  const shared = shareNodeModules(spec.repositoryRoot, directory, spec.runnerCwd);
+  const shared = shareNodeModules(repositoryRoot, directory, runnerCwd);
   if (!shared.ok) return abandon(shared.error);
   const root = parseCanonicalRepositoryRoot(directory);
   if (!root.ok) return abandon(`the isolated copy's root is not canonical: ${"message" in root.error ? root.error.message : root.error.kind}`, shared.value);
+  return success({ directory, links: shared.value, root: root.value });
+}
+
+function open(spec: MutationWorkspaceSpec): DomainResult<Opened, OwnerInfrastructureFailure> {
+  const base = openBase(spec.repositoryRoot, spec.runnerCwd, "loom-owner-mutation-");
+  if (!base.ok) return base;
+  const { directory, links, root } = base.value;
   try {
-    return success({ directory, links: shared.value, workspace: workspaceAt(root.value, spec.ownerPath, spec.reportPath) });
+    return success({ directory, links, workspace: workspaceAt(root, spec.ownerPath, spec.reportPath) });
   } catch (cause) {
-    return abandon(`the isolated copy's owner could not be read: ${describeCause(cause)}`, shared.value);
+    const detail = `the isolated copy's owner could not be read: ${describeCause(cause)}`;
+    const leftover = remove(spec.repositoryRoot, directory, links);
+    return failure(worktreeFailed(leftover === null ? detail : `${detail}; cleanup: ${leftover}`));
   }
+}
+
+async function useOpenedWorkspace<T>(
+  repositoryRoot: CanonicalRepositoryRoot,
+  directory: string,
+  links: readonly string[],
+  use: () => Promise<T>,
+): Promise<DomainResult<T, OwnerInfrastructureFailure>> {
+  let value: T;
+  try {
+    value = await use();
+  } catch (cause) {
+    const leftover = remove(repositoryRoot, directory, links);
+    if (leftover === null) throw cause;
+    throw new Error(`${describeCause(cause)}; the isolated copy could not be removed afterwards: ${leftover}`, { cause });
+  }
+  const leftover = remove(repositoryRoot, directory, links);
+  return leftover === null ? success(value) : failure(worktreeFailed(`the isolated copy could not be removed: ${leftover}`));
+}
+
+export async function withIsolatedWorktree<T>(
+  spec: IsolatedWorktreeSpec,
+  use: (root: CanonicalRepositoryRoot) => Promise<T>,
+): Promise<DomainResult<T, OwnerInfrastructureFailure>> {
+  const opened = openBase(spec.repositoryRoot, spec.runnerCwd, "loom-isolated-worktree-");
+  if (!opened.ok) return opened;
+  const { directory, links, root } = opened.value;
+  return useOpenedWorkspace(spec.repositoryRoot, directory, links, () => use(root));
 }
 
 /**
@@ -303,14 +351,5 @@ export async function withMutationWorkspace<T>(
   const opened = open(spec);
   if (!opened.ok) return opened;
   const { directory, links, workspace } = opened.value;
-  let value: T;
-  try {
-    value = await use(workspace);
-  } catch (cause) {
-    const leftover = remove(spec.repositoryRoot, directory, links);
-    if (leftover === null) throw cause;
-    throw new Error(`${describeCause(cause)}; the isolated copy could not be removed afterwards: ${leftover}`, { cause });
-  }
-  const leftover = remove(spec.repositoryRoot, directory, links);
-  return leftover === null ? success(value) : failure(worktreeFailed(`the isolated copy could not be removed: ${leftover}`));
+  return useOpenedWorkspace(spec.repositoryRoot, directory, links, () => use(workspace));
 }

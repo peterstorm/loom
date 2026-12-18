@@ -1,0 +1,12 @@
+{
+  "workspace": "/tmp/loom-agy-spike/workspace-001",
+  "before": [
+    ".agents/hooks.json",
+    ".agents/plugins"
+  ],
+  "removed": [
+    ".agents/hooks.json",
+    ".agents/plugins"
+  ],
+  "after": []
+}

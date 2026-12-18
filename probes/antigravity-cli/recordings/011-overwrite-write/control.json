@@ -1,0 +1,1 @@
+{"overwrite":{"tool":"write_file","args":{"Path":"/tmp/loom-agy-probe-repo/probe-rewritten.txt","Content":"overwritten-by-hook"}}}

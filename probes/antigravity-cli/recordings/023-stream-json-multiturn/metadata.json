@@ -1,0 +1,10 @@
+{
+  "id": 23,
+  "slug": "stream-json-multiturn",
+  "group": "headless",
+  "title": "stream-json input runs two turns in one process with SessionStart once and Stop per turn",
+  "sourceRun": "stream-input",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "out.ndjson holds both result events; one init event."
+}

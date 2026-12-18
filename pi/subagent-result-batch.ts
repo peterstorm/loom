@@ -9,6 +9,14 @@
  */
 
 import { isRecord } from "../engine/src/core/plain-record";
+import {
+  WORKER_BACKENDS,
+  WORKER_EVIDENCE_CAPABILITIES,
+  WORKER_OUTCOMES,
+  type WorkerBackend,
+  type WorkerEvidenceCapability,
+  type WorkerOutcome,
+} from "../engine/src/core/worker-result";
 
 /** One Pi subagent result, in the shape the appliers actually read. */
 export type PiSubagentResult = Readonly<{
@@ -19,6 +27,12 @@ export type PiSubagentResult = Readonly<{
   /** Harness-supplied cause line; absent on pi versions that do not emit it. */
   errorMessage?: unknown;
   messages: unknown;
+  /** Present on non-Pi worker results; a Pi-native result omits it and is pi-transcript. */
+  backend?: WorkerBackend;
+  /** The evidence capability the result actually carries; never synthesized from messages. */
+  evidence?: WorkerEvidenceCapability;
+  /** Backend-neutral outcome carried by a worker adapter (for example agy soft-denial). */
+  outcome?: WorkerOutcome;
 }>;
 
 /**
@@ -50,6 +64,54 @@ export type PiSubagentResultEntry =
 const optionalString = (value: unknown): string | null =>
   value === undefined || typeof value === "string" ? null : `${typeof value}`;
 
+const isWorkerBackend = (value: unknown): value is WorkerBackend =>
+  typeof value === "string" && (WORKER_BACKENDS as readonly string[]).includes(value);
+
+const isWorkerEvidenceCapability = (value: unknown): value is WorkerEvidenceCapability =>
+  value === WORKER_EVIDENCE_CAPABILITIES.pi || value === WORKER_EVIDENCE_CAPABILITIES.agy;
+
+const isWorkerOutcome = (value: unknown): value is WorkerOutcome =>
+  typeof value === "string" && (WORKER_OUTCOMES as readonly string[]).includes(value);
+
+const wireValue = (value: unknown): string => (typeof value === "string" ? JSON.stringify(value) : typeof value);
+
+type OptionalEvidence = Readonly<{
+  backend?: WorkerBackend;
+  evidence?: WorkerEvidenceCapability;
+  outcome?: WorkerOutcome;
+}>;
+
+function optionalEvidenceOf(record: Record<string, unknown>): OptionalEvidence | string {
+  const rawBackend = record.backend;
+  let backend: WorkerBackend | undefined;
+  if (rawBackend !== undefined) {
+    if (!isWorkerBackend(rawBackend)) return `backend is ${wireValue(rawBackend)}, expected ${WORKER_BACKENDS.join("|")} or absent`;
+    backend = rawBackend;
+  }
+  const rawEvidence = record.evidence;
+  let evidence: WorkerEvidenceCapability | undefined;
+  if (rawEvidence !== undefined) {
+    if (!isWorkerEvidenceCapability(rawEvidence)) {
+      return `evidence is ${wireValue(rawEvidence)}, expected ${Object.values(WORKER_EVIDENCE_CAPABILITIES).join("|")} or absent`;
+    }
+    evidence = rawEvidence;
+  }
+  if (backend !== undefined && evidence !== undefined && evidence !== WORKER_EVIDENCE_CAPABILITIES[backend]) {
+    return `evidence ${wireValue(evidence)} does not match backend ${wireValue(backend)}`;
+  }
+  const rawOutcome = record.outcome;
+  let outcome: WorkerOutcome | undefined;
+  if (rawOutcome !== undefined) {
+    if (!isWorkerOutcome(rawOutcome)) return `outcome is ${wireValue(rawOutcome)}, expected ${WORKER_OUTCOMES.join("|")} or absent`;
+    outcome = rawOutcome;
+  }
+  return Object.freeze({
+    ...(backend === undefined ? {} : { backend }),
+    ...(evidence === undefined ? {} : { evidence }),
+    ...(outcome === undefined ? {} : { outcome }),
+  });
+}
+
 export function parsePiSubagentResults(raw: readonly unknown[]): readonly PiSubagentResultEntry[] {
   return raw.map((entry, index): PiSubagentResultEntry => {
     const reject = (problem: string): PiSubagentResultEntry =>
@@ -67,6 +129,8 @@ export function parsePiSubagentResults(raw: readonly unknown[]): readonly PiSuba
     if (!("messages" in record)) return reject("messages is missing, expected transcript evidence");
     const stopReasonProblem = optionalString(record.stopReason);
     if (stopReasonProblem !== null) return reject(`stopReason is ${stopReasonProblem}, expected string or absent`);
+    const optionalEvidence = optionalEvidenceOf(record);
+    if (typeof optionalEvidence === "string") return reject(optionalEvidence);
     return Object.freeze({
       ok: true as const,
       result: Object.freeze({
@@ -76,6 +140,7 @@ export function parsePiSubagentResults(raw: readonly unknown[]): readonly PiSuba
         ...(record.stopReason === undefined ? {} : { stopReason: record.stopReason as string }),
         ...(record.errorMessage === undefined ? {} : { errorMessage: record.errorMessage }),
         messages: record.messages,
+        ...optionalEvidence,
       }),
     });
   });

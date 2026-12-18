@@ -1,0 +1,10 @@
+{
+  "id": 14,
+  "slug": "overwrite-result",
+  "group": "decisions",
+  "title": "PostToolUse overwriteResult replaces the tool output the model sees",
+  "sourceRun": "overwrite-result",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

@@ -1,0 +1,10 @@
+{
+  "id": 9,
+  "slug": "deny-invoke-subagent",
+  "group": "decisions",
+  "title": "PreToolUse deny blocks invoke_subagent (issue #640 regression check)",
+  "sourceRun": "deny-spawn",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

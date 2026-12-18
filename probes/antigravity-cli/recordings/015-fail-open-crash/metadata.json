@@ -1,0 +1,10 @@
+{
+  "id": 15,
+  "slug": "fail-open-crash",
+  "group": "decisions",
+  "title": "Crashing hook (exit 3) fails open in PreToolUse",
+  "sourceRun": "crash-write",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

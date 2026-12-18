@@ -1,0 +1,1 @@
+{"deny":[{"tool":"write_file","reason":"PROBE_DENY_WRITE: blocked by probe"}]}

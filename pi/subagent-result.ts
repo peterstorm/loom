@@ -26,6 +26,7 @@ import {
   type ReviewResolution,
 } from "../engine/src/core/review-output";
 import { parseSpecCheckOutput } from "../engine/src/core/spec-check";
+import { WORKER_EVIDENCE_CAPABILITIES } from "../engine/src/core/worker-result";
 import { observeWaveSpecCheckDocuments } from "../engine/src/orchestration/wave-spec-check-documents";
 import { parseSpecArtifactDirectory } from "../engine/src/core/phase-artifact-paths";
 import type { Phase, TaskGraph } from "../engine/src/types";
@@ -57,7 +58,8 @@ import {
 } from "./transcript-adapter";
 import { captureDecomposeStop, decomposeAnswerOf, type DecomposeAnswer } from "../engine/src/handlers/subagent-stop/decompose-capture-stop";
 import type { DecomposeAgentId } from "../engine/src/core/decompose-capture";
-import { piSubagentFailureSignals, type PiSubagentResult } from "./subagent-result-batch";
+import { piSubagentFailureSignals, piSubagentResultFailed, type PiSubagentResult } from "./subagent-result-batch";
+import { answerOnlyRefusalNotice, resultEvidenceCapabilityOf } from "./subagent-result-route";
 import { describeCause } from "./cleanup-actions";
 import {
   implementationAuthorityOf,
@@ -93,6 +95,21 @@ import {
 const PHASE_AGENTS: ReadonlySet<string> = new Set(agentsOfKind("phase"));
 
 type LoomTask = TaskGraph["tasks"][number];
+
+function answerOnlyOutcome(agentType: string, role: "implementation" | "phase"): PiResultOutcome {
+  const refusal = answerOnlyRefusalNotice(agentType, role);
+  return outcome([refusal.stderr], refusal.processingError === null ? [] : [refusal.processingError]);
+}
+
+function answerOnlyTranscriptDependent(
+  agentType: string,
+  result: PiSubagentResult,
+  role: "implementation" | "phase",
+): PiResultOutcome | null {
+  if (piSubagentResultFailed(result)) return null;
+  if (resultEvidenceCapabilityOf(result) !== WORKER_EVIDENCE_CAPABILITIES.agy) return null;
+  return answerOnlyOutcome(agentType, role);
+}
 
 /**
  * The protected-state seam. `StateManager` satisfies it structurally; a test
@@ -347,6 +364,8 @@ export async function applyFailedPiResult(args: FailedPiResultArgs): Promise<PiR
  * each one is named in the outcome's log ahead of the settlement's own lines.
  */
 export async function applyPhaseAgentPiResult(args: PhaseAgentPiResultArgs): Promise<PiResultOutcome> {
+  const answerOnly = answerOnlyTranscriptDependent(args.agentType, args.result, "phase");
+  if (answerOnly !== null) return answerOnly;
   const parsed = parsePiMessages(args.result.messages);
   if (!parsed.ok) {
     const diagnostic = `${args.agentType} phase artifact extraction failed: ${parsed.errors.join("; ")}`;
@@ -542,6 +561,8 @@ async function applyExactImplementationPiResult(args: ExactPiSettlementArgs): Pr
 
 /** Resolve one Pi implementation result through the exact attempt authority its slot carries. */
 export async function applyImplementationPiResult(args: ImplementationPiResultArgs): Promise<PiResultOutcome> {
+  const answerOnly = answerOnlyTranscriptDependent(args.agentType, args.result, "implementation");
+  if (answerOnly !== null) return answerOnly;
   const { reservedSlot, ...unslotted } = args;
   const authority = implementationAuthorityOf(reservedSlot);
   if (authority === null) {

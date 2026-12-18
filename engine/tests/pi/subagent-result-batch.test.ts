@@ -42,6 +42,56 @@ describe("parsePiSubagentResults", () => {
       expect(parsePiSubagentResults(raw)).toHaveLength(raw.length);
     }));
   });
+
+  it("preserves the worker evidence marker and outcome when a result carries them", () => {
+    const [parsed] = parsePiSubagentResults([{
+      agent: "code-reviewer",
+      task: "Task: T1",
+      exitCode: 1,
+      stopReason: "error",
+      messages: [],
+      backend: "agy",
+      evidence: "agy-result",
+      outcome: "soft-denied",
+    }]);
+
+    expect(parsed).toMatchObject({
+      ok: true,
+      result: { backend: "agy", evidence: "agy-result", outcome: "soft-denied" },
+    });
+  });
+
+  it("refuses an evidence marker that disagrees with its backend or is not a known worker field", () => {
+    const mismatch = parsePiSubagentResults([{
+      agent: "code-reviewer",
+      task: "Task: T1",
+      exitCode: 0,
+      messages: [],
+      backend: "agy",
+      evidence: "pi-transcript",
+    }]);
+    expect(mismatch[0]).toMatchObject({
+      ok: false,
+      problem: expect.stringContaining("does not match backend"),
+    });
+
+    const cases: readonly [Record<string, unknown>, string][] = [
+      [{ backend: "claude" }, "backend is \"claude\""],
+      [{ evidence: "claude-transcript" }, "evidence is \"claude-transcript\""],
+      [{ outcome: "done" }, "outcome is \"done\""],
+      [{ outcome: 7 }, "outcome is number"],
+    ];
+    for (const [extra, expected] of cases) {
+      const [parsed] = parsePiSubagentResults([{
+        agent: "code-reviewer",
+        task: "Task: T1",
+        exitCode: 0,
+        messages: [],
+        ...extra,
+      }]);
+      expect(parsed).toMatchObject({ ok: false, problem: expect.stringContaining(expected) });
+    }
+  });
 });
 
 /**

@@ -1,0 +1,10 @@
+{
+  "id": 2,
+  "slug": "pre-invocation-inject",
+  "group": "decisions",
+  "title": "PreInvocation injectSteps system message reaches the model",
+  "sourceRun": "inject-pre",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

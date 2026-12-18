@@ -1,0 +1,50 @@
+  main › probe-asker
+  ● done · Gemini 4 Hydrogen (High) · worked 28s · 6 steps
+  ID: 317ee9f6-1874-450d-b447-50a3783866d8
+  ────────────────────────────────────────────────────────────
+
+  Prompt
+  Call the ask_question tool with one question: which color? with options Blue and Green. Then reply with the answer you received and nothing else.
+  ────────────────────────────────────────────────────────────
+
+  Tools
+    SendMessage
+  ────────────────────────────────────────────────────────────
+
+  Trajectory — probe-asker (6 steps)
+
+  ? which color?
+  > Green
+  ● SendMessage(Green) (ctrl+o to expand)
+    Green
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ↑/↓ scroll · pgup/pgdown page · ctrl+end bottom · ctrl+home top · ctrl+o expand · shift+k kill · esc back
+                                                                                                                                 auto · Gemini 4 Hydrogen · high

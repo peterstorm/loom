@@ -1,0 +1,706 @@
+{
+  "recordings": [
+    {
+      "dir": "001-session-start-inject",
+      "id": 1,
+      "slug": "session-start-inject",
+      "group": "lifecycle",
+      "title": "SessionStart injectSteps reaches the model",
+      "sourceRun": "inject-session",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/f0e0c2d9-cacc-4744-8886-6a2cde9080ce.jsonl"
+      ]
+    },
+    {
+      "dir": "002-pre-invocation-inject",
+      "id": 2,
+      "slug": "pre-invocation-inject",
+      "group": "decisions",
+      "title": "PreInvocation injectSteps system message reaches the model",
+      "sourceRun": "inject-pre",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/03b1fe1e-4d9b-4452-85cb-866999d5bdc8.jsonl"
+      ]
+    },
+    {
+      "dir": "003-pre-invocation-user-message",
+      "id": 3,
+      "slug": "pre-invocation-user-message",
+      "group": "decisions",
+      "title": "PreInvocation injectSteps userMessage reaches the model",
+      "sourceRun": "preinv-user",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/d4b4c790-6a01-49f6-8bd5-3bc66ac99be8.jsonl"
+      ]
+    },
+    {
+      "dir": "004-post-invocation-inject",
+      "id": 4,
+      "slug": "post-invocation-inject",
+      "group": "decisions",
+      "title": "PostInvocation injectSteps system message reaches the next model step",
+      "sourceRun": "postinv-inject",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/c294b284-7e11-4d5d-8774-e72d7f5bcc6e.jsonl"
+      ]
+    },
+    {
+      "dir": "005-post-invocation-terminate",
+      "id": 5,
+      "slug": "post-invocation-terminate",
+      "group": "decisions",
+      "title": "PostInvocation terminationBehavior terminate is accepted",
+      "sourceRun": "postinv-terminate",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/08fa0ffa-21b2-4350-9b05-05028dc4a0f8.jsonl"
+      ]
+    },
+    {
+      "dir": "006-skill-slash",
+      "id": 6,
+      "slug": "skill-slash",
+      "group": "discovery",
+      "title": "Plugin skill runs as /<name> in headless -p",
+      "sourceRun": "skill-slash",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/d7d42b0e-f4df-4428-be48-4443e1524d89.jsonl"
+      ]
+    },
+    {
+      "dir": "007-deny-write",
+      "id": 7,
+      "slug": "deny-write",
+      "group": "decisions",
+      "title": "PreToolUse deny blocks write_file without a PostToolUse hook",
+      "sourceRun": "deny-write",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/847e3623-3c48-46c4-9d1b-a96144bce111.jsonl"
+      ]
+    },
+    {
+      "dir": "008-deny-command",
+      "id": 8,
+      "slug": "deny-command",
+      "group": "decisions",
+      "title": "PreToolUse deny blocks run_command",
+      "sourceRun": "deny-cmd",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/cde208ad-7e4a-4074-909f-a4dd9e461482.jsonl"
+      ]
+    },
+    {
+      "dir": "009-deny-invoke-subagent",
+      "id": 9,
+      "slug": "deny-invoke-subagent",
+      "group": "decisions",
+      "title": "PreToolUse deny blocks invoke_subagent (issue #640 regression check)",
+      "sourceRun": "deny-spawn",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/c4cc9864-0dc1-443c-992c-b25ec56d3c07.jsonl"
+      ]
+    },
+    {
+      "dir": "010-deny-define-subagent",
+      "id": 10,
+      "slug": "deny-define-subagent",
+      "group": "decisions",
+      "title": "PreToolUse deny blocks define_subagent",
+      "sourceRun": "deny-define",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/29ef6926-f6fc-481c-b1f7-7dd525bb44e5.jsonl"
+      ]
+    },
+    {
+      "dir": "011-overwrite-write",
+      "id": 11,
+      "slug": "overwrite-write",
+      "group": "decisions",
+      "title": "PreToolUse overwrite rewrites write_file arguments",
+      "sourceRun": "overwrite-write",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/1ff07219-9a78-457d-bdcb-17aaa9eba8dd.jsonl"
+      ]
+    },
+    {
+      "dir": "012-overwrite-command",
+      "id": 12,
+      "slug": "overwrite-command",
+      "group": "decisions",
+      "title": "PreToolUse overwrite rewrites run_command CommandLine",
+      "sourceRun": "overwrite-cmd",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/edf397d1-993b-4033-89ec-a3ddf6306525.jsonl"
+      ]
+    },
+    {
+      "dir": "013-overwrite-subagent-prompt",
+      "id": 13,
+      "slug": "overwrite-subagent-prompt",
+      "group": "decisions",
+      "title": "PreToolUse overwrite rewrites invoke_subagent Prompt",
+      "sourceRun": "overwrite-spawn",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/cf8570bd-462c-47f0-a9a8-1d815b274f3e.jsonl",
+        "transcripts/de9e6c60-f41b-4d56-bcea-85ea29d2092f.jsonl"
+      ]
+    },
+    {
+      "dir": "014-overwrite-result",
+      "id": 14,
+      "slug": "overwrite-result",
+      "group": "decisions",
+      "title": "PostToolUse overwriteResult replaces the tool output the model sees",
+      "sourceRun": "overwrite-result",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/aef92f65-9edf-4257-b541-627bb2d33cbc.jsonl"
+      ]
+    },
+    {
+      "dir": "015-fail-open-crash",
+      "id": 15,
+      "slug": "fail-open-crash",
+      "group": "decisions",
+      "title": "Crashing hook (exit 3) fails open in PreToolUse",
+      "sourceRun": "crash-write",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/f8526a19-3734-429c-bff9-7fd8e5b89046.jsonl"
+      ]
+    },
+    {
+      "dir": "016-fail-open-empty-stdout",
+      "id": 16,
+      "slug": "fail-open-empty-stdout",
+      "group": "decisions",
+      "title": "Empty hook stdout fails open in PreToolUse",
+      "sourceRun": "empty-write",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/093bfbfc-7eb4-4eb3-be4f-47507d51221a.jsonl"
+      ]
+    },
+    {
+      "dir": "017-fail-open-timeout",
+      "id": 17,
+      "slug": "fail-open-timeout",
+      "group": "decisions",
+      "title": "Hook exceeding timeout fails open; print timeout ends run with exit 3 and partial status",
+      "sourceRun": "timeout-write",
+      "exitCode": 3,
+      "recordedAt": "2026-12-18",
+      "note": "Recorded with --print-timeout 2m; hooks.json timeout 15s.",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/40d163a4-8b6e-49f9-b676-09323deb2a50.jsonl"
+      ]
+    },
+    {
+      "dir": "018-permission-allow-not-approval",
+      "id": 18,
+      "slug": "permission-allow-not-approval",
+      "group": "decisions",
+      "title": "decision allow delegates to permissions: headless soft-denies run_command in accept-edits mode",
+      "sourceRun": "ae-allow",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "Run with --mode accept-edits (no --dangerously-skip-permissions). Exit 0 with empty response + stderr soft-deny notice.",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/e9aad063-6ab3-499f-b916-bb571251dc39.jsonl"
+      ]
+    },
+    {
+      "dir": "019-permission-auto-approve",
+      "id": 19,
+      "slug": "permission-auto-approve",
+      "group": "decisions",
+      "title": "decision auto_approve approves run_command in accept-edits mode",
+      "sourceRun": "ae-autoauth",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "Run with --mode accept-edits (no --dangerously-skip-permissions).",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/bf7d4936-1e95-4d99-bd4f-dac1ebdce881.jsonl"
+      ]
+    },
+    {
+      "dir": "020-permission-overrides",
+      "id": 20,
+      "slug": "permission-overrides",
+      "group": "decisions",
+      "title": "decision allow + permissionOverrides did not rescue run_command in accept-edits mode",
+      "sourceRun": "override",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "Recorded with --mode accept-edits; command was soft-denied.",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/f039b144-a460-4ee9-81c2-13339c46b86d.jsonl"
+      ]
+    },
+    {
+      "dir": "021-plan-mode-write",
+      "id": 21,
+      "slug": "plan-mode-write",
+      "group": "decisions",
+      "title": "plan mode did not block an explicit write_file when permissions are skipped",
+      "sourceRun": "plan-deny-write",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "Prompt included /plan prefix and --mode plan with --dangerously-skip-permissions.",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/0cc9be91-80af-4ba1-9f05-691b5b80e573.jsonl"
+      ]
+    },
+    {
+      "dir": "022-stop-continue",
+      "id": 22,
+      "slug": "stop-continue",
+      "group": "lifecycle",
+      "title": "Stop decision continue re-enters the loop; continuationActive is true on second Stop",
+      "sourceRun": "stop-continue",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/7732b5e4-7181-4196-bb14-448f090c3394.jsonl"
+      ]
+    },
+    {
+      "dir": "023-stream-json-multiturn",
+      "id": 23,
+      "slug": "stream-json-multiturn",
+      "group": "headless",
+      "title": "stream-json input runs two turns in one process with SessionStart once and Stop per turn",
+      "sourceRun": "stream-input",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "out.ndjson holds both result events; one init event.",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.ndjson",
+        "transcripts/96ec9636-08f0-4425-b270-0aac3c631e9c.jsonl"
+      ]
+    },
+    {
+      "dir": "024-resume-conversation",
+      "id": 24,
+      "slug": "resume-conversation",
+      "group": "lifecycle",
+      "title": "Resuming with --conversation fires no SessionStart hook",
+      "sourceRun": "resume",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "Baseline conversation 96ec9636-08f0-4425-b270-0aac3c631e9c was produced by the stream-json two-turn run; the resumed run's events contain PreInvocation/PostInvocation/Stop but zero SessionStart.",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/96ec9636-08f0-4425-b270-0aac3c631e9c.jsonl"
+      ]
+    },
+    {
+      "dir": "025-json-schema",
+      "id": 25,
+      "slug": "json-schema",
+      "group": "headless",
+      "title": "--json-schema enforces a structured reviewer-shaped result",
+      "sourceRun": "schema",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "out.json contains response, structured_output and echoed json_schema.",
+      "files": [
+        "control.json",
+        "metadata.json",
+        "out.json"
+      ]
+    },
+    {
+      "dir": "026-mcp-echo",
+      "id": 26,
+      "slug": "mcp-echo",
+      "group": "discovery",
+      "title": "Plugin MCP server loads in -p; call_mcp_tool hook args and MCP lifecycle are visible",
+      "agyVersion": "1.5.32",
+      "mode": "print",
+      "args": [
+        "-p",
+        "Use the MCP tool from the probe MCP server named probe_echo (you may need call_mcp_tool with ServerName and ToolName). Pass token 'MCP_OK_1'. Then reply with the exact JSON content the tool returned.",
+        "--output-format",
+        "json",
+        "--print-timeout",
+        "90s",
+        "--dangerously-skip-permissions"
+      ],
+      "prompt": "Use the MCP tool from the probe MCP server named probe_echo (you may need call_mcp_tool with ServerName and ToolName). Pass token 'MCP_OK_1'. Then reply with the exact JSON content the tool returned.",
+      "control": {},
+      "recordedAt": "2026-12-18T12:38:20.439Z",
+      "durationMs": 10670,
+      "timedOut": false,
+      "exitCode": 0,
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "mcp.jsonl",
+        "metadata.json",
+        "out.json",
+        "raw.jsonl",
+        "transcripts/a2e24e53-f855-4fd6-86a0-ff3a65314ba8.jsonl"
+      ]
+    },
+    {
+      "dir": "027-subagent-native",
+      "id": 27,
+      "slug": "subagent-native",
+      "group": "subagents",
+      "title": "invoke_subagent spawns a native child conversation with its own hooks and lineage",
+      "sourceRun": "sub1",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "out.ndjson is stream-json output (init, 13 step_update, result).",
+      "files": [
+        "control.json",
+        "events.jsonl",
+        "metadata.json",
+        "out.ndjson",
+        "transcripts/1ddc10b2-ae09-4285-9b5b-496574f96192.jsonl",
+        "transcripts/8318a530-0bf1-49cb-9044-694c58897ca0.jsonl"
+      ]
+    },
+    {
+      "dir": "028-subagent-parallel",
+      "id": 28,
+      "slug": "subagent-parallel",
+      "group": "subagents",
+      "title": "Two invoke_subagent calls in one turn run as parallel child conversations",
+      "sourceRun": "parallel-spawn",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/023dc7c2-88a0-4f7a-9156-742b059d6b9f.jsonl",
+        "transcripts/ab463656-3ec7-47b1-9f97-1e32ca8ff517.jsonl",
+        "transcripts/faf10f1e-3d14-4c70-a419-26dec6479e3c.jsonl"
+      ]
+    },
+    {
+      "dir": "029-subagent-ask-headless",
+      "id": 29,
+      "slug": "subagent-ask-headless",
+      "group": "subagents",
+      "title": "Child ask_question in headless returns an empty auto-answer A1:",
+      "sourceRun": "subask-headless",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/4fea5fd6-b7e9-481f-b6aa-0971994ca606.jsonl",
+        "transcripts/b1bd69ed-16d2-4265-950b-861d35caa8b4.jsonl"
+      ]
+    },
+    {
+      "dir": "030-ask-question-headless",
+      "id": 30,
+      "slug": "ask-question-headless",
+      "group": "subagents",
+      "title": "Parent ask_question in headless auto-answers A1: with no user",
+      "sourceRun": "ask-headless",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/e9f7f9fe-7c15-4afc-8aa9-ee2fd1fcea16.jsonl"
+      ]
+    },
+    {
+      "dir": "031-model-effort",
+      "id": 31,
+      "slug": "model-effort",
+      "group": "headless",
+      "title": "--model and --effort are reflected in init.model and PreInvocation modelName",
+      "agyVersion": "1.5.32",
+      "mode": "print",
+      "args": [
+        "-p",
+        "Reply OK",
+        "--output-format",
+        "stream-json",
+        "--print-timeout",
+        "45s",
+        "--dangerously-skip-permissions",
+        "--model",
+        "gemini-4-hydrogen-low",
+        "--effort",
+        "low"
+      ],
+      "prompt": "Reply OK",
+      "control": {},
+      "recordedAt": "2026-12-18T12:38:31.115Z",
+      "durationMs": 4590,
+      "timedOut": false,
+      "exitCode": 0,
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "mcp.jsonl",
+        "metadata.json",
+        "out.ndjson",
+        "raw.jsonl",
+        "transcripts/704589f9-2d00-4cf1-9d40-0ad2127df281.jsonl"
+      ]
+    },
+    {
+      "dir": "032-tui-ask-question",
+      "id": 32,
+      "slug": "tui-ask-question",
+      "group": "interactive",
+      "title": "Interactive ask_question renders a question UI and returns Duration + A1: answer",
+      "sourceRun": "tui-ask",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "Driven in tmux with --dangerously-skip-permissions; selected option Beta; result was Duration: 11s\\nA1: Beta.",
+      "files": [
+        "control.json",
+        "events.jsonl",
+        "metadata.json",
+        "pane-after.txt",
+        "pane-question.txt",
+        "transcripts/60809b55-03d7-4b08-a2f7-6ceed667790d.jsonl"
+      ]
+    },
+    {
+      "dir": "033-tui-subagent-question",
+      "id": 33,
+      "slug": "tui-subagent-question",
+      "group": "interactive",
+      "title": "Child ask_question bubbles to the parent TUI (ctrl+k answer); tool allowlist enforced",
+      "sourceRun": "tui-subask2",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "Events are cumulative for the TUI session: includes failed ask_question attempt from probe-agent (not in its declared tools), then successful probe-asker bubbling via ctrl+k and answer Green.",
+      "files": [
+        "control.json",
+        "events.jsonl",
+        "metadata.json",
+        "pane-after.txt",
+        "pane-parent-reply.txt",
+        "pane-question.txt",
+        "transcripts/18408f8a-76da-4d55-a225-2cf6d875bb89.jsonl",
+        "transcripts/317ee9f6-1874-450d-b447-50a3783866d8.jsonl",
+        "transcripts/60809b55-03d7-4b08-a2f7-6ceed667790d.jsonl"
+      ]
+    },
+    {
+      "dir": "034-tui-clear",
+      "id": 34,
+      "slug": "tui-clear",
+      "group": "interactive",
+      "title": "/clear starts a new conversation with a fresh SessionStart",
+      "sourceRun": "tui-clear",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "First four events belong to an unrelated headless model-effort run sharing the log dir; the last four events are the new conversation 35c52dd0 created after /clear.",
+      "files": [
+        "control.json",
+        "events.jsonl",
+        "metadata.json",
+        "transcripts/35c52dd0-2c14-4c19-9efe-a9eb79f33d7f.jsonl",
+        "transcripts/bbffdb8f-e9b8-49d6-bb48-489b9c5db040.jsonl"
+      ]
+    },
+    {
+      "dir": "035-workspace-hooks",
+      "id": 35,
+      "slug": "workspace-hooks",
+      "group": "discovery",
+      "title": "Workspace .agents/hooks.json fires in headless -p with cwd=.agents and no PLUGIN_ROOT",
+      "sourceRun": "ws-hooks",
+      "exitCode": 0,
+      "recordedAt": "2026-12-18",
+      "note": "Scratch workspace /tmp/loom-agy-wshooks used a standalone workspace hooks.json calling hook.mjs.",
+      "files": [
+        "control.json",
+        "err.txt",
+        "events.jsonl",
+        "metadata.json",
+        "out.json",
+        "transcripts/7001ba1a-20c5-4247-9219-643ddfeae215.jsonl"
+      ]
+    }
+  ]
+}

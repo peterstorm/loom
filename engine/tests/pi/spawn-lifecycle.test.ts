@@ -40,6 +40,7 @@ import { createPiParentSessions, legacyReservationItem } from "../../../pi/spawn
 import { createTrustedReviewWitnesses, type TrustedReviewWitnesses } from "../../../pi/trusted-review-witness";
 import { recordingDurableReleases } from "../fixtures/recording-durable-releases";
 import { piSpawnRosterId } from "../../../pi/tool-input";
+import { LOOM_AGY_WORKER_TOOL } from "../../../pi/agy-worker-tool";
 import type { PiEmissionLaunchBridge } from "../../../pi/emission-launch-bridge";
 import { sessionIdOf } from "../fixtures/machine-identities";
 
@@ -140,11 +141,11 @@ const fakePorts = (
 
 /** `held` names claims the batch's ledger already holds: the lifecycle's test
  *  seam, the only way a refusal is reached through admission. */
-type ReserveOptions = Readonly<{ graphActive?: boolean; held?: SpawnClaims }>;
+type ReserveOptions = Readonly<{ graphActive?: boolean; held?: SpawnClaims; toolName?: string }>;
 
 const reserve = (input: unknown, admission: Admission, ports: PiSpawnLifecyclePorts, options: ReserveOptions = {}) => {
   const request = {
-    event: { toolName: "subagent", input, toolCallId },
+    event: { toolName: options.toolName ?? "subagent", input, toolCallId },
     cwd: root,
     sessionId: rawSessionId,
     safeSessionId: sessionId,
@@ -200,6 +201,32 @@ describe("reservePiSpawnLifecycle", () => {
     const ids = [0, 1].map((slot) => piSpawnRosterId(toolCallId, slot, "code-reviewer"));
     expect(roster()).toEqual(ids);
     expect(parentSessions.get(sessionId)?.spawnReservations.get(toolCallId)?.items.map(({ rosterId }) => rosterId)).toEqual(ids);
+  });
+
+  it("reserves a loom_agy_worker headless spawn through the same lifecycle", async () => {
+    const { ports, parentSessions } = fakePorts();
+    const refusal = await reserve(
+      reviewInput,
+      admissionOf([admitted("Review A", NO_EMISSION)]),
+      ports,
+      { toolName: LOOM_AGY_WORKER_TOOL },
+    );
+    expect(refusal).toBeUndefined();
+    expect(roster()).toEqual([piSpawnRosterId(toolCallId, 0, "code-reviewer")]);
+    expect(parentSessions.get(sessionId)?.spawnReservations.get(toolCallId)).toBeDefined();
+  });
+
+  it("refuses an emission-enabled loom_agy_worker spawn naming the missing readiness barrier", async () => {
+    const { ports, parentSessions } = fakePorts();
+    const refusal = await reserve(
+      reviewInput,
+      admissionOf([admitted("Review A", REVIEWER_EMISSION)]),
+      ports,
+      { toolName: LOOM_AGY_WORKER_TOOL },
+    );
+    expect(refusal?.reason).toContain("loom_agy_worker cannot provision the emission readiness barrier");
+    expect(roster()).toEqual([]);
+    expect(parentSessions.get(sessionId)).toBeUndefined();
   });
 
   it("owns a slot's roster entry before marking it, so a failure building that slot's item orphans nothing", async () => {

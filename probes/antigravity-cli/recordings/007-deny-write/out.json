@@ -1,0 +1,1 @@
+{"conversation_id":"847e3623-3c48-46c4-9d1b-a96144bce111","status":"SUCCESS","response":"PROBE_DENIED tool call denied by pre-tool hook: PROBE_DENY_WRITE: blocked by probe\n","duration_seconds":6.910738052,"num_turns":1,"usage":{"input_tokens":12704,"output_tokens":418,"thinking_tokens":353,"cache_read_tokens":8091,"total_tokens":13122}}
