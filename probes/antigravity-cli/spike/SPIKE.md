@@ -7,8 +7,11 @@
 > routing, model/effort routing, prompt guidance and one live low-tier tool
 > smoke; S5b hardened the read-only boundary with a trusted plugin custom-agent
 > tool allowlist, full workspace customization/prompt stripping and global
-> prompt-customization fail-closed checks. Run-token env remains open (no Loom
-> token authority exists yet) ·
+> prompt-customization fail-closed checks. `LOOM_WORKER_TOKENS` is explicitly
+> deferred to the post-spike evidence-adapter/capability layer: no token
+> authority or consumer exists for the current read-only worker, and worker
+> provisioning should land as a backend-neutral `WorkerProvisioning` envelope
+> with nested capability entries, not an agy-only token env var ·
 > **Updated:** 2026-12-18
 > **Artifacts:** `worker.mjs` (agy wrapper + normalized result), `workspace.mjs`
 > (isolation helper), `worker.test.mjs` (fixture/fake tests), `evidence/`;
@@ -39,6 +42,13 @@
 - **agy binary is not on PATH** right now (concurrent profile switch):
   `/nix/store/3iiz8m0mkg2vsl459iqshvr47g4v790f-antigravity-cli-1.5.32/bin/agy`.
   Use `--agy` or `AGY_BIN`; the wrapper defaults to `agy` on PATH.
+- **Worker provisioning deferred.** No `LOOM_WORKER_TOKENS` authority or
+  consumer exists yet, and the current read-only agy worker has no write or
+  emission capability to grant. When the evidence-adapter/hook layer lands,
+  use one backend-neutral `WorkerProvisioning` envelope with nested
+  capabilities (shared mint/store/consume/revoke substrate), while keeping
+  Run Directory request authority, spawn admission/reservation, Pi role
+  markers, emission readiness and `WorkerResult` evidence capability distinct.
 
 ## Checkpoint table
 
@@ -51,7 +61,7 @@
 | S4a | Option B proof: Loom-owned `loom_agy_worker` Pi tool + typed agy adapter + fake-binary tests | done (2026-12-18) | `pi/agy-worker.ts`, `pi/agy-worker-tool.ts`, registration in `pi/extension.ts`; 19/19 new tests, `pi-imports` + typecheck + full lint green; no model calls |
 | S4b | Wire the backend into Loom Pi spawn lifecycle (admission, claims, settlement, worktree isolation, model routing) | done, first wiring slice (2026-12-18) | `loom_agy_worker` added to `isPiSpawnTool`; extension policy guard refuses implementation and non-decompose phase agents; `{agent, task}` loads the rendered definition and returns `details.results` (`backend:"agy"`; final text only, empty messages on failure); admission/reservation/claims/settlement run; emission-enabled agy spawns refused with a backend-specific barrier; 3 new lifecycle/stop tests + 2 extension tests + 9 tool tests. Targeted 278/278; full `tests/pi` 67 files / 1344 passed; typecheck + full lint green; no model calls, quota 46%. Remaining: engine envelope/evidence marker, worktree strip, routing/run token, prompts |
 | S5a | Safe agy launch boundary: isolated worktree execution + honest read-only enforcement + fake-agy E2E | done, reviewed (2026-12-18) | Extracted generic `withIsolatedWorktree` in `engine/src/orchestration/owner-mutation-workspace.ts`; `pi/agy-workspace.ts` runs the worker in a detached worktree of the repository root, maps the requested cwd, strips `.agents/hooks.json`, `.agents/plugins` and `.agents/mcp_config.json` along the cwd-to-root path (refusing symlinked `.agents`), and always removes the worktree. `loom_agy_worker` loads the agent definition, refuses definitions declaring mutating tools, fails closed on user-global hooks/plugins/non-empty MCP config, and launches without `--dangerously-skip-permissions` under per-session read-only settings (`permissions.deny` for writes/commands/web/MCP, default `agentMode`, `request-review`, `--sandbox`); the prompt states the disabled capabilities, and parallel/chain inputs are refused. E2E test drives the real extension `tool_call` → admission/reservation → fake agy in stripped worktree → `tool_result` decompose capture, asserting capture admitted, reservation released, settings cleaned, args hardened, caller `.agents` untouched and worktree removed. Targeted 39/39; `tests/pi` 69 files / 1364 passed; typecheck + full lint green; no model calls, quota 46% |
-| S5 | Backend-neutral `WorkerResult` envelope + evidence capability marker in `engine/src/core`; settlement routing, model/effort routing, run-token env; prompt guidance; optional probes | done (2026-12-18), run-token env open | `engine/src/core/worker-result.ts` envelope/parser/mappers (26 tests), `engine/src/core/agy-worker-routing.ts` low-tier defaults + effort validation (4 tests), `loom_agy_worker` details carry `evidence:"agy-result"`/neutral `outcome`/`usage`, `parsePiSubagentResults` preserves/refuses markers, and `pi/subagent-result-route.ts` routes answer-only results (decompose/review/spec-check allowed without run binding; implementation/phase/request-bound/standalone/ad-hoc refused); `pi/subagent-stop.ts` skips request-bound Pi capture for agy results; applier guards fail closed for transcript-dependent roles; prompt guidance updated in the tool and `commands/loom.md`. Live low-tier smoke in `evidence/002-live-worker-tool-smoke/` succeeded (LIVE_AGY_WORKER_OK, evidence `agy-result`, outcome `success`, clean worktree, quota 48% → 47%). Full `tests/pi` + `pi-imports` 70 files / 1381 passed; lint 2421 files clean. Run-token env remains open: agy already inherits the Pi session env, but Loom has no worker-token authority to mint or verify yet |
+| S5 | Backend-neutral `WorkerResult` envelope + evidence capability marker in `engine/src/core`; settlement routing, model/effort routing, run-token env; prompt guidance; optional probes | done (2026-12-18) | `engine/src/core/worker-result.ts` envelope/parser/mappers (26 tests), `engine/src/core/agy-worker-routing.ts` low-tier defaults + effort validation (4 tests), `loom_agy_worker` details carry `evidence:"agy-result"`/neutral `outcome`/`usage`, `parsePiSubagentResults` preserves/refuses markers, and `pi/subagent-result-route.ts` routes answer-only results (decompose/review/spec-check allowed without run binding; implementation/phase/request-bound/standalone/ad-hoc refused); `pi/subagent-stop.ts` skips request-bound Pi capture for agy results; applier guards fail closed for transcript-dependent roles; prompt guidance updated in the tool and `commands/loom.md`. Live low-tier smoke in `evidence/002-live-worker-tool-smoke/` succeeded (LIVE_AGY_WORKER_OK, evidence `agy-result`, outcome `success`, clean worktree, quota 48% → 47%). Full `tests/pi` + `pi-imports` 70 files / 1381 passed; lint 2421 files clean. Run-token env is explicitly deferred (2026-12-18) to the post-spike evidence-adapter/capability layer: agy already inherits the Pi session env, but Loom has no worker-token authority/consumer for the current read-only worker yet |
 | S5b | Read-only agy boundary hardening: trusted plugin custom-agent tool allowlist, full workspace customization/prompt stripping, global prompt-customization fail-closed checks, absolute-path prompt guidance | done (2026-12-18) | `pi/agy-worker-boundary.ts` installs `.agents/plugins/loom-agy-worker` in the disposable worktree and launches `--agent loom-agy-readonly` with only `read_file`/`list_dir`/`find_by_name`/`grep_search`/`finish` declared (`excludeDefaultComponents: true`, `subagent: false`, `inheritCustomizations: false`, `inheritMcp: false`); `stripWorkspaceAgentHooks` now removes hooks/plugins/MCP/agents/rules/skills/workflows plus `AGENTS.md`/`GEMINI.md`/`.gemini/config.json` and refuses symlinked `.gemini`; `findGlobalAgyHookEntries` now also fails closed on global rules/skills/agents/workflows and `~/.gemini/AGENTS.md`/`GEMINI.md`; `--sandbox` absolute-path reads verified live in `evidence/003-readonly-agent-boundary/verification.json` (quota 47% → 44%); targeted 62/62 tests, typecheck + full lint green |
 
 ## Resume protocol
@@ -344,6 +354,17 @@ error.
     (62/62 targeted); typecheck clean; full lint 2423 files clean. Sync spike
     `workspace.mjs`/`worker.test.mjs` with the expanded strip rules; update
     derived facts in `docs/feature-guard-map.md`.
+- 2026-12-18: spike close-out decision — explicitly defer `LOOM_WORKER_TOKENS`
+  to the post-spike evidence-adapter/capability layer: the current read-only
+  worker has no grant to mint, Loom has no worker-token authority/consumer, and
+  a token without a verifier would be security theater. Recorded the unified
+  direction: one backend-neutral `WorkerProvisioning` envelope with nested
+  capability entries (spawn identity, optional run/request binding, one-time
+  write grant / emission binding) and shared mint/store/consume/revoke
+  primitives, while keeping Run Directory request authority, spawn
+  admission/reservation, Pi role markers, emission readiness and `WorkerResult`
+  evidence capability distinct. Also canonicalized the temp-cwd comparison in
+  `agy-worker.test.ts` for macOS `/private/var` temp paths.
 
 ## S3 — shape comparison: normalized agy result vs Pi-native subagent
 
@@ -427,8 +448,8 @@ later decision, not a v1 prerequisite.
    engine-owned.
 3. In the launcher: create/choose the Loom worktree, run
    `stripWorkspaceAgentHooks` (or `workspace.mjs strip` logic) before launch,
-   pass backend/model/effort/print-timeout and a Loom run token in env, and
-   surface `progress` to Pi.
+   pass backend/model/effort/print-timeout and (deferred to the evidence
+   adapter) worker provisioning in env, and surface `progress` to Pi.
 4. Settlement v1: classify `outcome`/`exitCode`/`denied_actions`; accept
    response/structured output; verify repository results with Loom-owned
    checks; fail closed on timeout/error/soft-denial. Exclude roles that need
@@ -438,10 +459,16 @@ later decision, not a v1 prerequisite.
 
 ## Open questions after spike
 
-- Worktree integration landed in `pi/agy-workspace.ts`; agy inherits the Pi
-  session env (`{ ...process.env }`), but `LOOM_WORKER_TOKENS` still has no
-  Loom owner/consumer — add and verify tokens with the future agy evidence
-  hook/receipt layer.
+- **Worker provisioning deferred decision (2026-12-18):** `LOOM_WORKER_TOKENS`
+  is deferred to the post-spike evidence-adapter/capability layer. agy inherits
+  the Pi session env (`{ ...process.env }`), but Loom has no worker-token
+  authority/consumer for the read-only worker and no agy hook/receipt layer to
+  verify one. When that layer lands, introduce a backend-neutral
+  `WorkerProvisioning` envelope with nested capability entries, backed by
+  shared mint/store/consume/revoke primitives; keep Run Directory request
+  authority, spawn admission/reservation, Pi role markers, emission readiness
+  and `WorkerResult` evidence capability distinct rather than replacing them
+  with one worker token.
 - Global installed agy plugin handling: `loom_agy_worker` now fails closed on
   user-global hooks/plugins/MCP and on global prompt/agent/rule/skill/workflow
   customizations (none are installed here); revisit a managed allowlist/disable
