@@ -1,0 +1,10 @@
+{
+  "id": 24,
+  "slug": "resume-conversation",
+  "group": "lifecycle",
+  "title": "Resuming with --conversation fires no SessionStart hook",
+  "sourceRun": "resume",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "Baseline conversation 96ec9636-08f0-4425-b270-0aac3c631e9c was produced by the stream-json two-turn run; the resumed run's events contain PreInvocation/PostInvocation/Stop but zero SessionStart."
+}

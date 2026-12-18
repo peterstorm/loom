@@ -93,6 +93,7 @@ describe("the extension factory's definition port", () => {
   const spawnRefusalUnder = async (
     agentDirectory: string,
     input: Readonly<Record<string, unknown>> = { agent: "code-reviewer", task: "Review the change" },
+    toolName = "subagent",
   ): Promise<string> => {
     process.env.PI_CODING_AGENT_DIR = agentDirectory;
     mkdirSync(join(agentDirectory, "agents"), { recursive: true });
@@ -109,7 +110,7 @@ describe("the extension factory's definition port", () => {
     const context = { cwd, hasUI: false, sessionManager: { getSessionId: () => "agent-directory-session" } };
     const responses: unknown[] = [];
     for (const handler of handlers.get("tool_call") ?? []) {
-      responses.push(await handler({ toolName: "subagent", toolCallId: "call-agent-directory", input }, context));
+      responses.push(await handler({ toolName, toolCallId: "call-agent-directory", input }, context));
     }
     const blocked = responses.find((response): response is { block: true; reason: string } =>
       typeof response === "object" && response !== null && (response as { block?: unknown }).block === true);
@@ -140,5 +141,22 @@ describe("the extension factory's definition port", () => {
     const secondRefusal = await spawnRefusalUnder(second);
     expect(secondRefusal).toContain(`cannot read generated agent ${piAgentDefinitionPath(second, "code-reviewer")}`);
     expect(secondRefusal).not.toContain(first);
+  }, 30_000);
+
+  it("refuses a loom_agy_worker spawn naming an implementation agent before definition admission", async () => {
+    const refusal = await spawnRefusalUnder(
+      join(root, "pi-agent-agy-policy"),
+      { agent: "code-implementer-agent", task: "Implement it" },
+      "loom_agy_worker",
+    );
+    expect(refusal).toContain("loom_agy_worker refuses implementation agent");
+    expect(refusal).toContain("use subagent");
+  });
+
+  it("runs Spawn Admission over the loom_agy_worker definition identity", async () => {
+    const agentDirectory = join(root, "pi-agent-agy-admission");
+    const refusal = await spawnRefusalUnder(agentDirectory, { agent: "code-reviewer", task: "Review the change" }, "loom_agy_worker");
+    expect(refusal).toContain("must be rendered from active Loom package");
+    expect(refusal).toContain(`cannot read generated agent ${piAgentDefinitionPath(agentDirectory, "code-reviewer")}`);
   }, 30_000);
 });

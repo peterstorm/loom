@@ -1,0 +1,10 @@
+{
+  "id": 8,
+  "slug": "deny-command",
+  "group": "decisions",
+  "title": "PreToolUse deny blocks run_command",
+  "sourceRun": "deny-cmd",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

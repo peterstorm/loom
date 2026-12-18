@@ -1,0 +1,10 @@
+{
+  "id": 18,
+  "slug": "permission-allow-not-approval",
+  "group": "decisions",
+  "title": "decision allow delegates to permissions: headless soft-denies run_command in accept-edits mode",
+  "sourceRun": "ae-allow",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "Run with --mode accept-edits (no --dangerously-skip-permissions). Exit 0 with empty response + stderr soft-deny notice."
+}

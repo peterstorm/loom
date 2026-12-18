@@ -1,0 +1,8 @@
+{"at":"2026-12-18T12:38:21.916Z","pid":1341420,"event":"start","cwd":"/tmp/loom-agy-probe-work/workspaces/mcp-echo/.agents/plugins/probe","env":{"PLUGIN_ROOT":"/tmp/loom-agy-probe-work/workspaces/mcp-echo/.agents/plugins/probe","PLUGIN_DATA":null}}
+{"at":"2026-12-18T12:38:21.918Z","pid":1341420,"event":"message","method":"server/discover","id":1,"paramsKeys":["_meta"]}
+{"at":"2026-12-18T12:38:21.919Z","pid":1341420,"event":"message","method":"initialize","id":2,"paramsKeys":["clientInfo","protocolVersion","capabilities"]}
+{"at":"2026-12-18T12:38:21.919Z","pid":1341420,"event":"message","method":"notifications/initialized","paramsKeys":[]}
+{"at":"2026-12-18T12:38:21.919Z","pid":1341420,"event":"message","method":"tools/list","id":3,"paramsKeys":[]}
+{"at":"2026-12-18T12:38:28.667Z","pid":1341420,"event":"message","method":"tools/call","id":4,"paramsKeys":["_meta","name","arguments"]}
+{"at":"2026-12-18T12:38:28.668Z","pid":1341420,"event":"tools/call","name":"probe_echo","token":"MCP_OK_1"}
+{"at":"2026-12-18T12:38:30.994Z","pid":1341420,"event":"stdin-closed"}

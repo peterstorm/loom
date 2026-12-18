@@ -1,0 +1,10 @@
+{"progress":{"kind":"init","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","model":"gemini-4-hydrogen-low"}}
+{"progress":{"kind":"step","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","stepIndex":0,"stepType":"user_input","state":"DONE"}}
+{"progress":{"kind":"step","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","stepIndex":1,"stepType":"agent_response","state":"DONE","durationSeconds":2.091134462}}
+{"progress":{"kind":"step","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","stepIndex":2,"stepType":"tool","state":"ACTIVE","toolName":"read_file"}}
+{"progress":{"kind":"step","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","stepIndex":2,"stepType":"tool","state":"DONE","toolName":"read_file","durationSeconds":0.568094695}}
+{"progress":{"kind":"step","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","stepIndex":3,"stepType":"agent_response","state":"ACTIVE","textDelta":"SPIKE_"}}
+{"progress":{"kind":"step","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","stepIndex":3,"stepType":"agent_response","state":"ACTIVE","textDelta":"AGY_WORKER_O"}}
+{"progress":{"kind":"step","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","stepIndex":3,"stepType":"agent_response","state":"ACTIVE","textDelta":"K"}}
+{"progress":{"kind":"step","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","stepIndex":3,"stepType":"agent_response","state":"DONE","textDelta":"\n","durationSeconds":1.447573175}}
+{"progress":{"kind":"result","conversationId":"e629f820-9347-4a9d-9913-6754bfd0bc63","status":"SUCCESS","durationSeconds":3.558263046}}

@@ -1,0 +1,23 @@
+{
+  "id": 26,
+  "slug": "mcp-echo",
+  "group": "discovery",
+  "title": "Plugin MCP server loads in -p; call_mcp_tool hook args and MCP lifecycle are visible",
+  "agyVersion": "1.5.32",
+  "mode": "print",
+  "args": [
+    "-p",
+    "Use the MCP tool from the probe MCP server named probe_echo (you may need call_mcp_tool with ServerName and ToolName). Pass token 'MCP_OK_1'. Then reply with the exact JSON content the tool returned.",
+    "--output-format",
+    "json",
+    "--print-timeout",
+    "90s",
+    "--dangerously-skip-permissions"
+  ],
+  "prompt": "Use the MCP tool from the probe MCP server named probe_echo (you may need call_mcp_tool with ServerName and ToolName). Pass token 'MCP_OK_1'. Then reply with the exact JSON content the tool returned.",
+  "control": {},
+  "recordedAt": "2026-12-18T12:38:20.439Z",
+  "durationMs": 10670,
+  "timedOut": false,
+  "exitCode": 0
+}

@@ -1,0 +1,1 @@
+{"deny":[{"tool":"invoke_subagent","reason":"PROBE_DENY_SPAWN: blocked by probe"}]}

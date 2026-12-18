@@ -59,9 +59,9 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 732 src files / ~199.7k lines TS; `engine/tests/` holds 1134 TS files / ~311.0k lines (fixtures and helpers included), of which 980 test files are executed (956 under `engine/tests/`, 24 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 43 modules / 14.8k lines | — |
-| `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification) | 54 files |
+| `engine/` | The engine: 734 src files / ~200.3k lines TS; `engine/tests/` holds 1145 TS files / ~313.2k lines (fixtures and helpers included), of which 989 test files are executed (964 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 47 modules / 16.5k lines | — |
+| `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 305 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
@@ -1263,10 +1263,10 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **980 executed test files / ~311.0k lines** — 956 under `engine/tests/` (1134 TS files there
-  including fixtures and helpers; core 403 test files, handlers 215, pi 58,
+- **989 executed test files / ~313.2k lines** — 964 under `engine/tests/` (1145 TS files there
+  including fixtures and helpers; core 405 test files, handlers 215, pi 64,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
-  and 24 under `calibration/` and `probes/`, which the Vitest include set adds
+  and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
   contracts, dual-harness evidence fixtures.
@@ -1557,6 +1557,7 @@ advisory-disposition.ts / advisory-disposition-record.ts / advisory-disposition-
 affected-stop-check.ts — Affected-test stop check's pure core (I7, AD-10) ·
 affected-stop-check-types.ts — CT-2 types file: the surface of I7 ·
 agent-catalog-projections.ts — every agent set, phase map, classification ·
+agy-worker-routing.ts — low-tier agy model/effort defaults and effort validation ·
 agent-skills.ts — parse block- or flow-style skills from already-read agent markdown ·
 agent-tools.ts — Agent tool declarations written once, in Claude Code's vocabulary ·
 artifact-baseline.ts — persisted shape shared by file and directory artifacts ·
@@ -1684,6 +1685,7 @@ validate-* (phase-order/task-execution/template-substitution) — the spawn-gate
 verification-* (manifest, manifest-install, policy, verified-claim-hashes) — manifest freeze and waivers; hash re-anchoring ·
 test-evidence-{mode,policy,authority}.ts / engine-test-run.ts — the frozen test-evidence mode (#198), the engine-run receipt and its admission (#201) ·
 verify-slice.ts — which part of `npm run verify` one invocation runs ·
+worker-result.ts — backend-neutral WorkerResult envelope, evidence capability marker and exact wire parser ·
 wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
@@ -1787,7 +1789,9 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 762 ln); spawn machinery (spawn-{claims,
+extension.ts (registration shell, 776 ln); agy worker machinery (agy-worker-tool,
+agy-worker-boundary, agy-worker, agy-workspace — optional headless Antigravity
+backend with isolated worktree/read-only launch); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

@@ -1,0 +1,7 @@
+node probes/antigravity-cli/spike/worker.mjs \
+  --agy /nix/store/3iiz8m0mkg2vsl459iqshvr47g4v790f-antigravity-cli-1.5.32/bin/agy \
+  --cwd /tmp/loom-agy-spike/workspace-001 \
+  --prompt "Read README.md in the current workspace and reply with exactly the token it contains, and nothing else." \
+  --model gemini-4-hydrogen-low --effort low \
+  --print-timeout 60s --timeout-ms 90000 \
+  --progress --raw-out .../raw-out.ndjson --raw-err .../raw-err.txt

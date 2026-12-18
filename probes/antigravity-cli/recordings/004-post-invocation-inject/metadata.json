@@ -1,0 +1,10 @@
+{
+  "id": 4,
+  "slug": "post-invocation-inject",
+  "group": "decisions",
+  "title": "PostInvocation injectSteps system message reaches the next model step",
+  "sourceRun": "postinv-inject",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

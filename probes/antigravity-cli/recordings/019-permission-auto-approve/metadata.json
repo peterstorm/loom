@@ -1,0 +1,10 @@
+{
+  "id": 19,
+  "slug": "permission-auto-approve",
+  "group": "decisions",
+  "title": "decision auto_approve approves run_command in accept-edits mode",
+  "sourceRun": "ae-autoauth",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "Run with --mode accept-edits (no --dangerously-skip-permissions)."
+}

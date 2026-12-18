@@ -1,0 +1,10 @@
+{
+  "id": 17,
+  "slug": "fail-open-timeout",
+  "group": "decisions",
+  "title": "Hook exceeding timeout fails open; print timeout ends run with exit 3 and partial status",
+  "sourceRun": "timeout-write",
+  "exitCode": 3,
+  "recordedAt": "2026-12-18",
+  "note": "Recorded with --print-timeout 2m; hooks.json timeout 15s."
+}

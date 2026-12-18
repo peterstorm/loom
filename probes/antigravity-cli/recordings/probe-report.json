@@ -1,0 +1,175 @@
+{
+  "probe": "antigravity-cli",
+  "date": "2026-12-18",
+  "agy": {
+    "version": "1.5.32",
+    "source": "llm-agents flake input (b7e5a4e)",
+    "accountTier": "free Antigravity Starter quota (Gemini 4 Hydrogen only)",
+    "quotaNote": "weekly limit remaining fell 74% -> 49% during the probe's headless and interactive runs"
+  },
+  "environment": {
+    "os": "NixOS Linux desktop",
+    "pluginDiscovery": "workspace .agents/plugins/<name> auto-loads in headless -p with no install; agy plugin list reports 'No plugins installed.'",
+    "pluginValidate": "agy plugin validate passes with a no-logo advisory",
+    "workspaceHooks": "workspace .agents/hooks.json executes in headless -p without a trust prompt (hook cwd <workspace>/.agents, PLUGIN_ROOT unset)"
+  },
+  "verdict": "Feasible: go for a Loom Antigravity adapter. Headless plugin/hooks/MCP, native subagents, and --json-schema cover the seam, with adapted settlement, permission, and session-resume logic.",
+  "scenarioGroups": [
+    {
+      "id": 1,
+      "name": "plugin discovery and hooks in -p",
+      "verdict": "supported",
+      "recordings": [6, 26, 35],
+      "findings": [
+        "All six hook events fire in headless -p: SessionStart, PreInvocation, PreToolUse, PostToolUse, PostInvocation, Stop",
+        "Plugin MCP server loads in -p and call_mcp_tool reaches hook matchers",
+        "Plugin skill /probe is discoverable; in headless run the model read SKILL.md and followed the user suffix rather than emitting the canned skill token",
+        "Workspace .agents/hooks.json also fires in -p without prompting"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "exact hook payloads (parent/child, headless/TUI)",
+      "verdict": "supported-with-lineage-caveat",
+      "recordings": [2, 3, 4, 22, 24, 27, 28, 32, 33, 34],
+      "findings": [
+        "Common keys: artifactDirectoryPath, conversationId, cwd, hookEventName, lastUserInput, modelName, rootConversationId, transcriptPath, workspacePaths",
+        "PreInvocation/PostInvocation add invocationNum and initialNumSteps",
+        "PreToolUse adds toolCall {id,name,args} and stepIdx; PostToolUse adds result and error",
+        "Stop adds executionNum, terminationReason, error, fullyIdle, continuationActive",
+        "No isSubagent field; child lineage is conversationId != rootConversationId (child root = parent conversationId), and child lastUserInput at SessionStart is empty",
+        "Plugin hook cwd is the plugin root, workspace hook cwd is <workspace>/.agents, payload.cwd is the workspace root; env ANTIGRAVITY_CONVERSATION_ID matches payload conversationId; PLUGIN_DATA is null for workspace-loaded plugin",
+        "Hook env for plugin hooks: PLUGIN_ROOT set, GEMINI_PROJECT_DIR and GEMINI_SESSION_ID unset, argv empty; hook ppid is the agy process"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "hook decisions and failure modes",
+      "verdict": "conditional",
+      "recordings": [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+      "findings": [
+        "Deny works for write_file, run_command, invoke_subagent and define_subagent; model sees 'tool call denied by pre-tool hook: <reason>', no PostToolUse fires, run exits 0 SUCCESS",
+        "Overwrite shallow-merges args and works on write_file, run_command CommandLine, and invoke_subagent Prompt; notice names changed keys",
+        "overwriteResult replaces the tool output the model sees",
+        "SessionStart/PreInvocation/PostInvocation injectSteps (systemMessage, userMessage) reach the model; injected steps persist",
+        "Stop decision continue re-enters the loop; second Stop has executionNum 1 and continuationActive true",
+        "PostInvocation terminationBehavior terminate produced Stop terminationReason TERMINAL_CUSTOM_HOOK",
+        "User hooks fail open on crash (exit 3), empty stdout, and timeout (agy proceeded after ~15s per hook); printing no decision blocks nothing",
+        "decision allow does NOT approve a prompting action: headless --mode accept-edits soft-denied run_command, exiting 0 with empty response and denied_actions",
+        "decision auto_approve approved the same command under --mode accept-edits",
+        "allow + permissionOverrides [command(echo PROBE_OVERRIDE_OK)] did not rescue the command in this test",
+        "plan mode did not prevent an explicit write_file under --dangerously-skip-permissions"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "SessionStart and Stop semantics",
+      "verdict": "supported-with-gotchas",
+      "recordings": [22, 23, 24, 32, 33, 34],
+      "findings": [
+        "SessionStart fires once per new conversation: headless -p, stream-json multi-turn process, TUI on first prompt, /clear new conversation, each child conversation",
+        "Resuming with --conversation fires zero SessionStart events",
+        "Stop fires once per user turn (TUI/stream-json), not once per process; parent Stop can fire mid-run with fullyIdle false while a child runs",
+        "Final parent Stop after child wake-up has fullyIdle true; child Stop fires when child is idle",
+        "terminationReason observed: NO_TOOL_CALL (49) and TERMINAL_CUSTOM_HOOK (1); USER_CANCELED not probed"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "native subagents",
+      "verdict": "supported-async-settlement-caveat",
+      "recordings": [9, 10, 13, 27, 28, 29, 33],
+      "findings": [
+        "invoke_subagent args are {Prompt, Role, TypeName} per call; parallel calls in one step create concurrent child conversations",
+        "Parent PostToolUse result includes conversationId, logAbsoluteUri (transcript.jsonl), workspaceUris; stream-json subagent_info provides type_name/role/initial_prompt then conversation_id/log_uri",
+        "Child conversations run the full hook lifecycle with rootConversationId = parent; child SessionStart transcript file does not exist yet",
+        "The delivered child result is the auto-provisioned send_message tool call ({Message, Recipient}), not the child's final assistant content",
+        "Parent -p waits for children, wakes on send_message, and returns a combined final response",
+        "Custom agent tool allowlists are enforced (ask_question unavailable to agent that omitted it); send_message is auto-provisioned",
+        "invoke_subagent deny and Prompt overwrite work; define_subagent deny works",
+        "Custom agent model: inherit inherited gemini-4-hydrogen-high; docs say subagent model is tier-only with no exact pinning (#1237/#2454)"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "ask_question",
+      "verdict": "interactive-only",
+      "recordings": [29, 30, 32, 33],
+      "findings": [
+        "Args: {questions:[{question, options:string[], is_multi_select?}]}; options are display strings",
+        "Headless parent and child ask_question auto-answers 'A1: ' with no Duration and no user",
+        "TUI renders options and returns 'Duration: 11s\\nA1: Beta'",
+        "Child ask_question bubbles to parent TUI (ctrl+k answer); child PostToolUse returned 'Duration: 20s\\nA1: Green', then child sent Green to parent",
+        "Agent tool allowlist can prevent ask_question in a child (error says tool not available in declared tools)"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "headless CLI formats, schema, model/effort, resume",
+      "verdict": "supported",
+      "recordings": [23, 24, 25, 31],
+      "findings": [
+        "JSON result fields: conversation_id, status, response, duration_seconds, num_turns, usage; conditionally denied_actions, error+finished_reason, json_schema+structured_output",
+        "Exit 0 on success and soft-denial; exit 3 on print timeout with status ERROR, finished_reason print_timeout, partial response",
+        "--json-schema produced parsed structured_output plus echoed json_schema",
+        "--model and --effort low reflected in init.model and PreInvocation modelName; without --model, init.model null but hook modelName carries actual model",
+        "init keys: cwd, model, permission_mode, tools (60); init.tools contains legacy names (write_to_file, replace_file_content, multi_replace_file_content, ...) while hooks/transcripts use canonical write_file/edit_file/read_file/run_command",
+        "stream-json input runs one process for multiple user turns: one init, one SessionStart, result and Stop per turn, same conversation_id",
+        "--conversation resume returns same conversation_id and output; no SessionStart; PreInvocation initialNumSteps > 0",
+        "--settings accepts inline JSON object or file path; --mode accepts accept-edits|auto|plan; plan is not an enforcement gate"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "transcript schema and availability",
+      "verdict": "usable-but-undocumented",
+      "recordings": [2, 22, 24, 27, 28, 29, 30, 31, 32, 33, 34],
+      "findings": [
+        "transcriptPath points to brain/<conversationId>/.system_generated/logs/transcript_full.jsonl; invoke_subagent log_uri/logAbsoluteUri point to sibling transcript.jsonl (same records semantically)",
+        "Fields observed: step_index, source, type, status, created_at, content, tool_calls plus optional token/usage/error fields",
+        "sources observed: USER_EXPLICIT, MODEL, SYSTEM, SYSTEM_SDK; types: USER_INPUT, PLANNER_RESPONSE, GENERIC, SYSTEM_MESSAGE, ERROR_MESSAGE; statuses: DONE, ERROR, CANCELED",
+        "tool_calls args are objects on 1.5.32 (tolerant parsing against #2473 JSON-string args needed)",
+        "Parent SessionStart transcript exists with 1 line; child SessionStart transcript absent; at Stop transcripts exist with full turn (parent 2-20 lines, child 4-6 lines)",
+        "Child result is carried by send_message tool_calls, not final assistant content; parent transcript contains child message as SYSTEM_MESSAGE"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "environment, process, MCP, concurrency",
+      "verdict": "supported-with-gotchas",
+      "recordings": [26, 27, 28, 35],
+      "findings": [
+        "MCP server lifecycle: server/discover -> initialize -> notifications/initialized -> tools/list -> tools/call -> stdin-closed; one server process per agy process",
+        "Plugin MCP server runs with PLUGIN_ROOT set, PLUGIN_DATA null, cwd plugin root",
+        "call_mcp_tool hook args: {ServerName:'probe_probe', ToolName:'probe_echo', Arguments:{token}}, result is MCP text content",
+        "Matcher sees call_mcp_tool; eager mcp_<server>_<tool> naming not probed",
+        "Concurrent child conversations produce interleaved hook events; top-level concurrent agy processes not probed"
+      ]
+    }
+  ],
+  "loomImplications": [
+    "Wrap Loom hooks so internal errors/timeouts still exit 0 with decision deny; hook execution failures fail open",
+    "Return auto_approve for engine-authorized actions that would prompt; allow delegates to permissions and soft-denies in headless; detect denied_actions and empty response as failure",
+    "Do not use --mode plan as a safety gate",
+    "Correlate parent invoke_subagent PostToolUse conversationId or child rootConversationId; settle on child Stop fullyIdle true and read send_message Message, not child final assistant text",
+    "Ignore parent Stop fullyIdle false during async child waits; parent wakes as new invocations",
+    "Inject context on SessionStart for new conversations; on resume (no SessionStart) inject once at first PreInvocation using Loom state keyed by conversationId; dedupe persistent injections",
+    "Headless ask_question returns empty A1:; deny/intercept in headless roles or use TUI/ACP/engine question channel",
+    "Workspace .agents/hooks.json and workspace plugins auto-run in headless -p without prompt (#1400); gate untrusted repos",
+    "Resolve project root from payload.cwd/workspacePaths; hook cwd is plugin root/.agents; PLUGIN_DATA null for workspace plugins",
+    "Match/gate on canonical hook tool names; init.tools contains legacy aliases",
+    "Treat transcript as undocumented: absent at child SessionStart, complete at Stop, tool args objects on 1.5.32, args could be JSON strings per #2473",
+    "Budget paid quota for Loom workloads; free tier is Hydrogen-only and interactive runs consumed substantial weekly quota"
+  ],
+  "notProbed": [
+    "agy acp transport and question/approval events",
+    "installed plugin PLUGIN_DATA lifetime, /hooks hydration, global ~/.gemini/config/hooks.json, plugin updates",
+    "Loom commands mapping to Antigravity plugin commands vs skills; plugin rules/AGENTS.md loading",
+    "--continue vs --conversation; interactive user cancellation (#1348); multi-turn TUI resume; concurrent top-level agy processes",
+    "permissionOverrides with other decision combinations; allow/ask/deny rule syntax and forcing default mode headless",
+    "ask_question multi-select/write-in shapes; headless interception via deny/overwriteResult",
+    "paid tier custom-agent model tiers; define_subagent allowed behavior; manage_subagents/schedule/manage_task/browser tools; eager MCP tool matchers",
+    "JSON schema violation and retry behavior; model-unavailable retry/timeout handling in headless mode"
+  ],
+  "recordings": "recordings/manifest.json"
+}

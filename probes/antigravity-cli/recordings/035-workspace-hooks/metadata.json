@@ -1,0 +1,10 @@
+{
+  "id": 35,
+  "slug": "workspace-hooks",
+  "group": "discovery",
+  "title": "Workspace .agents/hooks.json fires in headless -p with cwd=.agents and no PLUGIN_ROOT",
+  "sourceRun": "ws-hooks",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "Scratch workspace /tmp/loom-agy-wshooks used a standalone workspace hooks.json calling hook.mjs."
+}

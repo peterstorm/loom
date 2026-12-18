@@ -1,0 +1,6 @@
+{"at":"2026-12-18T12:38:32.572Z","pid":1342053,"event":"start","cwd":"/tmp/loom-agy-probe-work/workspaces/model-effort/.agents/plugins/probe","env":{"PLUGIN_ROOT":"/tmp/loom-agy-probe-work/workspaces/model-effort/.agents/plugins/probe","PLUGIN_DATA":null}}
+{"at":"2026-12-18T12:38:32.573Z","pid":1342053,"event":"message","method":"server/discover","id":1,"paramsKeys":["_meta"]}
+{"at":"2026-12-18T12:38:32.574Z","pid":1342053,"event":"message","method":"initialize","id":2,"paramsKeys":["clientInfo","protocolVersion","capabilities"]}
+{"at":"2026-12-18T12:38:32.574Z","pid":1342053,"event":"message","method":"notifications/initialized","paramsKeys":[]}
+{"at":"2026-12-18T12:38:32.574Z","pid":1342053,"event":"message","method":"tools/list","id":3,"paramsKeys":[]}
+{"at":"2026-12-18T12:38:35.451Z","pid":1342053,"event":"stdin-closed"}
