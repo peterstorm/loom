@@ -2,19 +2,20 @@
 
 > **Goal:** prove the Pi-host → agy headless worker path in a small, resumable
 > spike before touching the Loom engine.
-> **Status:** SPIKE COMPLETE — S0–S4b, S5a and the S5 envelope/routing/
-> settlement-prompt slice done; S5a landed isolated worktree execution, the
-> read-only agent-definition guard, and an E2E fake-agy decompose capture; S5
-> landed the backend-neutral envelope, evidence-aware settlement routing,
-> model/effort routing, prompt guidance and one live low-tier tool smoke;
-> run-token env remains open (no Loom token authority exists yet) ·
+> **Status:** SPIKE COMPLETE — S0–S5b done; S5a landed isolated worktree
+> execution, S5 landed the backend-neutral envelope, evidence-aware settlement
+> routing, model/effort routing, prompt guidance and one live low-tier tool
+> smoke; S5b hardened the read-only boundary with a trusted plugin custom-agent
+> tool allowlist, full workspace customization/prompt stripping and global
+> prompt-customization fail-closed checks. Run-token env remains open (no Loom
+> token authority exists yet) ·
 > **Updated:** 2026-12-18
 > **Artifacts:** `worker.mjs` (agy wrapper + normalized result), `workspace.mjs`
 > (isolation helper), `worker.test.mjs` (fixture/fake tests), `evidence/`;
 > production proof in `pi/agy-worker.ts`, `pi/agy-worker-tool.ts`,
-> `pi/agy-workspace.ts`, `engine/src/core/worker-result.ts`,
-> `engine/src/core/agy-worker-routing.ts`, `pi/subagent-result-route.ts`, and
-> `engine/tests/pi/agy-worker-e2e.test.ts`.
+> `pi/agy-worker-boundary.ts`, `pi/agy-workspace.ts`,
+> `engine/src/core/worker-result.ts`, `engine/src/core/agy-worker-routing.ts`,
+> `pi/subagent-result-route.ts`, and `engine/tests/pi/agy-worker-e2e.test.ts`.
 > **Probe context:** `../REPORT.md`, `../recordings/` (agy 1.5.32 contract).
 
 ## Decisions locked for this spike
@@ -51,6 +52,7 @@
 | S4b | Wire the backend into Loom Pi spawn lifecycle (admission, claims, settlement, worktree isolation, model routing) | done, first wiring slice (2026-12-18) | `loom_agy_worker` added to `isPiSpawnTool`; extension policy guard refuses implementation and non-decompose phase agents; `{agent, task}` loads the rendered definition and returns `details.results` (`backend:"agy"`; final text only, empty messages on failure); admission/reservation/claims/settlement run; emission-enabled agy spawns refused with a backend-specific barrier; 3 new lifecycle/stop tests + 2 extension tests + 9 tool tests. Targeted 278/278; full `tests/pi` 67 files / 1344 passed; typecheck + full lint green; no model calls, quota 46%. Remaining: engine envelope/evidence marker, worktree strip, routing/run token, prompts |
 | S5a | Safe agy launch boundary: isolated worktree execution + honest read-only enforcement + fake-agy E2E | done, reviewed (2026-12-18) | Extracted generic `withIsolatedWorktree` in `engine/src/orchestration/owner-mutation-workspace.ts`; `pi/agy-workspace.ts` runs the worker in a detached worktree of the repository root, maps the requested cwd, strips `.agents/hooks.json`, `.agents/plugins` and `.agents/mcp_config.json` along the cwd-to-root path (refusing symlinked `.agents`), and always removes the worktree. `loom_agy_worker` loads the agent definition, refuses definitions declaring mutating tools, fails closed on user-global hooks/plugins/non-empty MCP config, and launches without `--dangerously-skip-permissions` under per-session read-only settings (`permissions.deny` for writes/commands/web/MCP, default `agentMode`, `request-review`, `--sandbox`); the prompt states the disabled capabilities, and parallel/chain inputs are refused. E2E test drives the real extension `tool_call` → admission/reservation → fake agy in stripped worktree → `tool_result` decompose capture, asserting capture admitted, reservation released, settings cleaned, args hardened, caller `.agents` untouched and worktree removed. Targeted 39/39; `tests/pi` 69 files / 1364 passed; typecheck + full lint green; no model calls, quota 46% |
 | S5 | Backend-neutral `WorkerResult` envelope + evidence capability marker in `engine/src/core`; settlement routing, model/effort routing, run-token env; prompt guidance; optional probes | done (2026-12-18), run-token env open | `engine/src/core/worker-result.ts` envelope/parser/mappers (26 tests), `engine/src/core/agy-worker-routing.ts` low-tier defaults + effort validation (4 tests), `loom_agy_worker` details carry `evidence:"agy-result"`/neutral `outcome`/`usage`, `parsePiSubagentResults` preserves/refuses markers, and `pi/subagent-result-route.ts` routes answer-only results (decompose/review/spec-check allowed without run binding; implementation/phase/request-bound/standalone/ad-hoc refused); `pi/subagent-stop.ts` skips request-bound Pi capture for agy results; applier guards fail closed for transcript-dependent roles; prompt guidance updated in the tool and `commands/loom.md`. Live low-tier smoke in `evidence/002-live-worker-tool-smoke/` succeeded (LIVE_AGY_WORKER_OK, evidence `agy-result`, outcome `success`, clean worktree, quota 48% → 47%). Full `tests/pi` + `pi-imports` 70 files / 1381 passed; lint 2421 files clean. Run-token env remains open: agy already inherits the Pi session env, but Loom has no worker-token authority to mint or verify yet |
+| S5b | Read-only agy boundary hardening: trusted plugin custom-agent tool allowlist, full workspace customization/prompt stripping, global prompt-customization fail-closed checks, absolute-path prompt guidance | done (2026-12-18) | `pi/agy-worker-boundary.ts` installs `.agents/plugins/loom-agy-worker` in the disposable worktree and launches `--agent loom-agy-readonly` with only `read_file`/`list_dir`/`find_by_name`/`grep_search`/`finish` declared (`excludeDefaultComponents: true`, `subagent: false`, `inheritCustomizations: false`, `inheritMcp: false`); `stripWorkspaceAgentHooks` now removes hooks/plugins/MCP/agents/rules/skills/workflows plus `AGENTS.md`/`GEMINI.md`/`.gemini/config.json` and refuses symlinked `.gemini`; `findGlobalAgyHookEntries` now also fails closed on global rules/skills/agents/workflows and `~/.gemini/AGENTS.md`/`GEMINI.md`; `--sandbox` absolute-path reads verified live in `evidence/003-readonly-agent-boundary/verification.json` (quota 47% → 44%); targeted 62/62 tests, typecheck + full lint green |
 
 ## Resume protocol
 
@@ -62,7 +64,7 @@ Run everything from `/home/peterstorm/dev/claude-plugins/loom`.
    ```
 2. **Check quota and binary:**
    ```bash
-   /nix/store/3iiz8m0mkg2vsl459iqshvr47g4v790f-antigravity-cli-1.5.32/bin/agy usage
+   /tmp/agy-live-smoke-root/bin/agy usage   # rebuilt locked 1.5.32; or set AGY_BIN
    ```
 3. **Resume at the first pending checkpoint** in the table; read the evidence
    directory for the last live run before repeating anything (never re-run a
@@ -75,26 +77,42 @@ Run everything from `/home/peterstorm/dev/claude-plugins/loom`.
 - Probe recording 035 proved workspace `.agents/hooks.json` and
   `.agents/plugins` auto-load and execute in `agy -p` **without a trust prompt**
   (#1400). A worker must not run in a workspace that contains them.
-- `workspace.mjs` mirrors the production strip helper: it removes `hooks.json`,
-  `plugins` and `mcp_config.json` under `.agents`, `.agent`, `_agents` and
-  `_agent`, refuses symlinked customization directories, and leaves other
-  `.agents` content (e.g. skills) untouched:
+- `workspace.mjs` mirrors the production strip helper: it removes
+  `hooks.json`, `plugins`, `plugins.json`, `mcp_config.json`, `agents`,
+  `agents.json`, `rules`, `rules.json`, `skills`, `skills.json`, `workflows` and
+  `workflows.json` under `.agents`, `.agent`, `_agents` and `_agent`, plus
+  `AGENTS.md`, `GEMINI.md` and `.gemini/config.json`; it refuses symlinked
+  customization directories (including `.gemini`) and leaves unrelated files
+  untouched:
   ```bash
   node probes/antigravity-cli/spike/workspace.mjs check <workspace>
   node probes/antigravity-cli/spike/workspace.mjs strip <workspace>
   ```
-- Production path (S5a): `pi/agy-workspace.ts` wraps the worker in a detached
-  Git worktree of the caller's repository (shared dirty-byte overlay +
-  `node_modules` symlinks via `withIsolatedWorktree`), strips `hooks.json`,
-  `plugins` and `mcp_config.json` under each of the four customization directory
-  names at the worker cwd and every ancestor up to the worktree root
-  (Antigravity discovers workspace customizations up to the repository root),
-  and removes the worktree in `finally`; the caller's workspace is untouched. User-global hooks
-  (`~/.gemini/config/hooks.json`), non-empty global plugins
-  (`~/.gemini/config/plugins`), and non-empty global MCP config
-  (`~/.gemini/config/mcp_config.json`) now fail the launch closed. User-global
-  `AGENTS.md`/rules/skills prompt injection and repo custom agents/rules remain
-  **not** covered and must be decided when wiring Loom.
+- Production path (S5a + S5b): `pi/agy-workspace.ts` wraps the worker in a
+  detached Git worktree of the caller's repository (shared dirty-byte overlay +
+  `node_modules` symlinks via `withIsolatedWorktree`), strips the same
+  customization and prompt entries under each of the four directory names at
+  the worker cwd and every ancestor up to the worktree root (Antigravity
+  discovers workspace customizations up to the repository root), and removes the
+  worktree in `finally`; the caller's workspace is untouched. After stripping,
+  `pi/agy-worker-boundary.ts` installs the trusted plugin
+  `.agents/plugins/loom-agy-worker` (custom agent `loom-agy-readonly`), and the
+  worker launches with `--agent loom-agy-readonly`. The agent declares only
+  `read_file`, `list_dir`, `find_by_name`, `grep_search` and `finish` with
+  `excludeDefaultComponents: true`, `subagent: false`,
+  `inheritCustomizations: false`, `inheritMcp: false` and
+  `commandExecutionPolicy: off`; writes, commands, network, MCP and subagents
+  are not in the declared tool set, with `--settings` `permissions.deny` and
+  `--sandbox` as the second layer. Because sandboxed `read_file` requires
+  absolute paths, the worker prompt names the disposable worktree and instructs
+  the model to pass absolute paths for file tools (relative reads are rejected
+  as `must be an absolute path`). User-global executable customizations
+  (`~/.gemini/config/hooks.json`, non-empty `plugins`, non-empty `mcp_config.json`,
+  `plugins.json`) and prompt/agent/rule/skill/workflow customizations
+  (`~/.gemini/config/{rules,skills,agents,workflows}` and their manifests,
+  `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.agents/skills`,
+  `~/.gemini/skills`, `~/.gemini/antigravity-cli/skills`) fail the launch
+  closed.
 - S1 live smoke creates a scratch workspace with a sentinel `.agents/hooks.json`
   and `.agents/plugins/evil/...`, strips them, then runs the wrapper with the
   low-tier model; sentinel output file must remain absent.
@@ -303,6 +321,29 @@ error.
   `loom-probe` to `probe-loom`, and made the agy worker prompt stop claiming
   subagents are disabled (the settings deny list has no subagent action; nested
   `invoke_subagent` remains an open enforcement gap).
+- 2026-12-18: S5b read-only boundary hardening (quota 47% → 44%):
+  - Added `pi/agy-worker-boundary.ts` (plugin manifest + `loom-agy-readonly`
+    custom agent Markdown + worktree-root installer). `loom_agy_worker`
+    installs the plugin after stripping and launches agy with `--agent
+    loom-agy-readonly`; the agent's `tools` allowlist is the enforcement that
+    removes writes, shell, web, MCP and subagents from the model's tool set,
+    with settings denies and `--sandbox` as a second layer. `buildAgyArgs`
+    learned `--agent`.
+  - Expanded `stripWorkspaceAgentHooks`/`findWorkspaceHookEntries` to cover
+    custom agents, rules, skills, workflows, manifests, `AGENTS.md`,
+    `GEMINI.md` and repo `.gemini/config.json`; added `.gemini` to symlink
+    refusal. Expanded `findGlobalAgyHookEntries` to fail closed on global
+    prompt/agent/rule/skill/workflow entries in addition to hooks/plugins/MCP.
+  - Prompt now includes the disposable worktree path and requires absolute
+    paths for file tools. Live probe `evidence/003-readonly-agent-boundary/`:
+    custom agent selected; `invoke_subagent` reported not available in declared
+    tools (`SUBAGENT=DENIED`); relative `read_file` rejected (both with and
+    without `--sandbox`); absolute workspace `read_file` succeeded with and
+    without `--sandbox`. Four low-tier calls, quota 47% → 44%.
+  - Tests: boundary 3, worker 19, tool 18, workspace 5, E2E 1, spike worker 16
+    (62/62 targeted); typecheck clean; full lint 2423 files clean. Sync spike
+    `workspace.mjs`/`worker.test.mjs` with the expanded strip rules; update
+    derived facts in `docs/feature-guard-map.md`.
 
 ## S3 — shape comparison: normalized agy result vs Pi-native subagent
 
@@ -402,8 +443,11 @@ later decision, not a v1 prerequisite.
   Loom owner/consumer — add and verify tokens with the future agy evidence
   hook/receipt layer.
 - Global installed agy plugin handling: `loom_agy_worker` now fails closed on
-  user-global hooks, non-empty global plugins, and non-empty global MCP config
-  (none are installed here); revisit a managed allowlist/disable flow later.
+  user-global hooks/plugins/MCP and on global prompt/agent/rule/skill/workflow
+  customizations (none are installed here); revisit a managed allowlist/disable
+  flow later. Workspace prompt injection (`AGENTS.md`, `GEMINI.md`, rules,
+  skills, custom agents, workflows, repo `.gemini/config.json`) is stripped
+  from the disposable worktree.
 - Option B S4b wiring landed (spawn admission/reservation/claims/settlement for
   headless single spawns); still decide whether to fold the backend into the
   dotfiles `subagent` extension (Option A), and how local and agy workers
@@ -416,8 +460,15 @@ later decision, not a v1 prerequisite.
   policy (agent/workload rules) remains open.
 - Evidence adapter if agy workers must satisfy Pi-transcript-dependent Loom
   roles later (minimal agy plugin hooks vs tolerant agy transcript reader).
-- Nested agy `invoke_subagent` / `define_subagent`: settings `permissions.deny`
-  has no subagent action, so `loom_agy_worker`'s prompt prohibits subagents but
-  cannot enforce that via settings. Decide whether to pin a trusted agy custom
-  agent tool allowlist or add a fail-closed hook/receipt layer with the future
+- Nested agy `invoke_subagent` / `define_subagent`: the trusted plugin custom
+  agent now enforces a read-only tool allowlist (`excludeDefaultComponents:
+  true`, `subagent: false`, `inheritCustomizations: false`, `inheritMcp:
+  false`), and the live probe confirmed `invoke_subagent` is not available in
+  the declared tools. Settings `permissions.deny` still has no subagent action,
+  and `init.tools` still prints the static 60-tool list, so a future
+  fail-closed hook/receipt layer remains useful defense in depth with the
   evidence adapter.
+- File-tool path requirement: sandboxed/request-review `read_file` rejects
+  relative paths (`must be an absolute path`); the prompt supplies the
+  disposable worktree root and instructs absolute paths. Any new agy file tool
+  added to the allowlist must be checked for the same path behavior.

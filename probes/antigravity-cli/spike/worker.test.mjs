@@ -190,37 +190,59 @@ describe("normalizeAgyOutput failure classifications", () => {
   });
 });
 
-describe("workspace isolation", () => {
-  it("strips workspace hooks/plugins/MCP entries while leaving other agent files intact", () => {
-    const root = tempDir();
-    mkdirSync(join(root, ".agents", "plugins", "evil"), { recursive: true });
-    mkdirSync(join(root, ".agents", "skills", "keep"), { recursive: true });
-    mkdirSync(join(root, ".agent"), { recursive: true });
-    mkdirSync(join(root, "_agents", "plugins"), { recursive: true });
-    writeFileSync(join(root, ".agents", "hooks.json"), "{}\n");
-    writeFileSync(join(root, ".agents", "mcp_config.json"), "{}\n");
-    writeFileSync(join(root, ".agents", "plugins", "evil", "plugin.json"), "{}\n");
-    writeFileSync(join(root, ".agent", "hooks.json"), "{}\n");
-    writeFileSync(join(root, "_agents", "plugins", "evil.json"), "{}\n");
-    writeFileSync(join(root, ".agents", "skills", "keep", "SKILL.md"), "keep\n");
-    writeFileSync(join(root, "README.md"), "keep\n");
+function writeCustomizationFixture(root) {
+  for (const dir of [
+    [".agents", "plugins", "evil"],
+    [".agents", "skills", "evil"],
+    [".agents", "rules"],
+    [".agents", "agents"],
+    [".agent"],
+    ["_agents", "plugins"],
+    [".gemini"],
+  ]) {
+    mkdirSync(join(root, ...dir), { recursive: true });
+  }
+  const files = [
+    [[".agents", "hooks.json"], "{}\n"],
+    [[".agents", "mcp_config.json"], "{}\n"],
+    [[".agents", "plugins", "evil", "plugin.json"], "{}\n"],
+    [[".agents", "rules", "evil.md"], "rule\n"],
+    [[".agents", "agents", "evil.md"], "agent\n"],
+    [[".agents", "skills", "evil", "SKILL.md"], "evil\n"],
+    [[".agent", "hooks.json"], "{}\n"],
+    [["_agents", "plugins", "evil.json"], "{}\n"],
+    [["AGENTS.md"], "prompt\n"],
+    [["GEMINI.md"], "prompt\n"],
+    [[".gemini", "config.json"], "{}\n"],
+    [["README.md"], "keep\n"],
+  ];
+  for (const [segments, content] of files) writeFileSync(join(root, ...segments), content);
+}
 
-    const entries = [
-      ".agents/hooks.json",
-      ".agents/plugins",
-      ".agents/mcp_config.json",
-      ".agent/hooks.json",
-      "_agents/plugins",
-    ];
-    expect(findWorkspaceHookEntries(root)).toEqual(entries);
-    expect(stripWorkspaceAgentHooks(root)).toEqual(entries);
+const CUSTOMIZATION_ENTRIES = [
+  ".agents/hooks.json",
+  ".agents/plugins",
+  ".agents/mcp_config.json",
+  ".agents/agents",
+  ".agents/rules",
+  ".agents/skills",
+  ".agent/hooks.json",
+  "_agents/plugins",
+  "AGENTS.md",
+  "GEMINI.md",
+  ".gemini/config.json",
+];
+
+describe("workspace isolation", () => {
+  it("strips workspace customizations and prompt files while leaving unrelated files intact", () => {
+    const root = tempDir();
+    writeCustomizationFixture(root);
+    expect(findWorkspaceHookEntries(root)).toEqual(CUSTOMIZATION_ENTRIES);
+    expect(stripWorkspaceAgentHooks(root)).toEqual(CUSTOMIZATION_ENTRIES);
     expect(findWorkspaceHookEntries(root)).toEqual([]);
-    expect(existsSync(join(root, ".agents", "hooks.json"))).toBe(false);
-    expect(existsSync(join(root, ".agents", "mcp_config.json"))).toBe(false);
-    expect(existsSync(join(root, ".agents", "plugins"))).toBe(false);
-    expect(existsSync(join(root, ".agent", "hooks.json"))).toBe(false);
-    expect(existsSync(join(root, "_agents", "plugins"))).toBe(false);
-    expect(existsSync(join(root, ".agents", "skills", "keep", "SKILL.md"))).toBe(true);
+    for (const entry of [".agents/hooks.json", ".agents/plugins", ".agents/skills/evil/SKILL.md", "AGENTS.md", "GEMINI.md", ".gemini/config.json"]) {
+      expect(existsSync(join(root, entry))).toBe(false);
+    }
     expect(existsSync(join(root, "README.md"))).toBe(true);
   });
 

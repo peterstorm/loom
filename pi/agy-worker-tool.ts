@@ -9,9 +9,12 @@
  *
  * Evidence boundary: the synthesized assistant message carries only the agy
  * final answer, never tool-call evidence. Agents whose settlement needs Pi
- * transcript write/test evidence are refused. The worker launches under a
- * per-session read-only agy settings file that denies file writes, commands,
- * web access and MCP tools, with no skip-permissions flag.
+ * transcript write/test evidence are refused. The worker launches inside an
+ * isolated worktree under its trusted read-only agy plugin agent, whose
+ * declared tools allowlist removes writes, commands, network, MCP and
+ * subagents; a per-session settings file adds permission denies, and no
+ * skip-permissions flag is passed. File tools require absolute paths while the
+ * sandbox is active, so the prompt states the worktree path.
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,6 +40,10 @@ import {
   type AgyProgress,
   type AgyWorkerResult,
 } from "./agy-worker";
+import {
+  AGY_WORKER_AGENT_NAME,
+  installReadOnlyAgyWorkerBoundary,
+} from "./agy-worker-boundary";
 import { withAgyWorkerWorkspace } from "./agy-workspace";
 
 export const LOOM_AGY_WORKER_TOOL = "loom_agy_worker";
@@ -273,12 +280,18 @@ function loadReadOnlyAgyWorkerDefinition(agentDirectory: string, agent: string):
   return definition;
 }
 
-export function buildAgyWorkerPrompt(systemPrompt: string, task: string, tools: readonly string[] = []): string {
+export function buildAgyWorkerPrompt(
+  systemPrompt: string,
+  task: string,
+  tools: readonly string[],
+  workspaceDir: string,
+): string {
   const trimmed = systemPrompt.trim();
   const body = trimmed.length === 0 ? task : `${trimmed}\n\nTask: ${task}`;
   const declared = tools.length === 0 ? "none declared" : tools.join(", ");
-  return `Read-only agy worker in an isolated disposable worktree. The Loom agent declares tools: ${declared}. ` +
-    "File writes, shell commands, network access, and MCP tools are disabled for this worker; do not attempt them or invoke subagents. " +
+  return `Read-only agy worker in an isolated disposable worktree at ${workspaceDir}. The Loom agent declares tools: ${declared}. ` +
+    "File writes, shell commands, network access, MCP tools, and subagents are not declared for this worker; do not attempt them. " +
+    `Use absolute paths under ${workspaceDir} for file tools; relative paths are rejected while the sandbox is active. ` +
     `If a tool is denied, continue without it.\n\n${body}`;
 }
 
@@ -386,10 +399,11 @@ async function runAgyWorkerInWorkspace(
 ): Promise<AgyWorkerResult> {
   return withAgyWorkerSettings(readOnlyAgyWorkerSettings(), (settingsPath) => runAgyWorker({
     agyBin: process.env.AGY_BIN || "agy",
-    prompt: buildAgyWorkerPrompt(definition.systemPrompt, params.task, definition.tools),
+    prompt: buildAgyWorkerPrompt(definition.systemPrompt, params.task, definition.tools, workerCwd),
     cwd: workerCwd,
     model: route.model,
     effort: route.effort,
+    agent: AGY_WORKER_AGENT_NAME,
     printTimeout: params.printTimeout ?? DEFAULT_AGY_PRINT_TIMEOUT,
     schema: params.schema ?? null,
     settingsPath,
@@ -421,8 +435,10 @@ async function executeAgyWorkerTool(
   const definition = loadReadOnlyAgyWorkerDefinition(piAgentDir, agent);
   assertNoGlobalAgyHookEntries();
   const workspace = resolve(ctx.cwd, params.cwd ?? ctx.cwd);
-  const result = await withAgyWorkerWorkspace(workspace, (workerCwd) =>
-    runAgyWorkerInWorkspace(params, definition, route.value, signal, onUpdate, workerCwd));
+  const result = await withAgyWorkerWorkspace(workspace, async (workerCwd, worktreeRoot) => {
+    installReadOnlyAgyWorkerBoundary(worktreeRoot);
+    return await runAgyWorkerInWorkspace(params, definition, route.value, signal, onUpdate, workerCwd);
+  });
   const details: AgyWorkerDetails = Object.freeze({
     mode: "single" as const,
     agentScope: "user" as const,

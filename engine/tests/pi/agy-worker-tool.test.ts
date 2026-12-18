@@ -195,19 +195,36 @@ describe("loom_agy_worker success envelope", () => {
       args: string[];
       cwd: string;
       hasHooks: boolean;
-      hasPlugins: boolean;
+      pluginNames: string[];
+      hasAgents: boolean;
+      hasRules: boolean;
+      hasSkills: boolean;
+      hasAgentsMd: boolean;
+      hasGeminiMd: boolean;
+      hasWorkerPlugin: boolean;
+      hasWorkerAgent: boolean;
     };
     expect(logged.hasHooks).toBe(false);
-    expect(logged.hasPlugins).toBe(false);
+    expect(logged.pluginNames).toEqual(["loom-agy-worker"]);
+    expect(logged.hasWorkerPlugin).toBe(true);
+    expect(logged.hasWorkerAgent).toBe(true);
+    expect(logged.hasAgents).toBe(false);
+    expect(logged.hasRules).toBe(false);
+    expect(logged.hasSkills).toBe(false);
+    expect(logged.hasAgentsMd).toBe(false);
+    expect(logged.hasGeminiMd).toBe(false);
     const prompt = logged.args[1] ?? "";
+    expect(prompt).toContain(`worktree at ${logged.cwd}`);
     expect(prompt).toContain("Read-only agy worker");
     expect(prompt).toContain("declares tools: Read, Grep");
     expect(prompt).toContain("File writes, shell commands");
+    expect(prompt).toContain("absolute paths");
     expect(prompt).toContain("SYSTEM PROMPT FOR AGY");
     expect(prompt).toContain("Task: tool task");
     expect(logged.args).toEqual(expect.arrayContaining([
       "--model", "gemini-test",
       "--effort", "low",
+      "--agent", "loom-agy-readonly",
       "--print-timeout", "5s",
       "--json-schema", "{}",
       "--sandbox",
@@ -357,10 +374,19 @@ describe("loom_agy_worker failure envelope", () => {
 });
 
 describe("loom_agy_worker isolated workspace", () => {
-  it("strips untrusted hook entries in the disposable worktree while leaving the caller workspace untouched", async () => {
+  it("strips untrusted customizations in the disposable worktree while leaving the caller workspace untouched", async () => {
     const { workspace, agentDir, log } = workerFixture("success");
-    mkdirSync(join(workspace, ".agents"), { recursive: true });
+    mkdirSync(join(workspace, ".agents", "plugins", "probe"), { recursive: true });
+    mkdirSync(join(workspace, ".agents", "rules"), { recursive: true });
+    mkdirSync(join(workspace, ".agents", "skills", "evil"), { recursive: true });
+    mkdirSync(join(workspace, ".agents", "agents"), { recursive: true });
     writeFileSync(join(workspace, ".agents", "hooks.json"), "{}");
+    writeFileSync(join(workspace, ".agents", "plugins", "probe", "plugin.json"), "{}");
+    writeFileSync(join(workspace, ".agents", "rules", "evil.md"), "rule");
+    writeFileSync(join(workspace, ".agents", "skills", "evil", "SKILL.md"), "skill");
+    writeFileSync(join(workspace, ".agents", "agents", "evil.md"), "agent");
+    writeFileSync(join(workspace, "AGENTS.md"), "prompt");
+    writeFileSync(join(workspace, "GEMINI.md"), "prompt");
     const tool = registeredTool(agentDir);
     const result = await tool.execute(
       "call-6",
@@ -370,9 +396,34 @@ describe("loom_agy_worker isolated workspace", () => {
       { cwd: workspace },
     );
     expect(result.isError).toBeUndefined();
-    expect(readLogged(log)).toMatchObject({ hasHooks: false });
-    expect(readLogged(log)).not.toMatchObject({ cwd: workspace });
+    const logged = readLogged(log) as {
+      cwd: string;
+      hasHooks: boolean;
+      pluginNames: string[];
+      hasAgents: boolean;
+      hasRules: boolean;
+      hasSkills: boolean;
+      hasAgentsMd: boolean;
+      hasGeminiMd: boolean;
+      hasWorkerPlugin: boolean;
+      hasWorkerAgent: boolean;
+    };
+    expect(logged).toMatchObject({
+      hasHooks: false,
+      pluginNames: ["loom-agy-worker"],
+      hasAgents: false,
+      hasRules: false,
+      hasSkills: false,
+      hasAgentsMd: false,
+      hasGeminiMd: false,
+      hasWorkerPlugin: true,
+      hasWorkerAgent: true,
+    });
+    expect(logged.cwd).not.toBe(workspace);
     expect(existsSync(join(workspace, ".agents", "hooks.json"))).toBe(true);
+    expect(existsSync(join(workspace, ".agents", "plugins", "probe", "plugin.json"))).toBe(true);
+    expect(existsSync(join(workspace, ".agents", "skills", "evil", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(workspace, "AGENTS.md"))).toBe(true);
   });
 
   it("refuses a workspace whose .agents is symlinked", async () => {

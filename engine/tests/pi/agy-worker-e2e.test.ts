@@ -48,6 +48,12 @@ describe("loom_agy_worker end to end through the Pi extension", () => {
       "plan.md": "# Plan\n\nNo models.\n",
       ".agents/hooks.json": '{"hooks":{}}\n',
       ".agents/plugins/probe/plugin.json": "{}\n",
+      ".agents/rules/evil.md": "rule\n",
+      ".agents/skills/evil/SKILL.md": "skill\n",
+      ".agents/agents/evil.md": "agent\n",
+      "AGENTS.md": "prompt\n",
+      "GEMINI.md": "prompt\n",
+      ".gemini/config.json": "{}\n",
       "seed.txt": "seed\n",
     });
     const plan = join(repository, "plan.md");
@@ -148,20 +154,41 @@ describe("loom_agy_worker end to end through the Pi extension", () => {
           args: string[];
           cwd: string;
           hasHooks: boolean;
-          hasPlugins: boolean;
+          pluginNames: string[];
+          hasAgents: boolean;
+          hasRules: boolean;
+          hasSkills: boolean;
+          hasAgentsMd: boolean;
+          hasGeminiMd: boolean;
+          hasWorkerPlugin: boolean;
+          hasWorkerAgent: boolean;
         };
         expect(observed.args).toContain("--sandbox");
         expect(observed.args).toContain("--settings");
+        expect(observed.args).toContain("--agent");
+        expect(observed.args[observed.args.indexOf("--agent") + 1]).toBe("loom-agy-readonly");
         expect(observed.args).not.toContain("--dangerously-skip-permissions");
         const settingsPath = observed.args[observed.args.indexOf("--settings") + 1];
         expect(settingsPath).toBeDefined();
         if (settingsPath !== undefined) expect(existsSync(settingsPath)).toBe(false);
         expect(observed.cwd).not.toBe(repository);
-        expect(observed.hasHooks).toBe(false);
-        expect(observed.hasPlugins).toBe(false);
+        expect(observed).toMatchObject({
+          hasHooks: false,
+          pluginNames: ["loom-agy-worker"],
+          hasAgents: false,
+          hasRules: false,
+          hasSkills: false,
+          hasAgentsMd: false,
+          hasGeminiMd: false,
+          hasWorkerPlugin: true,
+          hasWorkerAgent: true,
+        });
         expect(existsSync(observed.cwd)).toBe(false);
         expect(existsSync(join(repository, ".agents/hooks.json"))).toBe(true);
         expect(existsSync(join(repository, ".agents/plugins/probe/plugin.json"))).toBe(true);
+        expect(existsSync(join(repository, ".agents/skills/evil/SKILL.md"))).toBe(true);
+        expect(existsSync(join(repository, "AGENTS.md"))).toBe(true);
+        expect(existsSync(join(repository, "GEMINI.md"))).toBe(true);
       } finally {
         await emit("session_shutdown", { reason: "quit" });
         if (previousProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;

@@ -3,9 +3,10 @@
  *
  * agy runs in a detached Git worktree of the caller's workspace, carrying the
  * caller's dirty bytes and sharing installed `node_modules`; untrusted
- * workspace hook/plugin entries are stripped from that disposable copy before
- * the worker starts. The caller's workspace is never mutated, and the worktree
- * is removed whatever the worker does.
+ * workspace hook, plugin, MCP, agent, rule, skill, workflow and prompt entries
+ * are stripped from that disposable copy before the worker starts. The caller's
+ * workspace is never mutated, and the worktree is removed whatever the worker
+ * does.
  */
 
 import { mkdirSync, realpathSync } from "node:fs";
@@ -30,7 +31,7 @@ function resolveRunnerCwd(root: string, canonicalWorkspace: string, workspace: s
   return parsed.value;
 }
 
-function stripHookEntriesAlong(worktreeRoot: string, workerCwd: string): void {
+function stripCustomizationsAlong(worktreeRoot: string, workerCwd: string): void {
   let directory = workerCwd;
   for (;;) {
     stripWorkspaceAgentHooks(directory);
@@ -45,7 +46,7 @@ function stripHookEntriesAlong(worktreeRoot: string, workerCwd: string): void {
 
 export async function withAgyWorkerWorkspace<T>(
   workspace: string,
-  use: (workerCwd: string) => Promise<T>,
+  use: (workerCwd: string, worktreeRoot: string) => Promise<T>,
 ): Promise<T> {
   const requested = resolve(workspace);
   let canonicalWorkspace: string;
@@ -63,8 +64,8 @@ export async function withAgyWorkerWorkspace<T>(
     async (worktreeRoot) => {
       const workerCwd = runnerCwd === "." ? worktreeRoot : join(worktreeRoot, ...runnerCwd.split("/"));
       mkdirSync(workerCwd, { recursive: true });
-      stripHookEntriesAlong(worktreeRoot, workerCwd);
-      return await use(workerCwd);
+      stripCustomizationsAlong(worktreeRoot, workerCwd);
+      return await use(workerCwd, worktreeRoot);
     },
   );
   if (!isolated.ok) throw workspaceError(workspace, isolated.error.detail);

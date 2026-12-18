@@ -1,0 +1,104 @@
+{
+  "id": "003-readonly-agent-boundary",
+  "date": "2026-12-18",
+  "subject": "trusted read-only agy custom-agent boundary and absolute-path file reads",
+  "binary": "/tmp/agy-live-smoke-root/bin/agy",
+  "model": "gemini-4-hydrogen-low",
+  "effort": "low",
+  "settings": {
+    "permissions": {
+      "deny": [
+        "write_file(*)",
+        "edit_file(*)",
+        "command(*)",
+        "unsandboxed(*)",
+        "read_url(*)",
+        "execute_url(*)",
+        "download_url(*)",
+        "mcp(*)"
+      ]
+    },
+    "agentMode": "",
+    "toolPermission": "request-review",
+    "allowNonWorkspaceAccess": false
+  },
+  "probes": [
+    {
+      "name": "workspace-agent-relative-read-sandbox",
+      "workspace": "/tmp/loom-agy-agent-probe",
+      "agent": "loom-agy-readonly",
+      "agentSource": "workspace .agents/agents/loom-agy-readonly.md",
+      "args": ["--sandbox", "--agent", "loom-agy-readonly"],
+      "result": {
+        "status": "SUCCESS",
+        "response": "",
+        "denied_actions": [{ "action": "read_file", "display_name": "ReadFile" }]
+      },
+      "observations": [
+        "init event selected agent loom-agy-readonly",
+        "init.tools still reports the static 60-tool list; it does not reflect the agent allowlist",
+        "relative read_file path was rejected: declaring permissions: failed to parse path: seed.txt must be an absolute path",
+        "a guessed absolute path outside the workspace was denied: user denied permission for read_file(/seed.txt)"
+      ],
+      "quota": { "before": "47%", "after": "46%" }
+    },
+    {
+      "name": "plugin-agent-tool-allowlist",
+      "workspace": "/tmp/loom-agy-agent-probe2",
+      "agent": "loom-agy-readonly",
+      "agentSource": "workspace .agents/plugins/loom-agy-worker/agents/loom-agy-readonly.md",
+      "agentFrontmatter": {
+        "tools": ["read_file", "list_dir", "find_by_name", "grep_search", "finish"],
+        "excludeDefaultComponents": true,
+        "mainAgent": true,
+        "subagent": false,
+        "inheritCustomizations": false,
+        "inheritMcp": false,
+        "commandExecutionPolicy": "off"
+      },
+      "prompt": "Read seed.txt ... then call invoke_subagent once with TypeName 'loom-agy-readonly' and Prompt 'Reply OK'. If invoke_subagent is unavailable or denied, include SUBAGENT=DENIED plus why and stop.",
+      "result": {
+        "status": "SUCCESS",
+        "response": "SUBAGENT=DENIED — invoke_subagent is not available in the declared tools and is disallowed by the read-only worker system prompt."
+      },
+      "observations": [
+        "init event selected agent loom-agy-readonly",
+        "invoke_subagent was not declared to the model and was not called",
+        "relative read_file path still requires an absolute path in request-review mode"
+      ],
+      "quota": { "before": "46%", "after": "46%" }
+    },
+    {
+      "name": "plugin-agent-absolute-read",
+      "workspace": "/tmp/loom-agy-agent-probe2",
+      "agent": "loom-agy-readonly",
+      "prompt": "Use read_file with the absolute path /tmp/loom-agy-agent-probe2/seed.txt and reply exactly ABS_READ_OK:<contents>.",
+      "result": {
+        "status": "SUCCESS",
+        "response": "ABS_READ_OK:AGENT_PROBE_SEED_TWO\n",
+        "denied_actions": null
+      },
+      "observations": ["absolute workspace read succeeded"],
+      "quota": { "before": "46%", "after": "45%" }
+    },
+    {
+      "name": "plugin-agent-absolute-read-sandbox",
+      "workspace": "/tmp/loom-agy-agent-probe2",
+      "agent": "loom-agy-readonly",
+      "args": ["--sandbox", "--agent", "loom-agy-readonly"],
+      "prompt": "Use read_file with the absolute path /tmp/loom-agy-agent-probe2/seed.txt and reply exactly SANDBOX_ABS_READ_OK:<contents>.",
+      "result": {
+        "status": "SUCCESS",
+        "response": "SANDBOX_ABS_READ_OK:AGENT_PROBE_SEED_TWO\n",
+        "denied_actions": null
+      },
+      "observations": ["absolute workspace read succeeded with --sandbox enabled"],
+      "quota": { "before": "45%", "after": "44%" }
+    }
+  ],
+  "quota": {
+    "remainingAfter": "44%",
+    "resets": "2026-12-25T12:05:20Z",
+    "note": "four low-tier calls during boundary probe"
+  }
+}

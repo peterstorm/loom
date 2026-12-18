@@ -7,22 +7,30 @@ import { join } from "node:path";
  * Behavior is chosen with `FAKE_AGY_MODE` (success, structured, soft-denied,
  * print-timeout, sleep, empty), with `FAKE_AGY_RESPONSE` overriding the
  * success response text; `FAKE_AGY_LOG` receives `{ args, cwd, hasHooks,
- * hasPlugins }` so tests can pin the spawned command and stripped workspace
- * without a model call.
+ * pluginNames, hasAgents, hasRules, hasSkills, hasAgentsMd, hasGeminiMd,
+ * hasWorkerPlugin, hasWorkerAgent }` so tests can pin the spawned command and
+ * stripped/installed workspace entries without a model call.
  */
-export function writeFakeAgy(dir: string): string {
-  const path = join(dir, "fake-agy.mjs");
-  const script = `#!${process.execPath}
-import { existsSync, writeFileSync } from "node:fs";
+const FAKE_AGY_LOG_SCRIPT = `import { existsSync, readdirSync, writeFileSync } from "node:fs";
 if (process.env.FAKE_AGY_LOG) {
+  const pluginNames = existsSync(".agents/plugins") ? readdirSync(".agents/plugins").sort() : [];
   writeFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({
     args: process.argv.slice(2),
     cwd: process.cwd(),
     hasHooks: existsSync(".agents/hooks.json"),
-    hasPlugins: existsSync(".agents/plugins"),
+    pluginNames,
+    hasAgents: existsSync(".agents/agents"),
+    hasRules: existsSync(".agents/rules"),
+    hasSkills: existsSync(".agents/skills"),
+    hasAgentsMd: existsSync("AGENTS.md"),
+    hasGeminiMd: existsSync("GEMINI.md"),
+    hasWorkerPlugin: existsSync(".agents/plugins/loom-agy-worker/plugin.json"),
+    hasWorkerAgent: existsSync(".agents/plugins/loom-agy-worker/agents/loom-agy-readonly.md"),
   }));
 }
-const mode = process.env.FAKE_AGY_MODE ?? "success";
+`;
+
+const FAKE_AGY_MODES_SCRIPT = `const mode = process.env.FAKE_AGY_MODE ?? "success";
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 if (mode === "success") {
   emit({ event: "init", conversation_id: "conv-success", init: { model: "gemini-4-hydrogen-low" } });
@@ -58,6 +66,10 @@ if (mode === "success") {
   // Exit 0 without producing a result event.
 }
 `;
+
+export function writeFakeAgy(dir: string): string {
+  const path = join(dir, "fake-agy.mjs");
+  const script = `#!${process.execPath}\n${FAKE_AGY_LOG_SCRIPT}${FAKE_AGY_MODES_SCRIPT}`;
   writeFileSync(path, script, { mode: 0o755 });
   chmodSync(path, 0o755);
   return path;

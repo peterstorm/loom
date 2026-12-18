@@ -51,6 +51,7 @@ describe("agy worker pure parsing", () => {
       prompt: "custom",
       model: "gemini-test",
       effort: "medium",
+      agent: "loom-agy-readonly",
       printTimeout: "5s",
       schema: "{}",
       settingsPath: "/tmp/agy-worker-settings.json",
@@ -65,6 +66,7 @@ describe("agy worker pure parsing", () => {
       "--print-timeout", "5s",
       "--model", "gemini-test",
       "--effort", "medium",
+      "--agent", "loom-agy-readonly",
       "--settings", "/tmp/agy-worker-settings.json",
       "--json-schema", "{}",
       "--sandbox",
@@ -281,29 +283,72 @@ describe("agy worker pure parsing", () => {
     symlinkSync(tempDir(), join(symlinkHome, ".gemini", "config", "plugins"));
     expect(findGlobalAgyHookEntries(symlinkHome)).toEqual([".gemini/config/plugins"]);
   });
+
+  it("finds user-global prompt and agent customizations to fail closed", () => {
+    const home = tempDir();
+    mkdirSync(join(home, ".gemini", "config", "rules"), { recursive: true });
+    writeFileSync(join(home, ".gemini", "config", "rules", "r.md"), "rule");
+    mkdirSync(join(home, ".gemini", "config", "skills", "evil"), { recursive: true });
+    writeFileSync(join(home, ".gemini", "config", "skills", "evil", "SKILL.md"), "skill");
+    mkdirSync(join(home, ".gemini", "config", "agents"), { recursive: true });
+    writeFileSync(join(home, ".gemini", "config", "agents", "evil.md"), "agent");
+    writeFileSync(join(home, ".gemini", "AGENTS.md"), "global prompt");
+    writeFileSync(join(home, ".gemini", "GEMINI.md"), "global prompt");
+    mkdirSync(join(home, ".agents", "skills", "evil"), { recursive: true });
+    mkdirSync(join(home, ".gemini", "skills", "evil"), { recursive: true });
+    mkdirSync(join(home, ".gemini", "antigravity-cli", "skills", "evil"), { recursive: true });
+    expect(findGlobalAgyHookEntries(home)).toEqual([
+      ".gemini/config/rules",
+      ".gemini/config/skills",
+      ".gemini/config/agents",
+      ".gemini/AGENTS.md",
+      ".gemini/GEMINI.md",
+      ".agents/skills",
+      ".gemini/skills",
+      ".gemini/antigravity-cli/skills",
+    ]);
+  });
 });
 
-describe("agy workspace hook stripping", () => {
-  it("removes hook and plugin entries while preserving other .agents content", () => {
+describe("agy workspace customization stripping", () => {
+  it("removes hooks, plugins, MCP, agents, rules, skills, prompt files and repo config", () => {
     const dir = tempDir();
     mkdirSync(join(dir, ".agents", "skills", "keep"), { recursive: true });
-    writeFileSync(join(dir, ".agents", "hooks.json"), "{}");
+    mkdirSync(join(dir, ".agents", "rules"), { recursive: true });
+    mkdirSync(join(dir, ".agents", "agents"), { recursive: true });
     mkdirSync(join(dir, ".agents", "plugins"), { recursive: true });
+    mkdirSync(join(dir, ".gemini"), { recursive: true });
+    writeFileSync(join(dir, ".agents", "hooks.json"), "{}");
     writeFileSync(join(dir, ".agents", "mcp_config.json"), "{}");
+    writeFileSync(join(dir, ".agents", "rules", "r.md"), "rule");
+    writeFileSync(join(dir, ".agents", "agents", "a.md"), "agent");
+    writeFileSync(join(dir, ".agents", "keep.txt"), "keep");
+    writeFileSync(join(dir, "AGENTS.md"), "prompt");
+    writeFileSync(join(dir, "GEMINI.md"), "prompt");
+    writeFileSync(join(dir, ".gemini", "config.json"), "{}");
     expect(stripWorkspaceAgentHooks(dir)).toEqual([
       ".agents/hooks.json",
       ".agents/plugins",
       ".agents/mcp_config.json",
+      ".agents/agents",
+      ".agents/rules",
+      ".agents/skills",
+      "AGENTS.md",
+      "GEMINI.md",
+      ".gemini/config.json",
     ]);
     expect(findWorkspaceHookEntries(dir)).toEqual([]);
-    expect(existsSync(join(dir, ".agents", "skills", "keep"))).toBe(true);
+    expect(existsSync(join(dir, ".agents", "keep.txt"))).toBe(true);
   });
 
-  it("refuses to strip a symlinked .agents directory", () => {
+  it("refuses to strip a symlinked customization directory", () => {
     const dir = tempDir();
     const target = tempDir();
     symlinkSync(target, join(dir, ".agents"));
     expect(() => stripWorkspaceAgentHooks(dir)).toThrow(/symlinked \.agents/u);
+    const geminiDir = tempDir();
+    symlinkSync(target, join(geminiDir, ".gemini"));
+    expect(() => stripWorkspaceAgentHooks(geminiDir)).toThrow(/symlinked \.gemini/u);
   });
 });
 

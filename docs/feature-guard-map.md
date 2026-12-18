@@ -59,9 +59,9 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 734 src files / ~200.3k lines TS; `engine/tests/` holds 1144 TS files / ~312.9k lines (fixtures and helpers included), of which 988 test files are executed (963 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 46 modules / 16.3k lines | — |
-| `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 304 files |
+| `engine/` | The engine: 734 src files / ~200.3k lines TS; `engine/tests/` holds 1145 TS files / ~313.2k lines (fixtures and helpers included), of which 989 test files are executed (964 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 47 modules / 16.5k lines | — |
+| `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 305 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
@@ -1263,8 +1263,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **988 executed test files / ~312.9k lines** — 963 under `engine/tests/` (1144 TS files there
-  including fixtures and helpers; core 405 test files, handlers 215, pi 63,
+- **989 executed test files / ~313.2k lines** — 964 under `engine/tests/` (1145 TS files there
+  including fixtures and helpers; core 405 test files, handlers 215, pi 64,
   linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1790,8 +1790,8 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 ## Appendix C — `pi/` module-by-module
 
 extension.ts (registration shell, 776 ln); agy worker machinery (agy-worker-tool,
-agy-worker, agy-workspace — optional headless Antigravity backend with isolated
-worktree/read-only launch); spawn machinery (spawn-{claims,
+agy-worker-boundary, agy-worker, agy-workspace — optional headless Antigravity
+backend with isolated worktree/read-only launch); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

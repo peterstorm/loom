@@ -6,12 +6,13 @@
  * routing decision (which agent/task uses this backend) still belongs to the
  * Loom engine; this module is only the transport adapter plus its pure parser.
  *
- * Safety: `agy -p` discovers and executes workspace hooks.json, plugins and
- * mcp_config.json under .agents (and the alternate .agent/_agents/_agent
- * spellings) without a trust prompt (probe recording 035, upstream #1400).
- * `stripWorkspaceAgentHooks` removes them from the disposable worktree before
- * launch; `findGlobalAgyHookEntries` lets the tool fail closed on user-global
- * hooks/plugins/MCP it cannot strip.
+ * Safety: `agy -p` discovers workspace customizations under .agents (and the
+ * alternate .agent/_agents/_agent spellings) without a trust prompt (probe
+ * recording 035, upstream #1400). `stripWorkspaceAgentHooks` removes
+ * untrusted hooks, plugins, MCP config, custom agents, rules, skills,
+ * workflows and prompt files from the disposable worktree before launch;
+ * `findGlobalAgyHookEntries` lets the tool fail closed on user-global
+ * executable or prompt customizations it cannot strip.
  */
 
 import { spawn } from "node:child_process";
@@ -36,18 +37,60 @@ export const AGY_CUSTOMIZATION_DIRECTORY_NAMES = Object.freeze([
 const UNTRUSTED_CUSTOMIZATION_ENTRIES = Object.freeze([
   "hooks.json",
   "plugins",
+  "plugins.json",
   "mcp_config.json",
+  "agents",
+  "agents.json",
+  "rules",
+  "rules.json",
+  "skills",
+  "skills.json",
+  "workflows",
+  "workflows.json",
 ] as const);
+
+const AGY_SYMLINK_REFUSED_DIRECTORIES = Object.freeze([
+  ...AGY_CUSTOMIZATION_DIRECTORY_NAMES,
+  ".gemini",
+] as const);
+
+export const UNTRUSTED_WORKSPACE_PROMPT_FILES = Object.freeze(["AGENTS.md", "GEMINI.md"] as const);
+export const UNTRUSTED_WORKSPACE_CONFIG_FILE = ".gemini/config.json";
 
 export const UNTRUSTED_WORKSPACE_HOOK_ENTRIES = Object.freeze(
   AGY_CUSTOMIZATION_DIRECTORY_NAMES.flatMap((directory) =>
     UNTRUSTED_CUSTOMIZATION_ENTRIES.map((entry) => `${directory}/${entry}`)),
 );
 
+const UNTRUSTED_GLOBAL_AGY_DIRECTORY_ENTRIES: ReadonlySet<string> = Object.freeze(new Set([
+  ".gemini/config/plugins",
+  ".gemini/config/rules",
+  ".gemini/config/skills",
+  ".gemini/config/agents",
+  ".gemini/config/workflows",
+  ".agents/skills",
+  ".gemini/skills",
+  ".gemini/antigravity-cli/skills",
+]));
+
 export const UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES = Object.freeze([
   ".gemini/config/hooks.json",
   ".gemini/config/plugins",
   ".gemini/config/mcp_config.json",
+  ".gemini/config/plugins.json",
+  ".gemini/config/rules",
+  ".gemini/config/rules.json",
+  ".gemini/config/skills",
+  ".gemini/config/skills.json",
+  ".gemini/config/agents",
+  ".gemini/config/agents.json",
+  ".gemini/config/workflows",
+  ".gemini/config/workflows.json",
+  ".gemini/AGENTS.md",
+  ".gemini/GEMINI.md",
+  ".agents/skills",
+  ".gemini/skills",
+  ".gemini/antigravity-cli/skills",
 ] as const);
 
 export type AgyOutputFormat = "stream-json" | "json";
@@ -137,6 +180,7 @@ export type AgyWorkerOptions = Readonly<{
   cwd: string;
   model?: string;
   effort?: string;
+  agent?: string | null;
   printTimeout?: string;
   timeoutMs?: number;
   outputFormat?: AgyOutputFormat;
@@ -154,6 +198,7 @@ export type AgyArgsOptions = Readonly<{
   prompt: string;
   model?: string;
   effort?: string;
+  agent?: string | null;
   printTimeout?: string;
   outputFormat?: AgyOutputFormat;
   schema?: string | null;
@@ -204,6 +249,7 @@ export function buildAgyArgs(options: AgyArgsOptions): readonly string[] {
     prompt,
     model = DEFAULT_AGY_MODEL,
     effort = DEFAULT_AGY_EFFORT,
+    agent = null,
     printTimeout = DEFAULT_AGY_PRINT_TIMEOUT,
     outputFormat = "stream-json",
     schema = null,
@@ -225,6 +271,7 @@ export function buildAgyArgs(options: AgyArgsOptions): readonly string[] {
     "--effort",
     effort,
   ];
+  if (agent !== null && agent.length > 0) args.push("--agent", agent);
   if (settingsPath !== null && settingsPath.length > 0) args.push("--settings", settingsPath);
   if (schema !== null && schema.length > 0) args.push("--json-schema", schema);
   if (skipPermissions) args.push("--dangerously-skip-permissions");
@@ -581,52 +628,51 @@ function customizationDirectoryIsSymlink(root: string, directory: string): boole
   return lstatOrNull(resolve(root, directory))?.isSymbolicLink() ?? false;
 }
 
-/** Which untrusted workspace hook/plugin/MCP entries exist under `workspace`. */
+/** Which untrusted workspace customization entries exist under `workspace`. */
 export function findWorkspaceHookEntries(workspace: string): readonly string[] {
   const root = resolve(workspace);
   const found = UNTRUSTED_WORKSPACE_HOOK_ENTRIES.filter((entry) => lstatOrNull(resolve(root, entry)) !== null);
-  const symlinks = AGY_CUSTOMIZATION_DIRECTORY_NAMES
+  const promptFiles = UNTRUSTED_WORKSPACE_PROMPT_FILES.filter((entry) => lstatOrNull(resolve(root, entry)) !== null);
+  const configFile = lstatOrNull(resolve(root, UNTRUSTED_WORKSPACE_CONFIG_FILE)) === null
+    ? []
+    : [UNTRUSTED_WORKSPACE_CONFIG_FILE];
+  const symlinks = AGY_SYMLINK_REFUSED_DIRECTORIES
     .filter((directory) => customizationDirectoryIsSymlink(root, directory))
     .map((directory) => `${directory} (symlinked directory)`);
-  return Object.freeze([...symlinks, ...found]);
+  return Object.freeze([...symlinks, ...found, ...promptFiles, ...configFile]);
 }
 
-function globalPluginsPresent(home: string): boolean {
-  const plugins = resolve(home, ".gemini/config/plugins");
-  const stat = lstatOrNull(plugins);
+function globalEntryPresent(root: string, entry: string): boolean {
+  const stat = lstatOrNull(resolve(root, entry));
   if (stat === null) return false;
-  return !stat.isDirectory() || readdirSync(plugins).length > 0;
-}
-
-function globalMcpConfigPresent(home: string): boolean {
-  const config = resolve(home, ".gemini/config/mcp_config.json");
-  const stat = lstatOrNull(config);
-  if (stat === null) return false;
+  if (UNTRUSTED_GLOBAL_AGY_DIRECTORY_ENTRIES.has(entry)) {
+    return !stat.isDirectory() || readdirSync(resolve(root, entry)).length > 0;
+  }
   return !stat.isFile() || stat.size > 0;
 }
 
-/** Which user-global agy hook/plugin/MCP entries must fail the launch closed. */
+/** Which user-global agy executable or prompt customizations must fail closed. */
 export function findGlobalAgyHookEntries(home: string): readonly string[] {
   const root = resolve(home);
-  const found: string[] = [];
-  if (lstatOrNull(resolve(root, UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES[0])) !== null) {
-    found.push(UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES[0]);
-  }
-  if (globalPluginsPresent(root)) found.push(UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES[1]);
-  if (globalMcpConfigPresent(root)) found.push(UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES[2]);
+  const found = UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES.filter((entry) => globalEntryPresent(root, entry));
   return Object.freeze(found);
 }
 
-/** Remove workspace hook/plugin/MCP entrypoints from `workspace`; refuses symlinked customization directories. */
+/** Strip untrusted workspace customizations and prompt files; refuses symlinked customization directories. */
 export function stripWorkspaceAgentHooks(workspace: string): readonly string[] {
   const root = resolve(workspace);
-  for (const directory of AGY_CUSTOMIZATION_DIRECTORY_NAMES) {
+  for (const directory of AGY_SYMLINK_REFUSED_DIRECTORIES) {
     if (customizationDirectoryIsSymlink(root, directory)) {
       throw new Error(`refusing to strip a symlinked ${directory} directory: ${join(root, directory)}`);
     }
   }
   const removed: string[] = [];
-  for (const entry of UNTRUSTED_WORKSPACE_HOOK_ENTRIES) {
+  const entries: readonly string[] = [
+    ...UNTRUSTED_WORKSPACE_HOOK_ENTRIES,
+    ...UNTRUSTED_WORKSPACE_PROMPT_FILES,
+    UNTRUSTED_WORKSPACE_CONFIG_FILE,
+  ];
+  for (const entry of entries) {
     const target = resolve(root, entry);
     if (lstatOrNull(target) === null) continue;
     rmSync(target, { recursive: true, force: true });
@@ -641,6 +687,7 @@ type ResolvedAgyWorkerOptions = Readonly<{
   cwd: string;
   model: string;
   effort: string;
+  agent: string | null;
   printTimeout: string;
   timeoutMs: number;
   outputFormat: AgyOutputFormat;
@@ -671,6 +718,7 @@ function resolveWorkerOptions(options: AgyWorkerOptions): ResolvedAgyWorkerOptio
     cwd: options.cwd,
     model: options.model ?? DEFAULT_AGY_MODEL,
     effort: options.effort ?? DEFAULT_AGY_EFFORT,
+    agent: options.agent ?? null,
     printTimeout,
     timeoutMs,
     outputFormat: options.outputFormat ?? "stream-json",
@@ -861,6 +909,7 @@ export function runAgyWorker(options: AgyWorkerOptions): Promise<AgyWorkerResult
     prompt: resolved.prompt,
     model: resolved.model,
     effort: resolved.effort,
+    agent: resolved.agent,
     printTimeout: resolved.printTimeout,
     outputFormat: resolved.outputFormat,
     schema: resolved.schema,
