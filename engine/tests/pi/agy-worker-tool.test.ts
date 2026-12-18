@@ -203,11 +203,23 @@ describe("loom_agy_worker success envelope", () => {
       hasGeminiMd: boolean;
       hasWorkerPlugin: boolean;
       hasWorkerAgent: boolean;
+      workerAgentHasFinish: boolean;
+      hasWorkerHooks: boolean;
+      hasWorkerHookScript: boolean;
+      hasReceiptDir: boolean;
+      hasReceiptToken: boolean;
+      receiptTokenInArgs: boolean;
     };
     expect(logged.hasHooks).toBe(false);
     expect(logged.pluginNames).toEqual(["loom-agy-worker"]);
     expect(logged.hasWorkerPlugin).toBe(true);
     expect(logged.hasWorkerAgent).toBe(true);
+    expect(logged.workerAgentHasFinish).toBe(true);
+    expect(logged.hasWorkerHooks).toBe(true);
+    expect(logged.hasWorkerHookScript).toBe(true);
+    expect(logged.hasReceiptDir).toBe(true);
+    expect(logged.hasReceiptToken).toBe(true);
+    expect(logged.receiptTokenInArgs).toBe(false);
     expect(logged.hasAgents).toBe(false);
     expect(logged.hasRules).toBe(false);
     expect(logged.hasSkills).toBe(false);
@@ -270,11 +282,12 @@ describe("loom_agy_worker success envelope", () => {
       { cwd: workspace },
     );
     expect(result.isError).toBeUndefined();
-    const logged = readLogged(log) as { args: string[] };
+    const logged = readLogged(log) as { args: string[]; workerAgentHasFinish: boolean };
     expect(logged.args).toEqual(expect.arrayContaining([
       "--model", "gemini-4-hydrogen-low",
       "--effort", "low",
     ]));
+    expect(logged.workerAgentHasFinish).toBe(false);
   });
 
   it("resolves a relative cwd against the Pi session cwd", async () => {
@@ -370,6 +383,42 @@ describe("loom_agy_worker failure envelope", () => {
       messages: [],
     });
     expect(single?.errorMessage).toContain("timeout");
+  });
+});
+
+describe("loom_agy_worker fail-closed hook receipt", () => {
+  it.each([
+    "missing",
+    "bad-json",
+    "bad-token",
+    "missing-start",
+    "missing-stop",
+    "hook-error",
+    "denied-tool",
+    "disallowed-tool",
+  ])("refuses a successful agy result when the receipt mode is %s", async (receiptMode) => {
+    const { workspace, agentDir } = workerFixture("success");
+    setTestEnv("FAKE_AGY_RECEIPT_MODE", receiptMode);
+    const tool = registeredTool(agentDir);
+    const result = await tool.execute(
+      "call-receipt",
+      { agent: "code-reviewer", task: "receipt task" },
+      undefined,
+      undefined,
+      { cwd: workspace },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain("agy worker receipt verification failed");
+    const single = (result.details as AgyWorkerDetails).results[0];
+    expect(single).toMatchObject({
+      backend: "agy",
+      evidence: "agy-result",
+      outcome: "failed",
+      exitCode: 1,
+      stopReason: "error",
+      messages: [],
+    });
+    expect(single?.errorMessage).toContain("agy worker receipt verification failed");
   });
 });
 

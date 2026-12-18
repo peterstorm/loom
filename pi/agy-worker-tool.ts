@@ -13,8 +13,10 @@
  * isolated worktree under its trusted read-only agy plugin agent, whose
  * declared tools allowlist removes writes, commands, network, MCP and
  * subagents; a per-session settings file adds permission denies, and no
- * skip-permissions flag is passed. File tools require absolute paths while the
- * sandbox is active, so the prompt states the worktree path.
+ * skip-permissions flag is passed. The plugin hook adds a read-only tool gate
+ * and records a parent-verified receipt; a successful result without a valid
+ * receipt fails closed. File tools require absolute paths while the sandbox is
+ * active, so the prompt states the worktree path.
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -44,6 +46,7 @@ import {
   AGY_WORKER_AGENT_NAME,
   installReadOnlyAgyWorkerBoundary,
 } from "./agy-worker-boundary";
+import { verifyAgyWorkerRunReceipt, withAgyWorkerReceipt } from "./agy-worker-receipt";
 import { withAgyWorkerWorkspace } from "./agy-workspace";
 
 export const LOOM_AGY_WORKER_TOOL = "loom_agy_worker";
@@ -397,27 +400,33 @@ async function runAgyWorkerInWorkspace(
   onUpdate: ToolExecute[3],
   workerCwd: string,
 ): Promise<AgyWorkerResult> {
-  return withAgyWorkerSettings(readOnlyAgyWorkerSettings(), (settingsPath) => runAgyWorker({
-    agyBin: process.env.AGY_BIN || "agy",
-    prompt: buildAgyWorkerPrompt(definition.systemPrompt, params.task, definition.tools, workerCwd),
-    cwd: workerCwd,
-    model: route.model,
-    effort: route.effort,
-    agent: AGY_WORKER_AGENT_NAME,
-    printTimeout: params.printTimeout ?? DEFAULT_AGY_PRINT_TIMEOUT,
-    schema: params.schema ?? null,
-    settingsPath,
-    skipPermissions: false,
-    sandbox: true,
-    ...(signal === undefined ? {} : { signal }),
-    onProgress: (progress) => {
-      if (onUpdate === undefined) return;
-      onUpdate({
-        content: [{ type: "text", text: describeAgyProgress(progress) }],
-        details: { progress },
+  return withAgyWorkerReceipt((receipt) =>
+    withAgyWorkerSettings(readOnlyAgyWorkerSettings(), async (settingsPath) => {
+      const result = await runAgyWorker({
+        agyBin: process.env.AGY_BIN || "agy",
+        prompt: buildAgyWorkerPrompt(definition.systemPrompt, params.task, definition.tools, workerCwd),
+        cwd: workerCwd,
+        model: route.model,
+        effort: route.effort,
+        agent: AGY_WORKER_AGENT_NAME,
+        printTimeout: params.printTimeout ?? DEFAULT_AGY_PRINT_TIMEOUT,
+        schema: params.schema ?? null,
+        settingsPath,
+        skipPermissions: false,
+        sandbox: true,
+        extraEnv: receipt.env,
+        ...(signal === undefined ? {} : { signal }),
+        onProgress: (progress) => {
+          if (onUpdate === undefined) return;
+          onUpdate({
+            content: [{ type: "text", text: describeAgyProgress(progress) }],
+            details: { progress },
+          });
+        },
       });
-    },
-  }));
+      return verifyAgyWorkerRunReceipt(result, receipt);
+    }),
+  );
 }
 
 async function executeAgyWorkerTool(
@@ -436,7 +445,8 @@ async function executeAgyWorkerTool(
   assertNoGlobalAgyHookEntries();
   const workspace = resolve(ctx.cwd, params.cwd ?? ctx.cwd);
   const result = await withAgyWorkerWorkspace(workspace, async (workerCwd, worktreeRoot) => {
-    installReadOnlyAgyWorkerBoundary(worktreeRoot);
+    const includeFinish = params.schema !== undefined && params.schema.length > 0;
+    installReadOnlyAgyWorkerBoundary(worktreeRoot, { includeFinish });
     return await runAgyWorkerInWorkspace(params, definition, route.value, signal, onUpdate, workerCwd);
   });
   const details: AgyWorkerDetails = Object.freeze({

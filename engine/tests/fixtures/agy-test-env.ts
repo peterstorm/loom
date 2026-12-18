@@ -2,7 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const FIXED_ENV_KEYS = ["AGY_BIN", "FAKE_AGY_MODE", "FAKE_AGY_LOG", "FAKE_AGY_RESPONSE", "HOME"] as const;
+const FIXED_ENV_KEYS = [
+  "AGY_BIN",
+  "FAKE_AGY_MODE",
+  "FAKE_AGY_LOG",
+  "FAKE_AGY_RESPONSE",
+  "FAKE_AGY_RECEIPT_MODE",
+  "HOME",
+] as const;
 
 export type AgyTestEnv = Readonly<{
   tempDir: () => string;

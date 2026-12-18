@@ -190,6 +190,7 @@ export type AgyWorkerOptions = Readonly<{
   disableSlashCommands?: boolean;
   sandbox?: boolean;
   extraArgs?: readonly string[];
+  extraEnv?: Readonly<Record<string, string>>;
   onProgress?: (progress: AgyProgress) => void;
   signal?: AbortSignal;
 }>;
@@ -207,6 +208,7 @@ export type AgyArgsOptions = Readonly<{
   disableSlashCommands?: boolean;
   sandbox?: boolean;
   extraArgs?: readonly string[];
+  extraEnv?: Readonly<Record<string, string>>;
 }>;
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -697,6 +699,7 @@ type ResolvedAgyWorkerOptions = Readonly<{
   disableSlashCommands: boolean;
   sandbox: boolean;
   extraArgs: readonly string[];
+  extraEnv: Readonly<Record<string, string>>;
   onProgress: (progress: AgyProgress) => void;
   signal?: AbortSignal;
 }>;
@@ -728,6 +731,7 @@ function resolveWorkerOptions(options: AgyWorkerOptions): ResolvedAgyWorkerOptio
     disableSlashCommands: options.disableSlashCommands ?? true,
     sandbox: options.sandbox ?? false,
     extraArgs: options.extraArgs ?? Object.freeze([]),
+    extraEnv: options.extraEnv ?? Object.freeze({}),
     onProgress: options.onProgress ?? (() => {}),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
@@ -845,7 +849,7 @@ function spawnAgyWorker(resolved: ResolvedAgyWorkerOptions, args: readonly strin
     try {
       child = spawn(resolved.agyBin, args, {
         cwd: resolved.cwd,
-        env: { ...process.env },
+        env: { ...process.env, ...resolved.extraEnv },
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
       });

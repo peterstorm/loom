@@ -162,6 +162,11 @@ describe("loom_agy_worker end to end through the Pi extension", () => {
           hasGeminiMd: boolean;
           hasWorkerPlugin: boolean;
           hasWorkerAgent: boolean;
+          hasWorkerHooks: boolean;
+          hasWorkerHookScript: boolean;
+          hasReceiptDir: boolean;
+          hasReceiptToken: boolean;
+          receiptTokenInArgs: boolean;
         };
         expect(observed.args).toContain("--sandbox");
         expect(observed.args).toContain("--settings");
@@ -182,6 +187,11 @@ describe("loom_agy_worker end to end through the Pi extension", () => {
           hasGeminiMd: false,
           hasWorkerPlugin: true,
           hasWorkerAgent: true,
+          hasWorkerHooks: true,
+          hasWorkerHookScript: true,
+          hasReceiptDir: true,
+          hasReceiptToken: true,
+          receiptTokenInArgs: false,
         });
         expect(existsSync(observed.cwd)).toBe(false);
         expect(existsSync(join(repository, ".agents/hooks.json"))).toBe(true);
