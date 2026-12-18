@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAgyTestEnv } from "../fixtures/agy-test-env";
@@ -384,7 +384,7 @@ describe("agy worker shell", () => {
 
     const logged: unknown = JSON.parse(readFileSync(log, "utf8"));
     expect(logged).toMatchObject({
-      cwd: dir,
+      cwd: realpathSync(dir),
       args: expect.arrayContaining([
         "do the thing",
         "--model", "gemini-test",
