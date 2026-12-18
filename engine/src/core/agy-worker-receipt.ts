@@ -12,48 +12,54 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
-import { isPlainRecord, parseExactRecord, type UnknownRecord } from "./plain-record";
+import { exactRecordErrors, isPlainRecord, parseExactRecord, type UnknownRecord } from "./plain-record";
 import type { DomainResult } from "./orchestration-contract";
 
 export const AGY_WORKER_RECEIPT_VERSION = 1;
 export const AGY_WORKER_RECEIPT_FILE = "receipt.jsonl";
 export const AGY_WORKER_RECEIPT_MAX_BYTES = 1_048_576;
 
+export const AGY_WORKER_READ_ONLY_TOOLS = Object.freeze([
+  "read_file",
+  "list_dir",
+  "find_by_name",
+  "grep_search",
+] as const);
+
+export const AGY_WORKER_HOOK_ALLOWED_TOOLS = Object.freeze([
+  ...AGY_WORKER_READ_ONLY_TOOLS,
+  "finish",
+] as const);
+
+const PARSE_ERROR_DETAIL_LIMIT = 160;
+
+type AgyWorkerReceiptBase = Readonly<{
+  version: 1;
+  token: string;
+  conversationId: string | null;
+}>;
+
 export type AgyWorkerReceiptRecord =
-  | Readonly<{
-    version: 1;
-    token: string;
-    event: "SessionStart";
-    conversationId: string | null;
-  }>
-  | Readonly<{
-    version: 1;
-    token: string;
-    event: "Stop";
-    conversationId: string | null;
-  }>
-  | Readonly<{
-    version: 1;
-    token: string;
+  | Readonly<AgyWorkerReceiptBase & { event: "SessionStart" | "Stop" }>
+  | Readonly<AgyWorkerReceiptBase & {
     event: "PreToolUse";
-    conversationId: string | null;
     toolName: string;
-    policy: "allow" | "deny";
-    reason: string | null;
+    policy: "allow";
+    reason: null;
   }>
-  | Readonly<{
-    version: 1;
-    token: string;
+  | Readonly<AgyWorkerReceiptBase & {
+    event: "PreToolUse";
+    toolName: string;
+    policy: "deny";
+    reason: string;
+  }>
+  | Readonly<AgyWorkerReceiptBase & {
     event: "PostToolUse";
-    conversationId: string | null;
     toolName: string;
     error: string | null;
   }>
-  | Readonly<{
-    version: 1;
-    token: string;
+  | Readonly<AgyWorkerReceiptBase & {
     event: "HookError";
-    conversationId: string | null;
     message: string;
   }>;
 
@@ -71,7 +77,8 @@ export type AgyWorkerReceiptErrorKind =
   | "disallowed-tool"
   | "conversation-mismatch"
   | "missing-session-start"
-  | "missing-stop";
+  | "missing-stop"
+  | "lifecycle-order";
 
 export type AgyWorkerReceiptError = Readonly<{
   kind: AgyWorkerReceiptErrorKind;
@@ -82,7 +89,6 @@ export type AgyWorkerReceiptVerifyInput = Readonly<{
   raw: string;
   expectedToken: string;
   expectedConversationId: string;
-  allowedTools: readonly string[];
 }>;
 
 type ReceiptBase = Readonly<{
@@ -106,8 +112,7 @@ function parseExactFields(
 ): DomainResult<UnknownRecord, AgyWorkerReceiptError> {
   const parsed = parseExactRecord(raw, keys, "receipt record");
   if (parsed.ok) return Object.freeze({ ok: true as const, value: parsed.value });
-  if (parsed.problem === "not-plain-record") return malformed(line, "must be a plain JSON object");
-  return malformed(line, parsed.errors[0]);
+  return malformed(line, exactRecordErrors(parsed, "receipt record", "a plain JSON object")[0]);
 }
 
 function parseBaseFields(raw: UnknownRecord, line: number): DomainResult<ReceiptBase, AgyWorkerReceiptError> {
@@ -163,7 +168,24 @@ function parsePreToolUseRecord(
   const policy = exact.value.policy;
   if (policy !== "allow" && policy !== "deny") return malformed(line, 'policy must be "allow" or "deny"');
   const reason = exact.value.reason;
-  if (reason !== null && typeof reason !== "string") return malformed(line, "reason must be a string or null");
+  if (policy === "allow") {
+    if (reason !== null) return malformed(line, 'reason must be null when policy is "allow"');
+    return Object.freeze({
+      ok: true,
+      value: Object.freeze({
+        version: 1 as const,
+        token: base.value.token,
+        event: "PreToolUse" as const,
+        conversationId: base.value.conversationId,
+        toolName,
+        policy: "allow" as const,
+        reason: null,
+      }),
+    });
+  }
+  if (typeof reason !== "string" || reason.length === 0) {
+    return malformed(line, 'reason must be a non-empty string when policy is "deny"');
+  }
   return Object.freeze({
     ok: true,
     value: Object.freeze({
@@ -172,7 +194,7 @@ function parsePreToolUseRecord(
       event: "PreToolUse" as const,
       conversationId: base.value.conversationId,
       toolName,
-      policy,
+      policy: "deny" as const,
       reason,
     }),
   });
@@ -252,13 +274,14 @@ function parseReceiptRecords(raw: string): DomainResult<readonly AgyWorkerReceip
   const records: AgyWorkerReceiptRecord[] = [];
   const lines = raw.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
+    const line = lines[index];
     if (line.trim().length === 0) continue;
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
-    } catch {
-      return malformed(index + 1, "is not valid JSON");
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return malformed(index + 1, `is not valid JSON: ${detail.slice(0, PARSE_ERROR_DETAIL_LIMIT)}`);
     }
     const record = parseReceiptRecord(parsed, index + 1);
     if (!record.ok) return record;
@@ -268,6 +291,8 @@ function parseReceiptRecords(raw: string): DomainResult<readonly AgyWorkerReceip
   return Object.freeze({ ok: true, value: Object.freeze(records) });
 }
 
+// Constant-time comparison: accumulate every mismatch without an early exit so
+// the matching prefix of a token is not leaked through timing.
 function tokensMatch(actual: string, expected: string): boolean {
   const length = Math.max(actual.length, expected.length);
   let mismatch = actual.length === expected.length ? 0 : 1;
@@ -279,11 +304,7 @@ function tokensMatch(actual: string, expected: string): boolean {
   return mismatch === 0;
 }
 
-function verificationFailure(
-  records: readonly AgyWorkerReceiptRecord[],
-  expectedConversationId: string,
-  allowedTools: readonly string[],
-): AgyWorkerReceiptError | null {
+function hookAndToolPolicyFailure(records: readonly AgyWorkerReceiptRecord[]): AgyWorkerReceiptError | null {
   const hookError = records.find(
     (record): record is Extract<AgyWorkerReceiptRecord, { event: "HookError" }> => record.event === "HookError",
   );
@@ -291,16 +312,16 @@ function verificationFailure(
     return receiptError("hook-error", `agy worker hook reported an error: ${hookError.message}`);
   }
   const denied = records.find(
-    (record): record is Extract<AgyWorkerReceiptRecord, { event: "PreToolUse" }> =>
+    (record): record is Extract<AgyWorkerReceiptRecord, { event: "PreToolUse"; policy: "deny" }> =>
       record.event === "PreToolUse" && record.policy === "deny",
   );
   if (denied !== undefined) {
     return receiptError(
       "policy-violation",
-      `agy worker hook denied tool ${JSON.stringify(denied.toolName)}: ${denied.reason ?? "no reason given"}`,
+      `agy worker hook denied tool ${JSON.stringify(denied.toolName)}: ${denied.reason}`,
     );
   }
-  const allowed = new Set(allowedTools);
+  const allowed = new Set<string>(AGY_WORKER_HOOK_ALLOWED_TOOLS);
   const disallowed = records.find(
     (record): record is Extract<AgyWorkerReceiptRecord, { event: "PreToolUse" | "PostToolUse" }> =>
       (record.event === "PreToolUse" || record.event === "PostToolUse") && !allowed.has(record.toolName),
@@ -311,21 +332,56 @@ function verificationFailure(
       `agy worker hook receipt records disallowed tool ${JSON.stringify(disallowed.toolName)}`,
     );
   }
+  return null;
+}
+
+function conversationFailure(
+  records: readonly AgyWorkerReceiptRecord[],
+  expectedConversationId: string,
+): AgyWorkerReceiptError | null {
   const mismatched = records.find((record) => record.conversationId !== expectedConversationId);
-  if (mismatched !== undefined) {
-    return receiptError(
-      "conversation-mismatch",
-      `agy worker hook receipt conversation id ${JSON.stringify(mismatched.conversationId)} ` +
-        `does not match result conversation id ${JSON.stringify(expectedConversationId)}`,
-    );
-  }
+  if (mismatched === undefined) return null;
+  return receiptError(
+    "conversation-mismatch",
+    `agy worker hook receipt conversation id ${JSON.stringify(mismatched.conversationId)} ` +
+      `does not match result conversation id ${JSON.stringify(expectedConversationId)}`,
+  );
+}
+
+function lifecycleFailure(records: readonly AgyWorkerReceiptRecord[]): AgyWorkerReceiptError | null {
   if (!records.some((record) => record.event === "SessionStart")) {
     return receiptError("missing-session-start", "agy worker hook receipt is missing a SessionStart event");
   }
   if (!records.some((record) => record.event === "Stop")) {
     return receiptError("missing-stop", "agy worker hook receipt is missing a Stop event");
   }
+  const firstStopIndex = records.findIndex((record) => record.event === "Stop");
+  let lastToolIndex = -1;
+  for (let index = 0; index < records.length; index += 1) {
+    const event = records[index]?.event;
+    if (event === "PreToolUse" || event === "PostToolUse") lastToolIndex = index;
+  }
+  const firstEvent = records[0]?.event;
+  const lastEvent = records[records.length - 1]?.event;
+  if (firstEvent !== "SessionStart" || lastEvent !== "Stop" || lastToolIndex > firstStopIndex) {
+    return receiptError(
+      "lifecycle-order",
+      "agy worker hook receipt lifecycle order is invalid: SessionStart must be first, Stop must be last, " +
+        "and no tool events may follow Stop",
+    );
+  }
   return null;
+}
+
+function verificationFailure(
+  records: readonly AgyWorkerReceiptRecord[],
+  expectedConversationId: string,
+): AgyWorkerReceiptError | null {
+  const hookOrPolicy = hookAndToolPolicyFailure(records);
+  if (hookOrPolicy !== null) return hookOrPolicy;
+  const conversation = conversationFailure(records, expectedConversationId);
+  if (conversation !== null) return conversation;
+  return lifecycleFailure(records);
 }
 
 /** Parse and verify one complete agy worker hook receipt against this spawn. */
@@ -344,7 +400,7 @@ export function verifyAgyWorkerReceipt(
   if (records.some((record) => !tokensMatch(record.token, input.expectedToken))) {
     return failure("token-mismatch", "agy worker hook receipt token does not match this worker spawn");
   }
-  const failureDetail = verificationFailure(records, input.expectedConversationId, input.allowedTools);
+  const failureDetail = verificationFailure(records, input.expectedConversationId);
   if (failureDetail !== null) return Object.freeze({ ok: false, error: failureDetail });
   return Object.freeze({ ok: true, value: Object.freeze({ records }) });
 }

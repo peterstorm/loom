@@ -12,7 +12,7 @@ import { join } from "node:path";
  * `FAKE_AGY_LOG` receives `{ args, cwd, hasHooks, pluginNames, hasAgents,
  * hasRules, hasSkills, hasAgentsMd, hasGeminiMd, hasWorkerPlugin,
  * hasWorkerAgent, workerAgentHasFinish, hasWorkerHooks, hasWorkerHookScript,
- * hasReceiptDir, hasReceiptToken, receiptTokenInArgs }` so tests can pin the spawned command
+ * receiptDir, hasReceiptDir, hasReceiptToken, receiptTokenInArgs }` so tests can pin the spawned command
  * and stripped/installed workspace entries without a model call.
  */
 const FAKE_AGY_LOG_SCRIPT = `import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -38,6 +38,7 @@ if (process.env.FAKE_AGY_LOG) {
       readFileSync(".agents/plugins/loom-agy-worker/agents/loom-agy-readonly.md", "utf8").includes("  - finish"),
     hasWorkerHooks: existsSync(".agents/plugins/loom-agy-worker/hooks.json"),
     hasWorkerHookScript: existsSync(".agents/plugins/loom-agy-worker/scripts/worker-hook.mjs"),
+    receiptDir: receiptDir.length > 0 ? receiptDir : null,
     hasReceiptDir: receiptDir.length > 0,
     hasReceiptToken: receiptToken.length > 0,
     receiptTokenInArgs: receiptToken.length > 0 && args.some((arg) => arg.includes(receiptToken)),

@@ -540,7 +540,8 @@ later decision, not a v1 prerequisite.
   the live probe confirmed `invoke_subagent` is not available in the declared
   tools. Settings `permissions.deny` still has no subagent action, and
   `init.tools` still prints the static 60-tool list. The S6 plugin hook adds
-  defense in depth by denying undeclared tool events and recording a receipt
+  defense in depth by denying tool events outside the hook allowlist (read-only
+  tools plus `finish`) and recording a receipt
   the parent verifies fail-closed; agy user hooks fail open on execution
   errors, so the parent verification (a missing/invalid receipt fails the
   worker) is the authority, and an org-level fail-closed hook remains a future

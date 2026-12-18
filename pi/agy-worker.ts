@@ -208,7 +208,6 @@ export type AgyArgsOptions = Readonly<{
   disableSlashCommands?: boolean;
   sandbox?: boolean;
   extraArgs?: readonly string[];
-  extraEnv?: Readonly<Record<string, string>>;
 }>;
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));

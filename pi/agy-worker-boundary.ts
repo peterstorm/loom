@@ -2,7 +2,8 @@
  * Trusted read-only boundary installed into a disposable agy worker worktree.
  *
  * The worker is selected with `agy --agent loom-agy-readonly` from a trusted
- * workspace plugin. The agent declares only read-only tools with
+ * workspace plugin. The agent declares only the read-only tools (plus `finish`
+ * for `--json-schema` spawns) with
  * `excludeDefaultComponents: true`, disables subagents, and does not inherit
  * workspace or user MCP/customizations. agy enforces the `tools` allowlist, so
  * `invoke_subagent`, shell, write, network and MCP tools are not declared to
@@ -13,6 +14,14 @@
 
 import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  AGY_WORKER_HOOK_ALLOWED_TOOLS,
+  AGY_WORKER_READ_ONLY_TOOLS,
+  AGY_WORKER_RECEIPT_FILE,
+  AGY_WORKER_RECEIPT_VERSION,
+} from "../engine/src/core/agy-worker-receipt";
+
+export { AGY_WORKER_HOOK_ALLOWED_TOOLS, AGY_WORKER_READ_ONLY_TOOLS };
 
 export const AGY_WORKER_PLUGIN_NAME = "loom-agy-worker";
 export const AGY_WORKER_AGENT_NAME = "loom-agy-readonly";
@@ -20,21 +29,6 @@ export const AGY_WORKER_HOOKS_FILE = "hooks.json";
 export const AGY_WORKER_HOOK_SCRIPT_PATH = "scripts/worker-hook.mjs";
 export const AGY_WORKER_RECEIPT_DIR_ENV = "LOOM_AGY_WORKER_RECEIPT_DIR";
 export const AGY_WORKER_RECEIPT_TOKEN_ENV = "LOOM_AGY_WORKER_RECEIPT_TOKEN";
-
-export const AGY_WORKER_READ_ONLY_TOOLS = Object.freeze([
-  "read_file",
-  "list_dir",
-  "find_by_name",
-  "grep_search",
-] as const);
-
-// agy's headless loop requires the `finish` control tool when `--json-schema` is
-// set, so the boundary declares it only for structured-output spawns while the
-// hook always permits it.
-export const AGY_WORKER_HOOK_ALLOWED_TOOLS = Object.freeze([
-  ...AGY_WORKER_READ_ONLY_TOOLS,
-  "finish",
-] as const);
 
 export type AgyWorkerBoundaryOptions = Readonly<{ includeFinish?: boolean }>;
 
@@ -65,13 +59,13 @@ const AGENT_BODY = `You are a read-only Loom worker in an isolated disposable wo
 Follow the task instructions. Use only the declared read-only tools. Never write files, run commands, access the network or MCP, or invoke subagents.`;
 
 // `inheritCustomizations: false` blocks inherited hooks, so the agent explicitly
-// declares its trusted plugin hooks dependency; agy resolves it from this file.
+// declares its trusted plugin hooks dependency; agy resolves the parent
+// hooks.json reference relative to the generated agent markdown, so it points
+// at the plugin-root hooks.json.
 const AGENT_HOOKS_DEPENDENCY = "../hooks.json";
 
 function declaredReadOnlyTools(options: AgyWorkerBoundaryOptions): readonly string[] {
-  return options.includeFinish === true
-    ? Object.freeze([...AGY_WORKER_READ_ONLY_TOOLS, "finish"])
-    : AGY_WORKER_READ_ONLY_TOOLS;
+  return options.includeFinish === true ? AGY_WORKER_HOOK_ALLOWED_TOOLS : AGY_WORKER_READ_ONLY_TOOLS;
 }
 
 export function readOnlyAgyWorkerAgentMarkdown(options: AgyWorkerBoundaryOptions = {}): string {
@@ -99,12 +93,14 @@ export function readOnlyAgyWorkerAgentMarkdown(options: AgyWorkerBoundaryOptions
 }
 
 const AGY_WORKER_HOOK_SCRIPT_TEMPLATE = `#!/usr/bin/env node
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 const ALLOWED_TOOLS = new Set(__ALLOWED_TOOLS__);
 const RECEIPT_DIR = process.env.__RECEIPT_DIR_ENV__ ?? "";
 const RECEIPT_TOKEN = process.env.__RECEIPT_TOKEN_ENV__ ?? "";
+const RECEIPT_FILE = __RECEIPT_FILE__;
+const RECEIPT_VERSION = __RECEIPT_VERSION__;
 
 function emit(value) {
   process.stdout.write(JSON.stringify(value) + "\\n");
@@ -116,15 +112,28 @@ function conversationIdOf(payload) {
     : null;
 }
 
+function receiptPath() {
+  return join(RECEIPT_DIR, RECEIPT_FILE);
+}
+
 function append(record) {
   if (RECEIPT_DIR.length === 0 || RECEIPT_TOKEN.length === 0) {
     throw new Error("worker receipt environment is missing");
   }
   appendFileSync(
-    join(RECEIPT_DIR, "receipt.jsonl"),
-    JSON.stringify({ version: 1, token: RECEIPT_TOKEN, ...record }) + "\\n",
+    receiptPath(),
+    JSON.stringify({ version: RECEIPT_VERSION, token: RECEIPT_TOKEN, ...record }) + "\\n",
     { encoding: "utf8", mode: 0o600 },
   );
+}
+
+function removeReceiptAfterAppendFailure() {
+  if (RECEIPT_DIR.length === 0) return;
+  try {
+    rmSync(receiptPath(), { recursive: true, force: true });
+  } catch {
+    // Removal is best effort; the parent still fails closed when no valid receipt remains.
+  }
 }
 
 function toolNameOf(payload) {
@@ -137,37 +146,30 @@ function toolNameOf(payload) {
 
 function handle(event, payload) {
   const conversationId = conversationIdOf(payload);
-  if (event === "SessionStart") {
-    append({ event, conversationId });
-    emit({});
-    return;
-  }
-  if (event === "PreToolUse") {
+  let record;
+  let response = {};
+  if (event === "SessionStart" || event === "Stop") {
+    record = { event, conversationId };
+  } else if (event === "PreToolUse") {
     const toolName = toolNameOf(payload);
+    if (toolName.length === 0) throw new Error("PreToolUse payload is missing a tool name");
     if (ALLOWED_TOOLS.has(toolName)) {
-      append({ event, conversationId, toolName, policy: "allow", reason: null });
-      emit({});
-      return;
+      record = { event, conversationId, toolName, policy: "allow", reason: null };
+    } else {
+      const reason = "LOOM_AGY_WORKER_POLICY_DENY: " + toolName + " is not in the read-only worker tool allowlist";
+      record = { event, conversationId, toolName, policy: "deny", reason };
+      response = { decision: "deny", reason };
     }
-    const reason = "LOOM_AGY_WORKER_POLICY_DENY: " + (toolName.length > 0 ? toolName : "(unknown tool)") +
-      " is not in the read-only worker tool allowlist";
-    append({ event, conversationId, toolName, policy: "deny", reason });
-    emit({ decision: "deny", reason });
-    return;
-  }
-  if (event === "PostToolUse") {
+  } else if (event === "PostToolUse") {
     const toolName = toolNameOf(payload);
+    if (toolName.length === 0) throw new Error("PostToolUse payload is missing a tool name");
     const errorText = typeof payload.error === "string" && payload.error.length > 0 ? payload.error : null;
-    append({ event, conversationId, toolName, error: errorText });
-    emit({});
-    return;
+    record = { event, conversationId, toolName, error: errorText };
+  } else {
+    throw new Error("unexpected hook event " + JSON.stringify(event));
   }
-  if (event === "Stop") {
-    append({ event, conversationId });
-    emit({});
-    return;
-  }
-  throw new Error("unexpected hook event " + JSON.stringify(event));
+  append(record);
+  emit(response);
 }
 
 let payload = null;
@@ -189,7 +191,7 @@ try {
   try {
     append({ event: "HookError", conversationId: payload === null ? null : conversationIdOf(payload), message });
   } catch {
-    // A missing receipt is detected by the parent's fail-closed verifier.
+    removeReceiptAfterAppendFailure();
   }
   if (event === "PreToolUse") {
     emit({ decision: "deny", reason: "LOOM_AGY_WORKER_POLICY_DENY: worker hook failed" });
@@ -203,7 +205,9 @@ export function readOnlyAgyWorkerHookScript(): string {
   return AGY_WORKER_HOOK_SCRIPT_TEMPLATE
     .replace("__ALLOWED_TOOLS__", JSON.stringify(AGY_WORKER_HOOK_ALLOWED_TOOLS))
     .replace("__RECEIPT_DIR_ENV__", AGY_WORKER_RECEIPT_DIR_ENV)
-    .replace("__RECEIPT_TOKEN_ENV__", AGY_WORKER_RECEIPT_TOKEN_ENV);
+    .replace("__RECEIPT_TOKEN_ENV__", AGY_WORKER_RECEIPT_TOKEN_ENV)
+    .replace("__RECEIPT_FILE__", JSON.stringify(AGY_WORKER_RECEIPT_FILE))
+    .replace("__RECEIPT_VERSION__", String(AGY_WORKER_RECEIPT_VERSION));
 }
 
 function assertDirectoryOrAbsent(path: string): void {

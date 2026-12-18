@@ -20,42 +20,34 @@ import {
 import type { DomainResult } from "../engine/src/core/orchestration-contract";
 import type { AgyWorkerResult } from "./agy-worker";
 import {
-  AGY_WORKER_HOOK_ALLOWED_TOOLS,
   AGY_WORKER_RECEIPT_DIR_ENV,
   AGY_WORKER_RECEIPT_TOKEN_ENV,
 } from "./agy-worker-boundary";
 
 export const AGY_WORKER_RECEIPT_FAILURE_PREFIX = "agy worker receipt verification failed";
 
-export type AgyWorkerReceiptSession = Readonly<{
+type AgyWorkerReceiptSession = Readonly<{
   directory: string;
   token: string;
-  env: Readonly<Record<string, string>>;
 }>;
 
-export type AgyWorkerReceiptReadError = Readonly<{ message: string }>;
+type AgyWorkerReceiptReadError = Readonly<{ message: string }>;
 
 function createReceiptSession(): AgyWorkerReceiptSession {
   const directory = mkdtempSync(join(tmpdir(), "loom-agy-worker-receipt-"));
   chmodSync(directory, 0o700);
-  const token = randomBytes(32).toString("hex");
-  const env = Object.freeze({
-    [AGY_WORKER_RECEIPT_DIR_ENV]: directory,
-    [AGY_WORKER_RECEIPT_TOKEN_ENV]: token,
-  });
-  return Object.freeze({ directory, token, env });
+  return Object.freeze({ directory, token: randomBytes(32).toString("hex") });
 }
 
-/** Run `use` with a fresh private receipt session, removing it afterward. */
-export async function withAgyWorkerReceipt<T>(
-  use: (session: AgyWorkerReceiptSession) => Promise<T>,
-): Promise<T> {
-  const session = createReceiptSession();
-  try {
-    return await use(session);
-  } finally {
-    rmSync(session.directory, { recursive: true, force: true });
-  }
+function receiptEnvOf(session: AgyWorkerReceiptSession): Readonly<Record<string, string>> {
+  return Object.freeze({
+    [AGY_WORKER_RECEIPT_DIR_ENV]: session.directory,
+    [AGY_WORKER_RECEIPT_TOKEN_ENV]: session.token,
+  });
+}
+
+function readFailure(message: string): DomainResult<string, AgyWorkerReceiptReadError> {
+  return Object.freeze({ ok: false as const, error: Object.freeze({ message }) });
 }
 
 function readReceiptRaw(session: AgyWorkerReceiptSession): DomainResult<string, AgyWorkerReceiptReadError> {
@@ -63,34 +55,18 @@ function readReceiptRaw(session: AgyWorkerReceiptSession): DomainResult<string, 
   try {
     const stat = lstatSync(path);
     if (!stat.isFile()) {
-      return Object.freeze({
-        ok: false,
-        error: Object.freeze({ message: `agy worker hook receipt at ${path} is not a regular file` }),
-      });
+      return readFailure(`agy worker hook receipt at ${path} is not a regular file`);
     }
     if (stat.size > AGY_WORKER_RECEIPT_MAX_BYTES) {
-      return Object.freeze({
-        ok: false,
-        error: Object.freeze({
-          message: `agy worker hook receipt exceeds ${AGY_WORKER_RECEIPT_MAX_BYTES} bytes`,
-        }),
-      });
+      return readFailure(`agy worker hook receipt exceeds ${AGY_WORKER_RECEIPT_MAX_BYTES} bytes`);
     }
     return Object.freeze({ ok: true, value: readFileSync(path, "utf8") });
   } catch (error: unknown) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return Object.freeze({
-        ok: false,
-        error: Object.freeze({
-          message: "agy worker hook receipt is missing (the worker hook failed open or did not run)",
-        }),
-      });
+      return readFailure("agy worker hook receipt is missing (the worker hook failed open or did not run)");
     }
     const detail = error instanceof Error ? error.message : String(error);
-    return Object.freeze({
-      ok: false,
-      error: Object.freeze({ message: `agy worker hook receipt could not be read: ${detail}` }),
-    });
+    return readFailure(`agy worker hook receipt could not be read: ${detail}`);
   }
 }
 
@@ -107,7 +83,7 @@ function receiptFailure(result: AgyWorkerResult, detail: string): AgyWorkerResul
 }
 
 /** Accept a successful result only with a valid fail-closed hook receipt. */
-export function verifyAgyWorkerRunReceipt(
+function verifyAgyWorkerRunReceipt(
   result: AgyWorkerResult,
   session: AgyWorkerReceiptSession,
 ): AgyWorkerResult {
@@ -121,8 +97,20 @@ export function verifyAgyWorkerRunReceipt(
     raw: raw.value,
     expectedToken: session.token,
     expectedConversationId: result.conversationId,
-    allowedTools: AGY_WORKER_HOOK_ALLOWED_TOOLS,
   });
   if (!verified.ok) return receiptFailure(result, verified.error.message);
   return result;
+}
+
+/** Run `use` with a private child-only receipt environment, then verify its result before cleanup. */
+export async function runAgyWorkerWithReceipt(
+  use: (receiptEnv: Readonly<Record<string, string>>) => Promise<AgyWorkerResult>,
+): Promise<AgyWorkerResult> {
+  const session = createReceiptSession();
+  try {
+    const result = await use(receiptEnvOf(session));
+    return verifyAgyWorkerRunReceipt(result, session);
+  } finally {
+    rmSync(session.directory, { recursive: true, force: true });
+  }
 }

@@ -13,6 +13,16 @@ import {
   type AgyWorkerDetails,
   type AgyWorkerParams,
 } from "../../../pi/agy-worker-tool";
+import {
+  AGY_WORKER_RECEIPT_FILE,
+  AGY_WORKER_RECEIPT_MAX_BYTES,
+} from "../../../engine/src/core/agy-worker-receipt";
+import { normalizeAgyOutput } from "../../../pi/agy-worker";
+import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
+import {
+  AGY_WORKER_RECEIPT_FAILURE_PREFIX,
+  runAgyWorkerWithReceipt,
+} from "../../../pi/agy-worker-receipt";
 import { parsePiSubagentResults } from "../../../pi/subagent-result-batch";
 
 const env = createAgyTestEnv();
@@ -87,6 +97,14 @@ const workerFixture = (mode: string) => {
 };
 
 const readLogged = (log: string): unknown => JSON.parse(readFileSync(log, "utf8"));
+
+const successfulResult = () => normalizeAgyOutput({
+  stdout: JSON.stringify({
+    event: "result",
+    result: { conversation_id: "conv-receipt-session", status: "SUCCESS", response: "OK" },
+  }),
+  exitCode: 0,
+});
 
 describe("loom_agy_worker registration and agent policy", () => {
   it("registers a Loom-owned single-agent spawn tool", () => {
@@ -206,6 +224,7 @@ describe("loom_agy_worker success envelope", () => {
       workerAgentHasFinish: boolean;
       hasWorkerHooks: boolean;
       hasWorkerHookScript: boolean;
+      receiptDir: string | null;
       hasReceiptDir: boolean;
       hasReceiptToken: boolean;
       receiptTokenInArgs: boolean;
@@ -218,6 +237,8 @@ describe("loom_agy_worker success envelope", () => {
     expect(logged.hasWorkerHooks).toBe(true);
     expect(logged.hasWorkerHookScript).toBe(true);
     expect(logged.hasReceiptDir).toBe(true);
+    expect(logged.receiptDir).not.toBeNull();
+    if (logged.receiptDir !== null) expect(existsSync(logged.receiptDir)).toBe(false);
     expect(logged.hasReceiptToken).toBe(true);
     expect(logged.receiptTokenInArgs).toBe(false);
     expect(logged.hasAgents).toBe(false);
@@ -388,16 +409,16 @@ describe("loom_agy_worker failure envelope", () => {
 
 describe("loom_agy_worker fail-closed hook receipt", () => {
   it.each([
-    "missing",
-    "bad-json",
-    "bad-token",
-    "missing-start",
-    "missing-stop",
-    "hook-error",
-    "denied-tool",
-    "disallowed-tool",
-  ])("refuses a successful agy result when the receipt mode is %s", async (receiptMode) => {
-    const { workspace, agentDir } = workerFixture("success");
+    ["missing", "is missing"],
+    ["bad-json", "line 1"],
+    ["bad-token", "token does not match this worker spawn"],
+    ["missing-start", "missing a SessionStart event"],
+    ["missing-stop", "missing a Stop event"],
+    ["hook-error", "simulated worker hook failure"],
+    ["denied-tool", "denied tool"],
+    ["disallowed-tool", "disallowed tool"],
+  ])("refuses a successful agy result when the receipt mode is %s", async (receiptMode, detail) => {
+    const { workspace, agentDir, log } = workerFixture("success");
     setTestEnv("FAKE_AGY_RECEIPT_MODE", receiptMode);
     const tool = registeredTool(agentDir);
     const result = await tool.execute(
@@ -419,6 +440,40 @@ describe("loom_agy_worker fail-closed hook receipt", () => {
       messages: [],
     });
     expect(single?.errorMessage).toContain("agy worker receipt verification failed");
+    expect(single?.errorMessage).toContain(detail);
+    const logged = readLogged(log) as { receiptDir: string | null };
+    expect(logged.receiptDir).not.toBeNull();
+    if (logged.receiptDir !== null) expect(existsSync(logged.receiptDir)).toBe(false);
+  });
+});
+
+describe("loom_agy_worker receipt session boundary", () => {
+  it("fails closed when receipt.jsonl is not a regular file and removes the receipt directory", async () => {
+    let receiptDir = "";
+    const result = await runAgyWorkerWithReceipt(async (receiptEnv) => {
+      receiptDir = receiptEnv[AGY_WORKER_RECEIPT_DIR_ENV] ?? "";
+      mkdirSync(join(receiptDir, AGY_WORKER_RECEIPT_FILE));
+      return successfulResult();
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain(AGY_WORKER_RECEIPT_FAILURE_PREFIX);
+    expect(result.error).toContain("is not a regular file");
+    expect(receiptDir.length).toBeGreaterThan(0);
+    expect(existsSync(receiptDir)).toBe(false);
+  });
+
+  it("fails closed when the receipt exceeds the size limit and removes the receipt directory", async () => {
+    let receiptDir = "";
+    const result = await runAgyWorkerWithReceipt(async (receiptEnv) => {
+      receiptDir = receiptEnv[AGY_WORKER_RECEIPT_DIR_ENV] ?? "";
+      writeFileSync(join(receiptDir, AGY_WORKER_RECEIPT_FILE), "x".repeat(AGY_WORKER_RECEIPT_MAX_BYTES + 1));
+      return successfulResult();
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain(AGY_WORKER_RECEIPT_FAILURE_PREFIX);
+    expect(result.error).toContain(`exceeds ${AGY_WORKER_RECEIPT_MAX_BYTES} bytes`);
+    expect(receiptDir.length).toBeGreaterThan(0);
+    expect(existsSync(receiptDir)).toBe(false);
   });
 });
 

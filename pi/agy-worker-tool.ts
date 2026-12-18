@@ -12,11 +12,12 @@
  * transcript write/test evidence are refused. The worker launches inside an
  * isolated worktree under its trusted read-only agy plugin agent, whose
  * declared tools allowlist removes writes, commands, network, MCP and
- * subagents; a per-session settings file adds permission denies, and no
- * skip-permissions flag is passed. The plugin hook adds a read-only tool gate
- * and records a parent-verified receipt; a successful result without a valid
- * receipt fails closed. File tools require absolute paths while the sandbox is
- * active, so the prompt states the worktree path.
+ * subagents (plus `finish` for structured-output spawns); a per-session
+ * settings file adds permission denies, and no skip-permissions flag is
+ * passed. The plugin hook adds a read-only tool gate and records a
+ * parent-verified receipt; a successful result without a valid receipt fails
+ * closed. File tools require absolute paths while the sandbox is active, so
+ * the prompt states the worktree path.
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -46,7 +47,7 @@ import {
   AGY_WORKER_AGENT_NAME,
   installReadOnlyAgyWorkerBoundary,
 } from "./agy-worker-boundary";
-import { verifyAgyWorkerRunReceipt, withAgyWorkerReceipt } from "./agy-worker-receipt";
+import { runAgyWorkerWithReceipt } from "./agy-worker-receipt";
 import { withAgyWorkerWorkspace } from "./agy-workspace";
 
 export const LOOM_AGY_WORKER_TOOL = "loom_agy_worker";
@@ -400,9 +401,9 @@ async function runAgyWorkerInWorkspace(
   onUpdate: ToolExecute[3],
   workerCwd: string,
 ): Promise<AgyWorkerResult> {
-  return withAgyWorkerReceipt((receipt) =>
-    withAgyWorkerSettings(readOnlyAgyWorkerSettings(), async (settingsPath) => {
-      const result = await runAgyWorker({
+  return runAgyWorkerWithReceipt((receiptEnv) =>
+    withAgyWorkerSettings(readOnlyAgyWorkerSettings(), async (settingsPath) =>
+      runAgyWorker({
         agyBin: process.env.AGY_BIN || "agy",
         prompt: buildAgyWorkerPrompt(definition.systemPrompt, params.task, definition.tools, workerCwd),
         cwd: workerCwd,
@@ -414,7 +415,7 @@ async function runAgyWorkerInWorkspace(
         settingsPath,
         skipPermissions: false,
         sandbox: true,
-        extraEnv: receipt.env,
+        extraEnv: receiptEnv,
         ...(signal === undefined ? {} : { signal }),
         onProgress: (progress) => {
           if (onUpdate === undefined) return;
@@ -423,9 +424,8 @@ async function runAgyWorkerInWorkspace(
             details: { progress },
           });
         },
-      });
-      return verifyAgyWorkerRunReceipt(result, receipt);
-    }),
+      }),
+    ),
   );
 }
 

@@ -7,7 +7,6 @@ import {
 
 const TOKEN = "a".repeat(64);
 const CONVERSATION = "conv-success";
-const ALLOWED_TOOLS = ["read_file", "list_dir", "find_by_name", "grep_search", "finish"] as const;
 
 const recordBase = (event: string, extra: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> => ({
   version: 1,
@@ -38,7 +37,6 @@ const verify = (
   raw,
   expectedToken: TOKEN,
   expectedConversationId: CONVERSATION,
-  allowedTools: ALLOWED_TOOLS,
   ...overrides,
 });
 
@@ -46,8 +44,9 @@ function expectFailure(
   raw: string,
   kind: AgyWorkerReceiptErrorKind,
   text?: string,
+  overrides: Partial<AgyWorkerReceiptVerifyInput> = {},
 ): void {
-  const result = verify(raw);
+  const result = verify(raw, overrides);
   expect(result.ok).toBe(false);
   if (!result.ok) {
     expect(result.error.kind).toBe(kind);
@@ -83,6 +82,7 @@ describe("agy worker hook receipt verification", () => {
   });
 
   it("rejects malformed JSON and non-object records at their line number", () => {
+    expectFailure("not-json\n", "malformed-receipt", "is not valid JSON:");
     expectFailure(`${rawOf([lifecycle("SessionStart")])}not-json\n`, "malformed-receipt", "line 2");
     expectFailure(rawOf([[], lifecycle("Stop")]), "malformed-receipt", "line 1");
     expectFailure(rawOf([null, lifecycle("Stop")]), "malformed-receipt", "line 1");
@@ -126,9 +126,24 @@ describe("agy worker hook receipt verification", () => {
       "toolName must be a non-empty string",
     );
     expectFailure(
-      rawOf([recordBase("PreToolUse", { toolName: "read_file", policy: "allow", reason: 7 }), lifecycle("Stop")]),
+      rawOf([recordBase("PreToolUse", { toolName: "read_file", policy: "allow", reason: "unexpected" }), lifecycle("Stop")]),
       "malformed-receipt",
-      "reason must be a string or null",
+      'reason must be null when policy is "allow"',
+    );
+    expectFailure(
+      rawOf([recordBase("PreToolUse", { toolName: "read_file", policy: "deny", reason: null }), lifecycle("Stop")]),
+      "malformed-receipt",
+      'reason must be a non-empty string when policy is "deny"',
+    );
+    expectFailure(
+      rawOf([recordBase("PreToolUse", { toolName: "read_file", policy: "deny", reason: "" }), lifecycle("Stop")]),
+      "malformed-receipt",
+      "reason must be a non-empty string",
+    );
+    expectFailure(
+      rawOf([recordBase("PostToolUse", { toolName: "", error: null }), lifecycle("Stop")]),
+      "malformed-receipt",
+      "toolName must be a non-empty string",
     );
     expectFailure(
       rawOf([recordBase("PostToolUse", { toolName: "read_file", error: true }), lifecycle("Stop")]),
@@ -150,6 +165,31 @@ describe("agy worker hook receipt verification", () => {
       ]),
       "token-mismatch",
       "does not match this worker spawn",
+    );
+  });
+
+  it("rejects a later record with a different token or conversation id", () => {
+    expectFailure(
+      rawOf([
+        lifecycle("SessionStart"),
+        recordBase("PreToolUse", {
+          token: "b".repeat(64),
+          toolName: "read_file",
+          policy: "allow",
+          reason: null,
+        }),
+        lifecycle("Stop"),
+      ]),
+      "token-mismatch",
+      "does not match this worker spawn",
+    );
+    expectFailure(
+      rawOf([
+        lifecycle("SessionStart"),
+        recordBase("Stop", { conversationId: "conv-other" }),
+      ]),
+      "conversation-mismatch",
+      "conv-other",
     );
   });
 
@@ -204,13 +244,32 @@ describe("agy worker hook receipt verification", () => {
     expectFailure(rawOf([lifecycle("SessionStart"), preTool("read_file")]), "missing-stop", "Stop");
   });
 
+  it("rejects records out of lifecycle order", () => {
+    expectFailure(
+      rawOf([preTool("read_file"), lifecycle("SessionStart"), lifecycle("Stop")]),
+      "lifecycle-order",
+      "SessionStart must be first",
+    );
+    expectFailure(
+      rawOf([lifecycle("SessionStart"), lifecycle("Stop"), preTool("read_file")]),
+      "lifecycle-order",
+      "no tool events may follow Stop",
+    );
+    expectFailure(
+      rawOf([lifecycle("SessionStart"), lifecycle("Stop"), lifecycle("SessionStart")]),
+      "lifecycle-order",
+      "Stop must be last",
+    );
+    expectFailure(
+      rawOf([lifecycle("SessionStart"), lifecycle("Stop"), preTool("read_file"), lifecycle("Stop")]),
+      "lifecycle-order",
+      "no tool events may follow Stop",
+    );
+  });
+
   it("rejects an empty expected token or conversation id", () => {
     const raw = rawOf([lifecycle("SessionStart"), lifecycle("Stop")]);
-    const emptyToken = verify(raw, { expectedToken: "" });
-    expect(emptyToken.ok).toBe(false);
-    if (!emptyToken.ok) expect(emptyToken.error.message).toContain("token");
-    const emptyConversation = verify(raw, { expectedConversationId: "" });
-    expect(emptyConversation.ok).toBe(false);
-    if (!emptyConversation.ok) expect(emptyConversation.error.message).toContain("conversation id");
+    expectFailure(raw, "invalid-expectation", "token", { expectedToken: "" });
+    expectFailure(raw, "invalid-expectation", "conversation id", { expectedConversationId: "" });
   });
 });
