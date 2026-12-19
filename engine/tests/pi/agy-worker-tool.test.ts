@@ -13,6 +13,16 @@ import {
   type AgyWorkerDetails,
   type AgyWorkerParams,
 } from "../../../pi/agy-worker-tool";
+import {
+  AGY_WORKER_RECEIPT_FILE,
+  AGY_WORKER_RECEIPT_MAX_BYTES,
+} from "../../../engine/src/core/agy-worker-receipt";
+import { normalizeAgyOutput } from "../../../pi/agy-worker";
+import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
+import {
+  AGY_WORKER_RECEIPT_FAILURE_PREFIX,
+  runAgyWorkerWithReceipt,
+} from "../../../pi/agy-worker-receipt";
 import { parsePiSubagentResults } from "../../../pi/subagent-result-batch";
 
 const env = createAgyTestEnv();
@@ -87,6 +97,14 @@ const workerFixture = (mode: string) => {
 };
 
 const readLogged = (log: string): unknown => JSON.parse(readFileSync(log, "utf8"));
+
+const successfulResult = () => normalizeAgyOutput({
+  stdout: JSON.stringify({
+    event: "result",
+    result: { conversation_id: "conv-receipt-session", status: "SUCCESS", response: "OK" },
+  }),
+  exitCode: 0,
+});
 
 describe("loom_agy_worker registration and agent policy", () => {
   it("registers a Loom-owned single-agent spawn tool", () => {
@@ -203,11 +221,26 @@ describe("loom_agy_worker success envelope", () => {
       hasGeminiMd: boolean;
       hasWorkerPlugin: boolean;
       hasWorkerAgent: boolean;
+      workerAgentHasFinish: boolean;
+      hasWorkerHooks: boolean;
+      hasWorkerHookScript: boolean;
+      receiptDir: string | null;
+      hasReceiptDir: boolean;
+      hasReceiptToken: boolean;
+      receiptTokenInArgs: boolean;
     };
     expect(logged.hasHooks).toBe(false);
     expect(logged.pluginNames).toEqual(["loom-agy-worker"]);
     expect(logged.hasWorkerPlugin).toBe(true);
     expect(logged.hasWorkerAgent).toBe(true);
+    expect(logged.workerAgentHasFinish).toBe(true);
+    expect(logged.hasWorkerHooks).toBe(true);
+    expect(logged.hasWorkerHookScript).toBe(true);
+    expect(logged.hasReceiptDir).toBe(true);
+    expect(logged.receiptDir).not.toBeNull();
+    if (logged.receiptDir !== null) expect(existsSync(logged.receiptDir)).toBe(false);
+    expect(logged.hasReceiptToken).toBe(true);
+    expect(logged.receiptTokenInArgs).toBe(false);
     expect(logged.hasAgents).toBe(false);
     expect(logged.hasRules).toBe(false);
     expect(logged.hasSkills).toBe(false);
@@ -270,11 +303,12 @@ describe("loom_agy_worker success envelope", () => {
       { cwd: workspace },
     );
     expect(result.isError).toBeUndefined();
-    const logged = readLogged(log) as { args: string[] };
+    const logged = readLogged(log) as { args: string[]; workerAgentHasFinish: boolean };
     expect(logged.args).toEqual(expect.arrayContaining([
       "--model", "gemini-4-hydrogen-low",
       "--effort", "low",
     ]));
+    expect(logged.workerAgentHasFinish).toBe(false);
   });
 
   it("resolves a relative cwd against the Pi session cwd", async () => {
@@ -370,6 +404,76 @@ describe("loom_agy_worker failure envelope", () => {
       messages: [],
     });
     expect(single?.errorMessage).toContain("timeout");
+  });
+});
+
+describe("loom_agy_worker fail-closed hook receipt", () => {
+  it.each([
+    ["missing", "is missing"],
+    ["bad-json", "line 1"],
+    ["bad-token", "token does not match this worker spawn"],
+    ["missing-start", "missing a SessionStart event"],
+    ["missing-stop", "missing a Stop event"],
+    ["hook-error", "simulated worker hook failure"],
+    ["denied-tool", "denied tool"],
+    ["disallowed-tool", "disallowed tool"],
+  ])("refuses a successful agy result when the receipt mode is %s", async (receiptMode, detail) => {
+    const { workspace, agentDir, log } = workerFixture("success");
+    setTestEnv("FAKE_AGY_RECEIPT_MODE", receiptMode);
+    const tool = registeredTool(agentDir);
+    const result = await tool.execute(
+      "call-receipt",
+      { agent: "code-reviewer", task: "receipt task" },
+      undefined,
+      undefined,
+      { cwd: workspace },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain("agy worker receipt verification failed");
+    const single = (result.details as AgyWorkerDetails).results[0];
+    expect(single).toMatchObject({
+      backend: "agy",
+      evidence: "agy-result",
+      outcome: "failed",
+      exitCode: 1,
+      stopReason: "error",
+      messages: [],
+    });
+    expect(single?.errorMessage).toContain("agy worker receipt verification failed");
+    expect(single?.errorMessage).toContain(detail);
+    const logged = readLogged(log) as { receiptDir: string | null };
+    expect(logged.receiptDir).not.toBeNull();
+    if (logged.receiptDir !== null) expect(existsSync(logged.receiptDir)).toBe(false);
+  });
+});
+
+describe("loom_agy_worker receipt session boundary", () => {
+  it("fails closed when receipt.jsonl is not a regular file and removes the receipt directory", async () => {
+    let receiptDir = "";
+    const result = await runAgyWorkerWithReceipt(async (receiptEnv) => {
+      receiptDir = receiptEnv[AGY_WORKER_RECEIPT_DIR_ENV] ?? "";
+      mkdirSync(join(receiptDir, AGY_WORKER_RECEIPT_FILE));
+      return successfulResult();
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain(AGY_WORKER_RECEIPT_FAILURE_PREFIX);
+    expect(result.error).toContain("is not a regular file");
+    expect(receiptDir.length).toBeGreaterThan(0);
+    expect(existsSync(receiptDir)).toBe(false);
+  });
+
+  it("fails closed when the receipt exceeds the size limit and removes the receipt directory", async () => {
+    let receiptDir = "";
+    const result = await runAgyWorkerWithReceipt(async (receiptEnv) => {
+      receiptDir = receiptEnv[AGY_WORKER_RECEIPT_DIR_ENV] ?? "";
+      writeFileSync(join(receiptDir, AGY_WORKER_RECEIPT_FILE), "x".repeat(AGY_WORKER_RECEIPT_MAX_BYTES + 1));
+      return successfulResult();
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain(AGY_WORKER_RECEIPT_FAILURE_PREFIX);
+    expect(result.error).toContain(`exceeds ${AGY_WORKER_RECEIPT_MAX_BYTES} bytes`);
+    expect(receiptDir.length).toBeGreaterThan(0);
+    expect(existsSync(receiptDir)).toBe(false);
   });
 });
 

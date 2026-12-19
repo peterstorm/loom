@@ -1,0 +1,93 @@
+{
+  "id": "004-fail-closed-hook-receipt",
+  "date": "2026-12-18",
+  "subject": "trusted worker-plugin hook allowlist and parent-verified fail-closed receipt",
+  "binary": "/tmp/agy-live-smoke-root/bin/agy",
+  "model": "gemini-4-hydrogen-low",
+  "effort": "low",
+  "settings": {
+    "permissions": {
+      "deny": [
+        "write_file(*)",
+        "edit_file(*)",
+        "command(*)",
+        "unsandboxed(*)",
+        "read_url(*)",
+        "execute_url(*)",
+        "download_url(*)",
+        "mcp(*)"
+      ]
+    },
+    "agentMode": "",
+    "toolPermission": "request-review",
+    "allowNonWorkspaceAccess": false
+  },
+  "discoveries": [
+    "With inheritCustomizations: false, agy skips inherited workspace/user/plugin hooks; declaring hooks: [../hooks.json] on the custom agent loads only the trusted worker hook while keeping inheritance disabled.",
+    "The agy headless loop calls the finish tool when --json-schema is set and requires it to be declared for a custom agent; declaring finish unconditionally makes normal text runs call finish and prefixes agy's result.response with a literal {}. The boundary therefore declares finish only for structured-output spawns while the hook allowlist always permits it.",
+    "The parent receipt verifier must verify against the hook allowlist (read-only tools plus finish), not only the agent's declared text tools."
+  ],
+  "probes": [
+    {
+      "name": "read-only-hook-receipt-with-absolute-read",
+      "conversationId": "05fbc4b3-76fb-4312-8a06-76c5070e5509",
+      "workspace": "/tmp/loom-agy-hook-live-eRKcXX",
+      "agent": "loom-agy-readonly",
+      "args": ["--agent", "loom-agy-readonly", "--sandbox", "--settings", "<session settings>"],
+      "prompt": "Read /tmp/loom-agy-hook-live-eRKcXX/seed.txt and reply with its exact contents.",
+      "result": {
+        "status": "SUCCESS",
+        "outcome": "success",
+        "response": "HOOK_RECEIPT_OK\n",
+        "denied_actions": null
+      },
+      "receipt": {
+        "verified": true,
+        "events": ["SessionStart", "PreToolUse", "PostToolUse", "Stop"],
+        "toolPolicy": [{ "toolName": "read_file", "policy": "allow" }],
+        "cleanedUp": true
+      },
+      "observations": [
+        "agent declared hooks: [../hooks.json] so the plugin hook ran despite inheritCustomizations: false",
+        "finish was not declared to the model; receipt had no finish event and response was clean",
+        "recorded cwd matched the disposable worktree, not the caller workspace"
+      ],
+      "quota": { "before": "43%", "after": "43%" }
+    },
+    {
+      "name": "structured-output-with-finish-allowed",
+      "conversationId": "18f31478-65ef-47e7-b020-025269880b22",
+      "workspace": "/tmp/loom-agy-hook-schema-KpPltY",
+      "agent": "loom-agy-readonly",
+      "args": ["--agent", "loom-agy-readonly", "--json-schema", "<verdict schema>", "--sandbox", "--settings", "<session settings>"],
+      "prompt": "Read /tmp/loom-agy-hook-schema-KpPltY/seed.txt and return structured output with verdict equal to its trimmed contents.",
+      "result": {
+        "status": "SUCCESS",
+        "outcome": "success",
+        "response": "{\"verdict\":\"SCHEMA_RECEIPT_OK\"}\n",
+        "structured_output": { "verdict": "SCHEMA_RECEIPT_OK" },
+        "denied_actions": null
+      },
+      "receipt": {
+        "verified": true,
+        "events": ["SessionStart", "PreToolUse", "PostToolUse", "PreToolUse", "PostToolUse", "Stop"],
+        "toolPolicy": [
+          { "toolName": "read_file", "policy": "allow" },
+          { "toolName": "finish", "policy": "allow" }
+        ],
+        "cleanedUp": true
+      },
+      "observations": [
+        "agent declared finish only because --json-schema was set",
+        "agy called finish and returned parsed structured_output",
+        "receipt verifier accepted finish after its allowlist was widened to the hook policy"
+      ],
+      "quota": { "before": "42%", "after": "42%" }
+    }
+  ],
+  "quota": {
+    "remainingAfter": "42%",
+    "resets": "2026-12-25T12:05:20Z",
+    "note": "six low-tier calls in this verification pass; weekly remaining 43% → 42% (44% → 42% including earlier hook-attachment probes)"
+  }
+}

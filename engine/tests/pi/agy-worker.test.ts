@@ -14,6 +14,10 @@ import {
   stripWorkspaceAgentHooks,
   type AgyProgress,
 } from "../../../pi/agy-worker";
+import {
+  AGY_WORKER_RECEIPT_DIR_ENV,
+  AGY_WORKER_RECEIPT_TOKEN_ENV,
+} from "../../../pi/agy-worker-boundary";
 
 const env = createAgyTestEnv();
 
@@ -393,6 +397,37 @@ describe("agy worker shell", () => {
         "--settings", settingsPath,
         "--json-schema", "{\"type\":\"object\"}",
       ]),
+    });
+  });
+
+  it("merges extraEnv into the agy child environment without exposing the token in argv", async () => {
+    const dir = tempDir();
+    const fake = writeFakeAgy(dir);
+    const log = join(dir, "agy-env.json");
+    const receiptDir = tempDir();
+    const token = "a".repeat(64);
+    setTestEnv("FAKE_AGY_MODE", "success");
+    setTestEnv("FAKE_AGY_LOG", log);
+
+    const result = await runAgyWorker({
+      agyBin: fake,
+      prompt: "env task",
+      cwd: dir,
+      extraEnv: {
+        [AGY_WORKER_RECEIPT_DIR_ENV]: receiptDir,
+        [AGY_WORKER_RECEIPT_TOKEN_ENV]: token,
+      },
+    });
+    expect(result.ok).toBe(true);
+    const logged = JSON.parse(readFileSync(log, "utf8")) as {
+      hasReceiptDir: boolean;
+      hasReceiptToken: boolean;
+      receiptTokenInArgs: boolean;
+    };
+    expect(logged).toMatchObject({
+      hasReceiptDir: true,
+      hasReceiptToken: true,
+      receiptTokenInArgs: false,
     });
   });
 
