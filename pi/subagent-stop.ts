@@ -115,7 +115,7 @@ import {
   withdrawPiUndispatchedAttempt,
 } from "./review-run-authority";
 import type { TrustedReviewWitnesses } from "./trusted-review-witness";
-import { capturePiSubagentResult, classifyPiEmissionStartupRefusal } from "./review-capture";
+import { captureAgyWorkerResult, capturePiSubagentResult, classifyPiEmissionStartupRefusal } from "./review-capture";
 import { describeCause } from "./cleanup-actions";
 import {
   pointerLeaseOnly,
@@ -922,24 +922,18 @@ async function processPiResult(
   // cross into it.
   const evidence = resultEvidenceCapabilityOf(result);
   const resultFailed = piSubagentResultFailed(result);
-  // An agy result carries answer-only evidence, never a Pi transcript: skip
-  // request-bound transcript capture entirely and let routing decide whether
-  // an answer-only role may settle or must fail closed.
+  const observationRefusal = resultFailed && runBound
+    ? terminalCaptureRefusal(
+        "agent-failed",
+        `${agentType} exited without a successful result (${piSubagentFailureSignals(result)})`,
+      )
+    : null;
+  // An agy result carries only the final answer, never tool-call evidence:
+  // request-bound capture binds that answer, recording read coverage
+  // unobservable when a standalone review run requires it.
   const captureOutcome = evidence === WORKER_EVIDENCE_CAPABILITIES.agy
-    ? Object.freeze({ kind: "not-an-orchestration-run" as const })
-    : await capturePiSubagentResult(
-        toolCallId,
-        resultIndex,
-        agentType,
-        result.messages,
-        durableRunBinding,
-        resultFailed && runBound
-          ? terminalCaptureRefusal(
-              "agent-failed",
-              `${agentType} exited without a successful result (${piSubagentFailureSignals(result)})`,
-            )
-          : null,
-      );
+    ? await captureAgyWorkerResult(toolCallId, resultIndex, agentType, result.messages, durableRunBinding, observationRefusal)
+    : await capturePiSubagentResult(toolCallId, resultIndex, agentType, result.messages, durableRunBinding, observationRefusal);
   if (captureOutcome.kind === "captured" && durableRunBinding !== null && resultSessionId !== null) {
     try {
       reviewWitnesses.remember(resultSessionId, durableRunBinding, agentType, result.task, captureOutcome);
