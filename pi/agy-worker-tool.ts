@@ -467,8 +467,8 @@ export function registerAgyWorkerTool(pi: ExtensionAPI, piAgentDir: string): voi
     description: "Run one read-only or decompose Loom agent as a headless Antigravity (agy) worker.",
     promptSnippet: "Run a read-only Loom agent as a headless Antigravity worker",
     promptGuidelines: [
-      "Use loom_agy_worker only for a single read-only or decompose Loom agent; implementation, non-decompose phase agents, and request-bound review runs need Pi transcript evidence and stay on subagent.",
-      "Default to subagent; use loom_agy_worker only when the user asks for Antigravity delegation. It returns answer-only evidence and cannot satisfy Pi transcript write, test or read-coverage settlement.",
+      "Use loom_agy_worker only for a single read-only or decompose Loom agent; implementation, non-decompose phase agents, and emission-enabled review requests need Pi transcript evidence and stay on subagent.",
+      "Request-bound extraction-only refutation and security-verification requests are captured from the agy final answer. Default to subagent; use loom_agy_worker only when the user asks for Antigravity delegation. It returns answer-only evidence and cannot satisfy Pi transcript write, test or read-coverage settlement.",
       "Route an agy worker explicitly with model and effort when needed; omitted fields default to gemini-4-hydrogen-low and effort low.",
     ],
     parameters: AgyWorkerParamsSchema,

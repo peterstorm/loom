@@ -113,11 +113,12 @@ describe("code an interpreter reads, and text inside a word, are never globbed (
 
   it("a benign piece embedded after `=` in a word is never refused", () => {
     // A piece without a quote, `=` or space stays one embedded piece of the
-    // word. A value of slashes alone names the root, which holds every
-    // protected directory: that is a real reach, not a pattern.
+    // word. A value of slashes alone names the root, and a rooted wildcard
+    // pattern such as `/*/*` can match a protected root itself, so both are
+    // real reaches rather than benign pieces.
     const piece = fc.array(fc.constantFrom("/", "*", "?", "[", "]", "^", "}", "a", "b"), { minLength: 1, maxLength: 10 })
       .map((characters) => characters.join(""))
-      .filter((text) => !/^\/+$/.test(text));
+      .filter((text) => !/^\/+$/.test(text) && !(text.startsWith("/") && /[*?[]/.test(text)));
     fc.assert(
       fc.property(piece, (text) => {
         expect(verdict(`tool --pattern='${text}' src/a.ts`)).toBe("allow");

@@ -252,23 +252,12 @@ export function answerOnlyRefusalNotice(
   return notice(`loom(pi): ${diagnostic}`, diagnostic);
 }
 
-/**
- * Route an answer-only agy result. It may settle only roles whose settlement
- * reads the final answer text (review findings, spec-check, decompose); it
- * never reaches a transcript-dependent applier, request-bound Pi capture, or
- * a standalone review run.
- */
-function routeAnswerOnlyResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
+function settleAgyResult(facts: PiCapturedResultFacts, standaloneNotice: string): PiCapturedResultRoute {
   const { agentType } = facts;
-  if (facts.runBound) {
-    const diagnostic = `${agentType} agy result carries answer-only evidence; ` +
-      `request-bound Pi transcript capture is unavailable — protected state unchanged; use subagent for request-bound ${agentType}`;
-    return skip(notice(`loom(pi): ${diagnostic}`, diagnostic));
-  }
   if (facts.reservedKind === "standalone" || facts.standaloneContext) {
     return skip(notice(facts.resultFailed
       ? `loom(pi): failed standalone ${agentType} result ignored — task state untouched`
-      : `loom(pi): ${agentType} belongs to a standalone review run — agy answer-only evidence cannot be captured as a Pi review transcript; task state untouched`));
+      : standaloneNotice));
   }
   if (facts.spawnedWithoutTaskGraph) {
     return skip(notice(
@@ -283,6 +272,35 @@ function routeAnswerOnlyResult(facts: PiCapturedResultFacts): PiCapturedResultRo
 }
 
 /**
+ * Route an unbound answer-only agy result. It may settle only roles whose
+ * settlement reads the final answer text (review findings, spec-check,
+ * decompose); it never reaches a transcript-dependent applier, request-bound
+ * capture, or a standalone review run.
+ */
+function routeAnswerOnlyResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
+  return settleAgyResult(
+    facts,
+    `loom(pi): ${facts.agentType} belongs to a standalone review run — agy answer-only evidence cannot be captured without a run binding; task state untouched`,
+  );
+}
+
+/**
+ * Route a run-bound agy result after its final-answer capture ran. The captured
+ * bytes are the request's evidence; a missing capture is a processing error,
+ * and transcript-dependent implementation/phase appliers stay refused.
+ */
+function routeCapturedAgyResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
+  if (facts.capture.kind !== "captured") {
+    const diagnostic = `request-bound capture failed for ${facts.agentType}: ${describeCaptureFailure(facts.capture)}`;
+    return skip(notice(`loom(pi): ${diagnostic}; task state untouched`, diagnostic));
+  }
+  return settleAgyResult(
+    facts,
+    `loom(pi): ${facts.agentType} belongs to a standalone review run — task state untouched`,
+  );
+}
+
+/**
  * Route a result after request-bound capture ran. Standalone results are run
  * artifacts: they never reach a TaskGraph, and under run authority their
  * failed capture is a processing error rather than a harmless short-circuit.
@@ -292,7 +310,9 @@ function routeAnswerOnlyResult(facts: PiCapturedResultFacts): PiCapturedResultRo
  */
 export function routeCapturedPiResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
   const { agentType, capture } = facts;
-  if (facts.evidence === WORKER_EVIDENCE_CAPABILITIES.agy) return routeAnswerOnlyResult(facts);
+  if (facts.evidence === WORKER_EVIDENCE_CAPABILITIES.agy) {
+    return facts.runBound ? routeCapturedAgyResult(facts) : routeAnswerOnlyResult(facts);
+  }
   if (facts.runBound || facts.reservedKind === "standalone" || facts.standaloneContext) {
     if (facts.runBound && capture.kind !== "captured") {
       const diagnostic = `standalone request-bound capture failed for ${agentType}: ${describeCaptureFailure(capture)}`;

@@ -195,18 +195,37 @@ describe("answer-only agy result evidence", () => {
     }
   });
 
-  it("fails closed for request-bound, standalone and ad-hoc agy results", () => {
-    const runBound = routeCapturedPiResult(facts({ evidence: "agy-result", runBound: true }));
-    expect(runBound.kind).toBe("skip");
-    if (runBound.kind === "skip") {
-      expect(runBound.notice.processingError).toContain("answer-only evidence; request-bound Pi transcript capture is unavailable");
-      expect(runBound.notice.processingError).toContain("use subagent for request-bound code-reviewer");
-      expect(runBound.notice.stderr).toBe(`loom(pi): ${runBound.notice.processingError}`);
+  it("requires captured answer evidence for run-bound agy results and still refuses transcript-dependent appliers", () => {
+    const noCapture = routeCapturedPiResult(facts({ evidence: "agy-result", runBound: true }));
+    expect(noCapture.kind).toBe("skip");
+    if (noCapture.kind === "skip") {
+      expect(noCapture.notice.processingError).toContain("request-bound capture failed for code-reviewer");
+      expect(noCapture.notice.stderr).toBe(`loom(pi): ${noCapture.notice.processingError}; task state untouched`);
     }
+    expect(routeCapturedPiResult(facts({
+      evidence: "agy-result",
+      runBound: true,
+      capture: { kind: "terminal-rejection", reason: "r", message: "m" },
+    }))).toEqual({ kind: "skip", notice: {
+      stderr: "loom(pi): request-bound capture failed for code-reviewer: r: m; task state untouched",
+      processingError: "request-bound capture failed for code-reviewer: r: m",
+    } });
+    for (const agentType of ["review-verifier-agent", "security-verifier-agent"]) {
+      expect(routeCapturedPiResult(facts({ evidence: "agy-result", runBound: true, capture: CAPTURED, agentType })))
+        .toEqual({ kind: "settle", applier: { kind: "none" } });
+    }
+    expect(routeCapturedPiResult(facts({
+      evidence: "agy-result", runBound: true, capture: CAPTURED, agentType: "code-implementer-agent",
+    }))).toEqual({ kind: "skip", notice: answerOnlyRefusalNotice("code-implementer-agent", "implementation") });
+    expect(routeCapturedPiResult(facts({ evidence: "agy-result", runBound: true, capture: CAPTURED, reservedKind: "standalone" })))
+      .toEqual({ kind: "skip", notice: {
+        stderr: "loom(pi): code-reviewer belongs to a standalone review run — task state untouched",
+        processingError: null,
+      } });
     expect(routeCapturedPiResult(facts({ evidence: "agy-result", reservedKind: "standalone" })))
       .toEqual({ kind: "skip", notice: {
         stderr: "loom(pi): code-reviewer belongs to a standalone review run — " +
-          "agy answer-only evidence cannot be captured as a Pi review transcript; task state untouched",
+          "agy answer-only evidence cannot be captured without a run binding; task state untouched",
         processingError: null,
       } });
     expect(routeCapturedPiResult(facts({ evidence: "agy-result", spawnedWithoutTaskGraph: true })))
