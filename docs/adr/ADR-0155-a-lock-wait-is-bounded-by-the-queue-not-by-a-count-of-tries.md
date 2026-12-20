@@ -59,9 +59,16 @@ all (as before, that recovery then fails closed on it). A live owner, or a claim
 waited on and never touched. Recovery itself still re-checks everything under its guard. The pre-check only stops
 live contention from taking the guard.
 
-A wait that gives up throws `LockContentionError`, which carries the lock, why it gave up and the last holder. It is
-thrown before the protected operation runs. The spawn gate's registration recognises it and says so: the TaskGraph
-lock stayed contended, nothing was reserved, and the spawn can be sent again.
+Both locks wait through one driver (`waitForLock` / `waitForLockSync` in `utils/lock-contention.ts`). A lock supplies
+only its attempt (acquired, retry at once after reclaiming a stale holder, or held by an observed holder). The driver
+judges each held attempt, sleeps, and gives up. Its clock, jitter and sleep come through a `LockWaitClock` seam, so a
+test drives a stall or a ceiling with a scripted clock.
+
+A wait that gives up throws `LockContentionError`, which carries the lock (a `lock.ts` file by path, or an anchored lock
+by leaf), why it gave up and the last holder. It is thrown before the protected operation runs. The spawn gate's
+registration recognises it and says nothing was reserved. After a ceiling (the lock kept changing hands) it says to send
+the spawn again. After a stall it names the holder: the spawn succeeds once that holder finishes, and a holder that never
+will (a process stuck under the lock, or an empty lock file a crash left) must be stopped or removed first.
 
 ## Consequences
 - A spawn batch as wide as the harness allows registers instead of failing at the back of the queue. The SubagentStart

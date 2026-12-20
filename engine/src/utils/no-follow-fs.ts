@@ -29,7 +29,7 @@
  *
  * These live in `utils/`, the lowest shell layer, importing node builtins,
  * the pure core's result type and lock wait policy (`core/lock-wait.ts`), and
- * the leaf `describe-cause` and `lock-contention` helpers only,
+ * the leaf `describe-cause` helper and `lock-contention` wait driver only,
  * because every shell layer needs them: the orchestration adapters (the
  * anchored `RunDirHandle`, panel and report stores, as ADR-0004 assigns), the
  * machine's task-graph pointer, the protected state writer, the CLI and the
@@ -62,9 +62,9 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
-import { beginLockWait, LOCK_WAIT_POLICY, stepLockWait, type LockHolder, type LockWaitPolicy } from "../core/lock-wait";
+import { LOCK_WAIT_POLICY, type LockHolder, type LockWaitPolicy } from "../core/lock-wait";
 import { describeCause } from "./describe-cause";
-import { LockContentionError, lockClock, lockJitter } from "./lock-contention";
+import { waitForLock, type LockAttempt } from "./lock-contention";
 
 const ANCHORED_DIRECTORY_CAPABILITY: unique symbol = Symbol("loom.anchored-directory");
 const LIVE_ANCHORED_DIRECTORIES = new WeakSet<object>();
@@ -682,9 +682,6 @@ export function removeDirectoryFileNoFollow(directory: AnchoredDirectory, name: 
   }
 }
 
-const wait = (milliseconds: number): Promise<void> =>
-  new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
-
 type LockOwner = Readonly<{ pid: number }>;
 
 /**
@@ -1103,44 +1100,58 @@ function publishLockToken(directory: AnchoredDirectory, lockName: string, ownerT
   }
 }
 
-async function acquireDirectoryLock(
+const RETRY_NOW: LockAttempt<never> = Object.freeze({ kind: "retry-now" });
+const heldBy = (holder: LockHolder): LockAttempt<never> => ({ kind: "held", holder });
+
+/**
+ * One anchored acquisition attempt (ADR-0155): ours (its owner token), retried
+ * at once after reclaiming an abandoned recovery guard or a stale lock, or
+ * held by an observed holder: the recovery guard's token while a recovery is
+ * in progress, else the lock's owner token.
+ */
+function attemptDirectoryLock(
+  directory: AnchoredDirectory,
+  lockName: string,
+  ownerToken: string,
+  maximumEntries: number | undefined,
+): LockAttempt<string> {
+  const recoveryName = `${lockName}.recovery`;
+  if (recoveryInProgress(directory, recoveryName, maximumEntries)) {
+    if (reclaimAbandonedRecoveryGuard(directory, recoveryName, maximumEntries)) return RETRY_NOW;
+    return heldBy(recoveryHolder(directory, recoveryName, maximumEntries));
+  }
+  if (!publishLockToken(directory, lockName, ownerToken)) {
+    const owner = readLeafTextOrNull(directory, lockName);
+    if (ownerMayBeStale(owner) && recoverStaleDirectoryLock(directory, lockName, undefined, maximumEntries)) return RETRY_NOW;
+    return heldBy(owner);
+  }
+  // Once published, every post-acquisition refusal must release our token,
+  // including directory growth exceeding the enumeration budget.
+  let recoveryPending: boolean;
+  try {
+    recoveryPending = recoveryInProgress(directory, recoveryName, maximumEntries);
+  } catch (error) {
+    try { releaseDirectoryLock(directory, lockName, ownerToken); }
+    catch (releaseError) { throw new AggregateError([error, releaseError], "lock admission and release both failed"); }
+    throw error;
+  }
+  if (!recoveryPending) return { kind: "acquired", value: ownerToken };
+  releaseDirectoryLock(directory, lockName, ownerToken);
+  return heldBy(recoveryHolder(directory, recoveryName, maximumEntries));
+}
+
+function acquireDirectoryLock(
   directory: AnchoredDirectory,
   lockName: string,
   maximumEntries: number | undefined,
   policy: LockWaitPolicy,
 ): Promise<string> {
   const ownerToken = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 12)}`;
-  const recoveryName = `${lockName}.recovery`;
-  let waiting = beginLockWait(lockClock());
-  for (;;) {
-    let holder: LockHolder;
-    if (recoveryInProgress(directory, recoveryName, maximumEntries)) {
-      if (reclaimAbandonedRecoveryGuard(directory, recoveryName, maximumEntries)) continue;
-      holder = recoveryHolder(directory, recoveryName, maximumEntries);
-    } else if (publishLockToken(directory, lockName, ownerToken)) {
-      // Once published, every post-acquisition refusal must release our token,
-      // including directory growth exceeding the enumeration budget.
-      let recoveryPending: boolean;
-      try {
-        recoveryPending = recoveryInProgress(directory, recoveryName, maximumEntries);
-      } catch (error) {
-        try { releaseDirectoryLock(directory, lockName, ownerToken); }
-        catch (releaseError) { throw new AggregateError([error, releaseError], "lock admission and release both failed"); }
-        throw error;
-      }
-      if (!recoveryPending) return ownerToken;
-      releaseDirectoryLock(directory, lockName, ownerToken);
-      holder = recoveryHolder(directory, recoveryName, maximumEntries);
-    } else {
-      const owner = readLeafTextOrNull(directory, lockName);
-      if (ownerMayBeStale(owner) && recoverStaleDirectoryLock(directory, lockName, undefined, maximumEntries)) continue;
-      holder = owner;
-    }
-    const step = stepLockWait(policy, waiting, holder, lockClock(), lockJitter());
-    if (step.kind === "give-up") throw new LockContentionError(lockName, step.contention, "anchored lock");
-    waiting = step.wait;
-    await wait(step.delayMs);
-  }
+  return waitForLock(
+    { kind: "anchored", leaf: lockName },
+    () => attemptDirectoryLock(directory, lockName, ownerToken, maximumEntries),
+    policy,
+  );
 }
 
 function releaseDirectoryLock(directory: AnchoredDirectory, lockName: string, ownerToken: string): void {

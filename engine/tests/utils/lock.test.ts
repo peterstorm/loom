@@ -13,7 +13,7 @@ import {
   withLockSync,
 } from "../../src/utils/lock";
 import { LockContentionError } from "../../src/utils/lock-contention";
-import { lockWaitPolicy } from "../../src/core/lock-wait";
+import { FAST_LOCK_WAIT as FAST, pause, SHORT_CEILING_LOCK_WAIT } from "../fixtures/lock-wait";
 
 function makeTmpDir(): string {
   const dir = join(tmpdir(), `lock-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -153,8 +153,6 @@ describe("lock", () => {
 
 describe("waiting on a held lock (loom#399, ADR-0155)", () => {
   let tmpDir: string;
-  const FAST = lockWaitPolicy({ stallMs: 250, ceilingMs: 2_000, minPollMs: 5, maxPollMs: 15 });
-  const pause = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
   afterEach(() => {
     if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
@@ -169,10 +167,45 @@ describe("waiting on a held lock (loom#399, ADR-0155)", () => {
 
     const refused = await acquireLock(lockFile, FAST).then(() => null, (error: unknown) => error);
     expect(refused).toBeInstanceOf(LockContentionError);
-    expect(refused).toMatchObject({ lockName: lockFile, contention: { kind: "stalled", holder: "kept-generation" } });
+    expect(refused).toMatchObject({ lock: { kind: "lock-file", path: lockFile }, contention: { kind: "stalled", holder: "kept-generation" } });
     expect(String(refused)).toContain(`Could not acquire lock ${lockFile}`);
     expect(() => acquireLockSync(lockFile, FAST)).toThrow(LockContentionError);
     expect(readFileSync(join(lockDir, "pid"), "utf-8")).toBe(`${process.pid}:kept-generation`);
+    expect(existsSync(join(lockDir, "generation-claim"))).toBe(false);
+  });
+
+  it("retires the generation of an owner observed gone and acquires, async and sync", async () => {
+    tmpDir = makeTmpDir();
+    for (const [name, acquire] of [
+      ["async", (lockFile: string) => acquireLock(lockFile, FAST)],
+      ["sync", async (lockFile: string) => acquireLockSync(lockFile, FAST)],
+    ] as const) {
+      const lockFile = join(tmpDir, `gone-${name}`);
+      const lockDir = `${lockFile}.lock`;
+      mkdirSync(lockDir);
+      writeFileSync(join(lockDir, "pid"), "999999999:dead-generation");
+      await acquire(lockFile);
+      expect(readFileSync(join(lockDir, "pid"), "utf-8")).toMatch(new RegExp(`^${process.pid}:`));
+      releaseLock(lockFile);
+      expect(existsSync(lockDir)).toBe(false);
+    }
+  });
+
+  it("gives up at the ceiling, never as stalled, while live owners keep handing the lock on", async () => {
+    tmpDir = makeTmpDir();
+    const lockFile = join(tmpDir, "busy");
+    const lockDir = `${lockFile}.lock`;
+    mkdirSync(lockDir);
+    let generation = 0;
+    writeFileSync(join(lockDir, "pid"), `${process.pid}:handoff-0`);
+    const handOff = setInterval(() => writeFileSync(join(lockDir, "pid"), `${process.pid}:handoff-${++generation}`), 40);
+    try {
+      const refused = await acquireLock(lockFile, SHORT_CEILING_LOCK_WAIT).then(() => null, (error: unknown) => error);
+      expect(refused).toBeInstanceOf(LockContentionError);
+      expect(refused).toMatchObject({ contention: { kind: "ceiling", holder: expect.stringMatching(/^handoff-\d+$/) } });
+    } finally {
+      clearInterval(handOff);
+    }
     expect(existsSync(join(lockDir, "generation-claim"))).toBe(false);
   });
 

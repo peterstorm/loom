@@ -22,10 +22,7 @@ import {
   withAnchoredDirectoryHandleLock,
 } from "../../src/utils/no-follow-fs";
 import { LockContentionError } from "../../src/utils/lock-contention";
-import { lockWaitPolicy } from "../../src/core/lock-wait";
-
-/** A wait that gives up on a stalled holder in a quarter second, so a give-up is asserted quickly. */
-const FAST = lockWaitPolicy({ stallMs: 250, ceilingMs: 2_000, minPollMs: 5, maxPollMs: 15 });
+import { FAST_LOCK_WAIT as FAST, pause, SHORT_CEILING_LOCK_WAIT } from "../fixtures/lock-wait";
 
 /** A pid the kernel reports gone, so liveness is decided and not assumed. */
 function deadPid(): number {
@@ -196,7 +193,7 @@ describe("anchored lock liveness", () => {
       const refused = await withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered", undefined, FAST)
         .then(() => null, (error: unknown) => error);
       expect(refused).toBeInstanceOf(LockContentionError);
-      expect(refused).toMatchObject({ lockName: ".task_graph", contention: { kind: "stalled", holder: guard } });
+      expect(refused).toMatchObject({ lock: { kind: "anchored", leaf: ".task_graph" }, contention: { kind: "stalled", holder: guard } });
       expect(String(refused)).toContain("Could not acquire anchored lock .task_graph");
       expect(readFileSync(join(dir, ".task_graph.recovery"), "utf-8")).toBe(guard);
     } finally {
@@ -217,6 +214,37 @@ describe("anchored lock liveness", () => {
     }
   });
 
+  it("waits on a lock whose owner token has not landed, never recovering it, and gives up naming it as stalled", async () => {
+    const anchored = openDirectoryNoFollow(dir);
+    try {
+      writeDirectoryFileExclusiveNoFollow(anchored, ".task_graph", "");
+      await expect(withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered", undefined, FAST))
+        .rejects.toMatchObject({ contention: { kind: "stalled", holder: "" } });
+      expect(listDirectoryNamesNoFollow(anchored)).toEqual([".task_graph"]);
+      expect(readFileSync(join(dir, ".task_graph"), "utf-8")).toBe("");
+    } finally {
+      closeAnchoredDirectory(anchored);
+    }
+  });
+
+  it("gives up at the ceiling, never as stalled, while live owners keep handing the lock on", async () => {
+    const anchored = openDirectoryNoFollow(dir);
+    let generation = 0;
+    const lockPath = join(dir, ".task_graph");
+    writeDirectoryFileExclusiveNoFollow(anchored, ".task_graph", `${process.pid}:0:handoff`);
+    const handOff = setInterval(() => writeFileSync(lockPath, `${process.pid}:${++generation}:handoff`), 40);
+    try {
+      const refused = await withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered", undefined, SHORT_CEILING_LOCK_WAIT)
+        .then(() => null, (error: unknown) => error);
+      expect(refused).toBeInstanceOf(LockContentionError);
+      expect(refused).toMatchObject({ contention: { kind: "ceiling" } });
+      expect(listDirectoryNamesNoFollow(anchored)).toEqual([".task_graph"]);
+    } finally {
+      clearInterval(handOff);
+      closeAnchoredDirectory(anchored);
+    }
+  });
+
   it("recovers a lock whose owner is gone and enters", async () => {
     const anchored = openDirectoryNoFollow(dir);
     try {
@@ -230,7 +258,6 @@ describe("anchored lock liveness", () => {
 
   it("loom#399: a contender waiting on a live holder never writes the lock directory (no recovery guard churn)", async () => {
     const anchored = openDirectoryNoFollow(dir);
-    const pause = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
     try {
       let releaseHolder!: () => void;
       const holderMayLeave = new Promise<void>((resolve) => { releaseHolder = resolve; });

@@ -63,7 +63,8 @@ export type TaskExecutionRegistrationOutcome =
     }>
   | Readonly<{ kind: "block"; message: string }>;
 
-class LockedRegistrationRefusal extends Error {}
+/** A refusal the locked registration itself decided; its message is the whole block. Exported for its test. */
+export class LockedRegistrationRefusal extends Error {}
 
 /**
  * Snapshot every registering Distill Task's attempt scope under its freshly
@@ -348,12 +349,22 @@ export async function registerTaskExecutionBatch(
   }
 }
 
-/** Why the locked registration failed, as the spawn's block says it. Exported for its test. */
+/**
+ * Why the locked registration failed, as the spawn's block says it. Exported
+ * for its test. A contention reserved nothing, but only a ceiling (the lock
+ * kept changing hands) makes a resend worth trying at once: a stall names one
+ * holder that kept the lock, and the spawn succeeds only once that holder
+ * finishes or, if it never will, is cleared.
+ */
 export function registrationFailureMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof LockedRegistrationRefusal) return `BLOCKED: ${message}`;
   if (error instanceof LockContentionError) {
-    return `BLOCKED: The TaskGraph lock stayed contended, so nothing was reserved and this spawn can be sent again: ${message}`;
+    return error.contention.kind === "ceiling"
+      ? `BLOCKED: The TaskGraph lock kept changing hands but stayed contended, so nothing was reserved; send this spawn again: ${message}`
+      : `BLOCKED: One holder kept the TaskGraph lock without progress, so nothing was reserved. Send this spawn again once that holder ` +
+        `finishes; a holder that never does (a process stuck under the lock, or an empty lock file a crash left) must be stopped or ` +
+        `removed first: ${message}`;
   }
   return `BLOCKED: Cannot atomically register implementation attempts: ${message}`;
 }

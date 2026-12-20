@@ -82,11 +82,22 @@ export const LOCK_WAIT_POLICY: LockWaitPolicy = lockWaitPolicy({
   maxPollMs: 60,
 });
 
-/** One wait in progress: when it began, when the lock last changed hands, and who held it last. */
-export type LockWait = Readonly<{ startedAtMs: number; progressAtMs: number; holder: LockHolder }>;
+declare const LOCK_WAIT_BRAND: unique symbol;
 
-export const beginLockWait = (nowMs: number): LockWait =>
-  Object.freeze({ startedAtMs: nowMs, progressAtMs: nowMs, holder: null });
+/**
+ * One wait in progress: when it began, when the lock last changed hands, and
+ * who held it last. Only `beginLockWait` and `stepLockWait` mint one, so
+ * `startedAtMs <= progressAtMs <= ` the latest clock reading it was stepped at.
+ */
+export type LockWait = Readonly<{ startedAtMs: number; progressAtMs: number; holder: LockHolder }> & {
+  readonly [LOCK_WAIT_BRAND]: true;
+};
+
+const lockWait = (startedAtMs: number, progressAtMs: number, holder: LockHolder): LockWait =>
+  Object.freeze({ startedAtMs, progressAtMs, holder }) as LockWait;
+
+/** A wait begun at `nowMs`, having seen nothing readable hold the lock yet. */
+export const beginLockWait = (nowMs: number): LockWait => lockWait(nowMs, nowMs, null);
 
 /**
  * Why a wait ended without the lock:
@@ -137,7 +148,7 @@ export function stepLockWait(
   }
   return Object.freeze({
     kind: "retry",
-    wait: Object.freeze({ startedAtMs: wait.startedAtMs, progressAtMs, holder: observed }),
+    wait: lockWait(wait.startedAtMs, progressAtMs, observed),
     delayMs: lockPollDelay(policy, jitter),
   });
 }

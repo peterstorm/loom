@@ -17,7 +17,7 @@ const HOLD_MS = 400;
 
 type Exit = Readonly<{ code: number | null; stderr: string }>;
 
-/** Run one contender: a fresh bun process that takes the lock through `acquire`, logging entry and exit. */
+/** Run one contender: a fresh bun process running `script`. */
 function contender(script: string): Promise<Exit> {
   return new Promise((resolveExit, rejectExit) => {
     const child = spawn("bun", ["--eval", script], { stdio: ["ignore", "ignore", "pipe"] });
@@ -35,6 +35,22 @@ function assertSerialized(log: string): void {
   events.forEach((event, index) => expect(event).toBe(index % 2 === 0 ? "enter" : "leave"));
 }
 
+/** How one contender takes a lock: the module it imports and the call that wraps the held section. */
+type LockEntry = Readonly<{ name: string; module: string; open: (dir: string) => string }>;
+
+const LOCKS: readonly LockEntry[] = [
+  {
+    name: "the anchored TaskGraph lock",
+    module: "../../src/utils/no-follow-fs.ts",
+    open: (dir) => `(await import(MODULE)).withAnchoredDirectoryLock(${JSON.stringify(dir)}, ".task_graph", async () => {`,
+  },
+  {
+    name: "the session roster lock",
+    module: "../../src/utils/lock.ts",
+    open: (dir) => `(await import(MODULE)).withLock(${JSON.stringify(join(dir, "session.cleanup"))}, async () => {`,
+  },
+];
+
 describe.skipIf(process.platform === "win32")("loom#399: a wide batch of processes contending for one lock", () => {
   let dir: string;
 
@@ -46,36 +62,15 @@ describe.skipIf(process.platform === "win32")("loom#399: a wide batch of process
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const body = (log: string) => [
-    `const { appendFileSync } = await import("node:fs");`,
-    `appendFileSync(${JSON.stringify(log)}, "enter " + process.pid + "\\n");`,
-    `await new Promise((resolve) => setTimeout(resolve, ${HOLD_MS}));`,
-    `appendFileSync(${JSON.stringify(log)}, "leave " + process.pid + "\\n");`,
-  ].join("\n");
-
-  it("admits every contender for the anchored TaskGraph lock, one at a time", async () => {
-    const log = join(dir, "anchored.log");
-    const module = new URL("../../src/utils/no-follow-fs.ts", import.meta.url).href;
+  it.each(LOCKS)("admits every contender for $name, one at a time", async (lock) => {
+    const log = join(dir, "held.log");
     const script = [
-      `const { withAnchoredDirectoryLock } = await import(${JSON.stringify(module)});`,
-      `await withAnchoredDirectoryLock(${JSON.stringify(dir)}, ".task_graph", async () => {`,
-      body(log),
-      `});`,
-    ].join("\n");
-
-    const exits = await Promise.all(Array.from({ length: CONTENDERS }, () => contender(script)));
-
-    expect(exits.filter(({ code }) => code !== 0)).toEqual([]);
-    assertSerialized(readFileSync(log, "utf-8"));
-  }, 45_000);
-
-  it("admits every contender for the session roster lock, one at a time", async () => {
-    const log = join(dir, "roster.log");
-    const module = new URL("../../src/utils/lock.ts", import.meta.url).href;
-    const script = [
-      `const { withLock } = await import(${JSON.stringify(module)});`,
-      `await withLock(${JSON.stringify(join(dir, "session.cleanup"))}, async () => {`,
-      body(log),
+      `const MODULE = ${JSON.stringify(new URL(lock.module, import.meta.url).href)};`,
+      `const { appendFileSync } = await import("node:fs");`,
+      `await ${lock.open(dir)}`,
+      `  appendFileSync(${JSON.stringify(log)}, "enter " + process.pid + "\\n");`,
+      `  await new Promise((resolve) => setTimeout(resolve, ${HOLD_MS}));`,
+      `  appendFileSync(${JSON.stringify(log)}, "leave " + process.pid + "\\n");`,
       `});`,
     ].join("\n");
 
