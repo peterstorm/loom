@@ -21,6 +21,7 @@ import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 import { classifyImplementationWindow } from "../../src/core/implementation-window";
+import { SPAWN_WIDTH } from "../../src/core/spawn-width";
 import { deriveLoomStatusFromParsedGraph, renderLoomStatusHuman, renderLoomStatusJson } from "../../src/core/loom-status";
 import { knownSkeletonOutcomes } from "../fixtures/known-skeleton-outcomes";
 import { productionFiles } from "../../src/core/skeleton/graph-view";
@@ -305,7 +306,7 @@ const WINDOW_GRAPH: TaskGraph = graphFixture([task("T1", 1, ["src/a.ts"]), task(
 
 describe("classifyImplementationWindow: skeleton-bindings-unresolved", () => {
   it("AS-051: replaces spawn-wave-implementation with the repair, naming every problem", () => {
-    const window = classifyImplementationWindow(WINDOW_GRAPH, observed, [MISSING_ALIAS.message]);
+    const window = classifyImplementationWindow(WINDOW_GRAPH, observed, [MISSING_ALIAS.message], SPAWN_WIDTH["claude-code"]);
     expect(window).toMatchObject({
       kind: "window",
       wave: 1,
@@ -316,7 +317,7 @@ describe("classifyImplementationWindow: skeleton-bindings-unresolved", () => {
   });
 
   it("spawns as before when every binding resolves", () => {
-    expect(classifyImplementationWindow(WINDOW_GRAPH, observed, [])).toMatchObject({
+    expect(classifyImplementationWindow(WINDOW_GRAPH, observed, [], SPAWN_WIDTH["claude-code"])).toMatchObject({
       kind: "window",
       recovery: { kind: "spawn-wave-implementation" },
     });
@@ -324,7 +325,7 @@ describe("classifyImplementationWindow: skeleton-bindings-unresolved", () => {
 
   it("leaves a Wave with nothing to spawn alone: only a spawn is blocked", () => {
     const done = graphFixture([task("T1", 1, ["src/a.ts"], [], "completed")]);
-    const window = classifyImplementationWindow(done, observed, [MISSING_ALIAS.message]);
+    const window = classifyImplementationWindow(done, observed, [MISSING_ALIAS.message], SPAWN_WIDTH["claude-code"]);
     expect(window.kind === "window" && window.recovery.kind).not.toBe("repair-skeleton-bindings");
   });
 });

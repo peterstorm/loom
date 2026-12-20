@@ -73,7 +73,8 @@ describes. Never treat a slice you did not review as covered.
 Spawn the exact returned batch as
 [`/review-pr` step 4](../../commands/review-pr.md#4-execute-returned-actions)
 says: each request's printed `task` is its whole prompt, passed exactly as
-printed and never retyped. On Pi send at most eight requests per subagent call.
+printed and never retyped. Send one entry of its `spawnChunks` per message
+(one subagent call on Pi), in order, each after the previous one returned.
 
 Claude Code and Pi capture each reviewer's final
 bytes themselves. On another harness, hand them to the engine with

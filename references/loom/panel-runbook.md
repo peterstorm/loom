@@ -113,7 +113,7 @@ The first returned action is the designer `spawn-batch`. After every spawn or en
 
 For each manifest entry, fill `phase-arch-design.md` with `{lens_name}`, `{lens_prompt}` (that lens's fragment from `panel-lenses.md`), `{interview_file_path}` (the manifest's interview file) and `{candidate_output_path}` (that entry's exact `path`).
 
-Spawn the exact `arch-designer-agent` batch the Panel Program returned, in ONE message (parallel Agent calls), using each request's resolved `modelProfile`. Wait for all of them. Then check every manifest path: it must be a non-empty regular file and not a symbolic link. For an entry that fails the check, delete this run's empty or invalid artifact and report the slot as failed in its `spawn-outcome`; when the program returns the retry, spawn only that designer and repeat the check.
+Spawn the exact `arch-designer-agent` batch the Panel Program returned, one entry of its `spawnChunks` per message (parallel Agent calls), in order, using each request's resolved `modelProfile`. The engine sizes each chunk to the harness (ADR-0156); a designer batch is one chunk. Wait for all of them. Then check every manifest path: it must be a non-empty regular file and not a symbolic link. For an entry that fails the check, delete this run's empty or invalid artifact and report the slot as failed in its `spawn-outcome`; when the program returns the retry, spawn only that designer and repeat the check.
 
 Compare the candidate directory's bare filenames with `manifest.candidates[].filename` in both directions and stop on any missing or extra file. Judges and the finalizer still read only manifest paths, never the directory.
 
@@ -121,7 +121,7 @@ Compare the candidate directory's bare filenames with `manifest.candidates[].fil
 
 For each criterion from Step 3, fill `phase-arch-judge.md` with `{criterion}`, `{candidate_manifest_path}` (`<panel-run-dir>/manifest.json`) and `{interview_json_path}` (`<panel-run-dir>/interview.json`).
 
-Spawn the exact `arch-judge-agent` batch the Panel Program returned, in ONE message, using each request's resolved `modelProfile`. Validate each raw output before it goes any further, in the same Bash call that defines the two shell variables:
+Spawn the exact `arch-judge-agent` batch the Panel Program returned, one entry of its `spawnChunks` per message, in order, using each request's resolved `modelProfile`. Validate each raw output before it goes any further, in the same Bash call that defines the two shell variables:
 
 ```bash
 printf '%s' "$RAW_JUDGE_OUTPUT" | bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract verdict \

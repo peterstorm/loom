@@ -56,6 +56,14 @@ _Avoid_: Skill state machine, agent statechart, phase gate (alone)
 The pure decision that accepts or blocks one subagent spawn batch before any state changes, returning an allow or a block that names the exact guard that decided. The Hook is the shell that gathers its inputs and applies it.
 _Avoid_: Spawn gate (that is the Hook applying the decision), spawn validation
 
+**Spawn Width**:
+The most subagents one parent harness takes from an engine-issued batch at once: 20 for Claude Code (concurrent subagents), 8 for Pi (items per native subagent call), and 8 for a process that announces no harness, the narrowest every harness accepts. The engine reads it from the announced parent and sizes every batch it issues to it (ADR-0156).
+_Avoid_: batch size, concurrency limit (alone — the width is per parent harness), parallelism
+
+**Spawn Chunk**:
+One ordered slice of an engine-issued batch's request ids, at most the **Spawn Width** long, printed in the batch's `spawnChunks`. The parent sends one chunk per message, the next only after every spawn of the previous one returned. A chunk is a presentation of the issued batch, never authority: it changes no request, publication or correlation.
+_Avoid_: sub-batch (a batch is the unit of publication; a chunk is not), partition
+
 **Issued Task Identity**:
 The request id and Context Packet digest a spawned task's two authority markers (`LOOM_REQUEST_ID`, `LOOM_CONTEXT_DIGEST`) name: unbound (neither appears), malformed (one without the other, two different values, or a non-canonical value) or bound. Written only by `renderSpawnTaskText` and read only by `parseIssuedTaskIdentity`, for both harnesses. It locates the **Agent Request Authority**; it never is authority on its own.
 _Avoid_: Request marker (one of the two lines), prompt metadata, request id (alone — the digest is half the identity)
@@ -179,6 +187,7 @@ _Avoid_: startup notification, readiness flag, parent hash check
 - An **Engine Store** holds at most one **Materialized Engine** per **Runtime Revision**; a Claude Code invocation on a pinned State File runs that revision's **Materialized Engine** when it exists, unless it is an adoption
 - An Agent run is bound to at most one **Guarded Skill Machine**
 - A spawn batch gets exactly one **Spawn Admission** decision
+- An engine-issued batch is printed as one or more **Spawn Chunks**, each at most its parent's **Spawn Width**; together they are exactly its requests, in order
 - A Pi child holds at most one **Write Grant**; a read-only Agent holds none
 - An interactive Pi phase Agent runs through the **Interactive Phase Transport**; every headless role does not
 - A **Declared Working Directory** is resolved once, and the TaskGraph governing it is located from that resolution

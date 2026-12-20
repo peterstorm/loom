@@ -71,6 +71,7 @@ import {
 } from "./wave-status-facts";
 import { classifyImplementationWindow, describeEscalation } from "./implementation-window";
 import type { GraphAgentsObservation } from "./reservation-liveness";
+import { SPAWN_WIDTH, type SpawnWidth } from "./spawn-width";
 import {
   ownerVerificationNotObserved,
   renderOwnerVerificationStatus,
@@ -84,13 +85,17 @@ import {
 } from "./skeleton/status";
 
 /** What status reads: the gate's own deps plus the observations only status
- *  consumes — reservation liveness for the implementation window, and the
+ *  consumes — reservation liveness for the implementation window, the
  *  skeleton report (AD-13), whose stage-two problems block the window's
- *  spawn. Gate checks never see either. A status derived without a skeleton
- *  report reports its skeletons `unobserved`. */
+ *  spawn, and the Spawn Width of the harness that will spawn what status
+ *  offers (ADR-0156). Gate checks never see any of them. A status derived
+ *  without a skeleton report reports its skeletons `unobserved`; one derived
+ *  without a Spawn Width offers what an unannounced parent may spawn, the
+ *  narrowest width every harness accepts. */
 export type StatusDeps = GateDeps & Readonly<{
   implementationReservations?: GraphAgentsObservation;
   skeletons?: SkeletonStatusReport;
+  spawnWidth?: SpawnWidth;
 }>;
 
 /**
@@ -612,7 +617,12 @@ function unstartedWaveStatus(
   deps: StatusDeps,
   skeletons: SkeletonStatusReport,
 ): LoomStatus | null {
-  const window = classifyImplementationWindow(graph, deps.implementationReservations, unresolvedSkeletonBindings(skeletons));
+  const window = classifyImplementationWindow(
+    graph,
+    deps.implementationReservations,
+    unresolvedSkeletonBindings(skeletons),
+    deps.spawnWidth ?? SPAWN_WIDTH.unannounced,
+  );
   if (window.kind === "not-in-window") return null;
   if (window.kind === "contradiction") return deriveUnavailableLoomStatus([window.reason]);
   if (window.kind === "unavailable") return unavailableStatus(window.message);
