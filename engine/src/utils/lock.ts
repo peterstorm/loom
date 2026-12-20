@@ -11,24 +11,25 @@
  * - RELEASE is ownership-checked: only the process the claimed owner record
  *   names may retire the lock, so a holder whose lock was stolen cannot break
  *   the new holder's mutual exclusion on its way out.
+ * - WAITING is bounded by the queue (ADR-0155): a contender keeps waiting
+ *   while the lock changes hands and gives up only when one holder stalls or
+ *   the wait reaches its ceiling. Only an owner observed gone, or whose pid
+ *   cannot be read, is checked for staleness, so waiters never take the
+ *   generation claim a live owner's release needs.
  */
 
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, renameSync, statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { LOCK_WAIT_POLICY, type LockWaitPolicy } from "../core/lock-wait";
+import { SYSTEM_LOCK_WAIT_CLOCK, waitForLock, waitForLockSync, type LockAttempt, type LockIdentity } from "./lock-contention";
 
-const MAX_ATTEMPTS = 50;
-const RETRY_MS = 100;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** Synchronous retry delay for shell APIs whose public contract is synchronous. */
-function sleepSync(ms: number): void {
-  const signal = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-  Atomics.wait(signal, 0, 0, ms);
-}
+/**
+ * Release contends only with a stale-lock recovery holding the generation
+ * claim (waiters no longer take it, ADR-0155), so a short bounded retry stays.
+ */
+const RELEASE_ATTEMPTS = 50;
+const RELEASE_RETRY_MS = 100;
 
 type LockSnapshot =
   | Readonly<{ kind: "absent" }>
@@ -304,36 +305,45 @@ export function stealStaleLock(lockDir: string): boolean {
   return observed === null ? false : retireObservedStaleLock(observed);
 }
 
-export async function acquireLock(lockFile: string): Promise<void> {
+/**
+ * One acquisition attempt (ADR-0155): born, retried at once after retiring a
+ * stale generation, or held by the observed generation (null when nothing
+ * readable held it). The stale check runs only against an owner already
+ * observed gone, or whose pid cannot be read: `observeStaleLock` publishes a
+ * generation claim the owner's own release must take, so running it against
+ * a live owner slows the very release every waiter is waiting for. A claimant
+ * may die after any earlier observation, so the check repeats on every
+ * attempt; generation and token authority still keep a replacement safe.
+ */
+function attemptLock(lockDir: string): LockAttempt<void> {
+  if (tryBirthLock(lockDir)) return { kind: "acquired", value: undefined };
+  const snapshot = snapshotLock(lockDir);
+  if (snapshot.kind !== "observed") return { kind: "held", holder: null };
+  const mayBeStale = snapshot.pid === null || !processIsAlive(snapshot.pid);
+  if (mayBeStale && stealStaleLock(lockDir)) return { kind: "retry-now" };
+  return { kind: "held", holder: snapshot.generation };
+}
+
+const lockFileIdentity = (lockFile: string): LockIdentity => ({ kind: "lock-file", path: lockFile });
+
+/**
+ * Acquire the lock, waiting while it changes hands (ADR-0155); `policy` is
+ * the production one unless a test needs a faster give-up.
+ */
+export function acquireLock(lockFile: string, policy: LockWaitPolicy = LOCK_WAIT_POLICY): Promise<void> {
   const lockDir = `${lockFile}.lock`;
-
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    if (tryBirthLock(lockDir)) return;
-    // A claimant may die after any earlier observation. Re-check on every
-    // retry; generation/token authority still prevents retiring a replacement.
-    if (stealStaleLock(lockDir)) continue;
-    await sleep(RETRY_MS);
-  }
-
-  throw new Error(`Could not acquire lock after ${MAX_ATTEMPTS} attempts: ${lockFile}`);
+  return waitForLock(lockFileIdentity(lockFile), () => attemptLock(lockDir), policy);
 }
 
 /** Acquire the same cross-process lock for a synchronous shell boundary. */
-export function acquireLockSync(lockFile: string): void {
+export function acquireLockSync(lockFile: string, policy: LockWaitPolicy = LOCK_WAIT_POLICY): void {
   const lockDir = `${lockFile}.lock`;
-
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    if (tryBirthLock(lockDir)) return;
-    if (stealStaleLock(lockDir)) continue;
-    sleepSync(RETRY_MS);
-  }
-
-  throw new Error(`Could not acquire lock after ${MAX_ATTEMPTS} attempts: ${lockFile}`);
+  waitForLockSync(lockFileIdentity(lockFile), () => attemptLock(lockDir), policy);
 }
 
 export function releaseLock(lockFile: string): void {
   const lockDir = `${lockFile}.lock`;
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
     const snapshot = snapshotLock(lockDir);
     if (snapshot.kind === "absent") return;
     if (snapshot.kind === "unreadable") {
@@ -346,7 +356,7 @@ export function releaseLock(lockFile: string): void {
 
     const claim = claimGeneration(lockDir, snapshot);
     if (claim === null) {
-      sleepSync(RETRY_MS);
+      SYSTEM_LOCK_WAIT_CLOCK.sleepSync(RELEASE_RETRY_MS);
       continue;
     }
     try {

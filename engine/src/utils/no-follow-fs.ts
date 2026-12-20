@@ -28,7 +28,8 @@
  * root would refuse every real run directory.
  *
  * These live in `utils/`, the lowest shell layer, importing node builtins,
- * the pure core's result type and the leaf `describe-cause` helper only,
+ * the pure core's result type and lock wait policy (`core/lock-wait.ts`), and
+ * the leaf `describe-cause` helper and `lock-contention` wait driver only,
  * because every shell layer needs them: the orchestration adapters (the
  * anchored `RunDirHandle`, panel and report stores, as ADR-0004 assigns), the
  * machine's task-graph pointer, the protected state writer, the CLI and the
@@ -61,7 +62,9 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
+import { LOCK_WAIT_POLICY, type LockHolder, type LockWaitPolicy } from "../core/lock-wait";
 import { describeCause } from "./describe-cause";
+import { waitForLock, type LockAttempt } from "./lock-contention";
 
 const ANCHORED_DIRECTORY_CAPABILITY: unique symbol = Symbol("loom.anchored-directory");
 const LIVE_ANCHORED_DIRECTORIES = new WeakSet<object>();
@@ -679,11 +682,6 @@ export function removeDirectoryFileNoFollow(directory: AnchoredDirectory, name: 
   }
 }
 
-const LOCK_ATTEMPTS = 50;
-const LOCK_RETRY_MS = 100;
-const wait = (milliseconds: number): Promise<void> =>
-  new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
-
 type LockOwner = Readonly<{ pid: number }>;
 
 /**
@@ -1057,39 +1055,103 @@ export function recoverStaleDirectoryLock(
   }
 }
 
-async function acquireDirectoryLock(directory: AnchoredDirectory, lockName: string, maximumEntries?: number): Promise<string> {
-  const ownerToken = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 12)}`;
-  const recoveryName = `${lockName}.recovery`;
-  for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
-    if (directoryEntryExistsNoFollow(directory, recoveryName) || recoveryTombName(directory, recoveryName, maximumEntries) !== null) {
-      if (reclaimAbandonedRecoveryGuard(directory, recoveryName, maximumEntries)) continue;
-      await wait(LOCK_RETRY_MS);
-      continue;
-    }
-    try {
-      writeDirectoryFileExclusiveNoFollow(directory, lockName, ownerToken);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (recoverStaleDirectoryLock(directory, lockName, undefined, maximumEntries)) continue;
-      await wait(LOCK_RETRY_MS);
-      continue;
-    }
-    // Once published, every post-acquisition refusal must release our token,
-    // including directory growth exceeding the enumeration budget.
-    let recoveryPending: boolean;
-    try {
-      recoveryPending = directoryEntryExistsNoFollow(directory, recoveryName) ||
-        recoveryTombName(directory, recoveryName, maximumEntries) !== null;
-    } catch (error) {
-      try { releaseDirectoryLock(directory, lockName, ownerToken); }
-      catch (releaseError) { throw new AggregateError([error, releaseError], "lock admission and release both failed"); }
-      throw error;
-    }
-    if (!recoveryPending) return ownerToken;
-    releaseDirectoryLock(directory, lockName, ownerToken);
-    await wait(LOCK_RETRY_MS);
+/** One leaf's bytes as text, or null when it is absent; every other read failure is damage and throws. */
+function readLeafTextOrNull(directory: AnchoredDirectory, name: string): string | null {
+  try {
+    return readDirectoryFileNoFollow(directory, name).toString("utf-8");
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
   }
-  throw new Error(`Could not acquire anchored lock after ${LOCK_ATTEMPTS} attempts: ${lockName}`);
+}
+
+function recoveryInProgress(directory: AnchoredDirectory, recoveryName: string, maximumEntries?: number): boolean {
+  return directoryEntryExistsNoFollow(directory, recoveryName) ||
+    recoveryTombName(directory, recoveryName, maximumEntries) !== null;
+}
+
+/** Who holds a recovery in progress: its guard's token, else the tomb a reclaimer left. */
+const recoveryHolder = (directory: AnchoredDirectory, recoveryName: string, maximumEntries?: number): LockHolder =>
+  readLeafTextOrNull(directory, recoveryName) ?? recoveryTombName(directory, recoveryName, maximumEntries);
+
+/**
+ * Whether an occupied lock's owner may be stale, so that guarded recovery is
+ * worth attempting (ADR-0155): a token naming a pid the kernel reports gone,
+ * or a token that names no pid at all (recovery then refuses it as malformed,
+ * as it always has). A live owner, a claim whose token has not landed and a
+ * lock that has just vanished are waited on, never recovered: recovery takes
+ * the guard every other contender must yield to, so running it against a live
+ * holder only slows the queue. Recovery re-checks all of this under its guard.
+ */
+function ownerMayBeStale(owner: string | null): boolean {
+  if (owner === null || owner.trim().length === 0) return false;
+  const pid = ownerPid(owner);
+  return pid === null || !processIsAlive({ pid });
+}
+
+/** Publish our owner token as the lock: true when it is now ours, false when another holds it. */
+function publishLockToken(directory: AnchoredDirectory, lockName: string, ownerToken: string): boolean {
+  try {
+    writeDirectoryFileExclusiveNoFollow(directory, lockName, ownerToken);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  }
+}
+
+const RETRY_NOW: LockAttempt<never> = Object.freeze({ kind: "retry-now" });
+const heldBy = (holder: LockHolder): LockAttempt<never> => ({ kind: "held", holder });
+
+/**
+ * One anchored acquisition attempt (ADR-0155): ours (its owner token), retried
+ * at once after reclaiming an abandoned recovery guard or a stale lock, or
+ * held by an observed holder: the recovery guard's token while a recovery is
+ * in progress, else the lock's owner token.
+ */
+function attemptDirectoryLock(
+  directory: AnchoredDirectory,
+  lockName: string,
+  ownerToken: string,
+  maximumEntries: number | undefined,
+): LockAttempt<string> {
+  const recoveryName = `${lockName}.recovery`;
+  if (recoveryInProgress(directory, recoveryName, maximumEntries)) {
+    if (reclaimAbandonedRecoveryGuard(directory, recoveryName, maximumEntries)) return RETRY_NOW;
+    return heldBy(recoveryHolder(directory, recoveryName, maximumEntries));
+  }
+  if (!publishLockToken(directory, lockName, ownerToken)) {
+    const owner = readLeafTextOrNull(directory, lockName);
+    if (ownerMayBeStale(owner) && recoverStaleDirectoryLock(directory, lockName, undefined, maximumEntries)) return RETRY_NOW;
+    return heldBy(owner);
+  }
+  // Once published, every post-acquisition refusal must release our token,
+  // including directory growth exceeding the enumeration budget.
+  let recoveryPending: boolean;
+  try {
+    recoveryPending = recoveryInProgress(directory, recoveryName, maximumEntries);
+  } catch (error) {
+    try { releaseDirectoryLock(directory, lockName, ownerToken); }
+    catch (releaseError) { throw new AggregateError([error, releaseError], "lock admission and release both failed"); }
+    throw error;
+  }
+  if (!recoveryPending) return { kind: "acquired", value: ownerToken };
+  releaseDirectoryLock(directory, lockName, ownerToken);
+  return heldBy(recoveryHolder(directory, recoveryName, maximumEntries));
+}
+
+function acquireDirectoryLock(
+  directory: AnchoredDirectory,
+  lockName: string,
+  maximumEntries: number | undefined,
+  policy: LockWaitPolicy,
+): Promise<string> {
+  const ownerToken = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 12)}`;
+  return waitForLock(
+    { kind: "anchored", leaf: lockName },
+    () => attemptDirectoryLock(directory, lockName, ownerToken, maximumEntries),
+    policy,
+  );
 }
 
 function releaseDirectoryLock(directory: AnchoredDirectory, lockName: string, ownerToken: string): void {
@@ -1107,15 +1169,20 @@ function releaseDirectoryLock(directory: AnchoredDirectory, lockName: string, ow
   }
 }
 
-/** Hold one lock inside an already-retained directory capability. */
+/**
+ * Hold one lock inside an already-retained directory capability. A wait that
+ * stays contended (ADR-0155) throws `LockContentionError` before `operation`
+ * runs; `policy` is the production one unless a test needs a faster give-up.
+ */
 export async function withAnchoredDirectoryHandleLock<T>(
   anchored: AnchoredDirectory,
   lockName: string,
   operation: (directory: AnchoredDirectory) => T | Promise<T>,
   maximumEntries?: number,
+  policy: LockWaitPolicy = LOCK_WAIT_POLICY,
 ): Promise<T> {
   assertLeafName(lockName);
-  const ownerToken = await acquireDirectoryLock(anchored, lockName, maximumEntries);
+  const ownerToken = await acquireDirectoryLock(anchored, lockName, maximumEntries, policy);
   let operationFailed = false;
   let operationError: unknown;
   try {
@@ -1152,13 +1219,14 @@ export async function withAnchoredDirectoryLock<T>(
   lockName: string,
   operation: (directory: AnchoredDirectory) => T | Promise<T>,
   maximumEntries?: number,
+  policy: LockWaitPolicy = LOCK_WAIT_POLICY,
 ): Promise<T> {
   const anchored = openDirectoryNoFollow(directory);
   let outcome: AnchoredOperation<T>;
   try {
     outcome = {
       kind: "returned",
-      value: await withAnchoredDirectoryHandleLock(anchored, lockName, operation, maximumEntries),
+      value: await withAnchoredDirectoryHandleLock(anchored, lockName, operation, maximumEntries, policy),
     };
   } catch (error) {
     outcome = { kind: "threw", error };
