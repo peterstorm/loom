@@ -36,7 +36,9 @@ function deadPid(): number {
   throw new Error("no provably dead pid available on this host");
 }
 
-describe("anchored lock liveness", () => {
+// The anchored filesystem refuses win32 by design (POSIX anchored-filesystem
+// operations), so none of this runs there.
+describe.skipIf(process.platform === "win32")("anchored lock liveness", () => {
   let dir: string;
 
   beforeEach(() => {

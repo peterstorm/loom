@@ -151,7 +151,9 @@ describe("lock", () => {
   );
 });
 
-describe("waiting on a held lock (loom#399, ADR-0155)", () => {
+// POSIX only, like the other contended cases here: on win32 a rename onto a held
+// lock directory fails EPERM, which tryBirthLock does not read as "held".
+describe.skipIf(process.platform === "win32")("waiting on a held lock (loom#399, ADR-0155)", () => {
   let tmpDir: string;
 
   afterEach(() => {
