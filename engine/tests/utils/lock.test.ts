@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync, rmSync, existsSync, symlinkSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync, rmSync, existsSync, symlinkSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -12,6 +12,8 @@ import {
   stealStaleLock,
   withLockSync,
 } from "../../src/utils/lock";
+import { LockContentionError } from "../../src/utils/lock-contention";
+import { lockWaitPolicy } from "../../src/core/lock-wait";
 
 function makeTmpDir(): string {
   const dir = join(tmpdir(), `lock-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -80,9 +82,8 @@ describe("lock", () => {
   it("a non-EEXIST mkdir failure surfaces immediately instead of spinning through retries", async () => {
     tmpDir = makeTmpDir();
     // Parent dir of the lock does not exist → mkdirSync throws ENOENT,
-    // which no amount of retrying can fix. Before the fix this spun for
-    // MAX_ATTEMPTS * RETRY_MS (~5s) and reported a misleading
-    // "could not acquire lock".
+    // which no amount of retrying can fix. Before the fix this spun through
+    // the whole wait and reported a misleading "could not acquire lock".
     const started = Date.now();
     await expect(acquireLock(join(tmpDir, "missing-parent", "test"))).rejects.toThrow(/ENOENT/);
     expect(Date.now() - started).toBeLessThan(2_000);
@@ -148,6 +149,49 @@ describe("lock", () => {
       }
     },
   );
+});
+
+describe("waiting on a held lock (loom#399, ADR-0155)", () => {
+  let tmpDir: string;
+  const FAST = lockWaitPolicy({ stallMs: 250, ceilingMs: 2_000, minPollMs: 5, maxPollMs: 15 });
+  const pause = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+  afterEach(() => {
+    if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("gives up on a live owner that keeps the lock, naming its generation, and leaves the lock alone", async () => {
+    tmpDir = makeTmpDir();
+    const lockFile = join(tmpDir, "kept");
+    const lockDir = `${lockFile}.lock`;
+    mkdirSync(lockDir);
+    writeFileSync(join(lockDir, "pid"), `${process.pid}:kept-generation`);
+
+    const refused = await acquireLock(lockFile, FAST).then(() => null, (error: unknown) => error);
+    expect(refused).toBeInstanceOf(LockContentionError);
+    expect(refused).toMatchObject({ lockName: lockFile, contention: { kind: "stalled", holder: "kept-generation" } });
+    expect(String(refused)).toContain(`Could not acquire lock ${lockFile}`);
+    expect(() => acquireLockSync(lockFile, FAST)).toThrow(LockContentionError);
+    expect(readFileSync(join(lockDir, "pid"), "utf-8")).toBe(`${process.pid}:kept-generation`);
+    expect(existsSync(join(lockDir, "generation-claim"))).toBe(false);
+  });
+
+  it("a waiter never writes a live owner's lock directory, so the owner's release is never contended", async () => {
+    tmpDir = makeTmpDir();
+    const lockFile = join(tmpDir, "queued");
+    const lockDir = `${lockFile}.lock`;
+    await acquireLock(lockFile);
+    const waiter = acquireLock(lockFile);
+    await pause(30);
+    const before = statSync(lockDir, { bigint: true }).mtimeNs;
+    await pause(250);
+    const after = statSync(lockDir, { bigint: true }).mtimeNs;
+    releaseLock(lockFile);
+    await waiter;
+    expect(after).toBe(before);
+    expect(readFileSync(join(lockDir, "pid"), "utf-8")).toContain(`${process.pid}:`);
+    releaseLock(lockFile);
+  });
 });
 
 describe("generation-addressed stale-lock retirement", () => {

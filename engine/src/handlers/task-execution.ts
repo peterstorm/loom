@@ -52,6 +52,7 @@ import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
 import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
+import { LockContentionError } from "../utils/lock-contention";
 
 type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
 
@@ -337,14 +338,24 @@ export async function registerTaskExecutionBatch(
     }
     return { kind: "registered", authorities: registration.authorities };
   } catch (error) {
-    // Nothing was reserved, so no attempt will ever read these snapshots.
+    // The spawn is refused, so no agent runs over any attempt here and no
+    // restore will read these snapshots. A contended lock and a locked refusal
+    // both throw before the update writes: they reserved nothing. Any other
+    // failure may follow the commit (a lock release that throws), leaving a
+    // reservation no agent claims, which Reservation Liveness reclaims.
     discardDistillSnapshots(repository.root, snapshotted.value, distillSnapshots);
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      kind: "block",
-      message: `BLOCKED: ${error instanceof LockedRegistrationRefusal ? message : `Cannot atomically register implementation attempts: ${message}`}`,
-    };
+    return { kind: "block", message: registrationFailureMessage(error) };
   }
+}
+
+/** Why the locked registration failed, as the spawn's block says it. Exported for its test. */
+export function registrationFailureMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof LockedRegistrationRefusal) return `BLOCKED: ${message}`;
+  if (error instanceof LockContentionError) {
+    return `BLOCKED: The TaskGraph lock stayed contended, so nothing was reserved and this spawn can be sent again: ${message}`;
+  }
+  return `BLOCKED: Cannot atomically register implementation attempts: ${message}`;
 }
 
 /**

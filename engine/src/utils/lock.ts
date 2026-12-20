@@ -11,14 +11,25 @@
  * - RELEASE is ownership-checked: only the process the claimed owner record
  *   names may retire the lock, so a holder whose lock was stolen cannot break
  *   the new holder's mutual exclusion on its way out.
+ * - WAITING is bounded by the queue (ADR-0155): a contender keeps waiting
+ *   while the lock changes hands and gives up only when one holder stalls or
+ *   the wait reaches its ceiling. Only an owner observed gone is checked for
+ *   staleness, so waiters never take the generation claim a live owner's
+ *   release needs.
  */
 
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, renameSync, statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { beginLockWait, LOCK_WAIT_POLICY, stepLockWait, type LockHolder, type LockWait, type LockWaitPolicy } from "../core/lock-wait";
+import { LockContentionError, lockClock, lockJitter } from "./lock-contention";
 
-const MAX_ATTEMPTS = 50;
-const RETRY_MS = 100;
+/**
+ * Release contends only with a stale-lock recovery holding the generation
+ * claim (waiters no longer take it, ADR-0155), so a short bounded retry stays.
+ */
+const RELEASE_ATTEMPTS = 50;
+const RELEASE_RETRY_MS = 100;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -304,36 +315,70 @@ export function stealStaleLock(lockDir: string): boolean {
   return observed === null ? false : retireObservedStaleLock(observed);
 }
 
-export async function acquireLock(lockFile: string): Promise<void> {
+/**
+ * One acquisition attempt: born, retried at once after retiring a stale
+ * generation, or held by the observed `holder` (its generation; null when
+ * nothing readable held it). The stale check runs only against an owner
+ * already observed gone or nameless (ADR-0155): `observeStaleLock` publishes a
+ * generation claim the owner's own release must take, so running it against a
+ * live owner slows the very release every waiter is waiting for. A claimant
+ * may die after any earlier observation, so the check repeats on every
+ * attempt; generation and token authority still keep a replacement safe.
+ */
+type LockAttempt = Readonly<{ kind: "acquired" }> | Readonly<{ kind: "retry-now" }> | Readonly<{ kind: "held"; holder: LockHolder }>;
+
+function attemptLock(lockDir: string): LockAttempt {
+  if (tryBirthLock(lockDir)) return { kind: "acquired" };
+  const snapshot = snapshotLock(lockDir);
+  if (snapshot.kind !== "observed") return { kind: "held", holder: null };
+  const mayBeStale = snapshot.pid === null || !processIsAlive(snapshot.pid);
+  if (mayBeStale && stealStaleLock(lockDir)) return { kind: "retry-now" };
+  return { kind: "held", holder: snapshot.generation };
+}
+
+/** Where one round of attempts left the wait: the lock is held by us, or the caller sleeps `delayMs` and tries again. */
+type LockProgress = Readonly<{ kind: "acquired" }> | Readonly<{ kind: "sleep"; waiting: LockWait; delayMs: number }>;
+
+/**
+ * Attempt until the lock is ours or a holder blocks it, then judge that
+ * attempt (`stepLockWait`). A wait that stays contended throws
+ * `LockContentionError`. The async and sync acquirers differ only in how they
+ * sleep between rounds.
+ */
+function advanceLock(lockFile: string, waiting: LockWait, policy: LockWaitPolicy): LockProgress {
   const lockDir = `${lockFile}.lock`;
-
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    if (tryBirthLock(lockDir)) return;
-    // A claimant may die after any earlier observation. Re-check on every
-    // retry; generation/token authority still prevents retiring a replacement.
-    if (stealStaleLock(lockDir)) continue;
-    await sleep(RETRY_MS);
+  for (;;) {
+    const attempt = attemptLock(lockDir);
+    if (attempt.kind === "acquired") return attempt;
+    if (attempt.kind === "retry-now") continue;
+    const step = stepLockWait(policy, waiting, attempt.holder, lockClock(), lockJitter());
+    if (step.kind === "give-up") throw new LockContentionError(lockFile, step.contention, "lock");
+    return { kind: "sleep", waiting: step.wait, delayMs: step.delayMs };
   }
+}
 
-  throw new Error(`Could not acquire lock after ${MAX_ATTEMPTS} attempts: ${lockFile}`);
+/**
+ * Acquire the lock, waiting while it changes hands (ADR-0155); `policy` is
+ * the production one unless a test needs a faster give-up.
+ */
+export async function acquireLock(lockFile: string, policy: LockWaitPolicy = LOCK_WAIT_POLICY): Promise<void> {
+  for (let progress = advanceLock(lockFile, beginLockWait(lockClock()), policy); progress.kind === "sleep";) {
+    await sleep(progress.delayMs);
+    progress = advanceLock(lockFile, progress.waiting, policy);
+  }
 }
 
 /** Acquire the same cross-process lock for a synchronous shell boundary. */
-export function acquireLockSync(lockFile: string): void {
-  const lockDir = `${lockFile}.lock`;
-
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    if (tryBirthLock(lockDir)) return;
-    if (stealStaleLock(lockDir)) continue;
-    sleepSync(RETRY_MS);
+export function acquireLockSync(lockFile: string, policy: LockWaitPolicy = LOCK_WAIT_POLICY): void {
+  for (let progress = advanceLock(lockFile, beginLockWait(lockClock()), policy); progress.kind === "sleep";) {
+    sleepSync(progress.delayMs);
+    progress = advanceLock(lockFile, progress.waiting, policy);
   }
-
-  throw new Error(`Could not acquire lock after ${MAX_ATTEMPTS} attempts: ${lockFile}`);
 }
 
 export function releaseLock(lockFile: string): void {
   const lockDir = `${lockFile}.lock`;
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
     const snapshot = snapshotLock(lockDir);
     if (snapshot.kind === "absent") return;
     if (snapshot.kind === "unreadable") {
@@ -346,7 +391,7 @@ export function releaseLock(lockFile: string): void {
 
     const claim = claimGeneration(lockDir, snapshot);
     if (claim === null) {
-      sleepSync(RETRY_MS);
+      sleepSync(RELEASE_RETRY_MS);
       continue;
     }
     try {

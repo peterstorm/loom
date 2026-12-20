@@ -168,3 +168,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0152](ADR-0152-a-file-under-a-test-root-is-a-test-support-file-not-an-implementation-file.md) | A file under a test root is a Test Support File, not an implementation file | Accepted (2026-12-14) | closes loom#379; amends ADR-0025; widens ADR-0111 |
 | [ADR-0153](ADR-0153-a-typescript-skeleton-is-laid-out-as-the-project-formatter-prints-it.md) | A TypeScript skeleton is laid out as the project formatter prints it | Accepted (2026-12-17) | amends ADR-0055, ADR-0138 |
 | [ADR-0154](ADR-0154-the-first-implementation-write-is-witnessed-by-the-bytes-too.md) | The first implementation write is witnessed by the bytes too | Accepted (2026-12-17) | closes loom#397; amends ADR-0127 |
+| [ADR-0155](ADR-0155-a-lock-wait-is-bounded-by-the-queue-not-by-a-count-of-tries.md) | A lock wait is bounded by the queue, not by a count of tries | Accepted (2026-12-20) | closes loom#399 |
