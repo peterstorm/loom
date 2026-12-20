@@ -32,6 +32,7 @@ import {
   attemptScope,
   attestedScopeDrift,
   implementationBaselineDefects,
+  implementationFileShownWritten,
   liveAttemptScope,
   runCountsForAttempt,
   runShowsAttemptBaseline,
@@ -308,6 +309,51 @@ describe("runShowsPreImplementationBytes (the I6 red)", () => {
 
   it("matches a declared implementation path written with a leading ./", () => {
     expect(runShowsPreImplementationBytes(steady({ "src/a.ts": SHA(1), "src/b.ts": SHA(2) }), bytes, ["./src/a.ts", "src/b.ts"])).toBe(true);
+  });
+});
+
+describe("implementationFileShownWritten (loom#397: the bytes witness a write the ledger never saw)", () => {
+  const impl = ["src/a.ts", "src/b.ts"];
+  const attempt = baseline({ "src/a.ts": SHA(1), "src/b.ts": SHA(2) });
+  const proof = baseline({ "src/a.ts": SHA(11), "src/b.ts": SHA(12) });
+  const bytes: AttemptBytes = { kind: "implementing", attempt, proof: { kind: "recorded", baseline: proof } };
+
+  it("names the first implementation file shown at bytes neither pre-implementation baseline holds", () => {
+    expect(implementationFileShownWritten(steady({ "src/a.ts": SHA(1), "src/b.ts": SHA(50) }), bytes, impl)).toBe("src/b.ts");
+    expect(implementationFileShownWritten(steady({ "src/a.ts": SHA(50), "src/b.ts": SHA(60) }), bytes, impl)).toBe("src/a.ts");
+  });
+
+  it("names a deleted implementation file and a created one: each is a write", () => {
+    expect(implementationFileShownWritten(steady({ "src/a.ts": MISSING, "src/b.ts": SHA(2) }), bytes, impl)).toBe("src/a.ts");
+    const created = baseline({ "src/new.ts": MISSING });
+    const createdBytes: AttemptBytes = { kind: "implementing", attempt: created, proof: { kind: "absent" } };
+    expect(implementationFileShownWritten(steady({ "src/new.ts": SHA(5) }), createdBytes, ["src/new.ts"])).toBe("src/new.ts");
+  });
+
+  it("witnesses nothing over the attempt's bytes, nor over the proof baseline the I6 retry restores", () => {
+    expect(implementationFileShownWritten(steady({ "src/a.ts": SHA(1), "src/b.ts": SHA(2) }), bytes, impl)).toBeNull();
+    expect(implementationFileShownWritten(steady({ "src/a.ts": SHA(11), "src/b.ts": SHA(2) }), bytes, impl)).toBeNull();
+  });
+
+  it("fails closed toward no witness: unobserved, moved during the run, unbound, or a file the baselines record no entry for", () => {
+    const asBegun = baseline({ "src/a.ts": SHA(1), "src/b.ts": SHA(2) });
+    expect(implementationFileShownWritten(OLD_RECEIPT, bytes, impl)).toBeNull();
+    expect(implementationFileShownWritten(runScopeOf(asBegun, baseline({ "src/a.ts": SHA(5), "src/b.ts": SHA(2) })), bytes, impl)).toBeNull();
+    expect(implementationFileShownWritten(steady({ "src/a.ts": SHA(50) }), { kind: "implementing-unbound", attempt: { kind: "absent" } }, impl)).toBeNull();
+    expect(implementationFileShownWritten(steady({ "src/c.ts": SHA(50) }), bytes, ["src/c.ts"])).toBeNull();
+  });
+
+  it("property: over observed bytes of a file every baseline records, a run shows exactly one of the pre-implementation bytes or a write", () => {
+    fc.assert(fc.property(snapshotArbitrary, snapshotArbitrary, fc.option(snapshotArbitrary, { nil: undefined }), (ran, began, first) => {
+      const file = "src/a.ts";
+      const judged: AttemptBytes = {
+        kind: "implementing",
+        attempt: baseline({ [file]: began }),
+        proof: first === undefined ? { kind: "absent" } : { kind: "recorded", baseline: baseline({ [file]: first }) },
+      };
+      const scope = steady({ [file]: ran });
+      expect(implementationFileShownWritten(scope, judged, [file]) !== null).toBe(!runShowsPreImplementationBytes(scope, judged, [file]));
+    }), { numRuns: 500 });
   });
 });
 

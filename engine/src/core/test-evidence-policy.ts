@@ -24,7 +24,7 @@
  */
 
 import type { Evidence } from "../machine/types";
-import { runCountsForAttempt, runShowsPreImplementationBytes, type AttemptBytes } from "./attempt-bytes";
+import { implementationFileShownWritten, runCountsForAttempt, runShowsPreImplementationBytes, type AttemptBytes } from "./attempt-bytes";
 
 type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
 
@@ -57,4 +57,21 @@ export function redShowsPreImplementationBytes(
 ): boolean {
   if (policy.kind === "agent-command") return true;
   return run.origin.kind === "engine-run" && runShowsPreImplementationBytes(run.origin.scope, policy.attempt, implementationFiles);
+}
+
+/**
+ * The implementation file an admitted run shows written since the code
+ * before the Task's implementation (loom#397), or null. Only an `engine-run`
+ * graph binds bytes, and only a run it admits (this graph's repository root
+ * and manifest) is read, so bytes observed in another checkout witness
+ * nothing here. An `agent-command` graph witnesses writes by its ledger
+ * FileWrite facts alone.
+ */
+export function runShowsImplementationWrite(
+  policy: TestEvidencePolicy,
+  run: TestRunFact,
+  implementationFiles: readonly string[],
+): string | null {
+  if (policy.kind === "agent-command" || run.origin.kind !== "engine-run" || !admitsTestRun(policy, run)) return null;
+  return implementationFileShownWritten(run.origin.scope, policy.attempt, implementationFiles);
 }

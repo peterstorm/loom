@@ -226,6 +226,10 @@ _Avoid_: Test script, model command, shell command, CI config; for its settings:
 A file a **Task** declares that no frozen test-file suffix calls a test, under a frozen test support root: a Java file under src/test/java when a suffix ends in `.java`, or a file beneath a directory the operator declares in `testSupportRoots`. A fixture, builder, harness or test resource. It is neither a test file nor an implementation file: no run must execute it, a write to it is never an implementation write, it is never distilled, and a scoped reopening lists it in neither of its file lists (ADR-0111, ADR-0152).
 _Avoid_: fixture file (alone — the class is decided by the frozen roots, not by a name), helper test, test helper implementation file
 
+**First Implementation Write**:
+The point in an attempt epoch where its implementation begins: the earlier of the first ledger FileWrite to one of the **Task**'s implementation files (a file-tool write, or a Bash redirect target) and the first admitted engine run whose Run Scope shows an implementation file at bytes that neither the attempt baseline nor the proof baseline holds. The engine run covers writes the ledger never saw, such as a script, `sed -i` or a formatter. A run at or after that point comes after the write. The red-then-green order and the **Green Baseline** are both judged against it (ADR-0154).
+_Avoid_: first edit, first Edit call (a write is not only a tool call), implementation start
+
 **Distill Task**:
 The one engine-added **Task** a **Wave** may carry: a fresh Agent applies the `distill` Skill to the files the Wave's other Tasks implemented, after they settle and before the **Wave Gate**. It has no Requirement trace, is exempt from Wave review, and may legitimately change nothing.
 _Avoid_: Distill phase, simplification Task, cleanup Task, refactor Task, distill step (it is a Task with its own attempt, not a step of another Task)

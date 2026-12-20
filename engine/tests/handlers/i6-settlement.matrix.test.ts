@@ -37,7 +37,7 @@ import {
   type RuleDocument,
 } from "../../src/core/implementation-brief";
 import { authorizeImplementationSpawn } from "../../src/core/implementation-retry";
-import { parseRunScope, type RunScope } from "../../src/core/run-scope";
+import { parseRunScope, unobserved, type RunScope } from "../../src/core/run-scope";
 import { engineRunOriginWire, preImplementationScope } from "../fixtures/engine-run-policy";
 import {
   NO_CONTRACT_TASK_OBSERVATION,
@@ -1063,14 +1063,44 @@ describe("I6 settlement in an engine-run graph (loom#198)", () => {
       { red: 1, implementationWrite: LEDGER_IMPL, green: 3 });
   });
 
-  it("an engine red over an implementation file put there first is no red, on both harnesses (ADR-0127)", () => {
-    const planted = parseRunScope({ kind: "steady", artifacts: [{ artifact: LEDGER_IMPL, snapshot: { kind: "sha256", digest: "e".repeat(64) } }] });
-    expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red(), planted), write(LEDGER_IMPL), engineRun(green())], { kind: "red-missing", untrustedOnly: true });
+  /** A Run Scope showing LEDGER_IMPL written: bytes the attempt baseline (not yet created) does not hold. */
+  const implemented = parseRunScope({ kind: "steady", artifacts: [{ artifact: LEDGER_IMPL, snapshot: { kind: "sha256", digest: "e".repeat(64) } }] });
+
+  it("an engine red over an implementation file put there first ran after the first implementation write, on both harnesses (ADR-0127, loom#397)", () => {
+    expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red(), implemented), write(LEDGER_IMPL), engineRun(green())],
+      { kind: "red-after-first-implementation-write" });
+  });
+
+  it("an engine red whose bytes were not observed is no red and witnesses no write: red-missing on untrusted runs (ADR-0127)", () => {
+    expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red(), unobserved("the attempt scope could not be captured")), write(LEDGER_IMPL), engineRun(green())],
+      { kind: "red-missing", untrustedOnly: true });
   });
 
   it("an engine run bound to another manifest is not admitted", () => {
     const foreign = (event: RawEvent): RawEvent => ({ ...event, origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "0".repeat(64) } });
     expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), foreign(red()), write(LEDGER_IMPL), foreign(green())], { kind: "red-missing", untrustedOnly: true });
+  });
+
+  describe("loom#397: a write the ledger never saw is witnessed by the bytes the next engine run observed", () => {
+    it("a red, then an implementation made by a script or sed -i, then a green over the new bytes satisfy I6 on both harnesses", () => {
+      expectShownOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), engineRun(green(), implemented)],
+        { red: 1, implementationWrite: LEDGER_IMPL, green: 2 });
+    });
+
+    it("the earlier of a ledger write and an observed change is the first implementation write", () => {
+      expectShownOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), engineRun(red(), implemented), write(LEDGER_IMPL), engineRun(green(), implemented)],
+        { red: 1, implementationWrite: LEDGER_IMPL, green: 4 });
+    });
+
+    it("a run over unobserved bytes witnesses nothing: the write is still missing", () => {
+      expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), engineRun(green(), unobserved("old receipt"))],
+        { kind: "implementation-write-missing" });
+    });
+
+    it("a run bound to another manifest witnesses nothing, whatever bytes it observed", () => {
+      const foreign = (event: RawEvent): RawEvent => ({ ...event, origin: engineRunOriginWire(ROOT, "0".repeat(64), implemented) });
+      expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), foreign(green())], { kind: "implementation-write-missing" });
+    });
   });
 });
 
