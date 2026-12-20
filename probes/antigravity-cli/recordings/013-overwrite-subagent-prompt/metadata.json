@@ -1,0 +1,10 @@
+{
+  "id": 13,
+  "slug": "overwrite-subagent-prompt",
+  "group": "decisions",
+  "title": "PreToolUse overwrite rewrites invoke_subagent Prompt",
+  "sourceRun": "overwrite-spawn",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

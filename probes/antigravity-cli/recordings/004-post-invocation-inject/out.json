@@ -1,0 +1,1 @@
+{"conversation_id":"c294b284-7e11-4d5d-8774-e72d7f5bcc6e","status":"SUCCESS","response":"PROBE_POSTINV_DONE PROBE_POSTINV_TOKEN_7C2E\n","duration_seconds":4.835700653,"num_turns":1,"usage":{"input_tokens":12807,"output_tokens":243,"thinking_tokens":184,"cache_read_tokens":8118,"total_tokens":13050}}

@@ -40,6 +40,10 @@ import type { TaskExecutionSpawn } from "../engine/src/core/validate-task-execut
 import type { BatchRefusalSummary } from "../engine/src/core/slot-disposition";
 import type { Phase } from "../engine/src/types";
 import { parseDecomposeAgentId, type DecomposeAgentId } from "../engine/src/core/decompose-capture";
+import {
+  WORKER_EVIDENCE_CAPABILITIES,
+  type WorkerEvidenceCapability,
+} from "../engine/src/core/worker-result";
 
 /** One operator-visible stderr line (without its newline) and the processing
  *  error it raises, `null` when it is informational only. */
@@ -204,6 +208,18 @@ export function piDecomposeAgentId(
   return agentId.ok ? agentId : { ok: false, error: `decompose capture failed: ${agentId.error}` };
 }
 
+/** The evidence-capability marker a worker result carries. Pi-native results
+ *  predate the marker and stay pi-transcript; an agy result is answer-only
+ *  even if an older envelope omitted the explicit marker. */
+export function resultEvidenceCapabilityOf(result: Readonly<{
+  backend?: "pi" | "agy";
+  evidence?: "pi-transcript" | "agy-result";
+}>): WorkerEvidenceCapability {
+  return result.evidence === WORKER_EVIDENCE_CAPABILITIES.agy || result.backend === "agy"
+    ? WORKER_EVIDENCE_CAPABILITIES.agy
+    : WORKER_EVIDENCE_CAPABILITIES.pi;
+}
+
 export type PiCapturedResultFacts = Readonly<{
   agentType: string;
   /** The reserved slot's lifecycle kind; `undefined` when none was reserved. */
@@ -214,6 +230,8 @@ export type PiCapturedResultFacts = Readonly<{
   resultFailed: boolean;
   spawnedWithoutTaskGraph: boolean;
   capture: CaptureOutcome;
+  /** What the result actually carries: Pi transcript or agy answer only. */
+  evidence: WorkerEvidenceCapability;
 }>;
 
 export type PiCapturedResultRoute =
@@ -222,6 +240,47 @@ export type PiCapturedResultRoute =
   | Readonly<{ kind: "settle"; applier: PiResultApplier }>;
 
 const skip = (reason: PiResultNotice): PiCapturedResultRoute => Object.freeze({ kind: "skip" as const, notice: reason });
+
+/** The notice a transcript-dependent applier returns when handed answer-only
+ *  agy evidence outside the routing shell (defense in depth). */
+export function answerOnlyRefusalNotice(
+  agentType: string,
+  role: "implementation" | "phase",
+): PiResultNotice {
+  const diagnostic = `${agentType} agy result carries answer-only evidence, not a Pi transcript — ` +
+    `${role} settlement was not attempted; protected state unchanged; use subagent`;
+  return notice(`loom(pi): ${diagnostic}`, diagnostic);
+}
+
+/**
+ * Route an answer-only agy result. It may settle only roles whose settlement
+ * reads the final answer text (review findings, spec-check, decompose); it
+ * never reaches a transcript-dependent applier, request-bound Pi capture, or
+ * a standalone review run.
+ */
+function routeAnswerOnlyResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
+  const { agentType } = facts;
+  if (facts.runBound) {
+    const diagnostic = `${agentType} agy result carries answer-only evidence; ` +
+      `request-bound Pi transcript capture is unavailable — protected state unchanged; use subagent for request-bound ${agentType}`;
+    return skip(notice(`loom(pi): ${diagnostic}`, diagnostic));
+  }
+  if (facts.reservedKind === "standalone" || facts.standaloneContext) {
+    return skip(notice(facts.resultFailed
+      ? `loom(pi): failed standalone ${agentType} result ignored — task state untouched`
+      : `loom(pi): ${agentType} belongs to a standalone review run — agy answer-only evidence cannot be captured as a Pi review transcript; task state untouched`));
+  }
+  if (facts.spawnedWithoutTaskGraph) {
+    return skip(notice(
+      `loom(pi): ad-hoc ${agentType} completion — no TaskGraph existed at spawn, protected state untouched`,
+    ));
+  }
+  const applier = piResultApplier(agentType, facts.resultFailed);
+  if (applier.kind === "implementation" || applier.kind === "phase") {
+    return skip(answerOnlyRefusalNotice(agentType, applier.kind));
+  }
+  return Object.freeze({ kind: "settle" as const, applier });
+}
 
 /**
  * Route a result after request-bound capture ran. Standalone results are run
@@ -233,6 +292,7 @@ const skip = (reason: PiResultNotice): PiCapturedResultRoute => Object.freeze({ 
  */
 export function routeCapturedPiResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
   const { agentType, capture } = facts;
+  if (facts.evidence === WORKER_EVIDENCE_CAPABILITIES.agy) return routeAnswerOnlyResult(facts);
   if (facts.runBound || facts.reservedKind === "standalone" || facts.standaloneContext) {
     if (facts.runBound && capture.kind !== "captured") {
       const diagnostic = `standalone request-bound capture failed for ${agentType}: ${describeCaptureFailure(capture)}`;

@@ -1,0 +1,1 @@
+{"conversation_id":"7732b5e4-7181-4196-bb14-448f090c3394","status":"SUCCESS","response":"PROBE_STOP_FIRST\nContinuing after stop hook message: `PROBE_STOP_CONTINUE_MSG: keep going`. Ready for the next instruction.\n","duration_seconds":14.235862034,"num_turns":1,"usage":{"input_tokens":13349,"output_tokens":309,"thinking_tokens":279,"cache_read_tokens":8831,"total_tokens":13658}}

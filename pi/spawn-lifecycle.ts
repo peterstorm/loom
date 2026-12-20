@@ -59,6 +59,7 @@ import {
 import { alignPiImplementationAuthorities } from "./reserved-results";
 import { issuePiWriteGrant } from "./write-grant";
 import { LOOM_INTERACTIVE_SUBAGENT_TOOL } from "./interactive-subagent";
+import { LOOM_AGY_WORKER_TOOL } from "./agy-worker-tool";
 import {
   associatePiSpawnLifecycle,
   piSpawnCwd,
@@ -198,10 +199,10 @@ async function reserveFromLedger(
   if (emissionEnabledItems.length > 0) {
     enterGuard("emission-launcher-capability");
     if (event.toolName !== "subagent") {
-      return {
-        block: true,
-        reason: "Emission-enabled requests require the installed normal subagent launcher; interactive transport cannot provision the readiness barrier.",
-      };
+      const reason = event.toolName === LOOM_AGY_WORKER_TOOL
+        ? "Emission-enabled requests require the installed normal subagent launcher; loom_agy_worker cannot provision the emission readiness barrier."
+        : "Emission-enabled requests require the installed normal subagent launcher; interactive transport cannot provision the readiness barrier.";
+      return { block: true, reason };
     }
     const launcherCapability = emissionLaunchBridge.probe();
     if (launcherCapability.kind === "unavailable") {

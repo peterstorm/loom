@@ -1,0 +1,131 @@
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/**
+ * Write an executable stand-in for `agy` inside `dir`.
+ *
+ * Behavior is chosen with `FAKE_AGY_MODE` (success, structured, soft-denied,
+ * print-timeout, sleep, empty), with `FAKE_AGY_RESPONSE` overriding the
+ * success response text; `FAKE_AGY_RECEIPT_MODE` chooses the simulated hook
+ * receipt (`valid`, `missing`, `bad-json`, `bad-token`, `missing-start`,
+ * `missing-stop`, `hook-error`, `denied-tool`, `disallowed-tool`).
+ * `FAKE_AGY_LOG` receives `{ args, cwd, hasHooks, pluginNames, hasAgents,
+ * hasRules, hasSkills, hasAgentsMd, hasGeminiMd, hasWorkerPlugin,
+ * hasWorkerAgent, workerAgentHasFinish, hasWorkerHooks, hasWorkerHookScript,
+ * receiptDir, hasReceiptDir, hasReceiptToken, receiptTokenInArgs }` so tests can pin the spawned command
+ * and stripped/installed workspace entries without a model call.
+ */
+const FAKE_AGY_LOG_SCRIPT = `import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const receiptDir = process.env.LOOM_AGY_WORKER_RECEIPT_DIR ?? "";
+const receiptToken = process.env.LOOM_AGY_WORKER_RECEIPT_TOKEN ?? "";
+const args = process.argv.slice(2);
+if (process.env.FAKE_AGY_LOG) {
+  const pluginNames = existsSync(".agents/plugins") ? readdirSync(".agents/plugins").sort() : [];
+  writeFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({
+    args,
+    cwd: process.cwd(),
+    hasHooks: existsSync(".agents/hooks.json"),
+    pluginNames,
+    hasAgents: existsSync(".agents/agents"),
+    hasRules: existsSync(".agents/rules"),
+    hasSkills: existsSync(".agents/skills"),
+    hasAgentsMd: existsSync("AGENTS.md"),
+    hasGeminiMd: existsSync("GEMINI.md"),
+    hasWorkerPlugin: existsSync(".agents/plugins/loom-agy-worker/plugin.json"),
+    hasWorkerAgent: existsSync(".agents/plugins/loom-agy-worker/agents/loom-agy-readonly.md"),
+    workerAgentHasFinish: existsSync(".agents/plugins/loom-agy-worker/agents/loom-agy-readonly.md") &&
+      readFileSync(".agents/plugins/loom-agy-worker/agents/loom-agy-readonly.md", "utf8").includes("  - finish"),
+    hasWorkerHooks: existsSync(".agents/plugins/loom-agy-worker/hooks.json"),
+    hasWorkerHookScript: existsSync(".agents/plugins/loom-agy-worker/scripts/worker-hook.mjs"),
+    receiptDir: receiptDir.length > 0 ? receiptDir : null,
+    hasReceiptDir: receiptDir.length > 0,
+    hasReceiptToken: receiptToken.length > 0,
+    receiptTokenInArgs: receiptToken.length > 0 && args.some((arg) => arg.includes(receiptToken)),
+  }));
+}
+function writeReceipt(conversationId) {
+  if (receiptDir.length === 0 || receiptToken.length === 0) return;
+  const mode = process.env.FAKE_AGY_RECEIPT_MODE ?? "valid";
+  if (mode === "missing") return;
+  if (mode === "bad-json") {
+    writeFileSync(join(receiptDir, "receipt.jsonl"), "not-json\\n");
+    return;
+  }
+  const token = mode === "bad-token" ? "wrong-token" : receiptToken;
+  const base = { version: 1, token, conversationId };
+  const records = [];
+  if (mode !== "missing-start") records.push({ ...base, event: "SessionStart" });
+  records.push({ ...base, event: "PreToolUse", toolName: "read_file", policy: "allow", reason: null });
+  records.push({ ...base, event: "PostToolUse", toolName: "read_file", error: null });
+  if (args.includes("--json-schema")) {
+    records.push({ ...base, event: "PreToolUse", toolName: "finish", policy: "allow", reason: null });
+    records.push({ ...base, event: "PostToolUse", toolName: "finish", error: null });
+  }
+  if (mode === "denied-tool") {
+    records.push({
+      ...base,
+      event: "PreToolUse",
+      toolName: "write_file",
+      policy: "deny",
+      reason: "LOOM_AGY_WORKER_POLICY_DENY: write_file is not in the read-only worker tool allowlist",
+    });
+  }
+  if (mode === "disallowed-tool") {
+    records.push({ ...base, event: "PreToolUse", toolName: "write_file", policy: "allow", reason: null });
+  }
+  if (mode === "hook-error") {
+    records.push({ ...base, event: "HookError", message: "simulated worker hook failure" });
+  }
+  if (mode !== "missing-stop") records.push({ ...base, event: "Stop" });
+  writeFileSync(join(receiptDir, "receipt.jsonl"), records.map((record) => JSON.stringify(record)).join("\\n") + "\\n");
+}
+`;
+
+const FAKE_AGY_MODES_SCRIPT = `const mode = process.env.FAKE_AGY_MODE ?? "success";
+const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+if (mode === "success") {
+  emit({ event: "init", conversation_id: "conv-success", init: { model: "gemini-4-hydrogen-low" } });
+  emit({ event: "step_update", step_update: {
+    conversation_id: "conv-success", step_index: 1, step_type: "agent_response", state: "ACTIVE", text_delta: "working"
+  } });
+  emit({ event: "result", result: {
+    conversation_id: "conv-success", status: "SUCCESS",
+    response: process.env.FAKE_AGY_RESPONSE ?? "AGY_TOOL_OK\\n", duration_seconds: 1.5,
+    num_turns: 2, usage: { input_tokens: 10, output_tokens: 2, thinking_tokens: 1, cache_read_tokens: 3, total_tokens: 12 }
+  } });
+  writeReceipt("conv-success");
+} else if (mode === "structured") {
+  emit({ event: "result", result: {
+    conversation_id: "conv-structured", status: "SUCCESS", response: "", json_schema: "{}",
+    structured_output: { verdict: "OK" }
+  } });
+  writeReceipt("conv-structured");
+} else if (mode === "soft-denied") {
+  process.stderr.write("jetski: no output produced — a tool required permission that headless mode cannot prompt for\\n");
+  emit({ event: "result", result: {
+    conversation_id: "conv-denied", status: "SUCCESS", response: "",
+    denied_actions: [{ action: "command", display_name: "Bash" }]
+  } });
+  writeReceipt("conv-denied");
+} else if (mode === "print-timeout") {
+  emit({ event: "init", conversation_id: "conv-timeout", init: { model: "gemini-4-hydrogen-low" } });
+  emit({ event: "result", result: {
+    conversation_id: "conv-timeout", status: "ERROR", error: "timed out", finished_reason: "print_timeout"
+  } });
+  process.exitCode = 3;
+} else if (mode === "sleep") {
+  emit({ event: "init", conversation_id: "conv-sleep", init: { model: "gemini-4-hydrogen-low" } });
+  setInterval(() => {}, 1000);
+} else if (mode === "empty") {
+  // Exit 0 without producing a result event.
+}
+`;
+
+export function writeFakeAgy(dir: string): string {
+  const path = join(dir, "fake-agy.mjs");
+  const script = `#!${process.execPath}\n${FAKE_AGY_LOG_SCRIPT}${FAKE_AGY_MODES_SCRIPT}`;
+  writeFileSync(path, script, { mode: 0o755 });
+  chmodSync(path, 0o755);
+  return path;
+}

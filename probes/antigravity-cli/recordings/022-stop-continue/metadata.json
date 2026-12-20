@@ -1,0 +1,10 @@
+{
+  "id": 22,
+  "slug": "stop-continue",
+  "group": "lifecycle",
+  "title": "Stop decision continue re-enters the loop; continuationActive is true on second Stop",
+  "sourceRun": "stop-continue",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

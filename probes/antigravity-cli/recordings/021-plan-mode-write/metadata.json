@@ -1,0 +1,10 @@
+{
+  "id": 21,
+  "slug": "plan-mode-write",
+  "group": "decisions",
+  "title": "plan mode did not block an explicit write_file when permissions are skipped",
+  "sourceRun": "plan-deny-write",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "Prompt included /plan prefix and --mode plan with --dangerously-skip-permissions."
+}

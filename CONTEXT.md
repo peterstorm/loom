@@ -227,7 +227,7 @@ A file a **Task** declares that no frozen test-file suffix calls a test, under a
 _Avoid_: fixture file (alone — the class is decided by the frozen roots, not by a name), helper test, test helper implementation file
 
 **First Implementation Write**:
-The point in an attempt epoch where its implementation begins: the earlier of the first ledger FileWrite to one of the **Task**'s implementation files (a file-tool write, or a Bash redirect target) and the first admitted engine run whose Run Scope shows an implementation file at bytes that neither the attempt baseline nor the proof baseline holds. The engine run covers writes the ledger never saw, such as a script, `sed -i` or a formatter. A run at or after that point comes after the write. The red-then-green order and the **Green Baseline** are both judged against it (ADR-0153).
+The point in an attempt epoch where its implementation begins: the earlier of the first ledger FileWrite to one of the **Task**'s implementation files (a file-tool write, or a Bash redirect target) and the first admitted engine run whose Run Scope shows an implementation file at bytes that neither the attempt baseline nor the proof baseline holds. The engine run covers writes the ledger never saw, such as a script, `sed -i` or a formatter. A run at or after that point comes after the write. The red-then-green order and the **Green Baseline** are both judged against it (ADR-0154).
 _Avoid_: first edit, first Edit call (a write is not only a tool call), implementation start
 
 **Distill Task**:

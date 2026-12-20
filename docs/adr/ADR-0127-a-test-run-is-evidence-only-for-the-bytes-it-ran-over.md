@@ -4,6 +4,10 @@
 Accepted (2026-12-05). Amends ADR-0085 (an attesting attempt's Bash calls are held too) and ADR-0124 (an I6 red
 must show the implementation bytes before the attempt's implementation). Closes loom#323.
 
+Amended by [ADR-0154](ADR-0154-the-first-implementation-write-is-witnessed-by-the-bytes-too.md) (2026-12-17). An
+implementing attempt's Run Scope also witnesses the first implementation write: a run that shows an implementation
+file at bytes no pre-implementation baseline holds ran after that write.
+
 ## Context
 An attestation child's Edit and Write calls were refused, as ADR-0085 intends. It then used Bash instead. It copied
 its scope files away, deleted or reverted them, ran `helper run-tests` and got a red. It restored the files

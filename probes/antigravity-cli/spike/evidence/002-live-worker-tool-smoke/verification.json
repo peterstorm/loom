@@ -1,0 +1,37 @@
+{
+  "id": "002-live-worker-tool-smoke",
+  "date": "2026-12-18",
+  "subject": "loom_agy_worker production tool path with real agy 1.5.32",
+  "binary": "/nix/store/3iiz8m0mkg2v459iqshvr47g4v790f-antigravity-cli-1.5.32/bin/agy",
+  "command": "env -u PI_* -u LOOM_* -u CLAUDE_PLUGIN_ROOT bun /tmp/loom-agy-live-smoke2.mts",
+  "run": {
+    "agent": "code-reviewer",
+    "effort": "low",
+    "printTimeout": "60s",
+    "isError": null,
+    "text": "LIVE_AGY_WORKER_OK\n",
+    "backend": "agy",
+    "evidence": "agy-result",
+    "outcome": "success",
+    "exitCode": 0,
+    "stopReason": "stop",
+    "model": "gemini-4-hydrogen-low",
+    "usage": {
+      "input": 10690,
+      "output": 41,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "cost": 0,
+      "contextTokens": 10731,
+      "turns": 1
+    }
+  },
+  "workspace": "/tmp/loom-agy-live-smoke-hjVr9o/workspace",
+  "worktreeClean": true,
+  "quota": {
+    "before": "48%",
+    "after": "47%",
+    "resets": "2026-12-25T12:05:20Z",
+    "note": "one low-tier call"
+  }
+}

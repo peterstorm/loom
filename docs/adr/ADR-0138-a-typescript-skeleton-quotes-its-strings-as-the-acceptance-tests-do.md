@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-12-09). Amends [ADR-0055](ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md).
 
+Amended by [ADR-0153](ADR-0153-a-typescript-skeleton-is-laid-out-as-the-project-formatter-prints-it.md) (2026-12-17). Where a Biome or Prettier configuration Loom can read governs the repository, a TypeScript skeleton is laid out as that formatter prints it, and the configured quote replaces the acceptance tests' quote. ADR-0153 reverses this record's rejection of Option 2: an untouched skeleton is recognized by its record's digest, so a configuration edit is a migration `refresh-skeletons` performs. Where this record says the quote comes from the acceptance tests, or lists the line width, trailing commas and semicolons as accepted costs, read ADR-0153.
+
 ## Context
 ADR-0055 fixed the canonical bytes of a skeleton. They are deterministic and never formatted, and the only shell
 input is the import specifier style, which is copied from the frozen acceptance tests. Every string literal was

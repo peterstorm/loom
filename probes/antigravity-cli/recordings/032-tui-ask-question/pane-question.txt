@@ -1,0 +1,26 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.32
+     ▀▀▀▀▀▀       [redacted email] (Antigravity Starter Quota)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Hydrogen (High)
+   ▄▀▀    ▀▀▄     /tmp/loom-agy-probe-repo
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Call the ask_question tool with one question 'Pick one option' and two options 'Alpha' and 'Beta', then reply with the answer you received.
+
+▸ Thought for 1s, 207 tokens
+  Targeting the interactive question generation interface. Initial assumption requires formatting a single query object containing the target options array...
+
+? Pick one option
+
+Question
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Pick one option
+
+> 1. Alpha
+  2. Beta
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                                                                                                    auto · Gemini 4 Hydrogen · high

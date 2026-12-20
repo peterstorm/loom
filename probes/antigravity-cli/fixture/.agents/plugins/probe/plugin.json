@@ -1,0 +1,8 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "probe",
+  "displayName": "Loom Probe",
+  "version": "0.0.1",
+  "description": "Probe plugin for the Loom Antigravity CLI feasibility probe.",
+  "suggestedPrompts": ["Run the probe skill"]
+}

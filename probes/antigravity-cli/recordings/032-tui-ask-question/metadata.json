@@ -1,0 +1,10 @@
+{
+  "id": 32,
+  "slug": "tui-ask-question",
+  "group": "interactive",
+  "title": "Interactive ask_question renders a question UI and returns Duration + A1: answer",
+  "sourceRun": "tui-ask",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "Driven in tmux with --dangerously-skip-permissions; selected option Beta; result was Duration: 11s\\nA1: Beta."
+}

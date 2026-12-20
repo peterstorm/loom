@@ -445,7 +445,7 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
       .toMatchObject({ kind: "shown" });
   });
 
-  it("reads a red that ran with the implementation moved away as a red after the first implementation write: the move is a write (ADR-0153)", () => {
+  it("reads a red that ran with the implementation moved away as a red after the first implementation write: the move is a write (ADR-0154)", () => {
     const epoch = [run({ kind: "missing" }, 1, true), write, run(IMPLEMENTED, 0, false)];
     expect(judgeRedThenGreen(epoch, CLASSIFIED, ROOT, false, POLICY))
       .toEqual({ kind: "unproven", gap: { kind: "red-after-first-implementation-write" } });

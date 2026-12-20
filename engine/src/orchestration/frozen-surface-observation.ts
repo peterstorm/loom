@@ -21,10 +21,17 @@ import type { DomainResult } from "../core/orchestration-contract";
 import { samePlanPath } from "../core/plan-path-match";
 import { readJavaTypesSurface } from "../core/skeleton/java-surface";
 import { skeletonLanguageOf } from "../core/skeleton/language";
+import {
+  FORMATTER_CONFIG_FILES,
+  skeletonLayoutOf,
+  type FormatterConfigFile,
+  type FormatterConfigText,
+} from "../core/skeleton/formatter-layout";
 import { readTsTypesSurface, typesImportStyle } from "../core/skeleton/ts-surface";
-import type { FrozenSurface, ResolutionProblem, SurfaceProblem, TsImportStyle } from "../core/skeleton/types";
+import type { FrozenSurface, ResolutionProblem, SkeletonLayout, SurfaceProblem, TsImportStyle } from "../core/skeleton/types";
 import { readRunBytesNoFollow, resolveBaseDirectory } from "../utils/no-follow-fs";
 import { describeCause } from "../utils/describe-cause";
+import { readRepositoryLeafNoFollow } from "./repository-leaf";
 
 export type FrozenSurfaceMode = "stamped" | "current";
 
@@ -80,6 +87,26 @@ export function observeFrozenSurface(
   }
   const surface = readSurface(typesFile, bytes.toString("utf-8"));
   return surface.ok ? { ok: true, value: Object.freeze({ ...surface.value, typesSha256 }) } : surface;
+}
+
+/**
+ * The layout the repository's formatter gives a TypeScript skeleton
+ * (ADR-0153): every root configuration file `skeletonLayoutOf` reads, each
+ * read without following any link. An absent file is left out; one that is a
+ * link, a directory or unreadable is handed over as unreadable, which the
+ * pure reading declines to the unformatted layout rather than guess.
+ */
+export function observeSkeletonLayout(root: string): SkeletonLayout {
+  const realRoot = resolveBaseDirectory(root);
+  const files = new Map<FormatterConfigFile, FormatterConfigText>(FORMATTER_CONFIG_FILES.flatMap((path) => {
+    const leaf = readRepositoryLeafNoFollow(realRoot, path);
+    if (leaf.ok && leaf.value.kind === "absent") return [];
+    const text: FormatterConfigText = leaf.ok && leaf.value.kind === "file"
+      ? { kind: "text", text: leaf.value.bytes.toString("utf-8") }
+      : { kind: "unreadable" };
+    return [[path, text] as const];
+  }));
+  return skeletonLayoutOf(files);
 }
 
 /**

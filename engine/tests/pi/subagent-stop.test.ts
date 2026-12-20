@@ -26,6 +26,7 @@ import {
 } from "../fixtures/held-spawn-batch";
 import { fsSessionRegistry } from "../../src/machine";
 import { dispatchPiSubagentStop, issuedGrantTokens, type PiSubagentStopPorts } from "../../../pi/subagent-stop";
+import { LOOM_AGY_WORKER_TOOL } from "../../../pi/agy-worker-tool";
 import { createPiParentSessions, type PiSpawnReservation } from "../../../pi/spawn-reservation";
 import { createTrustedReviewWitnesses } from "../../../pi/trusted-review-witness";
 import { piDurableClaimReleasePorts } from "../../../pi/spawn-claim-shell";
@@ -101,6 +102,48 @@ describe("dispatchPiSubagentStop — the reservation is owned before it is settl
     expect(parentSessions.get(owner)?.spawnReservations.get(toolCallId)).toBe(divergent);
     // Revoking a grant is owed whatever the reservation says.
     expect(parentSessions.get(owner)?.issuedWriteGrants.has(toolCallId)).toBe(false);
+  });
+});
+
+describe("dispatchPiSubagentStop — a loom_agy_worker single-result envelope", () => {
+  it("settles the agy result shape through the same stop path and releases the reservation", async () => {
+    const { parentSessions, ports } = await ownerHolding(reservationNaming(owner));
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const response = await dispatchPiSubagentStop(
+        {
+          toolName: LOOM_AGY_WORKER_TOOL,
+          toolCallId,
+          input: { agent: "code-reviewer", task: "Review the change" },
+          content: [],
+          isError: false,
+          details: {
+            mode: "single",
+            agentScope: "user",
+            projectAgentsDir: null,
+            results: [{
+              agent: "code-reviewer",
+              agentSource: "user",
+              backend: "agy",
+              task: "Review the change",
+              exitCode: 0,
+              messages: [{ role: "assistant", content: [{ type: "text", text: "AGY_OK" }] }],
+              stderr: "",
+              usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 1, turns: 1 },
+              stopReason: "stop",
+            }],
+          },
+        } as unknown as ToolResultEvent,
+        { sessionManager: { getSessionId: () => owner } },
+        ports,
+      );
+      expect(response).not.toMatchObject({ isError: true });
+      expect(JSON.stringify(response ?? "")).not.toContain("unrecognized shape");
+      expect(fsSessionRegistry.readActiveRoster(owner)).toEqual([]);
+      expect(parentSessions.get(owner)).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

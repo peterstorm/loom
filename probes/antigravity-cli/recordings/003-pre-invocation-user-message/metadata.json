@@ -1,0 +1,10 @@
+{
+  "id": 3,
+  "slug": "pre-invocation-user-message",
+  "group": "decisions",
+  "title": "PreInvocation injectSteps userMessage reaches the model",
+  "sourceRun": "preinv-user",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

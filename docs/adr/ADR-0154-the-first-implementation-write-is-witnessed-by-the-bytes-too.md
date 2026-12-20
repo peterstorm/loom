@@ -1,4 +1,4 @@
-# ADR-0153: The first implementation write is witnessed by the bytes too
+# ADR-0154: The first implementation write is witnessed by the bytes too
 
 ## Status
 Accepted (2026-12-17). Closes loom#397.

@@ -1,0 +1,27 @@
+{
+  "id": 31,
+  "slug": "model-effort",
+  "group": "headless",
+  "title": "--model and --effort are reflected in init.model and PreInvocation modelName",
+  "agyVersion": "1.5.32",
+  "mode": "print",
+  "args": [
+    "-p",
+    "Reply OK",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "45s",
+    "--dangerously-skip-permissions",
+    "--model",
+    "gemini-4-hydrogen-low",
+    "--effort",
+    "low"
+  ],
+  "prompt": "Reply OK",
+  "control": {},
+  "recordedAt": "2026-12-18T12:38:31.115Z",
+  "durationMs": 4590,
+  "timedOut": false,
+  "exitCode": 0
+}

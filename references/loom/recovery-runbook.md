@@ -54,7 +54,7 @@ Adoption materializes the running engine, so the graph's hooks keep running it a
 
 ## Engine skeletons in an earlier engine's bytes
 
-After an engine update changes the canonical skeleton bytes (for example ADR-0138: a TypeScript skeleton quotes its strings as the acceptance tests do), skeletons the earlier engine wrote keep its bytes until a Task holding them registers. A project formatter check in the completion suite can reject them, and no Task may edit them. Tell the user. With their approval, after `adopt-engine-revision`, abandon a live Wave Gate run if there is one, then rewrite them:
+After an engine update changes the canonical skeleton bytes (for example ADR-0138: a TypeScript skeleton quotes its strings as the acceptance tests do; ADR-0153: it is laid out as the repository's Biome or Prettier configuration prints it), or the formatter configuration itself changes, skeletons the earlier engine wrote keep its bytes until a Task holding them registers. A project formatter check in the completion suite can reject them, and no Task may edit them. Tell the user. With their approval, after `adopt-engine-revision`, abandon a live Wave Gate run if there is one, then rewrite them:
 
 ```bash
 bun {LOOM_DIR}/engine/src/cli.ts helper orchestration refresh-skeletons

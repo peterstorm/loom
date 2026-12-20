@@ -191,9 +191,14 @@ the brief refuses to render while the plan's bindings drift from the stamp.
    class` named after the file, with a private constructor and one
    `public static final Alias name = (p0, …) -> { throw new
    UnsupportedOperationException("unimplemented: <name>"); };` per binding.
-   Deterministic, never formatted. When an engine update changes these
-   bytes, `helper orchestration refresh-skeletons` rewrites every untouched
-   skeleton and re-stamps its record; an edited one is never touched.
+   Deterministic, and no formatter ever runs. Where a Biome or Prettier
+   configuration at the repository root governs, the TypeScript bytes are
+   laid out as that formatter prints them: its quote, indent, line width,
+   semicolons, trailing commas and bracket spacing, with imports and
+   declarations wrapped where they do not fit (ADR-0153). When an engine
+   update or a formatter configuration change alters these bytes,
+   `helper orchestration refresh-skeletons` rewrites every untouched skeleton
+   and re-stamps its record; an edited one is never touched.
 4. **Completion conformance.** The `declared-artifact-changed` obligation fails
    `declared-artifact-contract-violated` when a bound export is `deleted`,
    `renamed`, `retyped` (no longer `export const name: Alias` / `static final

@@ -1,0 +1,1 @@
+{"conversation_id":"a2e24e53-f855-4fd6-86a0-ff3a65314ba8","status":"SUCCESS","response":"{\"ok\":true,\"pid\":1341420,\"tool\":\"probe_echo\",\"token\":\"MCP_OK_1\"}\n","duration_seconds":9.026048489,"num_turns":1,"usage":{"input_tokens":15081,"output_tokens":376,"thinking_tokens":258,"cache_read_tokens":16735,"total_tokens":15457}}

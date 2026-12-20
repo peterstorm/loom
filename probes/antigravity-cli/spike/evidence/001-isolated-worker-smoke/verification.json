@@ -1,0 +1,28 @@
+{
+  "workerExitCode": 0,
+  "sentinel": "absent",
+  "stripRemoved": [
+    ".agents/hooks.json",
+    ".agents/plugins"
+  ],
+  "hookEntriesAfter": [],
+  "quotaBefore": "Gemini Models\tWeekly Limit Remaining\t47%\t2026-12-25T12:05:20Z",
+  "quotaAfter": "Gemini Models\tWeekly Limit Remaining\t46%\t2026-12-25T12:05:20Z",
+  "rawOutLines": 10,
+  "result": {
+    "outcome": "success",
+    "ok": true,
+    "model": "gemini-4-hydrogen-low",
+    "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+    "response": "SPIKE_AGY_WORKER_OK\n",
+    "usage": {
+      "inputTokens": 12219,
+      "outputTokens": 144,
+      "thinkingTokens": 98,
+      "cacheReadTokens": 7646,
+      "totalTokens": 12363
+    },
+    "progressCount": 10,
+    "malformedCount": 0
+  }
+}

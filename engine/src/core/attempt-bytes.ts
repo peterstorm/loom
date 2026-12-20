@@ -114,7 +114,7 @@ const preImplementationBaselines = (bytes: AttemptBytes): readonly DeclaredBasel
 
 /**
  * What one run shows of one implementation file, measured against the
- * pre-implementation baselines (ADR-0127, ADR-0153):
+ * pre-implementation baselines (ADR-0127, ADR-0154):
  * - `pre-implementation`: its bytes are those of some baseline;
  * - `written`: its bytes were observed, every baseline records the file, and
  *   none holds those bytes;

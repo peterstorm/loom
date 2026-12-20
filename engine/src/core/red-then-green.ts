@@ -210,7 +210,7 @@ const NO_TEST_FILES_READING: RedThenGreenReading = Object.freeze({
  * write that shows no pre-implementation bytes (its scope unobserved, or an
  * implementation file moved while it ran) is an untrusted run, never the red;
  * a red over rewritten bytes is not before the write at all, since it
- * witnesses the write (ADR-0153). A red after the write can never be the
+ * witnesses the write (ADR-0154). A red after the write can never be the
  * qualifying red, so it is not bound: it is the order fault's `laterRed`
  * whatever bytes it ran over. Greens are not bound here: only a red claims
  * the code before the implementation.

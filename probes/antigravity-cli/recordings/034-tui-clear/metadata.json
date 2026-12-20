@@ -1,0 +1,10 @@
+{
+  "id": 34,
+  "slug": "tui-clear",
+  "group": "interactive",
+  "title": "/clear starts a new conversation with a fresh SessionStart",
+  "sourceRun": "tui-clear",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "First four events belong to an unrelated headless model-effort run sharing the log dir; the last four events are the new conversation 35c52dd0 created after /clear."
+}

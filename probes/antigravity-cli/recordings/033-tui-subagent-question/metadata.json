@@ -1,0 +1,10 @@
+{
+  "id": 33,
+  "slug": "tui-subagent-question",
+  "group": "interactive",
+  "title": "Child ask_question bubbles to the parent TUI (ctrl+k answer); tool allowlist enforced",
+  "sourceRun": "tui-subask2",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": "Events are cumulative for the TUI session: includes failed ask_question attempt from probe-agent (not in its declared tools), then successful probe-asker bubbling via ctrl+k and answer Green."
+}

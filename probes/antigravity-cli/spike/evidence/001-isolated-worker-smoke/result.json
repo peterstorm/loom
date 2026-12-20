@@ -1,0 +1,106 @@
+{
+  "backend": "agy",
+  "protocol": 1,
+  "outcome": "success",
+  "ok": true,
+  "status": "SUCCESS",
+  "model": "gemini-4-hydrogen-low",
+  "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+  "response": "SPIKE_AGY_WORKER_OK\n",
+  "structuredOutput": null,
+  "usage": {
+    "inputTokens": 12219,
+    "outputTokens": 144,
+    "thinkingTokens": 98,
+    "cacheReadTokens": 7646,
+    "totalTokens": 12363
+  },
+  "durationSeconds": 3.558263046,
+  "numTurns": 1,
+  "deniedActions": null,
+  "error": null,
+  "finishedReason": null,
+  "exitCode": 0,
+  "exitSignal": null,
+  "timedOut": false,
+  "stderr": "",
+  "malformedLines": [],
+  "progress": [
+    {
+      "kind": "init",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "model": "gemini-4-hydrogen-low"
+    },
+    {
+      "kind": "step",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "stepIndex": 0,
+      "stepType": "user_input",
+      "state": "DONE"
+    },
+    {
+      "kind": "step",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "stepIndex": 1,
+      "stepType": "agent_response",
+      "state": "DONE",
+      "durationSeconds": 2.091134462
+    },
+    {
+      "kind": "step",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "stepIndex": 2,
+      "stepType": "tool",
+      "state": "ACTIVE",
+      "toolName": "read_file"
+    },
+    {
+      "kind": "step",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "stepIndex": 2,
+      "stepType": "tool",
+      "state": "DONE",
+      "toolName": "read_file",
+      "durationSeconds": 0.568094695
+    },
+    {
+      "kind": "step",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "stepIndex": 3,
+      "stepType": "agent_response",
+      "state": "ACTIVE",
+      "textDelta": "SPIKE_"
+    },
+    {
+      "kind": "step",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "stepIndex": 3,
+      "stepType": "agent_response",
+      "state": "ACTIVE",
+      "textDelta": "AGY_WORKER_O"
+    },
+    {
+      "kind": "step",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "stepIndex": 3,
+      "stepType": "agent_response",
+      "state": "ACTIVE",
+      "textDelta": "K"
+    },
+    {
+      "kind": "step",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "stepIndex": 3,
+      "stepType": "agent_response",
+      "state": "DONE",
+      "textDelta": "\n",
+      "durationSeconds": 1.447573175
+    },
+    {
+      "kind": "result",
+      "conversationId": "e629f820-9347-4a9d-9913-6754bfd0bc63",
+      "status": "SUCCESS",
+      "durationSeconds": 3.558263046
+    }
+  ]
+}

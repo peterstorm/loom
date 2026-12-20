@@ -111,7 +111,7 @@ export type RedThenGreenGap =
  * that is not a collection error, or, when the Task creates an implementation
  * file, a collection error: FR-007a), the first write to a Task
  * implementation file after it (a FileWrite, tool or shell, or a write an
- * admitted run's observed bytes witness: ADR-0153), and the first qualifying
+ * admitted run's observed bytes witness: ADR-0154), and the first qualifying
  * green at or after that write, which exits 0 and attributes every Task
  * test file with at least one testcase that ran (`executed - skipped >= 1`),
  * `failed === 0` and no collection error.
@@ -150,7 +150,7 @@ export type RedThenGreenProgress =
 /** One epoch's progress, and whether it holds a TestRun that did not qualify,
  *  or a red before the first implementation write that shows no
  *  pre-implementation bytes (the source of a gap's `untrustedOnly`). A red over
- *  rewritten bytes is no such red: it witnesses the write (ADR-0153). */
+ *  rewritten bytes is no such red: it witnesses the write (ADR-0154). */
 export type RedThenGreenReading = Readonly<{ progress: RedThenGreenProgress; holdsUntrustedRun: boolean }>;
 
 /** The settlement receipt failure kind an I6 gap mints. */

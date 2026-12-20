@@ -1,0 +1,10 @@
+{
+  "id": 11,
+  "slug": "overwrite-write",
+  "group": "decisions",
+  "title": "PreToolUse overwrite rewrites write_file arguments",
+  "sourceRun": "overwrite-write",
+  "exitCode": 0,
+  "recordedAt": "2026-12-18",
+  "note": ""
+}

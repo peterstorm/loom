@@ -1,0 +1,7 @@
+{
+  "workspace": "/tmp/loom-agy-spike/workspace-001",
+  "hookEntries": [
+    ".agents/hooks.json",
+    ".agents/plugins"
+  ]
+}

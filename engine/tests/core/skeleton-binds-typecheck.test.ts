@@ -16,8 +16,8 @@ import { generateSkeleton } from "../../src/core/skeleton/generate";
 import { skeletonLanguageOf } from "../../src/core/skeleton/language";
 import { resolveBindings } from "../../src/core/skeleton/resolve";
 import { readTsTypesSurface } from "../../src/core/skeleton/ts-surface";
-import type { ResolvedExport, TsImportStyle, TsSkeletonTarget, TsTypesSurface } from "../../src/core/skeleton/types";
-import { binding, identifier, unwrap } from "../fixtures/skeleton-builders";
+import type { ResolvedExport, SkeletonLayout, TsImportStyle, TsSkeletonTarget, TsTypesSurface } from "../../src/core/skeleton/types";
+import { binding, formattedLayout, identifier, unwrap } from "../fixtures/skeleton-builders";
 
 const TYPES = "src/order/order-contract.ts";
 const SKELETON = "src/order/pricing.ts";
@@ -65,8 +65,12 @@ const target = (): TsSkeletonTarget => {
   return supported;
 };
 
-const skeletonOf = (exports: NonEmpty<ResolvedExport>, importStyle: TsImportStyle | null = null): string =>
-  generateSkeleton({ language: "typescript", target: target(), surface: surface(), contract: "CT-1", exports, importStyle }).bytes;
+const skeletonOf = (
+  exports: NonEmpty<ResolvedExport>,
+  importStyle: TsImportStyle | null = null,
+  layout: SkeletonLayout = { kind: "unformatted" },
+): string =>
+  generateSkeleton({ language: "typescript", target: target(), surface: surface(), contract: "CT-1", exports, importStyle, layout }).bytes;
 
 /** Every diagnostic the compiler reports for the skeleton against the types file, as `TS<code>: <message>`. */
 const diagnosticsOf = (skeletonText: string): readonly string[] => {
@@ -113,6 +117,23 @@ describe("a resolvable TypeScript alias yields a skeleton the compiler accepts (
       expect(skeleton).not.toContain("\"");
       expect(diagnosticsOf(skeleton)).toEqual([]);
     }
+  });
+
+  it("ADR-0153: a skeleton laid out by a narrow formatter (wrapped import, broken declarations and throws, tabs, no semicolons) typechecks the same", () => {
+    const [resolved] = unwrap(resolveBindings(surface(), [binding(SKELETON, "CT-1", ["parseOrder", "ParseOrderFn"], ["classify", "ClassifyFn"], ["assertGrant", "AssertGrantFn"])]));
+    if (resolved === undefined) throw new Error("expected one resolved binding");
+    const narrow = formattedLayout({
+      lineWidth: 24,
+      indent: { kind: "tab", width: 4 },
+      quote: "'",
+      semicolons: false,
+      trailingCommas: "all",
+      bracketSpacing: false,
+    });
+    const skeleton = skeletonOf(resolved.exports, { specifier: ".js", quote: "\"" }, narrow);
+    expect(skeleton).toContain("import type {\n\tAssertGrantFn,\n");
+    expect(skeleton).toContain("export const classify: ClassifyFn =\n\t() => {\n\t\tthrow new Error(\n\t\t\t'unimplemented: classify',\n\t\t)\n\t}\n");
+    expect(diagnosticsOf(skeleton)).toEqual([]);
   });
 
   it("FR-003: an alias that declares type parameters itself stays refused, because the skeleton's bare annotation cannot name it", () => {
