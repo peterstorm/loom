@@ -12,7 +12,7 @@ import {
   distillWithheldMessage,
 } from "../../src/core/distill-task";
 import { classifyImplementationWindow, type ImplementationWindow } from "../../src/core/implementation-window";
-import { SPAWN_WIDTH } from "../../src/core/spawn-width";
+import { SPAWN_WIDTH, spawnWidth } from "../../src/core/spawn-width";
 import { authorizeImplementationSpawn } from "../../src/core/implementation-retry";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import {
@@ -68,6 +68,21 @@ describe("the implementation window withholds a Distill Task (ADR-0068 §3)", ()
     const window = classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"]);
     expect(window).toMatchObject({ kind: "window", activeTaskIds: ["T1"] });
     expect(offered(window)).toEqual(["T2"]);
+  });
+
+  it("keeps the pass withheld while siblings past the Spawn Width wait (ADR-0156)", () => {
+    const scope = ["src/T1.ts", "src/T2.ts", "src/T3.ts"];
+    const width = spawnWidth(2);
+    const pass = distill(scope);
+    const first = classifyImplementationWindow(graphFixture([sibling("T1"), sibling("T2"), sibling("T3"), pass]), observed(), [], width);
+    expect(offered(first)).toEqual(["T1", "T2"]);
+    expect(first).toMatchObject({ message: expect.stringContaining("1 more ready task(s) wait for the spawn width of 2") });
+
+    // The two offered siblings settle; the one the width held back is offered alone, and the pass still waits for it.
+    const settled = graphFixture([sibling("T1", { status: "implemented" }), sibling("T2", { status: "implemented" }), sibling("T3"), pass]);
+    const second = classifyImplementationWindow(settled, observed(), [], width);
+    expect(offered(second)).toEqual(["T3"]);
+    expect(second).toMatchObject({ pendingTaskIds: ["T3", "T9"] });
   });
 
   it("awaits the active siblings when nothing else is dispatchable", () => {

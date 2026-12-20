@@ -6,7 +6,8 @@
 
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { SPAWN_WIDTH, spawnChunks, spawnHeadroom, spawnWidth, spawnWidthOf } from "../../src/core/spawn-width";
+import { SPAWN_WIDTH, sizedSpawnBatch, spawnChunks, spawnHeadroom, spawnWidth, spawnWidthOf } from "../../src/core/spawn-width";
+import type { EmissionParent } from "../../src/core/spawn-emission-gate";
 
 const WIDTH = fc.integer({ min: 1, max: 32 }).map(spawnWidth);
 const ITEMS = fc.array(fc.string(), { maxLength: 80 });
@@ -38,6 +39,25 @@ describe("spawnChunks", () => {
   it("splits the 57-request gate of loom#368 as the operator had to by hand: 20, 20, 17", () => {
     const requests = Array.from({ length: 57 }, (_, index) => `request:${index}`);
     expect(spawnChunks(requests, SPAWN_WIDTH["claude-code"]).map((chunk) => chunk.length)).toEqual([20, 20, 17]);
+  });
+});
+
+describe("sizedSpawnBatch", () => {
+  const PARENTS: readonly EmissionParent[] = [
+    { harness: "claude-code", sessionId: null },
+    { harness: "pi", sessionId: null },
+    { harness: "unannounced" },
+  ];
+
+  it("keeps the batch whole and chunks its own requests' ids at the parent's width", () => {
+    fc.assert(fc.property(fc.uniqueArray(fc.string(), { maxLength: 50 }), fc.constantFrom(...PARENTS), (ids, parent) => {
+      const batch = { kind: "spawn-batch", requests: ids.map((id) => ({ id, task: `task for ${id}` })) };
+      const sized = sizedSpawnBatch(batch, ({ id }) => id, parent);
+      expect(sized).toMatchObject(batch);
+      expect(sized.spawnWidth).toBe(spawnWidthOf(parent));
+      expect(sized.spawnChunks).toEqual(spawnChunks(ids, spawnWidthOf(parent)));
+      expect(Object.isFrozen(sized)).toBe(true);
+    }));
   });
 });
 

@@ -32,16 +32,20 @@ parent's own shell.
 
 ## Decision
 One pure module, `core/spawn-width.ts`, owns the **Spawn Width**: the most subagents one parent harness takes from a
-batch at once. Claude Code's is 20 and Pi's is 8. A process that announces no harness gets 8, the narrowest every
-supported harness accepts, so a batch sized for it fits any parent. The width is a branded positive whole number
-(`SpawnWidth`), built only from source literals.
+batch at once. Claude Code's is 20 and Pi's is 8. A process that announces no harness gets the narrowest announced
+width (8), derived from the announced widths rather than restated, so a batch sized for it fits any parent whichever
+cap changes. The width is a branded positive whole number (`SpawnWidth`), built only from source literals.
 
-- **Façade batches.** `emitRunAction` prints every `spawn-batch` with `spawnWidth` and `spawnChunks`: the request
-  ids, in order, cut into consecutive chunks of at most the width (`spawnChunks`). Every chunk is non-empty, only the
-  last is shorter, and together they are exactly the requests. The parent sends one chunk at a time, waits for every
-  spawn in it to return, then sends the next, and resumes only after the last. Every façade program's batch (Wave
-  Gate, standalone review with its Refutation Panel, security verification) prints through this one function.
-- **Architecture panel.** `helper panel-program architecture` prints its `spawn-batch` the same way
+One pure function, `sizedSpawnBatch(batch, idOf, parent)`, prints every engine-issued batch: the batch unchanged,
+plus `spawnWidth` and `spawnChunks`, the ids of the batch's own requests, in order, cut into consecutive chunks of at
+most the width (`spawnChunks`). Every chunk is non-empty, only the last is shorter, and together they are exactly the
+requests. Because the chunks are taken from the batch it is given, they can never describe another batch. The parent
+sends one chunk at a time, waits for every spawn in it to return, then sends the next, and resumes only after the last.
+
+- **Façade batches.** `emitRunAction` prints every `spawn-batch` through `sizedSpawnBatch`, with the requests'
+  `requestId`s. Every façade program's batch (Wave Gate, standalone review with its Refutation Panel, security
+  verification) goes through this one emitter.
+- **Architecture panel.** `helper panel-program architecture` prints its `spawn-batch` through the same function
   (`printedPanelStep`), with the panel requests' ids.
 - **Implementation dispatch.** `classifyImplementationWindow` takes the width as a required argument, as it takes
   the skeleton problems, so no caller drops it by omission. A `spawn-wave-implementation` recovery offers at most the
@@ -61,4 +65,5 @@ is written into `commands/security-audit.md`: never more hunters running at once
   spawns issued requests the gate admits. Sending one chunk at a time is what keeps every spawn inside the cap.
 - A Wave with more ready Tasks than its headroom takes more than one dispatch round. `brief --task` refuses a Task
   past the headroom as not owed, exactly as it refuses any Task status does not offer.
-- If a harness raises or lowers its cap, `SPAWN_WIDTH` is the one value to change.
+- If a harness raises or lowers its cap, its literal in `core/spawn-width.ts` is the one value to change; the
+  unannounced width follows.

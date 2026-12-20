@@ -33,11 +33,20 @@ export function spawnWidth(width: number): SpawnWidth {
   return width as SpawnWidth;
 }
 
-/** Each parent harness's Spawn Width. An unannounced parent gets the narrowest, which every harness accepts. */
-export const SPAWN_WIDTH: Readonly<Record<EmissionParent["harness"], SpawnWidth>> = Object.freeze({
+/** Each announced harness's cap: Claude Code runs twenty subagents at once, Pi's transport takes eight per call. */
+const ANNOUNCED_SPAWN_WIDTH: Readonly<Record<Exclude<EmissionParent["harness"], "unannounced">, SpawnWidth>> = Object.freeze({
   "claude-code": spawnWidth(20),
   "pi": spawnWidth(8),
-  "unannounced": spawnWidth(8),
+});
+
+/**
+ * Each parent harness's Spawn Width. An unannounced parent gets the narrowest
+ * announced width, derived rather than restated, so it fits every harness
+ * whichever cap changes.
+ */
+export const SPAWN_WIDTH: Readonly<Record<EmissionParent["harness"], SpawnWidth>> = Object.freeze({
+  ...ANNOUNCED_SPAWN_WIDTH,
+  "unannounced": spawnWidth(Math.min(...Object.values(ANNOUNCED_SPAWN_WIDTH))),
 });
 
 /** The Spawn Width of the harness parenting this invocation. */
@@ -52,6 +61,7 @@ export function spawnChunks<T>(items: readonly T[], width: SpawnWidth): readonly
   const chunks: NonEmpty<T>[] = [];
   for (let start = 0; start < items.length; start += width) {
     const chunk = nonEmpty(items.slice(start, start + width));
+    // Never null (start < items.length); parsing it keeps NonEmpty without a cast.
     if (chunk !== null) chunks.push(chunk);
   }
   return Object.freeze(chunks);
@@ -60,10 +70,22 @@ export function spawnChunks<T>(items: readonly T[], width: SpawnWidth): readonly
 /** What a printed spawn batch adds for its parent: the parent's Spawn Width and its request ids in Spawn Chunks. */
 export type SpawnSizing<Id> = Readonly<{ spawnWidth: SpawnWidth; spawnChunks: readonly NonEmpty<Id>[] }>;
 
-/** The sizing a batch of `requestIds` is printed with to `parent`: one shape for every engine-issued batch. */
-export function spawnSizing<Id>(requestIds: readonly Id[], parent: EmissionParent): SpawnSizing<Id> {
+/** A spawn batch as printed to its parent: the batch itself, plus the sizing of its own requests. */
+export type SizedSpawnBatch<Batch, Id> = Batch & SpawnSizing<Id>;
+
+/**
+ * `batch` as printed to `parent`, the one rule every engine-issued batch is
+ * printed by: its requests' ids (`idOf`), in order, cut into Spawn Chunks of
+ * the parent's Spawn Width. The chunks are taken from the batch's own
+ * requests, so they can never describe another batch.
+ */
+export function sizedSpawnBatch<Batch extends Readonly<{ requests: readonly unknown[] }>, Id>(
+  batch: Batch,
+  idOf: (request: Batch["requests"][number]) => Id,
+  parent: EmissionParent,
+): SizedSpawnBatch<Batch, Id> {
   const width = spawnWidthOf(parent);
-  return Object.freeze({ spawnWidth: width, spawnChunks: spawnChunks(requestIds, width) });
+  return Object.freeze({ ...batch, spawnWidth: width, spawnChunks: spawnChunks(batch.requests.map(idOf), width) });
 }
 
 /**

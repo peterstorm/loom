@@ -101,7 +101,7 @@ import { homedir } from "node:os";
 import { emissionParentOf, readPiRouteGateFacts, resolveEmissionEnvironment } from "../../utils/emission-environment";
 import { httpRouteProbe, observeRouteReachability, type RouteProbePort } from "../../utils/route-endpoint";
 import { reportUnverifiedRoutes } from "../../core/route-reachability";
-import { spawnSizing, spawnWidthOf } from "../../core/spawn-width";
+import { sizedSpawnBatch, spawnWidthOf } from "../../core/spawn-width";
 import {
   projectReviewRequestMarkers,
   REVIEW_REQUEST_EXPANDING_HARNESSES,
@@ -1296,7 +1296,7 @@ const publishedUnder = (verdict: EmissionVerdict, failure: string | null): Emiss
  * (`projectReviewRequestMarkers`, loom#258), so the issued text never passes
  * through the orchestrator; the gate and the binding judged the authorities,
  * which the marker does not change. Every printed spawn batch carries its
- * parent's Spawn Width and its ordered Spawn Chunks (`withSpawnChunks`,
+ * parent's Spawn Width and its ordered Spawn Chunks (`sizedSpawnBatch`,
  * ADR-0156), so the parent sends one chunk at a time and never more
  * subagents than its harness takes.
  */
@@ -1325,7 +1325,7 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
  *  that width (ADR-0156). */
 function withSpawnChunks(action: FacadeAction, parent: EmissionParent): FacadeAction {
   return action.kind === "spawn-batch"
-    ? Object.freeze({ ...action, ...spawnSizing(action.requests.map(({ authority }) => authority.requestId), parent) })
+    ? sizedSpawnBatch(action, ({ authority }) => authority.requestId, parent)
     : action;
 }
 
