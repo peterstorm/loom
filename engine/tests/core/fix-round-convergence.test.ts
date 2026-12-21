@@ -4,6 +4,9 @@
  * attributing a later one through a head that records every read, and the Git
  * outputs the attribution reads.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   advisoryLocation, assessConvergence, attributeRound, compareWithHead, convergenceReportOf, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
@@ -147,6 +150,14 @@ describe("the convergence report", () => {
       recommendation: { kind: "continue", reason: "first-round" }, advisoryDefault: "triage-on-merit" };
     expect(forged.summary).not.toBe(made.summary);
   });
+
+  it("has its witness, and the as-reviewed one, cast nowhere in the engine but by the core that mints them", () => {
+    const src = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
+    const casts = readdirSync(src, { recursive: true, encoding: "utf-8" }).filter(file => file.endsWith(".ts"))
+      .flatMap(file => [...readFileSync(join(src, file), "utf-8").matchAll(/\bas\s+(?:unknown\s+as\s+)?(ConvergenceReport|AsReviewedFile)\b/gu)]
+        .map(cast => `${relative(src, join(src, file))}: ${cast[1]}`));
+    expect(casts.sort()).toEqual(["core/fix-round-convergence.ts: AsReviewedFile", "core/fix-round-convergence.ts: ConvergenceReport"]);
+  });
 });
 
 describe("reviewedRoundOf", () => {
@@ -242,6 +253,12 @@ describe("attributeRound", () => {
     expect(attributeRound(reviewedRound([advisoryLocation("src/a.ts", 1), advisoryLocation("src/unrecorded.ts", 1)]), new Set(), head))
       .toEqual({ ok: false, error: { kind: "unrecorded-file", file: "src/unrecorded.ts" } });
     expect(reads).not.toContain("bytes src/unrecorded.ts");
+  });
+
+  it("blames only a file the core read as the review did: a bare review path is no proof", () => {
+    const { head } = recordingHead(files);
+    // @ts-expect-error a review path is not an AsReviewedFile, which only the core mints
+    expect(head.blame(path("src/a.ts"))).toEqual({ ok: true, value: [FEATURE, FIX] });
   });
 
   it("refuses the round with the head's own refusal", () => {

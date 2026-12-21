@@ -332,7 +332,7 @@ function usage(): HookResult {
       "  start   <standalone-review|standalone-disposition|wave-gate|remediation|security-verification> --runs-root <root> --run <run-directory> < program.json",
       "          (wave-gate: carries each unchanged Task's accepted review from the abandoned or reopened run it succeeds;",
       "          --fresh-review carries nothing and reviews every Task in full;",
-      "          standalone-disposition: [--repo <repository>] names where a later Fix Round's rounds are read, by default the working directory)",
+      "          standalone-disposition: [--repo <repository>] names the repository the chain's Fix Rounds are read and blamed in, by default the working directory)",
       "  restart --runs-root <root> --run <exhausted-wave-run> --new-run <fresh-run-directory>",
       "  recover-orphan --runs-root <root> --run-id <missing-run-id> --wave <N> --digest <sha256> --new-run <fresh-run-directory>",
       "  resume  --runs-root <root> --run <run-directory>",

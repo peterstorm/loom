@@ -46,13 +46,17 @@ Rounds 2 and 3 of `/review-and-fix` on PR #414 deferred twenty advisories agains
   the repository, as before. `--repo` with no value is refused.
 - **Attribution reads the head through a port.** `attributeRound(round, writtenSincePrevious, head)` takes a
   `HeadReader` (a file's bytes at the head, and who last wrote each of its lines). The core decides which files to
-  read, reads each once, and blames one only when its head bytes are the ones the review read. filesToBlame,
+  read, reads each once, and blames one only when its head bytes are the ones the review read. `blame` takes an
+  `AsReviewedFile`, which only the core mints once the comparison answers `as-reviewed`, so the port's own type
+  carries that rule. The shell's Git reads answer in the core's result type, and the shell turns a refusal into its
+  own message once. filesToBlame,
   recordedFilesToBlame, RoundAncestry and the unblamed-file refusal are gone. Reading a recorded round
   (`reviewedRoundOf`: the head must be a commit name, every scope path canonical) is pure as well, so its refusals
   are tested without forging an authenticated Run.
 - **Only the constructor makes a report.** `ConvergenceReport` carries a nominal witness that only
   `convergenceReportOf` mints. Every report, built in code or read back through `fixRoundConvergenceReportSchema`,
-  is that rebuild of its rounds' facts. The verdict's recommendation shapes derive from one `Continue<reason>` and
+  is that rebuild of its rounds' facts. A test pins that no other module of the engine casts to either witness. The
+  verdict's recommendation shapes derive from one `Continue<reason>` and
   one `StopAtNoiseFloor` type, so the pairing of a recommendation with its advisory default is written once.
 
 ## Consequences

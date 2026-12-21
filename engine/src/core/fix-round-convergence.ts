@@ -194,14 +194,20 @@ export type AdvisoryAttribution =
   | Readonly<{ kind: "earlier"; commit: GitSha }>
   | Readonly<{ kind: "untraceable"; cause: UntraceableCause }>;
 
+declare const AS_REVIEWED: unique symbol;
+
 /**
- * A later round's reviewed head, as the shell reads it from Git. `blame` is
- * asked only for a file whose head bytes are the ones the review read.
+ * A file whose bytes at the head are the ones the review read. Only
+ * `blameAtHead` makes one, once `compareWithHead` answers `as-reviewed`, so
+ * nothing can blame a file the review did not read as committed.
  */
+export type AsReviewedFile = ReviewPath & Readonly<{ [AS_REVIEWED]: true }>;
+
+/** A later round's reviewed head, as the shell reads it from Git. */
 export type HeadReader<E> = Readonly<{
   bytes: (file: ReviewPath) => DomainResult<HeadBytes, E>;
   /** The commit that last wrote each line, line 1 first. */
-  blame: (file: ReviewPath) => DomainResult<readonly GitSha[], E>;
+  blame: (file: AsReviewedFile) => DomainResult<readonly GitSha[], E>;
 }>;
 
 /** An advisory names a file the review recorded no bytes for. Admission keeps Findings in scope, so this is a broken review, never an edit. */
@@ -218,7 +224,7 @@ function blameAtHead<E>(file: ReviewPath, reviewed: ReviewedBytes, head: HeadRea
   if (!bytes.ok) return failure(bytes.error);
   const comparison = compareWithHead(reviewed, bytes.value);
   if (comparison !== "as-reviewed") return success(Object.freeze({ kind: comparison }));
-  const lines = head.blame(file);
+  const lines = head.blame(file as AsReviewedFile);
   return lines.ok ? success(Object.freeze({ kind: "present", lines: lines.value })) : failure(lines.error);
 }
 
@@ -230,6 +236,18 @@ function attributionAt(blame: FileBlame, line: number, writtenSincePrevious: Rea
   const commit = blame.lines[line - 1];
   if (commit === undefined) return untraceable("past-end-of-file");
   return Object.freeze({ kind: writtenSincePrevious.has(commit) ? "self-inflicted" : "earlier", commit });
+}
+
+/** `file` at the head, read the first time an advisory names it and kept in `blames` for the rest. */
+function fileBlame<E>(file: ReviewPath, round: ReviewedRound, blames: Map<ReviewPath, FileBlame>, head: HeadReader<E>,
+): DomainResult<FileBlame, E | UnrecordedFile> {
+  const known = blames.get(file);
+  if (known !== undefined) return success(known);
+  const reviewed = round.reviewed.get(file);
+  if (reviewed === undefined) return failure({ kind: "unrecorded-file", file });
+  const read = blameAtHead(file, reviewed, head);
+  if (read.ok) blames.set(file, read.value);
+  return read;
 }
 
 /**
@@ -248,16 +266,9 @@ export function attributeRound<E>(round: ReviewedRound, writtenSincePrevious: Re
       attributions.push(untraceable("no-location"));
       continue;
     }
-    let blame = blames.get(file);
-    if (blame === undefined) {
-      const reviewed = round.reviewed.get(file);
-      if (reviewed === undefined) return failure({ kind: "unrecorded-file", file });
-      const read = blameAtHead(file, reviewed, head);
-      if (!read.ok) return failure(read.error);
-      blame = read.value;
-      blames.set(file, blame);
-    }
-    attributions.push(attributionAt(blame, line, writtenSincePrevious));
+    const blame = fileBlame(file, round, blames, head);
+    if (!blame.ok) return failure(blame.error);
+    attributions.push(attributionAt(blame.value, line, writtenSincePrevious));
   }
   return success(Object.freeze({ ...reviewOf(round.review), advisories: Object.freeze(attributions) }));
 }
@@ -345,9 +356,8 @@ function trendOf(previous: number, current: number): AdvisoryTrend {
 /** Strictly more than half of the traceable advisories (loom#412's starting threshold). */
 const mostlySelfInflicted = (share: SelfInflictedShare): boolean => 2 * share.selfInflicted > share.traceable;
 
-/** A round whose share was taken over fewer advisories than went untraced. */
-const mostlyUnmeasured = ({ selfInflictedShare: share, attribution }: LaterRoundReport): boolean =>
-  share !== null && attribution.untraceable > share.traceable;
+/** A share taken over fewer advisories than went untraced. */
+const mostlyUnmeasured = (share: SelfInflictedShare, untraceable: number): boolean => untraceable > share.traceable;
 
 /** A later round as a report counts it: its review and its attribution counts. */
 export type CountedRound = RoundReview & Readonly<{ attribution: AttributionCounts }>;
@@ -382,9 +392,9 @@ function laterReports(first: FirstRoundReport, counted: readonly CountedRound[])
   return reports;
 }
 
-function deferringReason(latest: LaterRoundReport): DeferringReason {
-  if (latest.selfInflictedShare === null) return "falling-untraced";
-  return mostlyUnmeasured(latest) ? "converging-mostly-unmeasured" : "converging";
+function deferringReason({ selfInflictedShare: share, attribution }: LaterRoundReport): DeferringReason {
+  if (share === null) return "falling-untraced";
+  return mostlyUnmeasured(share, attribution.untraceable) ? "converging-mostly-unmeasured" : "converging";
 }
 
 function judge(latest: FixRoundReport): ConvergenceVerdict {
@@ -422,7 +432,7 @@ function describeShare(report: LaterRoundReport): string {
   if (share === null) return "none traceable";
   const measured = `${share.selfInflicted} of ${share.traceable} traceable self-inflicted (${share.percent}%)`;
   if (untraceable === 0) return measured;
-  return `${measured}, ${untraceable} untraceable${mostlyUnmeasured(report) ? ": mostly unmeasured" : ""}`;
+  return `${measured}, ${untraceable} untraceable${mostlyUnmeasured(share, untraceable) ? ": mostly unmeasured" : ""}`;
 }
 
 /** One line per round, oldest first; a later round's trend names the count of the round before it. */

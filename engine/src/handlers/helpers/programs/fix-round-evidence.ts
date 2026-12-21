@@ -18,7 +18,7 @@ import { canonicalStructuralEquals, type NonEmpty } from "../../../core/orchestr
 import { mapNonEmpty } from "../../../core/orchestration-contract/identity";
 import {
   FIX_ROUND_LIMIT, assessConvergence, attributeRound, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
-  type ConvergenceReport, type HeadBytes, type HeadReader, type LaterFixRound, type ReviewedRound, type RoundReview, type UnreadableRound,
+  type AsReviewedFile, type ConvergenceReport, type HeadBytes, type HeadReader, type LaterFixRound, type ReviewedRound, type RoundReview, type UnreadableRound,
 } from "../../../core/fix-round-convergence";
 import type { GitSha } from "../../../core/git-sha";
 import { failure, success, type DomainResult } from "../../../core/orchestration-contract/identity";
@@ -109,42 +109,45 @@ function firstParentCommitsBetween(port: RoundGit, previous: GitSha, head: GitSh
 }
 
 /**
+ * A refusal Git's answer gave, already in the operator's words. The head
+ * reader answers in the core's result type, so `laterRound` turns it into the
+ * shell's refusal once.
+ */
+type GitRefusal = Readonly<{ kind: "git-refusal"; message: string }>;
+
+const gitRefused = <T>(message: string): DomainResult<T, GitRefusal> => failure({ kind: "git-refusal", message });
+
+/**
  * `file` in the head commit: the sha256 of its blob's bytes, or absent when
  * the head holds nothing there. A review refuses a scope path its head holds
  * as a directory or submodule, so finding one here refuses the report.
  */
-function headBytes(port: RoundGit, head: GitSha, file: ReviewPath): ProgramParse<HeadBytes> {
+function headBytes(port: RoundGit, head: GitSha, file: ReviewPath): DomainResult<HeadBytes, GitRefusal> {
   const entry = port.git(["ls-tree", "-z", "--full-tree", head, "--", file], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
-  if (!gitExitedWith(entry, [0])) return refused(`git ls-tree ${head} -- ${file} ${describeGitOutcome(entry)}`);
+  if (!gitExitedWith(entry, [0])) return gitRefused(`git ls-tree ${head} -- ${file} ${describeGitOutcome(entry)}`);
   const listed = gitStdoutText(entry);
-  if (listed === "") return { ok: true, value: Object.freeze({ kind: "absent" }) };
+  if (listed === "") return success(Object.freeze({ kind: "absent" }));
   // `<mode> SP <type> SP <object> TAB <path> NUL`
   const [, type, object] = /^[0-7]{6} ([a-z]+) ([0-9a-f]+)\t/u.exec(listed) ?? [];
-  if (type === undefined || object === undefined) return refused(`git ls-tree ${head} -- ${file} printed an unexpected entry: ${listed.slice(0, 80)}`);
-  if (type !== "blob") return refused(`${head} holds a ${type}, not a file, at ${file}, which its review read as a file`);
+  if (type === undefined || object === undefined) return gitRefused(`git ls-tree ${head} -- ${file} printed an unexpected entry: ${listed.slice(0, 80)}`);
+  if (type !== "blob") return gitRefused(`${head} holds a ${type}, not a file, at ${file}, which its review read as a file`);
   const blob = port.git(["cat-file", "blob", object], { cwd: port.root, maxBuffer: BLOB_OUTPUT_LIMIT });
-  if (!gitExitedWith(blob, [0])) return refused(`git cat-file blob ${object} (${file}) ${describeGitOutcome(blob)}`);
-  return { ok: true, value: Object.freeze({ kind: "blob", sha256: createHash("sha256").update(blob.stdout).digest("hex") }) };
+  if (!gitExitedWith(blob, [0])) return gitRefused(`git cat-file blob ${object} (${file}) ${describeGitOutcome(blob)}`);
+  return success(Object.freeze({ kind: "blob", sha256: createHash("sha256").update(blob.stdout).digest("hex") }));
 }
 
 /** Who last wrote each line of `file` in the head commit, line 1 first. */
-function blameLines(port: RoundGit, head: GitSha, file: ReviewPath): ProgramParse<readonly GitSha[]> {
+function blameLines(port: RoundGit, head: GitSha, file: AsReviewedFile): DomainResult<readonly GitSha[], GitRefusal> {
   const blamed = port.git(["blame", "--porcelain", head, "--", file], { cwd: port.root, maxBuffer: BLAME_OUTPUT_LIMIT });
-  if (!gitExitedWith(blamed, [0])) return refused(`git blame ${head} -- ${file} ${describeGitOutcome(blamed)}`);
+  if (!gitExitedWith(blamed, [0])) return gitRefused(`git blame ${head} -- ${file} ${describeGitOutcome(blamed)}`);
   const lines = parseBlamePorcelain(gitStdoutText(blamed));
-  return lines.ok ? { ok: true, value: lines.value } : refused(`${file}: ${lines.error.detail}`);
+  return lines.ok ? success(lines.value) : gitRefused(`${file}: ${lines.error.detail}`);
 }
-
-/** A refusal Git's answer gave, already in the operator's words. */
-type GitRefusal = Readonly<{ kind: "git-refusal"; message: string }>;
-
-const answered = <T>(parsed: ProgramParse<T>): DomainResult<T, GitRefusal> =>
-  parsed.ok ? success(parsed.value) : failure({ kind: "git-refusal", message: parsed.message });
 
 /** The core's view of `head`: each answer read from Git in the rounds' repository. */
 const headReader = (port: RoundGit, head: GitSha): HeadReader<GitRefusal> => Object.freeze({
-  bytes: (file: ReviewPath) => answered(headBytes(port, head, file)),
-  blame: (file: ReviewPath) => answered(blameLines(port, head, file)),
+  bytes: file => headBytes(port, head, file),
+  blame: file => blameLines(port, head, file),
 });
 
 function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRound): ProgramParse<LaterFixRound> {

@@ -235,6 +235,18 @@ describe.sequential("Fix Round convergence over real reviews and real Git", { ti
     expect(await inspect("--repo")).toEqual({ kind: "error", message: "--repo requires the repository the Fix Rounds reviewed" });
   });
 
+  it("the CLI reads the rounds in the working directory when --repo is absent", async () => {
+    const { root } = await twoRounds();
+    const handler = orchestrationHandler(() => { throw new Error("inspection emits nothing"); });
+    const printed: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => { printed.push(String(chunk)); return true; });
+    const allowed = await inDirectory(root, () =>
+      handler("", ["inspect", "--convergence", "--runs-root", join(root, "runs"), "--round", "review-1", "--round", "review-2"]));
+    expect(allowed).toEqual({ kind: "allow" });
+    const report: unknown = JSON.parse(printed.join(""));
+    expect(report).toEqual(JSON.parse(JSON.stringify(value(await convergence(root, ["review-1", "review-2"])))));
+  });
+
   it("the CLI takes --runs-root and ordered --round flags and combines with no other inspection", async () => {
     const handler = orchestrationHandler(() => { throw new Error("inspection emits nothing"); });
     expect(await handler("", ["inspect", "--convergence", "--runs-root", "runs"])).toEqual({ kind: "error",
