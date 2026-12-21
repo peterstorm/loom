@@ -49,18 +49,21 @@ import {
   type TaskProof,
 } from "../../src/core/proof-obligations";
 import { refactorTargetScope } from "../../src/core/refactor-reopening";
-import { endedScopeNote, reopenScopeStanding } from "../../src/core/reopen-scope-standing";
+import { endedScopeHint, reopenScopeStanding } from "../../src/core/reopen-scope-standing";
 import type { TestFileResult } from "../../src/core/red-then-green-types";
 import { declaredAsGone } from "../../src/core/declared-deletions";
 import { classifyRefactorScope, parseReopenScope, reopeningNeedsOf, reopenScopeDispatchAppendix } from "../../src/core/reopen-scope";
 import {
+  endedScopeNote,
   parseReopeningRescopeArgs,
+  reopeningRescopeCommand,
   rescopePendingReopening,
   type ReopeningRescope,
   type ReopeningRescopeRefusal,
   type ReopeningRescopeRequest,
 } from "../../src/core/reopening-rescope";
 import { retroFacts } from "../../src/core/retro-facts";
+import { parseTaskId } from "../../src/core/task-id";
 import { renderWaveDigest } from "../../src/core/retro-status";
 import { parseReportSummary } from "../../src/core/structured-test-report";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
@@ -869,6 +872,18 @@ describe("rescopePendingReopening after a scoped reopening's scope ended by esca
     expectLoads(second.graph);
   });
 
+  it("answers a repeat only of the re-scope that set the scope in force, not of an earlier one whose scope ended", () => {
+    const first = rescoped(remediatedRefactorReopening());
+    if (first.kind !== "rescoped") throw new Error("expected a re-scope");
+    const again = escalatedFrom(first.graph);
+    const secondRequest = rescopeRequest({ reason: "the Finding still needs only a refactor" });
+    const second = rescoped(remediated(again.state, again.receiptId), secondRequest);
+    if (second.kind !== "rescoped") throw new Error("expected a second re-scope");
+    expect(rescoped(second.graph, secondRequest)).toEqual({ kind: "already-rescoped", audit: second.audit });
+    // The first re-scope's reason and needs match an audit too, but its scope ended: the one in force is another.
+    expect(rescopeRefusal(second.graph, rescopeRequest())).toMatchObject({ kind: "already-scoped" });
+  });
+
   it("refuses a scope that ended with no escalation to account for it, changing nothing", () => {
     const committedState = committed(graph());
     const { reopen_scope: _dropped, ...unscoped } = byId(committedState, "T1");
@@ -885,24 +900,22 @@ describe("rescopePendingReopening after a scoped reopening's scope ended by esca
 
   it("tells the operator, at status and at remediate, that the fresh attempt is a full re-implementation and how to restore the scope", () => {
     const { state } = escalatedFrom(committed(graph()));
-    const note = endedScopeNote(reopenScopeStanding(state, byId(state, "T1")), byId(state, "T1"));
-    expect(note).toBe(
+    const hint = endedScopeHint(reopenScopeStanding(state, byId(state, "T1")), byId(state, "T1"));
+    expect(hint).toEqual({ kind: "restorable", taskId: "T1", wave: 1, reopening: 0, needs: "refactor" });
+    if (hint === null) throw new Error("expected a hint");
+    expect(endedScopeNote(hint)).toBe(
       "T1's reopening 0 scoped it to --needs refactor, and its escalation ended that scope, so the attempt remediate dispatches " +
         "is a full re-implementation that owes the I6 red-then-green order. If the Finding still needs only a refactor, restore " +
-        "the scope after remediating and before dispatching: helper orchestration rescope-reopening --wave 1 --task T1 " +
-        "--needs refactor --reason '<why the Finding needs a refactor>'",
+        "the scope after remediating and before dispatching: " +
+        reopeningRescopeCommand({ wave: 1, taskId: "T1", needs: "refactor", reason: "<why the Finding needs a refactor>" }),
     );
-    expect(endedScopeNote(reopenScopeStanding(committed(graph()), byId(committed(graph()), "T1")), byId(state, "T1"))).toBeNull();
-    expect(endedScopeNote({ kind: "ended-by-escalation", reopening: 2, needs: "comments" }, { id: "T4", wave: 3 }))
-      .toContain("rescope-reopening --wave 3 --task T4 --needs comments --runs-root <wave-gate-runs-dir> --reason");
-    expect(endedScopeNote({ kind: "ended-by-escalation", reopening: 2, needs: "tests" }, { id: "T4", wave: 3 }))
-      .toContain("rescope-reopening does not restore a tests-only scope: let the full re-implementation settle, then reopen it with --needs tests");
+    expect(endedScopeHint(reopenScopeStanding(committed(graph()), byId(committed(graph()), "T1")), byId(state, "T1"))).toBeNull();
   });
 });
 
 describe("helper orchestration remediate on an escalated refactor reopening (ADR-0158)", () => {
-  it("retires the escalation and prints that the fresh attempt is a full re-implementation, naming the re-scope that restores it", async () => {
-    const { state, receiptId } = escalatedFrom(committed(graph()));
+  /** Run `remediate` on `state`'s terminal escalation `receiptId` of T1 from its State File; what it printed, and the graph after. */
+  async function remediatedThroughHelper(state: TaskGraph, receiptId: string): Promise<Readonly<{ output: string; after: TaskGraph }>> {
     const root = canonicalTempDir("loom-remediate-scope-note-");
     const statePath = join(root, ".claude", "state", "active_task_graph.json");
     mkdirSync(join(root, ".claude", "state"), { recursive: true });
@@ -913,20 +926,37 @@ describe("helper orchestration remediate on an escalated refactor reopening (ADR
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => { written.push(String(chunk)); return true; });
     try {
       expect(await remediateOperation(["--task", "T1", "--receipt", receiptId, "--reason", "the gate is fixed"])).toEqual({ kind: "allow" });
+      return { output: written.join(""), after: value(parseTaskGraph(JSON.parse(readFileSync(statePath, "utf8")))) };
     } finally {
       stdout.mockRestore();
       if (previous === undefined) delete process.env.LOOM_STATE_PATH;
       else process.env.LOOM_STATE_PATH = previous;
-    }
-    try {
-      const output = written.join("");
-      expect(output).toContain("is a full re-implementation that owes the I6 red-then-green order");
-      expect(output).toContain("helper orchestration rescope-reopening --wave 1 --task T1 --needs refactor --reason");
-      const after = value(parseTaskGraph(JSON.parse(readFileSync(statePath, "utf8"))));
-      expect(rescoped(after).kind).toBe("rescoped");
-    } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }
+
+  it("retires the escalation and prints that the fresh attempt is a full re-implementation, naming the re-scope that restores it", async () => {
+    const { state, receiptId } = escalatedFrom(committed(graph()));
+    const { output, after } = await remediatedThroughHelper(state, receiptId);
+    expect(output).toContain("is a full re-implementation that owes the I6 red-then-green order");
+    expect(output).toContain(reopeningRescopeCommand({ wave: 1, taskId: "T1", needs: "refactor", reason: "<why the Finding needs a refactor>" }));
+    expect(rescoped(after).kind).toBe("rescoped");
+  });
+
+  it("says to reopen instead when the escalation accounts for fewer ended scopes than the reopening granted", async () => {
+    // A second grant of reopening 0 that one escalation pays for in the State File, but which no escalation ended since.
+    const { state, receiptId } = escalatedFrom(committed(graph()));
+    const regranted: TaskGraph = {
+      ...state,
+      reopening_rescope_history: [{
+        schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: value(parseTaskId("T1")), reopening: 0, needs: "refactor", reason: REASON,
+      }],
+    };
+    expectLoads(regranted);
+    const { output } = await remediatedThroughHelper(regranted, receiptId);
+    expect(output).toContain("T1's reopening 0 scoped it to --needs refactor 2 time(s), and it carries no scope now");
+    expect(output).toContain("Let it settle, then reopen it with --needs refactor instead (helper orchestration reopen-task)");
+    expect(output).not.toContain("rescope-reopening --wave");
   });
 });
 
@@ -944,6 +974,28 @@ describe("the State File bounds re-scopes by the escalations that ended a scope 
     const raw = JSON.parse(JSON.stringify(outcome.graph)) as Record<string, unknown> & { reopening_rescope_history: unknown[] };
     expect(parseTaskGraph({ ...raw, reopening_rescope_history: [...raw.reopening_rescope_history, outcome.audit] }))
       .toMatchObject({ ok: false, error: expect.stringContaining("could not have ended") });
+  });
+
+  it("refuses a re-scope paid for by an escalation of an earlier reopening's lineage, though the escalations outnumber the re-grants", () => {
+    // Reopening 0's lineage escalated twice and was re-scoped once, then implemented; reopening 1 followed.
+    const once = escalatedFrom(committed(graph()));
+    const twice = escalatedFrom(remediated(once.state, once.receiptId));
+    const restored = rescoped(remediated(twice.state, twice.receiptId));
+    if (restored.kind !== "rescoped") throw new Error("expected a re-scope");
+    const done = attempted(restored.graph, 1, REOPENED, REFACTORED, SHOWN);
+    expect(done.transition.kind).toBe("implemented");
+    const reopenedAgain = committed(done.state);
+    expectLoads(reopenedAgain);
+    const history = byId(reopenedAgain, "T1").implementation_attempt_history ?? [];
+    expect(history.filter(({ transition }) => transition === "escalation-required")).toHaveLength(2);
+
+    // A forged re-scope of reopening 1, whose own lineage has not escalated: two re-grants against two escalations in all.
+    const raw = JSON.parse(JSON.stringify(reopenedAgain)) as Record<string, unknown> & { reopening_rescope_history: unknown[] };
+    const forged = { ...restored.audit, reopening: 1 };
+    expect(parseTaskGraph({ ...raw, reopening_rescope_history: [...raw.reopening_rescope_history, forged] })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("re-scopes T1's reopening 1 while the scope reopening 1 already granted could not have ended"),
+    });
   });
 });
 

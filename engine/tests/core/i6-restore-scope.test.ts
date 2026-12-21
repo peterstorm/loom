@@ -9,13 +9,27 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { DECLARED_ARTIFACT_BASELINE, type ArtifactSnapshot } from "../../src/core/artifact-baseline";
+import type { ArtifactSnapshot } from "../../src/core/artifact-baseline";
 import { proofBaselineOf, type BaselineRead } from "../../src/core/attempt-bytes";
-import { ownFileRepair, restorePlan, type RestorePlan, type RestoreSource } from "../../src/core/i6-restore-scope";
-import { baselineRestoreCommand, redThenGreenRemedy } from "../../src/core/implementation-brief";
+import {
+  baselineRestoreCommand,
+  ownFileRepair,
+  RESTORE_SOURCE_NOT_NEEDED,
+  restorePlan,
+  type RestorePlan,
+  type RestoreSource,
+} from "../../src/core/i6-restore-scope";
+import { redThenGreenRemedy } from "../../src/core/implementation-brief";
 import type { Task } from "../../src/types";
-import { value } from "../fixtures/parse-result";
-import { deleteOnly, restoreFrom, restoreSourceAt, UNREAD_RESTORE_SOURCE } from "../fixtures/restore-source";
+import {
+  baselineEntries,
+  baselineOf,
+  deleteOnly,
+  restoreFrom,
+  restoreSourceAt,
+  UNREAD_RESTORE_SOURCE,
+  type SnapshotsByPath,
+} from "../fixtures/restore-source";
 
 const ROOT = "/repo";
 const START = "a".repeat(40);
@@ -24,13 +38,10 @@ const bytes = (digit: string): ArtifactSnapshot => ({ kind: "sha256", digest: di
 const link = (digit: string): ArtifactSnapshot => ({ kind: "symlink", digest: digit.repeat(64) });
 
 /** A Task whose proof baseline records `baseline` (path → snapshot), started at `START`. */
-const task = (id: string, file_list: readonly string[], baseline: Readonly<Record<string, ArtifactSnapshot>> = {}): Task => ({
-  id, file_list, start_sha: START,
-  artifact_baseline: Object.entries(baseline).map(([artifact, snapshot]) => ({ artifact, snapshot })),
-}) as unknown as Task;
+const task = (id: string, file_list: readonly string[], baseline: SnapshotsByPath = {}): Task =>
+  ({ id, file_list, start_sha: START, artifact_baseline: baselineEntries(baseline) }) as unknown as Task;
 
-const recorded = (baseline: Readonly<Record<string, ArtifactSnapshot>>): BaselineRead =>
-  ({ kind: "recorded", baseline: value(DECLARED_ARTIFACT_BASELINE.parse(Object.entries(baseline).map(([artifact, snapshot]) => ({ artifact, snapshot })))) });
+const recorded = (baseline: SnapshotsByPath): BaselineRead => ({ kind: "recorded", baseline: baselineOf(baseline) });
 
 const planOf = (owner: Task, roster: readonly Task[], source: RestoreSource, files = owner.file_list ?? []): RestorePlan =>
   restorePlan({ taskId: owner.id, startSha: owner.start_sha, implementationFiles: files, roster, proofBaseline: proofBaselineOf(owner), source });
@@ -68,8 +79,11 @@ describe("ownFileRepair: one file only this Task lists", () => {
     expect(ownFileRepair({ kind: "malformed", reason: "bad" }, source, "a.ts")).toEqual({ kind: "keep", reason: { kind: "proof-malformed", reason: "bad" } });
     expect(ownFileRepair(recorded({ "a.ts": bytes("1") }), UNREAD_RESTORE_SOURCE, "a.ts"))
       .toEqual({ kind: "keep", reason: { kind: "source-unread", reason: "the fixture reads no commit" } });
+  });
+
+  it("leaves alone a file the commit's snapshot has no entry for, saying so apart from an unread commit", () => {
     expect(ownFileRepair(recorded({ "z.ts": bytes("1") }), source, "z.ts"))
-      .toMatchObject({ kind: "keep", reason: { kind: "source-unread" } });
+      .toEqual({ kind: "keep", reason: { kind: "source-unrecorded", revision: START } });
   });
 
   it("matches a file-list spelling to the baseline's canonical path", () => {
@@ -97,6 +111,22 @@ describe("restorePlan", () => {
       fromCommit: null,
       kept: [{ path: "a.ts", reason: { kind: "source-unread", reason: `the shell read ${"b".repeat(40)}, not the Task's start commit ${START}` } }],
     });
+  });
+
+  it("reads no commit for a brief that owes no repair, so it restores nothing from one", () => {
+    const owner = task("T1", ["a.ts", "new.ts"], { "a.ts": bytes("1"), "new.ts": MISSING });
+    expect(planOf(owner, [owner], RESTORE_SOURCE_NOT_NEEDED)).toEqual({
+      fromCommit: null,
+      deleted: ["new.ts"],
+      kept: [{ path: "a.ts", reason: { kind: "source-unread", reason: "the brief was rendered as owing no I6 repair, so no commit was read" } }],
+      shared: [],
+    });
+  });
+
+  it("is built only by restorePlan: a hand-built plan is not one", () => {
+    // @ts-expect-error -- the brand is minted only by restorePlan, which partitions the Task's files once.
+    const handBuilt: RestorePlan = { fromCommit: null, deleted: ["a.ts"], kept: [{ path: "a.ts", reason: { kind: "proof-unrecorded" } }], shared: [] };
+    expect(handBuilt.deleted).toEqual(["a.ts"]);
   });
 
   it("takes the read revision as the stand-in for a Task with no start commit", () => {
@@ -158,8 +188,7 @@ describe("restorePlan", () => {
         const proof = input.baseline[path];
         if (proof === undefined) continue;
         expect(proof.kind).not.toBe("missing");
-        const there = atStart?.[path];
-        expect(there !== undefined && there.kind === proof.kind && JSON.stringify(there) === JSON.stringify(proof)).toBe(false);
+        expect(JSON.stringify(atStart?.[path])).not.toBe(JSON.stringify(proof));
       }
     }));
   });
@@ -244,5 +273,11 @@ describe("the I6 repair of a retry", () => {
     const text = remedy([task("T12", ["a.test.ts", "a.ts"])], ["a.ts"], AT_START);
     expect(text).not.toContain("git restore");
     expect(text).toContain("`a.ts` (no proof baseline records it)");
+  });
+
+  it("names a file the commit's snapshot has no entry for apart from one whose commit could not be read", () => {
+    const roster = [task("T12", ["a.test.ts", "z.ts", "y.ts"], { "z.ts": bytes("1"), "y.ts": bytes("1") })];
+    expect(remedy(roster, ["z.ts"], AT_START)).toContain(`\`z.ts\` (the snapshot read from \`${START}\` has no entry for it)`);
+    expect(remedy(roster, ["y.ts"], UNREAD_RESTORE_SOURCE)).toContain("`y.ts` (the start commit could not be read (the fixture reads no commit))");
   });
 });

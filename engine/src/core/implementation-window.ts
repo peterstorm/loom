@@ -24,9 +24,11 @@
  * registration would refuse that spawn with the same problems. A spawn
  * offers at most the headroom the Wave's active Tasks leave under the
  * parent harness's Spawn Width (ADR-0156); the Tasks past it wait for one
- * of them to settle. The status projection (`loom-status.ts`) only renders
- * the outcome. Pure: the shell supplies the reservation-liveness observation
- * and the Spawn Width.
+ * of them to settle. An escalated Task carries what its escalation did to a
+ * scope its reopening granted (`endedScopeHint`, ADR-0158), decided here
+ * where the Task is in hand. The status projection (`loom-status.ts`) only
+ * renders the outcome. Pure: the shell supplies the reservation-liveness
+ * observation and the Spawn Width.
  */
 import type { StatusReason, TaskGraph, WaveImplementationDispatch, WaveImplementationRecovery } from "../types";
 import { dispatchHoldOf, escalatedBlockers, stuckDispatchHoldMessage, type DispatchHold } from "./dispatch-holds";
@@ -44,6 +46,7 @@ import { spawnHeadroom, type SpawnWidth } from "./spawn-width";
 import { deriveWaveStartReadiness } from "./wave-gate-checks";
 import { describeEnvironmentFixes, type ReceiptFault } from "./attempt-fault";
 import { describeEscalationCause, type ImplementationEscalationCause } from "./implementation-retry";
+import { endedScopeHint, reopenScopeStanding, type EndedScopeHint } from "./reopen-scope-standing";
 import { statusReason } from "./wave-status-facts";
 
 /** `: T1 is held because ...; T2 ...`, for each awaited Task whose reservation was judged. */
@@ -64,6 +67,14 @@ export type EscalatedImplementation = Readonly<{
   /** The fault its terminal receipt records (ADR-0130): what the remedy names the fix for. */
   fault: ReceiptFault;
 }>;
+
+/**
+ * An escalated Task of the implementation window, with what remediating it
+ * does to a scope its reopening granted: the escalation ended that scope, so
+ * the remediated attempt is a full re-implementation (`endedScopeHint`);
+ * null when the Task carries no ended scope.
+ */
+export type StandingEscalation = EscalatedImplementation & Readonly<{ endedScope: EndedScopeHint | null }>;
 
 /** The `--reason` operand the operator replaces, already a single shell word. */
 const REMEDIATE_REASON_PLACEHOLDER = "'<why a fresh attempt is now sanctioned>'";
@@ -127,7 +138,7 @@ export type ImplementationWindow =
       pendingTaskIds: readonly string[];
       /** Outstanding Tasks still holding unreclaimable implementation authority. */
       activeTaskIds: readonly string[];
-      escalated: readonly EscalatedImplementation[];
+      escalated: readonly StandingEscalation[];
     }>;
 
 const notInWindow: ImplementationWindow = Object.freeze({ kind: "not-in-window" });
@@ -255,7 +266,7 @@ export function classifyImplementationWindow(
   const isWithheld = (taskId: string): boolean => withheld.some((entry) => entry.taskId === taskId);
   // A held Task's escalation is deferred while what it waits for is owed
   // (a fix it depends on answers it); once that settles the escalation returns.
-  const escalated = derivations.flatMap(({ task, derivation }): readonly EscalatedImplementation[] =>
+  const escalated = derivations.flatMap(({ task, derivation }): readonly StandingEscalation[] =>
     derivation.kind === "escalated" && !isWithheld(task.id)
       ? [canonicalRecord({
           taskId: task.id,
@@ -263,6 +274,7 @@ export function classifyImplementationWindow(
           receiptId: derivation.receiptId,
           failureKinds: derivation.failureKinds,
           fault: derivation.fault,
+          endedScope: endedScopeHint(reopenScopeStanding(graph, task), task),
         })]
       : []);
   const invalidAttestation = derivations.flatMap(({ task, derivation }) =>

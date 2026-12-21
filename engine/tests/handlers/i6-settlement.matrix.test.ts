@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { proofBaselineOf } from "../../src/core/attempt-bytes";
-import { restorePlan } from "../../src/core/i6-restore-scope";
+import { baselineRestoreCommand, RESTORE_SOURCE_NOT_NEEDED, restorePlan, type RestoreSteps } from "../../src/core/i6-restore-scope";
 import {
   environmentBlockDetail,
   parseNewTestEvidence,
@@ -33,12 +33,11 @@ import {
   type ImplementationAttemptAuthority,
 } from "../../src/core/implementation-completion";
 import {
-  baselineRestoreCommand,
   redThenGreenRemedy,
   renderImplementationBrief,
+  restoreSourceFor,
   RULE_DOCUMENTS,
   type ImplementationBriefInput,
-  type RestoreSteps,
   type RuleDocument,
 } from "../../src/core/implementation-brief";
 import { authorizeImplementationSpawn } from "../../src/core/implementation-retry";
@@ -941,6 +940,23 @@ describe("the implementation brief states I6 up front and names the repair on re
       expect(readRestoreSource(repository, { file_list: [...FILES] })).toMatchObject({ kind: "read", revision: head });
       expect(readRestoreSource(repository, { start_sha: "e".repeat(40), file_list: [...FILES] })).toMatchObject({ kind: "unread" });
     }));
+
+    it("the shell reads a repository with no commit, for a Task with no start commit, as unread: HEAD names no commit", () => inRepository((repository) => {
+      execFileSync("git", ["init", "-q"], { cwd: repository });
+      writeFileSync(join(repository, "ledger.ts"), "uncommitted\n");
+      expect(readRestoreSource(repository, { file_list: ["ledger.ts"] })).toMatchObject({ kind: "unread" });
+    }));
+
+    it("the shell's read records a file-list path the commit lacks as missing there (the T53 incident's file)", () => inRepository((repository) => {
+      const start = attemptedRepository(repository);
+      const EARLIER = "src/audit.ts";
+      writeFileSync(join(repository, EARLIER), "earlier wave\n");
+      const source = readRestoreSource(repository, { start_sha: start, file_list: [FILES[0], EARLIER] });
+      if (source.kind !== "read") throw new Error(`expected a read, got ${source.reason}`);
+      expect(source.revision).toBe(start);
+      expect(source.files).toContainEqual({ artifact: EARLIER, snapshot: { kind: "missing" } });
+      expect(source.files.find(({ artifact }) => artifact === FILES[0])?.snapshot.kind).toBe("sha256");
+    }));
   });
 
   it("FR-007a: the Red step of a Task that creates implementation files names them and says a failure to load them is red", () => {
@@ -992,6 +1008,27 @@ describe("the implementation brief states I6 up front and names the repair on re
     expect(prompt).not.toContain("git restore --source");
     expect(prompt).toContain("1. None of your implementation files can be returned to your proof baseline by a restore or a delete");
     expect(prompt).toContain(`\`${LEDGER_IMPL}\` (the start commit could not be read (fatal: bad object))`);
+  });
+
+  it("the brief reads the start commit only for a retry that inherits I6 failures, the one brief that renders the repair", () => {
+    const reads: string[] = [];
+    const read = (task: Task) => () => {
+      reads.push(task.id);
+      return proofBaselineSource(task);
+    };
+    const first = i6Graph();
+    const firstTask = taskOf(first, "T1");
+    const firstDispatch = briefInput(first, firstTask).dispatch;
+    expect(restoreSourceFor(firstTask, firstDispatch, read(firstTask))).toBe(RESTORE_SOURCE_NOT_NEEDED);
+    const otherFailure = retryAfter(i6Graph(), [write(LEDGER_TEST), red(), write(LEDGER_IMPL), green()], false);
+    expect(restoreSourceFor(otherFailure.task, briefInput(otherFailure.graph, otherFailure.task).dispatch, read(otherFailure.task)))
+      .toBe(RESTORE_SOURCE_NOT_NEEDED);
+    expect(reads).toEqual([]);
+    const i6Failure = retryAfter(withArtifactBaseline(i6Graph([LEDGER_TEST, LEDGER_IMPL]), [LEDGER_TEST]),
+      [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
+    expect(restoreSourceFor(i6Failure.task, briefInput(i6Failure.graph, i6Failure.task).dispatch, read(i6Failure.task)))
+      .toEqual(proofBaselineSource(i6Failure.task));
+    expect(reads).toEqual(["T1"]);
   });
 
   it("a retry whose previous attempt failed for another reason carries no I6 remedy", () => {

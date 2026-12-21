@@ -101,6 +101,7 @@ import {
 import { findingId } from "../fixtures/finding-id";
 import { parseTaskId } from "../../src/core/task-id";
 import { reopenedTaskIds } from "../../src/core/task-revalidation";
+import { reopeningRescopeCommand } from "../../src/core/reopening-rescope";
 import { value } from "../fixtures/parse-result";
 import { graphObservedAt, heldAuthority, LIVE_UNBOUND_IMPLEMENTER } from "../fixtures/graph-agents";
 import { RESERVATION_START_WINDOW_MS } from "../../src/core/reservation-liveness";
@@ -1542,7 +1543,34 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
         message: expect.stringContaining(
           "T1's reopening 0 scoped it to --needs refactor, and its escalation ended that scope, so the attempt remediate dispatches " +
             "is a full re-implementation that owes the I6 red-then-green order. If the Finding still needs only a refactor, restore " +
-            "the scope after remediating and before dispatching: helper orchestration rescope-reopening --wave 1 --task T1 --needs refactor",
+            "the scope after remediating and before dispatching: " +
+            reopeningRescopeCommand({ wave: 1, taskId: "T1", needs: "refactor", reason: "<why the Finding needs a refactor>" }),
+        ),
+      }));
+    });
+
+    it("says to reopen instead when no escalation accounts for an ended scope, rather than saying nothing (ADR-0158)", () => {
+      const refactorReopening = {
+        schemaVersion: 1 as const, kind: "implemented-tasks-reopened" as const, wave: 1, reason: "advisory-3: refactor the switch",
+        abandonedRunId: null, needs: "refactor" as const, ...value(reopenedTaskIds([value(parseTaskId("T1"))], [])),
+      };
+      // Two grants (the reopening's own, then a re-scope) against the one escalation its lineage records.
+      const { graph } = escalatedT1({
+        task_reopening_history: [refactorReopening],
+        reopening_rescope_history: [{
+          schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: value(parseTaskId("T1")), reopening: 0,
+          needs: "refactor", reason: "the Finding",
+        }],
+      });
+
+      const status = deriveLoomStatusFromParsedGraph({ ok: true, value: graph }, statusDeps);
+
+      expect(status.next.reasons).toContainEqual(expect.objectContaining({
+        kind: "implementation-escalation-required",
+        taskId: "T1",
+        message: expect.stringContaining(
+          "T1's reopening 0 scoped it to --needs refactor 2 time(s), and it carries no scope now, yet the lineage after that " +
+            "reopening records 1 escalation(s): how that scope ended cannot be told, so rescope-reopening refuses it",
         ),
       }));
     });

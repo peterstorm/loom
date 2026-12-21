@@ -131,7 +131,7 @@ import {
   type ReopenProofScope,
   type RescopedReopenNeeds,
 } from "./core/reopen-scope";
-import { regrantsWithinEscalations, scopeGrantsOf } from "./core/reopen-scope-standing";
+import { scopeGrantsOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
 import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import { declaredAsGone, declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
@@ -1261,9 +1261,9 @@ const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "task
  * re-scope grants the Task a scope; a grant after the first of its reopening
  * (a scoped reopening's own needs count as its first) replaces a scope that
  * ended, and a granted scope ends with the Task pending only by an
- * escalation, so the Task's re-grants never outnumber its escalations
- * (ADR-0158). The operation answers a repeat whose scope is in force without
- * writing.
+ * escalation of that reopening's own lineage, so each re-grant pairs with
+ * one (`unpairedScopeGrant`, the rule `rescope-reopening` applies, ADR-0158).
+ * The operation answers a repeat whose scope is in force without writing.
  */
 function parsePendingReopeningRescope(
   raw: unknown,
@@ -1304,10 +1304,12 @@ function parsePendingReopeningRescope(
     needs,
     reason: reason.value,
   });
-  const history = tasks.find((task) => task.id === taskId.value)?.implementation_attempt_history ?? [];
-  if (!regrantsWithinEscalations(taskId.value, reopenings, [...earlier, parsed], history)) {
-    return parseErr(`${label} re-scopes ${taskId.value}'s reopening ${reopening.value} while the scope it already granted ` +
-      "could not have ended: the Task's attempt history records no escalation for it");
+  const task = { id: taskId.value, implementation_attempt_history: tasks.find(({ id }) => id === taskId.value)?.implementation_attempt_history };
+  const unpaired = unpairedScopeGrant({ task_reopening_history: reopenings, reopening_rescope_history: [...earlier, parsed] }, task, "re-grants");
+  if (unpaired !== null) {
+    return parseErr(`${label} re-scopes ${taskId.value}'s reopening ${reopening.value} while the scope reopening ${unpaired.reopening} ` +
+      "already granted could not have ended: the Task's attempt history records no escalation for it in the lineage after that " +
+      `reopening (${unpaired.grants} grant(s), ${unpaired.escalations} escalation(s))`);
   }
   return parseOk(parsed);
 }
