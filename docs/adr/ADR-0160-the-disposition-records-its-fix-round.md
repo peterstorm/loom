@@ -1,4 +1,4 @@
-# ADR-0158: The disposition records its Fix Round
+# ADR-0160: The disposition records its Fix Round
 
 ## Status
 Accepted (2026-12-21). Part two of loom#412; builds on [ADR-0157](ADR-0157-fix-rounds-stop-at-the-noise-floor.md).

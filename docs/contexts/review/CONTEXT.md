@@ -153,7 +153,7 @@ The point where another Fix Round stops paying: the latest round has no survivin
 _Avoid_: Done, converged, clean review
 
 **Operator Instruction**:
-The operator's explicit word that an advisory decision carries out, quoted in that disposition entry's `instruction`. A v2 standalone disposition refuses an accepted advisory without one when its convergence report defers advisories by default (ADR-0158). Declared, never observed: the engine cannot see the conversation.
+The operator's explicit word that an advisory decision carries out, quoted in that disposition entry's `instruction`. A v2 standalone disposition refuses an accepted advisory without one when its convergence report defers advisories by default (ADR-0160). Declared, never observed: the engine cannot see the conversation.
 _Avoid_: Approval, override, consent
 
 ## Relationships

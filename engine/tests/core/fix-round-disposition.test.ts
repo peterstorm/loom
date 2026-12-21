@@ -1,5 +1,5 @@
 /**
- * core/fix-round-disposition (loom#412, ADR-0158): the Fix Round rules every
+ * core/fix-round-disposition (loom#412, ADR-0160): the Fix Round rules every
  * v2 standalone disposition keeps. The rules a record keeps on its own are
  * part of the published record's schema, so they are exercised through it,
  * the one parser every reader uses; the correction rule takes the corrected

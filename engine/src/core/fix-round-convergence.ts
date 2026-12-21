@@ -330,7 +330,7 @@ function describeLater(report: LaterRoundReport, previousAdvisories: number): st
  * Why to continue, in the summary's words. A total record over the reasons, so a
  * new reason fails to compile until it is worded. Not `ts-pattern`: the stored
  * report is parsed inside the audited reviewer runtime closure, which grants no
- * such package (ADR-0158).
+ * such package (ADR-0160).
  */
 const CONTINUE_REASONS: Readonly<Record<ContinueReason, string>> = {
   "surviving-criticals": "a critical survives",

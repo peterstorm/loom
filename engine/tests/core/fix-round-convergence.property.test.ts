@@ -11,7 +11,7 @@
  *  - The summary warns that a share is mostly unmeasured exactly when a later
  *    round's untraceable advisories outnumber its traceable ones.
  *  - A stored report reads back as itself, and any change to a field its
- *    rounds derive is refused (ADR-0158).
+ *    rounds derive is refused (ADR-0160).
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";

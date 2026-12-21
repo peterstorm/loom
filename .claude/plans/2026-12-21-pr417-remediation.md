@@ -20,7 +20,7 @@
 | pr-test-analyzer-2 | accepted | Test: `prepareStandaloneDisposition` refuses a stored report edited away from its rebuild, with the convergence-report message. |
 | pr-test-analyzer-3 | accepted | Tests: a three-round chain extends the recorded rounds; a 64-round report parses and a 65-round one is refused. |
 | pr-test-analyzer-4 | accepted | Integration test: a v2 correction of a v1 revision computes a fresh first-round convergence. |
-| type-design-analyzer-1 | dismissed | `round.previous` names a disposition, not its source; no pure check can relate it to `rounds.at(-2)`; declared per ADR-0158. |
+| type-design-analyzer-1 | dismissed | `round.previous` names a disposition, not its source; no pure check can relate it to `rounds.at(-2)`; declared per ADR-0160. |
 | type-design-analyzer-2 | dismissed | An operator may order a deferral or dismissal; only deferred-default acceptance requires an instruction. |
 | type-design-analyzer-3 | dismissed | `runId` is the only identity a report round shares with its reference; references are authenticated at publish. |
 | comment-analyzer-1 | accepted | standalone-review.md: name the v1-previous case for `rounds`. |

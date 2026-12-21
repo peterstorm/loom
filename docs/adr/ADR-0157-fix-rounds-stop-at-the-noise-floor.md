@@ -2,7 +2,7 @@
 
 ## Status
 Accepted (2026-12-21). Part one of loom#412. Part two, the round chain recorded in the disposition and the default
-deferral enforced by the engine, is [ADR-0158](ADR-0158-the-disposition-records-its-fix-round.md).
+deferral enforced by the engine, is [ADR-0160](ADR-0160-the-disposition-records-its-fix-round.md).
 
 ## Context
 Running `/review-and-fix` again on one branch does not converge. On one Spring Boot PR, three rounds with the same

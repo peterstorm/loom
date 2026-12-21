@@ -1,5 +1,5 @@
 /**
- * The Fix Round rules a v2 standalone disposition keeps (loom#412, ADR-0158).
+ * The Fix Round rules a v2 standalone disposition keeps (loom#412, ADR-0160).
  *
  * A v2 record names the Fix Round it closes and carries the engine's
  * convergence report over the branch's rounds. When that report defaults the

@@ -163,7 +163,7 @@ export const fixRoundConvergenceRecordSchema = z.strictObject({
   report: fixRoundConvergenceReportSchema,
 }).superRefine(keeping(checkRecordedConvergence)).readonly();
 export type FixRoundConvergenceRecord = z.infer<typeof fixRoundConvergenceRecordSchema>;
-/** A v2 record parses only when it keeps the Fix Round rules it can keep on its own (ADR-0158). */
+/** A v2 record parses only when it keeps the Fix Round rules it can keep on its own (ADR-0160). */
 const dispositionV2Schema = z.strictObject({ ...declaredV2, convergence: fixRoundConvergenceRecordSchema, entries: dispositionV2Entries })
   .superRefine(keeping(checkFixRoundRecord)).readonly();
 /** A published record: v1 (no round) is read, never newly published; v2 is what the engine publishes now. */

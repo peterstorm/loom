@@ -143,7 +143,7 @@ cover the entire inventory, or use `[]` only for an actually empty inventory):
 
 `decision` is `accepted`, `deferred` or `dismissed`, with a non-empty reason.
 
-**The Fix Round (ADR-0158).** A new record is `schemaVersion: 2`; v1 records are still
+**The Fix Round (ADR-0160).** A new record is `schemaVersion: 2`; v1 records are still
 read, but `start` refuses one. `round` names the Fix Round this disposition closes:
 `{"kind":"first"}` for the first `/review-and-fix` pass on a branch, or
 `{"kind":"later","previous":{"locator":…,"runId":…,"dispositionDigest":…}}`, naming the

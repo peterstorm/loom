@@ -299,7 +299,7 @@ async function publishV1(root: string, run: string, policy: string): Promise<Pub
   });
 }
 
-describe.sequential("a disposition records its Fix Round (ADR-0158)", { timeout: 60_000 }, () => {
+describe.sequential("a disposition records its Fix Round (ADR-0160)", { timeout: 60_000 }, () => {
   it("records a first round alone, then chains a later round to it with the report inspect prints", async () => {
     const { root } = await twoRounds();
     const first = value(await publishDisposition(root, "review-1", "policy-1", { kind: "first" },

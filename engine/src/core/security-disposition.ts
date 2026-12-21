@@ -128,7 +128,7 @@ export function dispositionHandoffPaths(locator: string, runId: string): Disposi
 /** The bytes `helper orchestration start standalone-disposition` parses. The
  *  record is validated with the loader's OWN schema before it leaves here: a
  *  handoff that only looks consumable is the defect this type exists to stop.
- *  An audit's decision set is a first Fix Round (ADR-0158): nothing earlier
+ *  An audit's decision set is a first Fix Round (ADR-0160): nothing earlier
  *  on a branch led to it, and every decision is the trichotomy's, so no entry
  *  carries an operator instruction. */
 export type StandaloneDispositionStart = Readonly<{
