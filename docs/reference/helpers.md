@@ -45,7 +45,7 @@ basis/reason. The canonical result is `result.json` at the Run Directory root,
 not `artifacts/result.json`. JSON inspection retains its existing shape; no
 summary artifact or model-authored arithmetic becomes authority.
 
-For a standalone review, `inspect` also takes `--lineage` (with the three `--disposition*` flags) and `--replay`; see [Immediate advisory publication](../standalone-review.md#immediate-advisory-publication) and [Native delivery, replay and remediation](../standalone-review.md#native-delivery-replay-and-remediation).
+For a standalone review, `inspect` also takes `--lineage` (with the three `--disposition*` flags) and `--replay`; see [Immediate advisory publication](../standalone-review.md#immediate-advisory-publication) and [Native delivery, replay and remediation](../standalone-review.md#native-delivery-replay-and-remediation). Across a branch's review-and-fix passes, `inspect --runs-root <root> --convergence --round <run>...` reports whether the rounds still converge; see [Fix Round convergence](../standalone-review.md#fix-round-convergence).
 
 ## Where does each Acceptance Contract stand?
 

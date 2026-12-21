@@ -211,6 +211,7 @@ describe("quality-program helper boundaries", () => {
       "prepareStandaloneSuccessorFacadeStart",
       "prepareWaveGateFacadeStart",
       "publishedReviewerRequest",
+      "readFixRoundConvergence",
       "readPlanDesignEvidence",
       "readStandaloneReviewedSource",
       "recoverOrphanedWaveGateFacade",

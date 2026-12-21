@@ -46,11 +46,20 @@ describe("current reviewer runbooks preserve protocol and decision boundaries", 
 
   it("keeps the remediation obligations a parent acts on", () => {
     const text = prose("skills/review-and-fix/SKILL.md");
-    expect(text).toContain('version: "6.0.0"');
+    expect(text).toContain('version: "6.1.0"');
     expect(text).toContain("helper orchestration start standalone-disposition");
     expect(text).toContain("unfinished schema-v1 remediation run");
     expect(text).toContain("more than zero executed tests, zero failures");
     expect(text).toContain("Never force-push");
+  });
+
+  it("reads the engine's convergence report in a later Fix Round and applies its advisory default (loom#412)", () => {
+    const text = prose("skills/review-and-fix/SKILL.md");
+    expect(text).toContain('--convergence \\ --round "<first-review-run-id>" --round "<earlier-review-run-id>" ... --round "<this-review-run-id>"');
+    expect(text).toContain("every advisory is `deferred` by default");
+    expect(text).toContain("Accept one only when the user explicitly says to");
+    expect(text).toContain("do not start another round unless the user asks for one");
+    expect(text).toContain("docs/standalone-review.md#fix-round-convergence");
   });
 
   it("states one true thing about who creates a Run Directory", () => {

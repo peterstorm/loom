@@ -4,6 +4,7 @@
  * Usage:
  *   helper orchestration status [--json] [--wave N] [--runs-root <wave-gate-runs-root>]
  *   helper orchestration inspect --run <run-directory> --runs-root <root> [--json]
+ *   helper orchestration inspect --runs-root <root> --convergence --round <run-directory>...
  *   helper orchestration abandon --run <run-directory> --runs-root <root>
  *                                --reason <text> [--superseded-by <run-directory>]
  *   helper orchestration start <standalone-review|standalone-disposition|wave-gate|remediation|security-verification> --run <run-directory>
@@ -177,6 +178,7 @@ import {
 } from "../../core/run-inspection";
 import { readSessionRunBindings, registerSessionRunBinding } from "../../orchestration/session-run-bindings";
 import {
+  isNonEmpty,
   parseEffectId,
   type AgentRequestAuthority,
   type DomainResult,
@@ -206,6 +208,7 @@ import {
   startPreparedStandaloneSuccessor,
   replayStandaloneCapturedEvidence,
   prepareWaveGateFacadeStart,
+  readFixRoundConvergence,
   startWaveGateFacade,
   waveAdvisoryDecisionRequestId,
   type CliBindableFacadeProgram,
@@ -242,6 +245,7 @@ import { STANDALONE_LINEAGE_LIMITS, standalonePublicationReferenceSchema } from 
 import { projectStandaloneLineageSource } from "../../core/standalone-review";
 import { type StandaloneDispositionSelection } from "../../core/standalone-review-model";
 import { readAuthenticatedStandaloneLineageSource } from "./programs/standalone-source";
+import { spawnGit } from "../../utils/git-execution-policy";
 import { parseSecurityVerificationStart } from "../../core/security-verification";
 import { prepareSecurityVerificationFacadeStart, resumeSecurityVerificationFacade, startSecurityVerificationFacade } from "./programs";
 import { prepareStandaloneDispositionFacadeStart, startStandaloneDispositionFacade,
@@ -319,6 +323,9 @@ function usage(): HookResult {
       "          --lineage returns authenticated source identity, complete Finding Origins, counts and advisory inventory",
       "          --replay derives exact standalone result JSON/digest from registered CLI capture receipts, without current result/checkpoint",
       "          optional exact policy: --disposition <absolute Run directory> --disposition-run <id> --disposition-digest <sha256>",
+      "  inspect --runs-root <root> --convergence --round <run-directory> [--round <run-directory>]...",
+      "          (pure read: a branch's Fix Rounds, oldest first, as completed standalone reviews; per round the surviving criticals,",
+      "          advisory trend and self-inflicted share, then the Noise Floor stop recommendation and the advisory default)",
       "  abandon --runs-root <root> --run <run-directory> --reason <text> [--superseded-by <run-directory>]",
       "          (terminal marker; deletes nothing and refuses every operation that would advance the run)",
       "  start   <standalone-review|standalone-disposition|wave-gate|remediation|security-verification> --runs-root <root> --run <run-directory> < program.json",
@@ -1019,7 +1026,28 @@ async function inspectLineageOperation(args: readonly string[]): Promise<HookRes
   return { kind: "allow" };
 }
 
+/**
+ * A branch's Fix Rounds (loom#412): each `--round` names one completed
+ * standalone review under `--runs-root`, oldest first. Git runs in the working
+ * directory, the repository those reviews read.
+ */
+async function inspectConvergenceOperation(args: readonly string[]): Promise<HookResult> {
+  const root = argumentValue(args, "--runs-root");
+  const rounds = argumentValues(args, "--round");
+  if (root === null || rounds === null || !isNonEmpty(rounds)) {
+    return { kind: "error", message: "convergence inspection requires --runs-root and at least one --round, oldest first" };
+  }
+  if (["--run", "--lineage", "--replay", "--json"].some(flag => args.includes(flag))) {
+    return { kind: "error", message: "convergence inspection takes --round, not --run, and combines with no other inspection" };
+  }
+  const report = await readFixRoundConvergence(root, rounds, { git: spawnGit, root: process.cwd() });
+  if (!report.ok) return { kind: "error", message: report.message };
+  process.stdout.write(`${JSON.stringify(report.value, null, 2)}\n`);
+  return { kind: "allow" };
+}
+
 async function inspectOperation(args: readonly string[]): Promise<HookResult> {
+  if (hasFlag(args, "--convergence")) return inspectConvergenceOperation(args);
   if (hasFlag(args, "--replay")) {
     const bound = bindRun(args, openRegisteredRunDirectory);
     if (!isBound(bound)) return bound;
