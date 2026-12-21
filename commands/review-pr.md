@@ -126,10 +126,14 @@ Execute only the one typed action `start` or `resume` returns:
   session, already spawned, or spawned as another Agent) blocks the spawn and
   names why.
 
-  Claude may send the batch in one message. Pi
-  accepts at most eight requests per native subagent call: partition a larger
-  batch into ordered chunks of at most eight, without changing, dropping or
-  duplicating a request, and wait for every chunk before resuming.
+  Send the batch as its printed `spawnChunks`: each chunk in one message (one
+  native subagent call under Pi), in order, the next only after every spawn of
+  the previous one returned, and resume only after the last. The engine sizes
+  each chunk to the parent harness's `spawnWidth`, 20 under Claude Code and 8
+  under Pi
+  ([ADR-0156](../docs/adr/ADR-0156-an-engine-issued-batch-is-sized-to-its-parent-harness.md)),
+  so a chunk never exceeds what the harness runs at once. Never change, drop,
+  duplicate or reorder a request.
 - `blocked` — stop and report the complete diagnostic.
 - `done` — report the result (step 5).
 

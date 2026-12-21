@@ -123,9 +123,9 @@ When the abandoned Run owns the matching protected Wave Gate, the same command a
 - **A marker without a stamp.** The run was abandoned before the stamp existed, or its stamp failed. Status reads the marker, refuses to call the run resumable, and prints the exact `abandon` to repeat, with the recorded reason and successor.
 - **A tombstone that names a successor.** Status keeps the Wave in the implementation window and, once the Wave can start, returns the `start-successor-wave-gate` recovery carrying that successor's run id. Registration admits only that run, so start `/wave-gate` with exactly that id.
 
-### Pi batch limit
+### Batch width
 
-Pi’s native subagent transport accepts at most eight requests per call. Partition a larger engine-issued batch into ordered chunks of at most eight without changing any request. Resume only after all chunks finish.
+Claude Code runs at most twenty subagents at once, and Pi’s native subagent transport accepts at most eight requests per call. Every engine-issued batch is printed with `spawnWidth` and `spawnChunks` sized to the harness that ran the command (ADR-0156). Send each chunk in one message, in order, without changing any request, and resume only after the last. Implementation dispatch is capped by status itself: it offers no more Tasks than the width less those still active.
 
 ## Protected state rules
 

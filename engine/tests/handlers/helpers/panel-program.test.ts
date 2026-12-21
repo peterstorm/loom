@@ -5,10 +5,12 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { criterionOf, type ArchitectureCriterion } from "../../../src/core/panel-contract";
 import {
   parseArchitecturePanelJournal,
+  startArchitectureDispatchProgram,
   type ArchitectureEngineOperation,
   type ArchitecturePanelJournal,
   type ArchitectureProgramInput,
 } from "../../../src/core/panel-program";
+import { printedPanelStep } from "../../../src/handlers/helpers/panel-program";
 
 const ENGINE = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const ROOT = resolve(ENGINE, "..");
@@ -278,5 +280,45 @@ describe("the architecture panel journal", () => {
     });
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain("not a valid architecture engine-outcome");
+  });
+});
+
+describe("a printed panel spawn batch is sized to its parent harness (loom#368, ADR-0156)", () => {
+  /** The panel helper run under exactly `announcement`, with neither harness inherited from this test's own parent. */
+  function cliUnder(announcement: Readonly<Record<string, string>>, document: unknown): unknown {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...announcement };
+    if (!("PI_CODING_AGENT" in announcement)) delete env.PI_CODING_AGENT;
+    if (!("CLAUDECODE" in announcement)) delete env.CLAUDECODE;
+    return JSON.parse(execFileSync("bun", [CLI, "helper", "panel-program", "architecture"], {
+      cwd: ROOT, env, input: JSON.stringify(document), encoding: "utf-8",
+    }));
+  }
+
+  const CANDIDATES = [["architecture:candidate:1", "architecture:candidate:2"]];
+
+  it.each([
+    ["Claude Code", { CLAUDECODE: "1" }, 20],
+    ["Pi", { PI_CODING_AGENT: "true" }, 8],
+    ["an unannounced parent", {}, 8],
+  ] as const)("under %s it carries that harness's width and the candidates as one chunk", (_label, announcement, width) => {
+    expect(cliUnder(announcement, { input: architectureInput, events: [] })).toMatchObject({
+      action: { type: "spawn-batch", spawnWidth: width, spawnChunks: CANDIDATES },
+    });
+  });
+
+  it("cuts a batch wider than the width into ordered chunks, leaving every other step as it is", () => {
+    const started = startArchitectureDispatchProgram(parsedArchitectureInput);
+    if (!started.ok || started.value.action?.type !== "spawn-batch") throw new Error("the start must issue a spawn batch");
+    const [template] = started.value.action.requests;
+    const ids = Array.from({ length: 9 }, (_, index) => `architecture:judge:${index + 1}`);
+    const wide = {
+      ...started.value,
+      action: { ...started.value.action, requests: ids.map((id) => ({ ...template, id })) as [typeof template, ...(typeof template)[]] },
+    };
+    expect(printedPanelStep(wide, { harness: "pi", sessionId: null })).toMatchObject({
+      action: { spawnWidth: 8, spawnChunks: [ids.slice(0, 8), ids.slice(8)] },
+    });
+    const waiting = { ...started.value, action: null };
+    expect(printedPanelStep(waiting, { harness: "pi", sessionId: null })).toBe(waiting);
   });
 });

@@ -98,9 +98,10 @@ import { isReviewAgent } from "../../core/agent-catalog-projections";
 import { LOOM_PACKAGE_ROOT } from "../../utils/loom-package-root";
 import { describeCause } from "../../utils/describe-cause";
 import { homedir } from "node:os";
-import { readPiRouteGateFacts, resolveEmissionEnvironment } from "../../utils/emission-environment";
+import { emissionParentOf, readPiRouteGateFacts, resolveEmissionEnvironment } from "../../utils/emission-environment";
 import { httpRouteProbe, observeRouteReachability, type RouteProbePort } from "../../utils/route-endpoint";
 import { reportUnverifiedRoutes } from "../../core/route-reachability";
+import { sizedSpawnBatch, spawnWidthOf } from "../../core/spawn-width";
 import {
   projectReviewRequestMarkers,
   REVIEW_REQUEST_EXPANDING_HARNESSES,
@@ -690,6 +691,7 @@ async function deriveCurrentOrchestrationStatus(
     currentWaveCompletionResult: completionResult,
     implementationReservations: implementationReservationObservation(parsedGraph, statePath),
     skeletons: skeletonStatusObservation(parsedGraph, statePath),
+    spawnWidth: spawnWidthOf(emissionParentOf(process.env)),
   });
   const base = binding.observation;
   const observation: ActiveRunDirectoryObservation = binding.kind === "bound"
@@ -1293,7 +1295,10 @@ const publishedUnder = (verdict: EmissionVerdict, failure: string | null): Emiss
  * request's task is printed as its `LOOM_REVIEW_REQUEST` marker
  * (`projectReviewRequestMarkers`, loom#258), so the issued text never passes
  * through the orchestrator; the gate and the binding judged the authorities,
- * which the marker does not change.
+ * which the marker does not change. Every printed spawn batch carries its
+ * parent's Spawn Width and its ordered Spawn Chunks (`sizedSpawnBatch`,
+ * ADR-0156), so the parent sends one chunk at a time and never more
+ * subagents than its harness takes.
  */
 export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, emission: Emission): Promise<HookResult> {
   const { bindingDir, parent } = emission.environment;
@@ -1309,7 +1314,19 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
     .otherwise(async () => UNGATED);
   if (verdict.kind === "refuse") return { kind: "error", message: verdict.message };
   for (const event of verdict.events) emission.output.stderr(`${JSON.stringify(event)}\n`);
-  return printed(emission.output, reportUnverifiedRoutes(withReviewRequestMarkers(action, parent, emission), verdict.unverified));
+  return printed(
+    emission.output,
+    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(action, parent, emission), parent), verdict.unverified),
+  );
+}
+
+/** `action` as printed to `parent`: a spawn batch also carries `parent`'s
+ *  Spawn Width and its requests' ids cut into ordered Spawn Chunks of at most
+ *  that width (ADR-0156). */
+function withSpawnChunks(action: FacadeAction, parent: EmissionParent): FacadeAction {
+  return action.kind === "spawn-batch"
+    ? sizedSpawnBatch(action, ({ authority }) => authority.requestId, parent)
+    : action;
 }
 
 /** `action` as printed to `parent`: a spawn batch's licensed requests carry
