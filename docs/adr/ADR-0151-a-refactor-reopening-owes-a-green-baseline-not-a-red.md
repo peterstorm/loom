@@ -7,7 +7,7 @@ gains a fourth scope, `refactor`, and `rescope-reopening` re-scopes a pending fu
 [ADR-0124](ADR-0124-the-red-then-green-order-is-held-at-the-write-that-would-break-it.md): the in-flight guard and
 notice hold the order a Task owes, a refactor's green baseline as well as I6.
 
-Amended by [ADR-0158](ADR-0158-a-reopen-scope-ended-by-escalation-can-be-restored.md) (2026-12-21): `rescope-reopening --needs refactor` also restores a refactor scope that ended by escalation, once the escalation is remediated, and the State File backs a refactor scope by any re-scope of its reopening that recorded `refactor`.
+Amended by [ADR-0159](ADR-0159-a-reopen-scope-ended-by-escalation-can-be-restored.md) (2026-12-21): `rescope-reopening --needs refactor` also restores a refactor scope that ended by escalation, once the escalation is remediated, and the State File backs a refactor scope by any re-scope of its reopening that recorded `refactor`.
 
 ## Context
 Some Wave Gate advisories ask for a behaviour-preserving change to an implementation file: a type narrowing, a

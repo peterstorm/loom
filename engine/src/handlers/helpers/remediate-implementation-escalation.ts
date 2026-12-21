@@ -22,7 +22,7 @@
  * refactor or tests), the fresh attempt is a full re-implementation owing the
  * I6 order; the output says so and names the `rescope-reopening` command that
  * restores a comments or refactor scope, or says to reopen the Task when no
- * escalation accounts for the scope's end (ADR-0158).
+ * escalation accounts for the scope's end (ADR-0159).
  */
 
 import { remediateImplementationEscalation } from "../../core/implementation-lifecycle";

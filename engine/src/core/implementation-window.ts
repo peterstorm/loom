@@ -25,7 +25,7 @@
  * offers at most the headroom the Wave's active Tasks leave under the
  * parent harness's Spawn Width (ADR-0156); the Tasks past it wait for one
  * of them to settle. An escalated Task carries what its escalation did to a
- * scope its reopening granted (`endedScopeHint`, ADR-0158), decided here
+ * scope its reopening granted (`endedScopeHint`, ADR-0159), decided here
  * where the Task is in hand. The status projection (`loom-status.ts`) only
  * renders the outcome. Pure: the shell supplies the reservation-liveness
  * observation and the Spawn Width.

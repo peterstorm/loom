@@ -88,7 +88,7 @@ function frozenSignaturesOf(projectRoot: string, graph: TaskGraph, task: Task, p
 
 /**
  * The commit the I6 repair restores the Task's own files from, read before a
- * brief that renders the repair (ADR-0157; `restoreSourceFor` decides when):
+ * brief that renders the repair (ADR-0158; `restoreSourceFor` decides when):
  * the Task's `start_sha`, or the commit `HEAD` names now when none was
  * recorded, so the brief's command names the commit its decision read. Its
  * declared-artifact snapshot of the Task's files is hashed as

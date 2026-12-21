@@ -1,5 +1,5 @@
 /**
- * The I6 repair's plan (ADR-0157): a shared file holds another Task's work,
+ * The I6 repair's plan (ADR-0158): a shared file holds another Task's work,
  * so it is never touched; a file of the Task's own is deleted only when its
  * proof baseline records it absent, restored from the start commit only when
  * that commit holds exactly its proof-baseline bytes, and otherwise left

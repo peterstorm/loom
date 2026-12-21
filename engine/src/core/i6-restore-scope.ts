@@ -1,6 +1,6 @@
 /**
  * The I6 repair of a retrying Task's implementation files (AD-7, ADR-0127,
- * ADR-0157): what it does with each file, the one Bash call that does it, and
+ * ADR-0158): what it does with each file, the one Bash call that does it, and
  * how the brief says so. The brief makes one call (`restoreInstructions`).
  *
  * The repair returns the Task's own implementation files to its proof

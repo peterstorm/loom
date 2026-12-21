@@ -811,7 +811,7 @@ function remediatedRefactorReopening(): TaskGraph {
   return remediated(state, receiptId);
 }
 
-describe("rescopePendingReopening after a scoped reopening's scope ended by escalation (ADR-0158)", () => {
+describe("rescopePendingReopening after a scoped reopening's scope ended by escalation (ADR-0159)", () => {
   it("restores the refactor scope the escalation ended, citing the same reopening, and the State File proves it", () => {
     const state = remediatedRefactorReopening();
     const t1 = byId(state, "T1");
@@ -913,7 +913,7 @@ describe("rescopePendingReopening after a scoped reopening's scope ended by esca
   });
 });
 
-describe("helper orchestration remediate on an escalated refactor reopening (ADR-0158)", () => {
+describe("helper orchestration remediate on an escalated refactor reopening (ADR-0159)", () => {
   /** Run `remediate` on `state`'s terminal escalation `receiptId` of T1 from its State File; what it printed, and the graph after. */
   async function remediatedThroughHelper(state: TaskGraph, receiptId: string): Promise<Readonly<{ output: string; after: TaskGraph }>> {
     const root = canonicalTempDir("loom-remediate-scope-note-");
@@ -960,7 +960,7 @@ describe("helper orchestration remediate on an escalated refactor reopening (ADR
   });
 });
 
-describe("the State File bounds re-scopes by the escalations that ended a scope (ADR-0158)", () => {
+describe("the State File bounds re-scopes by the escalations that ended a scope (ADR-0159)", () => {
   it("refuses a re-scope of a scoped reopening whose scope no escalation ended", () => {
     const raw = JSON.parse(JSON.stringify(committed(graph()))) as Record<string, unknown>;
     const rescope = { schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: "T1", reopening: 0, needs: "refactor", reason: REASON };

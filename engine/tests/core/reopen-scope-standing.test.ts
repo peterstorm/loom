@@ -1,5 +1,5 @@
 /**
- * How a reopen scope stands (ADR-0158), and the one rule that pairs each
+ * How a reopen scope stands (ADR-0159), and the one rule that pairs each
  * grant that must have ended with an escalation of its own reopening's
  * lineage: the standing `rescope-reopening` decides on, the bound the State
  * File parses with, and the hint status and `remediate` print.

@@ -1262,7 +1262,7 @@ const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "task
  * (a scoped reopening's own needs count as its first) replaces a scope that
  * ended, and a granted scope ends with the Task pending only by an
  * escalation of that reopening's own lineage, so each re-grant pairs with
- * one (`unpairedScopeGrant`, the rule `rescope-reopening` applies, ADR-0158).
+ * one (`unpairedScopeGrant`, the rule `rescope-reopening` applies, ADR-0159).
  * The operation answers a repeat whose scope is in force without writing.
  */
 function parsePendingReopeningRescope(
@@ -2854,7 +2854,7 @@ function settledReopenScope(
  * swept Distill Task) and backs the scope (a tests-only scope a `needs:
  * "tests"` audit; a comments-only or refactor one an audit that recorded its
  * needs, or one that `reopening_rescope_history` re-scoped to that needs
- * for this Task, ADR-0158), and its
+ * for this Task, ADR-0159), and its
  * file lists are exactly the frozen Test-File Classification of the Task's
  * `file_list`. The first violation, or null.
  */
@@ -2908,7 +2908,7 @@ function scopeLinkError(
   return refactorLinkError(parsed, claimed.refactor, audit, rescopes, manifest);
 }
 
-/** Whether a reopening backs a scope that needs `needs`: it recorded those needs, or it was re-scoped to them for this Task (ADR-0158). */
+/** Whether a reopening backs a scope that needs `needs`: it recorded those needs, or it was re-scoped to them for this Task (ADR-0159). */
 function backsScope(
   audit: TaskReopeningAudit,
   needs: RescopedReopenNeeds,

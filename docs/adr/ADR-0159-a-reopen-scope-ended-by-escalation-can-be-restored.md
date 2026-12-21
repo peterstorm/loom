@@ -1,4 +1,4 @@
-# ADR-0158: A reopen scope ended by escalation can be restored
+# ADR-0159: A reopen scope ended by escalation can be restored
 
 ## Status
 Accepted (2026-12-21). Amends [ADR-0149](ADR-0149-a-comments-only-reopening-owes-comment-only-implementation-changes.md)

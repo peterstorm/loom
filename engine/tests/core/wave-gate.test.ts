@@ -1527,7 +1527,7 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
       }));
     });
 
-    it("says the remediated attempt of an escalated scoped reopening is a full re-implementation, and how to restore the scope (ADR-0158)", () => {
+    it("says the remediated attempt of an escalated scoped reopening is a full re-implementation, and how to restore the scope (ADR-0159)", () => {
       const { graph } = escalatedT1({
         task_reopening_history: [{
           schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 1, reason: "advisory-3: refactor the switch",
@@ -1549,7 +1549,7 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
       }));
     });
 
-    it("says to reopen instead when no escalation accounts for an ended scope, rather than saying nothing (ADR-0158)", () => {
+    it("says to reopen instead when no escalation accounts for an ended scope, rather than saying nothing (ADR-0159)", () => {
       const refactorReopening = {
         schemaVersion: 1 as const, kind: "implemented-tasks-reopened" as const, wave: 1, reason: "advisory-3: refactor the switch",
         abandonedRunId: null, needs: "refactor" as const, ...value(reopenedTaskIds([value(parseTaskId("T1"))], [])),

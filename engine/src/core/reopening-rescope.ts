@@ -8,7 +8,7 @@
  * would fail the same way. A scoped reopening (or an earlier re-scope) whose
  * scope ended when the lineage escalated is in the same state once
  * `remediate` retired the escalation: its fresh attempt is a full
- * re-implementation (ADR-0158).
+ * re-implementation (ADR-0159).
  *
  * The re-scope puts the Task under the scope the reopening would have given
  * it with `--needs comments` or `--needs refactor`, citing that reopening,
@@ -204,7 +204,7 @@ const restoringRescope = (taskId: string, wave: number, needs: RescopedReopenNee
 
 /**
  * What an operator is told, at status and at `remediate`, about an escalated
- * Task whose reopening granted a scope it no longer carries (ADR-0158): the
+ * Task whose reopening granted a scope it no longer carries (ADR-0159): the
  * attempt `remediate` dispatches is a full re-implementation owing the I6
  * order, and how to put the scope back, or why it cannot be put back.
  */
@@ -236,7 +236,7 @@ export function endedScopeNote(hint: EndedScopeHint): string {
 /**
  * The recorded re-scope `request` repeats, while the Task still carries the
  * scope it set, or undefined. A reopening can be re-scoped once per
- * escalation that ended its scope (ADR-0158), so the scope in force is the
+ * escalation that ended its scope (ADR-0159), so the scope in force is the
  * latest re-scope of that reopening for the Task: an earlier one with the
  * same reason and needs set a scope that has since ended.
  */

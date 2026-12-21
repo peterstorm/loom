@@ -609,7 +609,7 @@ function skeletonsUnobservedReason(recovery: WaveImplementationRecovery, skeleto
  * A standing escalation, with what remediating it does to a scope the Task's
  * reopening granted: the escalation ended that scope, so the remediated
  * attempt is a full re-implementation unless the operator restores it
- * (ADR-0158).
+ * (ADR-0159).
  */
 function standingEscalation(escalated: StandingEscalation): string {
   const described = describeEscalation(escalated, "standing");

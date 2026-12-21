@@ -1,5 +1,5 @@
 /**
- * `helper orchestration rescope-reopening` (ADR-0149, ADR-0151, ADR-0158):
+ * `helper orchestration rescope-reopening` (ADR-0149, ADR-0151, ADR-0159):
  * re-scope a reopened Task that still awaits its attempt or retry as a full
  * re-implementation (its reopening granted no scope, or the scope it granted
  * ended when the lineage escalated and was remediated) to comments only, when

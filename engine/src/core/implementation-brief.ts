@@ -990,7 +990,7 @@ function inheritedRedThenGreenFailures(task: Task, dispatch: WaveImplementationD
 
 /**
  * The commit the I6 repair restores from, as a brief carries it, and the one
- * home of the read-or-not choice (ADR-0157): `read` runs only for a retry
+ * home of the read-or-not choice (ADR-0158): `read` runs only for a retry
  * that inherits I6 failures, the only brief that renders the repair
  * (`redThenGreenRemedy`); every other brief carries `not-needed`. The
  * shell passes its git read, so it reads once per retry brief after an I6
@@ -1001,7 +1001,7 @@ export function restoreSourceFor(task: Task, dispatch: WaveImplementationDispatc
 }
 
 /**
- * The repair a retry owes after an I6 failure (AD-7, ADR-0157). I6 is judged
+ * The repair a retry owes after an I6 failure (AD-7, ADR-0158). I6 is judged
  * per attempt epoch and the order lies in the past, so a retry that keeps its
  * predecessor's implementation can never show red: it returns the Task's
  * implementation files to its proof baseline (`baselineRestoreCommand`, a

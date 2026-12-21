@@ -54,7 +54,7 @@ export type ReopenNeeds = (typeof REOPEN_NEEDS)[number];
 /** The needs a reopening audit records: only a scoped one spells its needs out. */
 export type RecordedReopenNeeds = Exclude<ReopenNeeds, "implementation">;
 
-/** The scopes a pending reopening with no scope in force can be re-scoped to (`rescope-reopening`, ADR-0149, ADR-0151, ADR-0158). */
+/** The scopes a pending reopening with no scope in force can be re-scoped to (`rescope-reopening`, ADR-0149, ADR-0151, ADR-0159). */
 export const RESCOPED_REOPEN_NEEDS = ["comments", "refactor"] as const;
 export type RescopedReopenNeeds = (typeof RESCOPED_REOPEN_NEEDS)[number];
 

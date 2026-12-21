@@ -1,6 +1,6 @@
 /**
  * How the scope a Task Reopening gave a Task stands now (ADR-0093, ADR-0149,
- * ADR-0151, ADR-0158), decided from recorded facts only.
+ * ADR-0151, ADR-0159), decided from recorded facts only.
  *
  * A reopening's **scope grants** to one Task are, in order: the reopening's
  * own recorded needs when it was scoped (`tests`, `comments`, `refactor`),

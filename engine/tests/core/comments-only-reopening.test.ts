@@ -905,7 +905,7 @@ describe("rescopePendingReopening: the recovery for a pending full reopening of 
   });
 });
 
-describe("rescopePendingReopening after a comments reopening's scope ended by escalation (ADR-0158)", () => {
+describe("rescopePendingReopening after a comments reopening's scope ended by escalation (ADR-0159)", () => {
   /** A comments reopening whose two attempts changed code and escalated, ending its scope; remediated unless told otherwise. */
   const escalatedComments = (remediate = true): TaskGraph => {
     const retry = settledAt({ ...REVIEWED, [IMPL]: CODE_EDIT });
@@ -966,7 +966,7 @@ describe("the State File proves a re-scope", () => {
       .toMatchObject({ ok: false, error: expect.stringContaining(problem) });
   });
 
-  it("refuses a re-scope no escalation made room for: a second of the same reopening, or one of a scoped reopening (ADR-0158)", () => {
+  it("refuses a re-scope no escalation made room for: a second of the same reopening, or one of a scoped reopening (ADR-0159)", () => {
     const raw = document();
     const unaccounted = "could not have ended: the Task's attempt history records no escalation for it";
     expect(parseTaskGraph({ ...raw, reopening_rescope_history: [...raw.reopening_rescope_history, ...raw.reopening_rescope_history] }))

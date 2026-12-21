@@ -1,4 +1,4 @@
-# ADR-0157: The I6 repair returns a file only to bytes its proof baseline records
+# ADR-0158: The I6 repair returns a file only to bytes its proof baseline records
 
 ## Status
 Accepted (2026-12-21). Amends [ADR-0127](ADR-0127-a-test-run-is-evidence-only-for-the-bytes-it-ran-over.md): the

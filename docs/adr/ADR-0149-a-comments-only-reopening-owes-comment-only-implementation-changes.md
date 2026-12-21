@@ -6,7 +6,7 @@ gains a third scope, `comments`, and a Task already reopened for a full re-imple
 
 Amended by [ADR-0151](ADR-0151-a-refactor-reopening-owes-a-green-baseline-not-a-red.md) (2026-12-13): `rescope-reopening --needs` also takes `refactor`, which reads no Review Basis and is refused `--runs-root`; its audit records the needs it re-scoped to, and the State File proves a scope only by a re-scope that recorded that scope's needs.
 
-Amended by [ADR-0158](ADR-0158-a-reopen-scope-ended-by-escalation-can-be-restored.md) (2026-12-21): `rescope-reopening` also narrows a Task whose reopening granted a scope that ended by escalation, once the escalation is remediated, and refuses `reopening-scoped` only when no escalation accounts for the end of a granted scope. The State File accepts a re-scope of a scoped reopening, and a second re-scope of one reopening, as long as the Task's re-grants do not outnumber its escalations.
+Amended by [ADR-0159](ADR-0159-a-reopen-scope-ended-by-escalation-can-be-restored.md) (2026-12-21): `rescope-reopening` also narrows a Task whose reopening granted a scope that ended by escalation, once the escalation is remediated, and refuses `reopening-scoped` only when no escalation accounts for the end of a granted scope. The State File accepts a re-scope of a scoped reopening, and a second re-scope of one reopening, as long as the Task's re-grants do not outnumber its escalations.
 
 ## Context
 A Wave Gate advisory about a comment in an implementation file (a comment-analyzer Finding: a stale or wrong header
