@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 740 src files / ~201.9k lines TS; `engine/tests/` holds 1155 TS files / ~315.8k lines (fixtures and helpers included), of which 998 test files are executed (973 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 741 src files / ~202.5k lines TS; `engine/tests/` holds 1157 TS files / ~316.7k lines (fixtures and helpers included), of which 999 test files are executed (974 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 48 modules / 16.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 185 docs incl. **156 ADRs** (index test-enforced) | — |
+| `docs/` | 187 docs incl. **158 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -671,7 +671,8 @@ security-hunter). Key mechanics:
   roster narrowing uses, so the Proof and the re-review judge the same bytes. No I6 is owed,
   so the red-then-green guard admits the write. A reopening over files already changed beyond
   comments is refused (`comments-only-code-changed`). `rescope-reopening` re-scopes a
-  pending full reopening to comments under the quiescence protocol, keeping attempt history,
+  pending full reopening (or a scoped one whose scope ended by escalation, ADR-0159) to
+  comments under the quiescence protocol, keeping attempt history,
   and is audited in `reopening_rescope_history`, which the State File checks against the
   reopening it cites.
   Under `refactor` (ADR-0151, no `--runs-root`) the scope is a `RefactorScope`: the frozen
@@ -684,8 +685,9 @@ security-hunter). Key mechanics:
   gaps mint `proof:green-baseline-unproven:<gap>`, and the in-flight guard refuses the write that
   would break the order. Distill Tasks, contract writers, unclassified graphs and file lists
   with no test or no implementation file are refused; `rescope-reopening --needs refactor`
-  recovers a full reopening stuck on I6, and the State File proves the scope by the audit or
-  re-scope that recorded `needs: "refactor"`.
+  recovers a full reopening stuck on I6, or restores a refactor scope an escalation ended
+  (ADR-0159), and the State File proves the scope by the audit or a re-scope that recorded
+  `needs: "refactor"`, bounding re-grants by the Task's escalations.
 
 ### 4.7 Review authority
 
@@ -1263,8 +1265,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **998 executed test files / ~315.8k lines** — 973 under `engine/tests/` (1155 TS files there
-  including fixtures and helpers; core 410 test files, handlers 217, pi 64,
+- **999 executed test files / ~316.7k lines** — 974 under `engine/tests/` (1157 TS files there
+  including fixtures and helpers; core 411 test files, handlers 217, pi 64,
   linter 47, orchestration 42, utils 39, machine 33, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1273,7 +1275,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (156 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (158 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1603,7 +1605,7 @@ grandfathered-spawn-model.ts — grandfathered spawn-model authorization ·
 guarded-locations.ts — the guarded directories as one domain value ·
 guard-state-file.ts — the deny-by-default state-path Bash policy ·
 harness-capture/-resources/-tool-call.ts — capture rules, resource rendering, tool-call adapters ·
-i6-restore-scope.ts — which files the I6 repair may restore on retry ·
+i6-restore-scope.ts — the I6 repair: its plan (which implementation files it restores from the start commit, deletes or leaves alone, decided from the proof baseline), its one Bash call and the brief's words for it (ADR-0158) ·
 implementation-* (application/binding/brief/completion/evidence/lifecycle/retry/window) — the attempt lifecycle: binding, briefs, completion aggregate, evidence precedence, retry admission, window policy ·
 invariant-id.ts — the branded Invariant id (INV-3) ·
 issued-emission-capability.ts — the emission capability contract ·
@@ -1644,6 +1646,7 @@ refutation-verifiers.ts — refutation panel verifier authority ·
 remediation-machine.ts — scope authority, exclusions, audit/stage/install lifecycle ·
 removals.ts — a Removal (symbol, string literal, Declared Deletion) travels with every file that references it, or a typed waiver for a named one (loom#346, loom#365, loom#373, ADR-0133, ADR-0143, ADR-0145) ·
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·
+reopen-scope-standing.ts — how the scope a reopening granted a Task stands: none, in force, ended by escalation, or unaccounted, by the one rule that pairs each ended grant with an escalation of its reopening's lineage, which the State File applies too (ADR-0159) ·
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·

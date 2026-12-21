@@ -51,8 +51,8 @@ import { testFileTaskOfProof, testsOnlyPassProof, type TestsOnlyPassProof } from
 import { isRedThenGreenFailureKind } from "./red-then-green";
 import { createdFilesRed, TESTCASE_RED } from "./red-then-green-wording";
 import type { RedThenGreenFailureKind, TestFileClassification } from "./red-then-green-types";
-import { restoreScope, type RestoreScope } from "./i6-restore-scope";
-import { quoteShellArgument } from "./shell-quoting";
+import { proofBaselineOf } from "./attempt-bytes";
+import { RESTORE_SOURCE_NOT_NEEDED, restoreInstructions, type RestoreSource, type RestoreSourceRead } from "./i6-restore-scope";
 import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import { declaredDeletions } from "./declared-deletions";
 import type { FrozenVerificationManifest } from "./verification-manifest";
@@ -165,6 +165,11 @@ export type ImplementationBriefInput = Readonly<{
   /** The TaskGraph's project root, absolute: where the I6 restore command
    *  runs, spelled literally so no command substitution reaches the guard. */
   repositoryRoot: string;
+  /** The commit the I6 repair restores the Task's own files from, as the
+   *  shell read it (`RestoreSource`): what decides which of them a retry
+   *  after an I6 failure restores, deletes or leaves alone. `not-needed`
+   *  for every other brief (`restoreSourceFor`). */
+  restoreSource: RestoreSource;
   /** The active Loom package's printed commands: the engine commands a brief
    *  names are the Task mutation check (`commands.mutationCheck`), the Task
    *  owner check (`commands.ownerCheck`) and the engine test run
@@ -984,86 +989,55 @@ function inheritedRedThenGreenFailures(task: Task, dispatch: WaveImplementationD
 }
 
 /**
- * The one Bash call that returns `files` (repository-relative paths) to
- * `source`: restore what `source` has, delete what it lacks. A file the Task
- * created does not exist at the baseline, and `git restore` refuses the whole
- * call if one pathspec matches nothing, so each file is decided on its own.
- *
- * "Absent at `source`" is only ever concluded after the command has proved
- * where it stands: it runs in a subshell from `repositoryRoot` (the paths are
- * root-relative whatever the agent's cwd), and it verifies that `source`
- * names a commit (`^0`) before touching any file. A wrong or unknown
- * `source`, or a root that is no repository, therefore stops the call before
- * the loop, so `git cat-file` cannot misreport every file as absent and
- * nothing is deleted. A failed restore stops the loop too. The root and the
- * paths are shell-quoted literals: a command substitution such as
- * `$(git rev-parse --show-toplevel)` is opaque to the state-file guard, which
- * must assume it could name guarded state and refuses the call (#118).
+ * The commit the I6 repair restores from, as a brief carries it, and the one
+ * home of the read-or-not choice (ADR-0158): `read` runs only for a retry
+ * that inherits I6 failures, the only brief that renders the repair
+ * (`redThenGreenRemedy`); every other brief carries `not-needed`. The
+ * shell passes its git read, so it reads once per retry brief after an I6
+ * failure and never otherwise.
  */
-export function baselineRestoreCommand(source: string, files: readonly string[], repositoryRoot: string): string {
-  return `(cd ${quoteShellArgument(repositoryRoot)} && git rev-parse --verify --quiet ${source}^0 && ` +
-    `for f in ${files.map(quoteShellArgument).join(" ")}; do ` +
-    `if git cat-file -e ${source}:"$f"; then git restore --source ${source} -- "$f" || exit 1; else rm -f -- "$f"; fi; done)`;
-}
-
-/** Step 1 of the repair: restore the files only this Task lists, or say why there is nothing to restore. */
-function restoreStep(task: Task, scope: RestoreScope, declaresNone: boolean, repositoryRoot: string): string {
-  if (declaresNone) return "1. Your file list declares no implementation file to restore; skip to step 2.";
-  if (scope.restorable.length === 0) {
-    return "1. Every implementation file you declare is also another Task's, so there is nothing to restore; skip to step 2.";
-  }
-  const source = task.start_sha ?? "HEAD";
-  const baseline = task.start_sha === undefined
-    ? "No start commit was recorded for this Task, so `HEAD` stands in: the restore discards your files' uncommitted changes since the last commit. "
-    : "";
-  return `1. Return your implementation files to the attempt baseline with one Bash call: \`${baselineRestoreCommand(source, scope.restorable, repositoryRoot)}\`. ` +
-    `It runs from the repository root, first checks that \`${source}\` is a commit (if it is not, the call fails and changes nothing), then restores each file \`${source}\` has and deletes each one your Task created since; \`git cat-file\` reports every created file as missing, which is expected. ` +
-    baseline +
-    "Neither the restore nor the delete mints a FileWrite, so neither is your first implementation write. Touch only these files: they are yours, and no sibling's work lives in them. " +
-    "This exact command is the one exception to the Constraints' never-`git restore` rule: it restores only your own files. Run it as given; do not rewrite it.";
-}
-
-/** The shared implementation files the restore leaves alone, and how the retry shows red for them; empty when none is shared. */
-function sharedFilesParagraph(shared: RestoreScope["shared"]): readonly string[] {
-  if (shared.length === 0) return [];
-  const listed = shared.map(({ path, coOwners }) => `\`${path}\` (also ${coOwners.join(", ")})`).join(", ");
-  return [
-    `   Shared implementation files: ${listed}. Other Tasks' work lives in them too, so the restore leaves them alone: ` +
-      "never restore, delete or rewrite one wholesale. Before your first write to a shared file, add a test that fails against its " +
-      "current bytes and that your change to it makes pass.",
-  ];
+export function restoreSourceFor(task: Task, dispatch: WaveImplementationDispatch, read: () => RestoreSourceRead): RestoreSource {
+  return inheritedRedThenGreenFailures(task, dispatch).length === 0 ? RESTORE_SOURCE_NOT_NEEDED : read();
 }
 
 /**
- * The repair a retry owes after an I6 failure (AD-7). I6 is judged per
- * attempt epoch and the order lies in the past, so a retry that keeps its
- * predecessor's implementation can never show red: it restores the Task's
- * implementation files to the attempt baseline (`baselineRestoreCommand`, a
+ * The repair a retry owes after an I6 failure (AD-7, ADR-0158). I6 is judged
+ * per attempt epoch and the order lies in the past, so a retry that keeps its
+ * predecessor's implementation can never show red: it returns the Task's
+ * implementation files to its proof baseline (`baselineRestoreCommand`, a
  * Bash call, which mints no FileWrite), observes red, and only then
- * implements. Only files no other Task lists are restored (`restoreScope`): a
- * shared file holds another Task's work, often uncommitted, so it stays as it
- * is and the retry shows red for it with a new failing test. A Task populated
- * without a start commit restores from HEAD: the command stays runnable, and
- * the brief says which uncommitted work that discards.
+ * implements. `restoreInstructions` (`i6-restore-scope.ts`) decides each file
+ * from recorded facts and says what the call does: a shared file holds
+ * another Task's work, often uncommitted; a file of the Task's own is deleted
+ * only when its proof baseline records it absent, and restored from the start
+ * commit only when that commit holds exactly its proof-baseline bytes. Every
+ * other file stays as it is, and the retry shows red for it with a new
+ * failing test against its current bytes. A Task populated without a start
+ * commit restores from the commit `HEAD` named when the shell read it
+ * (`restoreSource`), and the brief says so.
  */
 export function redThenGreenRemedy(
   task: Task,
   classification: TestFileClassification,
   failures: readonly RedThenGreenFailureKind[],
-  repositoryRoot: string,
-  roster: readonly Task[],
+  repair: Readonly<{ repositoryRoot: string; roster: readonly Task[]; restoreSource: RestoreSource }>,
 ): readonly string[] {
   if (failures.length === 0) return [];
   // A Distill Task's scope lists the Wave's implementation files, but it runs only after every other Task of the
   // Wave settled, and a reopen returns it to pending: its pass is never work the restore could discard.
-  const authored = roster.filter((candidate) => taskRoleOf(candidate) === "authored");
-  const scope = restoreScope(task.id, classification.implementationFiles, authored);
+  const authored = repair.roster.filter((candidate) => taskRoleOf(candidate) === "authored");
   return [
     "",
     `**I6 repair for this retry.** The previous attempt failed I6 (${failures.map((kind) => `\`${kind}\``).join(", ")}). ` +
       "This attempt is judged on its own ledger epoch, so it must show the order afresh:",
-    restoreStep(task, scope, classification.implementationFiles.length === 0, repositoryRoot),
-    ...sharedFilesParagraph(scope.shared),
+    ...restoreInstructions({
+      taskId: task.id,
+      startSha: task.start_sha,
+      implementationFiles: classification.implementationFiles,
+      roster: authored,
+      proofBaseline: proofBaselineOf(task),
+      source: repair.restoreSource,
+    }, repair.repositoryRoot),
     `2. Run your tests and observe red: ${TESTCASE_RED}${createdFilesRed(classification.createdImplementationFiles)}`,
     "3. Then implement, and run your tests green.",
   ];
@@ -1122,9 +1096,9 @@ type RedThenGreenSectionRefusal = Readonly<{
 function redThenGreenSection(
   task: Task,
   dispatch: WaveImplementationDispatch,
-  input: Pick<ImplementationBriefInput, "verificationManifest" | "repositoryRoot" | "roster" | "testEvidence">,
+  input: Pick<ImplementationBriefInput, "verificationManifest" | "repositoryRoot" | "restoreSource" | "roster" | "testEvidence">,
 ): DomainResult<string | null, RedThenGreenSectionRefusal> {
-  const { verificationManifest: manifest, repositoryRoot, roster } = input;
+  const { verificationManifest: manifest, repositoryRoot, restoreSource, roster } = input;
   const duty = redThenGreenDuty(task, manifest);
   switch (duty.kind) {
     case "not-owed":
@@ -1165,7 +1139,7 @@ function redThenGreenSection(
           "I6 is judged per attempt: an earlier attempt's red never counts for this one."
         : "Only engine runs count for each step: run the red and the green with the engine test run under **Test evidence** below, never with your own test command. " +
           "I6 is judged per attempt: an earlier attempt's red never counts for this one.",
-      ...redThenGreenRemedy(task, classification, inheritedRedThenGreenFailures(task, dispatch), repositoryRoot, roster),
+      ...redThenGreenRemedy(task, classification, inheritedRedThenGreenFailures(task, dispatch), { repositoryRoot, roster, restoreSource }),
     ].join("\n"),
   };
 }

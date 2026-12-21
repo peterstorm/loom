@@ -9,6 +9,8 @@ Amended by [ADR-0149](ADR-0149-a-comments-only-reopening-owes-comment-only-imple
 
 Amended by [ADR-0151](ADR-0151-a-refactor-reopening-owes-a-green-baseline-not-a-red.md) (2026-12-13): `--needs` gains a fourth scope, `refactor`, for a Finding that needs a behaviour-preserving change to implementation files. Its Proof owes a trusted green run of the scope's test files before the first implementation write, a changed implementation file and passing tests, never the I6 order, and `rescope-reopening` re-scopes a pending full reopening to it.
 
+Amended by [ADR-0159](ADR-0159-a-reopen-scope-ended-by-escalation-can-be-restored.md) (2026-12-21): a scope ends with the Task pending only by escalation, and the attempt `remediate` then dispatches is a full re-implementation. Status and `remediate` say so, and `rescope-reopening` restores a comments or refactor scope that ended that way.
+
 ## Context
 `reopen-task` (ADR-0045) returns an implemented Task to revalidation and keeps its Proof. A Task with `new_tests: required` in an I6-era graph keeps its `red-then-green` obligation, which needs a write to an implementation file after a failing run. INV-4's surviving mutants in #213 needed only new matrix-test rows. That fix has no implementation write, so it fails `implementation-write-missing`, or it invites a cosmetic production edit to manufacture the order. The recovery took five dispatches for one test row: attest, a brief bug, escalation, remediate, re-attest.
 

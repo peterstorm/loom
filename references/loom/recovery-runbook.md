@@ -108,6 +108,10 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
 
 The attempt then owes a trusted green run of the Task's test files before its first write to an implementation file, at least one changed implementation file, and passing tests; no red-then-green, no new test. Its attempt history and owed retry are kept. It takes no `--runs-root`, and refuses while a Wave Gate run, reservation, attempt or subagent is live, for an escalated Task (`remediate` it), and for a Task with no test file or no implementation file of its own. Repeating it changes nothing. Then dispatch the retry from its brief. For such a Finding on an `implemented` Task, reopen with `--needs refactor` from the start. If the tests are red before the change, it is not a refactor: let the full re-implementation run. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending full reopening to a refactor).
 
+## A scoped reopening escalated
+
+An escalation ends a `--needs comments`, `--needs refactor` or `--needs tests` scope: after `remediate`, the Task's fresh attempt is a full re-implementation that owes red-then-green, and a comment fix or a refactor will fail it again. The status escalation reason and `remediate`'s output say when this applies and print the command that restores the scope. With the user's approval, run `remediate`, then, before dispatching, `rescope-reopening --wave <N> --task <task-id> --needs <comments|refactor> [--runs-root <dir>] --reason "<the Finding>"`, usually with the needs the reopening recorded; another is accepted if the Finding now needs it. It keeps every check above, including the comments Review Basis comparison. A tests-only scope is not restorable this way: let the full re-implementation settle, then reopen it with `--needs tests`. A Task that carries no scope although its reopening granted one, with no escalation to account for it, is refused (`reopening-scoped`), and status and `remediate` say so: let it settle, then reopen it instead.
+
 ## One Task of the Wave must run after another
 
 With the user's approval, make the order an engine-enforced dependency instead of an operator note:
