@@ -137,7 +137,7 @@ Under a Pi parent the façade prints each review request's `task` as its marker 
 
 Before any spawn gate runs, the extension replaces each marker with the text the engine issued for that request, recomposed from the run, so the child receives exactly the issued text and every gate judges it ([ADR-0119](adr/ADR-0119-an-issued-request-is-spawned-once-and-may-travel-as-its-marker.md)). A marker the extension cannot expand refuses the whole call with its reason: a malformed marker, an id no run bound to this session issued, an id several bound runs issued, a run that cannot be read or whose text cannot be recomposed, a request that already has a live, captured or rejected attempt, a spawn under another role than the request's, or two items naming one request. A spec-check or security-verifier retry is printed in full, because its text cannot be recomposed at the spawn; pass that text as the whole task, unchanged.
 
-Pi's subagent tool accepts at most eight items per call. A larger engine-issued batch may be split into ordered chunks of at most eight, but requests must not be changed, dropped or duplicated; resume only after every chunk completes.
+Pi's subagent tool accepts at most eight items per call. Every engine-issued batch printed under Pi carries `spawnWidth: 8` and `spawnChunks`, its request ids in ordered chunks of at most eight (ADR-0156). Send each chunk as one call, in order; requests must not be changed, dropped or duplicated, and resume only after every chunk completes.
 
 ## Interactive phase Agents
 

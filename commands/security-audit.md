@@ -23,8 +23,10 @@ This file adds only what the parent session does around the operations.
 
 ## Briefing a hunter
 
-One hunter, one coverage unit. After `assign`, spawn
-`loom:security-hunter-agent` with a brief that carries:
+One hunter, one coverage unit. Never run more hunters at once than the parent
+harness's Spawn Width: 20 under Claude Code, 8 under Pi
+([ADR-0156](../docs/adr/ADR-0156-an-engine-issued-batch-is-sized-to-its-parent-harness.md)).
+After `assign`, spawn `loom:security-hunter-agent` with a brief that carries:
 
 - the unit as `ledger.json` records it: coverage id, the four refs, starting
   paths, the ordinary attack-class block, and the companion and excluded blocks;

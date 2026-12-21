@@ -248,7 +248,9 @@ describe("emitRunAction: Pi route gate wiring", () => {
     expect(await emitRunAction(handle, spawnBatch([authority]), emission(probe))).toEqual({ kind: "allow" });
 
     expect(piBindings(id)).toMatchObject({ ok: true, value: [{ runId: RUN_ID, requestIds: [authority.requestId] }] });
-    expect(JSON.parse(stdout.join(""))).toMatchObject({ kind: "spawn-batch", runId: RUN_ID });
+    expect(JSON.parse(stdout.join(""))).toMatchObject({
+      kind: "spawn-batch", runId: RUN_ID, spawnWidth: 8, spawnChunks: [[authority.requestId]],
+    });
     expect(JSON.parse(stdout.join(""))).not.toHaveProperty("unverifiedRoutes");
     expect(stderr.join("")).not.toContain("loom-route-unverified");
     expect(factReads).toBe(1);
@@ -278,6 +280,26 @@ describe("emitRunAction: Pi route gate wiring", () => {
     expect(factReads).toBe(0);
     expect(readSessionRunBindings(bindingDir, id, "claude-code"))
       .toMatchObject({ ok: true, value: [{ runId: RUN_ID, requestIds: [authority.requestId] }] });
+    expect(JSON.parse(stdout.join(""))).toMatchObject({ spawnWidth: 20, spawnChunks: [[authority.requestId]] });
+  });
+
+  it("loom#368: prints a Claude Code batch wider than twenty as ordered chunks of twenty, binding every request", async () => {
+    const id = claudeCodeParent();
+    const { probe } = probeFake({});
+    const authorities = Array.from({ length: 21 }, (_, index) => storedAuthority({ requestId: `request:reviewer:wide${index}` }));
+    const ids = authorities.map(({ requestId }) => requestId);
+
+    expect(await emitRunAction(handle, spawnBatch(authorities), emission(probe))).toEqual({ kind: "allow" });
+
+    const printedBatch = JSON.parse(stdout.join("")) as { requests: unknown[]; spawnWidth: number; spawnChunks: string[][] };
+    expect(printedBatch.requests).toHaveLength(21);
+    expect(printedBatch.spawnWidth).toBe(20);
+    expect(printedBatch.spawnChunks).toEqual([ids.slice(0, 20), ids.slice(20)]);
+    // The fixture session is shared across cases, so read only this case's run. The binding keeps its
+    // request ids in canonical (sorted) order; the chunks keep the batch's.
+    const bound = readSessionRunBindings(bindingDir, id, "claude-code");
+    if (!bound.ok) throw new Error(bound.message);
+    expect(bound.value.find(({ runDirectory }) => runDirectory === handle.runDirectory)?.requestIds).toEqual([...ids].sort());
   });
 
   it("leaves every non-spawn action under a Pi parent untouched, never reading its route-gate facts", async () => {
@@ -294,6 +316,7 @@ describe("emitRunAction: Pi route gate wiring", () => {
       stdout.length = 0;
       expect(await emitRunAction(handle, action, emission(probe))).toEqual({ kind: "allow" });
       expect(JSON.parse(stdout.join(""))).toMatchObject({ kind: action.kind });
+      expect(JSON.parse(stdout.join(""))).not.toHaveProperty("spawnChunks");
     }
     expect(probed).toEqual([]);
     expect(factReads).toBe(0);
@@ -551,7 +574,21 @@ describe("emitRunAction: a Pi parent is gated whatever session it announced", ()
 
     expect(probed).toEqual([]);
     expect(factReads).toBe(0);
-    expect(JSON.parse(stdout.join(""))).toEqual(JSON.parse(JSON.stringify(batch)));
+    expect(JSON.parse(stdout.join(""))).toEqual({
+      ...JSON.parse(JSON.stringify(batch)),
+      spawnWidth: 8,
+      spawnChunks: [[storedAuthority().requestId]],
+    });
+  });
+
+  it("loom#368: sizes an unannounced parent's batch to the narrowest width, eight, every harness accepts", async () => {
+    const { probe } = probeFake({});
+    const authorities = Array.from({ length: 10 }, (_, index) => storedAuthority({ requestId: `request:reviewer:narrow${index}` }));
+    const ids = authorities.map(({ requestId }) => requestId);
+
+    expect(await emitRunAction(handle, spawnBatch(authorities), emission(probe))).toEqual({ kind: "allow" });
+
+    expect(JSON.parse(stdout.join(""))).toMatchObject({ spawnWidth: 8, spawnChunks: [ids.slice(0, 8), ids.slice(8)] });
   });
 });
 

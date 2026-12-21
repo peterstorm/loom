@@ -26,6 +26,7 @@ import { retireUnownedWaveReviewAuthority } from "../../src/core/wave-gate-regis
 import { dispatchHoldMessage, dispatchHoldOf } from "../../src/core/dispatch-holds";
 import { addDependency, parseAddDependencyArgs } from "../../src/core/task-dependency-edit";
 import { classifyImplementationWindow, type ImplementationWindow } from "../../src/core/implementation-window";
+import { SPAWN_WIDTH } from "../../src/core/spawn-width";
 import { taskExecutionDecision } from "../../src/core/validate-task-execution";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import { parseTaskGraph } from "../../src/state-file-wire";
@@ -281,7 +282,7 @@ describe("addTask appends a Task to the active Wave", () => {
 describe("a Task waits for the added Task it depends on (one dispatch-hold rule)", () => {
   it("status dispatches the new Task and T4, and withholds T3's retry while the new Task is outstanding", () => {
     const { graph: after } = added(sealed());
-    expect(offered(classifyImplementationWindow(after, observed(), []))).toEqual(["T4", "T5"]);
+    expect(offered(classifyImplementationWindow(after, observed(), [], SPAWN_WIDTH["claude-code"]))).toEqual(["T4", "T5"]);
     const hold = dispatchHoldOf(after, new Set(), byId(after, "T3"));
     expect(hold).toEqual({ kind: "dependency", blockers: [{ id: "T5", escalated: false }] });
     if (hold === null) throw new Error("expected a hold");
@@ -292,7 +293,7 @@ describe("a Task waits for the added Task it depends on (one dispatch-hold rule)
     const { graph: after } = added(sealed());
     const settled = withTask(after, "T5", implemented);
     expect(dispatchHoldOf(settled, new Set(), byId(settled, "T3"))).toBeNull();
-    expect(offered(classifyImplementationWindow(settled, observed(), []))).toContain("T3");
+    expect(offered(classifyImplementationWindow(settled, observed(), [], SPAWN_WIDTH["claude-code"]))).toContain("T3");
     const retry = deriveTaskImplementationDispatch(byId(settled, "T3"), undefined);
     expect(retry.kind === "dispatch" && retry.dispatch.kind).toBe("retry-implementation");
   });
@@ -315,7 +316,7 @@ describe("a Task waits for the added Task it depends on (one dispatch-hold rule)
     const { graph: after } = added(graph, parsedRequest([
       "--sealed-file", "src/serve.ts", "--before", "T1", "--description", "d", "--reason", "r", "--new-tests", "existing-tests-sufficient",
     ]));
-    const window = classifyImplementationWindow(after, observed(), []);
+    const window = classifyImplementationWindow(after, observed(), [], SPAWN_WIDTH["claude-code"]);
     expect(window.kind === "window" && window.recovery.kind).toBe("spawn-wave-implementation");
     expect(offered(window)).toEqual(["T3"]);
   });
@@ -507,7 +508,7 @@ describe("withdrawTask removes an added Task that was never dispatched", () => {
       edit: { schemaVersion: 1, kind: "task-withdrawn", wave: 2, taskId: "T5", reason: "the fix belongs in T4", abandonedRunId: null },
     });
     expect(dispatchHoldOf(after, new Set(), byId(after, "T3"))).toBeNull();
-    expect(offered(classifyImplementationWindow(after, observed(), []))).toEqual(["T3", "T4"]);
+    expect(offered(classifyImplementationWindow(after, observed(), [], SPAWN_WIDTH["claude-code"]))).toEqual(["T3", "T4"]);
     const loaded = loads(after);
     expect(loaded.ok).toBe(true);
     if (loaded.ok) expect(loaded.value.wave_plan_edits?.map(({ kind }) => kind)).toEqual(["task-added", "task-withdrawn"]);
@@ -610,7 +611,7 @@ describe("a Forward Fix an older State File carries", () => {
     const graph = legacyForwardFixGraph();
     expect(loads(graph).ok).toBe(true);
     expect(dispatchHoldOf(graph, new Set(), byId(graph, "T3"))).toEqual({ kind: "dependency", blockers: [{ id: "T5", escalated: false }] });
-    expect(offered(classifyImplementationWindow(graph, observed(), []))).toEqual(["T4", "T5"]);
+    expect(offered(classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"]))).toEqual(["T4", "T5"]);
     const settled = withTask(graph, "T5", implemented);
     expect(dispatchHoldOf(settled, new Set(), byId(settled, "T3"))).toBeNull();
   });

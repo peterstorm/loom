@@ -169,3 +169,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0153](ADR-0153-a-typescript-skeleton-is-laid-out-as-the-project-formatter-prints-it.md) | A TypeScript skeleton is laid out as the project formatter prints it | Accepted (2026-12-17) | amends ADR-0055, ADR-0138 |
 | [ADR-0154](ADR-0154-the-first-implementation-write-is-witnessed-by-the-bytes-too.md) | The first implementation write is witnessed by the bytes too | Accepted (2026-12-17) | closes loom#397; amends ADR-0127 |
 | [ADR-0155](ADR-0155-a-lock-wait-is-bounded-by-the-queue-not-by-a-count-of-tries.md) | A lock wait is bounded by the queue, not by a count of tries | Accepted (2026-12-20) | closes loom#399 |
+| [ADR-0156](ADR-0156-an-engine-issued-batch-is-sized-to-its-parent-harness.md) | An engine-issued batch is sized to its parent harness | Accepted (2026-12-20) | closes loom#368 |

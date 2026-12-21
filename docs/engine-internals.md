@@ -293,7 +293,7 @@ Every semantic Agent request carries `attempt: 1 | 2`. A malformed/failed *seman
 
 ### 5.4 Batching and transport limits
 
-A batch may contain any number of requests; Pi's native subagent transport accepts at most **eight per call**, so the parent partitions a larger batch into ordered chunks of ≤8 without changing any request, and resumes only after all chunks finish. Before a Pi batch is emitted, every route its children will launch on is probed; an unreachable route refuses the batch (the route gate).
+A batch may contain any number of requests. A parent harness caps its subagents (its **Spawn Width**: Claude Code runs at most **twenty** at once, Pi's native transport takes at most **eight per call**), so the engine sizes every batch it prints (`core/spawn-width.ts`, ADR-0156): `emitRunAction` and the panel helper print `spawnWidth` and `spawnChunks`, the request ids cut into consecutive chunks of at most that width. The parent sends one chunk per message, in order, and resumes only after the last. A process that announces no harness gets eight, the narrowest. Implementation dispatch is capped instead: status offers at most the width less the Wave's active Tasks (`spawnHeadroom`), and the rest once those settle. Before a Pi batch is emitted, every route its children will launch on is probed; an unreachable route refuses the batch (the route gate).
 
 ### 5.5 Resume is idempotent
 

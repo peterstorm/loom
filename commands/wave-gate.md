@@ -71,11 +71,13 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   [`/review-pr` step 4](review-pr.md#4-execute-returned-actions) says, its
   printed `task` passed whole and never retyped. The Wave's own exception: a
   spec-check retry is printed in full even under Claude Code or Pi, because
-  its diagnostic cannot be re-read at the spawn. Claude may send
-  the semantic batch in one message. Pi's native subagent transport accepts at
-  most eight requests per call, so partition larger batches into ordered
-  chunks of at most eight without changing, dropping, or duplicating any
-  request; resume only after every chunk finishes. The initial Wave review
+  its diagnostic cannot be re-read at the spawn. Send the batch as its
+  printed `spawnChunks`: each chunk in one message (one native subagent call
+  under Pi), in order, the next only after every spawn of the previous one
+  returned; resume only after the last. A chunk is at most the parent
+  harness's `spawnWidth`: 20 under Claude Code, 8 under Pi
+  ([ADR-0156](../docs/adr/ADR-0156-an-engine-issued-batch-is-sized-to-its-parent-harness.md)).
+  Never change, drop, duplicate or reorder a request. The initial Wave review
   batch is one spec-check request plus each Task's reviewer roster: five
   reviewers, or six (`architecture-tech-lead` appended) for a Task touching an
   owned Invariant's family, which carries the owner map (ADR-0047), and for a

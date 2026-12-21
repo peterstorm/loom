@@ -1088,6 +1088,38 @@ describe("orchestration CLI", () => {
     expect(notOwed.stderr).toContain("Task T1 is not in the owed dispatches (T2)");
   });
 
+  it("offers implementation dispatches up to the Spawn Width of the harness status runs under (ADR-0156)", async () => {
+    const root = project();
+    modelFreePlan(root);
+    const taskIds = Array.from({ length: 10 }, (_, index) => `T${index + 1}`);
+    writeFileSync(join(root, ".claude", "state", "active_task_graph.json"), JSON.stringify(executeGraph({
+      tasks: taskIds.map((id) => ({ id, description: "d", agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [] })),
+    })));
+    const owed = async (parent: FacadeParent) => {
+      const status = await runCli(["status", "--json"], "", root, {}, parent);
+      expect(status.status, status.stderr).toBe(0);
+      const recovery = (JSON.parse(status.stdout) as {
+        next: { action: { diagnostic?: { recovery?: { kind: string; dispatches?: readonly { taskId: string }[] } } } };
+      }).next.action.diagnostic?.recovery;
+      expect(recovery?.kind).toBe("spawn-wave-implementation");
+      return { taskIds: recovery!.dispatches!.map(({ taskId }) => taskId), stdout: status.stdout };
+    };
+
+    expect((await owed("claude-code")).taskIds).toEqual(taskIds);
+    for (const parent of ["pi", "unannounced"] as const) {
+      const { taskIds: offered, stdout } = await owed(parent);
+      expect(offered).toEqual(taskIds.slice(0, 8));
+      expect(stdout).toContain("2 more ready task(s) wait for the spawn width of 8");
+    }
+
+    // A brief cannot spawn what status did not offer: past the headroom, the Task is not owed.
+    const pastWidth = await runCli(["brief", "--task", "T9"], "", root, {}, "pi");
+    expect(pastWidth.status).not.toBe(0);
+    expect(pastWidth.stderr).toContain(`Task T9 is not in the owed dispatches (${taskIds.slice(0, 8).join(", ")})`);
+    const withinWidth = await runCli(["brief", "--task", "T9"], "", root, {}, "claude-code");
+    expect(withinWidth.status, withinWidth.stderr).toBe(0);
+  });
+
   it("reopens an implemented Task after an abandoned run, so status owes it a dispatch and brief renders it", async () => {
     const root = project();
     modelFreePlan(root);
