@@ -12,11 +12,13 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, filesToBlame, parseBlamePorcelain,
-  type AdvisoryAttribution, type AdvisoryLocation, type CommitName, type FileBlame, type FixRounds, type RoundAncestry,
+  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain,
+  type AdvisoryAttribution, type AdvisoryLocation, type FileBlame, type FixRounds, type HeadBytes, type ReviewedBytes, type RoundAncestry,
 } from "../../src/core/fix-round-convergence";
+import type { GitSha } from "../../src/core/git-sha";
 
-const COMMITS = ["a", "b", "c", "d", "e"].map(digit => digit.repeat(40) as CommitName);
+/** Test-minted commit names: 40 repeated hex digits are a valid Git object id. */
+const COMMITS = ["a", "b", "c", "d", "e"].map(digit => digit.repeat(40) as GitSha);
 const commitName = fc.constantFrom(...COMMITS);
 
 /** A source line's content: any text without a newline, header look-alikes and leading tabs included. */
@@ -31,8 +33,8 @@ const content = fc.oneof(
  * lines of one commit form a group whose first header carries the count, and
  * a commit's metadata follows only its first appearance.
  */
-function renderPorcelain(lines: readonly Readonly<{ commit: CommitName; content: string }>[]): string {
-  const seen = new Set<CommitName>();
+function renderPorcelain(lines: readonly Readonly<{ commit: GitSha; content: string }>[]): string {
+  const seen = new Set<GitSha>();
   const rows: string[] = [];
   lines.forEach((line, index) => {
     const opensGroup = index === 0 || lines[index - 1].commit !== line.commit;
@@ -78,19 +80,19 @@ const location: fc.Arbitrary<AdvisoryLocation> = fc.tuple(
 
 const fileBlame: fc.Arbitrary<FileBlame> = fc.oneof(
   fc.constant<FileBlame>({ kind: "absent" }),
+  fc.constant<FileBlame>({ kind: "not-as-reviewed" }),
   fc.array(commitName, { maxLength: 8 }).map((lines): FileBlame => ({ kind: "present", lines })),
 );
 
 /** A round's advisories with every file `filesToBlame` names blamed. */
 const round = fc.record({
   advisories: fc.array(location, { maxLength: 20 }),
-  uncommitted: fc.subarray(FILES).map(files => new Set<string>(files)),
-  writtenSincePrevious: fc.subarray(COMMITS).map(names => new Set<CommitName>(names)),
+  writtenSincePrevious: fc.subarray(COMMITS).map(names => new Set(names)),
   blames: fc.tuple(...FILES.map(() => fileBlame)),
-}).map(({ advisories, uncommitted, writtenSincePrevious, blames }) => ({
+}).map(({ advisories, writtenSincePrevious, blames }) => ({
   advisories,
-  ancestry: { uncommitted, writtenSincePrevious,
-    blame: new Map(filesToBlame(advisories, uncommitted).map(file => [file, blames[FILES.indexOf(file)]])) } satisfies RoundAncestry,
+  ancestry: { writtenSincePrevious,
+    blame: new Map(filesToBlame(advisories).map(file => [file, blames[FILES.indexOf(file)]])) } satisfies RoundAncestry,
 }));
 
 const attributed = (advisories: readonly AdvisoryLocation[], ancestry: RoundAncestry): readonly AdvisoryAttribution[] => {
@@ -114,9 +116,9 @@ describe("attributeAdvisories", () => {
       const before = attributed(advisories, ancestry);
       const after = attributed(advisories, widened);
       expect(selfInflicted(after)).toBeGreaterThanOrEqual(selfInflicted(before));
+      // Only an earlier attribution may change, and only to self-inflicted.
       before.forEach((attribution, index) => {
-        if (attribution.kind === "self-inflicted") expect(after[index]).toEqual(attribution);
-        if (attribution.kind === "untraceable") expect(after[index]).toEqual(attribution);
+        if (attribution.kind !== "earlier") expect(after[index]).toEqual(attribution);
       });
     }));
   });
@@ -124,6 +126,24 @@ describe("attributeAdvisories", () => {
   it("finds nothing self-inflicted when nothing was written since the previous round", () => {
     fc.assert(fc.property(round, ({ advisories, ancestry }) => {
       expect(selfInflicted(attributed(advisories, { ...ancestry, writtenSincePrevious: new Set() }))).toBe(0);
+    }));
+  });
+});
+
+describe("compareWithHead", () => {
+  const sha256 = fc.constantFrom("1", "2", "3").map(digit => digit.repeat(64));
+  const reviewed: fc.Arbitrary<ReviewedBytes> = fc.oneof(
+    sha256.map((digest): ReviewedBytes => ({ kind: "present", sha256: digest })),
+    fc.constant<ReviewedBytes>({ kind: "absent" }), fc.constant<ReviewedBytes>({ kind: "unknown" }));
+  const head: fc.Arbitrary<HeadBytes> = fc.oneof(
+    sha256.map((digest): HeadBytes => ({ kind: "blob", sha256: digest })), fc.constant<HeadBytes>({ kind: "absent" }));
+
+  it("blames the head exactly when the review recorded the head blob's bytes, and calls a file absent only when neither side holds one", () => {
+    fc.assert(fc.property(reviewed, head, (review, atHead) => {
+      const comparison = compareWithHead(review, atHead);
+      const same = review.kind === "present" && atHead.kind === "blob" && review.sha256 === atHead.sha256;
+      expect(comparison === "as-reviewed").toBe(same);
+      expect(comparison === "absent").toBe(atHead.kind === "absent" && review.kind !== "present");
     }));
   });
 });
@@ -186,6 +206,16 @@ describe("assessConvergence", () => {
       const latest = report.rounds[report.rounds.length - 1];
       if (latest.kind === "first" || latest.survivingCriticals > 0) expect(report.recommendation.kind).toBe("continue");
       expect(report.advisoryDefault).toBe(latest.kind === "later" && latest.survivingCriticals === 0 ? "deferred" : "triage-on-merit");
+    }));
+  });
+
+  it("reports the share as unmeasured exactly when a later round falls with nothing traceable", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const report = assessConvergence(rounds);
+      const latest = report.rounds[report.rounds.length - 1];
+      const untraced = latest.kind === "later" && latest.survivingCriticals === 0 && latest.trend === "falling" && latest.selfInflictedShare === null;
+      const isUntraced = report.recommendation.kind === "continue" && report.recommendation.reason === "falling-untraced";
+      expect(isUntraced).toBe(untraced);
     }));
   });
 });

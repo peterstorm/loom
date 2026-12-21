@@ -5,13 +5,26 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, filesToBlame, parseBlamePorcelain, parseCommitListing,
-  type AdvisoryAttribution, type CommitName, type FixRounds, type LaterFixRound, type RoundAncestry,
+  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain, parseCommitListing,
+  type AdvisoryAttribution, type FixRounds, type LaterFixRound, type RoundAncestry,
 } from "../../src/core/fix-round-convergence";
+import { parseGitSha, type GitSha } from "../../src/core/git-sha";
+import { parseReviewPath, type ReviewPath } from "../../src/core/review-path";
 
-const commit = (digit: string): CommitName => digit.repeat(40) as CommitName;
+const commit = (digit: string): GitSha => {
+  const sha = parseGitSha(digit.repeat(40));
+  if (sha === null) throw new Error(`not a commit digit: ${digit}`);
+  return sha;
+};
+const path = (text: string): ReviewPath => {
+  const parsed = parseReviewPath(text);
+  if (!parsed.ok) throw new Error(`not a review path: ${text}`);
+  return parsed.value;
+};
+
 const FEATURE = commit("a");
 const FIX = commit("b");
+const LATER_HEAD = commit("c");
 
 const attributed = (selfInflicted: number, earlier: number, untraceable = 0): readonly AdvisoryAttribution[] => [
   ...Array.from({ length: selfInflicted }, () => ({ kind: "self-inflicted" as const, commit: FIX })),
@@ -20,10 +33,10 @@ const attributed = (selfInflicted: number, earlier: number, untraceable = 0): re
 ];
 
 const later = (runId: string, advisories: readonly AdvisoryAttribution[], survivingCriticals = 0): LaterFixRound =>
-  ({ runId, headRevision: runId.padEnd(40, "0"), survivingCriticals, advisories });
+  ({ runId, headRevision: LATER_HEAD, survivingCriticals, advisories });
 
 const rounds = (first: number, ...rest: readonly LaterFixRound[]): FixRounds =>
-  ({ first: { runId: "review-1", headRevision: "1".repeat(40), survivingCriticals: 0, advisories: first }, later: rest });
+  ({ first: { runId: "review-1", headRevision: commit("1"), survivingCriticals: 0, advisories: first }, later: rest });
 
 describe("assessConvergence on the rounds loom#412 measured", () => {
   // review-1: 23 advisories; review-2: 27, 8 of 19 traceable on the first fixes;
@@ -62,7 +75,7 @@ describe("assessConvergence on the rounds loom#412 measured", () => {
 describe("assessConvergence: when to continue", () => {
   it("continues after a first round, whose advisories are triaged on their merit", () => {
     const report = assessConvergence(rounds(23));
-    expect(report.rounds).toEqual([{ kind: "first", round: 1, runId: "review-1", headRevision: "1".repeat(40), survivingCriticals: 0, advisories: 23 }]);
+    expect(report.rounds).toEqual([{ kind: "first", round: 1, runId: "review-1", headRevision: commit("1"), survivingCriticals: 0, advisories: 23 }]);
     expect(report.recommendation).toEqual({ kind: "continue", reason: "first-round" });
     expect(report.advisoryDefault).toBe("triage-on-merit");
   });
@@ -83,10 +96,17 @@ describe("assessConvergence: when to continue", () => {
     expect(report.advisoryDefault).toBe("triage-on-merit");
   });
 
-  it("reports no share when nothing in the round could be traced", () => {
+  it("says the share was not measured when the advisories fell but none could be traced", () => {
     const report = assessConvergence(rounds(5, later("review-2", attributed(0, 0, 3))));
     expect(report.rounds[1]).toMatchObject({ selfInflictedShare: null });
-    expect(report.recommendation).toEqual({ kind: "continue", reason: "converging" });
+    expect(report.recommendation).toEqual({ kind: "continue", reason: "falling-untraced" });
+    expect(report.advisoryDefault).toBe("deferred");
+    expect(report.summary).toBe([
+      "round 1: 0 surviving criticals, 5 advisories",
+      "round 2: 0 surviving criticals, 3 advisories (falling from 5), none traceable",
+      "continue: advisories are falling, but none could be traced to a commit",
+      "advisory default: deferred",
+    ].join("; "));
   });
 
   it("a flat count is not falling", () => {
@@ -96,12 +116,14 @@ describe("assessConvergence: when to continue", () => {
 });
 
 describe("attributeAdvisories", () => {
-  const ancestry = (overrides: Partial<RoundAncestry> = {}): RoundAncestry => ({
-    uncommitted: new Set(),
+  const ancestry: RoundAncestry = {
     writtenSincePrevious: new Set([FIX]),
-    blame: new Map([["src/a.ts", { kind: "present", lines: [FEATURE, FIX] }], ["src/gone.ts", { kind: "absent" }]]),
-    ...overrides,
-  });
+    blame: new Map([
+      [path("src/a.ts"), { kind: "present", lines: [FEATURE, FIX] }],
+      [path("src/gone.ts"), { kind: "absent" }],
+      [path("src/dirty.ts"), { kind: "not-as-reviewed" }],
+    ]),
+  };
 
   it("names who last wrote each advisory's line, and why one cannot be traced", () => {
     const advisories = [
@@ -109,7 +131,7 @@ describe("attributeAdvisories", () => {
       advisoryLocation("src/gone.ts", 1), advisoryLocation("src/a.ts", null), advisoryLocation(null, 4),
       advisoryLocation("../outside.ts", 1), advisoryLocation("src/dirty.ts", 1),
     ];
-    expect(attributeAdvisories(advisories, ancestry({ uncommitted: new Set(["src/dirty.ts"]) }))).toEqual({ ok: true, value: [
+    expect(attributeAdvisories(advisories, ancestry)).toEqual({ ok: true, value: [
       { kind: "self-inflicted", commit: FIX },
       { kind: "earlier", commit: FEATURE },
       { kind: "untraceable", cause: "past-end-of-file" },
@@ -121,15 +143,35 @@ describe("attributeAdvisories", () => {
     ] });
   });
 
-  it("blames each committed file once, and none that cannot be traced", () => {
+  it("looks up each located file once, and none without a line or a canonical path", () => {
     const advisories = [advisoryLocation("src/a.ts", 2), advisoryLocation("src/a.ts", 9), advisoryLocation("src/b.ts", 1),
       advisoryLocation("src/c.ts", null), advisoryLocation("src/dirty.ts", 1), advisoryLocation("/abs.ts", 1)];
-    expect(filesToBlame(advisories, new Set(["src/dirty.ts"]))).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(filesToBlame(advisories)).toEqual(["src/a.ts", "src/b.ts", "src/dirty.ts"]);
   });
 
   it("refuses rather than guess when a file to blame was never blamed", () => {
-    expect(attributeAdvisories([advisoryLocation("src/new.ts", 1)], ancestry()))
+    expect(attributeAdvisories([advisoryLocation("src/new.ts", 1)], ancestry))
       .toEqual({ ok: false, error: { kind: "unblamed-file", file: "src/new.ts" } });
+  });
+});
+
+describe("compareWithHead", () => {
+  const sha = (digit: string) => digit.repeat(64);
+
+  it("blames the head only when the review read its exact bytes", () => {
+    expect(compareWithHead({ kind: "present", sha256: sha("1") }, { kind: "blob", sha256: sha("1") })).toBe("as-reviewed");
+  });
+
+  it("reads a staged, unstaged or untracked edit, or an unrecorded one, as not what the review read", () => {
+    expect(compareWithHead({ kind: "present", sha256: sha("1") }, { kind: "blob", sha256: sha("2") })).toBe("not-as-reviewed");
+    expect(compareWithHead({ kind: "present", sha256: sha("1") }, { kind: "absent" })).toBe("not-as-reviewed");
+    expect(compareWithHead({ kind: "absent" }, { kind: "blob", sha256: sha("1") })).toBe("not-as-reviewed");
+    expect(compareWithHead({ kind: "unknown" }, { kind: "blob", sha256: sha("1") })).toBe("not-as-reviewed");
+  });
+
+  it("finds a file absent when neither the review nor the head held one", () => {
+    expect(compareWithHead({ kind: "absent" }, { kind: "absent" })).toBe("absent");
+    expect(compareWithHead({ kind: "unknown" }, { kind: "absent" })).toBe("absent");
   });
 });
 
@@ -153,6 +195,12 @@ describe("Git output parsers", () => {
     expect(parseBlamePorcelain(`${FEATURE} 1 2 1\n\tx\n`)).toMatchObject({ ok: false, error: { command: "blame" } });
     expect(parseBlamePorcelain("fatal: no such path\n")).toMatchObject({ ok: false, error: { command: "blame" } });
     expect(parseBlamePorcelain(`${FEATURE} 1 1 1\nsummary x\n`)).toMatchObject({ ok: false, error: { detail: "the last line entry has no content row" } });
+  });
+
+  it("refuses a repeated final line number and a zero line number, so no line moves onto another commit", () => {
+    expect(parseBlamePorcelain(`${FEATURE} 1 1 2\n\tx\n${FIX} 2 1\n\ty\n`))
+      .toEqual({ ok: false, error: { kind: "malformed-git-output", command: "blame", detail: "line 1 follows line 1" } });
+    expect(parseBlamePorcelain(`${FEATURE} 1 0 1\n\tx\n`)).toMatchObject({ ok: false, error: { command: "blame" } });
   });
 
   it("reads git rev-list as a set of commit names and refuses anything else", () => {

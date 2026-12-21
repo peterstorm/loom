@@ -55,7 +55,7 @@ describe("current reviewer runbooks preserve protocol and decision boundaries", 
 
   it("reads the engine's convergence report in a later Fix Round and applies its advisory default (loom#412)", () => {
     const text = prose("skills/review-and-fix/SKILL.md");
-    expect(text).toContain('--convergence \\ --round "<first-review-run-id>" --round "<same-review-run-id>"');
+    expect(text).toContain('--convergence \\ --round "<first-review-run-id>" --round "<earlier-review-run-id>" ... --round "<this-review-run-id>"');
     expect(text).toContain("every advisory is `deferred` by default");
     expect(text).toContain("Accept one only when the user explicitly says to");
     expect(text).toContain("do not start another round unless the user asks for one");

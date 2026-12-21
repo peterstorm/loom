@@ -119,7 +119,7 @@ last; each earlier round's plan records its review Run Directory:
 ```bash
 bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
   --runs-root ".claude/reviews/review-and-fix-runs" --convergence \
-  --round "<first-review-run-id>" --round "<same-review-run-id>"
+  --round "<first-review-run-id>" --round "<earlier-review-run-id>" ... --round "<this-review-run-id>"
 ```
 
 Relay its `summary`. Its `advisoryDefault` sets this round's advisory policy

@@ -193,12 +193,14 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
 The read-only report (`kind: "fix-round-convergence"`) gives one row per round:
 its reviewed head, its active critical count and the advisories its own roster
 emitted. A later round also gets its trend against the round before (`falling`,
-`flat` or `rising`) and the attribution of each advisory. The engine blames each
-advisory's line at the round's head. A line last written by a first-parent
-commit after the previous round's head is **self-inflicted**; any other blamed
-line is **earlier**. An advisory with no line or no canonical repository path,
-on a file the review read uncommitted, on a file absent at the head, or past the
-file's end, is **untraceable**. `selfInflictedShare` is self-inflicted over
+`flat` or `rising`) and the attribution of each advisory. The engine blames an
+advisory's line at the round's head only when the review read the head's bytes:
+the sha256 the review recorded for the file equals that of the head's blob. A
+line last written by a first-parent commit after the previous round's head is
+**self-inflicted**; any other blamed line is **earlier**. An advisory with no
+line or no canonical repository path, on a file whose reviewed bytes the head
+does not hold (an edit staged, unstaged or untracked at review), on a file
+absent at the head, or past the file's end, is **untraceable**. `selfInflictedShare` is self-inflicted over
 traceable, `null` when nothing was traceable.
 
 `recommendation` judges the latest round. `stop-noise-floor` means no critical
@@ -206,7 +208,8 @@ survives and either its advisories did not fall (`advisories-not-falling`) or
 more than half of its traceable advisories are self-inflicted
 (`mostly-self-inflicted`). Every reason that held is named. Otherwise it is
 `continue`, with the reason `surviving-criticals`, `first-round` or
-`converging`. `advisoryDefault` is `deferred` in a later round with no surviving
+`converging`, or `falling-untraced` when the advisories fell but none could be
+traced. `advisoryDefault` is `deferred` in a later round with no surviving
 critical and `triage-on-merit` otherwise. `summary` is the whole report in one
 line.
 

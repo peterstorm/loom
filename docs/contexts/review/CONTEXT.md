@@ -149,7 +149,7 @@ An advisory of a later Fix Round whose line, at that round's reviewed head, was 
 _Avoid_: Regression, repeat Finding, churn
 
 **Noise Floor**:
-The point where another Fix Round stops paying: the latest round has no surviving critical, and its advisories did not fall or more than half of its traceable advisories are Self-Inflicted. The engine recommends stopping there; from the second round on, an advisory defaults to `deferred` unless the operator accepts it.
+The point where another Fix Round stops paying: the latest round has no surviving critical, and its advisories did not fall or more than half of its traceable advisories are Self-Inflicted. The engine recommends stopping there. In a later round with no surviving critical, an advisory defaults to `deferred` unless the operator accepts it; in a first round, or while a critical survives, advisories are triaged on their merit.
 _Avoid_: Done, converged, clean review
 
 ## Relationships

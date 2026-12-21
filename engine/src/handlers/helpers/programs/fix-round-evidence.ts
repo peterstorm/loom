@@ -3,17 +3,20 @@
  * reads a branch's Fix Rounds, oldest first, as authenticated completed
  * Standalone Review Runs. It asks Git whether each round's reviewed head
  * descends from the previous one, which first-parent commits lie between
- * them, and who last wrote each line a later round's advisories name. The
- * pure core (`core/fix-round-convergence.ts`) turns those answers into the
- * report.
+ * them, whether the review read the head's bytes of each file a later round's
+ * advisories name, and if so who last wrote each such line. The pure core
+ * (`core/fix-round-convergence.ts`) turns those answers into the report.
  *
  * Read-only: nothing is written, and no Run is registered or advanced.
  */
+import { createHash } from "node:crypto";
 import { canonicalStructuralEquals, type NonEmpty } from "../../../core/orchestration-contract";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, filesToBlame, parseBlamePorcelain, parseCommitListing,
-  type AdvisoryLocation, type CommitName, type ConvergenceReport, type FileBlame, type LaterFixRound, type RoundReview,
+  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain, parseCommitListing,
+  type AdvisoryLocation, type ConvergenceReport, type FileBlame, type HeadBytes, type LaterFixRound, type ReviewedBytes, type RoundReview,
 } from "../../../core/fix-round-convergence";
+import { parseGitSha, type GitSha } from "../../../core/git-sha";
+import { parseReviewPath, type ReviewPath } from "../../../core/review-path";
 import { projectStandaloneLineageSource } from "../../../core/standalone-review";
 import { describeGitOutcome, gitCleanNegative, gitExitedWith, gitStdoutText } from "../../../utils/git-spawn-outcome";
 import type { GitSpawn } from "../../../utils/git-execution-policy";
@@ -26,7 +29,8 @@ const LISTING_OUTPUT_LIMIT = 16 * 1024 * 1024;
 
 type ReviewedRound = Readonly<{
   review: RoundReview;
-  uncommitted: ReadonlySet<string>;
+  /** The bytes the review recorded for each scope path. */
+  reviewed: ReadonlyMap<ReviewPath, ReviewedBytes>;
   /** The advisories this round's own roster emitted; inherited ones belong to their own round. */
   advisories: readonly AdvisoryLocation[];
 }>;
@@ -41,11 +45,19 @@ async function readRound(runsRoot: string, run: string): Promise<ProgramParse<Re
   if (!projection.ok) return refused(`Fix Round ${run}: ${projection.error.message}`);
   const emittedHere = (origin: (typeof projection.value.inventory)[number]["origin"]): boolean =>
     "publication" in origin && canonicalStructuralEquals(origin.publication, lineage.publication);
-  const { changedPaths } = done.authority;
+  const { headRevision: recordedHead } = done.authority.changedPaths;
+  const headRevision = parseGitSha(recordedHead);
+  if (headRevision === null) return refused(`Fix Round ${run}: reviewed head ${recordedHead} is not a commit name`);
+  const reviewed = new Map<ReviewPath, ReviewedBytes>();
+  for (const row of lineage.snapshot) {
+    const path = parseReviewPath(row.path);
+    if (!path.ok) return refused(`Fix Round ${run}: reviewed path ${row.path} is not a canonical repository path`);
+    reviewed.set(path.value, row.kind === "present" ? Object.freeze({ kind: "present", sha256: row.digest })
+      : Object.freeze({ kind: row.kind === "absent" ? "absent" : "unknown" }));
+  }
   return { ok: true, value: Object.freeze({
-    review: Object.freeze({ runId: lineage.publication.runId, headRevision: changedPaths.headRevision,
-      survivingCriticals: projection.value.counts.survivingCritical }),
-    uncommitted: new Set<string>([...changedPaths.staged, ...changedPaths.unstaged]),
+    review: Object.freeze({ runId: lineage.publication.runId, headRevision, survivingCriticals: projection.value.counts.survivingCritical }),
+    reviewed,
     advisories: Object.freeze(projection.value.inventory
       .filter(row => row.finding.severity === "advisory" && emittedHere(row.origin))
       .map(({ finding }) => advisoryLocation(finding.file, finding.line))),
@@ -55,25 +67,37 @@ async function readRound(runsRoot: string, run: string): Promise<ProgramParse<Re
 /** Git, run in the repository the rounds reviewed. */
 type RoundGit = Readonly<{ git: GitSpawn; root: string }>;
 
-function descends(port: RoundGit, previous: string, head: string): ProgramParse<boolean> {
+function descends(port: RoundGit, previous: GitSha, head: GitSha): ProgramParse<boolean> {
   const outcome = port.git(["merge-base", "--is-ancestor", previous, head], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
   if (gitExitedWith(outcome, [0])) return { ok: true, value: true };
   if (gitCleanNegative(outcome)) return { ok: true, value: false };
   return refused(`git merge-base --is-ancestor ${previous} ${head} ${describeGitOutcome(outcome)}`);
 }
 
-function firstParentCommitsBetween(port: RoundGit, previous: string, head: string): ProgramParse<ReadonlySet<CommitName>> {
+function firstParentCommitsBetween(port: RoundGit, previous: GitSha, head: GitSha): ProgramParse<ReadonlySet<GitSha>> {
   const outcome = port.git(["rev-list", "--first-parent", `${previous}..${head}`], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
   if (!gitExitedWith(outcome, [0])) return refused(`git rev-list --first-parent ${previous}..${head} ${describeGitOutcome(outcome)}`);
   const listing = parseCommitListing(gitStdoutText(outcome));
   return listing.ok ? { ok: true, value: listing.value } : refused(listing.error.detail);
 }
 
-function blameAt(port: RoundGit, head: string, file: string): ProgramParse<FileBlame> {
+/** `file` in the head commit: the sha256 of its blob's bytes, or absent when it is no file there. */
+function headBytes(port: RoundGit, head: GitSha, file: ReviewPath): ProgramParse<HeadBytes> {
   const entry = port.git(["ls-tree", "-z", "--full-tree", head, "--", file], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
   if (!gitExitedWith(entry, [0])) return refused(`git ls-tree ${head} -- ${file} ${describeGitOutcome(entry)}`);
   // `<mode> SP <type> SP <object> TAB <path> NUL`: only a file is blamed; a directory or submodule is not one.
-  if (gitStdoutText(entry).split(" ")[1] !== "blob") return { ok: true, value: Object.freeze({ kind: "absent" }) };
+  const [, type, object] = /^[0-7]{6} ([a-z]+) ([0-9a-f]+)\t/u.exec(gitStdoutText(entry)) ?? [];
+  if (type !== "blob" || object === undefined) return { ok: true, value: Object.freeze({ kind: "absent" }) };
+  const blob = port.git(["cat-file", "blob", object], { cwd: port.root, maxBuffer: BLAME_OUTPUT_LIMIT });
+  if (!gitExitedWith(blob, [0])) return refused(`git cat-file blob ${object} (${file}) ${describeGitOutcome(blob)}`);
+  return { ok: true, value: Object.freeze({ kind: "blob", sha256: createHash("sha256").update(blob.stdout).digest("hex") }) };
+}
+
+function blameAt(port: RoundGit, head: GitSha, file: ReviewPath, reviewed: ReviewedBytes): ProgramParse<FileBlame> {
+  const atHead = headBytes(port, head, file);
+  if (!atHead.ok) return atHead;
+  const comparison = compareWithHead(reviewed, atHead.value);
+  if (comparison !== "as-reviewed") return { ok: true, value: Object.freeze({ kind: comparison }) };
   const blamed = port.git(["blame", "--porcelain", head, "--", file], { cwd: port.root, maxBuffer: BLAME_OUTPUT_LIMIT });
   if (!gitExitedWith(blamed, [0])) return refused(`git blame ${head} -- ${file} ${describeGitOutcome(blamed)}`);
   const lines = parseBlamePorcelain(gitStdoutText(blamed));
@@ -90,13 +114,14 @@ function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRoun
   }
   const writtenSincePrevious = firstParentCommitsBetween(port, previous.review.headRevision, headRevision);
   if (!writtenSincePrevious.ok) return writtenSincePrevious;
-  const blame = new Map<string, FileBlame>();
-  for (const file of filesToBlame(round.advisories, round.uncommitted)) {
-    const blamed = blameAt(port, headRevision, file);
+  const blame = new Map<ReviewPath, FileBlame>();
+  for (const file of filesToBlame(round.advisories)) {
+    // Admission keeps a Finding's file inside the frozen scope, so every one has a recording; a missing one compares as unknown.
+    const blamed = blameAt(port, headRevision, file, round.reviewed.get(file) ?? { kind: "unknown" });
     if (!blamed.ok) return blamed;
     blame.set(file, blamed.value);
   }
-  const attributed = attributeAdvisories(round.advisories, { uncommitted: round.uncommitted, writtenSincePrevious: writtenSincePrevious.value, blame });
+  const attributed = attributeAdvisories(round.advisories, { writtenSincePrevious: writtenSincePrevious.value, blame });
   return attributed.ok
     ? { ok: true, value: Object.freeze({ ...round.review, advisories: attributed.value }) }
     : refused(`Fix Round ${round.review.runId}: ${attributed.error.file} was never blamed`);

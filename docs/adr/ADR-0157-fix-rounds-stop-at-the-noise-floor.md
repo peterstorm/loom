@@ -36,14 +36,18 @@ oldest first. Each must be a completed, authenticated Standalone Review Run. The
   of each advisory. A **Self-Inflicted Advisory** is one whose line, at this round's reviewed head, was last written
   by a first-parent commit after the previous round's reviewed head: the previous round's fixes, with any merge made
   to land them. A line that came in from another branch through that merge keeps its own commit, which is not on the
-  first-parent path, so it counts as earlier. An advisory is untraceable when it names no line or no canonical
-  repository path, when the review read its file from the index or worktree rather than the head commit, when the
+  first-parent path, so it counts as earlier. The head is blamed only when the review read the head's bytes: the
+  sha256 the review recorded for the file must equal that of the head's blob. An advisory is untraceable when it names
+  no line or no canonical repository path, when the review read other bytes (an edit staged, unstaged or untracked at
+  review; changed-path detection leaves Orchestration Records such as `.claude/plans/` out, so only the recorded bytes
+  are exact), when the
   file is absent at that head, or when the line is past the file's end. The self-inflicted share is self-inflicted
   over traceable advisories.
 - **The Noise Floor.** The latest round is at the Noise Floor when it has no surviving critical and either its
   advisories did not fall or strictly more than half of its traceable advisories are self-inflicted (loom#412's
   starting threshold). The report then recommends `stop-noise-floor` and names which of the two held. Otherwise it
-  recommends continuing, for one reason: a critical survives, it is the first round, or the round is converging.
+  recommends continuing, for one reason: a critical survives, it is the first round, the round is converging, or its
+  advisories fell but none could be traced (`falling-untraced`), so the self-inflicted share went unmeasured.
 - **The advisory default.** In a later round with no surviving critical, advisories default to `deferred`. They are
   recorded in the published disposition and in the plan, and the operator is offered one issue for them. Only the
   operator's explicit word accepts one. In a first round, or while a critical survives, advisories are triaged on
