@@ -152,6 +152,10 @@ _Avoid_: Regression, repeat Finding, churn
 The point where another Fix Round stops paying: the latest round has no surviving critical, and its advisories did not fall or more than half of its traceable advisories are Self-Inflicted. The engine recommends stopping there. In a later round with no surviving critical, an advisory defaults to `deferred` unless the operator accepts it; in a first round, or while a critical survives, advisories are triaged on their merit.
 _Avoid_: Done, converged, clean review
 
+**Operator Instruction**:
+The operator's explicit word that an advisory decision carries out, quoted in that disposition entry's `instruction`. A v2 standalone disposition refuses an accepted advisory without one when its convergence report defers advisories by default (ADR-0158). Declared, never observed: the engine cannot see the conversation.
+_Avoid_: Approval, override, consent
+
 ## Relationships
 
 - An **Issued Reviewer Protocol** binds one parser and rubric from capture through publication
@@ -169,3 +173,4 @@ _Avoid_: Done, converged, clean review
 - **Defect-Family Accounting** places every surviving critical in exactly one **Declared Repair Group** or blocking disposition
 - An advisory has at most one standing **Advisory Disposition**; an **Inbound Deferral** has one target Task
 - A **Fix Round** has exactly one Standalone Review Run; a later round's advisories are each **Self-Inflicted**, earlier or untraceable
+- A v2 standalone disposition closes exactly one **Fix Round** and names the previous round's disposition when it is not the first; it records every round's review source and the convergence report over them

@@ -12,9 +12,8 @@
  *
  * Pure: the shell reads the review Runs and asks Git, and passes the answers in.
  */
-import { match } from "ts-pattern";
 import { parseGitSha, type GitSha } from "./git-sha";
-import { failure, nonEmptyOf, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
+import { canonicalStructuralEquals, failure, nonEmptyOf, SAFE_AUTHORITY_ID, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { parseReviewPath, type ReviewPath } from "./review-path";
 
 export type GitOutputError = Readonly<{ kind: "malformed-git-output"; command: "blame" | "rev-list"; detail: string }>;
@@ -196,11 +195,13 @@ export type FixRounds = Readonly<{ first: FirstFixRound; later: readonly LaterFi
 export type AdvisoryTrend = "falling" | "flat" | "rising";
 /** Self-inflicted advisories over traceable ones (self-inflicted plus earlier). */
 export type SelfInflictedShare = Readonly<{ selfInflicted: number; traceable: number; percent: number }>;
+/** How many of a later round's advisories each attribution holds. */
+export type AttributionCounts = Readonly<{ selfInflicted: number; earlier: number; untraceable: number }>;
 
 export type FirstRoundReport = RoundReview & Readonly<{ kind: "first"; round: 1; advisories: number }>;
 export type LaterRoundReport = RoundReview & Readonly<{
   kind: "later"; round: number; advisories: number; trend: AdvisoryTrend;
-  attribution: Readonly<{ selfInflicted: number; earlier: number; untraceable: number }>;
+  attribution: AttributionCounts;
   /** Null when no advisory of the round could be traced. */
   selfInflictedShare: SelfInflictedShare | null;
 }>;
@@ -262,14 +263,23 @@ function trendOf(previous: number, current: number): AdvisoryTrend {
 /** Strictly more than half of the traceable advisories (loom#412's starting threshold). */
 const mostlySelfInflicted = (share: SelfInflictedShare): boolean => 2 * share.selfInflicted > share.traceable;
 
-function laterReport(round: LaterFixRound, number: number, previousAdvisories: number): LaterRoundReport {
-  const count = (kind: AdvisoryAttribution["kind"]) => round.advisories.filter(attribution => attribution.kind === kind).length;
-  const attribution = Object.freeze({ selfInflicted: count("self-inflicted"), earlier: count("earlier"), untraceable: count("untraceable") });
+/** A later round as the report needs it: its review, and how many advisories each attribution holds. */
+type CountedRound = RoundReview & Readonly<{ attribution: AttributionCounts }>;
+
+function countAttributions({ advisories, ...review }: LaterFixRound): CountedRound {
+  const count = (kind: AdvisoryAttribution["kind"]) => advisories.filter(attribution => attribution.kind === kind).length;
+  return Object.freeze({ ...review,
+    attribution: Object.freeze({ selfInflicted: count("self-inflicted"), earlier: count("earlier"), untraceable: count("untraceable") }) });
+}
+
+function laterReport(round: CountedRound, number: number, previousAdvisories: number): LaterRoundReport {
+  const { attribution } = round;
+  const advisories = attribution.selfInflicted + attribution.earlier + attribution.untraceable;
   const traceable = attribution.selfInflicted + attribution.earlier;
   return Object.freeze({
     kind: "later", round: number, runId: round.runId, headRevision: round.headRevision,
-    survivingCriticals: round.survivingCriticals, advisories: round.advisories.length,
-    trend: trendOf(previousAdvisories, round.advisories.length), attribution,
+    survivingCriticals: round.survivingCriticals, advisories,
+    trend: trendOf(previousAdvisories, advisories), attribution,
     selfInflictedShare: traceable === 0 ? null
       : Object.freeze({ selfInflicted: attribution.selfInflicted, traceable, percent: Math.round(100 * attribution.selfInflicted / traceable) }),
   });
@@ -315,24 +325,38 @@ function describeLater(report: LaterRoundReport, previousAdvisories: number): st
   return `${describeFirst(report)} (${report.trend} from ${previousAdvisories}), ${describeShare(report)}`;
 }
 
+/**
+ * Why to continue, in the summary's words. A total record over the reasons, so a
+ * new reason fails to compile until it is worded. Not `ts-pattern`: the stored
+ * report is parsed inside the audited reviewer runtime closure, which grants no
+ * such package (ADR-0158).
+ */
+const CONTINUE_REASONS: Readonly<Record<ContinueReason, string>> = {
+  "surviving-criticals": "a critical survives",
+  "first-round": "first round",
+  converging: "advisories are falling and at most half are self-inflicted",
+  "falling-untraced": "advisories are falling, but none could be traced to a commit",
+};
+
 function describeRecommendation(recommendation: ConvergenceRecommendation): string {
-  return match(recommendation)
-    .with({ kind: "continue", reason: "surviving-criticals" }, () => "continue: a critical survives")
-    .with({ kind: "continue", reason: "first-round" }, () => "continue: first round")
-    .with({ kind: "continue", reason: "converging" }, () => "continue: advisories are falling and at most half are self-inflicted")
-    .with({ kind: "continue", reason: "falling-untraced" }, () => "continue: advisories are falling, but none could be traced to a commit")
-    .with({ kind: "stop-noise-floor" }, ({ reasons }) => `stop: noise floor (${reasons.join(", ")})`)
-    .exhaustive();
+  return recommendation.kind === "continue"
+    ? `continue: ${CONTINUE_REASONS[recommendation.reason]}`
+    : `stop: noise floor (${recommendation.reasons.join(", ")})`;
 }
 
 /** The convergence report of a branch's Fix Rounds, judged on the latest round. */
 export function assessConvergence(rounds: FixRounds): ConvergenceReport {
-  const first: FirstRoundReport = Object.freeze({ kind: "first", round: 1, runId: rounds.first.runId,
-    headRevision: rounds.first.headRevision, survivingCriticals: rounds.first.survivingCriticals, advisories: rounds.first.advisories });
+  return reportOf(rounds.first, rounds.later.map(countAttributions));
+}
+
+/** The report of a first round and the counted later ones. Every derived field comes from here, so a stored report can be rebuilt. */
+function reportOf(firstRound: FirstFixRound, counted: readonly CountedRound[]): ConvergenceReport {
+  const first: FirstRoundReport = Object.freeze({ kind: "first", round: 1, runId: firstRound.runId,
+    headRevision: firstRound.headRevision, survivingCriticals: firstRound.survivingCriticals, advisories: firstRound.advisories });
   const later: LaterRoundReport[] = [];
   const descriptions = [describeFirst(first)];
   let previousAdvisories = first.advisories;
-  for (const [index, round] of rounds.later.entries()) {
+  for (const [index, round] of counted.entries()) {
     const report = laterReport(round, index + 2, previousAdvisories);
     later.push(report);
     descriptions.push(describeLater(report, previousAdvisories));
@@ -342,4 +366,60 @@ export function assessConvergence(rounds: FixRounds): ConvergenceReport {
   const summary = [...descriptions, describeRecommendation(verdict.recommendation), `advisory default: ${verdict.advisoryDefault}`].join("; ");
   const reports: readonly [FirstRoundReport, ...LaterRoundReport[]] = Object.freeze([first, ...later] as const);
   return Object.freeze({ schemaVersion: 1, kind: "fix-round-convergence", rounds: reports, summary, ...verdict });
+}
+
+/** The most rounds one report holds. A disposition stores the report of its whole branch, so a longer chain is refused. */
+export const FIX_ROUND_LIMIT = 64;
+
+/** A field of a stored round, read as a count: a non-negative safe integer. */
+function countIn(round: Readonly<Record<string, unknown>>, key: string): number | null {
+  const value = round[key];
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+const recordOf = (raw: unknown): Readonly<Record<string, unknown>> | null =>
+  typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Readonly<Record<string, unknown>> : null;
+
+/** A stored round's own review facts: its run, its head commit and its surviving criticals. */
+function reviewIn(round: Readonly<Record<string, unknown>>): RoundReview | null {
+  const { runId } = round;
+  const headRevision = typeof round.headRevision === "string" ? parseGitSha(round.headRevision) : null;
+  const survivingCriticals = countIn(round, "survivingCriticals");
+  if (typeof runId !== "string" || !SAFE_AUTHORITY_ID.test(runId) || headRevision === null || survivingCriticals === null) return null;
+  return Object.freeze({ runId, headRevision, survivingCriticals });
+}
+
+export type ConvergenceReportError = Readonly<{ kind: "malformed-convergence-report"; detail: string }>;
+
+/**
+ * A stored report, read back. It reads only each round's own facts (its run,
+ * head, surviving criticals, and its advisory count or attribution counts),
+ * rebuilds the whole report from them, and refuses unless the stored report is
+ * exactly that rebuild. So a stored verdict, default, trend, share or summary
+ * can only be the one its rounds give.
+ */
+export function parseConvergenceReport(raw: unknown): DomainResult<ConvergenceReport, ConvergenceReportError> {
+  const refuse = (detail: string) => failure<ConvergenceReport, ConvergenceReportError>({ kind: "malformed-convergence-report", detail });
+  const rounds = recordOf(raw)?.rounds;
+  if (!Array.isArray(rounds) || rounds.length < 1 || rounds.length > FIX_ROUND_LIMIT) return refuse(`a convergence report holds 1 to ${FIX_ROUND_LIMIT} rounds`);
+  const [rawFirst, ...rawLater]: readonly unknown[] = rounds;
+  const firstRound = recordOf(rawFirst);
+  const first = firstRound === null ? null : reviewIn(firstRound);
+  const firstAdvisories = firstRound === null ? null : countIn(firstRound, "advisories");
+  if (first === null || firstAdvisories === null) return refuse("round 1 lacks its run, head commit, surviving criticals or advisory count");
+  const later: CountedRound[] = [];
+  for (const [index, rawRound] of rawLater.entries()) {
+    const round = recordOf(rawRound);
+    const review = round === null ? null : reviewIn(round);
+    const attribution = recordOf(round?.attribution);
+    const counts = attribution === null ? null
+      : { selfInflicted: countIn(attribution, "selfInflicted"), earlier: countIn(attribution, "earlier"), untraceable: countIn(attribution, "untraceable") };
+    if (review === null || counts === null || counts.selfInflicted === null || counts.earlier === null || counts.untraceable === null) {
+      return refuse(`round ${index + 2} lacks its run, head commit, surviving criticals or attribution counts`);
+    }
+    later.push(Object.freeze({ ...review,
+      attribution: Object.freeze({ selfInflicted: counts.selfInflicted, earlier: counts.earlier, untraceable: counts.untraceable }) }));
+  }
+  const rebuilt = reportOf(Object.freeze({ ...first, advisories: firstAdvisories }), later);
+  return canonicalStructuralEquals(rebuilt, raw) ? success(rebuilt) : refuse("the report differs from the one its rounds give");
 }

@@ -50,6 +50,7 @@ import {
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { parseEffectReceipt } from "./orchestration-contract/effects";
 import { failure, mapNonEmpty, nonEmpty, success } from "./orchestration-contract/identity";
+import { checkFixRoundDisposition } from "./fix-round-disposition";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import type { RefutationPanelAuthority } from "./panel-authority";
 import type { IssuedStandaloneReviewerProtocol, ParsedFindings, ReviewerProtocolAuthorityResolver } from "./review-output";
@@ -576,7 +577,11 @@ export function prepareStandaloneDisposition(source: StandaloneLineageSource, in
     return rejectLineage("limit-exceeded", "Disposition inventory exceeds its pre-copy budget.");
   }
   const parsed = standaloneDispositionSchema.safeParse(decoded.value);
-  if (!parsed.success) return rejectLineage("invalid-disposition", "Disposition record must contain complete bounded DECLARED policy.");
+  if (!parsed.success) {
+    // A stored convergence report that is not its rounds' rebuild says why; every other shape fault keeps the one message.
+    const report = parsed.error.issues.find(issue => issue.code === "custom" && issue.path.join(".") === "convergence.report");
+    return rejectLineage("invalid-disposition", `Disposition record must contain complete bounded DECLARED policy${report === undefined ? "" : `: its convergence report is invalid (${report.message})`}.`);
+  }
   const record = parsed.data;
   const advisories = source.inventory.filter(row => findingOf(row).severity === "advisory").map(row => standaloneOriginReference(row.origin));
   if (!canonicalStructuralEquals(record.source, source.publication) || record.entries.length !== advisories.length ||
@@ -585,6 +590,10 @@ export function prepareStandaloneDisposition(source: StandaloneLineageSource, in
     if (previous === undefined || !publishedDispositions.has(previous) || record.revision.previousDigest !== previous.digest ||
         !canonicalStructuralEquals(previous.record.source, record.source)) return rejectLineage("invalid-disposition", "Correction must name the exact prior revision of this source.");
   } else if (previous !== undefined) return rejectLineage("invalid-disposition", "Only a correction may supply a prior revision.");
+  if (record.schemaVersion === 2) {
+    const fixRound = checkFixRoundDisposition(record, previous?.record ?? null);
+    if (!fixRound.ok) return rejectLineage("invalid-disposition", fixRound.error.message);
+  }
   if (previous !== undefined && previous.history.length >= STANDALONE_LINEAGE_LIMITS.historyPerOrigin - 1) {
     return rejectLineage("limit-exceeded", "Disposition chain exceeds 64 exact revisions.");
   }

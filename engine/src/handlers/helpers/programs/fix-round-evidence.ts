@@ -7,16 +7,21 @@
  * advisories name, and if so who last wrote each such line. The pure core
  * (`core/fix-round-convergence.ts`) turns those answers into the report.
  *
- * Read-only: nothing is written, and no Run is registered or advanced.
+ * Read-only: nothing is written, and no Run is registered or advanced. The
+ * standalone disposition reads the same report over the rounds its records
+ * chain (`readRecordedFixRoundConvergence`) when it publishes.
  */
 import { createHash } from "node:crypto";
+import { dirname } from "node:path";
 import { canonicalStructuralEquals, type NonEmpty } from "../../../core/orchestration-contract";
+import { mapNonEmpty } from "../../../core/orchestration-contract/identity";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, parseBlamePorcelain, parseCommitListing, recordedFilesToBlame,
+  FIX_ROUND_LIMIT, advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, parseBlamePorcelain, parseCommitListing, recordedFilesToBlame,
   type AdvisoryLocation, type ConvergenceReport, type FileBlame, type HeadBytes, type LaterFixRound, type ReviewedBytes, type RoundReview,
 } from "../../../core/fix-round-convergence";
 import { parseGitSha, type GitSha } from "../../../core/git-sha";
 import { parseReviewPath, type ReviewPath } from "../../../core/review-path";
+import type { StandalonePublicationReference } from "../../../core/standalone-lineage-contract";
 import { projectStandaloneLineageSource } from "../../../core/standalone-review";
 import { describeGitOutcome, gitCleanNegative, gitExitedWith, gitStdoutText } from "../../../utils/git-spawn-outcome";
 import type { GitSpawn } from "../../../utils/git-execution-policy";
@@ -37,10 +42,16 @@ type ReviewedRound = Readonly<{
 
 const refused = <T>(message: string): ProgramParse<T> => ({ ok: false, message });
 
-async function readRound(runsRoot: string, run: string): Promise<ProgramParse<ReviewedRound>> {
+/** Where a round's review Run is, and the published result it must hold when a record names it. */
+type RoundLocation = Readonly<{ runsRoot: string; run: string; expected: StandalonePublicationReference | null }>;
+
+async function readRound({ runsRoot, run, expected }: RoundLocation): Promise<ProgramParse<ReviewedRound>> {
   const authenticated = await readAuthenticatedStandaloneRun(runsRoot, run);
   if (!authenticated.ok) return refused(`Fix Round ${run}: ${authenticated.message}`);
   const { done, lineage } = authenticated.value;
+  if (expected !== null && !canonicalStructuralEquals(lineage.publication, expected)) {
+    return refused(`Fix Round ${run}: its published result is not the one the disposition chain recorded`);
+  }
   const projection = projectStandaloneLineageSource(lineage, { kind: "historical-decision-unavailable" });
   if (!projection.ok) return refused(`Fix Round ${run}: ${projection.error.message}`);
   const emittedHere = (origin: (typeof projection.value.inventory)[number]["origin"]): boolean =>
@@ -65,7 +76,7 @@ async function readRound(runsRoot: string, run: string): Promise<ProgramParse<Re
 }
 
 /** Git, run in the repository the rounds reviewed. */
-type RoundGit = Readonly<{ git: GitSpawn; root: string }>;
+export type RoundGit = Readonly<{ git: GitSpawn; root: string }>;
 
 function descends(port: RoundGit, previous: GitSha, head: GitSha): ProgramParse<boolean> {
   const outcome = port.git(["merge-base", "--is-ancestor", previous, head], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
@@ -139,9 +150,25 @@ function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRoun
 export async function readFixRoundConvergence(runsRoot: string, runs: NonEmpty<string>, port: RoundGit): Promise<ProgramParse<ConvergenceReport>> {
   const repeated = runs.find((run, index) => runs.indexOf(run) !== index);
   if (repeated !== undefined) return refused(`Fix Round ${repeated} is named twice; name each round once, oldest first`);
+  return convergenceOf(mapNonEmpty(runs, run => Object.freeze({ runsRoot, run, expected: null })), port);
+}
+
+/**
+ * The convergence report of the rounds a disposition chain recorded, oldest
+ * first: each round is the exact published result its reference names.
+ */
+export async function readRecordedFixRoundConvergence(rounds: NonEmpty<StandalonePublicationReference>, port: RoundGit,
+): Promise<ProgramParse<ConvergenceReport>> {
+  const repeated = rounds.find((round, index) => rounds.findIndex(other => other.locator === round.locator) !== index);
+  if (repeated !== undefined) return refused(`Fix Round ${repeated.runId} appears twice in the disposition chain`);
+  return convergenceOf(mapNonEmpty(rounds, round => Object.freeze({ runsRoot: dirname(round.locator), run: round.locator, expected: round })), port);
+}
+
+async function convergenceOf(locations: NonEmpty<RoundLocation>, port: RoundGit): Promise<ProgramParse<ConvergenceReport>> {
+  if (locations.length > FIX_ROUND_LIMIT) return refused(`a convergence report covers at most ${FIX_ROUND_LIMIT} Fix Rounds; ${locations.length} were named`);
   const rounds: ReviewedRound[] = [];
-  for (const run of runs) {
-    const round = await readRound(runsRoot, run);
+  for (const location of locations) {
+    const round = await readRound(location);
     if (!round.ok) return round;
     rounds.push(round.value);
   }

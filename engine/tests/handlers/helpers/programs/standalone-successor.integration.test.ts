@@ -1,5 +1,6 @@
 import { captureReviewedTranscript } from "../../../fixtures/read-coverage";
 import { spawn, spawnSync } from "node:child_process";
+import { firstRoundGit } from "../../../fixtures/standalone-disposition-publication";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync, truncateSync, chmodSync } from "node:fs";
 import { join } from "node:path";
@@ -104,10 +105,10 @@ async function policy(root: string, run: string, name: string, publisher: Awaite
   const source = { locator: join(root, "runs", run), runId: run, resultDigest: hash(readFileSync(join(root, "runs", run, "result.json"))) };
   const lineage = value(await publisher.readStandaloneDispositionSource(source));
   const { parseStandaloneDispositionStartBytes } = await import("../../../../src/core/standalone-disposition-machine");
-  const input = value(parseStandaloneDispositionStartBytes(Buffer.from(json({ source, previous: null, record: { schemaVersion: 1, source,
-    provenance: "DECLARED", revision: { kind: "initial" }, entries: lineage.inventory.filter(row => "draft" in row.finding ? row.finding.draft.severity === "advisory" : row.finding.severity === "advisory")
-      .map(row => ({ origin: standaloneOriginReference(row.origin), decision: "accepted", reason: "Exact current policy" })) } }))));
-  const prepared = value(await publisher.prepareStandaloneDispositionFacadeStart(input, join(root, "runs"), name));
+  const input = value(parseStandaloneDispositionStartBytes(Buffer.from(json({ source, previous: null, record: { schemaVersion: 2, source,
+    provenance: "DECLARED", revision: { kind: "initial" }, round: { kind: "first" }, entries: lineage.inventory.filter(row => "draft" in row.finding ? row.finding.draft.severity === "advisory" : row.finding.severity === "advisory")
+      .map(row => ({ origin: standaloneOriginReference(row.origin), decision: "accepted", reason: "Exact current policy", instruction: null })) } }))));
+  const prepared = value(await publisher.prepareStandaloneDispositionFacadeStart(input, join(root, "runs"), name, firstRoundGit));
   const { createRunDirectory } = await import("../../../../src/orchestration/run-directory-handle");
   const handle = value(createRunDirectory(join(root, "runs"), name));
   const published = await publisher.startStandaloneDispositionFacade(handle, prepared); if (!published.ok) throw Error(published.message);

@@ -10,11 +10,13 @@
  *    round never changes what an earlier one reported.
  *  - The summary warns that a share is mostly unmeasured exactly when a later
  *    round's untraceable advisories outnumber its traceable ones.
+ *  - A stored report reads back as itself, and any change to a field its
+ *    rounds derive is refused (ADR-0158).
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain,
+  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain, parseConvergenceReport,
   type AdvisoryAttribution, type AdvisoryLocation, type FileBlame, type FixRounds, type HeadBytes, type ReviewedBytes, type RoundAncestry,
 } from "../../src/core/fix-round-convergence";
 import type { GitSha } from "../../src/core/git-sha";
@@ -231,5 +233,51 @@ describe("assessConvergence", () => {
         expect(lines[index].endsWith(": mostly unmeasured")).toBe(mostlyUnmeasured);
       });
     }));
+  });
+});
+
+/** The report as a disposition stores it: JSON bytes, read back as untyped data. */
+const stored = (raw: unknown): Record<string, unknown> => JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+
+describe("parseConvergenceReport", () => {
+  it("reads a stored report back as exactly the report its rounds give", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const report = assessConvergence(rounds);
+      expect(parseConvergenceReport(stored(report))).toEqual({ ok: true, value: report });
+    }));
+  });
+
+  it("refuses a stored report whose verdict, default or summary was edited", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const report = stored(assessConvergence(rounds));
+      const edits: readonly Record<string, unknown>[] = [
+        { ...report, summary: `${String(report.summary)} ` },
+        { ...report, advisoryDefault: report.advisoryDefault === "deferred" ? "triage-on-merit" : "deferred" },
+        { ...report, recommendation: (report.recommendation as { kind: string }).kind === "continue"
+          ? { kind: "stop-noise-floor", reasons: ["advisories-not-falling"] } : { kind: "continue", reason: "converging" } },
+        { ...report, schemaVersion: 2 },
+        { ...report, extra: true },
+      ];
+      for (const edited of edits) expect(parseConvergenceReport(edited).ok).toBe(false);
+    }));
+  });
+
+  it("refuses a stored round whose derived counts disagree with its own facts", () => {
+    fc.assert(fc.property(fixRounds, fc.nat(), (rounds, pick) => {
+      const report = stored(assessConvergence(rounds));
+      const reports = report.rounds as Record<string, unknown>[];
+      const index = pick % reports.length;
+      const round = reports[index]!;
+      // A first round's advisory count is a fact, but the summary names it; a later round's is the sum of its attribution.
+      const edited = { ...report, rounds: reports.map((other, at) => at === index ? { ...round, advisories: Number(round.advisories) + 1 } : other) };
+      expect(parseConvergenceReport(edited).ok).toBe(false);
+    }));
+  });
+
+  it("refuses a report with no rounds, or with rounds missing their facts", () => {
+    expect(parseConvergenceReport({ schemaVersion: 1, kind: "fix-round-convergence", rounds: [] }).ok).toBe(false);
+    expect(parseConvergenceReport(null).ok).toBe(false);
+    expect(parseConvergenceReport({ rounds: [{ kind: "first", runId: "review-1" }] }).ok).toBe(false);
+    expect(parseConvergenceReport({ rounds: [{ kind: "first", runId: "review-1", headRevision: COMMITS[0], survivingCriticals: -1, advisories: 0 }] }).ok).toBe(false);
   });
 });

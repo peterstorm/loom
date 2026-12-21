@@ -130,17 +130,34 @@ cover the entire inventory, or use `[]` only for an actually empty inventory):
 {
   "source": {"locator":"/absolute/review-root/run.review","runId":"run.review","resultDigest":"<exact-result-sha256>"},
   "record": {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "source": {"locator":"/absolute/review-root/run.review","runId":"run.review","resultDigest":"<exact-result-sha256>"},
     "provenance": "DECLARED",
     "revision": {"kind":"initial"},
-    "entries": [{"origin":"<inspection-origin-sha256>","decision":"accepted","reason":"Concrete evidence-based policy reason."}]
+    "round": {"kind":"first"},
+    "entries": [{"origin":"<inspection-origin-sha256>","decision":"accepted","reason":"Concrete evidence-based policy reason.","instruction":null}]
   },
   "previous": null
 }
 ```
 
 `decision` is `accepted`, `deferred` or `dismissed`, with a non-empty reason.
+
+**The Fix Round (ADR-0158).** A new record is `schemaVersion: 2`; v1 records are still
+read, but `start` refuses one. `round` names the Fix Round this disposition closes:
+`{"kind":"first"}` for the first `/review-and-fix` pass on a branch, or
+`{"kind":"later","previous":{"locator":…,"runId":…,"dispositionDigest":…}}`, naming the
+previous round's published disposition (its `outcome.publication`). Every entry's
+`instruction` quotes the operator's explicit word that the decision carries out, or is
+`null` when the decision is the parent's own. Do not declare `convergence`: the engine
+adds it when it publishes. It is `rounds`, every round's review source oldest first
+(the previous disposition's recorded rounds, then this source), and `report`, the
+`inspect --convergence` report over them, computed with Git in the directory the
+command runs from, so run a later round from the repository the rounds reviewed. When
+that report's `advisoryDefault` is `deferred` (a later round with no surviving
+critical), an `accepted` entry with a `null` instruction is refused, and the refusal
+names it. The round and the instruction are declared: the engine records them and
+checks them against each other, but cannot see the conversation.
 Source, full advisory coverage and selected revision authenticate before destination
 Run creation. The program checkpoints registered state, publishes `artifacts/disposition.json`,
 checkpoints artifact-published state, records its receipt, then writes the receipt-backed
@@ -153,7 +170,8 @@ a checkpoint cannot invent it. No Agent submission or user-decision action is ne
 **Correcting a disposition.** Corrections use a **fresh policy Run**, the same source and complete entries:
 `record.revision = {"kind":"correction","previousDigest":"<prior-disposition-sha256>"}`
 and `previous = {"locator":"/absolute/policy-root/run.prior","runId":"run.prior","dispositionDigest":"<same-prior-sha256>"}`.
-The prior record must already be published for that exact source. No in-place edit,
+The prior record must already be published for that exact source. A correction of a v2
+record keeps its `round`, and the engine copies its `convergence`. No in-place edit,
 automatic latest revision or branch join; explicit forks remain distinct.
 
 **Importing a historical decision.** A present-day historical attestation uses `previous: null` and

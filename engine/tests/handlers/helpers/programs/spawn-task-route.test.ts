@@ -26,7 +26,8 @@ import {
   renderIssuedRequestHeads,
   renderIssuedRequestTask,
 } from "../../../../src/handlers/helpers/programs/spawn-task";
-import { parseStandaloneDispositionStartBytes, registerStandaloneDisposition } from "../../../../src/core/standalone-disposition-machine";
+import { parseStandaloneDispositionStartBytes, registerStandaloneDisposition, withFixRoundConvergence } from "../../../../src/core/standalone-disposition-machine";
+import { nonEmptyOf } from "../../../../src/core/orchestration-contract";
 import { prepareStandaloneLineageSource } from "../../../../src/core/standalone-review";
 import { standaloneOriginReference } from "../../../../src/core/standalone-finding-origin";
 import { parseSecurityFindings } from "../../../../src/core/security-findings";
@@ -35,6 +36,7 @@ import { parseAuditReference, planVerificationStart, registerSecurityVerificatio
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { value } from "../../../fixtures/parse-result";
+import { firstRoundDeclaration, fixRoundConvergenceFixture } from "../../../fixtures/standalone-disposition-publication";
 import { catalogAuthority, reviewerAuthority } from "../../../fixtures/reviewer-request";
 import { nativeLegacyRepository, startNativeLegacyReviewIn } from "../../../fixtures/standalone-native-history";
 import { standaloneFixture } from "../../../fixtures/standalone-remediation-authority";
@@ -93,9 +95,10 @@ async function dispositionRun(): Promise<RunDirHandle> {
   const bytes = (record: unknown) => new TextEncoder().encode(JSON.stringify(record));
   const source = value(prepareStandaloneLineageSource(standaloneFixture(["a.ts"], false,
     { firstTranscript: "CRITICAL_COUNT: 0\nADVISORY_COUNT: 1\nADVISORY: bounded advisory" }).input.standaloneResult, "/owned/source"));
-  const record = { schemaVersion: 1, source: source.publication, provenance: "DECLARED", revision: { kind: "initial" },
-    entries: source.inventory.map((row) => ({ origin: standaloneOriginReference(row.origin), decision: "accepted", reason: "Declared reason" })) };
-  const input = value(parseStandaloneDispositionStartBytes(bytes({ source: source.publication, record, previous: null })));
+  const declared = firstRoundDeclaration(source.publication,
+    source.inventory.map((row) => ({ origin: standaloneOriginReference(row.origin), decision: "accepted" as const, reason: "Declared reason" })));
+  const start = value(parseStandaloneDispositionStartBytes(bytes(declared)));
+  const input = value(withFixRoundConvergence(start, fixRoundConvergenceFixture(nonEmptyOf(source.publication))));
   return registeredRun("run.route-disposition", value(registerStandaloneDisposition("run.route-disposition", input)));
 }
 

@@ -1474,7 +1474,8 @@ async function startStandaloneDisposition(stdin: string, args: readonly string[]
   if (!input.ok) return { kind: "error", message: input.error.message };
   const location = startRunLocation(args, "disposition start requires --runs-root and --run");
   if (!location.ok) return location.result;
-  const prepared = await prepareStandaloneDispositionFacadeStart(input.value, location.runsRoot, location.run);
+  // The rounds are read and blamed in the repository the operator runs from, as `inspect --convergence` reads them.
+  const prepared = await prepareStandaloneDispositionFacadeStart(input.value, location.runsRoot, location.run, { git: spawnGit, root: process.cwd() });
   if (!prepared.ok) return { kind: "error", message: prepared.message };
   return driveCreatedRun(args, emission, (handle) => startStandaloneDispositionFacade(handle, prepared.value));
 }

@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "6.1.0"
+version: "7.0.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -127,6 +127,11 @@ Relay its `summary`. Its `advisoryDefault` sets this round's advisory policy
 numbers and do not start another round unless the user asks for one
 ([standalone review: Fix Round convergence](../../docs/standalone-review.md#fix-round-convergence)).
 
+The previous round's policy publication, recorded in its plan, is what this
+round's disposition names in `round.previous` (Phase 2). The engine then
+records the whole chain and the same report in the published disposition, and
+enforces its advisory default there.
+
 ## Phase 2 — Plan
 
 Every surviving critical Finding is mandatory to account for. Copy it exactly
@@ -153,7 +158,10 @@ default. Never add an advisory or refuted critical to `defectFamily`.
 In a later Fix Round whose convergence report gives `advisoryDefault:
 "deferred"`, every advisory is `deferred` by default, its reason citing the
 report. Accept one only when the user explicitly says to; the evidence alone no
-longer suffices. List the deferred advisories in the plan, or in the report
+longer suffices. Quote the user's words in that entry's `instruction`. The
+engine refuses to publish an accepted advisory with a `null` instruction in
+such a round, and it cannot see the conversation, so never write an instruction
+the user did not give. List the deferred advisories in the plan, or in the report
 when no fix follows and no plan is written, and offer to file them as one
 issue. A first round, or a round with a surviving critical, keeps the default
 above (`triage-on-merit`).
@@ -172,18 +180,28 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
 Copy `source` unchanged into both source fields. Copy every
 `advisoryInventory[].origin` in order, including retired and resolved
 advisories, into `record.entries` with your decision and reason. Do not use
-bare Finding IDs, compute origin hashes or infer an entry from prose:
+bare Finding IDs, compute origin hashes or infer an entry from prose.
+
+Every entry carries `instruction`: the user's own words when the decision
+carries out an explicit user instruction about that advisory, quoted, otherwise
+`null`. `round` is `{"kind":"first"}` in the first Fix Round on the branch. In
+a later round it is `{"kind":"later","previous":<publication>}`, where
+`<publication>` is the previous round's `outcome.publication` (`locator`,
+`runId`, `dispositionDigest`) from its plan. Run that `start` from the
+repository root: the engine reads the earlier rounds with Git there. Never
+declare `convergence`; the engine adds it.
 
 <!-- wire-example: standalone-disposition-start -->
 ```json
 {
   "source": {"locator":"/absolute/review-root/run.review","runId":"run.review","resultDigest":"<exact-result-sha256>"},
   "record": {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "source": {"locator":"/absolute/review-root/run.review","runId":"run.review","resultDigest":"<exact-result-sha256>"},
     "provenance": "DECLARED",
     "revision": {"kind":"initial"},
-    "entries": [{"origin":"<exact-inspection-origin>","decision":"accepted","reason":"Concrete evidence-based reason."}]
+    "round": {"kind":"first"},
+    "entries": [{"origin":"<exact-inspection-origin>","decision":"accepted","reason":"Concrete evidence-based reason.","instruction":null}]
   },
   "previous": null
 }
@@ -198,7 +216,8 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-disposit
 ```
 
 Read `done.outcome.kind: standalone-disposition-published`, `publication`,
-`record` and `receipt`. The engine publishes `artifacts/disposition.json`;
+`record` and `receipt`. `record.convergence` holds the rounds and the report the
+engine recorded. The engine publishes `artifacts/disposition.json`;
 never write it yourself. The program spawns no Agents and asks no question. An
 exact repeat is idempotent, and if it is interrupted, `resume` finishes it
 without re-triage. A record with no receipt is not published. To correct a
