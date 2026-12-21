@@ -140,12 +140,16 @@ export type MatrixTestCommand = Extract<AuthorizedWaveCompletionCheck, { readonl
  * time limit clamped by `mutantTimeoutMs`: no command text ever comes from
  * the plan.
  */
-export function matrixTestCommand(runner: AffectedRunner, files: NonEmpty<string>): DomainResult<MatrixTestCommand, string> {
+export const matrixTestCommand = (runner: AffectedRunner, files: NonEmpty<string>): DomainResult<MatrixTestCommand, string> =>
+  runnerCommandWithin(runner, files, mutantTimeoutMs(runner.timeoutMs));
+
+/** The frozen runner's command over `files`, re-authorized to run for at most `timeoutMs`. */
+export function runnerCommandWithin(runner: AffectedRunner, files: NonEmpty<string>, timeoutMs: number): DomainResult<MatrixTestCommand, string> {
   const formed = affectedRunnerCheck(runner, files);
   if (!formed.ok) return failure(formed.error.errors.join("; "));
-  const clamped = parseAuthorizedWaveCompletionCheck({ ...formed.value, timeoutMs: mutantTimeoutMs(formed.value.timeoutMs) });
-  if (!clamped.ok) return failure(clamped.error.errors.join("; "));
-  return clamped.value.kind === "project-command" ? success(clamped.value) : failure("the clamped runner command is not a project command");
+  const limited = parseAuthorizedWaveCompletionCheck({ ...formed.value, timeoutMs });
+  if (!limited.ok) return failure(limited.error.errors.join("; "));
+  return limited.value.kind === "project-command" ? success(limited.value) : failure("the re-authorized runner command is not a project command");
 }
 
 /** One execution of `command` in the isolated workspace, with the workspace's one rewritable file as `owner` says. */

@@ -230,6 +230,10 @@ _Avoid_: fixture file (alone — the class is decided by the frozen roots, not b
 The point in an attempt epoch where its implementation begins: the earlier of the first ledger FileWrite to one of the **Task**'s implementation files (a file-tool write, or a Bash redirect target) and the first admitted engine run whose Run Scope shows an implementation file at bytes that neither the attempt baseline nor the proof baseline holds. The engine run covers writes the ledger never saw, such as a script, `sed -i` or a formatter. A run at or after that point comes after the write. The red-then-green order and the **Green Baseline** are both judged against it (ADR-0154).
 _Avoid_: first edit, first Edit call (a write is not only a tool call), implementation start
 
+**Change Gate**:
+The engine's implementation checks over any diff, with no **TaskGraph**: lint, typecheck, affected tests, mutation and, for a declared fix, proof that a changed test fails without it. Each step passed, failed, was not owed or was undecided, and undecided is never a pass. It leaves a receipt bound to the base and the exact bytes judged (ADR-0162).
+_Avoid_: pre-commit check, PR gate, diff check, quality gate; it is not the **Wave Gate**, which completes a Wave
+
 **Distill Task**:
 The one engine-added **Task** a **Wave** may carry: a fresh Agent applies the `distill` Skill to the files the Wave's other Tasks implemented, after they settle and before the **Wave Gate**. It has no Requirement trace, is exempt from Wave review, and may legitimately change nothing.
 _Avoid_: Distill phase, simplification Task, cleanup Task, refactor Task, distill step (it is a Task with its own attempt, not a step of another Task)

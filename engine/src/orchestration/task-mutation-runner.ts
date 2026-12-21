@@ -19,6 +19,10 @@
  * A run launches only while the time left before the deadline holds its whole
  * timeout; otherwise, and on every fault, the result is `unavailable`, which
  * never blocks a stop. `runTaskMutationCheck` never throws.
+ *
+ * Steps 1 to 3 know no Task: `runChangedLineMutation` takes the base, the
+ * files and the runner, and the Change Gate (ADR-0162) runs the same steps
+ * over a diff that belongs to no TaskGraph.
  */
 
 import { match } from "ts-pattern";
@@ -40,6 +44,7 @@ import {
   type TaskMutationResult,
 } from "../core/task-mutation-check";
 import { changedHeadLines } from "../core/unified-diff";
+import type { AffectedRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
@@ -100,6 +105,20 @@ export async function runFileMutants(
   return success(runs);
 }
 
+/** The changed lines to mutate, and what runs their tests. No Task is named: `subject` is only how a fault names the change. */
+export type ChangedLineMutation = Readonly<{
+  /** The real workspace. It is only ever read. */
+  root: CanonicalRepositoryRoot;
+  subject: string;
+  /** The commit the changed lines are told against. */
+  base: string;
+  runner: AffectedRunner;
+  mutable: readonly string[];
+  tests: readonly string[];
+  expectation: AcceptanceExpectation;
+  now: () => number;
+}>;
+
 export type TaskMutationRunInput = Readonly<{
   /** The real workspace. It is only ever read. */
   root: CanonicalRepositoryRoot;
@@ -110,17 +129,16 @@ export type TaskMutationRunInput = Readonly<{
 
 type Planned = Readonly<{ selected: TaskMutants; texts: ReadonlyMap<string, string> }>;
 
-/** The mutants of the Task's changed lines and each mutated file's text, or why they cannot be told. */
-function planTaskMutants({ root, duty }: TaskMutationRunInput): DomainResult<Planned, string> {
-  if (duty.startSha === null) return failure(`Task ${duty.taskId} records no start_sha, so the lines it changed cannot be told`);
-  const base = resolveWaveBase(root, `Task ${duty.taskId}`, { kind: "commit", sha: duty.startSha });
+/** The mutants of the changed lines and each mutated file's text, or why they cannot be told. */
+function planChangedLines({ root, subject, base: sha, mutable }: ChangedLineMutation): DomainResult<Planned, string> {
+  const base = resolveWaveBase(root, subject, { kind: "commit", sha });
   if (!base.ok) return failure(base.error.detail);
   const texts = new Map<string, string>();
   const changes: { path: string; text: string; changedLines: ReadonlySet<number> }[] = [];
-  for (const path of duty.mutable) {
+  for (const path of mutable) {
     const read = readRepositoryText(root, path);
     if (read.kind === "unreadable") return failure(read.failure.detail);
-    // A declared file the Task has not written, or has deleted, holds no line to mutate.
+    // A file that was not written, or was deleted, holds no line to mutate.
     if (read.kind === "absent") continue;
     const before = ownerAtBase(root, base.value, path);
     if (!before.ok) return failure(before.error.detail);
@@ -135,14 +153,13 @@ function planTaskMutants({ root, duty }: TaskMutationRunInput): DomainResult<Pla
 
 /** One file's runs in its own isolated worktree, or why they could not decide. */
 async function runFile(
-  input: TaskMutationRunInput,
+  input: ChangedLineMutation,
   file: FileMutants,
   text: string,
-  expectation: AcceptanceExpectation,
   deadlineMs: number,
 ): Promise<DomainResult<readonly TaskMutantRun[], string>> {
-  const { runner, tests } = input.duty;
-  // A related-tests runner resolves the mutated file; one that runs exactly the files it is given runs the Task's tests.
+  const { runner, tests, expectation } = input;
+  // A related-tests runner resolves the mutated file; one that runs exactly the files it is given runs the change's tests.
   const targets = mutationRunFiles(file.path, tests);
   const command = matrixTestCommand(runner, targets);
   if (!command.ok) return failure(`the affectedRunner cannot run over ${targets.join(", ")}: ${command.error}`);
@@ -156,17 +173,16 @@ async function runFile(
   return ran.ok ? ran.value : failure(`${ran.error.kind}: ${ran.error.detail}`);
 }
 
-async function decide(input: TaskMutationRunInput): Promise<TaskMutationResult> {
+async function decide(input: ChangedLineMutation): Promise<TaskMutationResult> {
   const deadlineMs = input.now() + TASK_RECORD_CHECK_DEADLINE_MS;
-  const planned = planTaskMutants(input);
+  const planned = planChangedLines(input);
   if (!planned.ok) return taskMutationUnavailable(planned.error);
   const { selected, texts } = planned.value;
-  const expectation = graphAcceptanceExpectation(input.graph, input.duty.wave);
   const runs: TaskMutantRun[] = [];
   for (const file of mutantsByFile(selected.mutants)) {
     const text = texts.get(file.path);
     if (text === undefined) return taskMutationUnavailable(`${file.path} holds a mutant but its text was not read`);
-    const ran = await runFile(input, file, text, expectation, deadlineMs);
+    const ran = await runFile(input, file, text, deadlineMs);
     if (!ran.ok) return taskMutationUnavailable(ran.error);
     runs.push(...ran.value);
   }
@@ -174,12 +190,25 @@ async function decide(input: TaskMutationRunInput): Promise<TaskMutationResult> 
 }
 
 /**
- * Run the Task mutation check for a Task that owes it. Never throws: whatever
- * a step throws is the `unavailable` result naming it.
+ * Mutate the changed lines and run their tests. Never throws: whatever a step
+ * throws is the `unavailable` result naming it.
  */
-export async function runTaskMutationCheck(input: TaskMutationRunInput): Promise<TaskMutationResult> {
+export async function runChangedLineMutation(input: ChangedLineMutation): Promise<TaskMutationResult> {
+  return faultAsUnavailable(() => decide(input));
+}
+
+/** Run the Task mutation check for a Task that owes it. Never throws. */
+export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutationRunInput): Promise<TaskMutationResult> {
+  const { taskId, startSha, runner, mutable, tests, wave } = duty;
+  if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
+  return faultAsUnavailable(() => decide({
+    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), now,
+  }));
+}
+
+async function faultAsUnavailable(run: () => Promise<TaskMutationResult>): Promise<TaskMutationResult> {
   try {
-    return await decide(input);
+    return await run();
   } catch (cause) {
     return taskMutationUnavailable(`the check failed while it ran: ${describeCause(cause)}`);
   }

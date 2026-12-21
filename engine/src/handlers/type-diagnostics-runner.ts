@@ -83,13 +83,16 @@ function* ancestors(start: string): Generator<string> {
   }
 }
 
+/** `no-tsconfig`: no project governs the file. `no-compiler`: one does, and it cannot be checked. */
+export type TypeCheckProjectRefusal = Readonly<{ kind: "no-tsconfig" | "no-compiler"; reason: string }>;
+
 /** Nearest tsconfig.json above the file, and the TypeScript compiler that project installed. */
-export function locateTypeCheckProject(file: string): DomainResult<TypeCheckProject, string> {
+export function locateTypeCheckProject(file: string): DomainResult<TypeCheckProject, TypeCheckProjectRefusal> {
   let projectDir: string | undefined;
   for (const dir of ancestors(dirname(file))) {
     if (existsSync(join(dir, "tsconfig.json"))) { projectDir = dir; break; }
   }
-  if (projectDir === undefined) return { ok: false, error: `no tsconfig.json above ${file}` };
+  if (projectDir === undefined) return { ok: false, error: { kind: "no-tsconfig", reason: `no tsconfig.json above ${file}` } };
 
   for (const dir of ancestors(projectDir)) {
     const tscPath = join(dir, "node_modules", "typescript", "lib", "tsc.js");
@@ -97,7 +100,7 @@ export function locateTypeCheckProject(file: string): DomainResult<TypeCheckProj
       return { ok: true, value: { tsconfig: join(projectDir, "tsconfig.json"), projectDir, tscPath } };
     }
   }
-  return { ok: false, error: `no node_modules/typescript installed for ${projectDir}` };
+  return { ok: false, error: { kind: "no-compiler", reason: `no node_modules/typescript installed for ${projectDir}` } };
 }
 
 export type TypeCheckCachePaths = RunSlotPaths & Readonly<{
@@ -152,6 +155,38 @@ export const runTsc: RunTypeCheck = async (run) => {
   }
 };
 
+/**
+ * Run one check while holding the project's run slot, and judge its outcome
+ * before the slot is let go. A run that missed its deadline keeps the slot:
+ * its detached compiler still writes the build info. Null when another run
+ * holds the slot.
+ */
+export async function checkInRunSlot<T>(
+  { project, paths, deadlineMs, runCheck, now }: Readonly<{
+    project: TypeCheckProject;
+    paths: TypeCheckCachePaths;
+    deadlineMs: number;
+    runCheck: RunTypeCheck;
+    now: () => number;
+  }>,
+  judge: (outcome: TypeCheckOutcome) => T,
+): Promise<T | null> {
+  mkdirSync(paths.cacheDir, { recursive: true });
+  const startedAt = now();
+  const output = paths.outputFor(randomUUID());
+  if (acquireRunSlot(paths, { pid: process.pid, startedAt, output }).kind === "busy") return null;
+  let handedOff = false;
+  try {
+    const run = await runCheck({ project, buildInfo: paths.buildInfo, output, deadlineMs });
+    if (run.kind !== "detached") return judge(run);
+    handSlotTo(paths, { pid: run.pid, startedAt, output });
+    handedOff = true;
+    return judge({ kind: "timed-out", afterMs: run.afterMs });
+  } finally {
+    if (!handedOff) releaseRunSlot(paths, output);
+  }
+}
+
 // ── Memory ─────────────────────────────────────────────────────────────
 
 function loadMemory(path: string): TypeCheckMemory | null {
@@ -201,29 +236,15 @@ export async function typeDiagnosticsAdvisory(file: string, options: TypeDiagnos
     if (!located.ok) return NO_ADVISORY;
     const project = located.value;
 
-    const cacheDir = options.cacheDir ?? typeDiagnosticsCacheDir(env);
-    mkdirSync(cacheDir, { recursive: true });
-    const paths = typeCheckCachePaths(cacheDir, project.tsconfig);
-
-    const startedAt = clock();
-    const output = paths.outputFor(randomUUID());
-    if (acquireRunSlot(paths, { pid: process.pid, startedAt, output }).kind === "busy") return NO_ADVISORY;
-
-    let handedOff = false;
-    try {
-      const run = await runCheck({ project, buildInfo: paths.buildInfo, output, deadlineMs: options.deadlineMs ?? TYPE_DIAGNOSTICS_DEADLINE_MS });
-      if (run.kind === "detached") {
-        handSlotTo(paths, { pid: run.pid, startedAt, output });
-        handedOff = true;
-      }
-      const outcome: TypeCheckOutcome = run.kind === "detached" ? { kind: "timed-out", afterMs: run.afterMs } : run;
+    const paths = typeCheckCachePaths(options.cacheDir ?? typeDiagnosticsCacheDir(env), project.tsconfig);
+    const deadlineMs = options.deadlineMs ?? TYPE_DIAGNOSTICS_DEADLINE_MS;
+    const advisory = await checkInRunSlot({ project, paths, deadlineMs, runCheck, now: clock }, (outcome) => {
       const judged = judgeTypeCheck({ touchedFile, projectDir: project.projectDir, outcome, memory: loadMemory(paths.memory), now: clock() });
       return judged.memoryUpdate.kind === "replace"
         ? withStoredMemory(judged.advisory, paths.memory, judged.memoryUpdate.memory)
         : judged.advisory;
-    } finally {
-      if (!handedOff) releaseRunSlot(paths, output);
-    }
+    });
+    return advisory ?? NO_ADVISORY;
   } catch (error: unknown) {
     return couldNotRun(error);
   }

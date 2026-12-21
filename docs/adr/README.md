@@ -174,3 +174,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0158](ADR-0158-the-i6-repair-returns-a-file-only-to-bytes-its-proof-baseline-records.md) | The I6 repair returns a file only to bytes its proof baseline records | Accepted (2026-12-21) | amends ADR-0127 |
 | [ADR-0159](ADR-0159-a-reopen-scope-ended-by-escalation-can-be-restored.md) | A reopen scope ended by escalation can be restored | Accepted (2026-12-21) | amends ADR-0093, ADR-0149, ADR-0151 |
 | [ADR-0160](ADR-0160-the-disposition-records-its-fix-round.md) | The disposition records its Fix Round | Accepted (2026-12-21) | part two of loom#412 |
+| [ADR-0162](ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md) | The Change Gate checks any diff, without a TaskGraph | Accepted (2026-12-21) | part one of loom#420 |

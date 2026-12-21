@@ -1,0 +1,228 @@
+/**
+ * `helper change-check` (ADR-0162) over real repositories: a runner that
+ * really executes the tests, the real linter and the real compiler. Faults and
+ * mid-run edits come in through the ports.
+ */
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { KNOWN_HANDLERS } from "../../../src/handler-routes";
+import { createChangeCheckHandler, type ChangeCheckPorts } from "../../../src/handlers/helpers/change-check";
+import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+
+const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const REPORT = ".loom/completion-reports/affected.junit.xml";
+
+/** Runs the cases of each test file it is given, and of the sibling test of each source file. */
+const RUNNER = `import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+const tests = new Set(process.argv.slice(2).map((file) => file.endsWith(".test.mjs") ? file : file.replace(/\\.mjs$/, ".test.mjs")));
+const results = [];
+for (const file of tests) {
+  if (!existsSync(file)) continue;
+  let cases;
+  try { ({ cases } = await import(pathToFileURL(resolve(file)).href)); } catch { results.push([file, file, true]); continue; }
+  for (const [name, run] of Object.entries(cases)) {
+    let failed = false;
+    try { run(); } catch { failed = true; }
+    results.push([file, name, failed]);
+  }
+}
+mkdirSync(dirname("${REPORT}"), { recursive: true });
+writeFileSync("${REPORT}", '<testsuites><testsuite name="s" tests="' + results.length + '">' + results.map(([file, name, failed]) =>
+  '<testcase classname="' + file + '" name="' + name + '">' + (failed ? "<failure/>" : "") + "</testcase>").join("") + "</testsuite></testsuites>");
+process.exit(results.some(([, , failed]) => failed) ? 1 : 0);
+`;
+
+const MANIFEST = JSON.stringify({
+  schemaVersion: 2, kind: "loom-verification-manifest", checks: [], testFileSuffixes: [".test.mjs", ".test.ts"],
+  affectedRunner: { executable: "node", args: ["runner.mjs", "{files}"], cwd: ".", timeoutMs: 30_000, report: { kind: "required-file", path: REPORT } },
+});
+
+const BUGGY = "export function debit(balance, amount) {\n  return balance - amount;\n}\n";
+const FIXED = 'export function debit(balance, amount) {\n  if (amount <= 0) throw new RangeError("amount");\n  return balance - amount;\n}\n';
+
+const ASSERT = `import { debit } from "./ledger.mjs";
+const equal = (a, b) => { if (a !== b) throw new Error("not equal"); };
+const throws = (run) => { try { run(); } catch { return; } throw new Error("did not throw"); };
+`;
+const WEAK_TEST = `${ASSERT}export const cases = { debits: () => equal(debit(10, 3), 7) };\n`;
+const STRONG_TEST = `${ASSERT}export const cases = {
+  debits: () => equal(debit(10, 3), 7),
+  "refuses zero": () => throws(() => debit(10, 0)),
+  "refuses a negative": () => throws(() => debit(10, -1)),
+  "takes one": () => equal(debit(10, 1), 9),
+};\n`;
+
+const temporary: string[] = [];
+const savedCache = process.env.LOOM_TYPE_DIAGNOSTICS_CACHE;
+
+function tempDir(prefix: string): string {
+  const directory = canonicalTempDir(prefix);
+  temporary.push(directory);
+  return directory;
+}
+
+beforeEach(() => {
+  process.env.LOOM_TYPE_DIAGNOSTICS_CACHE = tempDir("loom-change-gate-cache-");
+});
+afterEach(() => {
+  for (const directory of temporary.splice(0)) rmSync(directory, { recursive: true, force: true });
+  if (savedCache === undefined) delete process.env.LOOM_TYPE_DIAGNOSTICS_CACHE;
+  else process.env.LOOM_TYPE_DIAGNOSTICS_CACHE = savedCache;
+});
+
+type Files = Readonly<Record<string, string>>;
+
+/** A repository whose `main` holds `base`, with `change` left uncommitted in the working tree. */
+function repository(base: Files, change: Files) {
+  const root = tempDir("loom-change-gate-");
+  const git = (...args: string[]): string => execFileSync("git", ["-C", root, ...args], { encoding: "utf-8" }).trim();
+  const write = (files: Files): void => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+  };
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "loom-tests@example.invalid");
+  git("config", "user.name", "Loom Tests");
+  write({ ".gitignore": ".loom/completion-reports/\nnode_modules\n", ...base });
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  write(change);
+
+  const receipts = join(tempDir("loom-change-gate-receipts-"), "receipts");
+  const printed: string[] = [];
+  const check = (args: readonly string[] = [], ports: Partial<ChangeCheckPorts> = {}) =>
+    createChangeCheckHandler({ cwd: () => root, receiptDirectory: () => receipts, write: (text) => { printed.push(text); }, ...ports })("", [...args]);
+  const readReceipts = (): readonly { outcome: string; mode: string; digest: string; steps: { step: string; verdict: { kind: string }; durationMs: number }[] }[] =>
+    readdirSync(receipts).sort().map((name) => JSON.parse(readFileSync(join(receipts, name), "utf-8")));
+  const steps = (): Readonly<Record<string, string>> => {
+    const latest = readReceipts().at(-1);
+    if (latest === undefined) throw new Error("no receipt was written");
+    return Object.fromEntries(latest.steps.map(({ step, verdict }) => [step, verdict.kind]));
+  };
+  return { root, git, write, check, printed, receipts, readReceipts, steps };
+}
+
+const ledger = (change: Files) =>
+  repository({ ".loom/verification-manifest.json": MANIFEST, "runner.mjs": RUNNER, "ledger.mjs": BUGGY, "ledger.test.mjs": WEAK_TEST }, change);
+
+describe("helper change-check", () => {
+  it("is a helper route the CLI knows", () => {
+    expect(KNOWN_HANDLERS.helper?.has("change-check")).toBe(true);
+  });
+
+  it("passes a fix whose tests kill its mutants and fail without it, and leaves the workspace alone", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST });
+    const before = repo.git("status", "--porcelain");
+    expect(await repo.check(["--fix"])).toEqual({ kind: "passthrough" });
+    expect(repo.steps()).toEqual({ lint: "passed", typecheck: "not-owed", "affected-tests": "passed", mutation: "passed", "fix-proof": "passed" });
+    expect(repo.readReceipts()).toMatchObject([{ outcome: "passed", mode: "fix" }]);
+    expect(repo.printed.join("")).toContain("Change Gate: passed");
+    expect(repo.git("status", "--porcelain")).toBe(before);
+    expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it("fails a guard its tests never exercise, naming the surviving mutant", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED });
+    expect(await repo.check()).toMatchObject({ kind: "block", message: expect.stringContaining("ledger.mjs:2:3 guard-removal") });
+    expect(repo.steps()).toMatchObject({ "affected-tests": "passed", mutation: "failed", "fix-proof": "not-owed" });
+  });
+
+  it("fails a fix whose changed test also passes without it", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": `${WEAK_TEST}// touched\n` });
+    expect(await repo.check(["--fix"])).toMatchObject({ kind: "block" });
+    expect(repo.steps()).toMatchObject({ "fix-proof": "failed" });
+  });
+
+  it("cannot decide a fix proof whose test only fails to load without the new module", async () => {
+    const repo = ledger({ "fee.mjs": "export const fee = (n) => n + 1;\n", "fee.test.mjs": 'import { fee } from "./fee.mjs";\nexport const cases = { adds: () => { if (fee(1) !== 2) throw new Error(); } };\n' });
+    expect(await repo.check(["--fix"])).toMatchObject({ kind: "error", message: expect.stringContaining("only failed to load") });
+    expect(repo.steps()).toMatchObject({ "affected-tests": "passed", "fix-proof": "undecided" });
+  });
+
+  it("fails on a failing affected test, and then judges no mutant", async () => {
+    const repo = ledger({ "ledger.mjs": BUGGY.replace("-", "+") });
+    expect(await repo.check()).toMatchObject({ kind: "block", message: expect.stringContaining("'debits'") });
+    expect(repo.steps()).toMatchObject({ "affected-tests": "failed", mutation: "undecided" });
+  });
+
+  it("runs the affected tests past the manifest's limit, which is sized for the stop hook", async () => {
+    const repo = ledger({ ".loom/verification-manifest.json": MANIFEST.replace("30000", "1"), "ledger.test.mjs": STRONG_TEST.replace(/ {2}"refuses.*\n/g, "") });
+    expect(await repo.check()).toEqual({ kind: "passthrough" });
+    expect(repo.steps()).toMatchObject({ "affected-tests": "passed", mutation: "not-owed" });
+  });
+
+  it("judges committed work too, against the merge base of the named ref", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED });
+    repo.git("switch", "-qc", "topic");
+    repo.git("commit", "-qam", "guard");
+    expect(await repo.check(["--base", "main"])).toMatchObject({ kind: "block" });
+    expect(await repo.check(["--base", "topic"])).toEqual({ kind: "passthrough" });
+    expect(repo.printed.join("")).toContain("nothing differs from");
+  });
+
+  it("fails on an unchanged caller the change broke", async () => {
+    const repo = repository({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, target: "esnext", module: "esnext", moduleResolution: "bundler", types: [], noEmit: true }, include: ["src"] }),
+      "src/price.ts": "export const price = (amount: number, rate: number): number => amount * rate;\n",
+      "src/total.ts": 'import { price } from "./price";\nexport const total = price(10, 2);\n',
+    }, { "src/price.ts": "export const price = (amount: number): number => amount;\n" });
+    mkdirSync(join(repo.root, "node_modules"));
+    symlinkSync(join(ENGINE, "node_modules", "typescript"), join(repo.root, "node_modules", "typescript"), "dir");
+    expect(await repo.check()).toMatchObject({ kind: "block", message: expect.stringMatching(/src\/total\.ts:2:\d+ TS2554/) });
+    expect(repo.steps()).toMatchObject({ typecheck: "failed", "affected-tests": "not-owed", mutation: "not-owed" });
+  }, 60_000);
+
+  it("reports a step that throws as undecided and still runs the others", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST });
+    const result = await repo.check([], { lint: () => { throw new Error("rules exploded"); } });
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("rules exploded") });
+    expect(repo.steps()).toMatchObject({ lint: "undecided", "affected-tests": "passed", mutation: "passed" });
+  });
+
+  it("writes no receipt for a change edited while the gate ran", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED });
+    const result = await repo.check([], {
+      lint: () => {
+        repo.write({ "ledger.mjs": BUGGY });
+        return { kind: "passed", detail: "" };
+      },
+    });
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("edited while the gate ran") });
+    expect(() => readdirSync(repo.receipts)).toThrow();
+  });
+
+  it("keeps one receipt per run and times every step", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST });
+    let clock = Date.UTC(2026, 11, 21);
+    const now = () => (clock += 10);
+    await repo.check([], { now });
+    await repo.check([], { now });
+    const [first, second, ...rest] = repo.readReceipts();
+    expect(rest).toEqual([]);
+    expect(second?.digest).toBe(first?.digest);
+    expect(first?.steps.every(({ durationMs }) => durationMs > 0)).toBe(true);
+  });
+
+  it.each([
+    [["--base"], "--base needs a ref"],
+    [["--fast"], "--fast"],
+    [["--base", "no-such-ref"], "no-such-ref"],
+  ])("refuses %j", async (args, message) => {
+    expect(await ledger({}).check(args)).toMatchObject({ kind: "error", message: expect.stringContaining(message) });
+  });
+
+  it("refuses a manifest it cannot parse, and a directory outside Git", async () => {
+    const repo = ledger({ ".loom/verification-manifest.json": "{" });
+    expect(await repo.check()).toMatchObject({ kind: "error", message: expect.stringContaining("verification-manifest.json") });
+    const outside = tempDir("loom-change-gate-outside-");
+    expect(await repo.check([], { cwd: () => outside })).toMatchObject({ kind: "error", message: expect.stringContaining("not in a Git repository") });
+  });
+});

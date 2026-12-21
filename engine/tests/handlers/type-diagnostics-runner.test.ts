@@ -98,13 +98,13 @@ describe("locateTypeCheckProject", () => {
   it("is unavailable without a project TypeScript", () => {
     const p = project({ "src/a.ts": "export const a = 1;\n" }, "none");
     const located = locateTypeCheckProject(p.file("src/a.ts"));
-    expect(located.ok).toBe(false);
+    expect(located).toMatchObject({ ok: false, error: { kind: "no-compiler" } });
   });
 
   it("is unavailable without a tsconfig.json above the file", () => {
     const root = scratch("loom-type-noconfig-");
     write(root, { "a.ts": "export const a = 1;\n" });
-    expect(locateTypeCheckProject(join(root, "a.ts"))).toMatchObject({ ok: false, error: expect.stringContaining("tsconfig.json") });
+    expect(locateTypeCheckProject(join(root, "a.ts"))).toMatchObject({ ok: false, error: { kind: "no-tsconfig" } });
   });
 });
 

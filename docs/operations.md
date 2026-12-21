@@ -361,6 +361,7 @@ It is **advisory and fail-open**: it never blocks an edit. Claude Code receives 
 | Variable | Effect |
 |---|---|
 | `LOOM_TYPE_DIAGNOSTICS=off` | Disable the check on both harnesses |
+| `LOOM_CHANGE_GATE_DIR=/path` | Where the [Change Gate](verification.md#the-change-gate) keeps its receipts (default `$XDG_STATE_HOME/loom/change-gate`, else `~/.local/state/loom/change-gate`) |
 | `LOOM_TYPE_DIAGNOSTICS_CACHE=/path` | Build-info and repeat memory location (default `$XDG_CACHE_HOME/loom/type-diagnostics`, else `~/.cache/loom/type-diagnostics`) |
 
 ### Lint coverage at session start

@@ -171,6 +171,30 @@ These are fresh structured engine observations, **not semantic proof**: an opera
 
 Enrolling a check makes it selectable for critical remediation. It does not establish a passing check.
 
+## The Change Gate
+
+The stop checks below belong to a Task. The Change Gate runs the same kind of checks over any diff, with no TaskGraph ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)):
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper change-check --fix
+```
+
+Run it from the repository. A change to a module that most of the project imports affects most of its tests, so run it in the background when it may outlast one Bash call. It judges everything that differs from the base, committed or not. The base is the merge base of HEAD and `--base <ref>`; without the flag, of HEAD and the main branch (main or master, the copy on origin first).
+
+| Step | Passes when | Not owed when |
+|---|---|---|
+| `lint` | every changed file is clean at the full tier | only deletions are left |
+| `typecheck` | every TypeScript project holding a changed file compiles whole, unchanged callers included | no changed file belongs to a TypeScript project |
+| `affected-tests` | the manifest's `affectedRunner` passes over the changed source, tests and test support | no runner is declared, nothing changed beneath its `cwd`, or it finds no affected test |
+| `mutation` | no selected mutant of a changed implementation line survives, under the [Task mutation check](#task-mutation-check)'s rules and cap | no changed line holds a mutation site, or `taskMutationCheck` is `off` |
+| `fix-proof` | a changed test fails once the changed implementation source is taken back to the base | `--fix` is absent, or no implementation source changed |
+
+- **Exit code.** 0 when every owed step passed, 2 when one failed, 1 when one could not decide or the gate could not run. An undecided step is never a pass.
+- **Undecided.** A test run that is still going after 30 minutes or leaves no report (the manifest's own `timeoutMs` fits the stop hook's budget and is not used here), a mutated file whose tests do not finish in 60 seconds, a compiler that crashes or is still running after 5 minutes, mutants that only broke test collection, or a fix proof whose tests only failed to load. When the affected tests did not pass, no mutant is judged.
+- **Isolation.** Tests run in a detached worktree holding the working tree's bytes, so the gate changes nothing in the repository and needs no runner lock.
+- **The receipt.** One JSON file per run, in `LOOM_CHANGE_GATE_DIR`: the base, a digest over the base and every changed file's bytes, and each step's verdict and duration. A change edited while the gate ran gets none. Nothing removes them.
+- **Nothing requires the gate yet.** It answers whoever runs it.
+
 ## Stop checks
 
 When an implementation agent stops, the engine runs up to four checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check and the Task owner check. Each can keep the same agent working. None is completion evidence, and on Pi each only reports. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
