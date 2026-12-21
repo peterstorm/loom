@@ -138,6 +138,20 @@ _Avoid_: Observed counterfactual, verified historical failure, execution receipt
 The bounded remediation outcome: every surviving critical and declared sibling is accounted for without blocking dispositions, and the selected operator-owned checks produced fresh passing structured test reports under engine observation on unchanged candidate bytes. It proves neither the declared root cause nor historical RED. A run with no surviving critical needs no remediation at all.
 _Avoid_: Proven closed, Resolved Finding, semantic proof
 
+### Fix Rounds
+
+**Fix Round**:
+One `/review-and-fix` pass on a branch: a completed Standalone Review Run, then the fixes that follow it. A branch's rounds are ordered by their reviewed heads, each descending from the one before (ADR-0157).
+_Avoid_: Review round, Review Generation (a Wave Task's revision), Wave, iteration
+
+**Self-Inflicted Advisory**:
+An advisory of a later Fix Round whose line, at that round's reviewed head, was last written by a first-parent commit after the previous round's reviewed head: the previous round's own fixes. Traced by blaming the line, never inferred from the claim.
+_Avoid_: Regression, repeat Finding, churn
+
+**Noise Floor**:
+The point where another Fix Round stops paying: the latest round has no surviving critical, and its advisories did not fall or more than half of its traceable advisories are Self-Inflicted. The engine recommends stopping there; from the second round on, an advisory defaults to `deferred` unless the operator accepts it.
+_Avoid_: Done, converged, clean review
+
 ## Relationships
 
 - An **Issued Reviewer Protocol** binds one parser and rubric from capture through publication
@@ -154,3 +168,4 @@ _Avoid_: Proven closed, Resolved Finding, semantic proof
 - A critical **Standalone Reopening Proposal** gets one fresh Refutation Panel; unchanged upheld criticals get none
 - **Defect-Family Accounting** places every surviving critical in exactly one **Declared Repair Group** or blocking disposition
 - An advisory has at most one standing **Advisory Disposition**; an **Inbound Deferral** has one target Task
+- A **Fix Round** has exactly one Standalone Review Run; a later round's advisories are each **Self-Inflicted**, earlier or untraceable

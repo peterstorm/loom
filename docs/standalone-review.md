@@ -178,6 +178,43 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
 All three policy flags are required together. The projection retains every selected
 revision/reason and Finding decision reference; it is not new authority.
 
+### Fix Round convergence
+
+Each `/review-and-fix` pass on a branch is one **Fix Round**. Before triaging a
+later round, ask the engine whether the rounds still converge, naming every
+round's completed review Run oldest first, this one last ([ADR-0157](adr/ADR-0157-fix-rounds-stop-at-the-noise-floor.md)):
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
+  --runs-root "<review-root>" --convergence \
+  --round "<first-review-id>" --round "<second-review-id>"
+```
+
+The read-only report (`kind: "fix-round-convergence"`) gives one row per round:
+its reviewed head, its active critical count and the advisories its own roster
+emitted. A later round also gets its trend against the round before (`falling`,
+`flat` or `rising`) and the attribution of each advisory. The engine blames each
+advisory's line at the round's head. A line last written by a first-parent
+commit after the previous round's head is **self-inflicted**; any other blamed
+line is **earlier**. An advisory with no line or no canonical repository path,
+on a file the review read uncommitted, on a file absent at the head, or past the
+file's end, is **untraceable**. `selfInflictedShare` is self-inflicted over
+traceable, `null` when nothing was traceable.
+
+`recommendation` judges the latest round. `stop-noise-floor` means no critical
+survives and either its advisories did not fall (`advisories-not-falling`) or
+more than half of its traceable advisories are self-inflicted
+(`mostly-self-inflicted`). Every reason that held is named. Otherwise it is
+`continue`, with the reason `surviving-criticals`, `first-round` or
+`converging`. `advisoryDefault` is `deferred` in a later round with no surviving
+critical and `triage-on-merit` otherwise. `summary` is the whole report in one
+line.
+
+The rounds must be one branch's history: each reviewed head must descend from
+the one before, and no round may be named twice. A Run that is not a completed,
+authenticated Standalone Review refuses the report, as does Git output the
+engine cannot read exactly.
+
 ### Explicit successor review
 
 No slash-command successor flag or automatic `previousRun` exists. When a fresh

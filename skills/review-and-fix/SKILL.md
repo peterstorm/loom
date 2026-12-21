@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "6.0.0"
+version: "6.1.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -109,6 +109,24 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
 A successor review is never automatic. If the user asks for one, follow
 [standalone review: explicit successor review](../../docs/standalone-review.md#explicit-successor-review).
 
+### Later Fix Rounds: convergence
+
+Each run of this workflow on a branch is one Fix Round. When the branch already
+has a completed review from an earlier round, read the engine's convergence
+report before triage. Name every round's review run, oldest first and this one
+last; each earlier round's plan records its review Run Directory:
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
+  --runs-root ".claude/reviews/review-and-fix-runs" --convergence \
+  --round "<first-review-run-id>" --round "<same-review-run-id>"
+```
+
+Relay its `summary`. Its `advisoryDefault` sets this round's advisory policy
+(Phase 2). When `recommendation.kind` is `stop-noise-floor`, say so with its
+numbers and do not start another round unless the user asks for one
+([standalone review: Fix Round convergence](../../docs/standalone-review.md#fix-round-convergence)).
+
 ## Phase 2 — Plan
 
 Every surviving critical Finding is mandatory to account for. Copy it exactly
@@ -131,6 +149,13 @@ correctness impact, risk, and reviewed scope; do not ask the operator to choose 
 in-scope fix is practical. Defer or dismiss only with a concrete evidence-based
 reason. An explicit user instruction about a specific advisory overrides this
 default. Never add an advisory or refuted critical to `defectFamily`.
+
+In a later Fix Round whose convergence report gives `advisoryDefault:
+"deferred"`, every advisory is `deferred` by default, its reason citing the
+report. Accept one only when the user explicitly says to; the evidence alone no
+longer suffices. List the deferred advisories in the plan and offer to file them
+as one issue. A first round, or a round with a surviving critical, keeps the
+default above (`triage-on-merit`).
 
 ### Publish the advisory decisions
 
@@ -376,5 +401,6 @@ Repair Groups, any blockers, every advisory disposition and reason with its
 publication reference, every refuted Finding with the panel's reasoning, the
 review, policy and remediation Run Directories, the plan, changed files,
 validation evidence, the Defect-Family Assessment, the installation receipt,
-the commit SHA, branch and push status. Say `repair-checked`, not closed, proven
-or resolved.
+the commit SHA, branch and push status. In a later Fix Round, include the
+convergence `summary` and its recommendation. Say `repair-checked`, not closed,
+proven or resolved.

@@ -1,0 +1,163 @@
+/**
+ * core/fix-round-convergence (loom#412): example rounds, including the three
+ * rounds the issue measured on one Spring Boot PR, and the Git outputs the
+ * attribution reads.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  advisoryLocation, assessConvergence, attributeAdvisories, filesToBlame, parseBlamePorcelain, parseCommitListing,
+  type AdvisoryAttribution, type CommitName, type FixRounds, type LaterFixRound, type RoundAncestry,
+} from "../../src/core/fix-round-convergence";
+
+const commit = (digit: string): CommitName => digit.repeat(40) as CommitName;
+const FEATURE = commit("a");
+const FIX = commit("b");
+
+const attributed = (selfInflicted: number, earlier: number, untraceable = 0): readonly AdvisoryAttribution[] => [
+  ...Array.from({ length: selfInflicted }, () => ({ kind: "self-inflicted" as const, commit: FIX })),
+  ...Array.from({ length: earlier }, () => ({ kind: "earlier" as const, commit: FEATURE })),
+  ...Array.from({ length: untraceable }, () => ({ kind: "untraceable" as const, cause: "no-location" as const })),
+];
+
+const later = (runId: string, advisories: readonly AdvisoryAttribution[], survivingCriticals = 0): LaterFixRound =>
+  ({ runId, headRevision: runId.padEnd(40, "0"), survivingCriticals, advisories });
+
+const rounds = (first: number, ...rest: readonly LaterFixRound[]): FixRounds =>
+  ({ first: { runId: "review-1", headRevision: "1".repeat(40), survivingCriticals: 0, advisories: first }, later: rest });
+
+describe("assessConvergence on the rounds loom#412 measured", () => {
+  // review-1: 23 advisories; review-2: 27, 8 of 19 traceable on the first fixes;
+  // review-3: 26, 19 of 26 on the fixes.
+  const review2 = later("review-2", attributed(8, 11, 8));
+  const review3 = later("review-3", attributed(19, 7));
+
+  it("stops at round 2: the advisories rose, though fewer than half were self-inflicted", () => {
+    const report = assessConvergence(rounds(23, review2));
+    expect(report.rounds[1]).toMatchObject({ kind: "later", round: 2, advisories: 27, trend: "rising",
+      attribution: { selfInflicted: 8, earlier: 11, untraceable: 8 }, selfInflictedShare: { selfInflicted: 8, traceable: 19, percent: 42 } });
+    expect(report.recommendation).toEqual({ kind: "stop-noise-floor", reasons: ["advisories-not-falling"] });
+    expect(report.advisoryDefault).toBe("deferred");
+  });
+
+  it("stops at round 3: the advisories fell by one, but 73% were self-inflicted", () => {
+    const report = assessConvergence(rounds(23, review2, review3));
+    expect(report.rounds[2]).toMatchObject({ round: 3, advisories: 26, trend: "falling",
+      selfInflictedShare: { selfInflicted: 19, traceable: 26, percent: 73 } });
+    expect(report.recommendation).toEqual({ kind: "stop-noise-floor", reasons: ["mostly-self-inflicted"] });
+    expect(report.summary).toBe([
+      "round 1: 0 surviving criticals, 23 advisories",
+      "round 2: 0 surviving criticals, 27 advisories (rising from 23), 8 of 19 traceable self-inflicted (42%)",
+      "round 3: 0 surviving criticals, 26 advisories (falling from 27), 19 of 26 traceable self-inflicted (73%)",
+      "stop: noise floor (mostly-self-inflicted)",
+      "advisory default: deferred",
+    ].join("; "));
+  });
+
+  it("names both reasons when the advisories did not fall and most were self-inflicted", () => {
+    const report = assessConvergence(rounds(10, later("review-2", attributed(7, 3))));
+    expect(report.recommendation).toEqual({ kind: "stop-noise-floor", reasons: ["advisories-not-falling", "mostly-self-inflicted"] });
+  });
+});
+
+describe("assessConvergence: when to continue", () => {
+  it("continues after a first round, whose advisories are triaged on their merit", () => {
+    const report = assessConvergence(rounds(23));
+    expect(report.rounds).toEqual([{ kind: "first", round: 1, runId: "review-1", headRevision: "1".repeat(40), survivingCriticals: 0, advisories: 23 }]);
+    expect(report.recommendation).toEqual({ kind: "continue", reason: "first-round" });
+    expect(report.advisoryDefault).toBe("triage-on-merit");
+  });
+
+  it("continues while advisories fall and at most half are self-inflicted, deferring them by default", () => {
+    const report = assessConvergence(rounds(23, later("review-2", attributed(5, 5))));
+    expect(report.recommendation).toEqual({ kind: "continue", reason: "converging" });
+    expect(report.advisoryDefault).toBe("deferred");
+  });
+
+  it("exactly half self-inflicted is not mostly", () => {
+    expect(assessConvergence(rounds(23, later("review-2", attributed(5, 5)))).rounds[1]).toMatchObject({ selfInflictedShare: { percent: 50 } });
+  });
+
+  it("continues while a critical survives, whatever the advisories do, and triages them on merit", () => {
+    const report = assessConvergence(rounds(5, later("review-2", attributed(9, 0), 1)));
+    expect(report.recommendation).toEqual({ kind: "continue", reason: "surviving-criticals" });
+    expect(report.advisoryDefault).toBe("triage-on-merit");
+  });
+
+  it("reports no share when nothing in the round could be traced", () => {
+    const report = assessConvergence(rounds(5, later("review-2", attributed(0, 0, 3))));
+    expect(report.rounds[1]).toMatchObject({ selfInflictedShare: null });
+    expect(report.recommendation).toEqual({ kind: "continue", reason: "converging" });
+  });
+
+  it("a flat count is not falling", () => {
+    expect(assessConvergence(rounds(2, later("review-2", attributed(0, 2)))).recommendation)
+      .toEqual({ kind: "stop-noise-floor", reasons: ["advisories-not-falling"] });
+  });
+});
+
+describe("attributeAdvisories", () => {
+  const ancestry = (overrides: Partial<RoundAncestry> = {}): RoundAncestry => ({
+    uncommitted: new Set(),
+    writtenSincePrevious: new Set([FIX]),
+    blame: new Map([["src/a.ts", { kind: "present", lines: [FEATURE, FIX] }], ["src/gone.ts", { kind: "absent" }]]),
+    ...overrides,
+  });
+
+  it("names who last wrote each advisory's line, and why one cannot be traced", () => {
+    const advisories = [
+      advisoryLocation("src/a.ts", 2), advisoryLocation("src/a.ts", 1), advisoryLocation("src/a.ts", 3),
+      advisoryLocation("src/gone.ts", 1), advisoryLocation("src/a.ts", null), advisoryLocation(null, 4),
+      advisoryLocation("../outside.ts", 1), advisoryLocation("src/dirty.ts", 1),
+    ];
+    expect(attributeAdvisories(advisories, ancestry({ uncommitted: new Set(["src/dirty.ts"]) }))).toEqual({ ok: true, value: [
+      { kind: "self-inflicted", commit: FIX },
+      { kind: "earlier", commit: FEATURE },
+      { kind: "untraceable", cause: "past-end-of-file" },
+      { kind: "untraceable", cause: "absent-at-head" },
+      { kind: "untraceable", cause: "no-location" },
+      { kind: "untraceable", cause: "no-location" },
+      { kind: "untraceable", cause: "no-location" },
+      { kind: "untraceable", cause: "uncommitted-at-review" },
+    ] });
+  });
+
+  it("blames each committed file once, and none that cannot be traced", () => {
+    const advisories = [advisoryLocation("src/a.ts", 2), advisoryLocation("src/a.ts", 9), advisoryLocation("src/b.ts", 1),
+      advisoryLocation("src/c.ts", null), advisoryLocation("src/dirty.ts", 1), advisoryLocation("/abs.ts", 1)];
+    expect(filesToBlame(advisories, new Set(["src/dirty.ts"]))).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
+  it("refuses rather than guess when a file to blame was never blamed", () => {
+    expect(attributeAdvisories([advisoryLocation("src/new.ts", 1)], ancestry()))
+      .toEqual({ ok: false, error: { kind: "unblamed-file", file: "src/new.ts" } });
+  });
+});
+
+describe("Git output parsers", () => {
+  it("reads git blame --porcelain: groups, repeated commits without metadata, and tab-led content", () => {
+    const porcelain = [
+      `${FEATURE} 1 1 2`, "author Fixture", "author-mail <fixture@example.invalid>", "summary feature", "filename src/a.ts", "\tconst a = 1;",
+      `${FEATURE} 2 2`, `\t${FIX} 9 9 9`,
+      `${FIX} 1 3 1`, "author Fixture", "previous " + FEATURE + " src/a.ts", "summary fix", "filename src/a.ts", "\t\tindented",
+      `${FEATURE} 3 4 1`, "filename src/a.ts", "\t",
+      "",
+    ].join("\n");
+    expect(parseBlamePorcelain(porcelain)).toEqual({ ok: true, value: [FEATURE, FEATURE, FIX, FEATURE] });
+  });
+
+  it("reads an empty file as no lines", () => {
+    expect(parseBlamePorcelain("")).toEqual({ ok: true, value: [] });
+  });
+
+  it("refuses a gap in the final line numbers, a stray row, and a truncated entry", () => {
+    expect(parseBlamePorcelain(`${FEATURE} 1 2 1\n\tx\n`)).toMatchObject({ ok: false, error: { command: "blame" } });
+    expect(parseBlamePorcelain("fatal: no such path\n")).toMatchObject({ ok: false, error: { command: "blame" } });
+    expect(parseBlamePorcelain(`${FEATURE} 1 1 1\nsummary x\n`)).toMatchObject({ ok: false, error: { detail: "the last line entry has no content row" } });
+  });
+
+  it("reads git rev-list as a set of commit names and refuses anything else", () => {
+    expect(parseCommitListing(`${FIX}\n${FEATURE}\n`)).toEqual({ ok: true, value: new Set([FIX, FEATURE]) });
+    expect(parseCommitListing("")).toEqual({ ok: true, value: new Set() });
+    expect(parseCommitListing(`${FIX}\nwarning: x\n`)).toMatchObject({ ok: false, error: { command: "rev-list" } });
+  });
+});

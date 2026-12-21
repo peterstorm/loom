@@ -170,3 +170,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0154](ADR-0154-the-first-implementation-write-is-witnessed-by-the-bytes-too.md) | The first implementation write is witnessed by the bytes too | Accepted (2026-12-17) | closes loom#397; amends ADR-0127 |
 | [ADR-0155](ADR-0155-a-lock-wait-is-bounded-by-the-queue-not-by-a-count-of-tries.md) | A lock wait is bounded by the queue, not by a count of tries | Accepted (2026-12-20) | closes loom#399 |
 | [ADR-0156](ADR-0156-an-engine-issued-batch-is-sized-to-its-parent-harness.md) | An engine-issued batch is sized to its parent harness | Accepted (2026-12-20) | closes loom#368 |
+| [ADR-0157](ADR-0157-fix-rounds-stop-at-the-noise-floor.md) | Fix Rounds stop at the Noise Floor | Accepted (2026-12-21) | part one of loom#412 |
