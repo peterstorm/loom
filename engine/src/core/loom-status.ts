@@ -69,7 +69,8 @@ import {
   statusReason,
   taskCounts,
 } from "./wave-status-facts";
-import { classifyImplementationWindow, describeEscalation } from "./implementation-window";
+import { classifyImplementationWindow, describeEscalation, type EscalatedImplementation } from "./implementation-window";
+import { endedScopeNote, reopenScopeStanding } from "./reopen-scope-standing";
 import type { GraphAgentsObservation } from "./reservation-liveness";
 import { SPAWN_WIDTH, type SpawnWidth } from "./spawn-width";
 import {
@@ -612,6 +613,19 @@ function skeletonsUnobservedReason(recovery: WaveImplementationRecovery, skeleto
  * everything; this only renders its outcome, and returns null outside the
  * window so the next branch runs.
  */
+/**
+ * A standing escalation, with what remediating it does to a scope the Task's
+ * reopening granted: the escalation ended that scope, so the remediated
+ * attempt is a full re-implementation unless the operator restores it
+ * (ADR-0158).
+ */
+function standingEscalation(graph: ManifestedTaskGraph, escalated: EscalatedImplementation): string {
+  const described = describeEscalation(escalated, "standing");
+  const task = graph.tasks.find(({ id }) => id === escalated.taskId);
+  const note = task === undefined ? null : endedScopeNote(reopenScopeStanding(graph, task), task);
+  return note === null ? described : `${described}. ${note}`;
+}
+
 function unstartedWaveStatus(
   graph: ManifestedTaskGraph,
   deps: StatusDeps,
@@ -634,7 +648,7 @@ function unstartedWaveStatus(
       statusReason("task-running", `${taskId} already has active implementation authority`, taskId)),
     ...window.escalated.map((task) => statusReason(
       "implementation-escalation-required",
-      describeEscalation(task, "standing"),
+      standingEscalation(graph, task),
       task.taskId,
     )),
   ], nonEmptyOf(statusReason(windowReasonKind(recovery), message)), skeletonsUnobservedReason(recovery, skeletons));

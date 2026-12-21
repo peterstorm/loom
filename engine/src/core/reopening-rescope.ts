@@ -1,11 +1,14 @@
 /**
- * Re-scoping a pending full reopening to comments only (ADR-0149) or to a
+ * Re-scoping a pending reopening to comments only (ADR-0149) or to a
  * refactor (ADR-0151): the recovery for a Task an operator reopened with the
  * default `--needs implementation` to fix a Finding that touched only a
  * comment, or that asked for a behaviour-preserving change. Such a Task owes
  * the I6 red-then-green order, which neither fix can show (no run is red
  * before it), so every attempt fails `red-then-green-unproven` and its retry
- * would fail the same way.
+ * would fail the same way. A scoped reopening (or an earlier re-scope) whose
+ * scope ended when the lineage escalated is in the same state once
+ * `remediate` retired the escalation: its fresh attempt is a full
+ * re-implementation (ADR-0158).
  *
  * The re-scope puts the Task under the scope the reopening would have given
  * it with `--needs comments` or `--needs refactor`, citing that reopening,
@@ -16,9 +19,12 @@
  * the State File can prove the scope against both.
  *
  * It refuses unless the Wave can be reopened (no live gate, no reservation),
- * the Task is pending in the active Wave on a reopening for re-implementation
- * that is the Wave's latest naming it, its lineage still derives a dispatch,
- * and the Task can take the named scope at all: `commentsOnlyTargetScope`,
+ * the Task is pending in the active Wave under the Wave's latest reopening
+ * naming it, that reopening is a full re-implementation as it stands
+ * (`reopenScopeStanding`: it granted no scope, or every scope it granted
+ * ended by an escalation since the Task was last implemented), its lineage
+ * still derives a dispatch (an escalation was remediated), and the Task can
+ * take the named scope at all: `commentsOnlyTargetScope`,
  * which includes no implementation file already changed beyond comments
  * since the Review Basis, or `refactorTargetScope`. Idempotent: a re-scope
  * already recorded with the same reason and needs, whose scope the Task
@@ -41,15 +47,15 @@ import { refactorTargetScope, type RefactorRefusalKind } from "./refactor-reopen
 import {
   reopenProofScope,
   reopenScopeKind,
-  reopeningNeedsOf,
   RESCOPED_REOPEN_NEEDS,
   type CommentsOnlyScope,
   type RefactorScope,
   type RescopedReopenNeeds,
 } from "./reopen-scope";
+import { reopenScopeStanding } from "./reopen-scope-standing";
 import { parseTaskId, type TaskId } from "./task-id";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
-import { MAX_TASK_REOPENING_REASON_LENGTH, needsRequest, sweptDistillTaskIdsOf } from "./task-reopening";
+import { MAX_TASK_REOPENING_REASON_LENGTH, needsRequest } from "./task-reopening";
 import { reopenableWave, waveReopeningRefusalMessage, type WaveReopeningRefusal } from "./task-revalidation";
 import { taskVerificationPolicy } from "./verification-policy";
 import type { PendingReopeningRescopeAudit, Task, TaskGraph } from "../types";
@@ -83,11 +89,11 @@ export type ReopeningRescopeRefusalKind =
   | "not-pending"
   /** The Task is armed for attestation, which changes no byte. */
   | "attesting"
-  /** The Task already carries a reopen scope (tests-only, or a re-scope recorded with another reason or needs). */
+  /** The Task already carries a reopen scope (its reopening's, or a re-scope recorded with another reason or needs): it is in force. */
   | "already-scoped"
   /** No reopening of this Wave names the Task, or the latest one named it only as a swept Distill Task. */
   | "not-reopened"
-  /** The latest reopening naming the Task already recorded a scope. */
+  /** The latest reopening naming the Task granted it a scope that is no longer in force, and its history records no escalation that ended it. */
   | "reopening-scoped"
   /** The Task's lineage escalated or cannot derive a dispatch. */
   | "lineage-not-dispatchable"
@@ -164,16 +170,6 @@ function rescopeNeedsRequest(
   return freeze({ ok: true as const, value: freeze({ needs: "refactor" as const }) });
 }
 
-/** The position in `task_reopening_history` of the latest reopening of `wave` that names `taskId`, or null. */
-function latestReopeningOf(graph: TaskGraph, wave: number, taskId: string): number | null {
-  const history = graph.task_reopening_history ?? [];
-  for (let index = history.length - 1; index >= 0; index -= 1) {
-    const audit = history[index];
-    if (audit !== undefined && audit.wave === wave && audit.reopenedTaskIds.some((id) => id === taskId)) return index;
-  }
-  return null;
-}
-
 /** The recorded re-scope `request` repeats, while the Task still carries the scope it set, or undefined. */
 function repeatedRescope(graph: TaskGraph, request: ReopeningRescopeRequest): PendingReopeningRescopeAudit | undefined {
   const task = graph.tasks.find(({ id }) => id === request.taskId);
@@ -202,20 +198,21 @@ function rescopableReopening(
   if (task.implementation_attestation === true) {
     return refuse("attesting", `${task.id} is armed for attestation, which changes no byte; ${fix} is not an attestation`);
   }
-  if (task.reopen_scope !== undefined) {
-    return refuse("already-scoped", `${task.id} already carries a ${reopenScopeKind(task.reopen_scope)} ` +
+  const standing = reopenScopeStanding(graph, task);
+  if (standing.kind === "in-force") {
+    return refuse("already-scoped", `${task.id} already carries a ${reopenScopeKind(standing.scope)} ` +
       "reopen scope; let its attempt settle (or escalate) first");
   }
-  const reopening = latestReopeningOf(graph, wave, task.id);
-  const audit = reopening === null ? undefined : (graph.task_reopening_history ?? [])[reopening];
-  if (reopening === null || audit === undefined || sweptDistillTaskIdsOf(audit).some((id) => id === task.id)) {
+  if (standing.kind === "not-reopened") {
     return refuse("not-reopened", `no reopening of Wave ${wave} named ${task.id}; a Task that was never reopened owes its own ` +
       `implementation, not ${fix}`);
   }
-  const recorded = reopeningNeedsOf(audit);
-  if (recorded !== "implementation") {
-    return refuse("reopening-scoped", `${task.id}'s reopening ${reopening} already named --needs ${recorded}`);
+  if (standing.kind === "unaccounted") {
+    return refuse("reopening-scoped", `${task.id}'s reopening ${standing.reopening} scoped it to --needs ${standing.needs} ` +
+      `${standing.grants} time(s), and it carries no scope now, yet its attempt history since it was last implemented records ` +
+      `${standing.escalations} escalation(s), so how that scope ended cannot be told; reopen the Task instead of re-scoping it`);
   }
+  const { reopening } = standing;
   const derivation = deriveTaskImplementationDispatch(task, graph.export_bindings);
   if (derivation.kind !== "dispatch") {
     const why = derivation.kind === "escalated"

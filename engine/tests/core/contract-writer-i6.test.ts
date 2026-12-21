@@ -45,6 +45,7 @@ import { trustedPassEvidence } from "../fixtures/task-lifecycle";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { authoredTask as task, loadContract } from "../fixtures/load-contract";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
+import { UNREAD_RESTORE_SOURCE } from "../fixtures/restore-source";
 
 // --- Fixtures ---
 
@@ -252,6 +253,7 @@ describe("the brief states no I6 duty to a contract writer", () => {
       frozenSignatures: unobservedSkeletons(graph),
       contracts: graph.acceptance_contracts ?? [],
       repositoryRoot: "/repo",
+      restoreSource: UNREAD_RESTORE_SOURCE,
       commands: loomCommandsAt("/loom"),
       operatorNotes: [], advisories: NO_TASK_ADVISORIES,
     });

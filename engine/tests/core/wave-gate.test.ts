@@ -99,6 +99,8 @@ import {
   StateManager,
 } from "../../src/state-manager";
 import { findingId } from "../fixtures/finding-id";
+import { parseTaskId } from "../../src/core/task-id";
+import { reopenedTaskIds } from "../../src/core/task-revalidation";
 import { value } from "../fixtures/parse-result";
 import { graphObservedAt, heldAuthority, LIVE_UNBOUND_IMPLEMENTER } from "../fixtures/graph-agents";
 import { RESERVATION_START_WINDOW_MS } from "../../src/core/reservation-liveness";
@@ -1483,10 +1485,12 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
       expect(JSON.stringify(status)).not.toContain("resume-orchestration");
     });
 
-    it("reports terminal non-retryable escalation after semantic attempt 2", () => {
+    /** T1 escalated after semantic attempt 2, beside a pending T2, in a graph with `overrides`. */
+    const escalatedT1 = (overrides: Partial<TaskGraph> = {}) => {
       const retry = semanticReceipt(1, []);
       const escalation = semanticReceipt(2, [retry]);
       const graph = unstarted({
+        ...overrides,
         tasks: [{
           ...taskState({ id: "T1", wave: 1, status: "pending" }),
           implementation_attempt_history: [retry, escalation],
@@ -1496,6 +1500,11 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
           retry_count: 2,
         }, taskState({ id: "T2", wave: 1, status: "pending" })],
       });
+      return { graph, escalation };
+    };
+
+    it("reports terminal non-retryable escalation after semantic attempt 2", () => {
+      const { graph, escalation } = escalatedT1();
 
       const status = deriveLoomStatusFromParsedGraph({ ok: true, value: graph }, statusDeps);
 
@@ -1514,6 +1523,27 @@ describe("canonical Wave Gate readiness and LoomStatus", () => {
       expect(status.next.reasons).toContainEqual(expect.objectContaining({
         kind: "implementation-escalation-required",
         taskId: "T1",
+      }));
+    });
+
+    it("says the remediated attempt of an escalated scoped reopening is a full re-implementation, and how to restore the scope (ADR-0158)", () => {
+      const { graph } = escalatedT1({
+        task_reopening_history: [{
+          schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 1, reason: "advisory-3: refactor the switch",
+          abandonedRunId: null, needs: "refactor", ...value(reopenedTaskIds([value(parseTaskId("T1"))], [])),
+        }],
+      });
+
+      const status = deriveLoomStatusFromParsedGraph({ ok: true, value: graph }, statusDeps);
+
+      expect(status.next.reasons).toContainEqual(expect.objectContaining({
+        kind: "implementation-escalation-required",
+        taskId: "T1",
+        message: expect.stringContaining(
+          "T1's reopening 0 scoped it to --needs refactor, and its escalation ended that scope, so the attempt remediate dispatches " +
+            "is a full re-implementation that owes the I6 red-then-green order. If the Finding still needs only a refactor, restore " +
+            "the scope after remediating and before dispatching: helper orchestration rescope-reopening --wave 1 --task T1 --needs refactor",
+        ),
       }));
     });
 

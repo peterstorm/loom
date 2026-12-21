@@ -264,8 +264,12 @@ whose `file_list` names no test file, and a TaskGraph frozen before the
 Test-File Classification. Repeating the reopening
 with other `--needs` while its Tasks still await their attempt is refused
 (`needs-conflict`). The scope lasts through a retry and ends when the lineage
-settles `implemented` or escalates. An escalated tests-only Task becomes a full
-re-implementation, so `remediate` dispatches one.
+settles `implemented` or escalates. An escalated scoped Task becomes a full
+re-implementation, so `remediate` dispatches one; status and `remediate` say
+so (ADR-0158). A comments or refactor scope that ended this way is restored
+with `rescope-reopening` after `remediate` and before dispatching, as below;
+a tests-only one is reopened with `--needs tests` once the full
+re-implementation settles.
 
 When the Finding is about a comment in an implementation file (a stale or wrong
 header or doc comment, typically comment-analyzer's), reopen with `--needs
@@ -296,8 +300,10 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
 ```
 
 It refuses while a Wave Gate run, an implementation reservation, attempt or
-subagent is live, for a Task not pending under a full reopening of the active
-Wave, an escalated one (`remediate` it), and a Task whose files already
+subagent is live, for a Task not pending under a reopening of the active Wave
+that is full as it stands (it granted no scope, or the scope it granted ended
+by escalation and was remediated, ADR-0158), an escalated one (`remediate`
+it), a Task whose scope is still in force, and a Task whose files already
 differ from the basis beyond comments. Repeating it changes nothing. Then
 dispatch the retry from its brief (step 3).
 

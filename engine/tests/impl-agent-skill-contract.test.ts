@@ -11,6 +11,7 @@ import { unobservedSkeletons } from "./fixtures/frozen-signatures";
 import { loomCommandsAt } from "./fixtures/loom-package-root";
 import { planOwnership } from "./fixtures/owner-obligation";
 import { NO_TASK_ADVISORIES } from "./fixtures/task-advisories";
+import { UNREAD_RESTORE_SOURCE } from "./fixtures/restore-source";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (...parts: string[]) => readFileSync(join(ROOT, ...parts), "utf-8");
@@ -44,7 +45,7 @@ describe("implementation prompt required-skill contract", () => {
       const rendered = renderImplementationBrief({
         template, task, dispatch: derivation.dispatch, planFile: "plan.md",
         spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules, roster: [task], ownership: planOwnership(), contracts: [],
-        verificationManifest: undefined, repositoryRoot: "/repo", commands: loomCommandsAt("/loom"), operatorNotes: [], advisories: NO_TASK_ADVISORIES, frozenSignatures: unobservedSkeletons(graphFixture([task])),
+        verificationManifest: undefined, repositoryRoot: "/repo", restoreSource: UNREAD_RESTORE_SOURCE, commands: loomCommandsAt("/loom"), operatorNotes: [], advisories: NO_TASK_ADVISORIES, frozenSignatures: unobservedSkeletons(graphFixture([task])),
       });
       if (!rendered.ok) throw new Error(rendered.error.message);
       expect(checkAgentSkillPrompt(source, rendered.value.prompt)).toEqual({ ok: true });

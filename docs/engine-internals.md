@@ -274,7 +274,7 @@ add-task      withdraw-task relocate-phase-artifacts
 refresh-skeletons adopt-red-window-waivers rescope-reopening
 ```
 
-`status`, `brief`, `inspect` are read-only. `restart` is the exhausted-Wave-reviewer path; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138); `adopt-red-window-waivers` gives a pending Task an older engine added inside an Acceptance Contract's red window the waiver `add-task` now stamps (ADR-0146); `rescope-reopening` re-scopes a pending full reopening of a comment fix to comments only, or of a behaviour-preserving fix to a refactor, keeping its attempt history (ADR-0149, ADR-0151).
+`status`, `brief`, `inspect` are read-only. `restart` is the exhausted-Wave-reviewer path; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138); `adopt-red-window-waivers` gives a pending Task an older engine added inside an Acceptance Contract's red window the waiver `add-task` now stamps (ADR-0146); `rescope-reopening` re-scopes a pending full reopening of a comment fix to comments only, or of a behaviour-preserving fix to a refactor, keeping its attempt history, and restores such a scope that an escalation ended (ADR-0149, ADR-0151, ADR-0158).
 
 ### 5.2 The four actions
 
@@ -614,4 +614,4 @@ Determinism is scoped to what Loom can observe and own ([Architecture §Honest l
 | Model calibration | `core/model-calibration.ts`, `calibration/corpus.json` |
 | Distill pass | `core/distill-task.ts`, `core/distill-snapshot.ts`, `machines/distill-agent.machine.json` |
 | Advisory dispositions | `core/advisory-disposition-shape.ts`, `core/advisory-disposition-wire.ts`, `core/advisory-anchor.ts`, `core/advisory-disposition.ts`, `core/advisory-disposition-record.ts`, `core/decided-advisories-section.ts`, `core/advisory-lines.ts`, `core/disposition-count.ts` |
-| Reopening/plan edits | `core/task-revalidation.ts`, `core/task-reopening.ts`, `core/reopen-scope.ts`, `core/task-rescope.ts`, `core/task-addition.ts`, `core/task-dependency-edit.ts`, `core/coupled-file-sets.ts` |
+| Reopening/plan edits | `core/task-revalidation.ts`, `core/task-reopening.ts`, `core/reopen-scope.ts`, `core/reopen-scope-standing.ts`, `core/reopening-rescope.ts`, `core/task-rescope.ts`, `core/task-addition.ts`, `core/task-dependency-edit.ts`, `core/coupled-file-sets.ts` |

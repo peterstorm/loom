@@ -55,6 +55,7 @@ import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } fro
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
+import { UNREAD_RESTORE_SOURCE } from "../fixtures/restore-source";
 import { addTask, adoptRedWindowWaivers, parseAddTaskArgs } from "../../src/core/task-addition";
 import { addedBeforeTheRule } from "../fixtures/sealed-wave";
 
@@ -146,6 +147,7 @@ const input = (value: Task, overrides: Partial<ImplementationBriefInput> = {}): 
   ownership: planOwnership(),
   contracts: [],
   repositoryRoot: "/repo",
+  restoreSource: UNREAD_RESTORE_SOURCE,
   commands: loomCommandsAt("/loom"),
   operatorNotes: [], advisories: NO_TASK_ADVISORIES,
   frozenSignatures: unobservedSkeletons(graphFixture(ROSTER)),

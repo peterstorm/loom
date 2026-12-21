@@ -16,7 +16,9 @@
  * operations beside a refactor Task, retro facts and the brief.
  */
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
 import type { GreenBaselineObservation } from "../../src/core/green-baseline";
 import {
@@ -27,7 +29,7 @@ import {
   settleObservedImplementation,
   type TaskLocalByteObservation,
 } from "../../src/core/implementation-application";
-import { armImplementationAttestation } from "../../src/core/implementation-lifecycle";
+import { armImplementationAttestation, remediateImplementationEscalation } from "../../src/core/implementation-lifecycle";
 import {
   createImplementationAttemptAuthority,
   type ImplementationAttemptAuthority,
@@ -47,6 +49,7 @@ import {
   type TaskProof,
 } from "../../src/core/proof-obligations";
 import { refactorTargetScope } from "../../src/core/refactor-reopening";
+import { endedScopeNote, reopenScopeStanding } from "../../src/core/reopen-scope-standing";
 import type { TestFileResult } from "../../src/core/red-then-green-types";
 import { declaredAsGone } from "../../src/core/declared-deletions";
 import { classifyRefactorScope, parseReopenScope, reopeningNeedsOf, reopenScopeDispatchAppendix } from "../../src/core/reopen-scope";
@@ -76,10 +79,11 @@ import {
   type ExactImplementationTransportFacts,
 } from "../../src/handlers/helpers/exact-implementation-settlement";
 import { attemptOnlySettlement, reconcileTaskFromStoredEvidence } from "../../src/handlers/helpers/reconcile-implementation-proof";
+import { remediateOperation } from "../../src/handlers/helpers/remediate-implementation-escalation";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
 import { parseStoredTask, parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
-import { fakeResolvedBase } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { renderI6Brief } from "../fixtures/i6-brief";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
@@ -471,7 +475,8 @@ const snapshot = (bytes: Bytes): readonly DeclaredArtifactBaseline[] =>
 
 function authority(state: TaskGraph, semanticAttempt: 1 | 2, before: Bytes): ImplementationAttemptAuthority {
   return value(createImplementationAttemptAuthority({
-    taskId: "T1", wave: 1, semanticAttempt, reservationId: `refactor-${semanticAttempt}-${state.task_reopening_history?.length ?? 0}`,
+    taskId: "T1", wave: 1, semanticAttempt, reservationId:
+      `refactor-${semanticAttempt}-${state.task_reopening_history?.length ?? 0}-${byId(state, "T1").implementation_attempt_history?.length ?? 0}`,
     headSha: "a".repeat(40), reservedAt: `2026-12-13T00:00:0${semanticAttempt}.000Z`,
     taskScopeBaseline: snapshot(before), dirtySetBaseline: [],
   }));
@@ -777,6 +782,168 @@ describe("rescopePendingReopening --needs refactor: the recovery for a pending f
     const before = JSON.stringify(state);
     expect(rescopeRefusal(state)).toMatchObject({ kind, message: expect.stringContaining(detail) });
     expect(JSON.stringify(state)).toBe(before);
+  });
+});
+
+/** T1's two-attempt lineage under `state` escalated, its scope dropped (ADR-0151). */
+function escalatedFrom(state: TaskGraph): Readonly<{ state: TaskGraph; receiptId: string }> {
+  const retry = attempted(state, 1, REOPENED, REOPENED, SHOWN);
+  const escalated = attempted(retry.state, 2, REOPENED, REOPENED, SHOWN);
+  if (escalated.transition.kind !== "escalation-required") throw new Error(`expected an escalation, got ${escalated.transition.kind}`);
+  return { state: escalated.state, receiptId: escalated.transition.receipt.receiptId };
+}
+
+/** `state` with T1's terminal escalation `receiptId` remediated, as `helper orchestration remediate` writes it. */
+function remediated(state: TaskGraph, receiptId: string): TaskGraph {
+  const command = remediateImplementationEscalation(byId(state, "T1"), {
+    executing: false, terminalReceiptId: receiptId, observedAt: "2026-12-13T00:09:00.000Z",
+  });
+  if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
+  return { ...state, tasks: state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };
+}
+
+/** A refactor reopening whose scope ended by escalation, remediated: the fresh attempt is a full re-implementation. */
+function remediatedRefactorReopening(): TaskGraph {
+  const { state, receiptId } = escalatedFrom(committed(graph()));
+  return remediated(state, receiptId);
+}
+
+describe("rescopePendingReopening after a scoped reopening's scope ended by escalation (ADR-0158)", () => {
+  it("restores the refactor scope the escalation ended, citing the same reopening, and the State File proves it", () => {
+    const state = remediatedRefactorReopening();
+    const t1 = byId(state, "T1");
+    expect(t1.reopen_scope).toBeUndefined();
+    expect(kinds(t1)).toContain("red-then-green");
+    expect(reopenScopeStanding(state, t1)).toEqual({ kind: "ended-by-escalation", reopening: 0, needs: "refactor" });
+
+    const outcome = rescoped(state);
+    if (outcome.kind !== "rescoped") throw new Error("expected a re-scope");
+    expect(outcome.audit).toEqual({
+      schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: "T1", reopening: 0, needs: "refactor", reason: REASON,
+    });
+    const restored = byId(outcome.graph, "T1");
+    expect(restored.reopen_scope).toEqual(byId(committed(graph()), "T1").reopen_scope);
+    expect(restored.proof).toMatchObject({ state: "pending", obligations: REFACTOR_OBLIGATIONS });
+    expect(restored.implementation_attempt_history).toEqual(t1.implementation_attempt_history);
+    expect(reopenScopeStanding(outcome.graph, restored)).toMatchObject({ kind: "in-force", reopening: 0 });
+    expectLoads(outcome.graph);
+
+    const derivation = deriveTaskImplementationDispatch(restored, undefined);
+    if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
+    expect(derivation.dispatch.promptAppendix).toContain("## Refactor reopening (BINDING, ADR-0151)");
+
+    // The fresh attempt is judged under the restored scope, measured from the bytes it registers with.
+    const done = attempted(outcome.graph, 1, REOPENED, REFACTORED, SHOWN);
+    expect(done.transition.kind).toBe("implemented");
+    expect(byId(done.state, "T1").proof).toMatchObject({ state: "satisfied", obligations: REFACTOR_OBLIGATIONS });
+    expectLoads(done.state);
+  });
+
+  it("is idempotent, and refuses another reason while the restored scope is in force", () => {
+    const outcome = rescoped(remediatedRefactorReopening());
+    if (outcome.kind !== "rescoped") throw new Error("expected a re-scope");
+    const before = JSON.stringify(outcome.graph);
+    expect(rescoped(outcome.graph)).toEqual({ kind: "already-rescoped", audit: outcome.audit });
+    expect(rescopeRefusal(outcome.graph, rescopeRequest({ reason: "another" })))
+      .toMatchObject({ kind: "already-scoped", message: expect.stringContaining("refactor") });
+    expect(JSON.stringify(outcome.graph)).toBe(before);
+  });
+
+  it("still refuses while the reopening's own scope is in force, and before the escalation is remediated", () => {
+    expect(rescopeRefusal(committed(graph()))).toMatchObject({ kind: "already-scoped" });
+    const { state } = escalatedFrom(committed(graph()));
+    expect(reopenScopeStanding(state, byId(state, "T1"))).toMatchObject({ kind: "ended-by-escalation", needs: "refactor" });
+    expect(rescopeRefusal(state)).toMatchObject({ kind: "lineage-not-dispatchable", message: expect.stringContaining("remediate it first") });
+  });
+
+  it("re-grants the scope once per escalation that ended it: a second escalation, remediated, re-scopes again", () => {
+    const first = rescoped(remediatedRefactorReopening());
+    if (first.kind !== "rescoped") throw new Error("expected a re-scope");
+    const again = escalatedFrom(first.graph);
+    expect(byId(again.state, "T1").reopen_scope).toBeUndefined();
+    const state = remediated(again.state, again.receiptId);
+    const second = rescoped(state, rescopeRequest({ reason: "the Finding still needs only a refactor" }));
+    if (second.kind !== "rescoped") throw new Error("expected a second re-scope");
+    expect(second.graph.reopening_rescope_history).toHaveLength(2);
+    expect(byId(second.graph, "T1").reopen_scope).toMatchObject({ needs: "refactor", reopening: 0 });
+    expectLoads(second.graph);
+  });
+
+  it("refuses a scope that ended with no escalation to account for it, changing nothing", () => {
+    const committedState = committed(graph());
+    const { reopen_scope: _dropped, ...unscoped } = byId(committedState, "T1");
+    const state = { ...committedState, tasks: committedState.tasks.map((task) => task.id === "T1" ? unscoped as Task : task) };
+    expect(reopenScopeStanding(state, byId(state, "T1"))).toEqual({
+      kind: "unaccounted", reopening: 0, needs: "refactor", grants: 1, escalations: 0,
+    });
+    const before = JSON.stringify(state);
+    expect(rescopeRefusal(state)).toMatchObject({
+      kind: "reopening-scoped", message: expect.stringContaining("records 0 escalation(s), so how that scope ended cannot be told"),
+    });
+    expect(JSON.stringify(state)).toBe(before);
+  });
+
+  it("tells the operator, at status and at remediate, that the fresh attempt is a full re-implementation and how to restore the scope", () => {
+    const { state } = escalatedFrom(committed(graph()));
+    const note = endedScopeNote(reopenScopeStanding(state, byId(state, "T1")), byId(state, "T1"));
+    expect(note).toBe(
+      "T1's reopening 0 scoped it to --needs refactor, and its escalation ended that scope, so the attempt remediate dispatches " +
+        "is a full re-implementation that owes the I6 red-then-green order. If the Finding still needs only a refactor, restore " +
+        "the scope after remediating and before dispatching: helper orchestration rescope-reopening --wave 1 --task T1 " +
+        "--needs refactor --reason '<why the Finding needs a refactor>'",
+    );
+    expect(endedScopeNote(reopenScopeStanding(committed(graph()), byId(committed(graph()), "T1")), byId(state, "T1"))).toBeNull();
+    expect(endedScopeNote({ kind: "ended-by-escalation", reopening: 2, needs: "comments" }, { id: "T4", wave: 3 }))
+      .toContain("rescope-reopening --wave 3 --task T4 --needs comments --runs-root <wave-gate-runs-dir> --reason");
+    expect(endedScopeNote({ kind: "ended-by-escalation", reopening: 2, needs: "tests" }, { id: "T4", wave: 3 }))
+      .toContain("rescope-reopening does not restore a tests-only scope: let the full re-implementation settle, then reopen it with --needs tests");
+  });
+});
+
+describe("helper orchestration remediate on an escalated refactor reopening (ADR-0158)", () => {
+  it("retires the escalation and prints that the fresh attempt is a full re-implementation, naming the re-scope that restores it", async () => {
+    const { state, receiptId } = escalatedFrom(committed(graph()));
+    const root = canonicalTempDir("loom-remediate-scope-note-");
+    const statePath = join(root, ".claude", "state", "active_task_graph.json");
+    mkdirSync(join(root, ".claude", "state"), { recursive: true });
+    writeFileSync(statePath, JSON.stringify(state));
+    const previous = process.env.LOOM_STATE_PATH;
+    process.env.LOOM_STATE_PATH = statePath;
+    const written: string[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => { written.push(String(chunk)); return true; });
+    try {
+      expect(await remediateOperation(["--task", "T1", "--receipt", receiptId, "--reason", "the gate is fixed"])).toEqual({ kind: "allow" });
+    } finally {
+      stdout.mockRestore();
+      if (previous === undefined) delete process.env.LOOM_STATE_PATH;
+      else process.env.LOOM_STATE_PATH = previous;
+    }
+    try {
+      const output = written.join("");
+      expect(output).toContain("is a full re-implementation that owes the I6 red-then-green order");
+      expect(output).toContain("helper orchestration rescope-reopening --wave 1 --task T1 --needs refactor --reason");
+      const after = value(parseTaskGraph(JSON.parse(readFileSync(statePath, "utf8"))));
+      expect(rescoped(after).kind).toBe("rescoped");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the State File bounds re-scopes by the escalations that ended a scope (ADR-0158)", () => {
+  it("refuses a re-scope of a scoped reopening whose scope no escalation ended", () => {
+    const raw = JSON.parse(JSON.stringify(committed(graph()))) as Record<string, unknown>;
+    const rescope = { schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: "T1", reopening: 0, needs: "refactor", reason: REASON };
+    expect(parseTaskGraph({ ...raw, reopening_rescope_history: [rescope] }))
+      .toMatchObject({ ok: false, error: expect.stringContaining("could not have ended: the Task's attempt history records no escalation for it") });
+  });
+
+  it("refuses a second re-scope of a full reopening with no escalation between", () => {
+    const outcome = rescoped(stuckOnRedThenGreen());
+    if (outcome.kind !== "rescoped") throw new Error("expected a re-scope");
+    const raw = JSON.parse(JSON.stringify(outcome.graph)) as Record<string, unknown> & { reopening_rescope_history: unknown[] };
+    expect(parseTaskGraph({ ...raw, reopening_rescope_history: [...raw.reopening_rescope_history, outcome.audit] }))
+      .toMatchObject({ ok: false, error: expect.stringContaining("could not have ended") });
   });
 });
 

@@ -131,6 +131,7 @@ import {
   type ReopenProofScope,
   type RescopedReopenNeeds,
 } from "./core/reopen-scope";
+import { regrantsWithinEscalations, scopeGrantsOf } from "./core/reopen-scope-standing";
 import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import { declaredAsGone, declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
@@ -1254,12 +1255,15 @@ function parseTaskReopeningHistory(
 const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "taskId", "reopening", "needs", "reason"] as const;
 
 /**
- * One re-scope of a pending full reopening to comments only (ADR-0149) or to
- * a refactor (ADR-0151): exact
- * fields, a Task of its Wave, and a `reopening` position whose audit is a
- * full (no `needs`) reopening of that Wave that named the Task. A second
- * re-scope of the same Task's reopening is refused: the operation answers a
- * repeat without writing.
+ * One re-scope of a pending reopening to comments only (ADR-0149) or to a
+ * refactor (ADR-0151): exact fields, a Task of its Wave, and a `reopening`
+ * position whose audit is a reopening of that Wave that named the Task. A
+ * re-scope grants the Task a scope; a grant after the first of its reopening
+ * (a scoped reopening's own needs count as its first) replaces a scope that
+ * ended, and a granted scope ends with the Task pending only by an
+ * escalation, so the Task's re-grants never outnumber its escalations
+ * (ADR-0158). The operation answers a repeat whose scope is in force without
+ * writing.
  */
 function parsePendingReopeningRescope(
   raw: unknown,
@@ -1289,15 +1293,9 @@ function parsePendingReopeningRescope(
   if (audit.wave !== wave.value || !audit.reopenedTaskIds.includes(taskId.value) || sweptDistillTaskIdsOf(audit).includes(taskId.value)) {
     return parseErr(`${label}.reopening names a reopening that did not name ${taskId.value} in Wave ${wave.value}`);
   }
-  if (reopeningNeedsOf(audit) !== "implementation") {
-    return parseErr(`${label}.reopening names a reopening that already recorded needs "${reopeningNeedsOf(audit)}"`);
-  }
-  if (earlier.some((entry) => entry.reopening === reopening.value && entry.taskId === taskId.value)) {
-    return parseErr(`${label} re-scopes ${taskId.value}'s reopening ${reopening.value} a second time`);
-  }
   const reason = parseBoundedReason(record.reason, label);
   if (!reason.ok) return reason;
-  return parseOk(Object.freeze({
+  const parsed: PendingReopeningRescopeAudit = Object.freeze({
     schemaVersion: 1,
     kind: "pending-reopening-rescoped",
     wave: wave.value,
@@ -1305,7 +1303,13 @@ function parsePendingReopeningRescope(
     reopening: reopening.value,
     needs,
     reason: reason.value,
-  }));
+  });
+  const history = tasks.find((task) => task.id === taskId.value)?.implementation_attempt_history ?? [];
+  if (!regrantsWithinEscalations(taskId.value, reopenings, [...earlier, parsed], history)) {
+    return parseErr(`${label} re-scopes ${taskId.value}'s reopening ${reopening.value} while the scope it already granted ` +
+      "could not have ended: the Task's attempt history records no escalation for it");
+  }
+  return parseOk(parsed);
 }
 
 const TASK_RESCOPED_EDIT_FIELDS = [
@@ -2847,8 +2851,8 @@ function settledReopenScope(
  * audit at its `reopening` position reopened the Task in its Wave (not as a
  * swept Distill Task) and backs the scope (a tests-only scope a `needs:
  * "tests"` audit; a comments-only or refactor one an audit that recorded its
- * needs, or a full reopening that `reopening_rescope_history` re-scoped to
- * that needs for this Task), and its
+ * needs, or one that `reopening_rescope_history` re-scoped to that needs
+ * for this Task, ADR-0158), and its
  * file lists are exactly the frozen Test-File Classification of the Task's
  * `file_list`. The first violation, or null.
  */
@@ -2902,7 +2906,7 @@ function scopeLinkError(
   return refactorLinkError(parsed, claimed.refactor, audit, rescopes, manifest);
 }
 
-/** Whether a scoped reopening backs a scope that needs `needs`: it recorded those needs, or it was a full reopening re-scoped to them for this Task. */
+/** Whether a reopening backs a scope that needs `needs`: it recorded those needs, or it was re-scoped to them for this Task (ADR-0158). */
 function backsScope(
   audit: TaskReopeningAudit,
   needs: RescopedReopenNeeds,
@@ -2910,9 +2914,7 @@ function backsScope(
   taskId: string,
   rescopes: readonly PendingReopeningRescopeAudit[],
 ): boolean {
-  const recorded = reopeningNeedsOf(audit);
-  return recorded === needs || (recorded === "implementation" &&
-    rescopes.some((rescope) => rescope.reopening === reopening && rescope.taskId === taskId && rescope.needs === needs));
+  return scopeGrantsOf(audit, reopening, taskId, rescopes).includes(needs);
 }
 
 /** A refactor scope's backing and classification check (ADR-0151), as a suffix of its label, or null. */

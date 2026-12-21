@@ -17,9 +17,15 @@
  * be named exactly, a live attempt refuses, and a repeat of the command after
  * the lineage reset refuses again ("no longer escalated") without touching
  * state — the reset happened once.
+ *
+ * When the escalation ended a scope the Task's reopening granted (comments,
+ * refactor or tests), the fresh attempt is a full re-implementation owing the
+ * I6 order; the output says so and names the `rescope-reopening` command that
+ * restores a comments or refactor scope (ADR-0158).
  */
 
 import { remediateImplementationEscalation } from "../../core/implementation-lifecycle";
+import { endedScopeNote, reopenScopeStanding } from "../../core/reopen-scope-standing";
 import type { TaskId } from "../../core/task-id";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
@@ -62,8 +68,9 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
   const { taskId, terminalReceiptId, reason } = parsed.value;
   let observedAt;
   let remediationReceiptId;
+  let scopeNote;
   try {
-    ({ observedAt, remediationReceiptId } = await manager.updateAndReturn((state) => {
+    ({ observedAt, remediationReceiptId, scopeNote } = await manager.updateAndReturn((state) => {
       const task = state.tasks.find((candidate) => candidate.id === taskId);
       if (task === undefined) throw new Error(`no Task ${taskId} in the active task graph`);
       const observedAt = new Date().toISOString();
@@ -78,24 +85,30 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
           ...state,
           tasks: state.tasks.map((candidate) => candidate.id === taskId ? command.value.task : candidate),
         },
-        value: { observedAt, remediationReceiptId: command.value.receipt.receiptId },
+        value: {
+          observedAt,
+          remediationReceiptId: command.value.receipt.receiptId,
+          scopeNote: endedScopeNote(reopenScopeStanding(state, command.value.task), command.value.task),
+        },
       };
     }));
   } catch (error) {
     return { kind: "error", message: `remediate failed without changing state: ${error instanceof Error ? error.message : String(error)}` };
   }
 
-  process.stdout.write(`${JSON.stringify({
-    kind: "escalation-remediated",
-    taskId,
-    terminalReceiptId,
-    remediationReceiptId,
-    observedAt,
-    reason,
-  }, null, 2)}\n`);
+  reportRemediation({ taskId, terminalReceiptId, remediationReceiptId, observedAt, reason }, scopeNote);
+  return { kind: "allow" };
+}
+
+/** The remediation's audit record and what the next dispatch is, with the note on an ended reopen scope when there is one. */
+function reportRemediation(
+  record: Readonly<{ taskId: TaskId; terminalReceiptId: string; remediationReceiptId: string; observedAt: string; reason: string }>,
+  scopeNote: string | null,
+): void {
+  process.stdout.write(`${JSON.stringify({ kind: "escalation-remediated", ...record }, null, 2)}\n`);
   process.stdout.write(
-    `Task ${taskId}'s terminal implementation escalation is retired; the next orchestration status offers a fresh ` +
+    `Task ${record.taskId}'s terminal implementation escalation is retired; the next orchestration status offers a fresh ` +
     "attempt-1 dispatch (initial-implementation) with authority minted on the current tree.\n",
   );
-  return { kind: "allow" };
+  if (scopeNote !== null) process.stdout.write(`${scopeNote}.\n`);
 }

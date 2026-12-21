@@ -68,13 +68,25 @@ export type AttemptBytesSource = Readonly<{
 const ABSENT: BaselineDefect = Object.freeze({ kind: "absent" });
 
 /** One declared-artifact baseline field of a Task, as read. */
-function readBaseline(task: AttemptBytesSource, field: "attempt_artifact_baseline" | "artifact_baseline", label: string): BaselineRead {
+function readBaseline(
+  task: Pick<AttemptBytesSource, "attempt_artifact_baseline" | "artifact_baseline">,
+  field: "attempt_artifact_baseline" | "artifact_baseline",
+  label: string,
+): BaselineRead {
   const parsed = parseTaskBaselineField(task, field, field);
   if (parsed === undefined) return ABSENT;
   return parsed.ok
     ? Object.freeze({ kind: "recorded", baseline: parsed.value })
     : Object.freeze({ kind: "malformed", reason: `the ${label} baseline is malformed: ${parsed.errors.join("; ")}` });
 }
+
+/**
+ * The Task's proof baseline (`artifact_baseline`, its first) as read: the
+ * bytes an implementing attempt's I6 red may show beside its attempt
+ * baseline, and so the state the I6 repair returns the Task's own files to.
+ */
+export const proofBaselineOf = (task: Pick<AttemptBytesSource, "artifact_baseline">): BaselineRead =>
+  readBaseline(task, "artifact_baseline", "proof");
 
 export function attemptBytesOf(task: AttemptBytesSource): AttemptBytes {
   const attempt = readBaseline(task, "attempt_artifact_baseline", "attempt");
@@ -84,7 +96,7 @@ export function attemptBytesOf(task: AttemptBytesSource): AttemptBytes {
       : Object.freeze({ kind: "attesting-unbound", attempt });
   }
   return attempt.kind === "recorded"
-    ? Object.freeze({ kind: "implementing", attempt: attempt.baseline, proof: readBaseline(task, "artifact_baseline", "proof") })
+    ? Object.freeze({ kind: "implementing", attempt: attempt.baseline, proof: proofBaselineOf(task) })
     : Object.freeze({ kind: "implementing-unbound", attempt });
 }
 
