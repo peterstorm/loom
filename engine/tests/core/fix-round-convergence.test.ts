@@ -1,12 +1,14 @@
 /**
  * core/fix-round-convergence (loom#412): example rounds, including the three
- * rounds the issue measured on one Spring Boot PR, and the Git outputs the
- * attribution reads.
+ * rounds the issue measured on one Spring Boot PR, reading a recorded round,
+ * attributing a later one through a head that records every read, and the Git
+ * outputs the attribution reads.
  */
 import { describe, expect, it } from "vitest";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain, parseCommitListing, recordedFilesToBlame,
-  type AdvisoryAttribution, type FixRounds, type LaterFixRound, type RoundAncestry,
+  advisoryLocation, assessConvergence, attributeRound, compareWithHead, convergenceReportOf, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
+  type AdvisoryAttribution, type AdvisoryLocation, type ConvergenceReport, type FixRounds, type HeadBytes, type HeadReader, type LaterFixRound,
+  type ReviewedBytes, type ReviewedRound,
 } from "../../src/core/fix-round-convergence";
 import { parseGitSha, type GitSha } from "../../src/core/git-sha";
 import { parseReviewPath, type ReviewPath } from "../../src/core/review-path";
@@ -109,15 +111,21 @@ describe("assessConvergence: when to continue", () => {
     ].join("; "));
   });
 
-  it("says the share is mostly unmeasured when untraceable advisories outnumber the traceable ones", () => {
+  it("says the share is mostly unmeasured, in the summary and the reason, when untraceable advisories outnumber the traceable ones", () => {
     const report = assessConvergence(rounds(30, later("review-2", attributed(0, 1, 25))));
-    expect(report.recommendation).toEqual({ kind: "continue", reason: "converging" });
+    expect(report.recommendation).toEqual({ kind: "continue", reason: "converging-mostly-unmeasured" });
+    expect(report.advisoryDefault).toBe("deferred");
     expect(report.summary).toBe([
       "round 1: 0 surviving criticals, 30 advisories",
       "round 2: 0 surviving criticals, 26 advisories (falling from 30), 0 of 1 traceable self-inflicted (0%), 25 untraceable: mostly unmeasured",
-      "continue: advisories are falling and at most half are self-inflicted",
+      "continue: advisories are falling and at most half of the traceable ones are self-inflicted, but most could not be traced",
       "advisory default: deferred",
     ].join("; "));
+  });
+
+  it("still stops a mostly unmeasured round whose advisories did not fall", () => {
+    expect(assessConvergence(rounds(20, later("review-2", attributed(0, 1, 25)))).recommendation)
+      .toEqual({ kind: "stop-noise-floor", reasons: ["advisories-not-falling"] });
   });
 
   it("names untraceable advisories without the warning while the traceable ones are at least as many", () => {
@@ -131,15 +139,76 @@ describe("assessConvergence: when to continue", () => {
   });
 });
 
-describe("attributeAdvisories", () => {
-  const ancestry: RoundAncestry = {
-    writtenSincePrevious: new Set([FIX]),
-    blame: new Map([
-      [path("src/a.ts"), { kind: "present", lines: [FEATURE, FIX] }],
-      [path("src/gone.ts"), { kind: "absent" }],
-      [path("src/dirty.ts"), { kind: "not-as-reviewed" }],
-    ]),
+describe("the convergence report", () => {
+  it("is made only by its constructor, so no report can contradict its own rounds", () => {
+    const made = convergenceReportOf({ runId: "review-1", headRevision: FEATURE, survivingCriticals: 0, advisories: 1 }, []);
+    // @ts-expect-error a report literal lacks the constructor's witness
+    const forged: ConvergenceReport = { schemaVersion: 1, kind: "fix-round-convergence", rounds: made.rounds, summary: "invented",
+      recommendation: { kind: "continue", reason: "first-round" }, advisoryDefault: "triage-on-merit" };
+    expect(forged.summary).not.toBe(made.summary);
+  });
+});
+
+describe("reviewedRoundOf", () => {
+  const digest = "1".repeat(64);
+  const recorded = {
+    runId: "review-2", headRevision: LATER_HEAD, survivingCriticals: 1,
+    snapshot: [{ kind: "present" as const, path: "src/a.ts", digest }, { kind: "absent" as const, path: "src/gone.ts" },
+      { kind: "historical-unknown" as const, path: "src/old.ts" }],
+    advisories: [{ file: "src/a.ts", line: 2 }, { file: "../outside.ts", line: 1 }, { file: null, line: null }],
   };
+
+  it("reads the bytes the review recorded per scope path, and where each advisory points", () => {
+    expect(reviewedRoundOf(recorded)).toEqual({ ok: true, value: {
+      review: { runId: "review-2", headRevision: LATER_HEAD, survivingCriticals: 1 },
+      reviewed: new Map<string, ReviewedBytes>([["src/a.ts", { kind: "present", sha256: digest }], ["src/gone.ts", { kind: "absent" }],
+        ["src/old.ts", { kind: "unknown" }]]),
+      advisories: [{ file: "src/a.ts", line: 2 }, { file: null, line: 1 }, { file: null, line: null }],
+    } });
+  });
+
+  it("refuses a recorded head that is not a commit name", () => {
+    expect(reviewedRoundOf({ ...recorded, headRevision: "HEAD" })).toEqual({ ok: false, error: { kind: "head-not-a-commit", head: "HEAD" } });
+  });
+
+  it("refuses a scope path that is not a canonical repository path", () => {
+    expect(reviewedRoundOf({ ...recorded, snapshot: [{ kind: "absent", path: "./src/a.ts" }] }))
+      .toEqual({ ok: false, error: { kind: "non-canonical-path", path: "./src/a.ts" } });
+  });
+});
+
+/** A round's head holding `files`, which records every read in order, so a test sees what was asked. */
+function recordingHead(files: Readonly<Record<string, Readonly<{ bytes: HeadBytes; lines?: readonly GitSha[] }>>>) {
+  const reads: string[] = [];
+  const head: HeadReader<string> = {
+    bytes: (file) => {
+      reads.push(`bytes ${file}`);
+      return { ok: true, value: files[file]?.bytes ?? { kind: "absent" } };
+    },
+    blame: (file) => {
+      reads.push(`blame ${file}`);
+      const lines = files[file]?.lines;
+      return lines === undefined ? { ok: false, error: `${file} has no blame` } : { ok: true, value: lines };
+    },
+  };
+  return { head, reads };
+}
+
+describe("attributeRound", () => {
+  const sha = (digit: string) => digit.repeat(64);
+  const reviewedRound = (advisories: readonly AdvisoryLocation[]): ReviewedRound => ({
+    review: { runId: "review-2", headRevision: LATER_HEAD, survivingCriticals: 0 },
+    reviewed: new Map<ReviewPath, ReviewedBytes>([
+      [path("src/a.ts"), { kind: "present", sha256: sha("1") }],
+      [path("src/gone.ts"), { kind: "absent" }],
+      [path("src/dirty.ts"), { kind: "present", sha256: sha("1") }],
+    ]),
+    advisories,
+  });
+  const files = {
+    "src/a.ts": { bytes: { kind: "blob", sha256: sha("1") }, lines: [FEATURE, FIX] },
+    "src/dirty.ts": { bytes: { kind: "blob", sha256: sha("2") }, lines: [FIX] },
+  } as const;
 
   it("names who last wrote each advisory's line, and why one cannot be traced", () => {
     const advisories = [
@@ -147,46 +216,37 @@ describe("attributeAdvisories", () => {
       advisoryLocation("src/gone.ts", 1), advisoryLocation("src/a.ts", null), advisoryLocation(null, 4),
       advisoryLocation("../outside.ts", 1), advisoryLocation("src/dirty.ts", 1),
     ];
-    expect(attributeAdvisories(advisories, ancestry)).toEqual({ ok: true, value: [
-      { kind: "self-inflicted", commit: FIX },
-      { kind: "earlier", commit: FEATURE },
-      { kind: "untraceable", cause: "past-end-of-file" },
-      { kind: "untraceable", cause: "absent-at-head" },
-      { kind: "untraceable", cause: "no-location" },
-      { kind: "untraceable", cause: "no-location" },
-      { kind: "untraceable", cause: "no-location" },
-      { kind: "untraceable", cause: "uncommitted-at-review" },
-    ] });
+    expect(attributeRound(reviewedRound(advisories), new Set([FIX]), recordingHead(files).head)).toEqual({ ok: true, value: {
+      runId: "review-2", headRevision: LATER_HEAD, survivingCriticals: 0, advisories: [
+        { kind: "self-inflicted", commit: FIX },
+        { kind: "earlier", commit: FEATURE },
+        { kind: "untraceable", cause: "past-end-of-file" },
+        { kind: "untraceable", cause: "absent-at-head" },
+        { kind: "untraceable", cause: "no-location" },
+        { kind: "untraceable", cause: "no-location" },
+        { kind: "untraceable", cause: "no-location" },
+        { kind: "untraceable", cause: "uncommitted-at-review" },
+      ] } });
   });
 
-  it("looks up each located file once, and none without a line or a canonical path", () => {
-    const advisories = [advisoryLocation("src/a.ts", 2), advisoryLocation("src/a.ts", 9), advisoryLocation("src/b.ts", 1),
-      advisoryLocation("src/c.ts", null), advisoryLocation("src/dirty.ts", 1), advisoryLocation("/abs.ts", 1)];
-    expect(filesToBlame(advisories)).toEqual(["src/a.ts", "src/b.ts", "src/dirty.ts"]);
-  });
-
-  it("refuses rather than guess when a file to blame was never blamed", () => {
-    expect(attributeAdvisories([advisoryLocation("src/new.ts", 1)], ancestry))
-      .toEqual({ ok: false, error: { kind: "unblamed-file", file: "src/new.ts" } });
-  });
-});
-
-describe("recordedFilesToBlame", () => {
-  const sha256 = "1".repeat(64);
-
-  it("pairs each located file with the bytes its review recorded", () => {
-    const reviewed = new Map([[path("src/a.ts"), { kind: "present" as const, sha256 }], [path("src/gone.ts"), { kind: "absent" as const }]]);
-    expect(recordedFilesToBlame([advisoryLocation("src/a.ts", 1), advisoryLocation("src/gone.ts", 2), advisoryLocation("src/a.ts", 3),
-      advisoryLocation("src/c.ts", null)], reviewed)).toEqual({ ok: true, value: [
-      { file: "src/a.ts", reviewed: { kind: "present", sha256 } },
-      { file: "src/gone.ts", reviewed: { kind: "absent" } },
-    ] });
+  it("reads each located file once, in order, and blames only a file whose head bytes the review read", () => {
+    const { head, reads } = recordingHead(files);
+    const advisories = [advisoryLocation("src/a.ts", 2), advisoryLocation("src/a.ts", 9), advisoryLocation("src/dirty.ts", 1),
+      advisoryLocation("src/c.ts", null), advisoryLocation("src/gone.ts", 1), advisoryLocation("/abs.ts", 1), advisoryLocation("src/dirty.ts", 2)];
+    expect(attributeRound(reviewedRound(advisories), new Set(), head).ok).toBe(true);
+    expect(reads).toEqual(["bytes src/a.ts", "blame src/a.ts", "bytes src/dirty.ts", "bytes src/gone.ts"]);
   });
 
   it("refuses an advisory on a file the review recorded no bytes for, instead of reading it as an edit", () => {
-    expect(recordedFilesToBlame([advisoryLocation("src/a.ts", 1), advisoryLocation("src/unrecorded.ts", 1)],
-      new Map([[path("src/a.ts"), { kind: "present" as const, sha256 }]])))
+    const { head, reads } = recordingHead(files);
+    expect(attributeRound(reviewedRound([advisoryLocation("src/a.ts", 1), advisoryLocation("src/unrecorded.ts", 1)]), new Set(), head))
       .toEqual({ ok: false, error: { kind: "unrecorded-file", file: "src/unrecorded.ts" } });
+    expect(reads).not.toContain("bytes src/unrecorded.ts");
+  });
+
+  it("refuses the round with the head's own refusal", () => {
+    const { head } = recordingHead({ "src/a.ts": { bytes: { kind: "blob", sha256: sha("1") } } });
+    expect(attributeRound(reviewedRound([advisoryLocation("src/a.ts", 1)]), new Set(), head)).toEqual({ ok: false, error: "src/a.ts has no blame" });
   });
 });
 
@@ -204,7 +264,7 @@ describe("compareWithHead", () => {
     expect(compareWithHead({ kind: "unknown" }, { kind: "blob", sha256: sha("1") })).toBe("not-as-reviewed");
   });
 
-  it("finds a file absent when neither the review nor the head held one", () => {
+  it("finds a file absent when the head holds none and the review recorded none, as absent or as not recorded", () => {
     expect(compareWithHead({ kind: "absent" }, { kind: "absent" })).toBe("absent");
     expect(compareWithHead({ kind: "unknown" }, { kind: "absent" })).toBe("absent");
   });

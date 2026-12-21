@@ -2,10 +2,11 @@
  * The shell for `helper orchestration inspect --convergence` (loom#412). It
  * reads a branch's Fix Rounds, oldest first, as authenticated completed
  * Standalone Review Runs. It asks Git whether each round's reviewed head
- * descends from the previous one, which first-parent commits lie between
- * them, whether the review read the head's bytes of each file a later round's
- * advisories name, and if so who last wrote each such line. The pure core
- * (`core/fix-round-convergence.ts`) turns those answers into the report.
+ * descends from the previous one and which first-parent commits lie between
+ * them, and it reads a later round's head for the pure core
+ * (`core/fix-round-convergence.ts`) through a `HeadReader`: a file's bytes
+ * there, and who last wrote each of its lines. The core decides which files
+ * to read and blame, and turns the answers into the report.
  *
  * Read-only: nothing is written, and no Run is registered or advanced. The
  * standalone disposition reads the same report over the rounds its records
@@ -16,11 +17,12 @@ import { dirname } from "node:path";
 import { canonicalStructuralEquals, type NonEmpty } from "../../../core/orchestration-contract";
 import { mapNonEmpty } from "../../../core/orchestration-contract/identity";
 import {
-  FIX_ROUND_LIMIT, advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, parseBlamePorcelain, parseCommitListing, recordedFilesToBlame,
-  type AdvisoryLocation, type ConvergenceReport, type FileBlame, type HeadBytes, type LaterFixRound, type ReviewedBytes, type RoundReview,
+  FIX_ROUND_LIMIT, assessConvergence, attributeRound, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
+  type ConvergenceReport, type HeadBytes, type HeadReader, type LaterFixRound, type ReviewedRound, type RoundReview, type UnreadableRound,
 } from "../../../core/fix-round-convergence";
-import { parseGitSha, type GitSha } from "../../../core/git-sha";
-import { parseReviewPath, type ReviewPath } from "../../../core/review-path";
+import type { GitSha } from "../../../core/git-sha";
+import { failure, success, type DomainResult } from "../../../core/orchestration-contract/identity";
+import type { ReviewPath } from "../../../core/review-path";
 import type { StandalonePublicationReference } from "../../../core/standalone-lineage-contract";
 import { projectStandaloneLineageSource } from "../../../core/standalone-review";
 import { describeGitOutcome, gitCleanNegative, gitExitedWith, gitStdoutText } from "../../../utils/git-spawn-outcome";
@@ -30,15 +32,10 @@ import type { ProgramParse } from "./program-result";
 
 /** Blame porcelain repeats a header per line; a large source file's listing runs to megabytes. */
 const BLAME_OUTPUT_LIMIT = 64 * 1024 * 1024;
+/** A file's blob at a round's head, read whole to hash the bytes the review compared. */
+const BLOB_OUTPUT_LIMIT = 64 * 1024 * 1024;
+/** Commit listings, tree entries and existence checks. */
 const LISTING_OUTPUT_LIMIT = 16 * 1024 * 1024;
-
-type ReviewedRound = Readonly<{
-  review: RoundReview;
-  /** The bytes the review recorded for each scope path. */
-  reviewed: ReadonlyMap<ReviewPath, ReviewedBytes>;
-  /** The advisories this round's own roster emitted; inherited ones belong to their own round. */
-  advisories: readonly AdvisoryLocation[];
-}>;
 
 const refused = <T>(message: string): ProgramParse<T> => ({ ok: false, message });
 
@@ -56,23 +53,27 @@ async function readRound({ runsRoot, run, expected }: RoundLocation): Promise<Pr
   if (!projection.ok) return refused(`Fix Round ${run}: ${projection.error.message}`);
   const emittedHere = (origin: (typeof projection.value.inventory)[number]["origin"]): boolean =>
     "publication" in origin && canonicalStructuralEquals(origin.publication, lineage.publication);
-  const { headRevision: recordedHead } = done.authority.changedPaths;
-  const headRevision = parseGitSha(recordedHead);
-  if (headRevision === null) return refused(`Fix Round ${run}: reviewed head ${recordedHead} is not a commit name`);
-  const reviewed = new Map<ReviewPath, ReviewedBytes>();
-  for (const row of lineage.snapshot) {
-    const path = parseReviewPath(row.path);
-    if (!path.ok) return refused(`Fix Round ${run}: reviewed path ${row.path} is not a canonical repository path`);
-    reviewed.set(path.value, row.kind === "present" ? Object.freeze({ kind: "present", sha256: row.digest })
-      : Object.freeze({ kind: row.kind === "absent" ? "absent" : "unknown" }));
-  }
-  return { ok: true, value: Object.freeze({
-    review: Object.freeze({ runId: lineage.publication.runId, headRevision, survivingCriticals: projection.value.counts.survivingCritical }),
-    reviewed,
-    advisories: Object.freeze(projection.value.inventory
+  const round = reviewedRoundOf({
+    runId: lineage.publication.runId,
+    headRevision: done.authority.changedPaths.headRevision,
+    survivingCriticals: projection.value.counts.survivingCritical,
+    snapshot: lineage.snapshot,
+    advisories: projection.value.inventory
       .filter(row => row.finding.severity === "advisory" && emittedHere(row.origin))
-      .map(({ finding }) => advisoryLocation(finding.file, finding.line))),
-  }) };
+      .map(({ finding }) => ({ file: finding.file, line: finding.line })),
+  });
+  return round.ok ? { ok: true, value: round.value } : refused(`Fix Round ${run}: ${describeUnreadable(round.error)}`);
+}
+
+function describeUnreadable(unreadable: UnreadableRound): string {
+  switch (unreadable.kind) {
+    case "head-not-a-commit": return `reviewed head ${unreadable.head} is not a commit name`;
+    case "non-canonical-path": return `reviewed path ${unreadable.path} is not a canonical repository path`;
+    default: {
+      const unreachable: never = unreadable;
+      return unreachable;
+    }
+  }
 }
 
 /** Git, run in the repository the rounds reviewed. */
@@ -121,21 +122,30 @@ function headBytes(port: RoundGit, head: GitSha, file: ReviewPath): ProgramParse
   const [, type, object] = /^[0-7]{6} ([a-z]+) ([0-9a-f]+)\t/u.exec(listed) ?? [];
   if (type === undefined || object === undefined) return refused(`git ls-tree ${head} -- ${file} printed an unexpected entry: ${listed.slice(0, 80)}`);
   if (type !== "blob") return refused(`${head} holds a ${type}, not a file, at ${file}, which its review read as a file`);
-  const blob = port.git(["cat-file", "blob", object], { cwd: port.root, maxBuffer: BLAME_OUTPUT_LIMIT });
+  const blob = port.git(["cat-file", "blob", object], { cwd: port.root, maxBuffer: BLOB_OUTPUT_LIMIT });
   if (!gitExitedWith(blob, [0])) return refused(`git cat-file blob ${object} (${file}) ${describeGitOutcome(blob)}`);
   return { ok: true, value: Object.freeze({ kind: "blob", sha256: createHash("sha256").update(blob.stdout).digest("hex") }) };
 }
 
-function blameAt(port: RoundGit, head: GitSha, file: ReviewPath, reviewed: ReviewedBytes): ProgramParse<FileBlame> {
-  const atHead = headBytes(port, head, file);
-  if (!atHead.ok) return atHead;
-  const comparison = compareWithHead(reviewed, atHead.value);
-  if (comparison !== "as-reviewed") return { ok: true, value: Object.freeze({ kind: comparison }) };
+/** Who last wrote each line of `file` in the head commit, line 1 first. */
+function blameLines(port: RoundGit, head: GitSha, file: ReviewPath): ProgramParse<readonly GitSha[]> {
   const blamed = port.git(["blame", "--porcelain", head, "--", file], { cwd: port.root, maxBuffer: BLAME_OUTPUT_LIMIT });
   if (!gitExitedWith(blamed, [0])) return refused(`git blame ${head} -- ${file} ${describeGitOutcome(blamed)}`);
   const lines = parseBlamePorcelain(gitStdoutText(blamed));
-  return lines.ok ? { ok: true, value: Object.freeze({ kind: "present", lines: lines.value }) } : refused(`${file}: ${lines.error.detail}`);
+  return lines.ok ? { ok: true, value: lines.value } : refused(`${file}: ${lines.error.detail}`);
 }
+
+/** A refusal Git's answer gave, already in the operator's words. */
+type GitRefusal = Readonly<{ kind: "git-refusal"; message: string }>;
+
+const answered = <T>(parsed: ProgramParse<T>): DomainResult<T, GitRefusal> =>
+  parsed.ok ? success(parsed.value) : failure({ kind: "git-refusal", message: parsed.message });
+
+/** The core's view of `head`: each answer read from Git in the rounds' repository. */
+const headReader = (port: RoundGit, head: GitSha): HeadReader<GitRefusal> => Object.freeze({
+  bytes: (file: ReviewPath) => answered(headBytes(port, head, file)),
+  blame: (file: ReviewPath) => answered(blameLines(port, head, file)),
+});
 
 function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRound): ProgramParse<LaterFixRound> {
   const { headRevision } = round.review;
@@ -147,18 +157,11 @@ function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRoun
   }
   const writtenSincePrevious = firstParentCommitsBetween(port, previous.review.headRevision, headRevision);
   if (!writtenSincePrevious.ok) return writtenSincePrevious;
-  const recorded = recordedFilesToBlame(round.advisories, round.reviewed);
-  if (!recorded.ok) return refused(`Fix Round ${round.review.runId}: an advisory names ${recorded.error.file}, which the review recorded no bytes for`);
-  const blame = new Map<ReviewPath, FileBlame>();
-  for (const { file, reviewed } of recorded.value) {
-    const blamed = blameAt(port, headRevision, file, reviewed);
-    if (!blamed.ok) return blamed;
-    blame.set(file, blamed.value);
-  }
-  const attributed = attributeAdvisories(round.advisories, { writtenSincePrevious: writtenSincePrevious.value, blame });
-  return attributed.ok
-    ? { ok: true, value: Object.freeze({ ...round.review, advisories: attributed.value }) }
-    : refused(`Fix Round ${round.review.runId}: ${attributed.error.file} was never blamed`);
+  const attributed = attributeRound(round, writtenSincePrevious.value, headReader(port, headRevision));
+  if (attributed.ok) return { ok: true, value: attributed.value };
+  const { error } = attributed;
+  return refused(error.kind === "git-refusal" ? error.message
+    : `Fix Round ${round.review.runId}: an advisory names ${error.file}, which the review recorded no bytes for`);
 }
 
 /** The convergence report of `runs`, a branch's Fix Rounds oldest first, each a completed Standalone Review Run under `runsRoot`. */
