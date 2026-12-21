@@ -10,21 +10,25 @@ import {
 import { standaloneOriginReference, findingOf } from "../../src/core/standalone-finding-origin";
 import { type PublishedStandaloneDisposition } from "../../src/core/standalone-review-model";
 import { parseStandaloneDispositionStartBytes, parseStandaloneDispositionStartInput, parseRegisteredStandaloneDispositionProgram, registerStandaloneDisposition,
-  startStandaloneDisposition, reduceStandaloneDisposition, standaloneDispositionReceipt, checkStandaloneDispositionCheckpoint } from "../../src/core/standalone-disposition-machine";
+  startStandaloneDisposition, reduceStandaloneDisposition, standaloneDispositionReceipt, checkStandaloneDispositionCheckpoint, withFixRoundConvergence } from "../../src/core/standalone-disposition-machine";
 import { standaloneFixture } from "../fixtures/standalone-remediation-authority";
 import { value } from "../fixtures/parse-result";
-import { dispositionPublicationFixture } from "../fixtures/standalone-disposition-publication";
+import { dispositionPublicationFixture, firstRoundDeclaration, fixRoundConvergenceFixture } from "../fixtures/standalone-disposition-publication";
+import { nonEmptyOf } from "../../src/core/orchestration-contract";
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const source = value(prepareStandaloneLineageSource(standaloneFixture(["a.ts"], false,
   { firstTranscript: "CRITICAL_COUNT: 0\nADVISORY_COUNT: 1\nADVISORY: bounded advisory" }).input.standaloneResult, "/owned/source"));
 function fixture(reason = "Declared reason") {
-  const record = { schemaVersion: 1, source: source.publication, provenance: "DECLARED", revision: { kind: "initial" },
-    entries: source.inventory.map(row => ({ origin: standaloneOriginReference(row.origin), decision: "accepted", reason })) };
+  const declared = firstRoundDeclaration(source.publication,
+    source.inventory.map(row => ({ origin: standaloneOriginReference(row.origin), decision: "accepted" as const, reason })));
+  const convergence = fixRoundConvergenceFixture(nonEmptyOf(source.publication));
+  const record = { ...declared.record, convergence };
   const prepared = value(prepareStandaloneDisposition(source, bytes(record)));
-  const input = value(parseStandaloneDispositionStartBytes(bytes({ source: source.publication, record, previous: null })));
+  const start = value(parseStandaloneDispositionStartBytes(bytes(declared)));
+  const input = value(withFixRoundConvergence(start, convergence));
   const registration = value(registerStandaloneDisposition("run.policy", input));
-  return { prepared, input, registration };
+  return { prepared, declared, input, registration };
 }
 
 describe("durable standalone disposition lifecycle and nominal policy", () => {
@@ -47,8 +51,9 @@ describe("durable standalone disposition lifecycle and nominal policy", () => {
     }).input.standaloneResult, "/owned/mixed"));
     const advisory = mixed.inventory.find(row => findingOf(row).severity === "advisory")!;
     const critical = mixed.inventory.find(row => findingOf(row).severity === "critical")!;
-    const record = { schemaVersion: 1, source: mixed.publication, provenance: "DECLARED", revision: { kind: "initial" },
-      entries: [{ origin: standaloneOriginReference(advisory.origin), decision: "dismissed", reason: "Parent policy, not adjudication" }] };
+    const record = { ...firstRoundDeclaration(mixed.publication,
+      [{ origin: standaloneOriginReference(advisory.origin), decision: "dismissed", reason: "Parent policy, not adjudication" }]).record,
+      convergence: fixRoundConvergenceFixture(nonEmptyOf(mixed.publication), { survivingCriticals: 1 }) };
     expect(prepareStandaloneDisposition(mixed, bytes(record)).ok).toBe(true);
     expect(prepareStandaloneDisposition(mixed, bytes({ ...record, entries: [{ ...record.entries[0], origin: standaloneOriginReference(critical.origin) }] })).ok).toBe(false);
     expect(prepareStandaloneDisposition(mixed, bytes({ ...record, entries: [...record.entries, { ...record.entries[0], origin: standaloneOriginReference(critical.origin) }] })).ok).toBe(false);
@@ -102,11 +107,42 @@ describe("durable standalone disposition lifecycle and nominal policy", () => {
       { ...f.input, record: { ...f.input.record, entries: [Object.defineProperty({}, "origin", getter)] } },
     ]) expect(parseStandaloneDispositionStartInput(input).ok).toBe(false);
     expect(getters).toBe(0);
-    for (const input of [{ ...f.input, previous: {} }, { ...f.input, extra: true }, { ...f.input, previous: dispositionPublicationFixture(f.prepared).reference },
-      { ...f.input, record: { ...f.input.record, revision: { kind: "correction", previousDigest: f.prepared.digest } } }]) expect(parseStandaloneDispositionStartBytes(bytes(input)).ok).toBe(false);
+    for (const input of [{ ...f.declared, previous: {} }, { ...f.declared, extra: true }, { ...f.declared, previous: dispositionPublicationFixture(f.prepared).reference },
+      { ...f.declared, record: { ...f.declared.record, revision: { kind: "correction", previousDigest: f.prepared.digest } } }]) expect(parseStandaloneDispositionStartBytes(bytes(input)).ok).toBe(false);
     expect(parseRegisteredStandaloneDispositionProgram({ ...f.registration, registrationDigest: "f".repeat(64) }).ok).toBe(false);
     expect(parseStandaloneDispositionStartBytes(new Uint8Array(16_777_217)).ok).toBe(false);
     expect(parseStandaloneDispositionStartBytes(new TextEncoder().encode('{"source":null,"source":null}')).ok).toBe(false);
     fc.assert(fc.property(fc.uint8Array({ maxLength: 1024 }), raw => { expect(typeof parseStandaloneDispositionStartBytes(raw).ok).toBe("boolean"); }), { seed: 5202, numRuns: 50 });
+  });
+  it("takes a v2 declaration on stdin, refuses v1 and a declared convergence there, and reads v1 and v2 registrations", () => {
+    const f = fixture();
+    const message = (raw: unknown) => { const parsed = parseStandaloneDispositionStartBytes(bytes(raw)); return parsed.ok ? null : parsed.error.message; };
+    expect(value(parseStandaloneDispositionStartBytes(bytes(f.declared))).record).toEqual(f.declared.record);
+    const { round: _round, ...withoutRound } = f.declared.record;
+    const v1 = { ...withoutRound, schemaVersion: 1, entries: f.declared.record.entries.map(({ instruction: _instruction, ...entry }) => entry) };
+    expect(message({ ...f.declared, record: v1 })).toMatch(/^a new disposition record is schemaVersion 2: name its Fix Round in round/);
+    expect(message({ ...f.declared, record: f.input.record })).toBe("a declared disposition carries no convergence; the engine computes it when it publishes");
+    // A malformed declaration names the field the schema refused.
+    expect(message({ ...f.declared, record: withoutRound })).toMatch(/^DECLARED disposition is malformed: round: /);
+    expect(message({ ...f.declared, record: { ...f.declared.record, entries: [{ ...f.declared.record.entries[0], instruction: "" }] } }))
+      .toMatch(/^DECLARED disposition is malformed: entries\.0\.instruction: /);
+    // program.json of a Run registered before v2, and of one registered now.
+    expect(value(parseStandaloneDispositionStartInput({ ...f.declared, record: v1 })).record.schemaVersion).toBe(1);
+    expect(parseStandaloneDispositionStartInput(f.input)).toEqual({ ok: true, value: f.input });
+    expect(parseStandaloneDispositionStartInput(f.declared).ok).toBe(false);
+  });
+  it("quotes a broken Fix Round rule, and says why a stored report that is not its rounds' rebuild is refused", () => {
+    const f = fixture();
+    const later = { ...f.input.record, round: { kind: "later", previous: dispositionPublicationFixture(f.prepared).reference } };
+    const rule = "A later Fix Round's convergence covers the rounds before it as well.";
+    expect(parseStandaloneDispositionStartInput({ ...f.input, record: later })).toEqual({ ok: false, error: { message: rule } });
+    expect(prepareStandaloneDisposition(source, bytes(later))).toEqual({ ok: false,
+      error: { kind: "standalone-lineage-rejected", code: "invalid-disposition", message: rule } });
+    const convergence = fixRoundConvergenceFixture(nonEmptyOf(source.publication));
+    const report = JSON.parse(JSON.stringify(convergence.report)) as Record<string, unknown>;
+    const edited = { ...report, advisoryDefault: report.advisoryDefault === "deferred" ? "triage-on-merit" : "deferred" };
+    const tampered = { ...f.input.record, convergence: { ...convergence, report: edited } };
+    expect(prepareStandaloneDisposition(source, bytes(tampered))).toEqual({ ok: false, error: { kind: "standalone-lineage-rejected", code: "invalid-disposition",
+      message: "Disposition record must contain complete bounded DECLARED policy: its convergence report is invalid (the report differs from the one its rounds give)." } });
   });
 });

@@ -46,7 +46,7 @@ describe("current reviewer runbooks preserve protocol and decision boundaries", 
 
   it("keeps the remediation obligations a parent acts on", () => {
     const text = prose("skills/review-and-fix/SKILL.md");
-    expect(text).toContain('version: "6.1.0"');
+    expect(text).toContain('version: "7.0.0"');
     expect(text).toContain("helper orchestration start standalone-disposition");
     expect(text).toContain("unfinished schema-v1 remediation run");
     expect(text).toContain("more than zero executed tests, zero failures");

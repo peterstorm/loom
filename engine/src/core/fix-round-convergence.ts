@@ -12,7 +12,6 @@
  *
  * Pure: the shell reads the review Runs and asks Git, and passes the answers in.
  */
-import { match } from "ts-pattern";
 import { parseGitSha, type GitSha } from "./git-sha";
 import { failure, nonEmptyOf, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { parseReviewPath, type ReviewPath } from "./review-path";
@@ -196,11 +195,13 @@ export type FixRounds = Readonly<{ first: FirstFixRound; later: readonly LaterFi
 export type AdvisoryTrend = "falling" | "flat" | "rising";
 /** Self-inflicted advisories over traceable ones (self-inflicted plus earlier). */
 export type SelfInflictedShare = Readonly<{ selfInflicted: number; traceable: number; percent: number }>;
+/** How many of a later round's advisories each attribution holds. */
+export type AttributionCounts = Readonly<{ selfInflicted: number; earlier: number; untraceable: number }>;
 
 export type FirstRoundReport = RoundReview & Readonly<{ kind: "first"; round: 1; advisories: number }>;
 export type LaterRoundReport = RoundReview & Readonly<{
   kind: "later"; round: number; advisories: number; trend: AdvisoryTrend;
-  attribution: Readonly<{ selfInflicted: number; earlier: number; untraceable: number }>;
+  attribution: AttributionCounts;
   /** Null when no advisory of the round could be traced. */
   selfInflictedShare: SelfInflictedShare | null;
 }>;
@@ -262,14 +263,24 @@ function trendOf(previous: number, current: number): AdvisoryTrend {
 /** Strictly more than half of the traceable advisories (loom#412's starting threshold). */
 const mostlySelfInflicted = (share: SelfInflictedShare): boolean => 2 * share.selfInflicted > share.traceable;
 
-function laterReport(round: LaterFixRound, number: number, previousAdvisories: number): LaterRoundReport {
-  const count = (kind: AdvisoryAttribution["kind"]) => round.advisories.filter(attribution => attribution.kind === kind).length;
-  const attribution = Object.freeze({ selfInflicted: count("self-inflicted"), earlier: count("earlier"), untraceable: count("untraceable") });
+/** A later round as the report needs it: its review, and how many advisories each attribution holds. */
+/** A later round as a report counts it: its review and its attribution counts. */
+export type CountedRound = RoundReview & Readonly<{ attribution: AttributionCounts }>;
+
+function countAttributions({ advisories, ...review }: LaterFixRound): CountedRound {
+  const count = (kind: AdvisoryAttribution["kind"]) => advisories.filter(attribution => attribution.kind === kind).length;
+  return Object.freeze({ ...review,
+    attribution: Object.freeze({ selfInflicted: count("self-inflicted"), earlier: count("earlier"), untraceable: count("untraceable") }) });
+}
+
+function laterReport(round: CountedRound, number: number, previousAdvisories: number): LaterRoundReport {
+  const { attribution } = round;
+  const advisories = attribution.selfInflicted + attribution.earlier + attribution.untraceable;
   const traceable = attribution.selfInflicted + attribution.earlier;
   return Object.freeze({
     kind: "later", round: number, runId: round.runId, headRevision: round.headRevision,
-    survivingCriticals: round.survivingCriticals, advisories: round.advisories.length,
-    trend: trendOf(previousAdvisories, round.advisories.length), attribution,
+    survivingCriticals: round.survivingCriticals, advisories,
+    trend: trendOf(previousAdvisories, advisories), attribution,
     selfInflictedShare: traceable === 0 ? null
       : Object.freeze({ selfInflicted: attribution.selfInflicted, traceable, percent: Math.round(100 * attribution.selfInflicted / traceable) }),
   });
@@ -315,24 +326,42 @@ function describeLater(report: LaterRoundReport, previousAdvisories: number): st
   return `${describeFirst(report)} (${report.trend} from ${previousAdvisories}), ${describeShare(report)}`;
 }
 
+/**
+ * Why to continue, in the summary's words. A total record over the reasons, so a
+ * new reason fails to compile until it is worded. Not `ts-pattern`: the stored
+ * report is parsed inside the audited reviewer runtime closure, which grants no
+ * such package (ADR-0160).
+ */
+const CONTINUE_REASONS: Readonly<Record<ContinueReason, string>> = {
+  "surviving-criticals": "a critical survives",
+  "first-round": "first round",
+  converging: "advisories are falling and at most half are self-inflicted",
+  "falling-untraced": "advisories are falling, but none could be traced to a commit",
+};
+
 function describeRecommendation(recommendation: ConvergenceRecommendation): string {
-  return match(recommendation)
-    .with({ kind: "continue", reason: "surviving-criticals" }, () => "continue: a critical survives")
-    .with({ kind: "continue", reason: "first-round" }, () => "continue: first round")
-    .with({ kind: "continue", reason: "converging" }, () => "continue: advisories are falling and at most half are self-inflicted")
-    .with({ kind: "continue", reason: "falling-untraced" }, () => "continue: advisories are falling, but none could be traced to a commit")
-    .with({ kind: "stop-noise-floor" }, ({ reasons }) => `stop: noise floor (${reasons.join(", ")})`)
-    .exhaustive();
+  return recommendation.kind === "continue"
+    ? `continue: ${CONTINUE_REASONS[recommendation.reason]}`
+    : `stop: noise floor (${recommendation.reasons.join(", ")})`;
 }
 
 /** The convergence report of a branch's Fix Rounds, judged on the latest round. */
 export function assessConvergence(rounds: FixRounds): ConvergenceReport {
-  const first: FirstRoundReport = Object.freeze({ kind: "first", round: 1, runId: rounds.first.runId,
-    headRevision: rounds.first.headRevision, survivingCriticals: rounds.first.survivingCriticals, advisories: rounds.first.advisories });
+  return convergenceReportOf(rounds.first, rounds.later.map(countAttributions));
+}
+
+/**
+ * The report of a first round and the counted later ones. Every derived field
+ * comes from here, so a stored report is read back as this rebuild of its
+ * rounds' own facts (`fixRoundConvergenceReportSchema`).
+ */
+export function convergenceReportOf(firstRound: FirstFixRound, counted: readonly CountedRound[]): ConvergenceReport {
+  const first: FirstRoundReport = Object.freeze({ kind: "first", round: 1, runId: firstRound.runId,
+    headRevision: firstRound.headRevision, survivingCriticals: firstRound.survivingCriticals, advisories: firstRound.advisories });
   const later: LaterRoundReport[] = [];
   const descriptions = [describeFirst(first)];
   let previousAdvisories = first.advisories;
-  for (const [index, round] of rounds.later.entries()) {
+  for (const [index, round] of counted.entries()) {
     const report = laterReport(round, index + 2, previousAdvisories);
     later.push(report);
     descriptions.push(describeLater(report, previousAdvisories));
@@ -343,3 +372,6 @@ export function assessConvergence(rounds: FixRounds): ConvergenceReport {
   const reports: readonly [FirstRoundReport, ...LaterRoundReport[]] = Object.freeze([first, ...later] as const);
   return Object.freeze({ schemaVersion: 1, kind: "fix-round-convergence", rounds: reports, summary, ...verdict });
 }
+
+/** The most rounds one report holds. A disposition stores the report of its whole branch, so a longer chain is refused. */
+export const FIX_ROUND_LIMIT = 64;

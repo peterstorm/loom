@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { firstRoundGit } from "./standalone-disposition-publication";
 import { join } from "node:path";
 import { canonicalTempDir } from "./canonical-temp-dir";
 import { git } from "./git-repository";
@@ -96,11 +97,11 @@ export async function publishedSuccessorForRemediation(root: string, mode: "comp
   const lineage = await import("../../src/core/standalone-finding-origin");
   const { parseStandaloneDispositionStartBytes } = await import("../../src/core/standalone-disposition-machine");
   const dispositionInput = value(parseStandaloneDispositionStartBytes(Buffer.from(JSON.stringify({ source: reference, previous: null,
-    record: { schemaVersion: 1, source: reference, provenance: "DECLARED", revision: { kind: "initial" },
+    record: { schemaVersion: 2, source: reference, provenance: "DECLARED", revision: { kind: "initial" }, round: { kind: "first" },
       entries: originalLineage.inventory.filter(row => ("draft" in row.finding ? row.finding.draft.severity : row.finding.severity) === "advisory")
-        .map(row => ({ origin: lineage.standaloneOriginReference(row.origin), decision: "deferred", reason: "Nonblocking parent policy" })),
+        .map(row => ({ origin: lineage.standaloneOriginReference(row.origin), decision: "deferred", reason: "Nonblocking parent policy", instruction: null })),
     } }))));
-  const preparedPolicy = value(await publisher.prepareStandaloneDispositionFacadeStart(dispositionInput, runsRoot, "policy"));
+  const preparedPolicy = value(await publisher.prepareStandaloneDispositionFacadeStart(dispositionInput, runsRoot, "policy", firstRoundGit));
   const policy = value(handles.createRunDirectory(runsRoot, "policy"));
   const publishedPolicy = await publisher.startStandaloneDispositionFacade(policy, preparedPolicy);
   if (!publishedPolicy.ok) throw Error(publishedPolicy.message);

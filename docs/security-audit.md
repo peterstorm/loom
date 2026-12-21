@@ -487,7 +487,9 @@ record:
 | `rejected` | `dismissed` |
 
 `REPORT.md` renders the same decision set from the same function, so the prose
-and `disposition.json` cannot disagree. `/review-and-fix` reads the set under
+and `disposition.json` cannot disagree. The handoff input (`standalone-disposition.json`) declares a first
+Fix Round with a `null` instruction on every entry, since the trichotomy, not the
+operator, decides each one ([ADR-0160](adr/ADR-0160-the-disposition-records-its-fix-round.md)). `/review-and-fix` reads the set under
 `standalone-disposition`; remediation, tests and the verified Git index are its
 job, not the audit's.
 

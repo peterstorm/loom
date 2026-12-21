@@ -10,14 +10,17 @@
  *    round never changes what an earlier one reported.
  *  - The summary warns that a share is mostly unmeasured exactly when a later
  *    round's untraceable advisories outnumber its traceable ones.
+ *  - A stored report reads back as itself, and any change to a field its
+ *    rounds derive is refused (ADR-0160).
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain,
+  FIX_ROUND_LIMIT, advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain,
   type AdvisoryAttribution, type AdvisoryLocation, type FileBlame, type FixRounds, type HeadBytes, type ReviewedBytes, type RoundAncestry,
 } from "../../src/core/fix-round-convergence";
 import type { GitSha } from "../../src/core/git-sha";
+import { fixRoundConvergenceReportSchema } from "../../src/core/standalone-lineage-contract";
 
 /** Test-minted commit names: 40 repeated hex digits are a valid Git object id. */
 const COMMITS = ["a", "b", "c", "d", "e"].map(digit => digit.repeat(40) as GitSha);
@@ -231,5 +234,69 @@ describe("assessConvergence", () => {
         expect(lines[index].endsWith(": mostly unmeasured")).toBe(mostlyUnmeasured);
       });
     }));
+  });
+});
+
+/** The report as a disposition stores it: JSON bytes, read back as untyped data. */
+const stored = (raw: unknown): Record<string, unknown> => JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+
+/** A stored report read back by the schema every disposition reader uses: the report it rebuilds, or null when refused. */
+const readBack = (raw: unknown) => {
+  const parsed = fixRoundConvergenceReportSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+};
+
+describe("the stored convergence report", () => {
+  it("reads a stored report back as exactly the report its rounds give", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const report = assessConvergence(rounds);
+      expect(readBack(stored(report))).toEqual(report);
+    }));
+  });
+
+  it("refuses a stored report whose verdict, default or summary was edited", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const report = stored(assessConvergence(rounds));
+      const edits: readonly Record<string, unknown>[] = [
+        { ...report, summary: `${String(report.summary)} ` },
+        { ...report, advisoryDefault: report.advisoryDefault === "deferred" ? "triage-on-merit" : "deferred" },
+        { ...report, recommendation: (report.recommendation as { kind: string }).kind === "continue"
+          ? { kind: "stop-noise-floor", reasons: ["advisories-not-falling"] } : { kind: "continue", reason: "converging" } },
+        { ...report, schemaVersion: 2 },
+        { ...report, extra: true },
+      ];
+      for (const edited of edits) expect(readBack(edited)).toBeNull();
+    }));
+  });
+
+  it("refuses a stored round whose derived counts disagree with its own facts", () => {
+    fc.assert(fc.property(fixRounds, fc.nat(), (rounds, pick) => {
+      const report = stored(assessConvergence(rounds));
+      const reports = report.rounds as Record<string, unknown>[];
+      const index = pick % reports.length;
+      const round = reports[index]!;
+      // A bumped count disagrees with what the rounds rebuild: a later round's count is the sum of its attribution, and a first
+      // round's, though read as a fact, is named in the summary and trend, which the rebuild no longer matches.
+      const edited = { ...report, rounds: reports.map((other, at) => at === index ? { ...round, advisories: Number(round.advisories) + 1 } : other) };
+      expect(readBack(edited)).toBeNull();
+    }));
+  });
+
+  it("refuses a report with no rounds, or with rounds missing their facts", () => {
+    expect(readBack({ schemaVersion: 1, kind: "fix-round-convergence", rounds: [] })).toBeNull();
+    expect(readBack(null)).toBeNull();
+    expect(readBack({ rounds: [{ kind: "first", runId: "review-1" }] })).toBeNull();
+    expect(readBack({ rounds: [{ kind: "first", runId: "review-1", headRevision: COMMITS[0], survivingCriticals: -1, advisories: 0 }] })).toBeNull();
+    expect(readBack({ rounds: [{ kind: "first", runId: "review-1", headRevision: "not-a-commit", survivingCriticals: 0, advisories: 0 }] })).toBeNull();
+  });
+
+  it("holds at most FIX_ROUND_LIMIT rounds", () => {
+    const branch = (count: number): FixRounds => ({
+      first: { runId: "review-1", headRevision: COMMITS[0]!, survivingCriticals: 0, advisories: 1 },
+      later: Array.from({ length: count - 1 }, (_, index) => ({ runId: `review-${index + 2}`, headRevision: COMMITS[0]!, survivingCriticals: 0, advisories: [] })),
+    });
+    const atLimit = assessConvergence(branch(FIX_ROUND_LIMIT));
+    expect(readBack(stored(atLimit))).toEqual(atLimit);
+    expect(readBack(stored(assessConvergence(branch(FIX_ROUND_LIMIT + 1))))).toBeNull();
   });
 });
