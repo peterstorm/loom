@@ -134,15 +134,26 @@ describe("code an interpreter reads, and text inside a word, are never globbed (
     );
   });
 
-  it.each([
+  /** Each form a rooted pattern reaches a write in: a piece embedded after `=`, and a bare or quoted argument. */
+  const ROOTED_FORMS: readonly (readonly [string, (text: string) => string])[] = [
+    ["embedded after `=`", (text) => `tool --pattern='${text}' src/a.ts`],
+    ["a bare rm argument", (text) => `rm -rf ${text}`],
+    ["a quoted rm argument", (text) => `rm -rf '${text}'`],
+  ];
+  const ROOTED_PATTERNS = [
     ["/*/*", "authority-path-write"],
     ["/???/*", "authority-path-write"],
     ["/[t]mp/*", "authority-path-write"],
     ["/?/*", "allow"],
     ["/[a]/*", "allow"],
-  ])("a rooted pattern %s embedded after `=` is refused exactly when it can match an authority path (loom#409)", (text, rule) => {
-    expect(verdict(`tool --pattern='${text}' src/a.ts`)).toBe(rule);
-  });
+  ] as const;
+
+  it.each(ROOTED_FORMS.flatMap(([form, command]) => ROOTED_PATTERNS.map(([text, rule]) => [text, form, command(text), rule] as const)))(
+    "a rooted pattern %s as %s is refused exactly when it can match an authority path (loom#409)",
+    (_text, _form, command, rule) => {
+      expect(verdict(command)).toBe(rule);
+    },
+  );
 
   it("the same code with a write onto an authority path added anywhere is always refused, in every form", () => {
     fc.assert(
