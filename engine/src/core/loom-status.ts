@@ -69,7 +69,8 @@ import {
   statusReason,
   taskCounts,
 } from "./wave-status-facts";
-import { classifyImplementationWindow, describeEscalation } from "./implementation-window";
+import { classifyImplementationWindow, describeEscalation, type StandingEscalation } from "./implementation-window";
+import { endedScopeNote } from "./reopening-rescope";
 import type { GraphAgentsObservation } from "./reservation-liveness";
 import { SPAWN_WIDTH, type SpawnWidth } from "./spawn-width";
 import {
@@ -605,6 +606,17 @@ function skeletonsUnobservedReason(recovery: WaveImplementationRecovery, skeleto
 }
 
 /**
+ * A standing escalation, with what remediating it does to a scope the Task's
+ * reopening granted: the escalation ended that scope, so the remediated
+ * attempt is a full re-implementation unless the operator restores it
+ * (ADR-0159).
+ */
+function standingEscalation(escalated: StandingEscalation): string {
+  const described = describeEscalation(escalated, "standing");
+  return escalated.endedScope === null ? described : `${described}. ${endedScopeNote(escalated.endedScope)}`;
+}
+
+/**
  * The implementation window's status: an execute Wave without a live Wave
  * Gate. Routing it through the readiness path reported invalid authority and
  * blanked every fact category; here the facts are derivable and the owed move
@@ -634,7 +646,7 @@ function unstartedWaveStatus(
       statusReason("task-running", `${taskId} already has active implementation authority`, taskId)),
     ...window.escalated.map((task) => statusReason(
       "implementation-escalation-required",
-      describeEscalation(task, "standing"),
+      standingEscalation(task),
       task.taskId,
     )),
   ], nonEmptyOf(statusReason(windowReasonKind(recovery), message)), skeletonsUnobservedReason(recovery, skeletons));
