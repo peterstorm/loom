@@ -8,6 +8,8 @@
  *    commits written since the previous round.
  *  - The report is invariant under reordering a round's advisories, and a later
  *    round never changes what an earlier one reported.
+ *  - The summary warns that a share is mostly unmeasured exactly when a later
+ *    round's untraceable advisories outnumber its traceable ones.
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
@@ -216,6 +218,18 @@ describe("assessConvergence", () => {
       const untraced = latest.kind === "later" && latest.survivingCriticals === 0 && latest.trend === "falling" && latest.selfInflictedShare === null;
       const isUntraced = report.recommendation.kind === "continue" && report.recommendation.reason === "falling-untraced";
       expect(isUntraced).toBe(untraced);
+    }));
+  });
+
+  it("flags a later round's share as mostly unmeasured exactly when its untraceable advisories outnumber a nonzero traceable count", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const report = assessConvergence(rounds);
+      const lines = report.summary.split("; ").filter(line => line.startsWith("round "));
+      report.rounds.forEach((round, index) => {
+        const traceable = round.kind === "later" ? round.attribution.selfInflicted + round.attribution.earlier : 0;
+        const mostlyUnmeasured = round.kind === "later" && traceable > 0 && round.attribution.untraceable > traceable;
+        expect(lines[index].endsWith(": mostly unmeasured")).toBe(mostlyUnmeasured);
+      });
     }));
   });
 });

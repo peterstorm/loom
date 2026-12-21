@@ -190,6 +190,9 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --round "<first-review-id>" --round "<second-review-id>"
 ```
 
+Each `--round` names a Run the way `--run` does: its bare run id, or the full
+path of that direct child of `--runs-root`.
+
 The read-only report (`kind: "fix-round-convergence"`) gives one row per round:
 its reviewed head, its active critical count and the advisories its own roster
 emitted. A later round also gets its trend against the round before (`falling`,
@@ -201,7 +204,9 @@ line last written by a first-parent commit after the previous round's head is
 line or no canonical repository path, on a file whose reviewed bytes the head
 does not hold (an edit staged, unstaged or untracked at review), on a file
 absent at the head, or past the file's end, is **untraceable**. `selfInflictedShare` is self-inflicted over
-traceable, `null` when nothing was traceable.
+traceable, `null` when nothing was traceable. The summary names a round's
+untraceable advisories, and calls its share `mostly unmeasured` when they
+outnumber the traceable ones.
 
 `recommendation` judges the latest round. `stop-noise-floor` means no critical
 survives and either its advisories did not fall (`advisories-not-falling`) or
@@ -216,7 +221,9 @@ line.
 The rounds must be one branch's history: each reviewed head must descend from
 the one before, and no round may be named twice. A Run that is not a completed,
 authenticated Standalone Review refuses the report, as does Git output the
-engine cannot read exactly.
+engine cannot read exactly. So does a broken review: an advisory on a file the
+review recorded no bytes for, or a head that holds a directory or submodule
+where the review read a file.
 
 ### Explicit successor review
 

@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { canonicalStructuralEquals, type NonEmpty } from "../../../core/orchestration-contract";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain, parseCommitListing,
+  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, parseBlamePorcelain, parseCommitListing, recordedFilesToBlame,
   type AdvisoryLocation, type ConvergenceReport, type FileBlame, type HeadBytes, type LaterFixRound, type ReviewedBytes, type RoundReview,
 } from "../../../core/fix-round-convergence";
 import { parseGitSha, type GitSha } from "../../../core/git-sha";
@@ -81,13 +81,20 @@ function firstParentCommitsBetween(port: RoundGit, previous: GitSha, head: GitSh
   return listing.ok ? { ok: true, value: listing.value } : refused(listing.error.detail);
 }
 
-/** `file` in the head commit: the sha256 of its blob's bytes, or absent when it is no file there. */
+/**
+ * `file` in the head commit: the sha256 of its blob's bytes, or absent when
+ * the head holds nothing there. A review refuses a scope path its head holds
+ * as a directory or submodule, so finding one here refuses the report.
+ */
 function headBytes(port: RoundGit, head: GitSha, file: ReviewPath): ProgramParse<HeadBytes> {
   const entry = port.git(["ls-tree", "-z", "--full-tree", head, "--", file], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
   if (!gitExitedWith(entry, [0])) return refused(`git ls-tree ${head} -- ${file} ${describeGitOutcome(entry)}`);
-  // `<mode> SP <type> SP <object> TAB <path> NUL`: only a file is blamed; a directory or submodule is not one.
-  const [, type, object] = /^[0-7]{6} ([a-z]+) ([0-9a-f]+)\t/u.exec(gitStdoutText(entry)) ?? [];
-  if (type !== "blob" || object === undefined) return { ok: true, value: Object.freeze({ kind: "absent" }) };
+  const listed = gitStdoutText(entry);
+  if (listed === "") return { ok: true, value: Object.freeze({ kind: "absent" }) };
+  // `<mode> SP <type> SP <object> TAB <path> NUL`
+  const [, type, object] = /^[0-7]{6} ([a-z]+) ([0-9a-f]+)\t/u.exec(listed) ?? [];
+  if (type === undefined || object === undefined) return refused(`git ls-tree ${head} -- ${file} printed an unexpected entry: ${listed.slice(0, 80)}`);
+  if (type !== "blob") return refused(`${head} holds a ${type}, not a file, at ${file}, which its review read as a file`);
   const blob = port.git(["cat-file", "blob", object], { cwd: port.root, maxBuffer: BLAME_OUTPUT_LIMIT });
   if (!gitExitedWith(blob, [0])) return refused(`git cat-file blob ${object} (${file}) ${describeGitOutcome(blob)}`);
   return { ok: true, value: Object.freeze({ kind: "blob", sha256: createHash("sha256").update(blob.stdout).digest("hex") }) };
@@ -114,10 +121,11 @@ function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRoun
   }
   const writtenSincePrevious = firstParentCommitsBetween(port, previous.review.headRevision, headRevision);
   if (!writtenSincePrevious.ok) return writtenSincePrevious;
+  const recorded = recordedFilesToBlame(round.advisories, round.reviewed);
+  if (!recorded.ok) return refused(`Fix Round ${round.review.runId}: an advisory names ${recorded.error.file}, which the review recorded no bytes for`);
   const blame = new Map<ReviewPath, FileBlame>();
-  for (const file of filesToBlame(round.advisories)) {
-    // Admission keeps a Finding's file inside the frozen scope, so every one has a recording; a missing one compares as unknown.
-    const blamed = blameAt(port, headRevision, file, round.reviewed.get(file) ?? { kind: "unknown" });
+  for (const { file, reviewed } of recorded.value) {
+    const blamed = blameAt(port, headRevision, file, reviewed);
     if (!blamed.ok) return blamed;
     blame.set(file, blamed.value);
   }

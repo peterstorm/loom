@@ -42,7 +42,8 @@ oldest first. Each must be a completed, authenticated Standalone Review Run. The
   review; changed-path detection leaves Orchestration Records such as `.claude/plans/` out, so only the recorded bytes
   are exact), when the
   file is absent at that head, or when the line is past the file's end. The self-inflicted share is self-inflicted
-  over traceable advisories.
+  over traceable advisories. The summary names the untraceable advisories, and calls the share `mostly unmeasured`
+  when they outnumber the traceable ones, so a share taken over a few traceable advisories is not read as the round's.
 - **The Noise Floor.** The latest round is at the Noise Floor when it has no surviving critical and either its
   advisories did not fall or strictly more than half of its traceable advisories are self-inflicted (loom#412's
   starting threshold). The report then recommends `stop-noise-floor` and names which of the two held. Otherwise it
@@ -55,7 +56,9 @@ oldest first. Each must be a completed, authenticated Standalone Review Run. The
 
 The engine refuses rounds that do not form one branch's history. Each round's reviewed head must descend from the
 previous round's head (`git merge-base --is-ancestor`), and no round may be named twice. A blame or listing Git
-prints in an unexpected shape refuses the report rather than shifting a line onto another commit.
+prints in an unexpected shape refuses the report rather than shifting a line onto another commit. A broken review
+refuses it too, rather than being read as an edit: an advisory on a file the review recorded no bytes for, or a
+head that holds a directory or submodule where the review read a file.
 
 ## Consequences
 - The parent no longer decides when a branch is done from impressions: the report gives the numbers and the stop.

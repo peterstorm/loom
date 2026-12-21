@@ -153,9 +153,10 @@ default. Never add an advisory or refuted critical to `defectFamily`.
 In a later Fix Round whose convergence report gives `advisoryDefault:
 "deferred"`, every advisory is `deferred` by default, its reason citing the
 report. Accept one only when the user explicitly says to; the evidence alone no
-longer suffices. List the deferred advisories in the plan and offer to file them
-as one issue. A first round, or a round with a surviving critical, keeps the
-default above (`triage-on-merit`).
+longer suffices. List the deferred advisories in the plan, or in the report
+when no fix follows and no plan is written, and offer to file them as one
+issue. A first round, or a round with a surviving critical, keeps the default
+above (`triage-on-merit`).
 
 ### Publish the advisory decisions
 

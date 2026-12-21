@@ -137,6 +137,21 @@ export function filesToBlame(advisories: readonly AdvisoryLocation[]): readonly 
   return Object.freeze([...new Set(advisories.flatMap(({ file, line }) => file !== null && line !== null ? [file] : []))]);
 }
 
+/** An advisory names a file the review recorded no bytes for. Admission keeps Findings in scope, so this is a broken review, never an edit. */
+export type UnrecordedFile = Readonly<{ kind: "unrecorded-file"; file: ReviewPath }>;
+
+/** Each file `filesToBlame` names, with the bytes the review recorded for it. Refuses a file with no recording. */
+export function recordedFilesToBlame(advisories: readonly AdvisoryLocation[], reviewed: ReadonlyMap<ReviewPath, ReviewedBytes>,
+): DomainResult<readonly Readonly<{ file: ReviewPath; reviewed: ReviewedBytes }>[], UnrecordedFile> {
+  const recorded: Readonly<{ file: ReviewPath; reviewed: ReviewedBytes }>[] = [];
+  for (const file of filesToBlame(advisories)) {
+    const bytes = reviewed.get(file);
+    if (bytes === undefined) return failure({ kind: "unrecorded-file", file });
+    recorded.push(Object.freeze({ file, reviewed: bytes }));
+  }
+  return success(Object.freeze(recorded));
+}
+
 export type UnblamedFile = Readonly<{ kind: "unblamed-file"; file: ReviewPath }>;
 
 const untraceable = (cause: UntraceableCause): AdvisoryAttribution => Object.freeze({ kind: "untraceable", cause });
@@ -284,11 +299,20 @@ function describeFirst(report: FixRoundReport): string {
     + counted(report.advisories, "advisory", "advisories");
 }
 
+/**
+ * The round's self-inflicted share, and how much of the round it covers: the
+ * untraceable advisories are named, and called `mostly unmeasured` when they
+ * outnumber the traceable ones the share was taken over.
+ */
+function describeShare({ selfInflictedShare: share, attribution: { untraceable } }: LaterRoundReport): string {
+  if (share === null) return "none traceable";
+  const measured = `${share.selfInflicted} of ${share.traceable} traceable self-inflicted (${share.percent}%)`;
+  if (untraceable === 0) return measured;
+  return `${measured}, ${untraceable} untraceable${untraceable > share.traceable ? ": mostly unmeasured" : ""}`;
+}
+
 function describeLater(report: LaterRoundReport, previousAdvisories: number): string {
-  const share = report.selfInflictedShare === null
-    ? "none traceable"
-    : `${report.selfInflictedShare.selfInflicted} of ${report.selfInflictedShare.traceable} traceable self-inflicted (${report.selfInflictedShare.percent}%)`;
-  return `${describeFirst(report)} (${report.trend} from ${previousAdvisories}), ${share}`;
+  return `${describeFirst(report)} (${report.trend} from ${previousAdvisories}), ${describeShare(report)}`;
 }
 
 function describeRecommendation(recommendation: ConvergenceRecommendation): string {

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain, parseCommitListing,
+  advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain, parseCommitListing, recordedFilesToBlame,
   type AdvisoryAttribution, type FixRounds, type LaterFixRound, type RoundAncestry,
 } from "../../src/core/fix-round-convergence";
 import { parseGitSha, type GitSha } from "../../src/core/git-sha";
@@ -59,7 +59,7 @@ describe("assessConvergence on the rounds loom#412 measured", () => {
     expect(report.recommendation).toEqual({ kind: "stop-noise-floor", reasons: ["mostly-self-inflicted"] });
     expect(report.summary).toBe([
       "round 1: 0 surviving criticals, 23 advisories",
-      "round 2: 0 surviving criticals, 27 advisories (rising from 23), 8 of 19 traceable self-inflicted (42%)",
+      "round 2: 0 surviving criticals, 27 advisories (rising from 23), 8 of 19 traceable self-inflicted (42%), 8 untraceable",
       "round 3: 0 surviving criticals, 26 advisories (falling from 27), 19 of 26 traceable self-inflicted (73%)",
       "stop: noise floor (mostly-self-inflicted)",
       "advisory default: deferred",
@@ -109,6 +109,22 @@ describe("assessConvergence: when to continue", () => {
     ].join("; "));
   });
 
+  it("says the share is mostly unmeasured when untraceable advisories outnumber the traceable ones", () => {
+    const report = assessConvergence(rounds(30, later("review-2", attributed(0, 1, 25))));
+    expect(report.recommendation).toEqual({ kind: "continue", reason: "converging" });
+    expect(report.summary).toBe([
+      "round 1: 0 surviving criticals, 30 advisories",
+      "round 2: 0 surviving criticals, 26 advisories (falling from 30), 0 of 1 traceable self-inflicted (0%), 25 untraceable: mostly unmeasured",
+      "continue: advisories are falling and at most half are self-inflicted",
+      "advisory default: deferred",
+    ].join("; "));
+  });
+
+  it("names untraceable advisories without the warning while the traceable ones are at least as many", () => {
+    expect(assessConvergence(rounds(30, later("review-2", attributed(1, 2, 3)))).summary)
+      .toContain("1 of 3 traceable self-inflicted (33%), 3 untraceable;");
+  });
+
   it("a flat count is not falling", () => {
     expect(assessConvergence(rounds(2, later("review-2", attributed(0, 2)))).recommendation)
       .toEqual({ kind: "stop-noise-floor", reasons: ["advisories-not-falling"] });
@@ -152,6 +168,25 @@ describe("attributeAdvisories", () => {
   it("refuses rather than guess when a file to blame was never blamed", () => {
     expect(attributeAdvisories([advisoryLocation("src/new.ts", 1)], ancestry))
       .toEqual({ ok: false, error: { kind: "unblamed-file", file: "src/new.ts" } });
+  });
+});
+
+describe("recordedFilesToBlame", () => {
+  const sha256 = "1".repeat(64);
+
+  it("pairs each located file with the bytes its review recorded", () => {
+    const reviewed = new Map([[path("src/a.ts"), { kind: "present" as const, sha256 }], [path("src/gone.ts"), { kind: "absent" as const }]]);
+    expect(recordedFilesToBlame([advisoryLocation("src/a.ts", 1), advisoryLocation("src/gone.ts", 2), advisoryLocation("src/a.ts", 3),
+      advisoryLocation("src/c.ts", null)], reviewed)).toEqual({ ok: true, value: [
+      { file: "src/a.ts", reviewed: { kind: "present", sha256 } },
+      { file: "src/gone.ts", reviewed: { kind: "absent" } },
+    ] });
+  });
+
+  it("refuses an advisory on a file the review recorded no bytes for, instead of reading it as an edit", () => {
+    expect(recordedFilesToBlame([advisoryLocation("src/a.ts", 1), advisoryLocation("src/unrecorded.ts", 1)],
+      new Map([[path("src/a.ts"), { kind: "present" as const, sha256 }]])))
+      .toEqual({ ok: false, error: { kind: "unrecorded-file", file: "src/unrecorded.ts" } });
   });
 });
 

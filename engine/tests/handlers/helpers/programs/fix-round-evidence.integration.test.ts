@@ -31,6 +31,7 @@ type Advisory = Readonly<{ file?: string; line: number; claim: string }>;
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   disposeFixturePiSessions();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -137,6 +138,36 @@ describe.sequential("Fix Round convergence over real reviews and real Git", { ti
     expect(report.advisoryDefault).toBe("deferred");
   });
 
+  it("counts a line merged in from a side branch as earlier, and a line written on the merge itself as self-inflicted", async () => {
+    const root = repository();
+    await reviewRound(root, "review-1", [{ line: 5, claim: "One" }, { line: 7, claim: "Two" }, { line: 1, claim: "Three" }]);
+    git(root, ["checkout", "-q", "-b", "side"]);
+    write(root, PLAN, FEATURE.replace("A pure core.", "A pure core, from the side."));
+    commitAll(root, "side change");
+    git(root, ["checkout", "-q", "-"]);
+    git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "merge", "-q", "--no-ff", "--no-commit", "side"]);
+    write(root, PLAN, `${FEATURE.replace("A pure core.", "A pure core, from the side.")}Written on the merge.\n`);
+    git(root, ["add", PLAN]);
+    commitAll(root, "merge side");
+    await reviewRound(root, "review-2", [{ line: 7, claim: "From the side branch" }, { line: 8, claim: "From the merge" }]);
+    const report = value(await convergence(root, ["review-1", "review-2"]));
+    // The side commit is reachable from the merge but not on its first-parent path.
+    expect(report.rounds[1]).toMatchObject({ advisories: 2, attribution: { selfInflicted: 1, earlier: 1, untraceable: 0 } });
+  });
+
+  it.each([
+    ["a submodule", (sha: string) => `160000 commit ${sha}\t${PLAN}\0`, "holds a commit, not a file, at .claude/plans/feature.md"],
+    ["a directory", (sha: string) => `040000 tree ${sha}\t${PLAN}\0`, "holds a tree, not a file, at .claude/plans/feature.md"],
+    ["an entry of no known shape", () => "not an ls-tree entry\0", "printed an unexpected entry: not an ls-tree entry"],
+  ])("refuses the report when the head holds %s where the review read a file", async (_shape, entry, named) => {
+    // A review refuses a scope path its head holds as no file, so real Git cannot reach this; the port is replaced with a plain fake.
+    const { root, fix } = await twoRounds();
+    const listing: GitSpawn = (args, options) => args[0] === "ls-tree"
+      ? { kind: "exited", status: 0, stdout: Buffer.from(entry(fix)), stderr: Buffer.alloc(0) }
+      : spawnGit(args, options);
+    expect(await convergence(root, ["review-1", "review-2"], listing)).toMatchObject({ ok: false, message: expect.stringContaining(named) });
+  });
+
   it.each([
     ["merge-base", "git merge-base --is-ancestor"],
     ["rev-list", "git rev-list --first-parent"],
@@ -147,6 +178,23 @@ describe.sequential("Fix Round convergence over real reviews and real Git", { ti
     const { root } = await twoRounds();
     const refused = await convergence(root, ["review-1", "review-2"], failing(subcommand));
     expect(refused).toMatchObject({ ok: false, message: expect.stringContaining(named) });
+  });
+
+  it("the CLI prints the report for rounds named by id or by full path, and returns a refusal as an error", async () => {
+    const { root } = await twoRounds();
+    const handler = orchestrationHandler(() => { throw new Error("inspection emits nothing"); });
+    const printed: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => { printed.push(String(chunk)); return true; });
+    const runs = join(root, "runs");
+    const allowed = await inDirectory(root, () => handler("", ["inspect", "--convergence", "--runs-root", runs, "--round", join(runs, "review-1"), "--round", "review-2"]));
+    expect(allowed).toEqual({ kind: "allow" });
+    const report: unknown = JSON.parse(printed.join(""));
+    expect(report).toMatchObject({ kind: "fix-round-convergence", rounds: [{ runId: "review-1" }, { runId: "review-2" }],
+      recommendation: { kind: "stop-noise-floor" }, advisoryDefault: "deferred" });
+    printed.length = 0;
+    const refused = await inDirectory(root, () => handler("", ["inspect", "--convergence", "--runs-root", runs, "--round", "review-1", "--round", "missing"]));
+    expect(refused).toMatchObject({ kind: "error", message: expect.stringContaining("Fix Round missing:") });
+    expect(printed).toEqual([]);
   });
 
   it("the CLI takes --runs-root and ordered --round flags and combines with no other inspection", async () => {
