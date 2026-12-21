@@ -5,16 +5,16 @@ import { canonicalRecord, canonicalStructuralEquals, failure, success, parseOrch
 import { parseEffectReceipt, type ArtifactSetPublished } from "./orchestration-contract/effects";
 import { sha256Hex } from "./digest";
 import { parseBoundedReviewerJson } from "./reviewer-protocol";
-import { STANDALONE_LINEAGE_LIMITS, declaredStandaloneDispositionSchema, standaloneDispositionSchema, standalonePublicationReferenceSchema,
+import { STANDALONE_LINEAGE_LIMITS, brokenFixRoundRule, declaredStandaloneDispositionSchema, standaloneDispositionSchema, standalonePublicationReferenceSchema,
   type DeclaredStandaloneDisposition, type FixRoundConvergenceRecord, type StandaloneDispositionRecord,
   type StandalonePublicationReference } from "./standalone-lineage-contract";
 import type { StandaloneDispositionPublicationReference } from "./standalone-review-model";
 
 type Error = Readonly<{ message: string }>;
 const reject = (message: string): DomainResult<never, Error> => failure(canonicalRecord({ message }));
-type DispositionStart<Record> = Readonly<{
+type DispositionStart<DispositionRecord> = Readonly<{
   source: StandalonePublicationReference;
-  record: Record;
+  record: DispositionRecord;
   previous: StandaloneDispositionPublicationReference | null;
 }>;
 /** A registered start: a v1 record read from an earlier Run, or a v2 record carrying the engine's convergence. */
@@ -33,9 +33,13 @@ function readPublicationReference(raw: unknown): DomainResult<StandalonePublicat
   return parsed.success ? success(parsed.data) : reject("source publication is malformed");
 }
 
+/** Every field a record of any version may hold; each version's schema then requires exactly its own. */
+const RECORD_FIELDS = ["schemaVersion", "source", "provenance", "revision", "round", "entries", "convergence"] as const;
+const ENTRY_FIELDS = ["origin", "decision", "reason", "instruction"] as const;
+
 /** A record's own-data fields, its source and revision, and its entries as own-data rows: the shape every version shares. */
-function readRecordFields(raw: unknown, recordFields: readonly string[], entryFields: readonly string[]): DomainResult<Readonly<Record<string, unknown>>, Error> {
-  const fields = readExactDataRecord(raw, recordFields, "DECLARED disposition");
+function readRecordFields(raw: unknown): DomainResult<Readonly<Record<string, unknown>>, Error> {
+  const fields = readExactDataRecord(raw, RECORD_FIELDS, "DECLARED disposition");
   if (!fields.ok) return reject(fields.error.message);
   const source = readPublicationReference(fields.value.source);
   if (!source.ok) return source;
@@ -47,27 +51,34 @@ function readRecordFields(raw: unknown, recordFields: readonly string[], entryFi
   if (!entries.ok) return reject(entries.error.message);
   const rows: Readonly<Record<string, unknown>>[] = [];
   for (const entry of entries.value) {
-    const row = readExactDataRecord(entry, entryFields, "advisory entry");
+    const row = readExactDataRecord(entry, ENTRY_FIELDS, "advisory entry");
     if (!row.ok) return reject(row.error.message);
     rows.push(row.value);
   }
   return success({ ...fields.value, source: source.value, revision: revision.value, entries: rows });
 }
 
-const DECLARED_FIELDS = ["schemaVersion", "source", "provenance", "revision", "round", "entries"] as const;
-const ENTRY_FIELDS = ["origin", "decision", "reason", "instruction"] as const;
+/** A refusal that quotes the Fix Round rule a record broke, or names the first field the schema refused, so a parent can correct its declaration. */
+function malformed(issues: readonly Readonly<{ code: string; path: readonly PropertyKey[]; message: string }>[]): DomainResult<never, Error> {
+  const rule = brokenFixRoundRule(issues);
+  if (rule !== null) return reject(rule);
+  const [first] = issues;
+  if (first === undefined) return reject("DECLARED disposition is malformed");
+  const at = first.path.map(String).join(".");
+  return reject(`DECLARED disposition is malformed: ${at === "" ? "" : `${at}: `}${first.message}`);
+}
 
 /** A registered record: v1, or v2 with the engine's convergence. Each version's schema holds its exact fields. */
 function readRegisteredDisposition(raw: unknown): DomainResult<StandaloneDispositionRecord, Error> {
-  const fields = readRecordFields(raw, [...DECLARED_FIELDS, "convergence"], ENTRY_FIELDS);
+  const fields = readRecordFields(raw);
   if (!fields.ok) return fields;
   const parsed = standaloneDispositionSchema.safeParse(fields.value);
-  return parsed.success ? success(parsed.data) : reject("DECLARED disposition is malformed");
+  return parsed.success ? success(parsed.data) : malformed(parsed.error.issues);
 }
 
 /** A new declaration: v2 only, so every new publication names its Fix Round and its operator instructions. */
 function readDeclaredDisposition(raw: unknown): DomainResult<DeclaredStandaloneDisposition, Error> {
-  const fields = readRecordFields(raw, [...DECLARED_FIELDS, "convergence"], ENTRY_FIELDS);
+  const fields = readRecordFields(raw);
   if (!fields.ok) return fields;
   if (fields.value.schemaVersion === 1) {
     return reject("a new disposition record is schemaVersion 2: name its Fix Round in round, and give every entry an instruction "
@@ -75,11 +86,11 @@ function readDeclaredDisposition(raw: unknown): DomainResult<DeclaredStandaloneD
   }
   if ("convergence" in fields.value) return reject("a declared disposition carries no convergence; the engine computes it when it publishes");
   const parsed = declaredStandaloneDispositionSchema.safeParse(fields.value);
-  return parsed.success ? success(parsed.data) : reject("DECLARED disposition is malformed");
+  return parsed.success ? success(parsed.data) : malformed(parsed.error.issues);
 }
 
-function parseStart<Record extends Readonly<{ source: StandalonePublicationReference; revision: StandaloneDispositionRecord["revision"] }>>(
-  raw: unknown, readRecord: (raw: unknown) => DomainResult<Record, Error>): DomainResult<DispositionStart<Record>, Error> {
+function parseStart<DispositionRecord extends Readonly<{ source: StandalonePublicationReference; revision: StandaloneDispositionRecord["revision"] }>>(
+  raw: unknown, readRecord: (raw: unknown) => DomainResult<DispositionRecord, Error>): DomainResult<DispositionStart<DispositionRecord>, Error> {
   const fields = readExactDataRecord(raw, ["source", "record", "previous"], "disposition input");
   if (!fields.ok || Object.keys(fields.value).length !== 3) return reject("disposition input requires exactly source, record and previous");
   const source = readPublicationReference(fields.value.source);

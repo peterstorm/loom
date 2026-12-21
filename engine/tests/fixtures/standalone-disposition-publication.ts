@@ -38,6 +38,7 @@ export function dispositionPublicationFixture(prepared: PreparedStandaloneDispos
 }
 
 type Counts = Readonly<{ selfInflicted: number; earlier: number; untraceable: number }>;
+const NO_ATTRIBUTION: Counts = Object.freeze({ selfInflicted: 0, earlier: 0, untraceable: 0 });
 
 /**
  * The convergence the engine records for a branch whose rounds are `rounds`,
@@ -50,9 +51,8 @@ export function fixRoundConvergenceFixture(rounds: NonEmpty<StandalonePublicatio
   if (headRevision === null) throw new Error("fixture head is not a commit name");
   const [first, ...later] = rounds;
   const survivingCriticals = options.survivingCriticals ?? 0;
-  const counts = options.later ?? later.map(() => ({ selfInflicted: 0, earlier: 0, untraceable: 0 }));
-  if (counts.length !== later.length) throw new Error("one attribution per later round");
-  const laterRounds = later.map((round, index) => ({ round, count: counts[index] ?? { selfInflicted: 0, earlier: 0, untraceable: 0 } }));
+  if (options.later !== undefined && options.later.length !== later.length) throw new Error("one attribution per later round");
+  const countOf = (index: number): Counts => options.later?.[index] ?? NO_ATTRIBUTION;
   const attribution = (count: Counts) => [
     ...Array.from({ length: count.selfInflicted }, () => ({ kind: "self-inflicted" as const, commit: headRevision })),
     ...Array.from({ length: count.earlier }, () => ({ kind: "earlier" as const, commit: headRevision })),
@@ -60,7 +60,7 @@ export function fixRoundConvergenceFixture(rounds: NonEmpty<StandalonePublicatio
   ];
   const report = assessConvergence({
     first: { runId: first.runId, headRevision, survivingCriticals, advisories: options.firstAdvisories ?? 1 },
-    later: laterRounds.map(({ round, count }) => ({ runId: round.runId, headRevision, survivingCriticals, advisories: attribution(count) })),
+    later: later.map((round, index) => ({ runId: round.runId, headRevision, survivingCriticals, advisories: attribution(countOf(index)) })),
   });
   return Object.freeze({ rounds, report });
 }

@@ -151,13 +151,16 @@ previous round's published disposition (its `outcome.publication`). Every entry'
 `instruction` quotes the operator's explicit word that the decision carries out, or is
 `null` when the decision is the parent's own. Do not declare `convergence`: the engine
 adds it when it publishes. It is `rounds`, every round's review source oldest first
-(the previous disposition's recorded rounds, then this source), and `report`, the
-`inspect --convergence` report over them, computed with Git in the directory the
-command runs from, so run a later round from the repository the rounds reviewed. When
-that report's `advisoryDefault` is `deferred` (a later round with no surviving
-critical), an `accepted` entry with a `null` instruction is refused, and the refusal
-names it. The round and the instruction are declared: the engine records them and
-checks them against each other, but cannot see the conversation.
+(the previous disposition's recorded rounds, or only its source when it is a v1 record,
+then this source), and `report`, the `inspect --convergence` report over them, computed
+with Git in the directory the command runs from. Run a later round from the repository
+the rounds reviewed: a round whose reviewed head that repository does not hold is
+refused, and the refusal names the repository. When that report's `advisoryDefault` is
+`deferred` (a later round with no surviving critical), an `accepted` entry with a
+`null` instruction is refused, and the refusal names it. The round and the instruction
+are declared: the engine records them and checks them against each other, but cannot
+see the conversation. A malformed declaration is refused naming the first field at
+fault, and a broken Fix Round rule is refused in the rule's own words.
 Source, full advisory coverage and selected revision authenticate before destination
 Run creation. The program checkpoints registered state, publishes `artifacts/disposition.json`,
 checkpoints artifact-published state, records its receipt, then writes the receipt-backed

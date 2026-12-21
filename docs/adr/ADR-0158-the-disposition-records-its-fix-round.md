@@ -36,15 +36,21 @@ contributes only its own source). The engine computes the report with Git, in th
 `inspect --convergence` does. A correction keeps the round and the convergence of the v2 revision it corrects. A
 declaration that carries `convergence` itself is refused.
 
-The engine checks every v2 record wherever it is read, in the pure core (`core/fix-round-disposition.ts`):
+The rules a v2 record keeps on its own are part of its schema (`core/standalone-lineage-contract.ts`), so every
+reader of a disposition gets only records that keep them. Each rule is a pure function in
+`core/fix-round-disposition.ts`, and a refusal quotes the rule it broke:
 
-- `convergence.rounds` ends with the record's source and names no round twice, and the report covers exactly those
-  rounds, in order. A first round's convergence covers only itself; a later round's covers earlier rounds as well.
+- `convergence.rounds` names no round twice, and the report covers exactly those rounds, in order.
+- `convergence.rounds` ends with the record's source. A first round's convergence covers only itself; a later
+  round's covers earlier rounds as well.
 - A stored report parses only as the exact rebuild of its rounds' own facts (run, head, surviving criticals, and the
-  advisory count or attribution counts), so its verdict, default, trend, share and summary can be nothing else.
-- A correction of a v2 revision keeps its round and convergence.
+  advisory count or attribution counts), so its verdict, default, trend, share and summary can be nothing else. The
+  schema reads those facts; the pure core (`convergenceReportOf`) rebuilds the report.
 - **The enforced default.** When the report's `advisoryDefault` is `deferred`, an `accepted` entry with a null
   `instruction` is refused, naming the advisories. Deferring or dismissing needs no instruction.
+
+A correction of a v2 revision keeps its round and convergence. That rule needs the corrected revision as well, so the
+reader that prepares a disposition checks it (`checkFixRoundCorrection`).
 
 `start standalone-disposition` takes v2 declarations only. Published v1 records stay readable (successor reviews,
 plan design reviews, lineage inspection and correction chains), and a v2 correction may correct one. The security
@@ -59,5 +65,7 @@ audit's handoff declares a first round with no instructions.
 - The chain is durable: the next round extends the recorded rounds instead of having them retyped, and a retro can
   read the report every decision was made against.
 - Publishing a later round runs Git, so it must run in the repository the rounds reviewed, and every round's Run
-  Directory must still exist. A disposition whose rounds can no longer be read cannot be published as a later round.
+  Directory must still exist. Before attributing, the engine checks that the repository holds every round's reviewed
+  head, and a refusal names the repository it ran in. A disposition whose rounds can no longer be read cannot be
+  published as a later round.
 - A branch's chain holds at most 64 rounds.

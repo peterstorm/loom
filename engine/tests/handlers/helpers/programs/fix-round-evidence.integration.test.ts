@@ -9,7 +9,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
-import { readFixRoundConvergence } from "../../../../src/handlers/helpers/programs/fix-round-evidence";
+import { readFixRoundConvergence, readRecordedFixRoundConvergence } from "../../../../src/handlers/helpers/programs/fix-round-evidence";
 import { parseStandaloneDispositionStartBytes, parseStandaloneDispositionStartInput, registerStandaloneDisposition } from "../../../../src/core/standalone-disposition-machine";
 import { standaloneOriginReference } from "../../../../src/core/standalone-finding-origin";
 import type { StandaloneDispositionRecord, StandalonePublicationReference } from "../../../../src/core/standalone-lineage-contract";
@@ -92,9 +92,9 @@ async function twoRounds(): Promise<Readonly<{ root: string; feature: string; fi
 const convergence = (root: string, rounds: readonly [string, ...string[]], port: GitSpawn = spawnGit) =>
   inDirectory(root, () => readFixRoundConvergence(join(root, "runs"), rounds, { git: port, root }));
 
-/** Git as it is, except that `subcommand` fails with Git's own usage error. */
-const failing = (subcommand: string): GitSpawn => (args, options) =>
-  spawnGit(args[0] === subcommand ? [subcommand, "--no-such-option"] : args, options);
+/** Git as it is, except that the command starting with `command` fails with Git's own usage error. */
+const failing = (command: string): GitSpawn => (args, options) =>
+  spawnGit(args.join(" ").startsWith(command) ? [args[0] ?? command, "--no-such-option"] : args, options);
 
 describe.sequential("Fix Round convergence over real reviews and real Git", { timeout: 60_000 }, () => {
   it("attributes round 2's advisories to the fix commit or the feature, and stops at the noise floor", async () => {
@@ -122,6 +122,22 @@ describe.sequential("Fix Round convergence over real reviews and real Git", { ti
     expect(await convergence(root, ["review-2", "review-1"])).toEqual({ ok: false, message:
       `Fix Round review-1 reviewed ${feature}, which does not descend from ${fix}, the head Fix Round review-2 reviewed: name the rounds of one branch, oldest first` });
     expect(await convergence(root, ["review-1", "review-1"])).toEqual({ ok: false, message: "Fix Round review-1 is named twice; name each round once, oldest first" });
+  });
+
+  it("refuses rounds whose heads the Git root does not hold, and names the root", async () => {
+    const { root, feature } = await twoRounds();
+    // Other bytes, so its commits are not the reviewed ones even when both repositories commit in the same second.
+    const elsewhere = repository({ "ELSEWHERE.md": "Another repository\n" });
+    const refused = await inDirectory(root, () => readFixRoundConvergence(join(root, "runs"), ["review-1", "review-2"], { git: spawnGit, root: elsewhere }));
+    expect(refused).toEqual({ ok: false, message:
+      `Fix Round review-1 reviewed ${feature}, which the repository at ${elsewhere} does not hold: run from the repository the rounds reviewed` });
+  });
+
+  it("refuses a round a disposition chain recorded once its Run no longer holds that result", async () => {
+    const { root } = await twoRounds();
+    const recorded = { ...sourceOf(root, "review-1"), resultDigest: "0".repeat(64) };
+    const refused = await inDirectory(root, () => readRecordedFixRoundConvergence([recorded, sourceOf(root, "review-2")], { git: spawnGit, root }));
+    expect(refused).toEqual({ ok: false, message: `Fix Round ${recorded.locator}: its published result is not the one the disposition chain recorded` });
   });
 
   it("refuses a round that is not a completed review", async () => {
@@ -179,7 +195,8 @@ describe.sequential("Fix Round convergence over real reviews and real Git", { ti
     ["merge-base", "git merge-base --is-ancestor"],
     ["rev-list", "git rev-list --first-parent"],
     ["ls-tree", "git ls-tree"],
-    ["cat-file", "git cat-file blob"],
+    ["cat-file -e", "git cat-file -e"],
+    ["cat-file blob", "git cat-file blob"],
     ["blame", "git blame"],
   ])("refuses the report when git %s fails, naming the command", async (subcommand, named) => {
     const { root } = await twoRounds();
@@ -268,6 +285,20 @@ async function publishDisposition(root: string, run: string, policy: string, rou
 
 const deferAll = () => ({ decision: "deferred" as const, instruction: null });
 
+/** A v1 disposition of every advisory of the review at `run`, deferred, registered as a Run from before v2 would be. */
+async function publishV1(root: string, run: string, policy: string): Promise<Published> {
+  const source = sourceOf(root, run);
+  return inDirectory(root, async () => {
+    const lineage = value(await readStandaloneDispositionSource(source));
+    const input = value(parseStandaloneDispositionStartInput({ source, previous: null, record: { schemaVersion: 1, source, provenance: "DECLARED",
+      revision: { kind: "initial" }, entries: lineage.inventory.map(row => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Before v2" })) } }));
+    const published = await startStandaloneDispositionFacade(value(createRunDirectory(join(root, "runs"), policy)),
+      value(registerStandaloneDisposition(policy, input)));
+    if (!published.ok || published.action.kind !== "done") throw new Error(JSON.stringify(published));
+    return (published.action as unknown as { outcome: Published }).outcome;
+  });
+}
+
 describe.sequential("a disposition records its Fix Round (ADR-0158)", { timeout: 60_000 }, () => {
   it("records a first round alone, then chains a later round to it with the report inspect prints", async () => {
     const { root } = await twoRounds();
@@ -317,17 +348,39 @@ describe.sequential("a disposition records its Fix Round (ADR-0158)", { timeout:
   it("chains a later round to a v1 disposition through that disposition's own source", async () => {
     const { root } = await twoRounds();
     const source = sourceOf(root, "review-1");
-    const v1 = await inDirectory(root, async () => {
-      const lineage = value(await readStandaloneDispositionSource(source));
-      const input = value(parseStandaloneDispositionStartInput({ source, previous: null, record: { schemaVersion: 1, source, provenance: "DECLARED",
-        revision: { kind: "initial" }, entries: lineage.inventory.map(row => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Before v2" })) } }));
-      const published = await startStandaloneDispositionFacade(value(createRunDirectory(join(root, "runs"), "policy-v1")),
-        value(registerStandaloneDisposition("policy-v1", input)));
-      if (!published.ok || published.action.kind !== "done") throw new Error(JSON.stringify(published));
-      return (published.action as unknown as { outcome: Published }).outcome;
-    });
+    const v1 = await publishV1(root, "review-1", "policy-v1");
     const later = value(await publishDisposition(root, "review-2", "policy-2", { kind: "later", previous: v1.publication }, deferAll));
     expect(later.record).toMatchObject({ convergence: { rounds: [source, sourceOf(root, "review-2")] } });
+  });
+
+  it("corrects a v1 revision with a v2 one that records its own first round", async () => {
+    const { root } = await twoRounds();
+    const v1 = await publishV1(root, "review-1", "policy-v1");
+    if (v1.record.schemaVersion !== 1) throw new Error("a v1 publication was expected");
+    const source = sourceOf(root, "review-1");
+    const correction = { source, previous: v1.publication, record: { schemaVersion: 2, source, provenance: "DECLARED",
+      revision: { kind: "correction", previousDigest: v1.publication.dispositionDigest }, round: { kind: "first" },
+      entries: v1.record.entries.map(entry => ({ ...entry, decision: "dismissed", reason: "Reconsidered", instruction: null })) } };
+    const published = await inDirectory(root, async () => {
+      const declared = value(parseStandaloneDispositionStartBytes(Buffer.from(JSON.stringify(correction))));
+      const prepared = value(await prepareStandaloneDispositionFacadeStart(declared, join(root, "runs"), "policy-v2", { git: spawnGit, root }));
+      return startStandaloneDispositionFacade(value(createRunDirectory(join(root, "runs"), "policy-v2")), prepared);
+    });
+    expect(published).toMatchObject({ ok: true, action: { kind: "done", outcome: { record: { schemaVersion: 2,
+      revision: { kind: "correction", previousDigest: v1.publication.dispositionDigest },
+      convergence: { rounds: [source], report: value(await convergence(root, ["review-1"])) } } } } });
+  });
+
+  it("extends a recorded two-round chain to a third round", async () => {
+    const { root } = await twoRounds();
+    write(root, PLAN, `${FIXED}\nRetries are bounded.\n`);
+    commitAll(root, "fix round 2");
+    await reviewRound(root, "review-3", [{ line: 13, claim: "Bound retries by count" }]);
+    const first = value(await publishDisposition(root, "review-1", "policy-1", { kind: "first" }, deferAll));
+    const second = value(await publishDisposition(root, "review-2", "policy-2", { kind: "later", previous: first.publication }, deferAll));
+    const third = value(await publishDisposition(root, "review-3", "policy-3", { kind: "later", previous: second.publication }, deferAll));
+    expect(third.record).toMatchObject({ convergence: { rounds: [sourceOf(root, "review-1"), sourceOf(root, "review-2"), sourceOf(root, "review-3")],
+      report: value(await convergence(root, ["review-1", "review-2", "review-3"])) } });
   });
 
   it("refuses a later round whose previous disposition cannot be read, before creating its Run", async () => {

@@ -50,7 +50,7 @@ import {
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { parseEffectReceipt } from "./orchestration-contract/effects";
 import { failure, mapNonEmpty, nonEmpty, success } from "./orchestration-contract/identity";
-import { checkFixRoundDisposition } from "./fix-round-disposition";
+import { checkFixRoundCorrection } from "./fix-round-disposition";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import type { RefutationPanelAuthority } from "./panel-authority";
 import type { IssuedStandaloneReviewerProtocol, ParsedFindings, ReviewerProtocolAuthorityResolver } from "./review-output";
@@ -58,7 +58,7 @@ import { STANDALONE_REVIEW_SUBJECT, parseReviewerProtocolDescriptorV2, type Revi
 import { parseBoundedReviewerJson, parseStandaloneReviewerPayloadV3 } from "./reviewer-protocol";
 import {
   STANDALONE_ASSESSMENT_ROSTER_SECTION, STANDALONE_LINEAGE_LIMITS, STANDALONE_REVIEWER_PROTOCOL_V3,
-  standaloneDispositionSchema, standalonePreviousSnapshotSchema, standalonePublicationReferenceSchema,
+  brokenFixRoundRule, standaloneDispositionSchema, standalonePreviousSnapshotSchema, standalonePublicationReferenceSchema,
   standaloneSuccessorSelectionSchema,
   type StandaloneDispositionRecord, type StandaloneLineageRow, type StandalonePreviousSnapshot, type StandalonePublicationReference,
   type StandaloneReviewerPayloadV3,
@@ -578,8 +578,11 @@ export function prepareStandaloneDisposition(source: StandaloneLineageSource, in
   }
   const parsed = standaloneDispositionSchema.safeParse(decoded.value);
   if (!parsed.success) {
-    // A stored convergence report that is not its rounds' rebuild says why; every other shape fault keeps the one message.
-    const report = parsed.error.issues.find(issue => issue.code === "custom" && issue.path.join(".") === "convergence.report");
+    // A broken Fix Round rule is quoted, and a stored convergence report that is not its rounds' rebuild says why;
+    // every other shape fault keeps the one message.
+    const rule = brokenFixRoundRule(parsed.error.issues);
+    if (rule !== null) return rejectLineage("invalid-disposition", rule);
+    const report = parsed.error.issues.find(issue => issue.path[0] === "convergence" && issue.path[1] === "report");
     return rejectLineage("invalid-disposition", `Disposition record must contain complete bounded DECLARED policy${report === undefined ? "" : `: its convergence report is invalid (${report.message})`}.`);
   }
   const record = parsed.data;
@@ -591,7 +594,7 @@ export function prepareStandaloneDisposition(source: StandaloneLineageSource, in
         !canonicalStructuralEquals(previous.record.source, record.source)) return rejectLineage("invalid-disposition", "Correction must name the exact prior revision of this source.");
   } else if (previous !== undefined) return rejectLineage("invalid-disposition", "Only a correction may supply a prior revision.");
   if (record.schemaVersion === 2) {
-    const fixRound = checkFixRoundDisposition(record, previous?.record ?? null);
+    const fixRound = checkFixRoundCorrection(record, previous?.record ?? null);
     if (!fixRound.ok) return rejectLineage("invalid-disposition", fixRound.error.message);
   }
   if (previous !== undefined && previous.history.length >= STANDALONE_LINEAGE_LIMITS.historyPerOrigin - 1) {

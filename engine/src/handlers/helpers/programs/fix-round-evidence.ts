@@ -78,6 +78,21 @@ async function readRound({ runsRoot, run, expected }: RoundLocation): Promise<Pr
 /** Git, run in the repository the rounds reviewed. */
 export type RoundGit = Readonly<{ git: GitSpawn; root: string }>;
 
+/**
+ * Whether the repository at `port.root` holds `head`. Every later answer is
+ * read in that repository, so a round whose head it lacks was reviewed
+ * elsewhere: run from the repository the rounds reviewed.
+ */
+function holds(port: RoundGit, round: RoundReview): ProgramParse<true> {
+  const outcome = port.git(["cat-file", "-e", round.headRevision], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
+  if (gitExitedWith(outcome, [0])) return { ok: true, value: true };
+  if (gitCleanNegative(outcome)) {
+    return refused(`Fix Round ${round.runId} reviewed ${round.headRevision}, which the repository at ${port.root} does not hold: `
+      + "run from the repository the rounds reviewed");
+  }
+  return refused(`git cat-file -e ${round.headRevision} ${describeGitOutcome(outcome)}`);
+}
+
 function descends(port: RoundGit, previous: GitSha, head: GitSha): ProgramParse<boolean> {
   const outcome = port.git(["merge-base", "--is-ancestor", previous, head], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
   if (gitExitedWith(outcome, [0])) return { ok: true, value: true };
@@ -173,6 +188,13 @@ async function convergenceOf(locations: NonEmpty<RoundLocation>, port: RoundGit)
     rounds.push(round.value);
   }
   const [first, ...rest] = rounds;
+  // A first round alone asks Git nothing; once Git attributes, it must be the rounds' own repository.
+  if (rest.length > 0) {
+    for (const round of rounds) {
+      const held = holds(port, round.review);
+      if (!held.ok) return held;
+    }
+  }
   const later: LaterFixRound[] = [];
   for (const [index, round] of rest.entries()) {
     const attributed = laterRound(port, rounds[index], round);

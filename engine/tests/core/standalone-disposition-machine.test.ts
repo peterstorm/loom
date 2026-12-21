@@ -122,11 +122,27 @@ describe("durable standalone disposition lifecycle and nominal policy", () => {
     const v1 = { ...withoutRound, schemaVersion: 1, entries: f.declared.record.entries.map(({ instruction: _instruction, ...entry }) => entry) };
     expect(message({ ...f.declared, record: v1 })).toMatch(/^a new disposition record is schemaVersion 2: name its Fix Round in round/);
     expect(message({ ...f.declared, record: f.input.record })).toBe("a declared disposition carries no convergence; the engine computes it when it publishes");
-    expect(message({ ...f.declared, record: withoutRound })).toBe("DECLARED disposition is malformed");
-    expect(message({ ...f.declared, record: { ...f.declared.record, entries: [{ ...f.declared.record.entries[0], instruction: "" }] } })).toBe("DECLARED disposition is malformed");
+    // A malformed declaration names the field the schema refused.
+    expect(message({ ...f.declared, record: withoutRound })).toMatch(/^DECLARED disposition is malformed: round: /);
+    expect(message({ ...f.declared, record: { ...f.declared.record, entries: [{ ...f.declared.record.entries[0], instruction: "" }] } }))
+      .toMatch(/^DECLARED disposition is malformed: entries\.0\.instruction: /);
     // program.json of a Run registered before v2, and of one registered now.
     expect(value(parseStandaloneDispositionStartInput({ ...f.declared, record: v1 })).record.schemaVersion).toBe(1);
     expect(parseStandaloneDispositionStartInput(f.input)).toEqual({ ok: true, value: f.input });
     expect(parseStandaloneDispositionStartInput(f.declared).ok).toBe(false);
+  });
+  it("quotes a broken Fix Round rule, and says why a stored report that is not its rounds' rebuild is refused", () => {
+    const f = fixture();
+    const later = { ...f.input.record, round: { kind: "later", previous: dispositionPublicationFixture(f.prepared).reference } };
+    const rule = "A later Fix Round's convergence covers the rounds before it as well.";
+    expect(parseStandaloneDispositionStartInput({ ...f.input, record: later })).toEqual({ ok: false, error: { message: rule } });
+    expect(prepareStandaloneDisposition(source, bytes(later))).toEqual({ ok: false,
+      error: { kind: "standalone-lineage-rejected", code: "invalid-disposition", message: rule } });
+    const convergence = fixRoundConvergenceFixture(nonEmptyOf(source.publication));
+    const report = JSON.parse(JSON.stringify(convergence.report)) as Record<string, unknown>;
+    const edited = { ...report, advisoryDefault: report.advisoryDefault === "deferred" ? "triage-on-merit" : "deferred" };
+    const tampered = { ...f.input.record, convergence: { ...convergence, report: edited } };
+    expect(prepareStandaloneDisposition(source, bytes(tampered))).toEqual({ ok: false, error: { kind: "standalone-lineage-rejected", code: "invalid-disposition",
+      message: "Disposition record must contain complete bounded DECLARED policy: its convergence report is invalid (the report differs from the one its rounds give)." } });
   });
 });
