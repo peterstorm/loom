@@ -49,7 +49,7 @@ const CHANGE_GATE_TEST_TIMEOUT_MS = 30 * 60_000;
 /** How long every mutant run together may take. */
 const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
 
-/** How long one mutant run may take. The Task check's 60 s keeps its runs inside 8 minutes, which the gate is not bound by. */
+/** How long one mutant run may take. The Task check caps a run at 60 s because its whole budget is 8 minutes. */
 const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
 
 /** One run of the project's runner over `files`, with every path in `revert` taken back to `base` first. */

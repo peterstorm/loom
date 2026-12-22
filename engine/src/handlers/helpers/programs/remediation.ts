@@ -204,14 +204,13 @@ function selectVerification(
   accounting: PreparedDefectFamilyAccounting,
   repository: GitRepository,
 ): Readonly<{ ok: true; value: SelectedVerification }> | Readonly<{ ok: false; message: string }> {
-  const manifest = accounting.declaration.kind === "not-required" ? null : readFrozenManifest(repository);
-  if (manifest !== null && !manifest.ok) return manifest;
-  const frozen = manifest === null ? null : manifest.value;
-  const plan = prepareDefectFamilyVerification(accounting, frozen);
+  const manifest = accounting.declaration.kind === "not-required" ? { ok: true as const, value: null } : readFrozenManifest(repository);
+  if (!manifest.ok) return manifest;
+  const plan = prepareDefectFamilyVerification(accounting, manifest.value);
   if (!plan.ok) return { ok: false, message: plan.error.failures.map(({ message }) => message).join("; ") };
   return plan.value.kind === "blocked-declaration"
     ? { ok: false, message: plan.value.failures.map(({ message }) => message).join("; ") }
-    : { ok: true, value: { manifest: frozen, plan: plan.value } };
+    : { ok: true, value: { manifest: manifest.value, plan: plan.value } };
 }
 
 /** Complete all source/manifest/candidate/Change Gate preflight before creating the new Run Directory. */
@@ -263,7 +262,7 @@ export async function prepareRemediationFacadeStart(
     verification: plan,
     manifest,
     candidateBaseline: candidate.value.candidateWitness,
-    changeGate: gate.value,
+    gate: { kind: "judged", evidence: gate.value },
   });
   return registration.ok
     ? { ok: true, value: Object.freeze({ registration: registration.value }) }
@@ -341,7 +340,7 @@ async function rehydrateV2(
     verification: plan.value,
     manifest,
     candidateBaseline: candidate.value,
-    changeGate: registration.changeGate,
+    gate: registration.changeGate === undefined ? { kind: "predates-gate" } : { kind: "judged", evidence: registration.changeGate },
   });
   if (!rebuilt.ok || !canonicalStructuralEquals(rebuilt.value, registration)) {
     return { ok: false, message: rebuilt.ok ? "schema-v2 registration does not match canonical source/check/candidate authority" : rebuilt.error.message };

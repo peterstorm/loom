@@ -1,5 +1,7 @@
 import { captureReviewedTranscript } from "../../../fixtures/read-coverage";
 import { ALLOWED_GATE } from "../../../fixtures/remediation-gate";
+import type { ChangeGateMode } from "../../../../src/core/change-gate";
+import type { ObserveRemediationGate } from "../../../../src/orchestration/change-gate-evidence";
 import { spawnSync } from "node:child_process";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { captureNativeReview } from "../../../fixtures/native-review-capture";
@@ -509,6 +511,35 @@ describe.sequential("Defect-Family Accounting production facade", () => {
     expect(reportNotRequired.ok).toBe(false);
     expect(() => readFileSync(join(fixture.runsRoot, "run.report-not-required", "authority.json"))).toThrow();
     expect(readFileSync(join(fixture.repository, ".git", "index"))).toEqual(indexBefore);
+  }, 30_000);
+
+  it("asks the gate for a fix proof exactly when a critical is repaired, and registers nothing when it refuses", async () => {
+    const fixture = scriptedReportFixture();
+    const source = await completeCriticalStandaloneReview(fixture.repository, fixture.runsRoot);
+    applyRepair(fixture.repository);
+    const asked: ChangeGateMode[] = [];
+    const observeGate: ObserveRemediationGate = (_root, mode) => { asked.push(mode); return { ok: false, error: "the gate said no" }; };
+    const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE, observeGate,
+      input: {
+        sourceRunsRoot: fixture.runsRoot, sourceRun: source.sourceRun,
+        supportPaths: ["tests/repair.test.mjs"], defectFamily: defectFamily(source.findingId),
+      },
+      repositoryStartPath: fixture.repository, remediationRunsRoot: fixture.runsRoot, remediationRun: "run.gate-refused",
+    });
+    expect(prepared).toEqual({ ok: false, message: "the gate said no" });
+    expect(asked).toEqual(["fix"]);
+
+    // A repair whose checks cannot be read is refused before the gate is asked.
+    writeFileSync(join(fixture.repository, ".loom", "verification-manifest.json"), "{");
+    const unreadable = await prepareRemediationFacadeStart({ ...ALLOWED_GATE, observeGate,
+      input: {
+        sourceRunsRoot: fixture.runsRoot, sourceRun: source.sourceRun,
+        supportPaths: ["tests/repair.test.mjs"], defectFamily: defectFamily(source.findingId),
+      },
+      repositoryStartPath: fixture.repository, remediationRunsRoot: fixture.runsRoot, remediationRun: "run.manifest-refused",
+    });
+    expect(unreadable).toMatchObject({ ok: false, message: expect.stringContaining("manifest") });
+    expect(asked).toEqual(["fix"]);
   }, 30_000);
 
   it("refuses checkpoint-only and foreign-event terminal claims without touching the index", async () => {

@@ -5,7 +5,7 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { collectedChild } from "../../fixtures/collected-child";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -3970,6 +3970,35 @@ describe("orchestration CLI", () => {
     expect(remediated.status, remediated.stderr).toBe(0);
     expect(JSON.parse(remediated.stdout).kind, JSON.stringify(JSON.parse(remediated.stdout))).toBe("done");
     expect(git(["diff", "--cached", "--name-only"]).stdout.trim()).toBe("a.txt");
+  });
+
+  it("starts over an undecided gate step only when the input excepts it, and registers the exception", async () => {
+    const { repository, runsRoot, sourceRun, remediationRun } = await cleanStandaloneReviewFixture("loom-remediation-exception-runs-");
+    const receipts = join(runsRoot, "..", `${basename(runsRoot)}-receipts`);
+    try {
+      expect(await recordGateAnswer(repository, receipts)).toEqual({ kind: "passthrough" });
+      const [name] = readdirSync(receipts);
+      if (name === undefined) throw new Error("the gate left a receipt");
+      const written = JSON.parse(readFileSync(join(receipts, name), "utf-8")) as { steps: { step: string }[] };
+      writeFileSync(join(receipts, name), JSON.stringify({
+        ...written, outcome: "undecided",
+        steps: written.steps.map((step) => step.step === "mutation" ? { ...step, verdict: { kind: "undecided", reason: "out of time" } } : step),
+      }));
+      const exceptions = [{ step: "mutation", reason: "The surviving mutant is equivalent." }];
+      const start = (rest: object) => runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
+        sourceRunsRoot: runsRoot, sourceRun, supportPaths: [], defectFamily: { kind: "not-required" }, ...rest,
+      }), repository, { LOOM_CHANGE_GATE_DIR: receipts });
+      const refused = await start({});
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain("mutation was undecided (out of time)");
+      const started = await start({ changeGateExceptions: exceptions });
+      expect(started.status, started.stderr).toBe(0);
+      const opened = openRunDirectory(runsRoot, remediationRun);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.readProgramRegistration()).toMatchObject({ ok: true, value: { changeGate: { kind: "receipt", mode: "change", exceptions } } });
+    } finally {
+      rmSync(receipts, { recursive: true, force: true });
+    }
   });
 
   /**

@@ -33,7 +33,9 @@ import {
   type TaskMutationCheckSetting,
 } from "./verification-manifest";
 
-export type ChangeGateStep = "lint" | "typecheck" | "affected-tests" | "mutation" | "fix-proof";
+/** The gate's steps, in the order they run and a receipt lists them. */
+export const CHANGE_GATE_STEPS = ["lint", "typecheck", "affected-tests", "mutation", "fix-proof"] as const;
+export type ChangeGateStep = (typeof CHANGE_GATE_STEPS)[number];
 
 /** `change` checks the diff; `fix` also asks for proof that a changed test fails without it. */
 export type ChangeGateMode = "change" | "fix";

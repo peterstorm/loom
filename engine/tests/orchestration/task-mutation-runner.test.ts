@@ -151,6 +151,13 @@ describe("runFileMutantsNarrowFirst", () => {
     const narrow = scripted(killsFirstOnly);
     const ran = await runFileMutantsNarrowFirst({ changedTests: narrow.run, affected: async () => TIMED_OUT }, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow));
     expect(ran).toMatchObject({ ok: false, error: expect.stringContaining("exceeded its time limit") });
+    expect(ran).not.toMatchObject({ error: expect.stringContaining("own tests gave no answer") });
+  });
+
+  it("names both failures when neither run can answer", async () => {
+    const narrow = scripted(() => KILLED);
+    const ran = await runFileMutantsNarrowFirst({ changedTests: narrow.run, affected: async () => TIMED_OUT }, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow));
+    expect(ran).toMatchObject({ ok: false, error: expect.stringMatching(/exceeded its time limit.*own tests gave no answer: .*refuses zero/su) });
   });
 });
 

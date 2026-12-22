@@ -123,6 +123,26 @@ describe("askTsc", () => {
     expect(answer.length).toBe(bytes);
   });
 
+  it("keeps what the compiler says on stderr out of the answer, and in the refusal", async () => {
+    expect(await askTsc(compiler('process.stderr.write("warning: old runtime"); process.stdout.write("{}");'), "--showConfig")).toBe("{}");
+    await expect(askTsc(compiler('process.stderr.write("cannot load lib"); process.exit(2);'), "--showConfig")).rejects.toThrow(/code 2 .*cannot load lib/);
+  });
+
+  it("throws when the compiler cannot start, and leaves no file behind either way", async () => {
+    const temp = scratch("loom-ask-tsc-");
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = temp;
+    try {
+      const project = compiler('process.stdout.write("{}");');
+      expect(await askTsc(project, "--showConfig")).toBe("{}");
+      await expect(askTsc({ ...project, projectDir: join(temp, "gone") }, "--showConfig")).rejects.toThrow("ENOENT");
+      expect(readdirSync(temp).filter((name) => name.startsWith("loom-tsc-answer-"))).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+  });
+
   it("throws what the compiler said when it refuses the question", async () => {
     await expect(askTsc(compiler('console.log("error TS5023: unknown option"); process.exit(1);'), "--showConfig"))
       .rejects.toThrow(/code 1 .*TS5023/);

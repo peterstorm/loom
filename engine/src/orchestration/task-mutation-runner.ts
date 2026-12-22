@@ -48,7 +48,7 @@ import type { AffectedRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
-import { ownerAtBase, readRepositoryText, resolveWaveBase, runnerCommandWithin, runOnce } from "./mutation-run-steps";
+import { ownerAtBase, readRepositoryText, resolveWaveBase, runnerCommandWithin, runOnce, type MatrixTestCommand } from "./mutation-run-steps";
 import { withMutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
 import { TASK_RECORD_CHECK_DEADLINE_MS } from "../core/task-record";
 
@@ -110,7 +110,8 @@ export async function runFileMutants(
  * is given. A mutant they kill needs no wider run, so a module most tests
  * import is decided in the time its own tests take. Whatever they do not
  * settle, a mutant they let live or a run that gave no answer, goes to the
- * whole affected run, whose word is final.
+ * whole affected run, whose word is final. When that one gives no answer
+ * either, the failure names both.
  */
 export async function runFileMutantsNarrowFirst(
   { changedTests, affected }: Readonly<{ changedTests: RunTaskFile | null; affected: RunTaskFile }>,
@@ -124,7 +125,7 @@ export async function runFileMutantsNarrowFirst(
   const killed = new Map((narrow.ok ? narrow.value : []).filter(({ outcome }) => outcome === "killed").map((run) => [run.mutant, run]));
   const open = nonEmpty(file.mutants.filter((mutant) => !killed.has(mutant)));
   const wide = open === null ? success([]) : await runFileMutants(affected, { path: file.path, mutants: open }, text, expectation, budget);
-  if (!wide.ok) return wide;
+  if (!wide.ok) return narrow.ok ? wide : failure(`${wide.error}; before it, the change's own tests gave no answer: ${narrow.error}`);
   const judged = new Map([...killed, ...wide.value.map((run) => [run.mutant, run] as const)]);
   return success(file.mutants.flatMap((mutant) => judged.get(mutant) ?? []));
 }
@@ -202,8 +203,8 @@ async function runFile(
   const ran = await withMutationWorkspace(
     { repositoryRoot: input.root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd },
     (workspace) => {
-      const over = ({ value }: typeof command): RunTaskFile => (variant) => runOnce(workspace, value, variant);
-      return runFileMutantsNarrowFirst({ changedTests: narrow === null ? null : over(narrow), affected: over(command) }, file, text, expectation, budget);
+      const over = (formed: MatrixTestCommand): RunTaskFile => (variant) => runOnce(workspace, formed, variant);
+      return runFileMutantsNarrowFirst({ changedTests: narrow === null ? null : over(narrow.value), affected: over(command.value) }, file, text, expectation, budget);
     },
   );
   return ran.ok ? ran.value : failure(`${ran.error.kind}: ${ran.error.detail}`);
