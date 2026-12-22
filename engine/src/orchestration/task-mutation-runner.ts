@@ -28,7 +28,7 @@
 import { match } from "ts-pattern";
 import { graphAcceptanceExpectation, type AcceptanceExpectation } from "../core/acceptance-contract";
 import { failure, nonEmpty, success, type DomainResult } from "../core/orchestration-contract/identity";
-import { applyMutant, mutationPlanRefusalText, MUTANT_CAP_PER_TASK, taskMutants, type TaskMutants } from "../core/owner-verification/mutation-plan";
+import { applyMutant, mutationPlanRefusalText, MUTANT_CAP_PER_TASK, mutantTimeoutMs, taskMutants, type TaskMutants } from "../core/owner-verification/mutation-plan";
 import type { MatrixTestRun } from "../core/owner-verification/types";
 import { parseReviewPath } from "../core/review-packet";
 import {
@@ -48,7 +48,7 @@ import type { AffectedRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
-import { matrixTestCommand, ownerAtBase, readRepositoryText, resolveWaveBase, runOnce } from "./mutation-run-steps";
+import { ownerAtBase, readRepositoryText, resolveWaveBase, runnerCommandWithin, runOnce } from "./mutation-run-steps";
 import { withMutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
 import { TASK_RECORD_CHECK_DEADLINE_MS } from "../core/task-record";
 
@@ -142,6 +142,8 @@ export type ChangedLineMutation = Readonly<{
   expectation: AcceptanceExpectation;
   /** `changed-tests-first` spends a second run on each mutant the change's own tests let live, to spare the wide run for the rest. */
   order: "affected-only" | "changed-tests-first";
+  /** How long one run may take. */
+  runLimitMs: number;
   /** How long all the runs together may take. */
   budgetMs: number;
   now: () => number;
@@ -189,10 +191,10 @@ async function runFile(
   const { runner, tests, expectation } = input;
   // A related-tests runner resolves the mutated file; one that runs exactly the files it is given runs the change's tests.
   const targets = mutationRunFiles(file.path, tests);
-  const command = matrixTestCommand(runner, targets);
+  const command = runnerCommandWithin(runner, targets, input.runLimitMs);
   if (!command.ok) return failure(`the affectedRunner cannot run over ${targets.join(", ")}: ${command.error}`);
   const changed = input.order === "changed-tests-first" ? nonEmpty(tests) : null;
-  const narrow = changed === null ? null : matrixTestCommand(runner, changed);
+  const narrow = changed === null ? null : runnerCommandWithin(runner, changed, input.runLimitMs);
   if (narrow !== null && !narrow.ok) return failure(`the affectedRunner cannot run over ${tests.join(", ")}: ${narrow.error}`);
   const ownerPath = parseReviewPath(file.path, "implementation file");
   if (!ownerPath.ok) return failure(ownerPath.errors.join("; "));
@@ -237,7 +239,7 @@ export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutat
   if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
   return faultAsUnavailable(() => decide({
     root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: "affected-only",
-    budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now,
+    runLimitMs: mutantTimeoutMs(runner.timeoutMs), budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now,
   }));
 }
 

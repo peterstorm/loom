@@ -31,7 +31,8 @@ review of loom#421 shows the price of that gap: three ways for a check to pass w
   exceptions, and its digest covers them. A run registered before this decision has no such field and resumes as before.
 - **The change's own tests judge a mutant first.** ADR-0162 left a file that most tests import undecided, because its
   affected tests outlast the 60 s limit of one mutant run. The gate now runs the changed tests against each mutant, and
-  only the mutants they let live meet the affected run. The Task mutation check keeps its single run: its whole budget
+  only the mutants they let live meet the affected run. One run may take 5 minutes there,
+  not 60 s. The Task mutation check keeps its single run and its 60 s: its whole budget
   is 8 minutes, and a survivor costs two.
 
 ## Consequences
