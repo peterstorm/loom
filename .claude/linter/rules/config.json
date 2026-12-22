@@ -295,11 +295,17 @@
           ],
           "reason": "a Branch Review record read from disk is parsed by one strict zod schema (ADR-0166)"
         },
+        "engine/src/core/gate-exception.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "a declared gate exception is parsed by one strict zod schema and its type derived from it (ADR-0163, ADR-0165)"
+        },
         "engine/src/core/remediation-gate.ts": {
           "allow": [
             "zod/v4"
           ],
-          "reason": "the declared gate exceptions and the registered gate evidence are parsed by strict zod schemas; their types are derived from them (ADR-0163)"
+          "reason": "the registered gate evidence is parsed by a strict zod schema and its type derived from it (ADR-0163)"
         },
         "engine/src/core/reviewer-protocol.ts": {
           "allow": [

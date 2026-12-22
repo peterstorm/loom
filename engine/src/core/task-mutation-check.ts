@@ -348,6 +348,9 @@ export type TaskSurvivor = Readonly<{
 /** What one mutant of a run came to, once its file's baseline was green or untested. */
 export type TaskMutantRun = Readonly<{ mutant: TaskMutant; outcome: "killed" | "invalid" | "survived" | "untested" }>;
 
+/** A run that ended before it judged every mutant: why, and the mutants it had judged by then. */
+export type StoppedMutation = Readonly<{ reason: string; judged: readonly TaskMutantRun[] }>;
+
 declare const TASK_MUTATION_RESULT: unique symbol;
 
 /**
@@ -391,6 +394,24 @@ export type TaskMutationTally = Readonly<{
 const mintResult = (fields: TaskMutationResultFields): TaskMutationResult => Object.freeze(fields) as TaskMutationResult;
 
 export const taskMutationUnavailable = (reason: string): TaskMutationResult => mintResult({ kind: "unavailable", reason });
+
+/** How a stopped run names each outcome, in the order it lists them. */
+const JUDGED_AS: Readonly<Record<TaskMutantRun["outcome"], string>> = Object.freeze({
+  survived: "survived",
+  untested: "survived with no test run",
+  killed: "killed",
+  invalid: "no evidence",
+});
+
+/** A stopped run's result. It decides nothing, but its reason names every mutant already judged, so stopping hides none. */
+export function taskMutationStopped({ reason, judged }: StoppedMutation, selected: number): TaskMutationResult {
+  const groups = Object.entries(JUDGED_AS).flatMap(([outcome, label]) => {
+    const places = judged.filter((run) => run.outcome === outcome)
+      .map(({ mutant }) => `${mutant.path}:${mutant.line}:${mutant.column} ${mutant.operator}`);
+    return places.length === 0 ? [] : [`${label}: ${places.join(", ")}`];
+  });
+  return taskMutationUnavailable([`${reason}; judged ${judged.length} of ${selected} mutant(s)`, ...groups].join("; "));
+}
 
 const isCount = (raw: unknown): raw is number => typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0;
 

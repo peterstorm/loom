@@ -16,11 +16,11 @@ import {
   type OrchestrationRunId,
 } from "../../../core/orchestration-contract";
 import { sha256Hex } from "../../../core/digest";
+import type { GateException } from "../../../core/gate-exception";
 import {
   answersForRepair,
   parseGateExceptions,
   parseRemediationGateEvidence,
-  type GateException,
   type RemediationGateEvidence,
 } from "../../../core/remediation-gate";
 import type { FrozenVerificationManifest } from "../../../core/verification-manifest";

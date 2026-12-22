@@ -3,10 +3,7 @@
  * the bytes it is about to install, in which every step passed, was not owed,
  * or is excepted by name with a reason.
  *
- * An exception is a DECLARED claim, kept with the registration. It may cover
- * a step that could not decide, and a failed `mutation` or `fix-proof`: an
- * equivalent mutant cannot be killed, and some repairs have no test that fails
- * without them. It never covers a lint, typecheck or test that failed, and one
+ * The exceptions (`gate-exception.ts`) are kept with the registration, so one
  * that names a step which passed or was not owed is itself refused.
  *
  * Pure and total.
@@ -14,18 +11,10 @@
 
 import { match } from "ts-pattern";
 import { z } from "zod/v4";
-import { CHANGE_GATE_STEPS, type ChangeGateMode, type ChangeGateStep, type StepRecord, type StepVerdict } from "./change-gate";
+import type { ChangeGateMode, StepRecord } from "./change-gate";
 import { receiptBaseSchema, receiptDigestSchema, receiptModeSchema, type ReadChangeGateReceipt } from "./change-gate-receipt";
+import { gateExceptionsSchema, standingOfStep, type GateException } from "./gate-exception";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
-
-const exceptionSchema = z.strictObject({
-  step: z.enum(CHANGE_GATE_STEPS),
-  reason: z.string().trim().min(1).max(2_000),
-}).readonly();
-const exceptionsSchema = z.array(exceptionSchema).max(CHANGE_GATE_STEPS.length).readonly()
-  .refine((entries) => new Set(entries.map(({ step }) => step)).size === entries.length, "names a step twice");
-
-export type GateException = z.infer<typeof exceptionSchema>;
 
 const evidenceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("unchanged") }).readonly(),
@@ -35,7 +24,7 @@ const evidenceSchema = z.discriminatedUnion("kind", [
     digest: receiptDigestSchema,
     mode: receiptModeSchema,
     startedAt: z.iso.datetime(),
-    exceptions: exceptionsSchema,
+    exceptions: gateExceptionsSchema,
   }).readonly(),
 ]);
 
@@ -50,7 +39,7 @@ const parseWith = <T>(schema: z.ZodType<T>, raw: unknown, label: string): Domain
 };
 
 export const parseGateExceptions = (raw: unknown): DomainResult<readonly GateException[], string> =>
-  parseWith(exceptionsSchema, raw, "changeGateExceptions");
+  parseWith(gateExceptionsSchema, raw, "changeGateExceptions");
 
 export const parseRemediationGateEvidence = (raw: unknown): DomainResult<RemediationGateEvidence, string> =>
   parseWith(evidenceSchema, raw, "changeGate");
@@ -71,22 +60,16 @@ export type RemediationGateQuestion = Readonly<{
 export const gateCommand = (mode: ChangeGateMode): string =>
   `helper change-check --base HEAD${mode === "fix" ? " --fix" : ""}`;
 
-/** Steps whose failure can be excepted. The others name something wrong in the change. */
-const EXCEPTABLE_FAILURE: ReadonlySet<ChangeGateStep> = new Set(["mutation", "fix-proof"]);
-
-/** Why one step stands in the way, or null when it does not. */
-function objection({ step, verdict }: StepRecord, excepted: boolean): string | null {
-  const needsException = (answer: string): string | null =>
-    excepted ? null : `${step} ${answer}. Settle it, or except the step by name in changeGateExceptions with the reason`;
-  return match<StepVerdict, string | null>(verdict)
-    .with({ kind: "passed" }, { kind: "not-owed" }, ({ kind }) =>
-      excepted ? `changeGateExceptions names ${step}, which ${kind === "passed" ? "passed" : "was not owed"}` : null)
-    .with({ kind: "undecided" }, ({ reason }) => needsException(`was undecided (${reason})`))
-    .with({ kind: "failed" }, ({ findings }) => EXCEPTABLE_FAILURE.has(step)
-      ? needsException(`failed (${findings.join("; ")})`)
-      : `${step} failed, which no exception covers (${findings.join("; ")})`)
+/** Why one step stands in the way of the remediation, or null when it does not. */
+const objection = (record: StepRecord, exceptions: readonly GateException[]): string | null =>
+  match(standingOfStep(record, exceptions))
+    .returnType<string | null>()
+    .with({ kind: "clear" }, { kind: "excepted" }, () => null)
+    .with({ kind: "needless" }, ({ answer }) => `changeGateExceptions names ${record.step}, which ${answer}`)
+    .with({ kind: "blocked", exceptable: true }, ({ answer }) =>
+      `${record.step} ${answer}. Settle it, or except the step by name in changeGateExceptions with the reason`)
+    .with({ kind: "blocked", exceptable: false }, ({ answer }) => `${record.step} ${answer}, which no exception covers`)
     .exhaustive();
-}
 
 /** The newest receipt that judged these very bytes, whatever it asked for: an older pass never outvotes a later answer. */
 const newestAnswer = (digest: string, receipts: readonly ReadChangeGateReceipt[]): ReadChangeGateReceipt | undefined =>
@@ -115,8 +98,7 @@ export function judgeRemediationGate({ change, mode: owed, exceptions }: Remedia
     return failure(`the newest Change Gate receipt for these bytes asked for no fix proof, which the repair of a critical owes; ${rerun}`);
   }
   const records: readonly StepRecord[] = receipt.steps;
-  const objections = records.flatMap((record) =>
-    objection(record, exceptions.some(({ step }) => step === record.step)) ?? []);
+  const objections = records.flatMap((record) => objection(record, exceptions) ?? []);
   if (objections.length > 0) return failure(`the Change Gate does not allow this remediation: ${objections.join("; ")}`);
   const { base, digest, mode, startedAt } = receipt;
   return success(Object.freeze({ kind: "receipt", base, digest, mode, startedAt, exceptions }));

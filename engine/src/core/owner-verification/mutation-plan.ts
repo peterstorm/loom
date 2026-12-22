@@ -85,6 +85,9 @@ export const MUTANT_CAP_PER_INVARIANT: MutantCap = mintCap(24);
 /** The Task mutation check's cap, over all of one Task's files together (ADR-0071). */
 export const MUTANT_CAP_PER_TASK: MutantCap = mintCap(8);
 
+/** The Change Gate's cap, over a whole change: usually wider than a Task, and its quick tests settle most mutants in seconds (ADR-0165). */
+export const MUTANT_CAP_PER_CHANGE: MutantCap = mintCap(16);
+
 /** The engine's per-mutant time limit, before the runner's own timeout clamps it. */
 export const MUTANT_TIMEOUT_MS = 60_000;
 

@@ -3,7 +3,8 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { CHANGE_GATE_STEPS, changeGateOutcome, type ChangeGateMode, type ChangeGateStep, type ChangeGateSteps, type StepVerdict } from "../../src/core/change-gate";
 import { parseChangeGateReceipt, type ReadChangeGateReceipt } from "../../src/core/change-gate-receipt";
-import { answersForRepair, judgeRemediationGate, parseRemediationGateEvidence, type GateException } from "../../src/core/remediation-gate";
+import { answersForRepair, judgeRemediationGate, parseRemediationGateEvidence } from "../../src/core/remediation-gate";
+import type { GateException } from "../../src/core/gate-exception";
 import { refusal, value } from "../fixtures/parse-result";
 
 const PASSED: StepVerdict = { kind: "passed", detail: "fine" };

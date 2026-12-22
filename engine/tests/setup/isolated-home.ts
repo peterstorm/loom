@@ -23,6 +23,10 @@
  * the default path passes the default explicitly
  * (`tests/fixtures/guard-decision.ts`).
  *
+ * Loom's kept state (Change Gate receipts, the Branch Review ledger) defaults
+ * to a place under HOME, so the variables that move it are removed: a CI job
+ * that names its receipt directory would otherwise collect the suites' too.
+ *
  * The engine store (ADR-0115) is switched off for the same reason: an
  * ambient `XDG_CACHE_HOME` is removed and `LOOM_ENGINE_STORE=off`, so no CLI
  * child redirects to a developer's materialized engine and no population
@@ -51,5 +55,8 @@ export default function setup(): void {
   process.env.LOOM_SUBAGENT_DIR = subagents;
   delete process.env[PI_AGENT_DIRECTORY_VARIABLE];
   delete process.env.XDG_CACHE_HOME;
+  delete process.env.XDG_STATE_HOME;
+  delete process.env.LOOM_CHANGE_GATE_DIR;
+  delete process.env.LOOM_BRANCH_REVIEW_DIR;
   process.env[ENGINE_STORE_VARIABLE] = ENGINE_STORE_OFF;
 }
