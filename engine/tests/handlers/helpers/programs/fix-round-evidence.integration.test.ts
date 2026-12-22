@@ -1,8 +1,11 @@
 /**
- * `inspect --convergence` end to end (loom#412): two real Standalone Review
- * Runs of one file, with a real fix commit between them, read back as Fix
- * Rounds. Real Git blames each advisory's line. Reviewers are scripted through
- * the engine's own capture seam.
+ * Fix Round convergence end to end (loom#412): real Standalone Review Runs,
+ * with real commits between them, read back as Fix Rounds by
+ * `inspect --convergence` and by the standalone disposition that records them.
+ * Real Git blames each advisory's line. The rounds cover one file and two,
+ * a fix landed through a merge, a successor review, and chains of two and
+ * three published dispositions. Reviewers are scripted through the engine's
+ * own capture seam.
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
@@ -18,7 +21,7 @@ import { prepareStandaloneDispositionFacadeStart, readStandaloneDispositionSourc
   startStandaloneDispositionFacade } from "../../../../src/handlers/helpers/programs/standalone-disposition";
 import { parseRegistration } from "../../../../src/handlers/helpers/programs/registration";
 import { resumeStandaloneFacade, startStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
-import { orchestrationHandler } from "../../../../src/handlers/helpers/orchestration";
+import { orchestrationHandler, type Emission } from "../../../../src/handlers/helpers/orchestration";
 import { createRunDirectory } from "../../../../src/orchestration/run-directory-handle";
 import { spawnGit, type GitSpawn } from "../../../../src/utils/git-execution-policy";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
@@ -210,15 +213,38 @@ describe.sequential("Fix Round convergence over real reviews and real Git", { ti
     const printed: string[] = [];
     vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => { printed.push(String(chunk)); return true; });
     const runs = join(root, "runs");
-    const allowed = await inDirectory(root, () => handler("", ["inspect", "--convergence", "--runs-root", runs, "--round", join(runs, "review-1"), "--round", "review-2"]));
+    const allowed = await handler("", ["inspect", "--convergence", "--runs-root", runs, "--round", join(runs, "review-1"), "--round", "review-2", "--repo", root]);
     expect(allowed).toEqual({ kind: "allow" });
     const report: unknown = JSON.parse(printed.join(""));
     expect(report).toMatchObject({ kind: "fix-round-convergence", rounds: [{ runId: "review-1" }, { runId: "review-2" }],
       recommendation: { kind: "stop-noise-floor" }, advisoryDefault: "deferred" });
     printed.length = 0;
-    const refused = await inDirectory(root, () => handler("", ["inspect", "--convergence", "--runs-root", runs, "--round", "review-1", "--round", "missing"]));
+    const refused = await handler("", ["inspect", "--convergence", "--runs-root", runs, "--round", "review-1", "--round", "missing", "--repo", root]);
     expect(refused).toMatchObject({ kind: "error", message: expect.stringContaining("Fix Round missing:") });
     expect(printed).toEqual([]);
+  });
+
+  it("the CLI reads the rounds in the repository --repo names, and refuses --repo without one", async () => {
+    const { root, feature } = await twoRounds();
+    const elsewhere = repository({ "ELSEWHERE.md": "Another repository\n" });
+    const handler = orchestrationHandler(() => { throw new Error("inspection emits nothing"); });
+    const inspect = (...repo: readonly string[]) =>
+      handler("", ["inspect", "--convergence", "--runs-root", join(root, "runs"), "--round", "review-1", "--round", "review-2", ...repo]);
+    expect(await inspect("--repo", elsewhere)).toEqual({ kind: "error", message:
+      `Fix Round review-1 reviewed ${feature}, which the repository at ${elsewhere} does not hold: run from the repository the rounds reviewed` });
+    expect(await inspect("--repo")).toEqual({ kind: "error", message: "--repo requires the repository the Fix Rounds reviewed" });
+  });
+
+  it("the CLI reads the rounds in the working directory when --repo is absent", async () => {
+    const { root } = await twoRounds();
+    const handler = orchestrationHandler(() => { throw new Error("inspection emits nothing"); });
+    const printed: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => { printed.push(String(chunk)); return true; });
+    const allowed = await inDirectory(root, () =>
+      handler("", ["inspect", "--convergence", "--runs-root", join(root, "runs"), "--round", "review-1", "--round", "review-2"]));
+    expect(allowed).toEqual({ kind: "allow" });
+    const report: unknown = JSON.parse(printed.join(""));
+    expect(report).toEqual(JSON.parse(JSON.stringify(value(await convergence(root, ["review-1", "review-2"])))));
   });
 
   it("the CLI takes --runs-root and ordered --round flags and combines with no other inspection", async () => {
@@ -266,15 +292,23 @@ function sourceOf(root: string, run: string): StandalonePublicationReference {
   return { locator, runId: run, resultDigest: createHash("sha256").update(readFileSync(join(locator, "result.json"))).digest("hex") };
 }
 
+type Decide = (index: number) => Readonly<{ decision: Decision; instruction: string | null }>;
+
+/** The start input a parent declares to disposition every advisory of the review at `run`, as the CLI reads it on stdin. */
+async function declaration(root: string, run: string, round: Round, decide: Decide): Promise<string> {
+  const source = sourceOf(root, run);
+  const lineage = value(await inDirectory(root, () => readStandaloneDispositionSource(source)));
+  const record = { schemaVersion: 2, source, provenance: "DECLARED", revision: { kind: "initial" }, round,
+    entries: lineage.inventory.map((row, index) => ({ origin: standaloneOriginReference(row.origin), reason: "Round policy", ...decide(index) })) };
+  return JSON.stringify({ source, previous: null, record });
+}
+
 /** Publish a disposition of every advisory of the review at `run` through the engine's own start, with real Git. */
 async function publishDisposition(root: string, run: string, policy: string, round: Round,
-  decide: (index: number) => Readonly<{ decision: Decision; instruction: string | null }>): Promise<Readonly<{ ok: true; value: Published }> | Readonly<{ ok: false; message: string }>> {
-  const source = sourceOf(root, run);
+  decide: Decide): Promise<Readonly<{ ok: true; value: Published }> | Readonly<{ ok: false; message: string }>> {
+  const stdin = await declaration(root, run, round, decide);
   return inDirectory(root, async () => {
-    const lineage = value(await readStandaloneDispositionSource(source));
-    const record = { schemaVersion: 2, source, provenance: "DECLARED", revision: { kind: "initial" }, round,
-      entries: lineage.inventory.map((row, index) => ({ origin: standaloneOriginReference(row.origin), reason: "Round policy", ...decide(index) })) };
-    const declared = value(parseStandaloneDispositionStartBytes(Buffer.from(JSON.stringify({ source, previous: null, record }))));
+    const declared = value(parseStandaloneDispositionStartBytes(Buffer.from(stdin)));
     const prepared = await prepareStandaloneDispositionFacadeStart(declared, join(root, "runs"), policy, { git: spawnGit, root });
     if (!prepared.ok) return prepared;
     const published = await startStandaloneDispositionFacade(value(createRunDirectory(join(root, "runs"), policy)), prepared.value);
@@ -381,6 +415,22 @@ describe.sequential("a disposition records its Fix Round (ADR-0160)", { timeout:
     const third = value(await publishDisposition(root, "review-3", "policy-3", { kind: "later", previous: second.publication }, deferAll));
     expect(third.record).toMatchObject({ convergence: { rounds: [sourceOf(root, "review-1"), sourceOf(root, "review-2"), sourceOf(root, "review-3")],
       report: value(await convergence(root, ["review-1", "review-2", "review-3"])) } });
+  });
+
+  it("the CLI start reads a later round's chain in the repository --repo names, refusing before it creates the Run", async () => {
+    const { root, feature } = await twoRounds();
+    const first = value(await publishDisposition(root, "review-1", "policy-1", { kind: "first" }, deferAll));
+    const stdin = await declaration(root, "review-2", { kind: "later", previous: first.publication }, deferAll);
+    const elsewhere = repository({ "ELSEWHERE.md": "Another repository\n" });
+    // `start` resolves its emission up front; a start refused while it prepares never reads it.
+    const unread = new Proxy({}, { get: (_, key) => { throw new Error(`a refused start read its emission's ${String(key)}`); } }) as Emission;
+    const handler = orchestrationHandler(() => unread);
+    const start = (...repo: readonly string[]) =>
+      handler(stdin, ["start", "standalone-disposition", "--runs-root", join(root, "runs"), "--run", "policy-2", ...repo]);
+    expect(await start("--repo", elsewhere)).toEqual({ kind: "error", message:
+      `Fix Round review-1 reviewed ${feature}, which the repository at ${elsewhere} does not hold: run from the repository the rounds reviewed` });
+    expect(await start("--repo")).toEqual({ kind: "error", message: "--repo requires the repository the Fix Rounds reviewed" });
+    expect(existsSync(join(root, "runs", "policy-2"))).toBe(false);
   });
 
   it("refuses a later round whose previous disposition cannot be read, before creating its Run", async () => {

@@ -1,7 +1,7 @@
 import { canonicalStructuralEquals } from "../../src/core/orchestration-contract";
 import { readPublishedStandaloneDisposition, type PreparedStandaloneDisposition, type StandaloneDispositionPublicationReader } from "../../src/core/standalone-review";
 import type { FixRoundConvergenceRecord, StandalonePublicationReference } from "../../src/core/standalone-lineage-contract";
-import { assessConvergence } from "../../src/core/fix-round-convergence";
+import { convergenceReportOf, type AttributionCounts } from "../../src/core/fix-round-convergence";
 import { parseGitSha } from "../../src/core/git-sha";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 import type { GitSpawn } from "../../src/utils/git-execution-policy";
@@ -37,8 +37,7 @@ export function dispositionPublicationFixture(prepared: PreparedStandaloneDispos
   return { reference, recordBytes, receipt, reader, published: value(readPublishedStandaloneDisposition(prepared, reference, reader)) };
 }
 
-type Counts = Readonly<{ selfInflicted: number; earlier: number; untraceable: number }>;
-const NO_ATTRIBUTION: Counts = Object.freeze({ selfInflicted: 0, earlier: 0, untraceable: 0 });
+const NO_ATTRIBUTION: AttributionCounts = Object.freeze({ selfInflicted: 0, earlier: 0, untraceable: 0 });
 
 /**
  * The convergence the engine records for a branch whose rounds are `rounds`,
@@ -46,21 +45,14 @@ const NO_ATTRIBUTION: Counts = Object.freeze({ selfInflicted: 0, earlier: 0, unt
  * carries its own attribution counts. Every round reviewed the same head.
  */
 export function fixRoundConvergenceFixture(rounds: NonEmpty<StandalonePublicationReference>,
-  options: Readonly<{ firstAdvisories?: number; survivingCriticals?: number; later?: readonly Counts[] }> = {}): FixRoundConvergenceRecord {
+  options: Readonly<{ firstAdvisories?: number; survivingCriticals?: number; later?: readonly AttributionCounts[] }> = {}): FixRoundConvergenceRecord {
   const headRevision = parseGitSha("a".repeat(40));
   if (headRevision === null) throw new Error("fixture head is not a commit name");
   const [first, ...later] = rounds;
   const survivingCriticals = options.survivingCriticals ?? 0;
   if (options.later !== undefined && options.later.length !== later.length) throw new Error("one attribution per later round");
-  const countOf = (index: number): Counts => options.later?.[index] ?? NO_ATTRIBUTION;
-  const attribution = (count: Counts) => [
-    ...Array.from({ length: count.selfInflicted }, () => ({ kind: "self-inflicted" as const, commit: headRevision })),
-    ...Array.from({ length: count.earlier }, () => ({ kind: "earlier" as const, commit: headRevision })),
-    ...Array.from({ length: count.untraceable }, () => ({ kind: "untraceable" as const, cause: "no-location" as const })),
-  ];
-  const report = assessConvergence({
-    first: { runId: first.runId, headRevision, survivingCriticals, advisories: options.firstAdvisories ?? 1 },
-    later: later.map((round, index) => ({ runId: round.runId, headRevision, survivingCriticals, advisories: attribution(countOf(index)) })),
-  });
+  const report = convergenceReportOf(
+    { runId: first.runId, headRevision, survivingCriticals, advisories: options.firstAdvisories ?? 1 },
+    later.map((round, index) => ({ runId: round.runId, headRevision, survivingCriticals, attribution: options.later?.[index] ?? NO_ATTRIBUTION })));
   return Object.freeze({ rounds, report });
 }

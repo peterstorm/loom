@@ -153,9 +153,10 @@ previous round's published disposition (its `outcome.publication`). Every entry'
 adds it when it publishes. It is `rounds`, every round's review source oldest first
 (the previous disposition's recorded rounds, or only its source when it is a v1 record,
 then this source), and `report`, the `inspect --convergence` report over them, computed
-with Git in the directory the command runs from. Run a later round from the repository
-the rounds reviewed: a round whose reviewed head that repository does not hold is
-refused, and the refusal names the repository. When that report's `advisoryDefault` is
+with Git in the repository `--repo <repository>` names on `start standalone-disposition`,
+by default the directory the command runs from. That must be the repository the rounds
+reviewed: a round whose reviewed head it does not hold is refused, and the refusal names
+the repository. When that report's `advisoryDefault` is
 `deferred` (a later round with no surviving critical), an `accepted` entry with a
 `null` instruction is refused, and the refusal names it. The round and the instruction
 are declared: the engine records them and checks them against each other, but cannot
@@ -208,11 +209,13 @@ round's completed review Run oldest first, this one last ([ADR-0157](adr/ADR-015
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root "<review-root>" --convergence \
-  --round "<first-review-id>" --round "<second-review-id>"
+  --round "<first-review-id>" --round "<second-review-id>" [--repo "<repository>"]
 ```
 
 Each `--round` names a Run the way `--run` does: its bare run id, or the full
-path of that direct child of `--runs-root`.
+path of that direct child of `--runs-root`. Git runs in the repository `--repo`
+names, resolved against the working directory, or in the working directory when
+it is left out ([ADR-0161](adr/ADR-0161-the-convergence-report-carries-its-weak-evidence.md)).
 
 The read-only report (`kind: "fix-round-convergence"`) gives one row per round:
 its reviewed head, its active critical count and the advisories its own roster
@@ -234,7 +237,9 @@ survives and either its advisories did not fall (`advisories-not-falling`) or
 more than half of its traceable advisories are self-inflicted
 (`mostly-self-inflicted`). Every reason that held is named. Otherwise it is
 `continue`, with the reason `surviving-criticals`, `first-round` or
-`converging`, or `falling-untraced` when the advisories fell but none could be
+`converging`; `converging-mostly-unmeasured` when it is converging but more of
+its advisories are untraceable than traceable, so its share is mostly
+unmeasured; or `falling-untraced` when the advisories fell but none could be
 traced. `advisoryDefault` is `deferred` in a later round with no surviving
 critical and `triage-on-merit` otherwise. `summary` is the whole report in one
 line.
