@@ -7,18 +7,18 @@
  * now (`main`). The shell reads them and performs the steps; nothing here does
  * I/O. Pure.
  */
-import type { DistillSnapshotEntry } from "./distill-snapshot";
+import type { ScopeTreeEntry } from "./scope-tree";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract";
 
 /** The leaves the declared paths hold, as Git would store them: one entry per file or symlink. */
-export type DeclaredTree = readonly DistillSnapshotEntry[];
+export type DeclaredTree = readonly ScopeTreeEntry[];
 
 export type AttemptTrees = Readonly<{ base: DeclaredTree; attempt: DeclaredTree; main: DeclaredTree }>;
 
 /** One change to the main tree. */
 export type InstallStep =
   | Readonly<{ kind: "remove"; path: string }>
-  | Readonly<{ kind: "write"; entry: DistillSnapshotEntry }>;
+  | Readonly<{ kind: "write"; entry: ScopeTreeEntry }>;
 
 /**
  * What to do with the main tree. A conflict carries no step, so an attempt is
@@ -30,9 +30,9 @@ export type InstallDecision =
   /** The main tree holds neither the base nor the attempt's version of these paths: someone else changed them. */
   | Readonly<{ kind: "conflict"; paths: NonEmpty<string> }>;
 
-type Leaf = DistillSnapshotEntry | undefined;
+type Leaf = ScopeTreeEntry | undefined;
 
-const byPath = (tree: DeclaredTree): ReadonlyMap<string, DistillSnapshotEntry> =>
+const byPath = (tree: DeclaredTree): ReadonlyMap<string, ScopeTreeEntry> =>
   new Map(tree.map((entry) => [entry.path, entry] as const));
 
 /** The same content under the same mode, or both absent. */

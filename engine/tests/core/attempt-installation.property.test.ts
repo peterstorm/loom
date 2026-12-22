@@ -6,9 +6,9 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { decideAttemptInstallation, type DeclaredTree, type InstallStep } from "../../src/core/attempt-installation";
-import type { DistillSnapshotEntry, DistillSnapshotMode } from "../../src/core/distill-snapshot";
+import type { ScopeTreeEntry, ScopeTreeMode } from "../../src/core/scope-tree";
 
-type Tree = ReadonlyMap<string, DistillSnapshotEntry>;
+type Tree = ReadonlyMap<string, ScopeTreeEntry>;
 
 const POOL = ["a", "a/b", "a/b/c", "d.ts", "e.ts", "f/g.ts"] as const;
 /** A blob no generated tree holds: what a third party wrote. */
@@ -20,7 +20,7 @@ const holdsBelow = (paths: readonly string[], path: string): boolean => paths.so
 /** A tree a filesystem can hold: no path is both a file and a directory. */
 const treeArb: fc.Arbitrary<DeclaredTree> = fc.record({
   paths: fc.uniqueArray(fc.constantFrom(...POOL)),
-  modes: fc.array(fc.constantFrom<DistillSnapshotMode>("100644", "100755", "120000"), { minLength: POOL.length, maxLength: POOL.length }),
+  modes: fc.array(fc.constantFrom<ScopeTreeMode>("100644", "100755", "120000"), { minLength: POOL.length, maxLength: POOL.length }),
   shas: fc.array(fc.constantFrom("1".repeat(40), "2".repeat(40)), { minLength: POOL.length, maxLength: POOL.length }),
 }).map(({ paths, modes, shas }) => paths
   .filter((path) => !holdsBelow(paths, path))

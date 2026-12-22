@@ -1557,7 +1557,6 @@
     "engine/src/machine/extract-evidence.ts::pretestify",
     "engine/src/machine/report-discovery.ts::failsafe-summary.xml",
     "engine/src/orchestration/completion-check-runner.ts::core.excludesFile",
-    "engine/src/orchestration/distill-snapshot.ts::reference-transaction",
     "engine/src/orchestration/git-remediation.ts::.git/index",
     "engine/src/orchestration/git-remediation.ts::.git/index.lock",
     "engine/src/orchestration/harness-capture-runtime.ts::subagent-stop/dispatch",

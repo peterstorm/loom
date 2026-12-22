@@ -5,16 +5,17 @@
  * preserved behaviour is written back.
  *
  * This module owns the pure half: the port the shells capture, restore and
- * discard through, its typed failures, the tree's wire format, and what a
- * settlement means for the attempt's bytes and for its snapshot
- * (`distillSettlementOutcome`). `orchestration/distill-snapshot.ts` is the
- * Git adapter. Pure.
+ * discard through, its typed failures, and what a settlement means for the
+ * attempt's bytes and for its snapshot (`distillSettlementOutcome`). The tree
+ * itself is a scope tree (`scope-tree.ts`), and
+ * `orchestration/distill-snapshot.ts` is the Git adapter. Pure.
  */
 import { match } from "ts-pattern";
 import { observableEntries } from "./file-list-entry";
 import { distillSnapshotRef, isDistillTask } from "./distill-task";
 import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import { receiptFaultOf, type FaultRecordingReceipt } from "./attempt-fault";
+import { describeScopeTreeFailure, type ScopeTreeFailure } from "./scope-tree";
 import type { ImplementationSettlementKind } from "./settlement-kind";
 
 // ---------------------------------------------------------------------------
@@ -25,11 +26,8 @@ import type { ImplementationSettlementKind } from "./settlement-kind";
 export type DistillSnapshotFailure =
   /** No snapshot is stored under the attempt's ref: never captured, or already discarded. */
   | Readonly<{ kind: "no-snapshot"; ref: string }>
-  /** A Git command the operation needs did not succeed. */
-  | Readonly<{ kind: "git-failed"; command: string; detail: string }>
-  /** A scope path could not be read, written or removed (a path outside the
-   *  repository boundary, an unsupported node, a filesystem error). */
-  | Readonly<{ kind: "scope-path-failed"; path: string; detail: string }>;
+  /** Its tree could not be captured, read or written. */
+  | ScopeTreeFailure;
 
 /** A stored, restored or discarded snapshot names its ref. */
 export type DistillSnapshotResult = DomainResult<Readonly<{ ref: string }>, DistillSnapshotFailure>;
@@ -57,11 +55,7 @@ export type DistillSnapshotPort<Root extends string = string> = Readonly<{
 
 /** One failure as an operator reads it. */
 export const describeDistillSnapshotFailure = (failure: DistillSnapshotFailure): string =>
-  match(failure)
-    .with({ kind: "no-snapshot" }, ({ ref }) => `no distill snapshot is stored under ${ref}`)
-    .with({ kind: "git-failed" }, ({ command, detail }) => `git ${command} ${detail}`)
-    .with({ kind: "scope-path-failed" }, ({ path, detail }) => `${path}: ${detail}`)
-    .exhaustive();
+  failure.kind === "no-snapshot" ? `no distill snapshot is stored under ${failure.ref}` : describeScopeTreeFailure(failure);
 
 /**
  * The paths one attempt's snapshot covers: exactly the artifacts of its
@@ -74,64 +68,6 @@ export const describeDistillSnapshotFailure = (failure: DistillSnapshotFailure):
 export const distillSnapshotScope = (
   attemptBaseline: readonly Readonly<{ artifact: string }>[] | undefined,
 ): readonly string[] => observableEntries((attemptBaseline ?? []).map(({ artifact }) => artifact));
-
-// ---------------------------------------------------------------------------
-// The snapshot tree
-// ---------------------------------------------------------------------------
-
-/** The Git modes a snapshot leaf may carry: a file, an executable file, a symlink. */
-export type DistillSnapshotMode = "100644" | "100755" | "120000";
-
-/** One leaf of a snapshot tree: its mode, its blob and its repository-relative path. */
-export type DistillSnapshotEntry = Readonly<{ mode: DistillSnapshotMode; sha: string; path: string }>;
-
-const SNAPSHOT_MODES = { "100644": true, "100755": true, "120000": true } as const satisfies Record<DistillSnapshotMode, true>;
-
-const isSnapshotMode = (mode: string): mode is DistillSnapshotMode => Object.hasOwn(SNAPSHOT_MODES, mode);
-
-/** The mode a worktree file's permission bits snapshot as: Git keeps only the owner's executable bit. */
-export const snapshotFileMode = (permissions: number): DistillSnapshotMode =>
-  (permissions & 0o100) === 0 ? "100644" : "100755";
-
-/** `git update-index -z --index-info` input for `entries`: `<mode> SP <sha> TAB <path> NUL` each. */
-export const snapshotIndexInfo = (entries: readonly DistillSnapshotEntry[]): string =>
-  entries.map(({ mode, sha, path }) => `${mode} ${sha}\t${path}\0`).join("");
-
-/**
- * The leaves of a snapshot tree from `git ls-tree -r -z` output
- * (`<mode> SP <type> SP <sha> TAB <path> NUL` each). A record that is no
- * file, executable or symlink blob is refused: capture never writes one.
- */
-export function parseSnapshotTree(listing: string): DomainResult<readonly DistillSnapshotEntry[], string> {
-  const entries: DistillSnapshotEntry[] = [];
-  for (const record of listing.split("\0").filter((line) => line !== "")) {
-    const parsed = /^(\d{6}) blob ([0-9a-f]{40,64})\t(.+)$/s.exec(record);
-    const mode = parsed?.[1];
-    if (parsed === null || mode === undefined || !isSnapshotMode(mode)) {
-      return { ok: false, error: `unreadable snapshot tree record ${JSON.stringify(record)}` };
-    }
-    entries.push(Object.freeze({ mode, sha: parsed[2] ?? "", path: parsed[3] ?? "" }));
-  }
-  return { ok: true, value: Object.freeze(entries) };
-}
-
-/** Whether `path` is `scopePath` itself or lies below it. */
-export const withinScopePath = (scopePath: string, path: string): boolean =>
-  path === scopePath || path.startsWith(`${scopePath}/`);
-
-/** The snapshot's leaves at or below one scope path, in tree order. */
-export const snapshotEntriesUnder = (
-  entries: readonly DistillSnapshotEntry[],
-  scopePath: string,
-): readonly DistillSnapshotEntry[] => entries.filter(({ path }) => withinScopePath(scopePath, path));
-
-/**
- * The permission bits a restored file gets: what it has now, with the
- * executable bits set wherever a read bit is (as Git checks a `100755` blob
- * out) or cleared, so a restore changes only what the snapshot records.
- */
-export const restoredFilePermissions = (current: number, executable: boolean): number =>
-  executable ? current | ((current & 0o444) >> 2) : current & ~0o111;
 
 // ---------------------------------------------------------------------------
 // Settlement: what a settlement does with the attempt's bytes and its snapshot
