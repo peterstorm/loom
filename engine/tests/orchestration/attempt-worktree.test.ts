@@ -3,7 +3,7 @@
  * in the main tree's uncommitted work, doing it again never touches the
  * attempt's work, and a sweep finds whatever a crash left.
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { installAttempt } from "../../src/orchestration/attempt-installer";
@@ -116,6 +116,19 @@ describe("prepareAttempt", () => {
       if (!worktree.startsWith(mainTree)) roots.push(worktree);
       expect(prepareAttempt({ ...preparation, worktree })).toMatchObject({ ok: false, error: { kind: "not-a-worktree" } });
     }
+  });
+
+  it("reports a main tree Git cannot read, and dependencies it cannot share, and is prepared once they are repaired", () => {
+    const mainTree = repository();
+    const preparation = preparing(mainTree);
+    const index = readFileSync(join(mainTree, ".git/index"));
+    write(mainTree, ".git/index", "not an index");
+    expect(prepareAttempt(preparation)).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringContaining("git status") } });
+    writeFileSync(join(mainTree, ".git/index"), index);
+    write(mainTree, "node_modules", "a file where the directory belongs\n");
+    expect(prepareAttempt(preparation)).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringContaining("sharing node_modules failed") } });
+    rmSync(join(mainTree, "node_modules"));
+    expect(prepareAttempt(preparation).ok).toBe(true);
   });
 
   it("takes over the harness's own lock", () => {

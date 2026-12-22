@@ -24,14 +24,13 @@ export const describeScopeTreeFailure = (failure: ScopeTreeFailure): string =>
     .exhaustive();
 
 /** The Git modes a leaf may carry: a file, an executable file, a symlink. */
-export type ScopeTreeMode = "100644" | "100755" | "120000";
+const TREE_MODES = ["100644", "100755", "120000"] as const;
+export type ScopeTreeMode = (typeof TREE_MODES)[number];
 
 /** One leaf of a scope tree: its mode, its blob and its repository-relative path. */
 export type ScopeTreeEntry = Readonly<{ mode: ScopeTreeMode; sha: string; path: string }>;
 
-const TREE_MODES = { "100644": true, "100755": true, "120000": true } as const satisfies Record<ScopeTreeMode, true>;
-
-const isTreeMode = (mode: string): mode is ScopeTreeMode => Object.hasOwn(TREE_MODES, mode);
+const isTreeMode = (mode: string): mode is ScopeTreeMode => (TREE_MODES as readonly string[]).includes(mode);
 
 /** The mode a worktree file's permission bits are stored as: Git keeps only the owner's executable bit. */
 export const worktreeFileMode = (permissions: number): ScopeTreeMode =>

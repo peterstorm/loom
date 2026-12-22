@@ -169,18 +169,19 @@ describe("withMutationWorkspace", () => {
     symlinkSync("../../packages/scoped", join(modules, "@own", "scoped"));
     symlinkSync(".store/stored", join(modules, "stored"));
     symlinkSync("missing", join(modules, "dangling"));
+    symlinkSync("..", join(modules, "self"));
     const result = await withMutationWorkspace(specOf(repo), async ({ root }) => {
       writeFileSync(join(root, "packages", "plain", "index.js"), "changed in the copy\n");
       return {
         plain: read(root, "node_modules/plain/index.js"),
-        targets: ["@own/scoped", "external", "stored", "dangling"].map((name) => readlinkSync(join(root, "node_modules", name)).replace(root, "COPY")),
+        targets: ["@own/scoped", "self", "external", "stored", "dangling"].map((name) => readlinkSync(join(root, "node_modules", name)).replace(root, "COPY")),
       };
     });
     expect(result).toEqual({
       ok: true,
       value: {
         plain: "changed in the copy\n",
-        targets: ["COPY/packages/scoped", join(modules, "external"), join(modules, "stored"), join(modules, "dangling")],
+        targets: ["COPY/packages/scoped", "COPY", join(modules, "external"), join(modules, "stored"), join(modules, "dangling")],
       },
     });
     expect(read(repo.root, "packages/plain/index.js")).toBe("plain\n");
@@ -306,7 +307,7 @@ describe("withMutationWorkspace", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("worktree-failed");
-    expect(result.error.detail).toMatch(/outside the isolated copy/);
+    expect(result.error.detail).toMatch(/outside the isolated copy$/);
     expect(lstatSync(join(outside, "node_modules")).isDirectory()).toBe(true);
     expect(read(outside, "node_modules/pkg/index.js")).toBe("export {};\n");
     expect(repo.worktrees()).toEqual([repo.root]);

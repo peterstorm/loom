@@ -309,6 +309,17 @@ describe("refusals are values", () => {
     expect(refExists(root, distillSnapshotRef(OTHER_DIGEST))).toBe(false);
   });
 
+  it("refuses to restore beneath a file that took the place of a directory above the scope, and keeps that file", () => {
+    const root = repository({ "src/deep/a.ts": "a\n" });
+    expectOk(gitDistillSnapshots.capture(root, DIGEST, ["src/deep/a.ts"]));
+    rmSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src"), "not this Task's\n");
+
+    expect(gitDistillSnapshots.restore(root, DIGEST, ["src/deep/a.ts"]))
+      .toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "src/deep/a.ts" } });
+    expect(read(root, "src")).toBe("not this Task's\n");
+  });
+
   it("refuses a scope path outside the repository root", () => {
     const root = repository({ "src/a.ts": "a\n" });
     expect(gitDistillSnapshots.capture(root, DIGEST, ["../escape.ts"]))

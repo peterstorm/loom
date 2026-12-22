@@ -111,10 +111,34 @@ describe("installAttempt", () => {
     expect(read(installation.mainTree, "src/other.ts")).toBe("src/other.ts v1\n");
   });
 
+  it("replaces a link by a file, leaving what the link names alone", () => {
+    const installation = attempt();
+    for (const root of [installation.mainTree, installation.codeRoot]) symlinkSync("other.ts", join(root, "src/new.ts"));
+    expect(recordAttemptBase(installation).ok).toBe(true);
+    rmSync(join(installation.codeRoot, "src/new.ts"));
+    write(installation.codeRoot, "src/new.ts", "a file now\n");
+
+    expect(installAttempt(installation)).toEqual({ ok: true, value: { kind: "install", paths: ["src/new.ts"] } });
+    expect(lstatSync(join(installation.mainTree, "src/new.ts")).isFile()).toBe(true);
+    expect(read(installation.mainTree, "src/other.ts")).toBe("src/other.ts v1\n");
+  });
+
+  it("refuses a main tree whose declared path leaves the repository, and writes nothing there", () => {
+    const installation = attempt();
+    work(installation);
+    const outside = canonicalTempDir("loom-install-outside-");
+    roots.push(outside);
+    rmSync(join(installation.mainTree, "src"), { recursive: true });
+    symlinkSync(outside, join(installation.mainTree, "src"), "dir");
+
+    expect(installAttempt(installation)).toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "src/edited.ts" } });
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
   it("refuses an attempt whose base is not recorded, and writes nothing", () => {
     const installation = attempt();
     work(installation);
-    expect(forgetAttemptBase(installation.mainTree, installation.authorityDigest).ok).toBe(true);
+    expect(forgetAttemptBase(installation.mainTree, installation.authorityDigest)).toEqual({ ok: true, value: null });
 
     expect(installAttempt(installation)).toMatchObject({ ok: false, error: { kind: "no-base" } });
     expect(status(installation.mainTree)).toBe("");

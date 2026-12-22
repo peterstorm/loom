@@ -136,11 +136,11 @@ function unshareAll(shared: readonly string[]): readonly string[] {
   return problems;
 }
 
-/** Where in the copy a `node_modules` entry of the main tree points, when it links a package of this same repository; null otherwise. */
+/** Where in the copy a `node_modules` entry of the main tree points, when it links a package of this same repository, its root included; null otherwise. */
 function ownPackage(source: string, target: string, entry: string): string | null {
   if (!lstatSync(entry).isSymbolicLink() || !existsSync(entry)) return null;
   const real = realpathSync.native(entry);
-  if (real === source || !within(source, real)) return null;
+  if (!within(source, real)) return null;
   const path = relative(source, real);
   const copied = join(target, path);
   return path.split(sep).includes("node_modules") || !existsSync(copied) ? null : copied;
