@@ -167,18 +167,21 @@ describe("dispatch runs the Acceptance Stop Check before settlement", () => {
     expect(existsSync(stopCheckNotePath(SESSION, AGENT))).toBe(true);
   });
 
-  it("still blocks when the agent's final turn delivered no handback", async () => {
+  it.each([
+    ["legacy text", { type: "text", text: "done" }],
+    ["a handback still pending", { type: "tool_use", id: "toolu_1", name: "SubagentHandback", input: { message: "done" } }],
+  ])("still blocks when the agent's final turn is %s", async (_label, block) => {
     const root = project();
     const statePath = stateFile(root);
     sidecar(statePath);
     const before = readFileSync(statePath);
     const cleanupCalls: string[] = [];
     const cleanup: HookHandler = async (stdin) => { cleanupCalls.push(stdin); return { kind: "passthrough" }; };
-    const transcript = join(root, "agent-legacy.jsonl");
-    writeFileSync(transcript, `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "done" }] } })}\n`);
-    const legacyStop = JSON.stringify({ ...JSON.parse(stop), agent_transcript_path: transcript });
+    const transcript = join(root, "agent-held.jsonl");
+    writeFileSync(transcript, `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: [block] } })}\n`);
+    const heldStop = JSON.stringify({ ...JSON.parse(stop), agent_transcript_path: transcript });
 
-    const result = await runDispatch(legacyStop, [], cleanup, failingAcceptancePorts(root));
+    const result = await runDispatch(heldStop, [], cleanup, failingAcceptancePorts(root));
 
     expect(result).toMatchObject({ kind: "block", message: expect.stringContaining("AS-001: one valid call wins") });
     expect(cleanupCalls).toEqual([]);

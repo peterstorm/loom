@@ -19,10 +19,12 @@
  * No I/O: the shell (handlers/subagent-stop) reads and bounds the bytes; a
  * malformed final turn is a typed failure here, never a throw.
  */
+import { match } from "ts-pattern";
 import { emissionToolFamily, type EmissionSchemaVersion } from "./emission-tool";
 import type { FinalPayloadCandidate } from "./harness-capture";
 import type { EmissionCallFrame } from "./emission-observation";
 import type { PayloadProducerKindName } from "./agent-catalog-projections";
+import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
 import { claudeRecordKind } from "./claude-record-kind";
 
@@ -205,22 +207,36 @@ const textsOf = (line: ConversationLine): readonly string[] =>
     .map((block) => block["text"])
     .filter((text): text is string => typeof text === "string");
 
-/** Delivered handback payloads of one assistant message, given the results that answered it. */
-function deliveredHandbacks(
-  message: readonly ConversationLine[],
-  results: ReadonlyMap<string, boolean>,
-): readonly FinalPayloadCandidate[] {
-  return message.flatMap((line) => line.content.flatMap((block): FinalPayloadCandidate[] => {
+/**
+ * One `SubagentHandback` call of the final turn, by what answered it.
+ *  - `delivered`: a successful tool_result.
+ *  - `failed`: a tool_result with an error; the caller got no report.
+ *  - `pending`: no tool_result. Claude Code (from 2.1.353) runs SubagentStop
+ *    before it completes the call, so that a hook can still block it. At a stop
+ *    this is the report, and its result is written only after the hook returns.
+ */
+type Handback = Readonly<{ standing: "delivered" | "failed" | "pending"; index: number; message: unknown }>;
+
+function handbacksOf(message: readonly ConversationLine[], results: ReadonlyMap<string, boolean>): readonly Handback[] {
+  return message.flatMap(({ index, content }) => content.flatMap((block): Handback[] => {
     if (block["type"] !== "tool_use" || block["name"] !== "SubagentHandback" || typeof block["id"] !== "string") return [];
-    // Unanswered, or answered with an error: the handback delivered nothing.
-    if (results.get(block["id"]) !== false) return [];
-    const payload = isRecord(block["input"]) ? block["input"]["message"] : undefined;
-    return typeof payload === "string" ? [Object.freeze({ origin: `transcript.line[${line.index}].handback`, text: payload })] : [];
+    const isError = results.get(block["id"]);
+    return [{
+      standing: isError === undefined ? "pending" : isError ? "failed" : "delivered",
+      index,
+      message: isRecord(block["input"]) ? block["input"]["message"] : undefined,
+    }];
   }));
 }
 
+/** How a transcript ends: with handback calls, with assistant text (legacy), or with neither. */
+type FinalTurn =
+  | Readonly<{ kind: "handbacks"; handbacks: NonEmpty<Handback> }>
+  | Readonly<{ kind: "text"; line: ConversationLine }>
+  | Readonly<{ kind: "none" }>;
+
 /**
- * The FINAL TURN of a Claude transcript and the final payload it carries.
+ * The FINAL TURN of a Claude transcript.
  *
  * Only the final turn is examined — no earlier turn is ever searched as a
  * fallback. Lines that are not conversation entries (`attachment`, `system`,
@@ -228,26 +244,19 @@ function deliveredHandbacks(
  * bookkeeping line written after the subagent stopped cannot hide its result.
  *
  * The final turn takes one of two shapes:
- *  - legacy: it ends with an assistant line; that line's text blocks are the
- *    candidates.
  *  - SubagentHandback: current Claude Code subagents deliver their report by
- *    calling the `SubagentHandback` tool. The turn then ends with the user
- *    tool_result lines answering the calls of ONE assistant message — which
- *    Claude writes as several assistant lines sharing a message id when the
- *    model made parallel calls. Each `SubagentHandback` call in that message
- *    whose tool_result is present and not an error contributes its string
- *    `input.message`. A failed or unanswered handback delivers nothing; the
- *    message's other blocks (prose, other tool calls) are never a result.
+ *    calling the `SubagentHandback` tool. The turn then ends with ONE assistant
+ *    message — which Claude writes as several assistant lines sharing a message
+ *    id when the model made parallel calls — and whichever user tool_result
+ *    lines already answer it. The message's other blocks (prose, other tool
+ *    calls) are never a result.
+ *  - legacy: it ends with an assistant line that belongs to no handback.
  *
  * A syntactically malformed line the final turn reaches is reported as
  * transcript corruption with its line number; a torn or malformed line in an
- * EARLIER turn is not this read's evidence. Any other final turn yields no
- * candidate, so the payload rules still reject instead of accepting salvage.
- * Several candidates are reported as the ambiguity they are: choosing or
- * joining them is the shared payload rule's decision.
+ * EARLIER turn is not this read's evidence.
  */
-export function claudeTranscriptCandidates(transcript: ClaudeTranscript): ClaudeTranscriptRead<readonly FinalPayloadCandidate[]> {
-  const { lines } = transcript;
+function finalTurnOf({ lines }: ClaudeTranscript): ClaudeTranscriptRead<FinalTurn> {
   // Walk backwards, parsing only as far as the final turn reaches.
   let cursor = lines.length;
   const previousConversationLine = (): ClaudeTranscriptRead<ConversationLine | null> => {
@@ -267,47 +276,65 @@ export function claudeTranscriptCandidates(transcript: ClaudeTranscript): Claude
   }
   if (!caller.ok) return caller;
   const last = caller.value;
-  if (last === null || last.role !== "assistant") return { ok: true, value: Object.freeze([]) };
-  if (results.size === 0) {
-    return {
-      ok: true,
-      value: Object.freeze(textsOf(last).map((text, blockIndex) => Object.freeze({
-        origin: `transcript.line[${last.index}].block[${blockIndex}]`,
-        text,
-      }))),
-    };
-  }
-  // The assistant message the results answer: Claude writes one line per
-  // block of a multi-call message, all sharing its message id.
+  if (last === null || last.role !== "assistant") return { ok: true, value: { kind: "none" } };
+  // Claude writes one line per block of a multi-call message, all sharing its
+  // message id. A turn that ends in plain text made no call, so its earlier
+  // lines are not read.
   const message: ConversationLine[] = [last];
-  if (last.messageId !== null) {
+  if (last.messageId !== null && (results.size > 0 || last.content.some((block) => block["type"] === "tool_use"))) {
     for (let line = previousConversationLine(); ; line = previousConversationLine()) {
       if (!line.ok) return line;
       if (line.value?.role !== "assistant" || line.value.messageId !== last.messageId) break;
       message.unshift(line.value);
     }
   }
-  return { ok: true, value: Object.freeze(deliveredHandbacks(message, results)) };
+  const handbacks = nonEmpty(handbacksOf(message, results));
+  if (handbacks !== null) return { ok: true, value: { kind: "handbacks", handbacks } };
+  return { ok: true, value: results.size === 0 ? { kind: "text", line: last } : { kind: "none" } };
 }
 
 /**
- * True when the final turn delivered a `SubagentHandback`: the subagent has
- * handed its report back and ended, so the harness cannot keep it working and
- * a SubagentStop block would only drop the stop's settlement. A failed or
- * unanswered handback, a legacy final text, or a corrupt final turn is false.
+ * The payloads the final turn carries: each handback's string message unless
+ * the call failed, or a legacy ending's text blocks. Any other final turn
+ * yields no candidate, so the payload rules still reject instead of accepting
+ * salvage. Several candidates are reported as the ambiguity they are: choosing
+ * or joining them is the shared payload rule's decision.
+ */
+export function claudeTranscriptCandidates(transcript: ClaudeTranscript): ClaudeTranscriptRead<readonly FinalPayloadCandidate[]> {
+  const turn = finalTurnOf(transcript);
+  if (!turn.ok) return turn;
+  return { ok: true, value: Object.freeze(match(turn.value)
+    .with({ kind: "none" }, (): FinalPayloadCandidate[] => [])
+    .with({ kind: "text" }, ({ line }) => textsOf(line).map((text, blockIndex): FinalPayloadCandidate =>
+      Object.freeze({ origin: `transcript.line[${line.index}].block[${blockIndex}]`, text })))
+    .with({ kind: "handbacks" }, ({ handbacks }) => handbacks.flatMap(({ standing, index, message }): FinalPayloadCandidate[] =>
+      standing === "failed" || typeof message !== "string"
+        ? []
+        : [Object.freeze({ origin: `transcript.line[${index}].handback`, text: message })]))
+    .exhaustive()) };
+}
+
+/**
+ * True when the final turn's `SubagentHandback` was already delivered: the
+ * subagent has ended, so the harness cannot keep it working and a SubagentStop
+ * block would only drop the stop's settlement. A pending handback can still be
+ * blocked, so it is false, as is a failed one, a legacy final text or a
+ * corrupt final turn.
  */
 export function claudeFinalTurnHandedBack(transcript: ClaudeTranscript): boolean {
-  const candidates = claudeTranscriptCandidates(transcript);
-  return candidates.ok && candidates.value.some(({ origin }) => origin.endsWith(".handback"));
+  const turn = finalTurnOf(transcript);
+  return turn.ok && turn.value.kind === "handbacks" && turn.value.handbacks.some(({ standing }) => standing === "delivered");
 }
 
 /**
  * The prompt a Claude subagent was spawned with: its transcript's opening user
- * message, written by the harness from the Agent call's prompt. `null` when the
- * opening line is not such a message (it then carries no request marker).
+ * message, written by the harness from the Agent call's prompt. Harness records
+ * are skipped: Claude Code may write an attachment before the prompt. `null`
+ * when the first other line is not such a message (it then carries no request
+ * marker).
  */
 export function claudeTranscriptSpawnPrompt(transcript: ClaudeTranscript): ClaudeTranscriptRead<string | null> {
-  const opening = transcript.lines[0];
+  const opening = transcript.lines.find((line) => line.kind === "json-error" || claudeRecordKind(line.value) === "conversation");
   if (opening === undefined) return { ok: true, value: null };
   const message = strictMessageOf(opening, "opening");
   if (!message.ok) return message;
