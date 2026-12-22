@@ -74,7 +74,7 @@ function project(options: Readonly<{ committed?: boolean; skipPlanDesignReview?:
   return root;
 }
 
-async function start(root: string, run: string, kind: StandaloneReviewKind = "plan-design", files: readonly string[] = [PLAN]) {
+async function start(root: string, run: string, kind: Exclude<StandaloneReviewKind, "fix"> = "plan-design", files: readonly string[] = [PLAN]) {
   const handle = value(createRunDirectory(join(root, "runs"), run));
   const started = await inDirectory(root, () => startStandaloneFacade(handle, { kind, files, dryRun: false }));
   if (!started.ok) throw new Error(started.message);

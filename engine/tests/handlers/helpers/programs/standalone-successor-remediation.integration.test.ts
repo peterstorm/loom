@@ -1,12 +1,19 @@
 import { existsSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+  it("leaves a ledger record that answers the review it succeeds (loom#425)", () => owned(async (root) => {
+    const f = await publishedSuccessorForRemediation(root, "complete");
+    const { record } = value(await readReview(f.successor.runDirectory));
+    expect(record).toMatchObject({ reviewKind: "types", answers: [hash(f.originalBytes)], reviewed: [{ path: "src/repair.mjs", sha256: hash(readFileSync(join(root, "src/repair.mjs"))) }] });
+  }));
+
 import { gitResult } from "../../../fixtures/git-repository";
 import { ALLOWED_GATE } from "../../../fixtures/remediation-gate";
 import { disposeFixturePiSessions, withFixturePiSession } from "../../../fixtures/pi-session";
 import { addRepairTest, CHECK_ID, hash, publishedSuccessorForRemediation, repairDeclaration,
   REPORT_PATH, successorRemediationRepository } from "../../../fixtures/standalone-successor-remediation";
 import { value } from "../../../fixtures/parse-result";
+import { readReview } from "../../../../src/handlers/helpers/programs/branch-review-record";
 
 const roots: string[] = [];
 const operations = new Set<Promise<void>>();
