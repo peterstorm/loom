@@ -3,8 +3,8 @@
  * repository root's, the runner cwd's, and that of each directory Git lists an
  * ignored entry under, read from
  * `git ls-files --others --ignored --exclude-standard --directory -z`.
- * Pure: the shell (`orchestration/owner-mutation-workspace.ts`) runs Git and
- * symlinks each named directory's `node_modules` from the real workspace.
+ * Pure: the shell (`orchestration/main-tree-copy.ts`) runs Git and
+ * links each named directory's packages from the real workspace's.
  *
  * A JS workspace monorepo (Bun, npm, Yarn, pnpm) installs a package's own
  * dependencies beside it, in `packages/<pkg>/node_modules`. A matrix test
@@ -15,7 +15,7 @@
  * the checkout partly tracks it names entry by entry beneath it. Either way
  * the holder is the directory of the outermost `node_modules` segment on the
  * entry's directory part, so a nested `node_modules` is carried by its outer
- * one's link, never linked through it. A `node_modules` inside a wholly
+ * one's links, never linked itself. A `node_modules` inside a wholly
  * ignored parent directory (a build output) is not listed, and not shared.
  */
 

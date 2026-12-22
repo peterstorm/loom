@@ -106,6 +106,21 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/branch-review-repair.xml"
       }
+    },
+    {
+      "id": "project:attempt-workspace-repair",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "tests/attempt-workspace-junit.ts",
+        ".loom/completion-reports/attempt-workspace-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/attempt-workspace-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {
