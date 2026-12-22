@@ -22,6 +22,7 @@ import {
   mutantsByFile,
   recordedTaskMutation,
   taskMutationDuty,
+  taskMutationMutants,
   taskMutationUnavailable,
   type FileMutants,
   type OwedTaskMutation,
@@ -163,9 +164,29 @@ describe("runFileMutantsQuickFirst", () => {
 
   it("launches no quick run the deadline cannot hold, and decides nothing without a wide answer", async () => {
     const [quick, wide] = [killsAll(), killsAll()];
-    expect(await quickFirst([quick], wide, wide.budget(999, 1_000))).toMatchObject({ ok: false, error: expect.stringContaining("cannot hold another run") });
+    expect(await quickFirst([quick], wide, wide.budget(999, 1_000))).toMatchObject({ ok: false, error: { reason: expect.stringContaining("cannot hold another run"), judged: [] } });
     expect([...quick.variants, ...wide.variants]).toEqual([]);
-    expect(await quickFirst([killsNone()], scripted(() => TIMED_OUT))).toMatchObject({ ok: false, error: expect.stringContaining("exceeded its time limit") });
+    expect(await quickFirst([killsNone()], scripted(() => TIMED_OUT))).toMatchObject({ ok: false, error: { reason: expect.stringContaining("exceeded its time limit"), judged: [] } });
+  });
+
+  it("keeps what the quick runs killed and what the wide run judged when it stops, in plan order", async () => {
+    const [last] = FILE.mutants.slice(-1);
+    if (last === undefined) throw new Error("the fixture file holds mutants");
+    const quick = scripted((variant) => variant.kind === "mutant" && variant.text === applyMutant(SOURCE, last) ? KILLED : GREEN);
+    // The wide run answers its baseline and one mutant; the next leaves no report.
+    const wide = scripted((_variant, launch) => launch < 2 ? GREEN : NO_REPORT);
+    expect(await quickFirst([quick], wide)).toEqual({ ok: false, error: {
+      reason: expect.stringContaining("a mutant run of src/ledger.ts could not be observed"),
+      judged: [{ mutant: first, outcome: "survived" }, { mutant: last, outcome: "killed" }],
+    } });
+  });
+
+  it("keeps the mutants judged before the deadline", async () => {
+    const port = scripted((variant) => variant.kind === "baseline" ? GREEN : KILLED, 1_000);
+    expect(await runFileMutants(port.run, FILE, SOURCE, NO_CONTRACTS, port.budget(4_000, 1_000))).toEqual({ ok: false, error: {
+      reason: expect.stringContaining("cannot hold another run"),
+      judged: FILE.mutants.slice(0, 3).map((mutant) => ({ mutant, outcome: "killed" })),
+    } });
   });
 });
 
@@ -424,7 +445,33 @@ describe("helper mutation-check over a real repository", () => {
       root: at.root, subject: "the change", base: duty.startSha, runner: duty.runner, mutable: duty.mutable, tests: duty.tests,
       expectation: NO_CONTRACTS, order: { kind: "quick-tests-first", quickLimitMs: 1_000 }, mutantCap: MUTANT_CAP_PER_TASK, runLimitMs: 200_000, budgetMs: 100_000, now: () => 0,
     });
-    expect(JSON.stringify(result)).toContain("one run may take 200000 ms");
+    expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/one run may take 200000 ms\); judged 0 of \d+ mutant\(s\)$/) });
+  });
+
+  it("names what it judged in the finished file and in the one it stopped in", async () => {
+    const at = taskMutationRepo({ tests: "weak" });
+    const [impl, test] = ["src/audit.mjs", "src/audit.test.mjs"];
+    at.write(impl, GUARDED_IMPL);
+    at.write(test, ledgerTestText("strong").replace("./ledger.mjs", "./audit.mjs"));
+    const duty = taskMutationDuty(at.graph, LEDGER.taskId);
+    if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
+    const base = duty.startSha;
+    const under = async (lateAt: number) => {
+      let readings = 0;
+      const result = await runChangedLineMutation({
+        root: at.root, subject: "the change", base, runner: duty.runner, mutable: [LEDGER.impl, impl], tests: [LEDGER.test, test],
+        expectation: NO_CONTRACTS, order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK, runLimitMs: 30_000, budgetMs: 300_000,
+        now: () => { readings += 1; return readings < lateAt ? 0 : 300_000; },
+      });
+      return { result, readings };
+    };
+    const whole = await under(Number.POSITIVE_INFINITY);
+    if (whole.result.kind !== "survivors") throw new Error("the weak test lets the guard's removal live");
+    // The clock is read before each mutant, and last before the last one: only that one has no time.
+    const { result } = await under(whole.readings);
+    const selected = taskMutationMutants(whole.result);
+    expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringContaining(`; judged ${selected - 1} of ${selected} mutant(s); survived: ${LEDGER.impl}:2:3 guard-removal`) });
+    expect(result).toMatchObject({ reason: expect.stringMatching(/; killed: .*src\/audit\.mjs:2:/) });
   });
 
   it("leaves a changed test that outlasts the quick limit to the affected run, with the same verdict", async () => {

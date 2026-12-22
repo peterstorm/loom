@@ -39,6 +39,7 @@ import {
   taskMutationRecordJson,
   taskMutationResult,
   taskMutationResultOf,
+  taskMutationStopped,
   taskMutationStopVerdict,
   taskMutationUnavailable,
   type TaskMutantRun,
@@ -422,6 +423,30 @@ describe("taskMutationResultOf", () => {
     const grouped = mutantsByFile([mutant("src/b.ts", 1), mutant("src/a.ts", 2), mutant("src/b.ts", 3)]);
     expect(grouped.map(({ path, mutants }) => [path, mutants.map(({ line }) => line)])).toEqual([["src/b.ts", [1, 3]], ["src/a.ts", [2]]]);
     expect(mutantsByFile([])).toEqual([]);
+  });
+});
+
+describe("taskMutationStopped", () => {
+  it("decides nothing, and names each mutant already judged by what became of it, survivors first", () => {
+    const judged: TaskMutantRun[] = [
+      { mutant: mutant(IMPL, 2), outcome: "killed" },
+      { mutant: mutant(IMPL, 5), outcome: "survived" },
+      { mutant: mutant(IMPL, 7, "comparison-flip"), outcome: "killed" },
+      { mutant: mutant("src/audit.ts", 9), outcome: "untested" },
+      { mutant: mutant("src/audit.ts", 11), outcome: "invalid" },
+    ];
+    expect(taskMutationStopped({ reason: "no time left", judged }, 16)).toEqual({ kind: "unavailable", reason: [
+      "no time left",
+      "judged 5 of 16 mutant(s)",
+      `survived: ${IMPL}:5:3 guard-removal`,
+      "survived with no test run: src/audit.ts:9:3 guard-removal",
+      `killed: ${IMPL}:2:3 guard-removal, ${IMPL}:7:3 comparison-flip`,
+      "no evidence: src/audit.ts:11:3 guard-removal",
+    ].join("; ") });
+  });
+
+  it("says so when it judged none", () => {
+    expect(taskMutationStopped({ reason: "no time left", judged: [] }, 3)).toEqual({ kind: "unavailable", reason: "no time left; judged 0 of 3 mutant(s)" });
   });
 });
 

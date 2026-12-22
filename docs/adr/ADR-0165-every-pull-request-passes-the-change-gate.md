@@ -32,7 +32,8 @@ gate passes.
   20 s, starting with the one that killed the last mutant. A mutant they all let live meets the whole affected run, whose
   word is final. This replaces the single run over every changed test in ADR-0163.
 - **At most 16 mutants per change**, where a Task has 8.
-- **A step that runs out of time names the survivors of the files it finished.**
+- **A mutation step that stops early names every mutant it had judged**, killed or not, and how many it had selected. An
+  exception for it can then say what is left unproven.
 
 ## Consequences
 - Code written outside a Task meets the same checks as a Task's, and the engine runs them, not the author.
