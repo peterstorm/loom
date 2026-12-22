@@ -1371,7 +1371,7 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
   for (const event of verdict.events) emission.output.stderr(`${JSON.stringify(event)}\n`);
   const notKept = await keepCompletion(handle, action, repository);
   if (notKept !== null) {
-    const retry = `resume this Run with --repo ${repository}`;
+    const retry = "resume this Run with --repo <the repository it reviewed>";
     emission.output.stderr(`${JSON.stringify({ kind: "branch-review-not-recorded", runId: handle.runId, reason: notKept, retry })}\n`);
   }
   return printed(

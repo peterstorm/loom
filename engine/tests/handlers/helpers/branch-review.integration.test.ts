@@ -491,6 +491,21 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     expect((await orchestrate(elsewhere, ["resume", ...at(root, "policy-1"), "--repo"])).result).toMatchObject({ kind: "error", message: expect.stringContaining("--repo requires") });
   });
 
+  it("neither accepts nor records a round for a repository that does not hold the reviewed head", async () => {
+    const root = branch();
+    const elsewhere = temp("loom-elsewhere-");
+    committedRepository(elsewhere, { "other.md": "Another repository\n" });
+    const first = await review(root, "round-1", FULL);
+    const refused = await disposeFrom(elsewhere, at(root, "policy-1"), first.publication, { kind: "first" });
+    expect(refused.result).toMatchObject({ kind: "error", message: expect.stringContaining(`which the repository at ${elsewhere} does not hold`) });
+    expect(readdirSync(join(root, "runs"))).toEqual(["round-1"]);
+
+    const resumed = await orchestrate(elsewhere, ["resume", ...at(root, "round-1")]);
+    expect(resumed.action?.kind).toBe("done");
+    expect(resumed.said).toContain("does not hold");
+    expect(readdirSync(process.env.LOOM_BRANCH_REVIEW_DIR ?? "")).toHaveLength(1);
+  });
+
   it("asks for a full review once the review a Fix Review would name is gone", async () => {
     const root = branch();
     await review(root, "round-1", FULL, [LOST_ROW]);
@@ -506,7 +521,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     writeFileSync(ledger, "a file where the ledger's directory belongs");
     const first = await review(root, "round-1", FULL);
     expect(first.said).toContain("branch-review-not-recorded");
-    expect(first.said).toContain(`resume this Run with --repo ${root}`);
+    expect(first.said).toContain("resume this Run with --repo <the repository it reviewed>");
     rmSync(ledger);
     expect((await orchestrate(root, ["resume", ...at(root, "round-1")])).said).not.toContain("branch-review-not-recorded");
     expect(await ask(root)).toMatchObject({ kind: "passthrough" });

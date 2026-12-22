@@ -80,11 +80,11 @@ function describeUnreadable(unreadable: UnreadableRound): string {
 export type RoundGit = Readonly<{ git: GitSpawn; root: string }>;
 
 /**
- * Whether the repository at `port.root` holds `head`. Every later answer is
- * read in that repository, so a round whose head it lacks was reviewed
- * elsewhere: run from the repository the rounds reviewed.
+ * Whether the repository at `port.root` holds the round's reviewed head. Every
+ * later answer is read in that repository, so a round whose head it lacks was
+ * reviewed elsewhere: run from the repository the rounds reviewed.
  */
-function holds(port: RoundGit, round: RoundReview): ProgramParse<true> {
+export function holdsReviewedHead(port: RoundGit, round: Pick<RoundReview, "runId" | "headRevision">): ProgramParse<true> {
   const outcome = port.git(["cat-file", "-e", round.headRevision], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
   if (gitExitedWith(outcome, [0])) return { ok: true, value: true };
   if (gitCleanNegative(outcome)) {
@@ -197,7 +197,7 @@ async function convergenceOf(locations: NonEmpty<RoundLocation>, port: RoundGit)
   // A first round alone asks Git nothing; once Git attributes, it must be the rounds' own repository.
   if (rest.length > 0) {
     for (const round of rounds) {
-      const held = holds(port, round.review);
+      const held = holdsReviewedHead(port, round.review);
       if (!held.ok) return held;
     }
   }
