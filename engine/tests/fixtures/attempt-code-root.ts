@@ -4,7 +4,8 @@
  * Production mints one only in `src/attempt-workspace.ts`.
  */
 
-import type { AttemptRepositoryRoot } from "../../src/attempt-workspace";
+import type { AttemptRepositoryRoot, IsolatedCodeRoot } from "../../src/attempt-workspace";
+import { attemptGraphAt, type AttemptName } from "../../src/core/attempt-worktree";
 import { parseImplementationAuthorityDigest, type ImplementationAuthorityDigest } from "../../src/core/implementation-completion";
 
 export const attemptRootAt = (root: string): AttemptRepositoryRoot => root as AttemptRepositoryRoot;
@@ -15,3 +16,10 @@ export function attemptDigest(digit: string): ImplementationAuthorityDigest {
   if (!digest.ok) throw new Error(`not a hex digit: ${digit}`);
   return digest.value;
 }
+
+/** A prepared worktree's code root, for a fixture that made the worktree itself. */
+export const isolatedRootAt = (root: string): IsolatedCodeRoot => root as IsolatedCodeRoot;
+
+/** An attempt of the fixtures' one graph, or of the graph another State File holds. */
+export const attemptNamed = (digit: string, stateFile = "/fixture/active_task_graph.json"): AttemptName =>
+  ({ graph: attemptGraphAt(stateFile), authorityDigest: attemptDigest(digit) });

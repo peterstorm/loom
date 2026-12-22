@@ -3,13 +3,14 @@
  * in the main tree's uncommitted work, doing it again never touches the
  * attempt's work, and a sweep finds whatever a crash left.
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { AttemptName } from "../../src/core/attempt-worktree";
 import { installAttempt } from "../../src/orchestration/attempt-installer";
 import { prepareAttempt, sweepAttempts, type AttemptPreparation } from "../../src/orchestration/attempt-worktree";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
-import { attemptDigest } from "../fixtures/attempt-code-root";
+import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { committedRepository, git, gitResult, write } from "../fixtures/git-repository";
 
@@ -18,8 +19,9 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const FIRST = attemptDigest("a");
-const SECOND = attemptDigest("b");
+const FIRST = attemptNamed("a");
+const SECOND = attemptNamed("b");
+const baseRef = ({ graph, authorityDigest }: AttemptName): string => `refs/loom/attempt/${graph}/${authorityDigest}`;
 
 function repository(files: Readonly<Record<string, string>> = {}): CanonicalRepositoryRoot {
   const directory = canonicalTempDir("loom-attempt-main-");
@@ -38,7 +40,7 @@ function harnessWorktree(mainTree: string, name: string): string {
 }
 
 const preparing = (mainTree: CanonicalRepositoryRoot, over: Partial<AttemptPreparation> = {}): AttemptPreparation => ({
-  mainTree, worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], authorityDigest: FIRST, retries: null, ...over,
+  mainTree, worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], attempt: FIRST, retries: null, ...over,
 });
 
 function prepared(preparation: AttemptPreparation) {
@@ -88,7 +90,7 @@ describe("prepareAttempt", () => {
     const mainTree = repository();
     const preparation = preparing(mainTree);
     const root = prepared(preparation);
-    git(mainTree, ["update-ref", "-d", `refs/loom/attempt/${FIRST}`]);
+    git(mainTree, ["update-ref", "-d", baseRef(FIRST)]);
     write(root, "src/a.ts", "half copied");
     write(root, "src/stray.ts", "stray\n");
 
@@ -112,7 +114,7 @@ describe("prepareAttempt", () => {
     const preparation = preparing(mainTree);
     prepared(preparation);
 
-    expect(prepareAttempt({ ...preparation, authorityDigest: SECOND })).toMatchObject({ ok: false, error: { kind: "worktree-in-use" } });
+    expect(prepareAttempt({ ...preparation, attempt: SECOND })).toMatchObject({ ok: false, error: { kind: "worktree-in-use" } });
     const noRepository = canonicalTempDir("loom-attempt-none-");
     roots.push(noRepository);
     const notLinked = "it is not a linked worktree of the main tree's repository";
@@ -142,8 +144,61 @@ describe("prepareAttempt", () => {
     write(mainTree, "src/a.ts", "a, changed since\n");
     const codeRoot = prepared(again);
     expect(read(codeRoot, "src/a.ts")).toBe("a, changed since\n");
-    expect(installAttempt({ mainTree, codeRoot, declared: again.declared, authorityDigest: FIRST }))
+    expect(installAttempt({ mainTree, codeRoot, declared: again.declared, attempt: FIRST }))
       .toEqual({ ok: true, value: { kind: "install", paths: [] } });
+  });
+
+  it("prepares another worktree when the first one's directory was deleted by hand", () => {
+    const mainTree = repository();
+    const first = prepared(preparing(mainTree));
+    rmSync(first, { recursive: true });
+
+    const again = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two") }));
+    expect(read(again, "src/a.ts")).toBe("a v1\n");
+    expect(worktrees(mainTree)).not.toContain(first);
+  });
+
+  it("brings a declared file along that Git ignores, permissions included, and installs what became of it", () => {
+    const mainTree = repository({ ".gitignore": "node_modules/\n*.env\n" });
+    write(mainTree, "local.env", "A=1\n");
+    chmodSync(join(mainTree, "local.env"), 0o600);
+    write(mainTree, "undeclared.env", "B=1\n");
+    const preparation = preparing(mainTree, { declared: ["local.env", "new.env"] });
+    const codeRoot = prepared(preparation);
+    expect(read(codeRoot, "local.env")).toBe("A=1\n");
+    expect(statSync(join(codeRoot, "local.env")).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(codeRoot, "undeclared.env"))).toBe(false);
+    write(codeRoot, "local.env", "A=2\n");
+    write(codeRoot, "new.env", "C=1\n");
+
+    expect(installAttempt({ mainTree, codeRoot, declared: preparation.declared, attempt: FIRST }))
+      .toEqual({ ok: true, value: { kind: "install", paths: ["local.env", "new.env"] } });
+    expect([read(mainTree, "local.env"), read(mainTree, "new.env")]).toEqual(["A=2\n", "C=1\n"]);
+    expect(statSync(join(mainTree, "local.env")).mode & 0o777).toBe(0o600);
+  });
+
+  it("drops an ignored declared file an interrupted preparation left, once the main tree has none", () => {
+    const mainTree = repository({ ".gitignore": "*.env\n" });
+    write(mainTree, "local.env", "A=1\n");
+    const preparation = preparing(mainTree, { declared: ["local.env"] });
+    const codeRoot = prepared(preparation);
+    git(mainTree, ["update-ref", "-d", baseRef(FIRST)]);
+    rmSync(join(mainTree, "local.env"));
+
+    prepared(preparation);
+    expect(existsSync(join(codeRoot, "local.env"))).toBe(false);
+  });
+
+  it("refuses a declared file reached through a link, so nothing outside the copy is written", () => {
+    const mainTree = repository();
+    const outside = canonicalTempDir("loom-attempt-outside-");
+    roots.push(outside);
+    write(outside, "x.ts", "outside\n");
+    symlinkSync(outside, join(mainTree, "linked"), "dir");
+
+    expect(prepareAttempt(preparing(mainTree, { declared: ["linked/x.ts"] })))
+      .toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringContaining("copying the declared files failed") } });
+    expect(read(outside, "x.ts")).toBe("outside\n");
   });
 
   it("installs from a declared directory that holds dependencies of its own, which are no work of the attempt", () => {
@@ -155,7 +210,7 @@ describe("prepareAttempt", () => {
     expect(gitResult(codeRoot, ["status", "--porcelain", "--untracked-files=all"]).stdout).toBe("");
     write(codeRoot, "pkg/a.ts", "a v2\n");
 
-    expect(installAttempt({ mainTree, codeRoot, declared: preparation.declared, authorityDigest: FIRST }))
+    expect(installAttempt({ mainTree, codeRoot, declared: preparation.declared, attempt: FIRST }))
       .toEqual({ ok: true, value: { kind: "install", paths: ["pkg/a.ts"] } });
     expect(read(mainTree, "pkg/a.ts")).toBe("a v2\n");
     expect(read(mainTree, "pkg/node_modules/ext/index.js")).toBe("ext\n");
@@ -180,7 +235,7 @@ describe("prepareAttempt", () => {
     git(mainTree, ["worktree", "lock", "--reason", "claude agent one", worktree]);
 
     prepared(preparing(mainTree, { worktree }));
-    expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST}`);
+    expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
   });
 
   it("links the dependencies, and copies them for a Task that may install packages", () => {
@@ -190,7 +245,7 @@ describe("prepareAttempt", () => {
     expect(readlinkSync(join(linked, "node_modules/ext"))).toBe(join(mainTree, "node_modules/ext"));
 
     symlinkSync("../packages/own", join(mainTree, "node_modules/own"));
-    const own = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), declared: ["package.json"], authorityDigest: SECOND }));
+    const own = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), declared: ["package.json"], attempt: SECOND }));
     write(own, "node_modules/ext/index.js", "installed by the attempt\n");
     write(own, "packages/own/index.js", "edited by the attempt\n");
     expect(read(own, "node_modules/own/index.js")).toBe("edited by the attempt\n");
@@ -218,12 +273,12 @@ describe("prepareAttempt", () => {
 
   it("refuses a retry of an attempt that has no base, and records none for the retry", () => {
     const mainTree = repository();
-    const failed = prepared(preparing(mainTree));
-    git(mainTree, ["update-ref", "-d", `refs/loom/attempt/${FIRST}`]);
+    prepared(preparing(mainTree));
+    git(mainTree, ["update-ref", "-d", baseRef(FIRST)]);
 
     expect(prepareAttempt(preparing(mainTree, {
-      worktree: harnessWorktree(mainTree, "two"), authorityDigest: SECOND, retries: { codeRoot: failed, authorityDigest: FIRST },
-    }))).toEqual({ ok: false, error: { kind: "no-base", ref: `refs/loom/attempt/${FIRST}` } });
+      worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest,
+    }))).toEqual({ ok: false, error: { kind: "no-base", ref: baseRef(FIRST) } });
     expect(bases(mainTree)).toBe("");
   });
 
@@ -235,14 +290,46 @@ describe("prepareAttempt", () => {
     write(mainTree, "src/dependency.ts", "installed since\n");
 
     const retry = preparing(mainTree, {
-      worktree: harnessWorktree(mainTree, "two"), authorityDigest: SECOND, retries: { codeRoot: failed, authorityDigest: FIRST },
+      worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest,
     });
     const codeRoot = prepared(retry);
     expect([read(codeRoot, "src/a.ts"), read(codeRoot, "src/b.ts"), read(codeRoot, "src/dependency.ts")])
       .toEqual(["first try\n", "b v1\n", "installed since\n"]);
-    expect(installAttempt({ mainTree, codeRoot, declared: retry.declared, authorityDigest: SECOND }))
+    expect(installAttempt({ mainTree, codeRoot, declared: retry.declared, attempt: SECOND }))
       .toEqual({ ok: true, value: { kind: "install", paths: ["src/a.ts"] } });
     expect(read(mainTree, "src/a.ts")).toBe("first try\n");
+  });
+
+  it("keeps the first attempt's base for a retry, so a change someone else made in between conflicts", () => {
+    const mainTree = repository();
+    write(prepared(preparing(mainTree)), "src/a.ts", "first try\n");
+    write(mainTree, "src/a.ts", "someone else's\n");
+
+    const codeRoot = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest }));
+    expect(read(codeRoot, "src/a.ts")).toBe("first try\n");
+    expect(installAttempt({ mainTree, codeRoot, declared: ["src/a.ts"], attempt: SECOND }))
+      .toEqual({ ok: true, value: { kind: "conflict", paths: ["src/a.ts"] } });
+  });
+
+  it("refuses a retry whose failed worktree is gone, and changes nothing", () => {
+    const mainTree = repository();
+    rmSync(prepared(preparing(mainTree)), { recursive: true });
+    const worktree = harnessWorktree(mainTree, "two");
+    const [listed, recorded] = [worktrees(mainTree), bases(mainTree)];
+
+    expect(prepareAttempt(preparing(mainTree, { worktree, attempt: SECOND, retries: FIRST.authorityDigest })))
+      .toEqual({ ok: false, error: { kind: "failed-attempt-gone", authorityDigest: FIRST.authorityDigest } });
+    expect([worktrees(mainTree), bases(mainTree)]).toEqual([listed, recorded]);
+  });
+
+  it("answers for a prepared retry without its failed attempt, which may be swept by then", () => {
+    const mainTree = repository();
+    prepared(preparing(mainTree));
+    const retry = preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest });
+    const codeRoot = prepared(retry);
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set([SECOND.authorityDigest]))).toEqual([]);
+
+    expect(prepared(retry)).toBe(codeRoot);
   });
 });
 
@@ -251,35 +338,65 @@ describe("sweepAttempts", () => {
     const mainTree = repository();
     write(mainTree, "node_modules/ext/index.js", "ext\n");
     const live = prepared(preparing(mainTree));
-    const over = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), authorityDigest: SECOND }));
+    const over = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND }));
     const users = harnessWorktree(mainTree, "users");
 
-    expect(sweepAttempts(mainTree, new Set([FIRST]))).toEqual([]);
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set([FIRST.authorityDigest]))).toEqual([]);
     expect([existsSync(live), existsSync(over), existsSync(users)]).toEqual([true, false, true]);
-    expect(bases(mainTree)).toBe(`refs/loom/attempt/${FIRST}\n`);
+    expect(bases(mainTree)).toBe(`${baseRef(FIRST)}\n`);
     expect(read(mainTree, "node_modules/ext/index.js")).toBe("ext\n");
   });
 
   it("keeps the lock and base of a worktree it cannot remove, clears the others, and finds it the next time", () => {
     const mainTree = repository();
     const stuck = prepared(preparing(mainTree));
-    const over = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), authorityDigest: SECOND }));
+    const over = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND }));
     write(stuck, "pinned/file.txt", "cannot be unlinked from a read-only directory\n");
     chmodSync(join(stuck, "pinned"), 0o500);
     try {
-      const problems = sweepAttempts(mainTree, new Set());
+      const problems = sweepAttempts(mainTree, FIRST.graph, new Set());
       expect(existsSync(over)).toBe(false);
       // Root ignores directory permissions.
       if (process.getuid?.() !== 0) {
         expect(problems).toEqual([expect.stringContaining(`removing ${stuck} failed`)]);
-        expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST}`);
-        expect(bases(mainTree)).toBe(`refs/loom/attempt/${FIRST}\n`);
+        expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
+        expect(bases(mainTree)).toBe(`${baseRef(FIRST)}\n`);
       }
     } finally {
       if (existsSync(stuck)) chmodSync(join(stuck, "pinned"), 0o700);
     }
-    expect(sweepAttempts(mainTree, new Set())).toEqual([]);
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
     expect([existsSync(stuck), bases(mainTree)]).toEqual([false, ""]);
+  });
+
+  it("leaves another graph's attempts in the same repository alone", () => {
+    const mainTree = repository();
+    const theirs = attemptNamed("a", "/another/active_task_graph.json");
+    const kept = prepared(preparing(mainTree, { attempt: theirs }));
+
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+    expect([existsSync(kept), bases(mainTree)]).toEqual([true, `${baseRef(theirs)}\n`]);
+    expect(sweepAttempts(mainTree, theirs.graph, new Set())).toEqual([]);
+    expect([existsSync(kept), bases(mainTree)]).toEqual([false, ""]);
+  });
+
+  it("reports a worktree Git still lists after its directory was removed, and keeps its base", () => {
+    const mainTree = repository();
+    prepared(preparing(mainTree));
+    const record = join(mainTree, ".git", "worktrees", "one");
+    chmodSync(record, 0o500);
+    try {
+      const problems = sweepAttempts(mainTree, FIRST.graph, new Set());
+      // Root ignores directory permissions.
+      if (process.getuid?.() !== 0) {
+        expect(problems).toEqual([expect.stringContaining("git worktree")]);
+        expect(bases(mainTree)).toBe(`${baseRef(FIRST)}\n`);
+      }
+    } finally {
+      chmodSync(record, 0o700);
+    }
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+    expect(bases(mainTree)).toBe("");
   });
 
   it("clears a worktree whose directory is gone, and a base without a worktree", () => {
@@ -287,9 +404,9 @@ describe("sweepAttempts", () => {
     const root = prepared(preparing(mainTree));
     mkdirSync(join(mainTree, "aside"));
     renameSync(root, join(mainTree, "aside", "moved"));
-    git(mainTree, ["update-ref", `refs/loom/attempt/${SECOND}`, "HEAD^{tree}"]);
+    git(mainTree, ["update-ref", baseRef(SECOND), "HEAD^{tree}"]);
 
-    expect(sweepAttempts(mainTree, new Set())).toEqual([]);
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
     expect(worktrees(mainTree)).not.toContain("locked");
     expect(bases(mainTree)).toBe("");
   });

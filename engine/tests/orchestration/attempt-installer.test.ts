@@ -3,11 +3,12 @@
  * gets the declared files and nothing else, a conflict writes nothing, and a
  * second call finishes what a crash left.
  */
-import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { forgetAttemptBase, installAttempt, recordAttemptBase, type AttemptInstallation } from "../../src/orchestration/attempt-installer";
-import { attemptDigest, attemptRootAt } from "../fixtures/attempt-code-root";
+import { forgetAttemptBase, recordAttemptBase } from "../../src/orchestration/attempt-base";
+import { installAttempt, type AttemptInstallation } from "../../src/orchestration/attempt-installer";
+import { attemptNamed, isolatedRootAt } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { git, gitResult, write } from "../fixtures/git-repository";
 
@@ -17,6 +18,8 @@ afterEach(() => {
 });
 
 const DECLARED = ["src/edited.ts", "src/gone.ts", "src/new.ts", "run.sh", "pkg"];
+
+const recordBase = ({ codeRoot, declared, attempt: name }: AttemptInstallation) => recordAttemptBase(codeRoot, declared, name);
 
 /** A repository, and a linked worktree of it whose declared files are recorded as the attempt's base. */
 function attempt(): AttemptInstallation {
@@ -30,8 +33,8 @@ function attempt(): AttemptInstallation {
   git(mainTree, ["add", "--all"]);
   git(mainTree, ["commit", "--quiet", "-m", "seed"]);
   git(mainTree, ["worktree", "add", "--quiet", "--detach", join(parent, "tree")]);
-  const installation = { mainTree, codeRoot: attemptRootAt(join(parent, "tree")), declared: DECLARED, authorityDigest: attemptDigest("a") };
-  expect(recordAttemptBase(installation)).toEqual({ ok: true, value: null });
+  const installation = { mainTree, codeRoot: isolatedRootAt(join(parent, "tree")), declared: DECLARED, attempt: attemptNamed("a") };
+  expect(recordBase(installation)).toEqual({ ok: true, value: null });
   return installation;
 }
 
@@ -94,7 +97,7 @@ describe("installAttempt", () => {
   it("installs beside the main tree's uncommitted work when the base holds it", () => {
     const installation = attempt();
     for (const root of [installation.mainTree, installation.codeRoot]) write(root, "src/edited.ts", "an earlier Wave's\n");
-    expect(recordAttemptBase(installation).ok).toBe(true);
+    expect(recordBase(installation).ok).toBe(true);
     write(installation.codeRoot, "src/edited.ts", "on top of it\n");
 
     expect(installAttempt(installation)).toEqual({ ok: true, value: { kind: "install", paths: ["src/edited.ts"] } });
@@ -122,7 +125,7 @@ describe("installAttempt", () => {
   it("replaces a link by a file, leaving what the link names alone", () => {
     const installation = attempt();
     for (const root of [installation.mainTree, installation.codeRoot]) symlinkSync("other.ts", join(root, "src/new.ts"));
-    expect(recordAttemptBase(installation).ok).toBe(true);
+    expect(recordBase(installation).ok).toBe(true);
     rmSync(join(installation.codeRoot, "src/new.ts"));
     write(installation.codeRoot, "src/new.ts", "a file now\n");
 
@@ -146,10 +149,85 @@ describe("installAttempt", () => {
   it("refuses an attempt whose base is not recorded, and writes nothing", () => {
     const installation = attempt();
     work(installation);
-    expect(forgetAttemptBase(installation.mainTree, installation.authorityDigest)).toEqual({ ok: true, value: null });
+    expect(forgetAttemptBase(installation.mainTree, installation.attempt)).toEqual({ ok: true, value: null });
 
     expect(installAttempt(installation)).toMatchObject({ ok: false, error: { kind: "no-base" } });
     expect(status(installation.mainTree)).toBe("");
+  });
+
+  it("replaces a directory by a file, and the emptied directories below it", () => {
+    const installation = attempt();
+    write(installation.mainTree, "pkg/deep/b.ts", "b\n");
+    write(installation.codeRoot, "pkg/deep/b.ts", "b\n");
+    expect(recordBase(installation).ok).toBe(true);
+    mkdirSync(join(installation.mainTree, "pkg/deep/empty/er"), { recursive: true });
+    rmSync(join(installation.codeRoot, "pkg/deep"), { recursive: true });
+    write(installation.codeRoot, "pkg/deep", "a file now\n");
+
+    expect(installAttempt(installation)).toEqual({ ok: true, value: { kind: "install", paths: ["pkg/deep", "pkg/deep/b.ts"] } });
+    expect(read(installation.mainTree, "pkg/deep")).toBe("a file now\n");
+  });
+
+  it("names an ignored file that writing would have deleted, and leaves everything as it was", () => {
+    const below = attempt();
+    write(below.mainTree, ".git/info/exclude", "secret*\n");
+    write(below.mainTree, "pkg/deep/b.ts", "b\n");
+    write(below.codeRoot, "pkg/deep/b.ts", "b\n");
+    expect(recordBase(below).ok).toBe(true);
+    write(below.mainTree, "pkg/deep/sub/secret.txt", "only copy\n");
+    rmSync(join(below.codeRoot, "pkg/deep"), { recursive: true });
+    write(below.codeRoot, "pkg/deep", "a file now\n");
+    expect(installAttempt(below)).toEqual({ ok: true, value: { kind: "conflict", paths: ["pkg/deep/sub/secret.txt"] } });
+    expect([read(below.mainTree, "pkg/deep/sub/secret.txt"), read(below.mainTree, "pkg/deep/b.ts")]).toEqual(["only copy\n", "b\n"]);
+
+    const above = attempt();
+    write(above.mainTree, "pkg/secret", "only copy\n");
+    write(above.mainTree, ".git/info/exclude", "/pkg/secret\n!/pkg/secret/\n");
+    write(above.codeRoot, "pkg/secret/c.ts", "c\n");
+    expect(installAttempt(above)).toEqual({ ok: true, value: { kind: "conflict", paths: ["pkg/secret"] } });
+    expect(read(above.mainTree, "pkg/secret")).toBe("only copy\n");
+  });
+
+  it("sees a file that only the other tree's ignore rules hide", () => {
+    const hiddenInMain = attempt();
+    write(hiddenInMain.mainTree, "pkg/.gitignore", "notes\n");
+    write(hiddenInMain.codeRoot, "pkg/.gitignore", "notes\n");
+    expect(recordBase(hiddenInMain).ok).toBe(true);
+    write(hiddenInMain.mainTree, "pkg/notes", "someone's\n");
+    write(hiddenInMain.codeRoot, "pkg/.gitignore", "\n");
+    write(hiddenInMain.codeRoot, "pkg/notes", "the attempt's\n");
+    expect(installAttempt(hiddenInMain)).toEqual({ ok: true, value: { kind: "conflict", paths: ["pkg/notes"] } });
+    expect(read(hiddenInMain.mainTree, "pkg/notes")).toBe("someone's\n");
+
+    const hiddenInAttempt = attempt();
+    for (const root of [hiddenInAttempt.mainTree, hiddenInAttempt.codeRoot]) write(root, "pkg/notes", "untracked\n");
+    expect(recordBase(hiddenInAttempt).ok).toBe(true);
+    write(hiddenInAttempt.codeRoot, "pkg/.gitignore", "notes\n");
+    expect(installAttempt(hiddenInAttempt)).toEqual({ ok: true, value: { kind: "install", paths: ["pkg/.gitignore"] } });
+    expect(read(hiddenInAttempt.mainTree, "pkg/notes")).toBe("untracked\n");
+  });
+
+  it("refuses a repository the attempt made in a declared directory, and a declared directory Git ignores", () => {
+    const nested = attempt();
+    write(nested.codeRoot, "pkg/vendored/c.ts", "c\n");
+    git(join(nested.codeRoot, "pkg/vendored"), ["init", "--quiet"]);
+    expect(installAttempt(nested)).toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "pkg", detail: expect.stringContaining("pkg/vendored") } });
+
+    const ignored = { ...attempt(), declared: ["out/"] };
+    write(ignored.mainTree, ".git/info/exclude", "out/\n");
+    expect(recordBase(ignored).ok).toBe(true);
+    write(ignored.codeRoot, "out/built.js", "built\n");
+    expect(installAttempt(ignored)).toEqual({ ok: false, error: { kind: "ignored-directory", path: "out" } });
+  });
+
+  it("keeps the main tree's own permissions on a file it replaces", () => {
+    const installation = attempt();
+    chmodSync(join(installation.mainTree, "src/edited.ts"), 0o600);
+    write(installation.codeRoot, "src/edited.ts", "edited v2\n");
+
+    expect(installAttempt(installation).ok).toBe(true);
+    expect(read(installation.mainTree, "src/edited.ts")).toBe("edited v2\n");
+    expect(statSync(join(installation.mainTree, "src/edited.ts")).mode & 0o777).toBe(0o600);
   });
 
   it("reports an unwritable path as that path's failure", () => {

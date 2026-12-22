@@ -49,7 +49,9 @@ settles as implemented.**
   the spawn. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
   and records the resulting tree as the attempt's base. Until that record exists, every tool call of the agent that could
   write is refused. A failed preparation is an environment fault and spends no attempt. An attempt has one worktree: while
-  it exists, a second is refused, and once it is gone another is prepared from the start.
+  its directory exists, a second is refused, and once that is gone another is prepared from the start. A declared file Git
+  ignores is brought along. A declared directory Git ignores as a whole, or one that holds a repository of its own, is
+  refused: Git would not list the files made in it, so they would be lost without a word.
 - **Dependencies.** `node_modules` is linked package by package, as in ADR-0038, not copied: each copy of this repository's
   would cost about half a gigabyte. The directory itself is real, because the usual ignore rule for it does not match a
   link, and Git would then report the link as the attempt's work. A package of the repository itself is linked to the worktree's own source, so a Task never tests a
@@ -64,7 +66,9 @@ settles as implemented.**
   | the attempt's bytes | nothing to do |
   | anything else | conflict: nothing is installed and the worktree is kept |
 
-  All paths are decided before the first is written, and each file is renamed into place, never written in place. A crash
+  A path any of the three trees holds is read in all of them, whatever each one's ignore rules say. A file that no tree
+  lists and that a write would have to delete, such as an ignored one in a directory the attempt made a file, is a conflict
+  too. All paths are decided before the first is written, and each file is renamed into place, never written in place. A crash
   part-way is repaired by settling again, because every path then reads as "base" or as "nothing to do". Only where the Git
   directory is on another filesystem can a crash leave a file of its own, `.loom-staged-leaf`, beside the one it was
   writing. In a declared directory that file reads as a conflict until it is deleted. A conflict is an environment fault naming the paths.
@@ -74,7 +78,8 @@ settles as implemented.**
   today.
 - **Dependents.** A dependent's worktree is prepared after its blocker's files are installed, so it sees them.
 - **Retries.** A retry gets a new worktree holding the failed attempt's declared files, as it would find them today. The
-  base stays that of the first attempt.
+  base stays that of the first attempt. Once the failed worktree is gone there is nothing to carry over, and preparing the
+  retry is refused.
 - **Distill.** The Distill Task runs alone after its siblings and uses the same path. Its restore becomes "install
   nothing".
 - **Load.** The runner lock is per root today, so isolated Tasks would run their suites all at once. It becomes a
@@ -83,8 +88,9 @@ settles as implemented.**
   Seatbelt (macOS) works, Bash runs with the main checkout and the shared `node_modules` read-only. Elsewhere
   isolation still applies, and the run reports that containment is off.
 - **Clean-up.** A worktree is removed once its settlement is durable. One that failed, conflicted or lost its agent is kept
-  for the retry, and swept when its Task settles or the graph closes. A Git lock on the worktree names its attempt, and a Git
-  ref keeps the attempt's base, so the sweep finds what a crash left without any other record.
+  for the retry, and swept when its Task settles or the graph closes. A Git lock on the worktree names its attempt and the graph that owns it, and so
+  does the Git ref that keeps the attempt's base. The sweep finds what a crash left without any other record, and one graph
+  never clears another's attempts in the same repository.
 
 ### Order of work
 Each step is its own pull request.
