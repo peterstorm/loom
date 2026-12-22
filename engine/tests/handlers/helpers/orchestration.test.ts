@@ -3986,9 +3986,9 @@ describe("orchestration CLI", () => {
   it("tells an unauthorized dirty path to start a fresh run, not to resume this one", async () => {
     const { repository, runsRoot, sourceRun, remediationRun, git } = await cleanStandaloneReviewFixture("loom-remediation-unauthorized-runs-");
 
-    // A regression pin the remediation itself added: dirty, real, and outside
+    // A pin the remediation itself added: dirty, real, and outside
     // the frozen review scope — so `supportPaths` is its only authorization.
-    writeFileSync(join(repository, "pin.test.ts"), "export const pinned = true;\n");
+    writeFileSync(join(repository, "pin.txt"), "pinned\n");
     expect(await recordGateAnswer(repository)).toEqual({ kind: "passthrough" });
     const blocked = (await runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
       sourceRunsRoot: runsRoot, sourceRun, supportPaths: [], defectFamily: { kind: "not-required" },
@@ -3997,7 +3997,7 @@ describe("orchestration CLI", () => {
     expect(blocked.status, blocked.stderr).toBe(0);
     const diagnostic = (JSON.parse(blocked.stdout) as { kind: string; diagnostic: { message: string } });
     expect(diagnostic.kind).toBe("blocked");
-    expect(diagnostic.diagnostic.message).toContain("unauthorized dirty paths: pin.test.ts");
+    expect(diagnostic.diagnostic.message).toContain("unauthorized dirty paths: pin.txt");
     expect(diagnostic.diagnostic.message).toContain("this run's start input is immutable");
     expect(diagnostic.diagnostic.message).toContain("start a FRESH remediation run");
 
@@ -4010,12 +4010,12 @@ describe("orchestration CLI", () => {
     const freshRun = join(runsRoot, "remediation-2");
     mkdirSync(freshRun);
     const fresh = (await runCli(["start", "remediation", "--runs-root", runsRoot, "--run", freshRun], JSON.stringify({
-      sourceRunsRoot: runsRoot, sourceRun, supportPaths: ["pin.test.ts"], defectFamily: { kind: "not-required" },
+      sourceRunsRoot: runsRoot, sourceRun, supportPaths: ["pin.txt"], defectFamily: { kind: "not-required" },
     }), repository));
     expect(fresh.status, fresh.stderr).toBe(0);
     expect(JSON.parse(fresh.stdout).kind, JSON.stringify(JSON.parse(fresh.stdout))).toBe("done");
     expect(git(["diff", "--cached", "--name-only"]).stdout.trim().split("\n").sort())
-      .toEqual(["a.txt", "pin.test.ts"]);
+      .toEqual(["a.txt", "pin.txt"]);
   }, 30_000);
 
   it("records a user decision durably in the run's event log", async () => {

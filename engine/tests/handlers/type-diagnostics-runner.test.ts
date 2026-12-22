@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  askTsc,
   locateTypeCheckProject,
   typeCheckCachePaths,
   typeDiagnosticsAdvisory,
@@ -105,6 +106,26 @@ describe("locateTypeCheckProject", () => {
     const root = scratch("loom-type-noconfig-");
     write(root, { "a.ts": "export const a = 1;\n" });
     expect(locateTypeCheckProject(join(root, "a.ts"))).toMatchObject({ ok: false, error: expect.stringContaining("tsconfig.json") });
+  });
+});
+
+describe("askTsc", () => {
+  const compiler = (script: string) => {
+    const p = project({});
+    const tscPath = join(p.root, "fake-tsc.cjs");
+    writeFileSync(tscPath, script);
+    return { tscPath, tsconfig: join(p.root, "tsconfig.json"), projectDir: p.root };
+  };
+
+  it("returns the whole answer of a compiler that exits right after printing it", async () => {
+    const bytes = 20_000_000;
+    const answer = await askTsc(compiler(`process.stdout.write("x".repeat(${bytes})); process.exit(0);`), "--listFilesOnly");
+    expect(answer.length).toBe(bytes);
+  });
+
+  it("throws what the compiler said when it refuses the question", async () => {
+    await expect(askTsc(compiler('console.log("error TS5023: unknown option"); process.exit(1);'), "--showConfig"))
+      .rejects.toThrow(/code 1 .*TS5023/);
   });
 });
 
