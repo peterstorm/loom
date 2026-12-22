@@ -8,5 +8,9 @@
 export const SHIPPED_MACHINE_PINS: Readonly<Record<string, string>> = Object.freeze({
   "code-implementer-agent": "d47863b60a01da28ce42107761ffcf716674ae33ad455144def951fdf9fdfe2a",
   "distill-agent": "aca358e7e2a74596ce11387249fdcc9b664933f2b02c36889fd0fd00a7da3853",
+  "frontend-agent": "dc64c70727f021fc75f70abc1a1c4772959cc25735435007dfafe29b9ba38b98",
+  "java-test-agent": "85975b3bc31323012a81a791d49a25808b6d59a4fcdbb5f9de17564691289ca7",
+  "security-agent": "0ed625436b4c5b98fc15d98929778f38500c42c549a0aac4539ccacc581ff357",
   "security-hunter-agent": "9c4241e54ba2d5d6ca1cec6eb780f65db6c726ebb8b28ad1e0b540dbd89d5c2c",
+  "ts-test-agent": "b5dbbb7a45f6a417cc220df1b6b5261078860978583223739ecf9805cfac765a",
 });
