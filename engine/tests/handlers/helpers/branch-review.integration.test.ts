@@ -1,0 +1,273 @@
+/**
+ * The Fix Review and `helper branch-review` end to end (loom#425): a branch is
+ * reviewed, fixed, and asked again. Real Git, real Run Directories and the
+ * orchestration helper itself; reviewers and panel are scripted through the
+ * engine's own capture seam.
+ */
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { FIX_REVIEW_LENS_SECTION, FIX_REVIEWERS } from "../../../src/core/fix-review";
+import type { AgentRequestAuthority } from "../../../src/core/orchestration-contract";
+import { REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../../src/core/reviewer-contract";
+import { standaloneOriginReference } from "../../../src/core/standalone-finding-origin";
+import type { StandalonePublicationReference } from "../../../src/core/standalone-lineage-contract";
+import { createBranchReviewHandler } from "../../../src/handlers/helpers/branch-review";
+import { orchestrationHandler, type Emission } from "../../../src/handlers/helpers/orchestration";
+import { resolveEmissionEnvironment } from "../../../src/utils/emission-environment";
+import { readStandaloneDispositionSource } from "../../../src/handlers/helpers/programs/standalone-disposition";
+import { openRunDirectory } from "../../../src/orchestration/run-directory-handle";
+import { sha256Bytes } from "../../../src/core/digest";
+import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { committedRepository, git, gitResult, ignoredRunsRoot, write } from "../../fixtures/git-repository";
+import { value } from "../../fixtures/parse-result";
+import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../fixtures/pi-session";
+import { captureReviewedTranscript } from "../../fixtures/read-coverage";
+
+type Requests = readonly Readonly<{ authority: AgentRequestAuthority }>[];
+type Action = Readonly<{ kind: string; requests: Requests }>;
+type Scripted = Readonly<{ severity: "critical" | "advisory"; file: string; line: number; claim: string }>;
+
+const temporary: string[] = [];
+const temp = (prefix: string): string => { const path = canonicalTempDir(prefix); temporary.push(path); return path; };
+const savedLedger = process.env.LOOM_BRANCH_REVIEW_DIR;
+beforeEach(() => { process.env.LOOM_BRANCH_REVIEW_DIR = join(temp("loom-branch-ledger-"), "reviews"); });
+afterEach(() => {
+  disposeFixturePiSessions();
+  for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
+  if (savedLedger === undefined) delete process.env.LOOM_BRANCH_REVIEW_DIR;
+  else process.env.LOOM_BRANCH_REVIEW_DIR = savedLedger;
+});
+
+const IDENTITY = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"] as const;
+const commit = (root: string, message: string): void => { git(root, ["add", "-A"]); git(root, [...IDENTITY, "commit", "-qm", message]); };
+
+/** `main` holds two files; the branch `feature` changes one and adds another. */
+function branch(): string {
+  const root = temp("loom-branch-review-");
+  ignoredRunsRoot(root);
+  committedRepository(root, { "src/kept.ts": "export const kept = 1;\n", "src/pay.ts": "export const pay = () => 1;\n" });
+  git(root, ["branch", "-M", "main"]);
+  git(root, ["checkout", "-qb", "feature"]);
+  write(root, "src/pay.ts", "export const pay = () => 2;\n");
+  write(root, "src/refund.ts", "export const refund = () => 0;\n");
+  commit(root, "feature");
+  return root;
+}
+
+/** One orchestration helper call in `root`: its result, the action it printed, and what it said on stderr. */
+async function orchestrate(root: string, args: readonly string[], input: unknown = "") {
+  const printed: string[] = [];
+  const said: string[] = [];
+  const unused = (): never => { throw new Error("an unannounced parent probes no route"); };
+  const emission: Emission = {
+    environment: resolveEmissionEnvironment({ env: {}, bindingDir: join(root, "runs") }),
+    routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(),
+    output: { stdout: (text) => { printed.push(text); }, stderr: (text) => { said.push(text); } },
+  };
+  const stdin = typeof input === "string" ? input : JSON.stringify(input);
+  const result = await inDirectory(root, async () => orchestrationHandler(() => emission)(stdin, [...args]));
+  return { result, said: said.join(""), action: printed.length === 0 ? null : JSON.parse(printed.join("")) as Action };
+}
+
+const at = (root: string, run: string): readonly string[] => ["--runs-root", join(root, "runs"), "--run", run];
+const start = (root: string, run: string, input: unknown) => orchestrate(root, ["start", "standalone-review", ...at(root, run)], input);
+
+function publicationOf(root: string, run: string): StandalonePublicationReference {
+  const locator = join(root, "runs", run);
+  return { locator, runId: run, resultDigest: sha256Bytes(readFileSync(join(locator, "result.json"))) };
+}
+
+/** Drive one review to done: its first reviewer reports `findings`, and the panel upholds every critical. */
+async function review(root: string, run: string, input: unknown, findings: readonly Scripted[] = []) {
+  const started = await start(root, run, input);
+  if (started.action?.kind !== "spawn-batch") throw new Error(JSON.stringify(started));
+  const handle = value(openRunDirectory(join(root, "runs"), run));
+  const capture = async (authority: AgentRequestAuthority, payload: unknown) =>
+    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(JSON.stringify(payload))]));
+  const [example] = REVIEWER_PAYLOAD_EXAMPLE_V2.findings;
+  const drafts = findings.map((finding) => finding.severity === "critical" ? { ...example, ...finding } : { ...finding, reason: "Scripted." });
+  for (const [index, { authority }] of started.action.requests.entries()) {
+    await capture(authority, { schemaVersion: 2, kind: "standalone-review", findings: index === 0 ? drafts : [] });
+  }
+  let next = await orchestrate(root, ["resume", ...at(root, run)]);
+  if (next.action?.kind === "spawn-batch") {
+    for (const { authority } of next.action.requests) {
+      const section = value(handle.readContext(authority.contextDigest)).fixedContext[0];
+      const context = JSON.parse(Buffer.from(section?.bytes ?? []).toString()) as { lens: string; findings: { id: string }[] };
+      await capture(authority, { criterion: context.lens, verdicts: context.findings.map(({ id }) => ({ finding_id: id, verdict: "upheld", reasoning: `Holds through ${context.lens}.` })) });
+    }
+    next = await orchestrate(root, ["resume", ...at(root, run)]);
+  }
+  expect(next.action?.kind, JSON.stringify(next)).toBe("done");
+  return { handle, requests: started.action.requests, said: next.said, publication: publicationOf(root, run) };
+}
+
+const FULL = { kind: "code", files: null, dryRun: false } as const;
+const fixReview = (...since: readonly StandalonePublicationReference[]) => ({ kind: "fix", files: null, dryRun: false, since });
+
+async function ask(root: string) {
+  const written: string[] = [];
+  const result = await createBranchReviewHandler({ cwd: () => root, write: (text) => { written.push(text); } })("", []);
+  return { kind: result.kind, text: "message" in result ? String(result.message) : written.join("") };
+}
+
+const LOST_ROW: Scripted = { severity: "critical", file: "src/pay.ts", line: 1, claim: "pay loses a row" };
+
+describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000 }, () => {
+  it("wants a full review, then a Fix Review of the fix alone, and is reviewed after it", async () => {
+    const root = branch();
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch.") });
+
+    const first = await review(root, "round-1", FULL, [LOST_ROW]);
+    expect(first.said).not.toContain("branch-review-not-recorded");
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("criticals stand in round-1 (1)") });
+
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    const owed = await ask(root);
+    expect(owed.kind).toBe("block");
+    expect(owed.text).toContain("no review has read 1 changed file as it is now: src/pay.ts.");
+    // The answer prints the start input, so the parent copies it.
+    const input: unknown = JSON.parse(owed.text.slice(owed.text.indexOf("{")));
+    expect(input).toEqual(fixReview(first.publication));
+
+    const second = await review(root, "fix-1", input);
+    expect(second.requests.map(({ authority }) => authority.role)).toEqual([...FIX_REVIEWERS]);
+    const packet = value(second.handle.readContext(second.requests[0]?.authority.contextDigest ?? ""));
+    const lens = packet.fixedContext.find(({ label }) => label === FIX_REVIEW_LENS_SECTION);
+    expect(Buffer.from(lens?.bytes ?? []).toString()).toContain("(round-1, src/pay.ts:1): pay loses a row");
+    const registration = value(second.handle.readProgramRegistration()) as { authority: { scope: string[]; changed_paths: { base_revision: string } } };
+    expect(registration.authority.scope).toEqual(["src/pay.ts"]);
+    expect(registration.authority.changed_paths.base_revision).toBe(gitResult(root, ["rev-parse", "HEAD~1"]).stdout.trim());
+
+    expect(await ask(root)).toEqual({ kind: "passthrough", text: "Branch Review: reviewed. 2 changed files, every one read as it is now, by round-1, fix-1.\n" });
+  });
+
+  it("stays unreviewed when the Fix Review finds that the fix broke something, until that is fixed and read", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL, [LOST_ROW]);
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    const second = await review(root, "fix-1", fixReview(first.publication), [{ ...LOST_ROW, claim: "the fix drops the guard" }]);
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("criticals stand in fix-1 (1)") });
+    write(root, "src/pay.ts", "export const pay = () => 4;\n");
+    commit(root, "fix the fix");
+    await review(root, "fix-2", fixReview(second.publication));
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+  });
+
+  it("remembers what was reviewed after the worktree with the review is gone", async () => {
+    const root = branch();
+    const linked = join(temp("loom-linked-"), "worktree");
+    git(root, ["checkout", "-q", "main"]);
+    git(root, ["worktree", "add", "-q", linked, "feature"]);
+    mkdirSync(join(linked, "runs"));
+    await review(linked, "round-1", FULL);
+    git(root, ["worktree", "remove", "--force", linked]);
+    git(root, ["checkout", "-q", "feature"]);
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+  });
+
+  it("does not ask for the Orchestration Records a derived review leaves out", async () => {
+    const root = branch();
+    await review(root, "round-1", FULL);
+    write(root, ".claude/reviews/kept/notes.json", "{}\n");
+    git(root, ["add", "-f", ".claude/reviews/kept/notes.json"]);
+    commit(root, "keep the review's records");
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+  });
+
+  it("does not ask for the files a merge of main brought in, but does for one both sides changed", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL);
+    git(root, ["checkout", "-q", "main"]);
+    write(root, "src/kept.ts", "export const kept = 2;\n");
+    commit(root, "main moves");
+    git(root, ["checkout", "-q", "feature"]);
+    git(root, [...IDENTITY, "merge", "-q", "--no-edit", "main"]);
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+    expect((await start(root, "nothing", fixReview(first.publication))).result).toMatchObject({ kind: "error", message: expect.stringContaining("nothing to review changed since") });
+
+    write(root, "src/refund.ts", "export const refund = () => 5;\n");
+    commit(root, "fix");
+    const second = await review(root, "fix-1", fixReview(first.publication));
+    expect((value(second.handle.readProgramRegistration()) as { authority: { scope: string[] } }).authority.scope).toEqual(["src/refund.ts"]);
+  });
+
+  it("refuses a Fix Review that could not vouch for the change, before a Run is claimed", async () => {
+    const root = branch();
+    // A review of one file says nothing of the other the branch had already changed.
+    const narrow = await review(root, "narrow", { kind: "code", files: ["src/pay.ts"], dryRun: false });
+    write(root, "src/refund.ts", "export const refund = () => 5;\n");
+    commit(root, "fix");
+    const refused = await start(root, "fix-1", fixReview(narrow.publication));
+    expect(refused.result).toMatchObject({ kind: "error", message: expect.stringContaining("already changed src/refund.ts by then") });
+    expect(readdirSync(join(root, "runs"))).toEqual(["narrow"]);
+
+    const wrong = await start(root, "fix-1", fixReview({ ...narrow.publication, resultDigest: "0".repeat(64) }));
+    expect(wrong.result).toMatchObject({ kind: "error", message: expect.stringContaining("published another result") });
+
+    git(root, ["checkout", "-qB", "rewritten", "main"]);
+    write(root, "src/pay.ts", "export const pay = () => 9;\n");
+    commit(root, "another history");
+    const rewritten = await start(root, "fix-1", fixReview(narrow.publication));
+    expect(rewritten.result).toMatchObject({ kind: "error", message: expect.stringContaining("is not in HEAD's history") });
+  });
+
+  it("refuses reviews of different heads, a repeated one, and an input that names its own files", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL);
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    const second = await review(root, "round-2", FULL);
+    expect((await start(root, "x", fixReview(first.publication, second.publication))).result).toMatchObject({ kind: "error", message: expect.stringContaining("answers reviews of one head") });
+    expect((await start(root, "x", fixReview(first.publication, first.publication))).result).toMatchObject({ kind: "error", message: expect.stringContaining("names a review twice") });
+    for (const input of [{ ...fixReview(first.publication), files: ["src/pay.ts"] }, { kind: "fix", files: null, dryRun: false }, fixReview()]) {
+      expect((await start(root, "x", input)).result).toMatchObject({ kind: "error", message: expect.stringContaining("Fix Review's") });
+    }
+  });
+
+  it("refuses to call a second Fix Round the first, and names the one before it", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name the constant" }]);
+    const dispose = async (run: string, source: StandalonePublicationReference, round: unknown) => {
+      const { inventory } = value(await readStandaloneDispositionSource(source));
+      const entries = inventory.filter((row) => ("draft" in row.finding ? row.finding.draft.severity : row.finding.severity) === "advisory")
+        .map((row) => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Polish.", instruction: null }));
+      return orchestrate(root, ["start", "standalone-disposition", ...at(root, run)], {
+        source, previous: null, record: { schemaVersion: 2, source, provenance: "DECLARED", revision: { kind: "initial" }, round, entries },
+      });
+    };
+    const policy = await dispose("policy-1", first.publication, { kind: "first" });
+    expect(policy.action?.kind, JSON.stringify(policy)).toBe("done");
+    const { publication } = (policy.action as unknown as { outcome: { publication: unknown } }).outcome;
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    const second = await review(root, "fix-1", fixReview(first.publication));
+    const again = await dispose("policy-2", second.publication, { kind: "first" });
+    expect(again.result).toMatchObject({ kind: "error", message: expect.stringContaining("policy-1 already closed one") });
+    expect(again.result).toMatchObject({ message: expect.stringContaining(JSON.stringify(publication)) });
+    expect((await dispose("policy-2", second.publication, { kind: "later", previous: publication })).action?.kind).toBe("done");
+  });
+
+  it("says when a record cannot be kept or read, and never answers past it", async () => {
+    const root = branch();
+    const ledger = process.env.LOOM_BRANCH_REVIEW_DIR ?? "";
+    writeFileSync(ledger, "a file where the ledger's directory belongs");
+    const first = await review(root, "round-1", FULL);
+    expect(first.said).toContain("branch-review-not-recorded");
+    rmSync(ledger);
+    expect((await orchestrate(root, ["resume", ...at(root, "round-1")])).said).not.toContain("branch-review-not-recorded");
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+
+    const [repository] = readdirSync(ledger);
+    writeFileSync(join(ledger, repository ?? "", "branch-review.broken.json"), "{");
+    expect(await ask(root)).toMatchObject({ kind: "error", text: expect.stringContaining("is not JSON") });
+  });
+
+  it("takes no arguments, and says when it is outside a repository", async () => {
+    expect(await createBranchReviewHandler()("", ["--base", "main"])).toMatchObject({ kind: "error", message: expect.stringContaining("takes no arguments") });
+    expect(await ask(temp("loom-no-repository-"))).toMatchObject({ kind: "error", text: expect.stringContaining("no Git repository") });
+  });
+});

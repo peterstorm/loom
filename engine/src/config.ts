@@ -777,6 +777,13 @@ export const changeGateReceiptDir = (env: Readonly<Record<string, string | undef
   env.LOOM_CHANGE_GATE_DIR ??
   join(env.XDG_STATE_HOME ?? join(env.HOME ?? tmpdir(), ".local", "state"), "loom", "change-gate");
 
+/** Where completed reviews and closed Fix Rounds are recorded (loom#425), one
+ *  directory per repository. Outside every worktree, so removing a worktree
+ *  does not lose what was reviewed in it. */
+export const branchReviewDir = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
+  env.LOOM_BRANCH_REVIEW_DIR ??
+  join(env.XDG_STATE_HOME ?? join(env.HOME ?? tmpdir(), ".local", "state"), "loom", "branch-reviews");
+
 /** The project's rules directory under `root` (default: cwd), or null when it
  *  has none. Harness-independent: the lookup order is the linter's
  *  (`projectRulesLayout`), so Claude Code and Pi read the same directory.

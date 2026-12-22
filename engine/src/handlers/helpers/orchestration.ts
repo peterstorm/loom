@@ -204,6 +204,10 @@ import {
   recoverOrphanedWaveGateFacade,
   restartWaveGateFacade,
   startRemediationFacade,
+  earlierRoundRefusal,
+  keepCompletion,
+  prepareFixReviewStart,
+  startPreparedFixReview,
   startStandaloneFacade,
   prepareStandaloneSuccessorFacadeStart,
   startPreparedStandaloneSuccessor,
@@ -217,6 +221,7 @@ import {
   type FacadeAction,
   type FacadeDriveResult,
   type ProgramParse,
+  type RegisteredFacadeProgram,
   type RegisteredStandaloneProgram,
 } from "./programs";
 import { advisoryDecisionApproved, waveAdvisoryApprovalRefusal, waveGateDecisionMismatch } from "../../core/wave-gate-membership";
@@ -247,6 +252,7 @@ import { projectStandaloneLineageSource } from "../../core/standalone-review";
 import { type StandaloneDispositionSelection } from "../../core/standalone-review-model";
 import { readAuthenticatedStandaloneLineageSource } from "./programs/standalone-source";
 import { spawnGit } from "../../utils/git-execution-policy";
+import { repositoryLedger } from "../../orchestration/branch-review-ledger";
 import { parseSecurityVerificationStart } from "../../core/security-verification";
 import { prepareSecurityVerificationFacadeStart, resumeSecurityVerificationFacade, startSecurityVerificationFacade } from "./programs";
 import { prepareStandaloneDispositionFacadeStart, startStandaloneDispositionFacade,
@@ -1393,6 +1399,13 @@ async function driveCreatedRun(
   return driven.ok ? emitRunAction(bound.value.handle, driven.action, emission) : { kind: "error", message: driven.message };
 }
 
+/** `driven`, with its ledger record kept when it completed a review or a disposition (loom#425). */
+async function recorded(handle: RunDirHandle, program: RegisteredFacadeProgram, driven: FacadeDriveResult, emission: Emission): Promise<FacadeDriveResult> {
+  const reason = driven.ok ? await keepCompletion(handle, program, driven.action, process.cwd()) : null;
+  if (reason !== null) emission.output.stderr(`${JSON.stringify({ kind: "branch-review-not-recorded", runId: handle.runId, reason, retry: "resume this Run" })}\n`);
+  return driven;
+}
+
 /** The one parse boundary for a start's program input: a decoder that throws
  *  is reported as invalid JSON, in one wording for every program. */
 function decodeProgramInput(decode: () => ProgramParse<unknown>): ProgramParse<unknown> {
@@ -1430,6 +1443,13 @@ async function startStandaloneReview(stdin: string, args: readonly string[], emi
   const input = parseStandaloneStartInput(raw.value);
   if (!input.ok) return { kind: "error", message: input.message };
   const startInput = input.value;
+  if ("since" in startInput) {
+    const ledger = repositoryLedger(process.cwd());
+    if (!ledger.ok) return { kind: "error", message: ledger.error };
+    const prepared = await prepareFixReviewStart(startInput, ledger.value);
+    if (!prepared.ok) return { kind: "error", message: prepared.message };
+    return driveCreatedRun(args, emission, (handle) => startPreparedFixReview(handle, prepared.value));
+  }
   if (!("schemaVersion" in startInput)) return driveCreatedRun(args, emission, (handle) => startStandaloneFacade(handle, startInput));
   const location = startRunLocation(args, "successor start requires --runs-root and --run");
   if (!location.ok) return location.result;
@@ -1476,10 +1496,13 @@ async function startStandaloneDisposition(stdin: string, args: readonly string[]
   if (!input.ok) return { kind: "error", message: input.error.message };
   const location = startRunLocation(args, "disposition start requires --runs-root and --run");
   if (!location.ok) return location.result;
+  const earlier = await earlierRoundRefusal(input.value, process.cwd());
+  if (earlier !== null) return { kind: "error", message: earlier };
   // The rounds are read and blamed in the repository the operator runs from, as `inspect --convergence` reads them.
   const prepared = await prepareStandaloneDispositionFacadeStart(input.value, location.runsRoot, location.run, { git: spawnGit, root: process.cwd() });
   if (!prepared.ok) return { kind: "error", message: prepared.message };
-  return driveCreatedRun(args, emission, (handle) => startStandaloneDispositionFacade(handle, prepared.value));
+  return driveCreatedRun(args, emission, async (handle) =>
+    recorded(handle, prepared.value, await startStandaloneDispositionFacade(handle, prepared.value), emission));
 }
 
 /** `start security-verification` (ADR-0067): the audit is authenticated and
@@ -1629,7 +1652,8 @@ async function resumeOperation(args: readonly string[], emission: Emission): Pro
           resumeWaveGateFacade(bound.value.handle, registration))
         .with({ kind: "security-verification" }, (registration) =>
           resumeSecurityVerificationFacade(bound.value.handle, registration))
-        .exhaustive();
+        .exhaustive()
+        .then((result) => recorded(bound.value.handle, facadeRegistration, result, emission));
       if (!driven.ok) return { kind: "error", message: driven.message };
       return emitRunAction(bound.value.handle, driven.action, emission);
     }
@@ -1838,7 +1862,7 @@ async function dispatchSubmission(binding: SubmissionBinding, capture: CapturedS
   if (target.kind === "unregistered") return reportCaptured();
   return match(target.program)
     .with({ kind: "standalone-review" }, async (program): Promise<HookResult> => {
-      const driven = await resumeStandaloneFacade(handle, program);
+      const driven = await recorded(handle, program, await resumeStandaloneFacade(handle, program), emission);
       return driven.ok ? emitRunAction(handle, driven.action, emission) : { kind: "error", message: driven.message };
     })
     .with({ kind: "wave-gate" }, async (program): Promise<HookResult> => {

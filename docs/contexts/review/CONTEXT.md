@@ -144,6 +144,14 @@ _Avoid_: Proven closed, Resolved Finding, semantic proof
 One `/review-and-fix` pass on a branch: a completed Standalone Review Run, then the fixes that follow it. A branch's rounds are ordered by their reviewed heads, each descending from the one before (ADR-0157).
 _Avoid_: Review round, Review Generation (a Wave Task's revision), Wave, iteration
 
+**Fix Review**:
+A Standalone Review Run of kind `fix`: two reviewers read only what changed since the reviews it names, for criticals the fixes left or introduced. It answers those reviews' criticals (ADR-0166).
+_Avoid_: Successor review (a full roster that assesses each earlier Finding), re-review, second round
+
+**Branch Review**:
+The engine's answer to whether a branch, as it stands, has been reviewed: some completed review read each changed file's present bytes, and no surviving critical is unanswered. Computed from records each review leaves outside the worktree, never declared.
+_Avoid_: Approved, review status, clean review
+
 **Self-Inflicted Advisory**:
 An advisory of a later Fix Round whose line, at that round's reviewed head, was last written by a first-parent commit after the previous round's reviewed head: the previous round's own fixes. Traced by blaming the line, never inferred from the claim.
 _Avoid_: Regression, repeat Finding, churn
@@ -173,4 +181,5 @@ _Avoid_: Approval, override, consent
 - **Defect-Family Accounting** places every surviving critical in exactly one **Declared Repair Group** or blocking disposition
 - An advisory has at most one standing **Advisory Disposition**; an **Inbound Deferral** has one target Task
 - A **Fix Round** has exactly one Standalone Review Run; a later round's advisories are each **Self-Inflicted**, earlier or untraceable
+- A **Fix Review** answers one or more completed reviews of one head; a critical it finds opens the next **Fix Round**
 - A v2 standalone disposition closes exactly one **Fix Round** and names the previous round's disposition when it is not the first; it records every round's review source and the convergence report over them

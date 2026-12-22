@@ -246,6 +246,58 @@ engine cannot read exactly. So does a broken review: an advisory on a file the
 review recorded no bytes for, or a head that holds a directory or submodule
 where the review read a file.
 
+### The Fix Review
+
+A Fix Round changes code after its review read it. A **Fix Review** reads that
+change and nothing else, before the branch counts as reviewed (ADR-0166).
+
+```bash
+bun "<loom>/engine/src/cli.ts" helper branch-review
+```
+
+It takes no arguments and answers for the branch as it stands, uncommitted work
+included. The branch is **reviewed** (exit 0) when, for each changed file, some
+completed review of kind `all`, `code` or `fix` read exactly its present bytes,
+and every review that left a critical standing was answered: by a Fix Review or a
+successor that names it, or by `all` or `code` reviews of later heads that
+together read again every file it read that is still changed. Otherwise it exits 2 and names what is owed. When a Fix Review is owed it
+prints the start input, ready to paste:
+
+<!-- wire-example: standalone-review-start -->
+```json
+{
+  "kind": "fix",
+  "files": null,
+  "dryRun": false,
+  "since": [{"locator":"/absolute/review-root/run.review","runId":"run.review","resultDigest":"<exact-result-sha256>"}]
+}
+```
+
+- **Scope.** Everything changed since the head the reviews in `since` read. They
+  must all have read one head, which must be in HEAD's history. Files that only a
+  merge of the default branch brought in are left out. The engine derives the
+  scope; the input cannot name files.
+- **Reviewers.** `code-reviewer` and `silent-failure-hunter`, whatever the fix
+  touches. Their packets carry a `fix-review-lens` section: the criticals the
+  fixes had to repair, and the instruction to report criticals only.
+- **Foundation.** A Fix Review vouches for the whole present file, so `start`
+  refuses when the branch had already changed a file in scope before the reviewed
+  head and none of the named reviews read it there. That change needs a full review.
+- **Records.** Each completed review leaves one record per repository in
+  `LOOM_BRANCH_REVIEW_DIR`, outside every worktree, so removing a worktree does
+  not lose it. When a record cannot be written the review still completes and
+  stderr says `branch-review-not-recorded`; `resume` on the finished run writes it.
+  A record that cannot be read makes the answer undecided (exit 1).
+- **The first round.** A disposition that declares `round: {"kind":"first"}` is
+  refused when this branch already closed a round before the reviewed head. The
+  refusal names that round's publication. A round whose Run Directory is gone
+  cannot be named, so it does not count.
+
+What it does not see: a Wave Gate's review, so a branch built by `/loom` reads as
+unreviewed; and a review of uncommitted work counts only while the change still
+holds bytes it read. Nothing outside the skill enforces the answer: neither CI nor
+a merge asks for it.
+
 ### Explicit successor review
 
 No slash-command successor flag or automatic `previousRun` exists. When a fresh

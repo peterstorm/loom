@@ -11,8 +11,10 @@ import { compareStrings } from "./ordering";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { nonEmptyOf } from "./orchestration-contract";
+import { FIX_REVIEWERS } from "./fix-review";
 import { PLAN_DESIGN_REVIEWERS, planDesignLens } from "./plan-design-review";
 import {
+  FIX_REVIEW_KIND,
   PLAN_DESIGN_REVIEW_KIND,
   parseStandaloneReviewKind,
   type StandaloneReviewKind,
@@ -74,6 +76,20 @@ const PLAN_DESIGN_PROFILE: StandaloneReviewProfile = Object.freeze({
   }),
 });
 
+/**
+ * The Fix Review (loom#425). It reviews the fixes alone, so the same two
+ * lenses read it whatever the fixes touched. Its scope is what changed since
+ * the reviews its start input names; the next fixes get their own Fix Review,
+ * never a successor.
+ */
+const FIX_REVIEW_PROFILE: StandaloneReviewProfile = Object.freeze({
+  roster: Object.freeze({ kind: "fixed", reviewers: FIX_REVIEWERS }),
+  scope: Object.freeze({ kind: "any" }),
+  readObligation: "baseline-diff",
+  lens: () => null,
+  successor: Object.freeze({ kind: "refused", reason: "a Fix Review has no successor; review the next fixes with another Fix Review" }),
+});
+
 const STANDALONE_REVIEW_PROFILES = Object.freeze({
   code: SCOPE_SELECTED_PROFILE,
   errors: SCOPE_SELECTED_PROFILE,
@@ -84,6 +100,7 @@ const STANDALONE_REVIEW_PROFILES = Object.freeze({
   simplify: SCOPE_SELECTED_PROFILE,
   all: SCOPE_SELECTED_PROFILE,
   [PLAN_DESIGN_REVIEW_KIND]: PLAN_DESIGN_PROFILE,
+  [FIX_REVIEW_KIND]: FIX_REVIEW_PROFILE,
 } satisfies Readonly<Record<StandaloneReviewKind, StandaloneReviewProfile>>);
 
 /**

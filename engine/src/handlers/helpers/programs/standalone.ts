@@ -38,8 +38,10 @@ import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../u
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
-import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart } from './standalone-requests';
-import { deriveChangedPaths, gitText, metadata, reviewBaseline } from './changed-paths';
+import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
+import { deriveChangedPaths, gitText, metadata, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
+import type { PreparedFixReview } from './fix-review-start';
+import { FIX_REVIEW_KIND } from '../../../core/standalone-review-kinds';
 import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
@@ -50,7 +52,7 @@ import { renderIssuedRequestBatch } from './spawn-task';
 import { observeStandaloneRetry } from './retry-appendix-observation';
 import type { RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
-import { type RegisteredStandaloneProgram } from './registration';
+import type { BranchReviewStartInput, FixReviewStartInput, RegisteredStandaloneProgram } from './registration';
 import { CURRENT_PI_CATALOG, type PiCatalog } from '../../../core/model-profiles';
 
 const preparedSuccessorStarts = new WeakSet<object>();
@@ -149,10 +151,15 @@ export async function startPreparedStandaloneSuccessor(handle: RunDirHandle,
     const published = await handle.publishContext(packet);
     if (!published.ok) return failed(published.error.message);
   }
-  const requests = initialStandaloneRequests(prepared.authority);
-  const batch = await publishReviewInitialBatch(handle, requests, prepared.packets.filter((_, index) => index % 2 === 0), "standalone-review", prepared.registration);
+  return issueInitialBatch(handle, prepared.authority, prepared.registration, prepared.packets);
+}
+
+/** Issue a registered review's first batch from its attempt-1 packets (the even ones) and checkpoint it as awaiting results. */
+async function issueInitialBatch(handle: RunDirHandle, authority: FrozenStandaloneReviewAuthority, registration: RegisteredStandaloneProgram,
+  packets: Parameters<typeof publishReviewInitialBatch>[2]): Promise<FacadeDriveResult> {
+  const batch = await publishReviewInitialBatch(handle, initialStandaloneRequests(authority), packets.filter((_, index) => index % 2 === 0), "standalone-review", registration);
   if (!batch.ok) return failed(batch.message);
-  const awaiting = reduceStandaloneReviewMachine(startStandaloneReviewMachine(prepared.authority), { kind: "review-batch-published", runId: handle.runId });
+  const awaiting = reduceStandaloneReviewMachine(startStandaloneReviewMachine(authority), { kind: "review-batch-published", runId: handle.runId });
   if (!awaiting.ok) return failed(awaiting.error.message);
   await handle.writeCheckpoint(serializeStandaloneReviewMachineState(awaiting.value));
   return { ok: true, action: batch.action };
@@ -173,22 +180,44 @@ export async function startStandaloneFacade(
   input: RegisteredStandaloneProgram["input"],
 ): Promise<FacadeDriveResult> {
   if ("schemaVersion" in input) return failed("successor start requires preflight before Run creation");
+  if (input.kind === FIX_REVIEW_KIND) return failed("a Fix Review start requires preflight before Run creation");
+  return startFreshReview(handle, input, () => ({ changed: deriveChangedPaths() }));
+}
+
+/** Start the Fix Review its preflight prepared (`prepareFixReviewStart`). */
+export const startPreparedFixReview = (handle: RunDirHandle, { input, changed, lens }: PreparedFixReview): Promise<FacadeDriveResult> =>
+  startFreshReview(handle, input, () => ({ changed, lens }));
+
+/** The scope a fresh review reads: the files the operator named, or the derived change without its Orchestration Records. */
+function freshScope(files: BranchReviewStartInput["files"], changed: DerivedChangedPaths) {
+  const derived = files === null
+    ? deriveReviewScope({ lists: changed.authority, records: changed.orchestrationRecords })
+    : null;
+  if (derived?.kind === "records-only") return { ok: false as const, message: recordsOnlyRefusal(derived.records) };
+  const reviewable = derived?.kind === "reviewable" ? derived : { paths: files ?? [], leftOutRecords: [] };
+  const parsed = parseStandaloneReviewScope(reviewable.paths);
+  return parsed.ok
+    ? { ok: true as const, scope: parsed.value, leftOutRecords: reviewable.leftOutRecords }
+    : { ok: false as const, message: parsed.errors.join("; ") };
+}
+
+async function startFreshReview(
+  handle: RunDirHandle,
+  input: BranchReviewStartInput | FixReviewStartInput,
+  observe: () => Readonly<{ changed: DerivedChangedPaths; lens?: ReviewLens }>,
+): Promise<FacadeDriveResult> {
   try {
-    const changed = deriveChangedPaths();
-    const derived = input.files === null
-      ? deriveReviewScope({ lists: changed.authority, records: changed.orchestrationRecords })
-      : null;
-    if (derived?.kind === "records-only") return failed(recordsOnlyRefusal(derived.records));
-    const parsedScope = parseStandaloneReviewScope(input.files ?? (derived?.kind === "reviewable" ? derived.paths : []));
-    if (!parsedScope.ok) return failed(parsedScope.errors.join("; "));
-    const scope = parsedScope.value;
+    const { changed, lens } = observe();
+    const resolved = freshScope(input.files, changed);
+    if (!resolved.ok) return failed(resolved.message);
+    const { scope, leftOutRecords } = resolved;
     const reviewMetadata = metadata(input.kind, scope, changed);
     // Every fresh standalone review carries the read obligation (ADR-0022):
     // each reviewer must be engine-observed reading the scope's whole frozen
     // diff. A scope too large for one reviewer to read is refused here, before
     // anything is registered or issued.
     const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision,
-      standaloneReadCoverageStart(input.kind, reviewBaseline(changed)));
+      standaloneReadCoverageStart(input.kind, reviewBaseline(changed)), lens);
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
     const prepared = prepareFreshStandaloneReview({
@@ -210,7 +239,6 @@ export async function startStandaloneFacade(
     });
     const registered = await handle.registerProgram(registration);
     if (!registered.ok) return failed(registered.error.message);
-    const initialRequests = initialStandaloneRequests(prepared.value.authority);
     // Publish every attempt-1 AND attempt-2 context up front. Attempt 2 is the
     // engine's only recovery path for a semantically rejected reviewer slot; a
     // retry must find its frozen packet already content-addressed in the run
@@ -221,15 +249,9 @@ export async function startStandaloneFacade(
       const published = await handle.publishContext(packet);
       if (!published.ok) return failed(published.error.message);
     }
-    const batch = await publishReviewInitialBatch(handle, initialRequests, packetSet.packets.filter((_, index) => index % 2 === 0), "standalone-review", registration);
-    if (!batch.ok) return failed(batch.message);
-    const awaiting = reduceStandaloneReviewMachine(startStandaloneReviewMachine(prepared.value.authority), {
-      kind: "review-batch-published", runId: handle.runId,
-    });
-    if (!awaiting.ok) return failed(awaiting.error.message);
-    await handle.writeCheckpoint(serializeStandaloneReviewMachineState(awaiting.value));
-    if (derived?.kind === "reviewable") reportLeftOutRecords(handle.runId, derived.leftOutRecords);
-    return { ok: true, action: batch.action };
+    const issued = await issueInitialBatch(handle, prepared.value.authority, registration, packetSet.packets);
+    if (issued.ok) reportLeftOutRecords(handle.runId, leftOutRecords);
+    return issued;
   } catch (error) {
     return failed(error instanceof Error ? error.message : String(error));
   }

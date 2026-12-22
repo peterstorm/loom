@@ -26,7 +26,7 @@ import {
 import { PLAN_DESIGN_LENS_SECTION } from '../../../core/plan-design-review';
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
 import { safeIoCause } from '../../../core/safe-io-cause';
-import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ContextPacket } from '../../../core/context-packets';
+import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from '../../../core/context-packets';
 import { REVIEWER_PROTOCOL_V2 } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
@@ -150,12 +150,23 @@ export function frozenScopeDiff(files: readonly FrozenScopeFile[], start: Standa
   });
 }
 
+/** An engine-issued packet section that tells a reviewer what this review asks. */
+export type ReviewLens = Readonly<{ label: string; text: string }>;
+
+function lensSection({ label, text }: ReviewLens): ByteSection {
+  const section = encodeByteSection(label, text);
+  if (!section.ok) throw new Error(section.error.message);
+  return section.value;
+}
+
 export function standalonePackets(
   runId: string,
   reviewMetadata: StandaloneReviewMetadata,
   scope: readonly string[],
   headRevision: string,
   readCoverage?: StandaloneReadCoverageStart,
+  /** A lens every reviewer of this one review shares, beside the one its kind gives the role. */
+  sharedLens?: ReviewLens,
 ): Readonly<{
   contexts: readonly Readonly<{ attempts: readonly [string, string] }>[];
   packets: readonly ContextPacket[];
@@ -182,8 +193,6 @@ export function standalonePackets(
       if (!section.ok) throw new Error(section.error.message);
       // A kind with a lens (the plan design review, ADR-0070) adds it to the role's packet.
       const lens = profile.lens(role);
-      const lensSection = lens === null ? null : encodeByteSection(PLAN_DESIGN_LENS_SECTION, lens);
-      if (lensSection !== null && !lensSection.ok) throw new Error(lensSection.error.message);
       const packet = buildReviewerContextPacket({
         requestId: requestId.value,
         role,
@@ -192,7 +201,8 @@ export function standalonePackets(
           section.value,
           sourceSection,
           ...(diffSection === null ? [] : [diffSection.value]),
-          ...(lensSection === null ? [] : [lensSection.value]),
+          ...(lens === null ? [] : [lensSection({ label: PLAN_DESIGN_LENS_SECTION, text: lens })]),
+          ...(sharedLens === undefined ? [] : [lensSection(sharedLens)]),
         ]),
         variableContext: Object.freeze([]),
       }, REVIEWER_PROTOCOL_V2);
