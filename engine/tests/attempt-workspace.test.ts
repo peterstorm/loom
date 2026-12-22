@@ -5,8 +5,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { observeAttemptCodeRoot, observeAttemptRepositoryRoot } from "../src/attempt-workspace";
 import { productionExactSettlementPorts } from "../src/handlers/helpers/exact-implementation-settlement";
@@ -66,17 +66,7 @@ describe("an attempt's code root", () => {
 
 describe("the AttemptCodeRoot type", () => {
   it("is minted by no production module but its own", () => {
-    expectBrandMintedOnlyBy("AttemptCodeRoot", "src/attempt-workspace.ts");
-  });
-
-  it("is given to the main tree only here and at Pi's stop, so a new caller is a decision", () => {
-    const repository = resolve(import.meta.dirname, "../..");
-    const callers = ["engine/src", "pi"].flatMap((directory) =>
-      readdirSync(join(repository, directory), { recursive: true, encoding: "utf8" })
-        .filter((path) => path.endsWith(".ts"))
-        .map((path) => join(directory, path))
-        .filter((path) => /\bsharedTreeCodeRoot\(/.test(readFileSync(join(repository, path), "utf8"))));
-    expect(callers.sort()).toEqual(["engine/src/attempt-workspace.ts", "pi/subagent-stop.ts"]);
+    expectBrandMintedOnlyBy("(?:AttemptCodeRoot|AttemptRepositoryRoot)", "src/attempt-workspace.ts");
   });
 
   it("is not a repository root that nobody said is an attempt's", () => {

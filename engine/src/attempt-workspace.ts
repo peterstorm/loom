@@ -3,17 +3,23 @@
  *
  * A TaskGraph lives in one repository; the code an attempt edits, builds and
  * is judged on lives beneath its Attempt Code Root. Today both are the main
- * tree. Everything that judges an attempt's bytes (the stop checks, exact
- * settlement, the engine test run, the mutation and owner checks, the in-flight
- * order feedback, the attesting Bash guard) takes an `AttemptCodeRoot`, so the
- * TaskGraph's own root does not compile there.
+ * tree. The entry points that judge an attempt's bytes (the stop checks, exact
+ * settlement on both harnesses, the engine test run, the mutation and owner
+ * checks, the in-flight order feedback, the attesting Bash guard) take an
+ * `AttemptCodeRoot`, so the TaskGraph's own root does not compile there. The
+ * functions they call still take any root: several also serve callers that
+ * judge the main tree.
  *
- * This module is the only minter. The two observers below are the one place a
+ * This module is the only minter: the two observers below are the one place a
  * State File path becomes an attempt's code root.
  *
  * What stays on the TaskGraph's root: the graph and its lock, spec and plan
  * documents, the attempt's registration (it baselines the tree the attempt
  * starts from) and reconcile (it re-reads the main tree, not an attempt's).
+ * Two more read it only because both roots are still one, and must be decided
+ * when an attempt gets its own tree: the direct-edit guard, and Pi's
+ * comparison of the runtime's files with their bytes at the attempt's start
+ * (`implementationWriteBoundaryFor`).
  */
 
 import { dirname, resolve } from "node:path";
@@ -36,7 +42,7 @@ export type AttemptRootObservation<Root extends ResolvedBaseDirectory = Resolved
   | Readonly<{ ok: false; reason: string }>;
 
 /** The code root of an attempt that works in the main tree, as every attempt does today. */
-export const sharedTreeCodeRoot = <Root extends ResolvedBaseDirectory>(mainTree: Root): AttemptCodeRoot<Root> =>
+const sharedTreeCodeRoot = <Root extends ResolvedBaseDirectory>(mainTree: Root): AttemptCodeRoot<Root> =>
   mainTree as AttemptCodeRoot<Root>;
 
 /**
@@ -51,7 +57,11 @@ export function observeAttemptCodeRoot(stateFilePath: string): AttemptRootObserv
     : { ok: false, reason: boundary.error };
 }
 
-/** The same root for what runs a runner in it: only a Git worktree has one. Never throws. */
+/**
+ * The same tree for what runs a runner in it: only a Git worktree has one. A
+ * State File named through a symlink answers the real tree here, where
+ * `observeAttemptCodeRoot` refuses it. Never throws.
+ */
 export function observeAttemptRepositoryRoot(stateFilePath: string): AttemptRootObservation<CanonicalRepositoryRoot> {
   const resolved = resolveCanonicalGitRepositoryRoot(dirname(resolve(stateFilePath)));
   return resolved.ok

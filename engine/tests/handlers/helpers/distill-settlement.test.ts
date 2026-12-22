@@ -50,9 +50,8 @@ import {
 import { value } from "../../fixtures/parse-result";
 import { protectedGraphFixture, siblingTaskFixture, taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
-import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
 
-const ROOT = fakeResolvedBase("/fixture");
+const ROOT = attemptRootAt("/fixture");
 const SCOPE = ["src/a.ts", "src/b.ts"] as const;
 const OUTSIDE = "docs/notes.md";
 
@@ -172,7 +171,7 @@ function world(attempt: ImplementationAttemptAuthority, options: WorldOptions = 
     [...new Set([...START.keys(), ...files.keys()])].filter((path) => START.get(path) !== files.get(path));
   const ports: ExactImplementationSettlementPorts = {
     repository: {
-      root: attemptRootAt(ROOT),
+      root: ROOT,
       authoritativeStatePath: `${ROOT}/.claude/state/active_task_graph.json`,
       observeTaskLocal: (args) => {
         observations += 1;

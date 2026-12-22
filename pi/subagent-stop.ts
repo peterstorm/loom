@@ -38,7 +38,7 @@ import {
 } from "../engine/src/core/review-output";
 import { isRecord } from "../engine/src/core/plain-record";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
-import { sharedTreeCodeRoot } from "../engine/src/attempt-workspace";
+import { observeAttemptCodeRoot } from "../engine/src/attempt-workspace";
 import { StateManager } from "../engine/src/state-manager";
 import type { Task, TaskGraph } from "../engine/src/types";
 import { fsSessionRegistry, parseSessionId } from "../engine/src/machine";
@@ -995,17 +995,10 @@ async function processPiResult(
     );
   }
   const store = settlementMgr;
-  // One observation owns both Pi adapters. A Git failure throws and the
-  // per-result shell records infrastructure failure; it never substitutes the
-  // runtime checkout or cwd for the TaskGraph's project boundary.
-  // The root is resolved once, here (ADR-0116), so every path settlement
-  // compares with it is spelled the way the root is.
+  // A Git failure throws and the per-result shell records infrastructure
+  // failure; it never substitutes the runtime checkout or cwd for the
+  // TaskGraph's project boundary.
   const projectBoundary = observeTaskGraphProjectBoundary(mgr.getPath());
-  const codeRoot = sharedTreeCodeRoot(resolveBaseDirectory(projectBoundary.root));
-  const repository: RepositoryProbe = {
-    root: () => codeRoot,
-    isRepo: () => projectBoundary.kind === "git-repository",
-  };
   const parentPrompt = event.content
     .filter((c: { type: string }) => c.type === "text")
     .map((c: { type: string; text?: string }) => c.text ?? "")
@@ -1039,8 +1032,6 @@ async function processPiResult(
         completedPhase: route.applier.phase,
         result,
         now: new Date().toISOString(),
-        // Phase artifacts and implementation settlement consume the same
-        // TaskGraph Project Boundary observed above.
         phaseArtifactBaseDir: projectBoundary.root,
       }));
     case "decompose": {
@@ -1060,6 +1051,13 @@ async function processPiResult(
       }));
     }
     case "implementation": {
+      // Resolved once, here (ADR-0116), so every path settlement compares with it is spelled the way the root is.
+      const codeRoot = observeAttemptCodeRoot(mgr.getPath());
+      if (!codeRoot.ok) throw new Error(codeRoot.reason);
+      const repository: RepositoryProbe = {
+        root: () => codeRoot.root,
+        isRepo: () => projectBoundary.kind === "git-repository",
+      };
       // One read of the child's epoch, shared by the report-only stop checks (I7) and settlement (I6).
       const ledger = piImplementationLedger(batch.resultSessionId, batch.grantTokens.get(resultIndex) ?? null, agentType, fsSessionRegistry);
       const stubNote = await reportContractStubs(mgr, reservedItem?.taskId ?? null, batch.notifyOperator);

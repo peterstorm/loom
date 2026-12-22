@@ -659,7 +659,7 @@
     },
     {
       "module": "engine/src/attempt-workspace.ts",
-      "description": "Where an Implementation Attempt's code is (ADR-0167): the one minter of the Attempt Code Root and the two observers that find it from a State File path. Imports config (the project boundary), the no-follow and workspace-digest root types and node builtins.",
+      "description": "Where an Implementation Attempt's code is (ADR-0167): the one minter of the Attempt Code Root and the two observers that find it from a State File path. Imports config (the project boundary), workspace-digest (the Git root resolver and its root type), the no-follow base directory type and node builtins.",
       "allow": [
         "engine/src/config",
         "engine/src/utils/no-follow-fs",
