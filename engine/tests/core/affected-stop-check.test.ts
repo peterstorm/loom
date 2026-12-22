@@ -112,8 +112,8 @@ const CAP = AFFECTED_STOP_CHECK_MAX_BLOCKS;
 const MUTATION_CAP = TASK_MUTATION_STOP_CHECK_MAX_BLOCKS;
 const OWNER_CAP = TASK_OWNER_STOP_CHECK_MAX_BLOCKS;
 const LINT_CAP = LINT_STOP_CHECK_MAX_BLOCKS;
-/** The runner checks at the production cap of 3, and the mutation and owner
- *  checks at their own caps of 2. The acceptance constant lives in the
+/** The runner checks and the lint at the production cap of 3, and the mutation
+ *  and owner checks at their own caps of 2. The acceptance constant lives in the
  *  acceptance shell, which this pure core's tests do not import. */
 const CAPS: StopCheckBlockCaps = { acceptance: CAP, affected: CAP, mutation: MUTATION_CAP, owner: OWNER_CAP, lint: LINT_CAP };
 const count = (blocks: number): StopCheckBlockCount => ({ kind: "count", blocks });

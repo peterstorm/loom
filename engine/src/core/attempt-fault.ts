@@ -80,7 +80,7 @@ export const ATTEMPT_FAULT_TABLE = Object.freeze({
   },
   "lint-observation-unavailable": {
     party: "environment",
-    fix: "the linter could not judge the files the attempt changed; fix the linter configuration or rule its detail names",
+    fix: "the linter could not judge a file the attempt changed; its detail names why: fix the rule or configuration, make the file readable, or, for a rule that timed out, settle again on a less loaded machine",
   },
   "new-test-observation-unavailable": {
     party: "environment",

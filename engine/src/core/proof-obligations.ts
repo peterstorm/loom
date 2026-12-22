@@ -1,5 +1,5 @@
 import { match, P } from "ts-pattern";
-import { parseChangedFileLint, parseLintFindings, type ChangedFileLint, type LintFinding } from "./changed-file-lint";
+import { parseChangedFileLint, parseLintFailure, type ChangedFileLint, type LintFailure } from "./changed-file-lint";
 import { coupledWith } from "./coupled-file-sets";
 import { canonicalStructuralEquals, concatNonEmpty, mapNonEmpty, nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract";
 import { samePlanPath } from "./plan-path-match";
@@ -551,7 +551,7 @@ export const PI_STRUCTURED_EVIDENCE_POLICY: ProofEvaluationPolicy = Object.freez
 export type ProofFailure =
   | Readonly<{ kind: "task-not-completed" }>
   /** The Task completed, and files it changed fail full-tier lint (ADR-0164). */
-  | Readonly<{ kind: "changed-files-fail-lint"; findings: NonEmpty<LintFinding> }>
+  | (Readonly<{ kind: "changed-files-fail-lint" }> & LintFailure)
   | Readonly<{ kind: "test-result-missing" }>
   | Readonly<{ kind: "regression-tests-failed"; provenance: "ledger" }>
   | Readonly<{ kind: "untrusted-regression-tests-failed"; label: string }>
@@ -1285,6 +1285,24 @@ function assertNever(value: never): never {
   throw new Error(`unreachable proof variant: ${JSON.stringify(value)}`);
 }
 
+/** Every failure the `task-completed` arm mints, and whether it is of an attempt that completed. */
+const TASK_COMPLETED_FAILURES: Readonly<Record<"task-not-completed" | "changed-files-fail-lint", boolean>> = Object.freeze({
+  "task-not-completed": false,
+  "changed-files-fail-lint": true,
+});
+
+const isTaskCompletedFailure = (kind: ProofFailure["kind"]): kind is keyof typeof TASK_COMPLETED_FAILURES =>
+  Object.hasOwn(TASK_COMPLETED_FAILURES, kind);
+
+/** Whether a Proof's results show that its attempt completed: `evaluateTaskCompleted` read back, whatever it then refused. */
+export const showsCompletion = (results: readonly ProofObligationResult[]): boolean =>
+  results.some((result) => {
+    if (result.obligation.kind !== "task-completed" || result.state === "pending") return false;
+    if (result.state === "satisfied") return true;
+    const { kind } = result.failure;
+    return isTaskCompletedFailure(kind) && TASK_COMPLETED_FAILURES[kind];
+  });
+
 /** The `task-completed` arm: the attempt completed, and left no lint finding in a file it changed (ADR-0164). */
 const evaluateTaskCompleted = (
   obligation: Extract<ProofObligation, { kind: "task-completed" }>,
@@ -1297,7 +1315,7 @@ const evaluateTaskCompleted = (
     ? Object.freeze({
         state: "failed",
         obligation,
-        failure: Object.freeze({ kind: "changed-files-fail-lint", findings: changedFileLint.findings }),
+        failure: Object.freeze({ kind: "changed-files-fail-lint", findings: changedFileLint.findings, skew: changedFileLint.skew }),
       })
     : Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "task-completed" }) });
 };
@@ -2169,9 +2187,9 @@ export function parseProofFailure(raw: unknown, path = "failure"): ProofParseRes
         ok(Object.freeze({ kind })));
     }
     case "changed-files-fail-lint":
-      return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "findings"], () => {
-        const findings = parseLintFindings(raw.findings, `${path}.findings`);
-        return findings.ok ? ok(Object.freeze({ kind: "changed-files-fail-lint", findings: findings.value })) : fail(findings.errors);
+      return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "findings", "skew"], () => {
+        const failed = parseLintFailure(raw, path);
+        return failed.ok ? ok(Object.freeze({ kind: "changed-files-fail-lint", ...failed.value })) : fail(failed.errors);
       });
     case "regression-tests-failed":
       return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "provenance"], () =>
@@ -2413,7 +2431,7 @@ function testFilesPassGapWithin(gap: TestFilesPassGap, testFiles: readonly strin
 function failureMatchesObligation(result: Extract<EvaluatedProofResult, { state: "failed" }>): boolean {
   switch (result.obligation.kind) {
     case "task-completed":
-      return result.failure.kind === "task-not-completed" || result.failure.kind === "changed-files-fail-lint";
+      return isTaskCompletedFailure(result.failure.kind);
     case "regression-test-pass":
       return REGRESSION_FAILURE_KINDS.includes(result.failure.kind);
     case "new-tests":

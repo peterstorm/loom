@@ -12,7 +12,6 @@ import {
   parseProofEvidence,
   parseTaskProof,
   type FreezeHeldArtifact,
-  type ObservedProofEvidence,
   type ProofObligationInput,
 } from "../../src/core/proof-obligations";
 import { CONFORMANCE_NOT_OWED } from "../../src/core/skeleton/conformance-verdict";

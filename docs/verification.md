@@ -301,12 +301,12 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
 
 ### Lint of the changed files
 
-A Task cannot settle on a file that fails lint ([ADR-0164](adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)). The engine runs the Wave Gate's full-tier lint over the files the Task changed, in every attempt, less each one its baselines prove restored. It needs no manifest setting.
+A Task cannot settle on a file that fails lint ([ADR-0164](adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)). The engine runs the Wave Gate's full-tier lint over the declared files the Task changed, in every attempt, less each one its baselines prove restored. A write below a declared directory lints the whole directory, as it does at the gate. It needs no manifest setting.
 
-- **At the stop.** On Claude Code a finding blocks, at most 3 times per agent. The block appears under `## Lint of the changed files` and lists each finding as `<path>:<line> [<rule>] <text> — <fix>`. On Pi it is report-only.
+- **At the stop.** On Claude Code a finding blocks, at most 3 times per agent. The block appears under `## Lint of the changed files` and lists each finding as `<path>:<line> [<rule>] <text> — <fix>`. The stop knows only the writes the attempt's ledger recorded; the settlement reads the bytes. On Pi it is report-only.
 - **At settlement.** The Task's `task-completed` obligation fails with `changed-files-fail-lint`, and the attempt is spent. Attempt 2 receives the findings in its retry context. This holds after the 3 blocks, and on Pi.
-- **When it cannot judge.** A rules directory that cannot be read, or a file no rule could judge, is a note at the stop. The settlement records the environment fault `lint-observation-unavailable`, which spends no attempt.
-- **Old debt.** A finding in a changed file holds the Task even when the line is older than it, as at the gate. Record debt you accept in the project's lint baselines.
+- **When it cannot judge.** A rules directory that cannot be read, a file no rule could judge, or changed files that cannot be observed are a note at the stop. The settlement records the environment fault `lint-observation-unavailable`, which spends no attempt.
+- **Old debt.** A finding in a changed file holds the Task even when the line is older than it, as at the gate. Some rules have a baseline for accepted debt ([adoption](../lint-rules/README.md)); a finding of any other rule must be fixed, or the rule or path configured off.
 
 ### Stop-check notes reach the orchestrator
 

@@ -31,7 +31,7 @@ import {
   type StopCheckName,
   type StopChecksOutcome,
 } from "../../src/core/affected-stop-check-types";
-import { changedFileLintOf, parseLintFindings } from "../../src/core/changed-file-lint";
+import { changedFileLintOf, lintFindingOf } from "../../src/core/changed-file-lint";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../src/core/changed-files";
 import { freezeVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
 import {
@@ -329,12 +329,8 @@ describe("runStopChecks: the affected check blocks on failing affected tests", (
 });
 
 describe("runStopChecks: the lint arm (ADR-0164)", () => {
-  const FINDING = "src/ledger.ts:3 [no-nested-ternary] a ? b : c ? d : e — use match";
-  const failingLint: StopChecksInput["lint"] = () => {
-    const parsed = parseLintFindings([FINDING], "fixture");
-    if (!parsed.ok) throw new Error("the fixture finding is one line");
-    return { ok: true, value: changedFileLintOf(parsed.value) };
-  };
+  const FINDING = lintFindingOf({ path: "src/ledger.ts", line: 3, rule: "no-nested-ternary", text: "a ? b : c ? d : e", fixHint: "use match" });
+  const failingLint: StopChecksInput["lint"] = () => ({ ok: true, value: changedFileLintOf([FINDING], null) });
   const stopWith = (root: string, lint: StopChecksInput["lint"], ...files: string[]): StopChecksInput =>
     ({ ...input(manifest({}), "T3", observed(changed(root, ...files))), lint });
 
@@ -377,10 +373,22 @@ describe("runStopChecks: the lint arm (ADR-0164)", () => {
     }
   });
 
-  it("does not lint a stop whose changed files cannot be observed", async () => {
+  it("still holds the stop on a finding when a runner crashes under the lock, and names the crash", async () => {
+    const root = repositoryRoot();
+    const fake = fakePorts(root, { affected: { kind: "throws" } });
+    const stop = { ...input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), lint: failingLint };
+    const outcome = await runStopChecks(stop, fake.ports);
+    expect(outcome.kind).toBe("block");
+    expect(textOf(outcome)).toContain(FINDING);
+    expect(textOf(outcome)).toContain("stop checks for T3 crashed and did not decide: runner port defect");
+    expect(fake.locks).toMatchObject({ acquired: 1, released: 1, held: 0 });
+  });
+
+  it("says that it did not lint a stop whose changed files cannot be observed", async () => {
     const root = repositoryRoot();
     const never: StopChecksInput["lint"] = () => { throw new Error("must not run"); };
-    expect(await runStopChecks({ ...stopWith(root, never), changedFiles: () => ({ kind: "unavailable", reason: "no ledger" }) }, fakePorts(root).ports)).toEqual({ kind: "skip" });
+    expect(await runStopChecks({ ...stopWith(root, never), changedFiles: () => ({ kind: "unavailable", reason: "no ledger" }) }, fakePorts(root).ports))
+      .toEqual({ kind: "note", message: "lint stop check for T3 did not decide (no ledger); the stop proceeds and the settlement judges" });
   });
 });
 

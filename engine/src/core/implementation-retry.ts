@@ -350,9 +350,10 @@ function lintFindingLines(failureKinds: readonly string[]): readonly string[] {
     .flatMap((kind) => {
       const parsed = parseChangedFileLintFailureKind(kind);
       if (!parsed.ok) return [`  - unreadable receipt entry: ${JSON.stringify(kind)}`];
-      const { shown, omitted } = parsed.value;
+      const { shown, omitted, skew } = parsed.value;
       return [
-        ...shown.map((finding) => `  - ${oneLine(finding)}`),
+        ...(skew === null ? [] : [`  ⚠ ${skew}`]),
+        ...shown.map((finding) => `  - ${finding}`),
         ...(omitted === 0 ? [] : [`  - and ${omitted} more finding${omitted === 1 ? "" : "s"} not shown`]),
       ];
     });

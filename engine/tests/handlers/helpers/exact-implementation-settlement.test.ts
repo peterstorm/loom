@@ -25,7 +25,7 @@ import type { TaskGraph, TaskTestResult } from "../../../src/types";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
-import { changedFileLintOf, parseLintFindings } from "../../../src/core/changed-file-lint";
+import { changedFileLintOf, lintFindingOf } from "../../../src/core/changed-file-lint";
 import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
 import { environmentFault } from "../../../src/core/attempt-fault";
 
@@ -203,7 +203,6 @@ describe("shared exact implementation settlement shell", () => {
     const observed: ExactNewTestCollectionArgs[] = [];
     const recordingPorts: ExactImplementationSettlementPorts = {
       ...ports(),
-      lint: () => ({ ok: true, value: { kind: "clean" } }),
       newTests: {
         collect: (args) => {
           observed.push(args);
@@ -231,12 +230,10 @@ describe("shared exact implementation settlement shell", () => {
   });
 
   it.each(TRANSPORTS)("refuses a completed %s attempt whose changed files fail lint, and hands attempt 2 the findings (ADR-0164)", (transport) => {
-    const finding = "src/order.ts:9 [no-nested-ternary] : b — use match";
-    const findings = parseLintFindings([finding], "fixture");
-    if (!findings.ok) throw new Error(findings.errors.join("; "));
+    const finding = lintFindingOf({ path: "src/order.ts", line: 9, rule: "no-nested-ternary", text: ": b", fixHint: "use match" });
     const attempt = authority(`lint-failing-${transport}`);
     const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), {
-      ...ports(), lint: () => ({ ok: true, value: changedFileLintOf(findings.value) }),
+      ...ports(), lint: () => ({ ok: true, value: changedFileLintOf([finding], null) }),
     });
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "retry-required" } });
     if (settled.application.kind !== "applied") return;
@@ -244,6 +241,36 @@ describe("shared exact implementation settlement shell", () => {
     if (task === undefined) throw new Error("the settled graph keeps its Task");
     expect(task.proof).toMatchObject({ state: "failed", failures: [{ kind: "changed-files-fail-lint", findings: [finding] }] });
     expect(deriveImplementationRetryDisposition({ ...task, implementation_retry_protocol: 2, implementation_retry_history_start: 0 }, undefined)).toMatchObject({ kind: "retry", promptAppendix: expect.stringContaining(finding) });
+  });
+
+  it.each(TRANSPORTS)("lints what every %s attempt of the Task changed, not only the last one (ADR-0164)", (transport) => {
+    const attempt = authority(`lint-scope-${transport}`);
+    const at = (first: string, second: string) => [
+      { artifact: "src/first.ts", snapshot: { kind: "sha256" as const, digest: first.repeat(64) } },
+      { artifact: "src/second.ts", snapshot: { kind: "sha256" as const, digest: second.repeat(64) } },
+    ];
+    const asked: (readonly string[])[] = [];
+    const initial = ports();
+    settleExactImplementation(graph(attempt), facts(transport, attempt), {
+      ...initial,
+      repository: {
+        ...initial.repository,
+        // The first attempt changed src/first.ts; this one starts from its bytes and changes src/second.ts.
+        observeTaskLocal: () => buildTaskLocalByteObservation({
+          attemptBaseline: at("b", "a"),
+          currentAttemptScope: at("b", "b"),
+          proofBaseline: at("a", "a"),
+          currentProofScope: at("b", "b"),
+          parserModifiedPaths: ["src/second.ts"],
+          priorAttributedPaths: ["src/first.ts"],
+          repositoryChangedPaths: [],
+          siblingOwnedPaths: [],
+          engineSkeletons: NO_ENGINE_SKELETONS,
+        }),
+      },
+      lint: (_root, _task, paths) => { asked.push(paths); return { ok: true, value: { kind: "clean" } }; },
+    });
+    expect(asked).toEqual([["src/first.ts", "src/second.ts"]]);
   });
 
   it.each(TRANSPORTS)("spends no %s attempt when the changed files cannot be linted (ADR-0164)", (transport) => {
@@ -355,7 +382,6 @@ describe("shared exact implementation settlement shell", () => {
     const attempt = authority(`new-test-unavailable-${transport}`);
     const failingPorts: ExactImplementationSettlementPorts = {
       ...ports(),
-      lint: () => ({ ok: true, value: { kind: "clean" } }),
       newTests: { collect: () => ({
         ok: false,
         error: { kind: "git-observation-failed", operation: "diff-worktree", message: "index unreadable" },
@@ -371,7 +397,6 @@ describe("shared exact implementation settlement shell", () => {
     const attempt = authority(`new-test-defect-${transport}`);
     const defectPorts: ExactImplementationSettlementPorts = {
       ...ports(),
-      lint: () => ({ ok: true, value: { kind: "clean" } }),
       newTests: { collect: () => { throw new TypeError("collector invariant broke"); } },
     };
     const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), defectPorts);

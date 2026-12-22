@@ -5,9 +5,7 @@
  *   `classifyReportTestcase`, so the stop excuses and refuses exactly what
  *   the gate would.
  * - `stopCheckBlockDecision` is the whole block-counter transition rule for
- *   every stop check (the two runner checks, the Task mutation check and
- *   the Task owner check),
- *   applying `blockAdmission`, the per-check cap gate.
+ *   every check in `STOP_CHECK_NAMES`, applying `blockAdmission`, the per-check cap gate.
  * - `renderAffectedBlock` and `renderStopChecksBlock` build the one combined
  *   message a blocked agent reads.
  *

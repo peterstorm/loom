@@ -557,6 +557,16 @@ describe("Proof reconcile and a Distill Task", () => {
     expect(before.proof?.state).toBe("pending");
   });
 
+  it("does not lint a Distill Task it leaves as it is, so an unusable rule file cannot abort the reconcile", async () => {
+    const repo = repository([{ ...distillTask(), files_modified: ["src/a.ts"] }]);
+    write(repo.root, ".claude/linter/rules/config.json", "{ not json");
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const result = await reconcileImplementationProof("", ["--wave", "1"]);
+
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("still has 1 task(s) with unsatisfied implementation proof") });
+  });
+
   it("does not flip the Proof of a Distill Task settled on the restored basis, even after its scope moved on", async () => {
     const repo = repository();
     const authority = await register(repo);

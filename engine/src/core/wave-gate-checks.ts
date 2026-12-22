@@ -28,6 +28,7 @@ import {
   taskVerificationPolicy,
 } from "./verification-policy";
 import type { ProofFailure } from "./proof-obligations";
+import { describeLintFailure } from "./changed-file-lint";
 import { describeGreenBaselineGap } from "./green-baseline";
 import { describeTestFilesPassGap } from "./test-files-pass";
 import { renderProjectVerificationCoverage } from "./verification-manifest";
@@ -53,7 +54,7 @@ function proofFailureMessage(failure: ProofFailure): string {
       ({ kind, label }) => `${kind}:${label}`)
     .with({ kind: P.union("implementation-files-changed", "implementation-changes-beyond-comments") },
       ({ kind, artifacts }) => `${kind}:${artifacts.join(",")}`)
-    .with({ kind: "changed-files-fail-lint" }, ({ kind, findings }) => `${kind}:${findings.length} finding(s), first ${findings[0]}`)
+    .with({ kind: "changed-files-fail-lint" }, (failed) => `${failed.kind}:${describeLintFailure(failed)}`)
     .with({ kind: "test-files-pass-unproven" }, ({ kind, gap }) => `${kind}:${describeTestFilesPassGap(gap)}`)
     .with({ kind: "green-baseline-unproven" }, ({ kind, gap }) => `${kind}:${describeGreenBaselineGap(gap)}`)
     .with({

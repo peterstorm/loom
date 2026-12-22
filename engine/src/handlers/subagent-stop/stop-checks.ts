@@ -342,14 +342,16 @@ const lintNote = (taskId: string, why: string): CheckResult =>
   Object.freeze({ kind: "note", note: `lint stop check for ${taskId} did not decide (${why}); the stop proceeds and the settlement judges` });
 
 /**
- * The lint arm's result (ADR-0164) over what the settlement will lint: this
- * attempt's changed files with those the Task's earlier attempts recorded.
- * Without a root or an observation it is idle: the settlement meets the same
- * fault and refuses by its type.
+ * The lint arm's result (ADR-0164): this attempt's writes, with what the
+ * Task's earlier attempts recorded, given to the settlement's own lint and
+ * scope rule. The settlement reads the bytes instead of the ledger, so it
+ * also judges a change the ledger does not record.
  */
 function lintResult(input: StopChecksInput, graph: TaskGraph, resolvedRoot: ResolvedRoot, observation: AffectedObservation): CheckResult {
   const task = graph.tasks.find(({ id }) => id === input.taskId);
-  if (task === undefined || !resolvedRoot.ok || observation.kind !== "observed") return IDLE;
+  if (task === undefined) return IDLE;
+  if (!resolvedRoot.ok) return lintNote(input.taskId, resolvedRoot.reason);
+  if (observation.kind !== "observed") return lintNote(input.taskId, observation.reason);
   const changed = observation.changed.kind === "some" ? observation.changed.files : [];
   const paths = [...new Set<string>([...changed, ...(task.files_modified ?? [])])];
   if (paths.length === 0) return IDLE;
@@ -359,7 +361,7 @@ function lintResult(input: StopChecksInput, graph: TaskGraph, resolvedRoot: Reso
     const { value } = linted;
     return value.kind === "clean"
       ? Object.freeze({ kind: "passed", note: null })
-      : Object.freeze({ kind: "failing", part: (remaining: number) => renderChangedFileLintBlock(value.findings, remaining) });
+      : Object.freeze({ kind: "failing", part: (remaining: number) => renderChangedFileLintBlock(value, remaining) });
   } catch (cause) {
     return lintNote(input.taskId, describeCause(cause));
   }
@@ -571,9 +573,10 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
   const lockNotes = releaseFault === null ? [] : [`stop checks for ${taskId}: ${releaseFault}`];
   const crashed = (cause: unknown): StopChecksOutcome =>
     Object.freeze({ kind: "note", message: [crashNote(taskId, cause), ...lockNotes].join("\n") });
-  if (!ran.ok) return crashed(ran.cause);
   try {
-    return settle(input, { ...ran.results, ...unlocked }, issued, ports, lockNotes);
+    if (ran.ok) return settle(input, { ...ran.results, ...unlocked }, issued, ports, lockNotes);
+    // The checks that need no lock already decided; a runner's crash does not discard them.
+    return settle(input, { acceptance: IDLE, affected: IDLE, ...unlocked }, issued, ports, [crashNote(taskId, ran.cause), ...lockNotes]);
   } catch (cause) {
     return crashed(cause);
   }

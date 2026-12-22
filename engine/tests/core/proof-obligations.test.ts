@@ -732,7 +732,7 @@ describe("declared-artifact contract conformance (AD-5, FR-021)", () => {
   it("refuses an observation that has not decided the lint of the changed files (ADR-0164)", () => {
     expect(parseObservedProofEvidence({ taskCompleted: true, filesModified: [ARTIFACT], contractTask: NO_CONTRACT_TASK_OBSERVATION })).toEqual({
       ok: false,
-      errors: ["changedFileLint must be decided: clean, or failing with its findings"],
+      errors: ["changedFileLint must be decided: clean, or failing with its findings and skew"],
     });
   });
 

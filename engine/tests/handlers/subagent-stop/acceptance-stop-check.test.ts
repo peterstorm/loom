@@ -288,7 +288,8 @@ describe("runStopChecks: the acceptance arm", () => {
     const outcome = await runStopChecks(input("T2", { verification_manifest: elsewhere.value }), fake.value);
     expect(outcome).toEqual({
       kind: "note",
-      message: `acceptance stop check for T2 did not decide (the runner command is invalid for these files: acceptanceRunner.cwd engine does not contain ${SURFACE.acceptance}); the stop proceeds and the Wave Gate judges`,
+      message: `acceptance stop check for T2 did not decide (the runner command is invalid for these files: acceptanceRunner.cwd engine does not contain ${SURFACE.acceptance}); the stop proceeds and the Wave Gate judges\n`
+        + "lint stop check for T2 did not decide (the protected TaskGraph's repository root is unavailable); the stop proceeds and the settlement judges",
     });
   });
 

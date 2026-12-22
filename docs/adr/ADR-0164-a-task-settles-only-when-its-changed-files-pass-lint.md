@@ -23,16 +23,20 @@ in under a second.
   retry context, and a second failure escalates.
 - **The stop holds first.** A fifth stop check, `lint`, runs the same lint before settlement and keeps the same agent
   working, at most 3 times. On Pi it reports only, because the agent has already ended.
-- **One scope rule.** Both use the Wave Gate's own path selection (`waveLintPaths`) and linter: what the Task changed over
-  all its attempts, less each file its baselines prove restored. A Task is never refused for a file the gate would not
-  read. A parallel Task's file is never in the scope.
+- **One scope rule.** The stop, the settlement and reconcile call one observation. It maps the Task's writes to the
+  artifacts it declared, over all its attempts, then uses the Wave Gate's own path selection (`waveLintPaths`) and linter,
+  which leave out each file its baselines prove restored. A write below a declared directory lints the whole directory. A
+  Task is never refused for a file the gate would not read, and a parallel Task's file is never in the scope. The stop
+  takes its writes from the attempt's ledger and the settlement from the bytes, so only the settlement sees a change the
+  ledger did not record.
 - **No answer is not a pass.** A lint that cannot judge a file, or cannot run, settles as the environment fault
   `lint-observation-unavailable`, which spends no attempt and escalates at ADR-0130's cap. At the stop it is a note.
 
 ## Consequences
 - The Wave Gate keeps its lint. It now finds something only when files interact across Tasks, or when a file changed after
   its Task settled.
-- A finding in a line the Task did not write still holds it, when the file is one it changed: that is the gate's rule. The
-  baselines of `lint-project` remain the way to accept old debt.
+- A finding in a line the Task did not write still holds it, when the file is one it changed: that is the gate's rule. Six
+  rules have a baseline (`lint-project --write-baseline`) for accepted debt; a finding of any other rule must be fixed, or
+  the rule or path configured off.
 - Tests are linted as they are at the gate, so a test fixture that breaks a rule holds its Task.
 - Typechecking the changed files is the other half of loom#321 and is not decided here.

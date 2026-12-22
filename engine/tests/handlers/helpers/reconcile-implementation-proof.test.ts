@@ -18,15 +18,17 @@ const head = (hex: string): HeadSha => {
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   return parsed.value;
 };
+import { changedFileLintOf, lintFindingOf, type ChangedFileLint } from "../../../src/core/changed-file-lint";
 import {
   parseRecoveredBaselineSha,
   parseRecoveryPacketBindings,
   reconcileTaskFromStoredEvidence,
+  reconciledTaskLine,
   reconciliationFailureMessage,
 } from "../../../src/handlers/helpers/reconcile-implementation-proof";
 import type { Task } from "../../../src/types";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence } from "../../../src/types";
-import { taskFixture, observedEvidence } from "../../fixtures/task-lifecycle";
+import { observedEvidence, satisfiedProof, taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { MANIFEST_ABSENT_REFUSAL } from "../../../src/core/manifested-task-graph";
 
@@ -53,6 +55,14 @@ const testResult = {
   passed: true,
   label: "pi-structured: bun: 25 pass", provenance: "pi-structured" as const,
 };
+
+/** T5 settled: its Proof satisfied, its status completed. */
+const completedTask = (): Task => taskFixture({
+  id: "T5", description: "implementation", agent: "code-implementer-agent", wave: 2, status: "completed", depends_on: [],
+  file_list: ["src/a.ts"], files_modified: ["src/a.ts"], new_tests_required: true,
+  new_test_observation: parseNewTestEvidence(true, "1 new test method, 2 assertions"),
+  test_result: testResult, test_evidence: "bun: 25 pass", proof: satisfiedProof(["src/a.ts"]),
+});
 
 function failedTask(taskCompleted = true): Task {
   const proof = evaluateTaskProof(
@@ -362,6 +372,34 @@ describe("historical baseline recovery CLI", () => {
   });
 });
 
+describe("a lint that cannot judge (ADR-0164)", () => {
+  /** Reconcile T5, with `task` overriding its fields, in a repository whose lint rules cannot be read. */
+  function reconcileUnlintable(task: Record<string, unknown>) {
+    const { root, historical, statePath } = poisonedRecoveryRepository("loom-proof-unlintable-", "src/a.ts", "src/a.ts");
+    mkdirSync(join(root, ".claude/linter/rules"), { recursive: true });
+    writeFileSync(join(root, ".claude/linter/rules/config.json"), "{ not json");
+    const before = JSON.stringify(wave2RecoveryGraph({ start_sha: historical, files_modified: ["src/a.ts"], ...task }), null, 2);
+    writeFileSync(statePath, before);
+    const run = spawnSync("bun", [CLI, "helper", "reconcile-implementation-proof", "--wave", "2"], {
+      cwd: root, encoding: "utf-8", env: { ...process.env, LOOM_STATE_PATH: statePath },
+    });
+    return { run, before, after: readFileSync(statePath, "utf-8") };
+  }
+
+  it("aborts the reconcile by the Task's name and leaves the State File byte-identical", () => {
+    const { run, before, after } = reconcileUnlintable({});
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("cannot lint the files T5 changed");
+    expect(after).toBe(before);
+  });
+
+  it("does not stop a reconcile of a completed Task, whose files it never lints", () => {
+    const { run } = reconcileUnlintable({ ...completedTask() });
+    expect(run.stderr).not.toContain("cannot lint");
+    expect(run.status, run.stderr).toBe(0);
+  });
+});
+
 describe("directory artifact packet recovery", () => {
   it("recovers a declared directory from the packet leaves below it", () => {
     const { root, historical, poisonedStart, packet, packetRelative, statePath } =
@@ -565,6 +603,27 @@ describe("reconcileTaskFromStoredEvidence", () => {
     expect(unheld.proof?.state === "failed" ? unheld.proof.failures : []).toEqual([
       { kind: "declared-artifact-not-changed", artifact: "src/a.ts" },
     ]);
+  });
+
+  it("ADR-0164: a Task lint refused stays refused while a finding is left, and completes once its files are clean", () => {
+    const finding = lintFindingOf({ path: "src/a.ts", line: 3, rule: "no-nested-ternary", text: "x", fixHint: "use match" });
+    const failing = changedFileLintOf([finding], null);
+    const withLint = (task: Task, lint: ChangedFileLint): Task => reconcileTaskFromStoredEvidence(
+      task, ["src/a.ts"], parseNewTestEvidence(true, "1 new test method, 2 assertions"),
+      preI6DefaultVerificationManifest(), NO_CONTRACT_TASK_OBSERVATION, lint,
+    );
+    const refused = withLint(failedTask(), failing);
+    expect(refused).toMatchObject({ status: "pending", proof: { state: "failed", failures: [{ kind: "changed-files-fail-lint", findings: [finding] }] } });
+    expect(reconciledTaskLine(refused)).toContain(`changed-files-fail-lint:1 finding(s), first ${finding}`);
+    expect(withLint(refused, failing).proof).toEqual(refused.proof);
+    expect(withLint(refused, { kind: "clean" }).proof.state).toBe("satisfied");
+  });
+
+  it("ADR-0164: leaves a completed Task exactly as it is, whatever its lint would say", () => {
+    const completed = completedTask();
+    const failing = changedFileLintOf([lintFindingOf({ path: "src/a.ts", line: 3, rule: "r", text: "x", fixHint: "f" })], null);
+    expect(reconcileTaskFromStoredEvidence(completed, [], parseNewTestEvidence(true, "1 new test method, 2 assertions"),
+      preI6DefaultVerificationManifest(), NO_CONTRACT_TASK_OBSERVATION, failing)).toBe(completed);
   });
 
   it("never invents completion when the prior proof did not observe it", () => {

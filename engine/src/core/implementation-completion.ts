@@ -999,7 +999,7 @@ export function proofFailureKind(failure: ProofFailure): string {
     .with({ kind: "green-baseline-unproven" }, ({ gap }) => greenBaselineFailureKind(gap))
     .with({ kind: "declared-artifact-contract-violated" }, (violated) =>
       contractViolatedFailureKind(violated, MAX_REASON_LENGTH))
-    .with({ kind: "changed-files-fail-lint" }, ({ findings }) => changedFileLintFailureKind(findings, MAX_REASON_LENGTH))
+    .with({ kind: "changed-files-fail-lint" }, (failed) => changedFileLintFailureKind(failed, MAX_REASON_LENGTH))
     // Every other failure names only its kind. Listing each one makes a new
     // ProofFailure a compile error here instead of a silent `proof:` label.
     .with(
