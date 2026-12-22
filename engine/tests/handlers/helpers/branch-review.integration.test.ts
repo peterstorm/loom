@@ -127,6 +127,16 @@ async function ask(root: string) {
   return { kind: result.kind, text: "message" in result ? String(result.message) : written.join("") };
 }
 
+/** Start a disposition from `cwd`: every advisory of `source` deferred. */
+async function disposeFrom(cwd: string, location: readonly string[], source: StandalonePublicationReference, round: unknown) {
+  const { inventory } = value(await readStandaloneDispositionSource(source));
+  const entries = inventory.filter((row) => ("draft" in row.finding ? row.finding.draft.severity : row.finding.severity) === "advisory")
+    .map((row) => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Polish.", instruction: null }));
+  return orchestrate(cwd, ["start", "standalone-disposition", ...location], {
+    source, previous: null, record: { schemaVersion: 2, source, provenance: "DECLARED", revision: { kind: "initial" }, round, entries },
+  });
+}
+
 const LOST_ROW: Scripted = { severity: "critical", file: "src/pay.ts", line: 1, claim: "pay loses a row" };
 
 describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000 }, () => {
@@ -432,14 +442,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
   it("refuses to call a second Fix Round the first, and names the one before it", async () => {
     const root = branch();
     const first = await review(root, "round-1", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name the constant" }]);
-    const dispose = async (run: string, source: StandalonePublicationReference, round: unknown) => {
-      const { inventory } = value(await readStandaloneDispositionSource(source));
-      const entries = inventory.filter((row) => ("draft" in row.finding ? row.finding.draft.severity : row.finding.severity) === "advisory")
-        .map((row) => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Polish.", instruction: null }));
-      return orchestrate(root, ["start", "standalone-disposition", ...at(root, run)], {
-        source, previous: null, record: { schemaVersion: 2, source, provenance: "DECLARED", revision: { kind: "initial" }, round, entries },
-      });
-    };
+    const dispose = (run: string, source: StandalonePublicationReference, round: unknown) => disposeFrom(root, at(root, run), source, round);
     const policy = await dispose("policy-1", first.publication, { kind: "first" });
     expect(policy.action?.kind, JSON.stringify(policy)).toBe("done");
     const { publication } = (policy.action as unknown as { outcome: { publication: unknown } }).outcome;
@@ -467,6 +470,27 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     expect((await dispose("policy-3", third.publication, { kind: "first" })).action?.kind).toBe("done");
   });
 
+  it("records and looks for Fix Rounds in the repository --repo names, wherever the command runs", async () => {
+    const root = branch();
+    const elsewhere = branch();
+    const ledger = process.env.LOOM_BRANCH_REVIEW_DIR ?? "";
+    const from = (run: string): readonly string[] => [...at(root, run), "--repo", root];
+    const first = await review(root, "round-1", FULL);
+    expect((await disposeFrom(elsewhere, from("policy-1"), first.publication, { kind: "first" })).action?.kind).toBe("done");
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    const second = await review(root, "fix-1", fixReview(first.publication));
+    const refused = { kind: "error", message: expect.stringContaining("policy-1 already closed one") };
+    expect((await disposeFrom(root, at(root, "policy-2"), second.publication, { kind: "first" })).result).toMatchObject(refused);
+    expect((await disposeFrom(elsewhere, from("policy-2"), second.publication, { kind: "first" })).result).toMatchObject(refused);
+
+    // A record that was lost is kept again by the resume that names the repository.
+    rmSync(ledger, { recursive: true });
+    await orchestrate(elsewhere, ["resume", ...from("policy-1")]);
+    expect((await disposeFrom(root, at(root, "policy-2"), second.publication, { kind: "first" })).result).toMatchObject(refused);
+    expect((await orchestrate(elsewhere, ["resume", ...at(root, "policy-1"), "--repo"])).result).toMatchObject({ kind: "error", message: expect.stringContaining("--repo requires") });
+  });
+
   it("asks for a full review once the review a Fix Review would name is gone", async () => {
     const root = branch();
     await review(root, "round-1", FULL, [LOST_ROW]);
@@ -482,6 +506,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     writeFileSync(ledger, "a file where the ledger's directory belongs");
     const first = await review(root, "round-1", FULL);
     expect(first.said).toContain("branch-review-not-recorded");
+    expect(first.said).toContain(`resume this Run with --repo ${root}`);
     rmSync(ledger);
     expect((await orchestrate(root, ["resume", ...at(root, "round-1")])).said).not.toContain("branch-review-not-recorded");
     expect(await ask(root)).toMatchObject({ kind: "passthrough" });
