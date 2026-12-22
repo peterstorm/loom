@@ -49,6 +49,7 @@ import { NATIVE_LEGACY_SCOPE_FILES, startNativeLegacyReview } from "./fixtures/s
 import { committedRepository } from "./fixtures/git-repository";
 import { specCheckFooter } from "./fixtures/spec-check-footer";
 import { piGrantRosterLine } from "./fixtures/graph-agents";
+import { frozenDiffReaderPages, piReadMessages } from "./fixtures/read-coverage";
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
 
@@ -2233,6 +2234,14 @@ describe("Pi extension review tool_result integration", () => {
     const runsRoot = join(projectCwd, ".claude", "reviews", "review-and-fix-runs");
     const runDir = join(runsRoot, "run.cli-session-binding");
     const reviewedBytes = "export type Reviewed = true;\n";
+    // The review names a committed file nobody changed, so its reviewer has to read it whole.
+    const readFirst = (run: string, authority: AgentRequestAuthority) => {
+      const opened = openRunDirectory(runsRoot, run);
+      if (!opened.ok) throw new Error(opened.error.message);
+      const pages = frozenDiffReaderPages(opened.value, authority);
+      expect(pages).toHaveLength(1);
+      return piReadMessages(pages);
+    };
     mkdirSync(join(projectCwd, "src"), { recursive: true });
     writeFileSync(join(projectCwd, "src/types.ts"), reviewedBytes);
     execFileSync("git", ["init"], { cwd: projectCwd, stdio: "ignore" });
@@ -2292,7 +2301,7 @@ describe("Pi extension review tool_result integration", () => {
         agent: request.authority.role,
         task: input.task,
         exitCode: 0,
-        messages: [{ role: "assistant", content: [{ type: "text", text: expected }] }],
+        messages: [...readFirst(runDir, request.authority), { role: "assistant", content: [{ type: "text", text: expected }] }],
       }] },
     }, { cwd: projectCwd, sessionManager: { getSessionId: () => session } });
 
@@ -2423,7 +2432,7 @@ describe("Pi extension review tool_result integration", () => {
         agent: secondRequest.authority.role,
         task: secondInput.task,
         exitCode: 0,
-        messages: [{ role: "assistant", content: [{ type: "text", text: expected }] }],
+        messages: [...readFirst(secondRunDir, secondRequest.authority), { role: "assistant", content: [{ type: "text", text: expected }] }],
       }] },
     }, { cwd: projectCwd, sessionManager: { getSessionId: () => session } });
     expect(secondResponses.every((response) => response === undefined)).toBe(true);

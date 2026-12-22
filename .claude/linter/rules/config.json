@@ -289,6 +289,12 @@
           ],
           "reason": "a Change Gate receipt read from disk is parsed by one strict zod schema (ADR-0163)"
         },
+        "engine/src/core/branch-review.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "a Branch Review record read from disk is parsed by one strict zod schema (ADR-0166)"
+        },
         "engine/src/core/remediation-gate.ts": {
           "allow": [
             "zod/v4"
@@ -1722,7 +1728,6 @@
     "engine/src/handlers/helpers/programs/standalone.ts::resumeAwaitingRefutation",
     "engine/src/handlers/helpers/programs/standalone.ts::resumeAwaitingResults",
     "engine/src/handlers/helpers/programs/standalone.ts::resumeStandaloneFacade",
-    "engine/src/handlers/helpers/programs/standalone.ts::startStandaloneFacade",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::exhaustedWaveReviewerAttempts",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::recoverOrphanedWaveGateFacade",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::restartWaveGateFacade",
