@@ -317,7 +317,7 @@ const observed = (testFilesPass?: TestFilesPassObservation, filesModified: reado
   // Regression is waived: a failed full suite (the red window) never decides this Proof.
   testResult: { verdict: "trusted-fail" },
   filesModified,
-  contractTask: NO_CONTRACT_TASK_OBSERVATION,
+  contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
   ...(testFilesPass === undefined ? {} : { testFilesPass }),
 });
 const evaluate = (testFilesPass?: TestFilesPassObservation, filesModified?: readonly string[]) =>

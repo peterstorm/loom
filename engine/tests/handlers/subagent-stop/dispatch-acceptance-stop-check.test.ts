@@ -115,33 +115,7 @@ describe("dispatch runs the Acceptance Stop Check before settlement", () => {
     const cleanupCalls: string[] = [];
     const cleanup: HookHandler = async (stdin) => { cleanupCalls.push(stdin); return { kind: "passthrough" }; };
     // The real check with a runner that reports the owed testcase failing.
-    const ports: StopCheckShellPorts = {
-      ...inertPorts(),
-      repositoryRoot: () => {
-        const parsed = parseCanonicalRepositoryRoot(root);
-        return parsed.ok ? { ok: true, root: parsed.value } : { ok: false, reason: "root" };
-      },
-      runCheck: async (check) => {
-        const bytes = new TextEncoder().encode(
-          `<testsuites tests="1" failures="1"><testsuite name="s" tests="1" failures="1"><testcase classname="${SURFACE.acceptance}" name="AS-001: one valid call wins">` +
-          `<failure type="AssertionError"/></testcase></testsuite></testsuites>`);
-        writeFileSync(join(root, "report.xml"), bytes);
-        return {
-          ok: true,
-          value: {
-            checkResult: {
-              checkId: check.checkId, scope: "wave",
-              outcome: { kind: "observed", exitCode: 1, timedOut: false, signal: null,
-                report: { kind: "produced", path: "report.xml", digest: sha256Bytes(bytes), byteLength: bytes.byteLength } },
-            },
-            diagnostics: { stdoutTail: "", stderrTail: "", stdoutTruncated: false, stderrTruncated: false },
-          },
-        } as never;
-      },
-      readReport: (path) => readFileSync(path),
-    };
-
-    const result = await runDispatch(stop, [], cleanup, ports);
+    const result = await runDispatch(stop, [], cleanup, failingAcceptancePorts(root));
 
     expect(result).toMatchObject({ kind: "block", message: expect.stringContaining("AS-001: one valid call wins") });
     expect(cleanupCalls).toEqual([]);
@@ -277,21 +251,23 @@ describe("a stop-check note reaches the orchestrating session (#121)", () => {
     const root = project();
     sidecar(writeStateWithoutRunners(root));
 
-    const result = await runDispatch(stop, [], async () => ({ kind: "passthrough" }), inertPorts());
+    const result = await runDispatch(stop, [], async () => ({ kind: "passthrough" }), { ...inertPorts(), repositoryRoot: () => canonicalRoot(root) });
 
     expect(JSON.stringify(result)).not.toContain("stop checks noted");
     expect(existsSync(stopCheckNotePath(SESSION, AGENT))).toBe(false);
   });
 });
 
+function canonicalRoot(root: string): ReturnType<StopCheckShellPorts["repositoryRoot"]> {
+  const parsed = parseCanonicalRepositoryRoot(root);
+  return parsed.ok ? { ok: true, root: parsed.value } : { ok: false, reason: "root" };
+}
+
 /** Ports whose real acceptance check sees the owed testcase failing, so it decides to block. */
 function failingAcceptancePorts(root: string): StopCheckShellPorts {
   return {
     ...inertPorts(),
-    repositoryRoot: () => {
-      const parsed = parseCanonicalRepositoryRoot(root);
-      return parsed.ok ? { ok: true, root: parsed.value } : { ok: false, reason: "root" };
-    },
+    repositoryRoot: () => canonicalRoot(root),
     runCheck: async (check) => {
       const bytes = new TextEncoder().encode(
         `<testsuites tests="1" failures="1"><testsuite name="s" tests="1" failures="1"><testcase classname="${SURFACE.acceptance}" name="AS-001: one valid call wins">` +

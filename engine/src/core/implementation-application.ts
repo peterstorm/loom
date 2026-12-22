@@ -51,6 +51,7 @@ import {
   type RedThenGreenScope,
 } from "./proof-obligations";
 import type { RedThenGreenObservation } from "./red-then-green-types";
+import type { ChangedFileLint } from "./changed-file-lint";
 import type { TestFilesPassObservation } from "./test-files-pass";
 import type { GreenBaselineObservation } from "./green-baseline";
 import { invalidateTaskReview } from "./review-output";
@@ -420,6 +421,8 @@ export type IncomingImplementationEvidence = Readonly<{
    *  omitting it; the observer itself yields the empty observation for a
    *  Task that owes no conformance and writes no contract. */
   contractTask: ContractTaskObservation;
+  /** What full-tier lint says of the files the Task changed (ADR-0164). Required for the same reason. */
+  changedFileLint: ChangedFileLint;
   /** Present exactly when the settlement shell wrote a Distill Task's
    *  snapshot back before the byte observation this evidence travels with
    *  (ADR-0068 §5): the failure kinds the attempt's own bytes would have
@@ -869,6 +872,7 @@ export function settleObservedImplementation(
       ...(incoming.testFilesPass === undefined ? {} : { testFilesPass: incoming.testFilesPass }),
       ...(incoming.greenBaseline === undefined ? {} : { greenBaseline: incoming.greenBaseline }),
       contractTask: incoming.contractTask,
+      changedFileLint: incoming.changedFileLint,
       ...(incoming.restoredAfter === undefined ? {} : { restoredAfter: incoming.restoredAfter }),
     },
     proofEvaluationPolicy,

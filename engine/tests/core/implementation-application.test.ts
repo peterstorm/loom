@@ -145,7 +145,7 @@ function graph(task: Task): TaskGraph {
 
 const completedEvidence = {
   taskCompleted: true,
-  contractTask: NO_CONTRACT_TASK_OBSERVATION,
+  contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" as const },
   newTests: parseNewTestEvidence(false, "verification_policy.new_tests waived: legacy-new-tests-required-false"),
 };
 
@@ -410,7 +410,7 @@ describe("shared evidence preservation", () => {
     const attempt = authority();
     const normalized = normalizeImplementationEvidence(
       pendingTask(attempt),
-      { taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, },
+      { taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" }, },
       observedBytes(),
     );
     expect(normalized.newTests).toEqual({ kind: "not-written", written: false, evidence: "" });
@@ -435,7 +435,7 @@ describe("shared evidence preservation", () => {
       });
       const normalized = normalizeImplementationEvidence(task, {
         taskCompleted: true,
-        contractTask: NO_CONTRACT_TASK_OBSERVATION,
+        contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
         testResult: { verdict: "untrusted", passed: true, label: "fallback", provenance: "unverified" },
         testEvidence: "fallback",
       }, bytes);
@@ -558,7 +558,7 @@ describe("exact transition application", () => {
           testResult: { verdict: "trusted-fail" },
           testEvidence: "red",
           newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
-          contractTask: NO_CONTRACT_TASK_OBSERVATION,
+          contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
         },
         TRUSTED_LEDGER_ONLY_POLICY,
         observedBytes(),
@@ -771,7 +771,7 @@ describe("exact transition application", () => {
       "2026-08-24T00:03:50.000Z" as never,
       {
         taskCompleted: true, testResult: { verdict: "trusted-fail" }, testEvidence: "red", newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
-        contractTask: NO_CONTRACT_TASK_OBSERVATION,
+        contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
       },
       TRUSTED_LEDGER_ONLY_POLICY,
       observedBytes(),

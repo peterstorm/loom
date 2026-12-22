@@ -153,7 +153,7 @@ describe("behaviour-preserved at the parse boundaries", () => {
   });
 
   it("reads a restoration reason list and refuses an empty one", () => {
-    const base = { taskCompleted: true, filesModified: [], contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] } };
+    const base = { taskCompleted: true, filesModified: [], changedFileLint: { kind: "clean" }, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] } };
     expect(parseObservedProofEvidence({ ...base, restoredAfter: ["proof:test-result-missing"] }))
       .toMatchObject({ ok: true, value: { filesModified: [], restoredAfter: ["proof:test-result-missing"] } });
     expect(parseObservedProofEvidence({ ...base, restoredAfter: [] })).toMatchObject({ ok: false });
@@ -161,7 +161,7 @@ describe("behaviour-preserved at the parse boundaries", () => {
 
   it("reads a restoration with no filesModified field, and refuses one that names a changed path", () => {
     const base = {
-      taskCompleted: true, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] }, restoredAfter: ["proof:test-result-missing"],
+      taskCompleted: true, changedFileLint: { kind: "clean" }, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] }, restoredAfter: ["proof:test-result-missing"],
     };
     expect(parseObservedProofEvidence(base))
       .toMatchObject({ ok: true, value: { filesModified: [], restoredAfter: ["proof:test-result-missing"] } });
@@ -180,6 +180,7 @@ describe("behaviour-preserved at the parse boundaries", () => {
       (filesModified, restoredAfter) => {
         const parsed = parseObservedProofEvidence({
           taskCompleted: true,
+          changedFileLint: { kind: "clean" },
           contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] },
           ...(filesModified === undefined ? {} : { filesModified }),
           ...(restoredAfter === undefined ? {} : { restoredAfter }),

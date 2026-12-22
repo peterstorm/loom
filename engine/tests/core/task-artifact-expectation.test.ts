@@ -212,7 +212,7 @@ const settleDistill = (now: string, reported: readonly string[], testResult?: Ta
     "2026-11-11T00:05:00.000Z" as never,
     {
       taskCompleted: true,
-      contractTask: NO_CONTRACT_TASK_OBSERVATION,
+      contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
       newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
       ...(testResult === undefined ? {} : { testResult }),
     },
