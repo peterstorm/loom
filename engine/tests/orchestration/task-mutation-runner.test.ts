@@ -38,7 +38,7 @@ import {
   taskMutationRecordPath,
   writeTaskMutationRecord,
 } from "../../src/orchestration/task-mutation-record";
-import { runChangedLineMutation, runFileMutants, runFileMutantsQuickFirst, runTaskMutationCheck, type MutationOrder, type TaskMutationBudget } from "../../src/orchestration/task-mutation-runner";
+import { runChangedLineMutation, runFileMutants, runFileMutantsQuickFirst, runTaskMutationCheck, type ChangedLineMutation, type MutationOrder, type TaskMutationBudget } from "../../src/orchestration/task-mutation-runner";
 import { taskIdFileSegment } from "../../src/orchestration/task-record-file";
 import type { HookResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -334,6 +334,17 @@ const standingOf = (at: TaskMutationRepo, records: string) => {
   return observation.kind === "observed" ? observation.standing : observation;
 };
 
+/** Mutate the change `at` holds with no Task named, as the Change Gate does, under what `overrides` sets. */
+function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutation> = {}): Promise<TaskMutationResult> {
+  const duty = taskMutationDuty(at.graph, LEDGER.taskId);
+  if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
+  return runChangedLineMutation({
+    root: at.root, subject: "the change", base: duty.startSha, runner: duty.runner, mutable: duty.mutable, tests: duty.tests,
+    expectation: NO_CONTRACTS, order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK, runLimitMs: 30_000, budgetMs: 300_000, now: Date.now,
+    ...overrides,
+  });
+}
+
 describe("helper mutation-check over a real repository", () => {
   it("names the guard a weak test leaves standing, with the test that kills it, and records the survivors", async () => {
     const at = taskMutationRepo({ tests: "weak" });
@@ -438,14 +449,23 @@ describe("helper mutation-check over a real repository", () => {
   });
 
   it("holds every run to the limit its caller sets, not to the Task check's own", async () => {
-    const at = taskMutationRepo({ tests: "weak" });
-    const duty = taskMutationDuty(at.graph, LEDGER.taskId);
-    if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
-    const result = await runChangedLineMutation({
-      root: at.root, subject: "the change", base: duty.startSha, runner: duty.runner, mutable: duty.mutable, tests: duty.tests,
-      expectation: NO_CONTRACTS, order: { kind: "quick-tests-first", quickLimitMs: 1_000 }, mutantCap: MUTANT_CAP_PER_TASK, runLimitMs: 200_000, budgetMs: 100_000, now: () => 0,
+    const result = await mutateChange(taskMutationRepo({ tests: "weak" }), {
+      order: { kind: "quick-tests-first", quickLimitMs: 1_000 }, runLimitMs: 200_000, budgetMs: 100_000, now: () => 0,
     });
     expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/one run may take 200000 ms\); judged 0 of \d+ mutant\(s\)$/) });
+  });
+
+  it("is unavailable, naming the files, when the runner cannot be authorized to run over them", async () => {
+    expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { runLimitMs: 0 }))
+      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the affectedRunner cannot run over src\/ledger\.mjs, src\/ledger\.test\.mjs: .+; judged 0 of \d+ mutant/) });
+  });
+
+  it("is unavailable, naming the rule, for a changed file whose path no worktree can be asked for", async () => {
+    const at = taskMutationRepo({ tests: "weak" });
+    const path = "src/back\\slash.mjs";
+    at.write(path, GUARDED_IMPL);
+    expect(await mutateChange(at, { mutable: [path] }))
+      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^implementation file must use POSIX '\/' separators; judged 0 of/) });
   });
 
   it("names what it judged in the finished file and in the one it stopped in", async () => {
@@ -453,14 +473,10 @@ describe("helper mutation-check over a real repository", () => {
     const [impl, test] = ["src/audit.mjs", "src/audit.test.mjs"];
     at.write(impl, GUARDED_IMPL);
     at.write(test, ledgerTestText("strong").replace("./ledger.mjs", "./audit.mjs"));
-    const duty = taskMutationDuty(at.graph, LEDGER.taskId);
-    if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
-    const base = duty.startSha;
     const under = async (lateAt: number) => {
       let readings = 0;
-      const result = await runChangedLineMutation({
-        root: at.root, subject: "the change", base, runner: duty.runner, mutable: [LEDGER.impl, impl], tests: [LEDGER.test, test],
-        expectation: NO_CONTRACTS, order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK, runLimitMs: 30_000, budgetMs: 300_000,
+      const result = await mutateChange(at, {
+        mutable: [LEDGER.impl, impl], tests: [LEDGER.test, test],
         now: () => { readings += 1; return readings < lateAt ? 0 : 300_000; },
       });
       return { result, readings };
@@ -476,15 +492,11 @@ describe("helper mutation-check over a real repository", () => {
 
   it("leaves a changed test that outlasts the quick limit to the affected run, with the same verdict", async () => {
     const at = taskMutationRepo({ tests: "weak" });
-    const duty = taskMutationDuty(at.graph, LEDGER.taskId);
-    if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
-    const base = duty.startSha;
-    const under = (order: MutationOrder) => runChangedLineMutation({
-      root: at.root, subject: "the change", base, runner: duty.runner, mutable: duty.mutable, tests: duty.tests,
-      expectation: NO_CONTRACTS, order, mutantCap: MUTANT_CAP_PER_TASK, runLimitMs: 30_000, budgetMs: 300_000, now: Date.now,
-    });
+    const under = (order: MutationOrder) => mutateChange(at, { order });
     const affected = await under({ kind: "affected-only" });
     expect(affected.kind).toBe("survivors");
+    // No command can be authorized to run for 0 ms, so that limit leaves no quick test at all.
+    expect(await under({ kind: "quick-tests-first", quickLimitMs: 0 })).toEqual(affected);
     expect(await under({ kind: "quick-tests-first", quickLimitMs: 1 })).toEqual(affected);
     expect(await under({ kind: "quick-tests-first", quickLimitMs: 20_000 })).toEqual(affected);
   });
