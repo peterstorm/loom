@@ -16,6 +16,7 @@ import {
   type ProofObligationInput,
 } from "../../src/core/proof-obligations";
 import { CONFORMANCE_NOT_OWED } from "../../src/core/skeleton/conformance-verdict";
+import { completedChange as observed } from "../fixtures/task-lifecycle";
 import type { ConformanceViolation, ContractConformance } from "../../src/core/skeleton/types";
 
 const MANIFEST = "package.json";
@@ -30,13 +31,6 @@ const changedTask = (declaredArtifacts: readonly string[]): ProofObligationInput
   declaredArtifacts,
   declaredArtifactExpectation: "changed",
 });
-
-/** A completed attempt that changed `filesModified`, under the given contract observation halves. */
-const observed = (
-  filesModified: readonly string[],
-  conformance: ContractConformance = CONFORMANCE_NOT_OWED,
-  heldForFreeze: readonly FreezeHeldArtifact[] = [],
-): ObservedProofEvidence => ({ taskCompleted: true, filesModified, contractTask: { conformance, heldForFreeze } });
 
 /** The `declared-artifact-changed` result a Proof holds for `artifact`. */
 const resultFor = (proof: ReturnType<typeof evaluateTaskProof>, artifact: string) =>

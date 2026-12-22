@@ -224,8 +224,10 @@ function recoverPacketEvidence(
 function taskCompletionWasObserved(task: Task): boolean {
   const proof = task.proof;
   if (proof.state === "pending") return false;
-  return proof.results.some((result) =>
-    result.state === "satisfied" && result.evidence.kind === "task-completed"
+  // A lint finding is judged only on an attempt that completed (ADR-0164).
+  return proof.results.some((result) => result.state === "satisfied"
+    ? result.evidence.kind === "task-completed"
+    : result.failure.kind === "changed-files-fail-lint"
   );
 }
 
@@ -346,13 +348,15 @@ export function reconciledTaskLine(task: Task): string {
  * owed is the Task's `redThenGreenDuty` under it (see `reconcileEra`).
  * `contractTask` is the shell's one observation of the Task's current bytes
  * against the Acceptance Contracts: its conformance verdict (AD-5) and the
- * frozen paths it holds (ADR-0104), required so every caller decides it. */
+ * frozen paths it holds (ADR-0104), and `changedFileLint` its lint of the files
+ * the Task changed (ADR-0164); both required so every caller decides them. */
 export function reconcileTaskFromStoredEvidence(
   task: Task,
   proofArtifactsChanged: readonly string[],
   collectedNewTests: NewTestEvidence,
   verificationManifest: FrozenVerificationManifest,
   contractTask: ContractTaskObservation,
+  changedFileLint: ChangedFileLint,
 ): Task {
   if (task.status === "completed" || attemptOnlySettlement(task) !== null) return task;
   // The ADT arrives parsed; no legacy-pair re-coercion here.
@@ -375,6 +379,7 @@ export function reconcileTaskFromStoredEvidence(
       newTestEvidence,
       ...(redThenGreen === undefined ? {} : { redThenGreen }),
       contractTask,
+      changedFileLint,
     },
     PI_STRUCTURED_EVIDENCE_POLICY,
   );
@@ -558,12 +563,15 @@ const handler: HookHandler = async (_stdin, args) => {
         if (!contractTask.ok) {
           throw new Error(`cannot observe contract conformance for ${sourceTask.id}: ${contractTask.error}`);
         }
+        const lint = observeChangedFileLint(root, sourceTask, sourceTask.files_modified ?? []);
+        if (!lint.ok) throw new Error(`cannot lint the files ${sourceTask.id} changed: ${lint.error}`);
         return reconcileTaskFromStoredEvidence(
           sourceTask,
           proofArtifactsChanged,
           collectedNewTests.value,
           verificationManifest,
           contractTask.value,
+          lint.value,
         );
       });
       const resolved: TaskGraph = {
@@ -599,4 +607,6 @@ const handler: HookHandler = async (_stdin, args) => {
       };
 };
 
-export default handler;
+export default handler;import type { ChangedFileLint } from "../../core/changed-file-lint";
+import { observeChangedFileLint } from "./changed-file-lint-observation";
+

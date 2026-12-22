@@ -213,7 +213,7 @@ async function stuckBeforeTheHold(): Promise<SkeletonRepo> {
       testResult: { verdict: "trusted-pass" },
       testEvidence: "pre-ADR-0104 pass",
       newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
-      contractTask: NO_CONTRACT_TASK_OBSERVATION,
+      contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
     }, TRUSTED_LEDGER_ONLY_POLICY, bytes);
     return { state: application.state, value: application };
   });

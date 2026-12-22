@@ -53,6 +53,7 @@ function proofFailureMessage(failure: ProofFailure): string {
       ({ kind, label }) => `${kind}:${label}`)
     .with({ kind: P.union("implementation-files-changed", "implementation-changes-beyond-comments") },
       ({ kind, artifacts }) => `${kind}:${artifacts.join(",")}`)
+    .with({ kind: "changed-files-fail-lint" }, ({ kind, findings }) => `${kind}:${findings.length} finding(s), first ${findings[0]}`)
     .with({ kind: "test-files-pass-unproven" }, ({ kind, gap }) => `${kind}:${describeTestFilesPassGap(gap)}`)
     .with({ kind: "green-baseline-unproven" }, ({ kind, gap }) => `${kind}:${describeGreenBaselineGap(gap)}`)
     .with({

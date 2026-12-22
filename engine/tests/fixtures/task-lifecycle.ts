@@ -1,8 +1,10 @@
+import { CHANGED_FILE_LINT_CLEAN } from "../../src/core/changed-file-lint";
 import {
   derivePendingTaskProof,
   evaluateProofObligations,
   evaluateTaskProof,
   NO_CONTRACT_TASK_OBSERVATION,
+  type FreezeHeldArtifact,
   type ObservedArtifactChanges,
   type ObservedProofEvidence,
   type ObservedProofFacts,
@@ -12,6 +14,8 @@ import {
 } from "../../src/core/proof-obligations";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { RedThenGreenObservation } from "../../src/core/red-then-green-types";
+import { CONFORMANCE_NOT_OWED } from "../../src/core/skeleton/conformance-verdict";
+import type { ContractConformance } from "../../src/core/skeleton/types";
 import { labelledValue } from "./parse-result";
 import { createImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { completedWaveGateEntry, type CompletedWaveGateInput } from "./accepted-wave-completion-suite";
@@ -124,14 +128,24 @@ export function shownRedThenGreen(implementationWrite = "src/fixture.ts"): RedTh
   };
 }
 
+type DefaultedFact = "contractTask" | "changedFileLint";
+
 /** Observed Proof evidence whose contract observation defaults to
  *  `NO_CONTRACT_TASK_OBSERVATION` — what every Task outside an Acceptance
- *  Contract settles with. Pass `contractTask` to state another. */
+ *  Contract settles with — and whose changed files lint clean. Pass
+ *  `contractTask` or `changedFileLint` to state another. */
 export function observedEvidence(
-  evidence: Omit<ObservedProofFacts, "contractTask"> & Partial<Pick<ObservedProofFacts, "contractTask">> & ObservedArtifactChanges,
+  evidence: Omit<ObservedProofFacts, DefaultedFact> & Partial<Pick<ObservedProofFacts, DefaultedFact>> & ObservedArtifactChanges,
 ): ObservedProofEvidence {
-  return { contractTask: NO_CONTRACT_TASK_OBSERVATION, ...evidence };
+  return { contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: CHANGED_FILE_LINT_CLEAN, ...evidence };
 }
+
+/** A completed attempt that changed `filesModified`, under the given contract observation halves. */
+export const completedChange = (
+  filesModified: readonly string[],
+  conformance: ContractConformance = CONFORMANCE_NOT_OWED,
+  heldForFreeze: readonly FreezeHeldArtifact[] = [],
+): ObservedProofEvidence => observedEvidence({ taskCompleted: true, filesModified, contractTask: { conformance, heldForFreeze } });
 
 /** Observed evidence of an attempt whose scope was not restored: its changed paths, which a test may replace. */
 export type UnrestoredProofEvidence = Extract<ObservedProofEvidence, { restoredAfter?: undefined }>;
@@ -144,6 +158,7 @@ export function trustedPassEvidence(
 ): UnrestoredProofEvidence {
   return {
     contractTask: NO_CONTRACT_TASK_OBSERVATION,
+    changedFileLint: CHANGED_FILE_LINT_CLEAN,
     taskCompleted: true,
     testResult: { verdict: "trusted-pass" },
     filesModified: files,

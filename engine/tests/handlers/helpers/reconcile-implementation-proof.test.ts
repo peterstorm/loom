@@ -128,7 +128,7 @@ function poisonedRecoveryRepository(label: string, artifact: string, declared: s
   git("commit", "--quiet", "--allow-empty", "-m", "before wave 2");
   const historical = git("rev-parse", "HEAD");
   mkdirSync(dirname(join(root, artifact)), { recursive: true });
-  const implemented = "export const implemented = true;\n";
+  const implemented = "export const implemented = (): boolean => true;\n";
   writeFileSync(join(root, artifact), implemented);
   git("add", ".");
   git("commit", "--quiet", "-m", "wave 2 implementation");
@@ -319,7 +319,7 @@ describe("historical baseline recovery CLI", () => {
     // A later legitimate edit no longer equals the packet postimage, but it
     // still differs from the trusted baseline and retains T5's packet-proven
     // cumulative write attribution.
-    const laterBytes = "export const driftedLater = true;\n";
+    const laterBytes = "export const driftedLater = (): boolean => true;\n";
     writeFileSync(join(root, "src", "a.ts"), laterBytes);
     // Both linked worktrees begin at the same HEAD. Only the State File's
     // worktree differs from the historical baseline; ambient bytes do not.
@@ -448,7 +448,7 @@ describe("reconcileTaskFromStoredEvidence", () => {
       ["src/a.ts"],
       NEW_TEST_EVIDENCE_NOT_WRITTEN,
       preI6DefaultVerificationManifest(),
-      NO_CONTRACT_TASK_OBSERVATION,
+      NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
 
     expect(reconciled.status).toBe("pending");
@@ -488,7 +488,7 @@ describe("reconcileTaskFromStoredEvidence", () => {
       ["src/a.ts"],
       NEW_TEST_EVIDENCE_NOT_WRITTEN,
       preI6DefaultVerificationManifest(),
-      NO_CONTRACT_TASK_OBSERVATION,
+      NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
 
     expect(reconciled.status).toBe("pending");
@@ -511,7 +511,7 @@ describe("reconcileTaskFromStoredEvidence", () => {
       ["src/a.ts"],
       parseNewTestEvidence(true, "1 new test method, 2 assertions"),
       preI6DefaultVerificationManifest(),
-      NO_CONTRACT_TASK_OBSERVATION,
+      NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
     const newTestsWaived = reconcileTaskFromStoredEvidence(
       {
@@ -525,7 +525,7 @@ describe("reconcileTaskFromStoredEvidence", () => {
       ["src/a.ts"],
       NEW_TEST_EVIDENCE_NOT_WRITTEN,
       preI6DefaultVerificationManifest(),
-      NO_CONTRACT_TASK_OBSERVATION,
+      NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
 
     expect(regressionWaived.status).toBe("pending");
@@ -551,6 +551,7 @@ describe("reconcileTaskFromStoredEvidence", () => {
     const held = reconcileTaskFromStoredEvidence(
       failedTask(), [], written, preI6DefaultVerificationManifest(),
       { ...NO_CONTRACT_TASK_OBSERVATION, heldForFreeze: [{ artifact: "src/a.ts", contract: "CT-1" }] },
+      { kind: "clean" },
     );
     expect(held.proof?.state).toBe("satisfied");
     expect(held.revalidation_required).toBe(true);
@@ -559,7 +560,7 @@ describe("reconcileTaskFromStoredEvidence", () => {
     });
 
     const unheld = reconcileTaskFromStoredEvidence(
-      failedTask(), [], written, preI6DefaultVerificationManifest(), NO_CONTRACT_TASK_OBSERVATION,
+      failedTask(), [], written, preI6DefaultVerificationManifest(), NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
     expect(unheld.proof?.state === "failed" ? unheld.proof.failures : []).toEqual([
       { kind: "declared-artifact-not-changed", artifact: "src/a.ts" },
@@ -572,7 +573,7 @@ describe("reconcileTaskFromStoredEvidence", () => {
       ["src/a.ts"],
       parseNewTestEvidence(true, "1 new test method, 2 assertions"),
       preI6DefaultVerificationManifest(),
-      NO_CONTRACT_TASK_OBSERVATION,
+      NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
 
     expect(reconciled.status).toBe("pending");

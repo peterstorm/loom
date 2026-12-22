@@ -768,6 +768,7 @@ function waveState(planFile: string, specFile: string): Record<string, unknown> 
     { declaredArtifactExpectation: "changed", newTestsRequired: true, declaredArtifacts: ["src/x.ts"] },
     {
       contractTask: NO_CONTRACT_TASK_OBSERVATION,
+    changedFileLint: { kind: "clean" },
       taskCompleted: true, testResult: { verdict: "trusted-pass" }, filesModified: ["src/x.ts"], newTestsWritten: true,
     },
   );

@@ -17,6 +17,10 @@ const VIOLATED: Extract<ProofFailure, { kind: "declared-artifact-contract-violat
 
 const CASES: { readonly [Kind in ProofFailure["kind"]]: Case } = {
   "task-not-completed": { failure: { kind: "task-not-completed" }, label: "proof:task-not-completed" },
+  "changed-files-fail-lint": {
+    failure: { kind: "changed-files-fail-lint", findings: ["src/a.ts:3 [no-nested-ternary] x — y"] },
+    label: 'proof:changed-files-fail-lint {"omitted":0,"shown":["src/a.ts:3 [no-nested-ternary] x — y"]}',
+  },
   "test-result-missing": { failure: { kind: "test-result-missing" }, label: "proof:test-result-missing" },
   "regression-tests-failed": {
     failure: { kind: "regression-tests-failed", provenance: "ledger" },

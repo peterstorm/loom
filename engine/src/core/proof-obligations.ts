@@ -1,4 +1,5 @@
 import { match, P } from "ts-pattern";
+import { parseChangedFileLint, parseLintFindings, type ChangedFileLint, type LintFinding } from "./changed-file-lint";
 import { coupledWith } from "./coupled-file-sets";
 import { canonicalStructuralEquals, concatNonEmpty, mapNonEmpty, nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract";
 import { samePlanPath } from "./plan-path-match";
@@ -497,6 +498,11 @@ export interface ObservedProofFacts {
    * can skip the contract check by omission.
    */
   readonly contractTask: ContractTaskObservation;
+  /**
+   * What full-tier lint says of the files the Task changed (ADR-0164).
+   * Required, so no settlement path can skip it by omission.
+   */
+  readonly changedFileLint: ChangedFileLint;
 }
 
 /** One frozen path of a contract the settling Task writes, present as a regular file. */
@@ -544,6 +550,8 @@ export const PI_STRUCTURED_EVIDENCE_POLICY: ProofEvaluationPolicy = Object.freez
 /** Expected insufficiencies are values, never exceptions. */
 export type ProofFailure =
   | Readonly<{ kind: "task-not-completed" }>
+  /** The Task completed, and files it changed fail full-tier lint (ADR-0164). */
+  | Readonly<{ kind: "changed-files-fail-lint"; findings: NonEmpty<LintFinding> }>
   | Readonly<{ kind: "test-result-missing" }>
   | Readonly<{ kind: "regression-tests-failed"; provenance: "ledger" }>
   | Readonly<{ kind: "untrusted-regression-tests-failed"; label: string }>
@@ -1277,6 +1285,23 @@ function assertNever(value: never): never {
   throw new Error(`unreachable proof variant: ${JSON.stringify(value)}`);
 }
 
+/** The `task-completed` arm: the attempt completed, and left no lint finding in a file it changed (ADR-0164). */
+const evaluateTaskCompleted = (
+  obligation: Extract<ProofObligation, { kind: "task-completed" }>,
+  { taskCompleted, changedFileLint }: ObservedProofEvidence,
+): EvaluatedProofResult => {
+  if (!taskCompleted) {
+    return Object.freeze({ state: "failed", obligation, failure: Object.freeze({ kind: "task-not-completed" }) });
+  }
+  return changedFileLint.kind === "failing"
+    ? Object.freeze({
+        state: "failed",
+        obligation,
+        failure: Object.freeze({ kind: "changed-files-fail-lint", findings: changedFileLint.findings }),
+      })
+    : Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "task-completed" }) });
+};
+
 const evaluateOne = (
   obligation: ProofObligation,
   observed: ObservedProofEvidence,
@@ -1285,17 +1310,7 @@ const evaluateOne = (
 ): EvaluatedProofResult => {
   switch (obligation.kind) {
     case "task-completed":
-      return observed.taskCompleted
-        ? Object.freeze({
-            state: "satisfied",
-            obligation,
-            evidence: Object.freeze({ kind: "task-completed" }),
-          })
-        : Object.freeze({
-            state: "failed",
-            obligation,
-            failure: Object.freeze({ kind: "task-not-completed" }),
-          });
+      return evaluateTaskCompleted(obligation, observed);
     case "regression-test-pass":
       return evaluateRegression(obligation, observed.testResult, policy);
     case "new-tests":
@@ -2087,7 +2102,7 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     "observed proof evidence",
     [
       "taskCompleted", "testResult", "filesModified", "newTestsWritten", "newTestEvidence", "redThenGreen",
-      "testFilesPass", "greenBaseline", "contractTask", "restoredAfter",
+      "testFilesPass", "greenBaseline", "contractTask", "changedFileLint", "restoredAfter",
     ],
     () => ok(true),
   );
@@ -2100,16 +2115,14 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     else errors.push(...parsed.errors);
   }
   const redThenGreen = raw.redThenGreen === undefined ? undefined : parseRedThenGreenObservation(raw.redThenGreen);
-  if (redThenGreen !== undefined && !redThenGreen.ok) errors.push(...redThenGreen.errors);
   const testFilesPass = raw.testFilesPass === undefined ? undefined : parseTestFilesPassObservation(raw.testFilesPass);
-  if (testFilesPass !== undefined && !testFilesPass.ok) errors.push(...testFilesPass.errors);
   const greenBaseline = raw.greenBaseline === undefined ? undefined : parseGreenBaselineObservation(raw.greenBaseline);
-  if (greenBaseline !== undefined && !greenBaseline.ok) errors.push(...greenBaseline.errors);
   const contractTask = parseContractTaskObservation(raw.contractTask);
-  if (!contractTask.ok) errors.push(...contractTask.errors);
-
+  const changedFileLint = parseChangedFileLint(raw.changedFileLint);
   const changes = parseObservedArtifactChanges(raw.filesModified, raw.restoredAfter);
-  if (!changes.ok) errors.push(...changes.errors);
+  for (const parsed of [redThenGreen, testFilesPass, greenBaseline, contractTask, changedFileLint, changes]) {
+    if (parsed !== undefined && !parsed.ok) errors.push(...parsed.errors);
+  }
 
   if (typeof raw.taskCompleted !== "boolean") errors.push("taskCompleted must be a boolean");
   if (raw.newTestsWritten !== undefined && typeof raw.newTestsWritten !== "boolean") {
@@ -2119,7 +2132,7 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     errors.push("newTestEvidence must be a string when present");
   }
 
-  if (errors.length > 0 || !contractTask.ok || !changes.ok) return fail(errors);
+  if (errors.length > 0 || !contractTask.ok || !changedFileLint.ok || !changes.ok) return fail(errors);
   return ok(Object.freeze({
     taskCompleted: raw.taskCompleted === true,
     ...(testResult === undefined ? {} : { testResult }),
@@ -2129,6 +2142,7 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     ...(testFilesPass?.ok ? { testFilesPass: testFilesPass.value } : {}),
     ...(greenBaseline?.ok ? { greenBaseline: greenBaseline.value } : {}),
     contractTask: contractTask.value,
+    changedFileLint: changedFileLint.value,
     ...changes.value,
   }));
 }
@@ -2154,6 +2168,11 @@ export function parseProofFailure(raw: unknown, path = "failure"): ProofParseRes
       return parseExactRecordArm<ProofFailure>(raw, path, ["kind"], () =>
         ok(Object.freeze({ kind })));
     }
+    case "changed-files-fail-lint":
+      return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "findings"], () => {
+        const findings = parseLintFindings(raw.findings, `${path}.findings`);
+        return findings.ok ? ok(Object.freeze({ kind: "changed-files-fail-lint", findings: findings.value })) : fail(findings.errors);
+      });
     case "regression-tests-failed":
       return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "provenance"], () =>
         raw.provenance === "ledger"
@@ -2394,7 +2413,7 @@ function testFilesPassGapWithin(gap: TestFilesPassGap, testFiles: readonly strin
 function failureMatchesObligation(result: Extract<EvaluatedProofResult, { state: "failed" }>): boolean {
   switch (result.obligation.kind) {
     case "task-completed":
-      return result.failure.kind === "task-not-completed";
+      return result.failure.kind === "task-not-completed" || result.failure.kind === "changed-files-fail-lint";
     case "regression-test-pass":
       return REGRESSION_FAILURE_KINDS.includes(result.failure.kind);
     case "new-tests":

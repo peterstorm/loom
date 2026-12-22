@@ -25,6 +25,7 @@ import {
   type RetryRequiredSettlementReceipt,
   type SemanticAttempt,
 } from "./implementation-completion";
+import { CHANGED_FILE_LINT_FAILURE_KIND_PREFIX, parseChangedFileLintFailureKind } from "./changed-file-lint";
 import { DISTILL_APPENDIX_LABEL, distillPromptAppendix, taskRolePolicy } from "./distill-task";
 import {
   UNRECOGNIZED_AGENT_FAULT_GUIDANCE,
@@ -339,6 +340,25 @@ function contractViolationLines(failureKinds: readonly string[], bindings: Retry
   ];
 }
 
+const LINT_HEADING =
+  "Full-lint findings the previous attempt left in the files it changed (ADR-0164); fix every one before completing:";
+
+/** The retry appendix's lint section: each finding the predecessor's receipt kept. An unreadable entry is shown verbatim, never dropped. */
+function lintFindingLines(failureKinds: readonly string[]): readonly string[] {
+  const lines = failureKinds
+    .filter((kind) => kind.startsWith(CHANGED_FILE_LINT_FAILURE_KIND_PREFIX))
+    .flatMap((kind) => {
+      const parsed = parseChangedFileLintFailureKind(kind);
+      if (!parsed.ok) return [`  - unreadable receipt entry: ${JSON.stringify(kind)}`];
+      const { shown, omitted } = parsed.value;
+      return [
+        ...shown.map((finding) => `  - ${oneLine(finding)}`),
+        ...(omitted === 0 ? [] : [`  - and ${omitted} more finding${omitted === 1 ? "" : "s"} not shown`]),
+      ];
+    });
+  return lines.length === 0 ? [] : [LINT_HEADING, ...lines];
+}
+
 const AGENT_FAULTS_HEADING =
   "Agent faults that ended the previous attempt and consumed it (ADR-0130); do not repeat them:";
 
@@ -362,13 +382,15 @@ function agentFaultLines(failureKinds: readonly string[]): readonly string[] {
  * The exact attempt-2 retry appendix: the authority line, then — when the
  * predecessor was refused for contract violations — every violation to fix,
  * and those an amended binding withdrew (`RetryAppendixBindings`), then every
- * agent fault that consumed it. All derive from the retry context and the
- * stamp alone, so status, the spawn gate and the brief render the same bytes.
+ * lint finding it left (ADR-0164) and every agent fault that consumed it. All
+ * derive from the retry context and the stamp alone, so status, the spawn gate
+ * and the brief render the same bytes.
  */
 export function renderImplementationRetryContext(context: ImplementationRetryContext, bindings: RetryAppendixBindings): string {
   return [
     renderRetryContextLine(context),
     ...contractViolationLines(context.failureKinds, bindings),
+    ...lintFindingLines(context.failureKinds),
     ...agentFaultLines(context.failureKinds),
   ].join("\n");
 }

@@ -288,6 +288,7 @@ async function liveStop(graph: TaskGraph, taskId: string): Promise<LiveStop> {
     changedFiles: () => ({ kind: "observed", changed: NO_CHANGED_FILES }),
     taskMutation: () => TASK_RECORD_CHECK_OFF,
     taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     hookStartedAtMs: Date.now(),
   }, ports);
   return { outcome, launched };

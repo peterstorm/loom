@@ -539,7 +539,7 @@ describe("Proof reconcile and a Distill Task", () => {
   it("returns a Distill Task unchanged whatever evidence it is handed", () => {
     const undispatched = distillTask();
     const reconciled = reconcileTaskFromStoredEvidence(
-      undispatched, [...SCOPE], parseNewTestEvidence(true, "2 new test methods"), preI6DefaultVerificationManifest(), NO_CONTRACT_TASK_OBSERVATION,
+      undispatched, [...SCOPE], parseNewTestEvidence(true, "2 new test methods"), preI6DefaultVerificationManifest(), NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
     expect(reconciled).toBe(undispatched);
   });

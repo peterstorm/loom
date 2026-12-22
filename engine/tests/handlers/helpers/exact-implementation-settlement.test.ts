@@ -25,6 +25,8 @@ import type { TaskGraph, TaskTestResult } from "../../../src/types";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
+import { changedFileLintOf, parseLintFindings } from "../../../src/core/changed-file-lint";
+import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
 import { environmentFault } from "../../../src/core/attempt-fault";
 
 // The settlement root the fake repository ports answer; nothing reads it.
@@ -134,6 +136,7 @@ function ports(
         engineSkeletons: NO_ENGINE_SKELETONS,
       }),
     },
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     newTests: { collect: () => ({ ok: true, value: newTests }) },
   };
 }
@@ -143,6 +146,7 @@ function unobservablePorts(): ExactImplementationSettlementPorts {
   const observed = (): never => { throw new Error("a superseded delivery was observed"); };
   return {
     repository: { root: ROOT, authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json", observeTaskLocal: observed },
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     newTests: { collect: observed },
   };
 }
@@ -199,6 +203,7 @@ describe("shared exact implementation settlement shell", () => {
     const observed: ExactNewTestCollectionArgs[] = [];
     const recordingPorts: ExactImplementationSettlementPorts = {
       ...ports(),
+      lint: () => ({ ok: true, value: { kind: "clean" } }),
       newTests: {
         collect: (args) => {
           observed.push(args);
@@ -223,6 +228,31 @@ describe("shared exact implementation settlement shell", () => {
     const attempt = authority(`accepted-${transport}`);
     const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), ports());
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "implemented" } });
+  });
+
+  it.each(TRANSPORTS)("refuses a completed %s attempt whose changed files fail lint, and hands attempt 2 the findings (ADR-0164)", (transport) => {
+    const finding = "src/order.ts:9 [no-nested-ternary] : b — use match";
+    const findings = parseLintFindings([finding], "fixture");
+    if (!findings.ok) throw new Error(findings.errors.join("; "));
+    const attempt = authority(`lint-failing-${transport}`);
+    const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), {
+      ...ports(), lint: () => ({ ok: true, value: changedFileLintOf(findings.value) }),
+    });
+    expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "retry-required" } });
+    if (settled.application.kind !== "applied") return;
+    const [task] = settled.application.state.tasks;
+    if (task === undefined) throw new Error("the settled graph keeps its Task");
+    expect(task.proof).toMatchObject({ state: "failed", failures: [{ kind: "changed-files-fail-lint", findings: [finding] }] });
+    expect(deriveImplementationRetryDisposition({ ...task, implementation_retry_protocol: 2, implementation_retry_history_start: 0 }, undefined)).toMatchObject({ kind: "retry", promptAppendix: expect.stringContaining(finding) });
+  });
+
+  it.each(TRANSPORTS)("spends no %s attempt when the changed files cannot be linted (ADR-0164)", (transport) => {
+    const attempt = authority(`lint-unavailable-${transport}`);
+    const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), {
+      ...ports(), lint: () => ({ ok: false, error: "rules directory unreadable" }),
+    });
+    expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
+    expect(environmentBlockDetail(settled.application)).toContain("rules directory unreadable");
   });
 
   it.each(TRANSPORTS)("settles %s facts that observed no test result as retry-required with test-result-missing", (transport) => {
@@ -325,6 +355,7 @@ describe("shared exact implementation settlement shell", () => {
     const attempt = authority(`new-test-unavailable-${transport}`);
     const failingPorts: ExactImplementationSettlementPorts = {
       ...ports(),
+      lint: () => ({ ok: true, value: { kind: "clean" } }),
       newTests: { collect: () => ({
         ok: false,
         error: { kind: "git-observation-failed", operation: "diff-worktree", message: "index unreadable" },
@@ -340,6 +371,7 @@ describe("shared exact implementation settlement shell", () => {
     const attempt = authority(`new-test-defect-${transport}`);
     const defectPorts: ExactImplementationSettlementPorts = {
       ...ports(),
+      lint: () => ({ ok: true, value: { kind: "clean" } }),
       newTests: { collect: () => { throw new TypeError("collector invariant broke"); } },
     };
     const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), defectPorts);

@@ -27,7 +27,7 @@ import {
   type ProofObligationInput,
 } from "../../src/core/proof-obligations";
 import { CONFORMANCE_NOT_OWED } from "../../src/core/skeleton/conformance-verdict";
-import { observedEvidence, trustedPassEvidence } from "../fixtures/task-lifecycle";
+import { completedChange as observed, observedEvidence, trustedPassEvidence } from "../fixtures/task-lifecycle";
 import type { ConformanceViolation, ContractConformance } from "../../src/core/skeleton/types";
 
 const UNIMPLEMENTED: ConformanceViolation = { subject: "priceOrder", reason: "still-unimplemented", remedy: null };
@@ -44,13 +44,6 @@ const completeEvidence = trustedPassEvidence([...input.declaredArtifacts], {
 
 /** The observation of an attempt that did nothing: not completed, no test run, no writes. */
 const NOTHING_DONE: ObservedProofEvidence = observedEvidence({ taskCompleted: false, filesModified: [] });
-
-/** A completed attempt that changed `filesModified`, under the given contract observation halves. */
-const observed = (
-  filesModified: readonly string[],
-  conformance: ContractConformance = CONFORMANCE_NOT_OWED,
-  heldForFreeze: readonly FreezeHeldArtifact[] = [],
-): ObservedProofEvidence => ({ taskCompleted: true, filesModified, contractTask: { conformance, heldForFreeze } });
 
 /** The `declared-artifact-changed` result a Proof holds for `artifact`. */
 const resultFor = (proof: ReturnType<typeof evaluateTaskProof>, artifact: string) =>
@@ -307,6 +300,7 @@ describe("unknown-input parsers", () => {
       filesModified: ["src/a.ts"],
       newTestsWritten: true,
       newTestEvidence: "one test",
+      changedFileLint: { kind: "clean" },
       contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] },
     };
     const parsedInput = parseProofObligationInput(rawInput);
@@ -554,7 +548,7 @@ describe("proof properties", () => {
       },
       {
         parser: parseObservedProofEvidence,
-        value: { taskCompleted: true, filesModified: [], contractTask: NO_CONTRACT_TASK_OBSERVATION },
+        value: { taskCompleted: true, filesModified: [], contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" } },
       },
       { parser: parseProofEvaluationPolicy, value: { untrustedPass: "reject" } },
     ];
@@ -702,7 +696,7 @@ describe("declared-artifact contract conformance (AD-5, FR-021)", () => {
   });
 
   it("refuses a filesModified that is no list of non-empty paths, naming each bad element", () => {
-    const base = { taskCompleted: true, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] } };
+    const base = { taskCompleted: true, changedFileLint: { kind: "clean" }, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] } };
     expect(parseObservedProofEvidence({ ...base, filesModified: "src/a.ts" })).toEqual({
       ok: false,
       errors: ["filesModified must be an array when present"],
@@ -722,24 +716,31 @@ describe("declared-artifact contract conformance (AD-5, FR-021)", () => {
   });
 
   it("refuses an observation that has not decided its contract observation (AD-5: required, never judges nothing)", () => {
-    expect(parseObservedProofEvidence({ taskCompleted: true, filesModified: [ARTIFACT] })).toEqual({
+    expect(parseObservedProofEvidence({ taskCompleted: true, filesModified: [ARTIFACT], changedFileLint: { kind: "clean" } })).toEqual({
       ok: false,
       errors: ["contractTask must be decided: the conformance verdict and the frozen paths held"],
     });
-    expect(parseObservedProofEvidence({ taskCompleted: true, filesModified: [ARTIFACT], contractTask: { heldForFreeze: [] } })).toEqual({
+    expect(parseObservedProofEvidence({ taskCompleted: true, filesModified: [ARTIFACT], changedFileLint: { kind: "clean" }, contractTask: { heldForFreeze: [] } })).toEqual({
       ok: false,
       errors: ["contractTask.conformance must be decided as not-owed or judged"],
     });
     expect(parseObservedProofEvidence({
-      taskCompleted: true, filesModified: [ARTIFACT], contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [], extra: 1 },
+      taskCompleted: true, filesModified: [ARTIFACT], changedFileLint: { kind: "clean" }, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [], extra: 1 },
     }).ok).toBe(false);
   });
 
+  it("refuses an observation that has not decided the lint of the changed files (ADR-0164)", () => {
+    expect(parseObservedProofEvidence({ taskCompleted: true, filesModified: [ARTIFACT], contractTask: NO_CONTRACT_TASK_OBSERVATION })).toEqual({
+      ok: false,
+      errors: ["changedFileLint must be decided: clean, or failing with its findings"],
+    });
+  });
+
   it("parses both conformance arms into a defensive copy", () => {
-    const raw = { taskCompleted: true, filesModified: [ARTIFACT] };
+    const raw = { taskCompleted: true, filesModified: [ARTIFACT], changedFileLint: { kind: "clean" } };
     expect(parseObservedProofEvidence({ ...raw, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] } })).toEqual({
       ok: true,
-      value: { taskCompleted: true, filesModified: [ARTIFACT], contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] } },
+      value: { taskCompleted: true, filesModified: [ARTIFACT], changedFileLint: { kind: "clean" }, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] } },
     });
     const source = new Map<string, unknown>([[ARTIFACT, [UNIMPLEMENTED, RENAMED]]]);
     const parsed = parseObservedProofEvidence({ ...raw, contractTask: { conformance: { kind: "judged", violations: source }, heldForFreeze: [] } });
@@ -857,7 +858,7 @@ describe("a contract writer holds a frozen path for its freeze (ADR-0104)", () =
 
   it("refuses an observation that has not decided heldForFreeze, or holds a malformed entry", () => {
     const observation = (heldForFreeze: unknown) =>
-      ({ taskCompleted: true, filesModified: [], contractTask: { conformance: { kind: "not-owed" }, heldForFreeze } });
+      ({ taskCompleted: true, filesModified: [], changedFileLint: { kind: "clean" }, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze } });
     expect(parseObservedProofEvidence(observation(undefined))).toEqual({
       ok: false,
       errors: ["contractTask.heldForFreeze must be an array of the frozen paths the Task holds"],

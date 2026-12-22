@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 750 src files / ~204.3k lines TS; `engine/tests/` holds 1165 TS files / ~318.2k lines (fixtures and helpers included), of which 1005 test files are executed (980 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 752 src files / ~204.6k lines TS; `engine/tests/` holds 1167 TS files / ~318.5k lines (fixtures and helpers included), of which 1007 test files are executed (982 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 48 modules / 16.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 190 docs incl. **161 ADRs** (index test-enforced) | — |
+| `docs/` | 191 docs incl. **162 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -534,6 +534,9 @@ security-hunter). Key mechanics:
   a target (ADR-0111). The
   Acceptance Stop Check enforces what a claimant owes when its agent tries to stop
   with contract obligations open (skeleton conformance included).
+- **Lint settles a Task (ADR-0164)**: the Wave Gate's full-tier lint also runs over a
+  Task's changed files at its stop (blocks) and at its settlement (refuses), so the
+  agent that wrote a violation fixes it, not a remediation after the Wave.
 - **The Verification Manifest** (`.loom/verification-manifest.json`): the **operator's**
   file; the fixed Wave completion commands and optional settings. Population freezes
   it, so no Agent can ever supply command authority; absent file freezes engine
@@ -1265,8 +1268,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1005 executed test files / ~318.2k lines** — 980 under `engine/tests/` (1165 TS files there
-  including fixtures and helpers; core 415 test files, handlers 218, pi 64,
+- **1007 executed test files / ~318.5k lines** — 982 under `engine/tests/` (1167 TS files there
+  including fixtures and helpers; core 416 test files, handlers 219, pi 64,
   linter 47, orchestration 43, utils 39, machine 33, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1275,7 +1278,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (161 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (162 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

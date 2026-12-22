@@ -184,6 +184,7 @@ describe("INV-1: the live stop shells and the plan view act on the one plan", ()
       changedFiles: () => ({ kind: "observed", changed }),
       taskMutation: () => TASK_RECORD_CHECK_OFF,
       taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+      lint: () => ({ ok: true, value: { kind: "clean" } }),
       hookStartedAtMs: 0,
     }, claude.ports);
 
@@ -264,6 +265,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       changedFiles: () => ({ kind: "observed", changed }),
       taskMutation: () => TASK_RECORD_CHECK_OFF,
       taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+      lint: () => ({ ok: true, value: { kind: "clean" } }),
       hookStartedAtMs: 0,
     }, claude.ports);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -309,6 +311,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       changedFiles: () => ({ kind: "observed", changed }),
       taskMutation: () => TASK_RECORD_CHECK_OFF,
       taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+      lint: () => ({ ok: true, value: { kind: "clean" } }),
       hookStartedAtMs: 0,
     }, claude.ports);
     expect(outcome).toEqual({
