@@ -560,7 +560,7 @@ const handler: HookHandler = async (_stdin, args) => {
         if (!contractTask.ok) {
           throw new Error(`cannot observe contract conformance for ${sourceTask.id}: ${contractTask.error}`);
         }
-        const lint = observeChangedFileLint(root, sourceTask, sourceTask.files_modified ?? []);
+        const lint = observeChangedFileLint(root, sourceTask, sourceTask.files_modified ?? [], state.tasks);
         if (!lint.ok) throw new Error(`cannot lint the files ${sourceTask.id} changed: ${lint.error}`);
         return reconcileTaskFromStoredEvidence(
           sourceTask,

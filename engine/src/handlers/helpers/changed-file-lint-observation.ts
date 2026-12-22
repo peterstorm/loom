@@ -9,6 +9,7 @@ import { relative } from "node:path";
 import { attributedChangedArtifacts } from "../../core/artifact-baseline";
 import { changedFileLintOf, describeLintFailure, lintFindingOf, type ChangedFileLint } from "../../core/changed-file-lint";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
+import { lintScopeOf } from "../../core/lint-scope";
 import type { Task } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
@@ -33,20 +34,23 @@ export function lintRepositoryFiles(root: ResolvedBaseDirectory, paths: readonly
 }
 
 /**
- * The one lint scope of a Task, whoever asks: the declared artifacts its
- * writes fall in, less each one its own baselines prove restored. A write
- * below a declared directory lints the whole directory, as it does at the
- * Wave Gate; a write outside the declared scope is refused elsewhere.
+ * The one lint of a Task's changed files, whoever asks: the artifacts of its
+ * lint scope (`lintScopeOf`) its writes fall in, less each one its own
+ * baselines prove restored. A write below a declared directory lints the whole
+ * directory, as it does at the Wave Gate; a write outside the attempt scope is
+ * refused elsewhere.
  */
 export type ObserveChangedFileLint = (
   root: ResolvedBaseDirectory,
   task: Task,
   writes: readonly string[],
+  /** The graph's Tasks: one of the same Wave may have taken over a file this Task gave up. */
+  tasks: readonly Task[],
 ) => DomainResult<ChangedFileLint, string>;
 
-export const observeChangedFileLint: ObserveChangedFileLint = (root, task, writes) => {
+export const observeChangedFileLint: ObserveChangedFileLint = (root, task, writes, tasks) => {
   try {
-    const changed = attributedChangedArtifacts(task.file_list ?? [], writes);
+    const changed = attributedChangedArtifacts(lintScopeOf(task, tasks), writes);
     return lintRepositoryFiles(root, waveLintPaths(root, [{ ...task, files_modified: [...changed] }]).linted);
   } catch (error) {
     return failure(describeCause(error));

@@ -145,7 +145,7 @@ export type StopChecksInput = Readonly<{
    * Full-tier lint of the paths the Task changed, by the rule its settlement
    * applies (ADR-0164). An error or a throw is a note.
    */
-  lint: (root: CanonicalRepositoryRoot, task: Task, changedPaths: readonly string[]) => DomainResult<ChangedFileLint, string>;
+  lint: (root: CanonicalRepositoryRoot, task: Task, changedPaths: readonly string[], tasks: readonly Task[]) => DomainResult<ChangedFileLint, string>;
   /** The hook clock's first reading at hook entry; the budget is measured from it. */
   hookStartedAtMs: number;
 }>;
@@ -356,7 +356,7 @@ function lintResult(input: StopChecksInput, graph: TaskGraph, resolvedRoot: Reso
   const paths = [...new Set<string>([...changed, ...(task.files_modified ?? [])])];
   if (paths.length === 0) return IDLE;
   try {
-    const linted = input.lint(resolvedRoot.root, task, paths);
+    const linted = input.lint(resolvedRoot.root, task, paths, graph.tasks);
     if (!linted.ok) return lintNote(input.taskId, linted.error);
     const { value } = linted;
     return value.kind === "clean"

@@ -381,7 +381,7 @@ function observeAttemptEvidence(
     return withheldBecause(context, "contract-observation-unavailable", "contract conformance and freeze-hold observation",
       contractTask.error, bytes);
   }
-  const lint = ports.lint(ports.repository.root, task, bytes.cumulativeModifiedPaths);
+  const lint = ports.lint(ports.repository.root, task, bytes.cumulativeModifiedPaths, state.tasks);
   if (!lint.ok) {
     return withheldBecause(context, "lint-observation-unavailable", "full-tier lint of the changed files", lint.error, bytes);
   }

@@ -24,8 +24,11 @@ in under a second.
 - **The stop holds first.** A fifth stop check, `lint`, runs the same lint before settlement and keeps the same agent
   working, at most 3 times. On Pi it reports only, because the agent has already ended.
 - **One scope rule.** The stop, the settlement and reconcile call one observation. It maps the Task's writes to the
-  artifacts it declared, over all its attempts, then uses the Wave Gate's own path selection (`waveLintPaths`) and linter,
-  which leave out each file its baselines prove restored. A write below a declared directory lints the whole directory. A
+  artifacts of its attempt scope: those it declares, and those its earlier attempts changed, which a rescope may have taken
+  out of the declaration but the gate still reads. A file that another Task of the Wave declares now is that
+  Task's, unless that is the Distill Task, which declares them all and answers only for what it changes. The observation then
+  uses the Wave Gate's own path selection (`waveLintPaths`) and linter, which leave out each file its baselines prove
+  restored. A write below a declared directory lints the whole directory. A
   Task is never refused for a file the gate would not read, and a parallel Task's file is never in the scope. The stop
   takes its writes from the attempt's ledger and the settlement from the bytes, so only the settlement sees a change the
   ledger did not record.
