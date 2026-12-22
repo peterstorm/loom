@@ -1,6 +1,6 @@
 /**
- * The JUnit report mechanics both critical-repair enrollment wrappers share:
- * run a vitest suite list, decide one testcase from its exit code, and write a
+ * The JUnit report mechanics the critical-repair enrollment wrappers share:
+ * run one command, decide one testcase from its exit code, and write a
  * fresh parseable report at the exact path the engine's required-file check
  * names (an allowlisted executable writes it anew on every run).
  */
@@ -11,19 +11,25 @@ import path from "node:path";
 const esc = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+type ReportTarget = Readonly<{ suiteName: string; report: string }>;
+
+/** Run `suites` with vitest and write the report, as `writeCommandJunitReport` does. */
+export const writeVitestJunitReport = ({ suites, ...target }: ReportTarget & Readonly<{ suites: readonly string[] }>): number =>
+  writeCommandJunitReport({ ...target, name: `vitest ${suites.join(" ")}`, command: ["npx", "vitest", "run", ...suites, "--reporter=default"] });
+
 /**
- * Run `suites` with vitest and write the report. Returns the vitest exit code:
- * 0 with a passing testcase, non-zero with a failure carrying the output.
+ * Run `command` and write the report. Returns its exit code: 0 with a passing
+ * testcase, non-zero with a failure carrying the output.
  */
-export function writeVitestJunitReport(input: Readonly<{
-  suites: readonly string[];
-  suiteName: string;
-  report: string;
+export function writeCommandJunitReport(input: ReportTarget & Readonly<{
+  name: string;
+  command: readonly [executable: string, ...args: string[]];
 }>): number {
+  const [executable, ...args] = input.command;
   let output = "";
   let rc = 0;
   try {
-    output = execFileSync("npx", ["vitest", "run", ...input.suites, "--reporter=default"],
+    output = execFileSync(executable, args,
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (thrown) {
     const error = thrown as { status?: number; stdout?: string; stderr?: string };
@@ -32,10 +38,9 @@ export function writeVitestJunitReport(input: Readonly<{
   }
   const summary = output.trimEnd().split("\n").pop() ?? "suite failed";
   const failures = rc === 0 ? 0 : 1;
-  const name = `vitest ${input.suites.join(" ")}`;
   const testcase = failures === 0
-    ? `    <testcase name="${esc(name)}" classname="loom.engine"/>\n`
-    : `    <testcase name="${esc(name)}" classname="loom.engine">\n` +
+    ? `    <testcase name="${esc(input.name)}" classname="loom.engine"/>\n`
+    : `    <testcase name="${esc(input.name)}" classname="loom.engine">\n` +
       `      <failure message="${esc(summary)}"><![CDATA[${output}]]></failure>\n` +
       `    </testcase>\n`;
   const xml =

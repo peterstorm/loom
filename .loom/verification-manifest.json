@@ -61,6 +61,21 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/change-gate-repair.xml"
       }
+    },
+    {
+      "id": "project:facade-smoke-repair",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "tests/facade-smoke-junit.ts",
+        ".loom/completion-reports/facade-smoke-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/facade-smoke-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

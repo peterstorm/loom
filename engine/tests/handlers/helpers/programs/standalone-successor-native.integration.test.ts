@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
 import { disposeFixturePiSessions, fixturePiEnvironment, withFixturePiSession } from "../../../fixtures/pi-session";
+import { ALLOWED_GATE } from "../../../fixtures/remediation-gate";
 import { git, gitResult } from "../../../fixtures/git-repository";
 import { nativeSuccessorCapture } from "../../../fixtures/standalone-native-capture";
 import { representativeNativeWorkload } from "../../../fixtures/standalone-native-workload";
@@ -411,7 +412,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
       expect(inspected.stdout).toContain("Original subsequently resolved assertion");
       expect(inspected.stdout).toContain("DECLARED");
       unlinkSync(join(f.successor.runDirectory, "checkpoint.json"));
-      const prepared = value(await f.remediation.prepareRemediationFacadeStart({ input: { sourceRunsRoot: f.runsRoot,
+      const prepared = value(await f.remediation.prepareRemediationFacadeStart({ ...ALLOWED_GATE, input: { sourceRunsRoot: f.runsRoot,
         sourceRun: f.successor.runId, supportPaths: [], defectFamily: { kind: "not-required" } },
         repositoryStartPath: root, remediationRunsRoot: f.runsRoot, remediationRun: "native-not-required" }));
       expect(prepared.registration.source.inventory.sourceResultJson).toBe(f.bytes.toString());
@@ -498,7 +499,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
       });
       expect(await native.verify()).toMatchObject({ runId: f.successor.runId, resultDigest: hash(f.bytes) });
       addRepairTest(root);
-      const prepared = value(await f.remediation.prepareRemediationFacadeStart({ input: { sourceRunsRoot: f.runsRoot, sourceRun: f.successor.runId,
+      const prepared = value(await f.remediation.prepareRemediationFacadeStart({ ...ALLOWED_GATE, input: { sourceRunsRoot: f.runsRoot, sourceRun: f.successor.runId,
         supportPaths: ["tests/repair.test.mjs"], defectFamily: repairDeclaration(f.originalLineage.inventory[0]!.finding.id) },
         repositoryStartPath: root, remediationRunsRoot: f.runsRoot, remediationRun: "current-witness-installed" }));
       const handle = value(f.handles.createRunDirectory(f.runsRoot, "current-witness-installed"));
@@ -574,7 +575,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
         expect(await native.verify()).toEqual(receipt);
       }
       addRepairTest(root);
-      const prepared = value(await f.remediation.prepareRemediationFacadeStart({ input: { sourceRunsRoot: f.runsRoot, sourceRun: f.successor.runId,
+      const prepared = value(await f.remediation.prepareRemediationFacadeStart({ ...ALLOWED_GATE, input: { sourceRunsRoot: f.runsRoot, sourceRun: f.successor.runId,
         supportPaths: ["tests/repair.test.mjs"], defectFamily: repairDeclaration(f.originalLineage.inventory[0]!.finding.id) },
         repositoryStartPath: root, remediationRunsRoot: f.runsRoot, remediationRun: "native-install" }));
       expect(prepared.registration.source.inventory.sourceResultJson).toBe(f.bytes.toString());

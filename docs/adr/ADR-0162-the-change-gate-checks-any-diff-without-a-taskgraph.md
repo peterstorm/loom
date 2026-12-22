@@ -1,7 +1,7 @@
 # ADR-0162: The Change Gate checks any diff, without a TaskGraph
 
 ## Status
-Accepted (2026-12-21). First slice of loom#420.
+Accepted (2026-12-21). First slice of loom#420. Amended by ADR-0163, which makes a remediation require the gate.
 
 ## Context
 Loom's implementation checks (red-then-green, changed-line mutation, owner verification) run at the stop of a Task in

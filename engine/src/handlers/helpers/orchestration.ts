@@ -94,7 +94,8 @@ import { readFileSync } from "node:fs";
 import { recordReadCoverageObservation, runReadCoverage } from "../../orchestration/standalone-read-coverage-evidence";
 import { readRunBytesNoFollow, resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { dirname, join, resolve } from "node:path";
-import { observeTaskGraphProjectBoundary, SUBAGENT_DIR, TASK_GRAPH_PATH } from "../../config";
+import { changeGateReceiptDir, observeTaskGraphProjectBoundary, SUBAGENT_DIR, TASK_GRAPH_PATH } from "../../config";
+import { remediationGateOver } from "../../orchestration/change-gate-evidence";
 import { isReviewAgent } from "../../core/agent-catalog-projections";
 import { LOOM_PACKAGE_ROOT } from "../../utils/loom-package-root";
 import { describeCause } from "../../utils/describe-cause";
@@ -1445,7 +1446,8 @@ async function startRemediation(stdin: string, args: readonly string[], emission
   const location = startRunLocation(args, "remediation start requires --runs-root and --run");
   if (!location.ok) return location.result;
   const prepared = await prepareRemediationFacadeStart({
-    input: input.value,
+    ...input.value,
+    observeGate: remediationGateOver(changeGateReceiptDir()),
     repositoryStartPath: process.cwd(),
     remediationRunsRoot: location.runsRoot,
     remediationRun: location.run,

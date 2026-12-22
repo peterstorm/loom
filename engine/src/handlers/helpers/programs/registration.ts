@@ -26,9 +26,9 @@ import { parseNarrowedReviews, parseWaveGateSuccessionAudit, parseWaveReviewCarr
 import { parseRunDirectoryReference } from '../../../orchestration/run-directory-handle';
 import {
   parseRegisteredRemediationProgram,
-  parseRemediationStartInputV2,
+  parseRemediationStartRequest,
   type RegisteredRemediationProgram,
-  type RemediationStartInputV2,
+  type RemediationStartRequest,
 } from './remediation-registration';
 import type { ProgramParse } from './program-result';
 import { parseRegisteredSecurityVerificationProgram, type RegisteredSecurityVerificationProgram } from '../../../core/security-verification';
@@ -193,11 +193,11 @@ export function parseWaveGateStartInput(raw: unknown): ProgramParse<RegisteredWa
   return { ok: true, value: Object.freeze({ wave: raw.wave as number | null }) };
 }
 
-export function parseRemediationStartInput(raw: unknown): ProgramParse<RemediationStartInputV2> {
-  const parsed = parseRemediationStartInputV2(raw);
+export function parseRemediationStartInput(raw: unknown): ProgramParse<RemediationStartRequest> {
+  const parsed = parseRemediationStartRequest(raw);
   if (!parsed.ok) return { ok: false, message: parsed.error.message };
   // Refuse a malformed source relation before preflight does any I/O.
-  const source = parseRunDirectoryReference(parsed.value.sourceRunsRoot, parsed.value.sourceRun);
+  const source = parseRunDirectoryReference(parsed.value.input.sourceRunsRoot, parsed.value.input.sourceRun);
   return source.ok
     ? { ok: true, value: parsed.value }
     : { ok: false, message: `remediation input sourceRun: ${source.error.message}` };
