@@ -4,6 +4,7 @@
  * handlers.
  */
 
+import { observeChangedFileLint } from "../helpers/changed-file-lint-observation";
 import { match } from "ts-pattern";
 import type { HookHandler, HookResult } from "../../types";
 import type { AgentRequestAuthority } from "../../core/orchestration-contract";
@@ -433,6 +434,7 @@ export const runDispatch = async (
       changedFiles: epochChangedFiles(epoch, stopCheckPorts),
       taskMutation: observeTaskMutation(LOOM_COMMANDS),
       taskOwnerCheck: observeTaskOwnerCheck(LOOM_COMMANDS),
+      lint: observeChangedFileLint,
       hookStartedAtMs,
     }, stopCheckPorts);
     // A block keeps the agent working only if the harness can hold it open. An

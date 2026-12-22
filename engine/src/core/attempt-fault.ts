@@ -78,6 +78,10 @@ export const ATTEMPT_FAULT_TABLE = Object.freeze({
     party: "environment",
     fix: "the attempt's evidence ledger could not be read; check the session ledger and its permissions",
   },
+  "lint-observation-unavailable": {
+    party: "environment",
+    fix: "the linter could not judge a file the attempt changed; its detail names why: fix the rule or configuration, make the file readable, or, for a rule that timed out, settle again on a less loaded machine",
+  },
   "new-test-observation-unavailable": {
     party: "environment",
     fix: "the new-test diff could not be observed; check Git",

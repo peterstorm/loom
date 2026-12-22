@@ -137,6 +137,7 @@ function stopper(space: ReturnType<typeof workspace>, options: StopOptions = {})
     }),
     taskMutation: options.taskMutation ?? observeTaskMutation(COMMANDS, () => space.records),
     taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     hookStartedAtMs: 0,
   };
   return { stop: stopsOf(input, ports, options.root), counts, launches };

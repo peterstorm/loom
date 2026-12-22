@@ -275,7 +275,7 @@ describe("the refactor Proof", () => {
     greenBaseline: GreenBaselineObservation | "unjudged" = SHOWN,
     verdict: "trusted-pass" | "trusted-fail" = "trusted-pass",
   ): ObservedProofEvidence => ({
-    taskCompleted: true, testResult: { verdict }, filesModified, contractTask: NO_CONTRACT_TASK_OBSERVATION,
+    taskCompleted: true, testResult: { verdict }, filesModified, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
     ...(greenBaseline === "unjudged" ? {} : { greenBaseline }),
   });
   const evaluate = (...args: Parameters<typeof observed>) => evaluateProofObligations(OBLIGATIONS, observed(...args), TRUSTED_LEDGER_ONLY_POLICY);
@@ -521,7 +521,7 @@ function settle(state: TaskGraph, attempt: ImplementationAttemptAuthority, bytes
   const result = settleObservedImplementation(
     state, attempt, `2026-12-13T00:05:0${attempt.semanticAttempt}.000Z` as never,
     {
-      taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
+      taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" }, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
       testResult: { verdict: "trusted-pass" }, ...(greenBaseline === undefined ? {} : { greenBaseline }),
     },
     TRUSTED_LEDGER_ONLY_POLICY,
@@ -633,6 +633,7 @@ describe("a refactor attempt settled through the settlement shell", () => {
         authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
         observeTaskLocal: () => observedBytes(state, REOPENED, after),
       },
+      lint: () => ({ ok: true, value: { kind: "clean" } }),
       newTests: { collect: () => ({ ok: true, value: NEW_TEST_EVIDENCE_NOT_WRITTEN }) },
     };
     const facts: ExactImplementationTransportFacts = {
@@ -1029,7 +1030,7 @@ describe("operations beside a refactor Task", () => {
   it("is left to its attempt by reconcile, however satisfied its stored evidence looks", () => {
     const t1: Task = { ...byId(committed(graph()), "T1"), test_result: { verdict: "trusted-pass" }, files_modified: [IMPL] };
     expect(attemptOnlySettlement(t1)).toBe("refactor-reopening");
-    expect(reconcileTaskFromStoredEvidence(t1, [IMPL], parseNewTestEvidence(true, "1 new test"), i6RunnerManifest(), NO_CONTRACT_TASK_OBSERVATION))
+    expect(reconcileTaskFromStoredEvidence(t1, [IMPL], parseNewTestEvidence(true, "1 new test"), i6RunnerManifest(), NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" }))
       .toBe(t1);
   });
 

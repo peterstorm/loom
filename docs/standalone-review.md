@@ -153,9 +153,10 @@ previous round's published disposition (its `outcome.publication`). Every entry'
 adds it when it publishes. It is `rounds`, every round's review source oldest first
 (the previous disposition's recorded rounds, or only its source when it is a v1 record,
 then this source), and `report`, the `inspect --convergence` report over them, computed
-with Git in the directory the command runs from. Run a later round from the repository
-the rounds reviewed: a round whose reviewed head that repository does not hold is
-refused, and the refusal names the repository. When that report's `advisoryDefault` is
+with Git in the repository `--repo <repository>` names on `start standalone-disposition`,
+by default the directory the command runs from. The closed round is looked up and recorded
+there too. That must be the repository the rounds reviewed: a round whose reviewed head it does not hold is refused, and the refusal names
+the repository. When that report's `advisoryDefault` is
 `deferred` (a later round with no surviving critical), an `accepted` entry with a
 `null` instruction is refused, and the refusal names it. The round and the instruction
 are declared: the engine records them and checks them against each other, but cannot
@@ -208,11 +209,13 @@ round's completed review Run oldest first, this one last ([ADR-0157](adr/ADR-015
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root "<review-root>" --convergence \
-  --round "<first-review-id>" --round "<second-review-id>"
+  --round "<first-review-id>" --round "<second-review-id>" [--repo "<repository>"]
 ```
 
 Each `--round` names a Run the way `--run` does: its bare run id, or the full
-path of that direct child of `--runs-root`.
+path of that direct child of `--runs-root`. Git runs in the repository `--repo`
+names, resolved against the working directory, or in the working directory when
+it is left out ([ADR-0161](adr/ADR-0161-the-convergence-report-carries-its-weak-evidence.md)).
 
 The read-only report (`kind: "fix-round-convergence"`) gives one row per round:
 its reviewed head, its active critical count and the advisories its own roster
@@ -234,7 +237,9 @@ survives and either its advisories did not fall (`advisories-not-falling`) or
 more than half of its traceable advisories are self-inflicted
 (`mostly-self-inflicted`). Every reason that held is named. Otherwise it is
 `continue`, with the reason `surviving-criticals`, `first-round` or
-`converging`, or `falling-untraced` when the advisories fell but none could be
+`converging`; `converging-mostly-unmeasured` when it is converging but more of
+its advisories are untraceable than traceable, so its share is mostly
+unmeasured; or `falling-untraced` when the advisories fell but none could be
 traced. `advisoryDefault` is `deferred` in a later round with no surviving
 critical and `triage-on-merit` otherwise. `summary` is the whole report in one
 line.
@@ -245,6 +250,98 @@ authenticated Standalone Review refuses the report, as does Git output the
 engine cannot read exactly. So does a broken review: an advisory on a file the
 review recorded no bytes for, or a head that holds a directory or submodule
 where the review read a file.
+
+### The Fix Review
+
+A Fix Round changes code after its review read it. A **Fix Review** reads that
+change and nothing else, before the branch counts as reviewed (ADR-0166).
+
+```bash
+bun "<loom>/engine/src/cli.ts" helper branch-review
+```
+
+It takes no arguments and answers for the branch as it stands, uncommitted work
+included. The branch is **reviewed** (exit 0) when, for each changed file, the
+latest completed review of kind `all`, `code` or `fix` that read it read exactly
+its present bytes, and every critical left standing was answered. A critical is answered per file:
+
+- by a Fix Review that names its review and had the critical's file in scope;
+- by a successor that names its review, whatever its scope, because a successor
+  assesses every critical it inherits;
+- by an `all` or `code` review of a later head that read the critical's file
+  again, or of the same head, recorded later, when a file both reviews read had
+  different bytes, whether or not that file has to do with the critical.
+
+Undoing a repair makes its files unreviewed again, although an earlier review read
+those very bytes: only the latest reading of a file counts. That holds too when a
+file goes back to the main branch's version, when a merge takes main's version
+over the branch's, and when a reviewed repair was never committed and is discarded. Amending, resetting or rebasing does
+not answer a critical either. While a file the branch changes is exactly as the
+review that found it read it, the critical stands until a full review recorded
+later reads those bytes and leaves none there. A second review of the same work at
+the same commit answers nothing: it is a second opinion, not a repair.
+
+A critical that names no file is answered by any Fix Review or successor that
+names its review, or by later full reviews that together read again every file
+its review read that is still changed.
+
+Otherwise it exits 2 and names what is owed. A Fix Review is asked for only when
+it would read every owed file; otherwise a full review is. A Fix Review reads the Runs it
+names, so when one of them is gone, or more than 16 would have to be named, the
+answer asks for a full review too. It names any owed file the branch does not
+change, to add to that review's `files`: a named file the change left alone is
+shown whole, so its reviewers must read it. When a Fix Review is owed it prints the start
+input, ready to paste:
+
+<!-- wire-example: standalone-review-start -->
+```json
+{
+  "kind": "fix",
+  "files": null,
+  "dryRun": false,
+  "since": [{"locator":"/absolute/review-root/run.review","runId":"run.review","resultDigest":"<exact-result-sha256>"}]
+}
+```
+
+- **Scope.** Everything changed since the head the reviews in `since` read. They
+  must all have read one head, which must be in HEAD's history. Files that only a
+  merge of the default branch brought in are left out. Each critical's file is in
+  scope too, even when the change left it alone; such a file is shown whole, as
+  if added, because its diff is empty. The engine derives the scope; the input
+  cannot name files. There is no upper size: a large feature committed after a
+  review is read by these two reviewers alone, so run a full review instead.
+- **Reviewers.** `code-reviewer` and `silent-failure-hunter`, whatever the fix
+  touches. Their packets carry a `fix-review-lens` section: the criticals the
+  change had to repair, and the instruction to report criticals only.
+- **Foundation.** A Fix Review vouches for the whole present file, so `start`
+  refuses when the branch had already changed one of the changed files before the
+  reviewed head and no recorded `all`, `code` or `fix` review, named or not, read
+  it as it was there. It also refuses a named review of the branch point when the
+  branch holds nothing as that review read it: it may be a review of other work.
+- **Records.** Each completed review leaves one record per repository in
+  `LOOM_BRANCH_REVIEW_DIR`, outside every worktree, so removing a worktree does
+  not lose what was reviewed. A Fix Review still needs the Run Directories it
+  names, so a review removed with its worktree owes a full review instead. When a record cannot be written the review still completes and
+  stderr says `branch-review-not-recorded`; `resume` on the finished run writes it.
+  A disposition started with `--repo` is recorded for that repository, and its `resume`
+  takes the same `--repo`.
+  A record that cannot be read makes the answer undecided (exit 1).
+- **The first round.** A disposition that declares `round: {"kind":"first"}` is
+  refused when this branch already closed a round before the reviewed head. The
+  refusal names that round's publication. A round whose Run Directory is gone
+  cannot be named, so it does not count.
+
+What it does not see: a Wave Gate's review, so a branch built by `/loom` reads as
+unreviewed. A review whose head is the branch point read uncommitted work, perhaps
+of another branch cut there, so it counts only while the change still holds bytes
+it read. A review refuses to start on a symlink, so a branch that adds or changes
+one never reads as reviewed. Without a main branch to compare with, as in a
+shallow clone, the answer is undecided (exit 1). After history is rewritten, a
+critical is forgotten once its file's bytes change at all, or when it is in a file
+the branch does not change; the review of the new bytes is not told of it. Records
+are ordered by when they were kept, so an old review that `resume` records late
+counts as a late one. Nothing outside the skill enforces the answer: neither CI nor
+a merge asks for it.
 
 ### Explicit successor review
 

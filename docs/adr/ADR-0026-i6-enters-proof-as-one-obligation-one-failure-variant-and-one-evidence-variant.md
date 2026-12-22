@@ -99,7 +99,7 @@ Detail:
   `classification-unfrozen` duty, settles as an `implementation-observation-unavailable` infrastructure
   failure. It never becomes a semantic retry, so it does not use up the retry budget.
 - **Reconcile.** `reconcile-implementation-proof.ts` has no ledger. It carries forward a prior satisfied
-  `red-then-green` result, the same way it carries forward `taskCompletionWasObserved`. With nothing to
+  `red-then-green` result, the same way it carries forward the observed completion. With nothing to
   carry, it leaves the observation absent, and evaluation reads that as `ledger-unavailable`.
 - **Timing.** The judgment runs once, at completion settlement, over the attempt epoch (FR-011). Each
   attempt is judged on its own epoch, never across attempts.

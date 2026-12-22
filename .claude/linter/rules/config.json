@@ -289,6 +289,12 @@
           ],
           "reason": "a Change Gate receipt read from disk is parsed by one strict zod schema (ADR-0163)"
         },
+        "engine/src/core/branch-review.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "a Branch Review record read from disk is parsed by one strict zod schema (ADR-0166)"
+        },
         "engine/src/core/gate-exception.ts": {
           "allow": [
             "zod/v4"
@@ -1004,7 +1010,6 @@
     "engine/tests/handlers/subagent-stop/advance-phase.test.ts::engine/tests/utils/find-file.test.ts@b2d8255c",
     "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/acceptance/affected-stop-check.acceptance.test.ts@57784c35",
     "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/acceptance/stop-check-plan-affected.acceptance.test.ts@57784c35",
-    "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts@6a1434fa",
     "engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts::engine/tests/handlers/i6-settlement.matrix.test.ts@1cc2ef38",
     "engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts::engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts@eed7905c",
     "engine/tests/handlers/task-execution-attempt-registration.test.ts::engine/tests/core/spawn-graph-observation.test.ts@2dc8f735",
@@ -1717,7 +1722,6 @@
     "engine/src/handlers/helpers/programs/standalone.ts::resumeAwaitingRefutation",
     "engine/src/handlers/helpers/programs/standalone.ts::resumeAwaitingResults",
     "engine/src/handlers/helpers/programs/standalone.ts::resumeStandaloneFacade",
-    "engine/src/handlers/helpers/programs/standalone.ts::startStandaloneFacade",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::exhaustedWaveReviewerAttempts",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::recoverOrphanedWaveGateFacade",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::restartWaveGateFacade",

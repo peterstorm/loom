@@ -193,6 +193,7 @@ const input = (taskId: string, overrides: Partial<TaskGraph> = {}) =>
     changedFiles: () => ({ kind: "observed" as const, changed: NO_CHANGED_FILES }),
     taskMutation: () => TASK_RECORD_CHECK_OFF,
     taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+    lint: () => ({ ok: true as const, value: { kind: "clean" as const } }),
     hookStartedAtMs: Date.now(),
   });
 
@@ -287,7 +288,8 @@ describe("runStopChecks: the acceptance arm", () => {
     const outcome = await runStopChecks(input("T2", { verification_manifest: elsewhere.value }), fake.value);
     expect(outcome).toEqual({
       kind: "note",
-      message: `acceptance stop check for T2 did not decide (the runner command is invalid for these files: acceptanceRunner.cwd engine does not contain ${SURFACE.acceptance}); the stop proceeds and the Wave Gate judges`,
+      message: `acceptance stop check for T2 did not decide (the runner command is invalid for these files: acceptanceRunner.cwd engine does not contain ${SURFACE.acceptance}); the stop proceeds and the Wave Gate judges\n`
+        + "lint stop check for T2 did not decide (the protected TaskGraph's repository root is unavailable); the stop proceeds and the settlement judges",
     });
   });
 
@@ -433,7 +435,7 @@ describe("production stop-check ports", () => {
 describe("stopChecksReportLine", () => {
   it("prints nothing for a skip and one operator line for every other outcome", () => {
     expect(stopChecksReportLine("T2", { kind: "skip" })).toBeNull();
-    expect(stopChecksReportLine("T2", { kind: "passed" })).toBe("stop checks: every acceptance, affected-test, Task mutation and Task owner check that ran for T2 passes");
+    expect(stopChecksReportLine("T2", { kind: "passed" })).toBe("stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for T2 passes");
     expect(stopChecksReportLine("T2", { kind: "note", message: "did not decide" })).toBe("did not decide");
     expect(stopChecksReportLine("T2", { kind: "block", message: "still failing" }))
       .toBe("stop checks (report-only on Pi; the agent has already ended): T2\nstill failing");

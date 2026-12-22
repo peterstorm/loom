@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "8.0.0"
+version: "9.0.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -8,7 +8,7 @@ description: "Review a PR, adjudicate critical findings, remediate, validate, an
 
 Workflow: registered standalone review → engine-owned refutation → plan and
 publication of the advisory decisions → remediation → validation → verified
-index installation → commit and push.
+index installation → commit and push → Fix Review of the fix itself.
 
 ## Arguments
 
@@ -184,8 +184,10 @@ bare Finding IDs, compute origin hashes or infer an entry from prose.
 
 Every entry carries `instruction`: the user's own words when the decision
 carries out an explicit user instruction about that advisory, quoted, otherwise
-`null`. `round` is `{"kind":"first"}` in the first Fix Round on the branch. In
-a later round it is `{"kind":"later","previous":<publication>}`, where
+`null`. `round` is `{"kind":"first"}` in the first Fix Round on the branch. The
+engine refuses that when it has an earlier round on record, and names it. In a
+later round it is
+`{"kind":"later","previous":<publication>}`, where
 `<publication>` is the previous round's `outcome.publication` (`locator`,
 `runId`, `dispositionDigest`) from its plan. Run that `start` from the
 repository root: the engine reads the earlier rounds with Git there. Never
@@ -433,7 +435,52 @@ receipt) and `outcome.defectFamilyAssessment` (`repair-checked` or
 `not-required`). Commit the installed index and push unless `--no-push`. A push
 failure leaves the valid local commit intact; report it with its SHA.
 
-## Phase 5 — Report
+## Phase 5 — Review the fix
+
+A fix is new code that nobody has read. After the commit, ask the engine whether
+the branch is reviewed as it stands:
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper branch-review
+```
+
+- **Exit 0**: every changed file was read as it is now, and no critical is left
+  unanswered. Go on to the report.
+- **Exit 2, a Fix Review is owed**: the answer prints the whole start input, with
+  `kind: "fix"` and the reviews it answers in `since`. Start it unchanged, in a
+  fresh run, and drive it to `done` as in Phase 1:
+
+  ```bash
+  bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-review \
+    --runs-root ".claude/reviews/review-and-fix-runs" \
+    --run "<fresh-fix-review-run-id>" <<'JSON'
+  <the printed input>
+  JSON
+  ```
+
+  It reads what changed since the reviewed head and the files the answered
+  criticals are in, with two reviewers, and asks for criticals alone. Then ask
+  again.
+- **Exit 2, a full review is owed**: no earlier review can vouch for the rest of
+  the change. Run Phase 1 again on the branch. When the answer names files the
+  branch does not change, pass `files`: the changed files and those.
+- **Exit 2, criticals stand**: repair them. A critical a Fix Review found starts
+  the next Fix Round, from Phase 2: its `round` is `later`, naming the previous
+  policy publication.
+- **Exit 1**: the engine could not tell. Report its message; never read it as
+  reviewed.
+
+Repeat until exit 0. Do not report the pull request as done, and do not merge
+it, before that. When a second Fix Review in a row still finds a critical, stop
+and tell the user: the repairs are breaking things, and the approach needs a
+decision. Uncommitted work counts as changed, so ask after the commit. With
+`--no-push` this phase still runs.
+
+If a review ends with `branch-review-not-recorded` on stderr, the ledger could
+not keep it. Remove the cause and `resume` that run: it records the review then
+([standalone review: the Fix Review](../../docs/standalone-review.md#the-fix-review)).
+
+## Phase 6 — Report
 
 Relay the inspection's counts; never count inherited history as newly emitted.
 Report every original critical Finding ID with its disposition, the Declared
@@ -441,7 +488,8 @@ Repair Groups, any blockers, every advisory disposition and reason with its
 publication reference, the Change Gate's answer per step with every declared
 exception, every refuted Finding with the panel's reasoning, the
 review, policy and remediation Run Directories, the plan, changed files,
-validation evidence, the Defect-Family Assessment, the installation receipt,
+validation evidence, the last `helper branch-review` answer with each Fix Review
+run and what it found, the Defect-Family Assessment, the installation receipt,
 the commit SHA, branch and push status. In a later Fix Round, include the
 convergence `summary` and its recommendation. Say `repair-checked`, not closed,
 proven or resolved.

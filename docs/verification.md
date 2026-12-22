@@ -202,7 +202,7 @@ Run it from the repository. A change to a module that most of the project import
 
 ## Stop checks
 
-When an implementation agent stops, the engine runs up to four checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check and the Task owner check. Each can keep the same agent working. None is completion evidence, and on Pi each only reports. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
+When an implementation agent stops, the engine runs up to five checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check, the Task owner check and the lint of the changed files. Each can keep the same agent working. None is completion evidence, and on Pi each only reports. The lint is also judged again at settlement, on both harnesses. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
 
 ### Acceptance Stop Check (claimants)
 
@@ -300,6 +300,15 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
 - **At the stop.** The fourth stop check reads the record; it runs no runner and takes no lock. On Claude Code it blocks, at most 2 times per agent, when the record is missing or stale, or names a missing path or a survivor the Task answers. The block appears under `## Task owner check`, joined with the other checks' sections, and repeats the command. A clean record passes. A red baseline (usually another Task's unfinished work), an infrastructure verdict, an `unavailable` run, a finding the Task does not answer, the cap and every fault are notes that reach the orchestrator, and the stop proceeds. On Pi it is report-only.
 - **Not completion evidence**, as for the Task mutation check. The Wave Gate's owner verification is unchanged and stays the control.
 - **Limits.** A Task whose owner and matrix test are written by two concurrent Tasks owes nothing at either stop. A barrel or tsconfig the coverage walk reads, and another Task's `start_sha` the Wave base reads, are not digested.
+
+### Lint of the changed files
+
+A Task cannot settle on a file that fails lint ([ADR-0164](adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)). The engine runs the Wave Gate's full-tier lint over the files the Task changed, in every attempt and also when a rescope has since removed one from its declaration, less each one its baselines prove restored. A write below a declared directory lints the whole directory, as it does at the gate. It needs no manifest setting.
+
+- **At the stop.** On Claude Code a finding blocks, at most 3 times per agent. The block appears under `## Lint of the changed files` and lists each finding as `<path>:<line> [<rule>] <text> — <fix>`. The stop knows only the writes the attempt's ledger recorded; the settlement reads the bytes. On Pi it is report-only.
+- **At settlement.** The Task's `task-completed` obligation fails with `changed-files-fail-lint`, and the attempt is spent. Attempt 2 receives the findings in its retry context. This holds after the 3 blocks, and on Pi.
+- **When it cannot judge.** A rules directory that cannot be read, a file no rule could judge, or changed files that cannot be observed are a note at the stop. The settlement records the environment fault `lint-observation-unavailable`, which spends no attempt.
+- **Old debt.** A finding in a changed file holds the Task even when the line is older than it, as at the gate. Some rules have a baseline for accepted debt ([adoption](../lint-rules/README.md)); a finding of any other rule must be fixed, or the rule or path configured off.
 
 ### Stop-check notes reach the orchestrator
 

@@ -188,6 +188,7 @@ function world(attempt: ImplementationAttemptAuthority, options: WorldOptions = 
         });
       },
     },
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     newTests: { collect: () => ({ ok: true, value: parseNewTestEvidence(false, "verification waived") }) },
   };
   const snapshots: DistillSnapshotPort = {

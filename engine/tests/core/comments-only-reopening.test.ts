@@ -371,7 +371,7 @@ describe("the comments-only Proof", () => {
   });
   const evaluate = (beyondComments: readonly string[], testResult: "trusted-pass" | "trusted-fail" = "trusted-pass") =>
     evaluateProofObligations(OBLIGATIONS, {
-      taskCompleted: true, testResult: { verdict: testResult }, filesModified: beyondComments, contractTask: NO_CONTRACT_TASK_OBSERVATION,
+      taskCompleted: true, testResult: { verdict: testResult }, filesModified: beyondComments, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
     }, TRUSTED_LEDGER_ONLY_POLICY);
 
   it("owes completion, regression and comment-only implementation changes, never I6, new-tests or a changed file", () => {
@@ -510,7 +510,7 @@ function observedBytes(state: TaskGraph, before: Bytes, after: Bytes, current?: 
 function settle(state: TaskGraph, attempt: ImplementationAttemptAuthority, bytes: TaskLocalByteObservation, testResult: TaskTestResult = { verdict: "trusted-pass" }) {
   const result = settleObservedImplementation(
     state, attempt, `2026-12-13T00:05:0${attempt.semanticAttempt}.000Z` as never,
-    { taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN, testResult },
+    { taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" }, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN, testResult },
     TRUSTED_LEDGER_ONLY_POLICY,
     bytes,
   );
