@@ -1,7 +1,7 @@
 /**
  * The overlay's path set: which paths the reviewed workspace differs from
  * HEAD in, read from `git status --porcelain=v2 -z --untracked-files=all`.
- * Pure: the shell (`orchestration/owner-mutation-workspace.ts`) runs Git and
+ * Pure: the shell (`orchestration/main-tree-copy.ts`) runs Git and
  * copies each path this names into the isolated worktree, so the matrix test
  * runs against the Wave's bytes.
  *

@@ -141,6 +141,54 @@ describe("withMutationWorkspace", () => {
     expect(existsSync(join(repo.root, "node_modules", "pkg", "index.js"))).toBe(true);
   }, TIMEOUT_MS);
 
+  it("leaves out the repository's other worktrees that lie inside it, which Git lists as untracked directories", async () => {
+    const repo = build();
+    const sibling = join(repo.root, ".agents", "sibling");
+    execFileSync("git", ["-C", repo.root, "worktree", "add", "-q", "--detach", sibling]);
+    writeFileSync(join(repo.root, ".agents", "note.txt"), "the main tree's own\n");
+    const result = await withMutationWorkspace(specOf(repo), async (workspace) => ({
+      sibling: existsSync(join(workspace.root, ".agents", "sibling")),
+      note: read(workspace.root, ".agents/note.txt"),
+    }));
+    expect(result).toEqual({ ok: true, value: { sibling: false, note: "the main tree's own\n" } });
+    expect(repo.worktrees()).toEqual([repo.root, sibling]);
+  }, TIMEOUT_MS);
+
+  it("links a package of the repository itself to the copy's own source, and every other package to the real one", async () => {
+    const repo = build();
+    appendFileSync(join(repo.root, ".git", "info", "exclude"), "node_modules/\n");
+    for (const pkg of ["plain", "scoped"]) {
+      mkdirSync(join(repo.root, "packages", pkg), { recursive: true });
+      writeFileSync(join(repo.root, "packages", pkg, "index.js"), `${pkg}\n`);
+    }
+    const modules = join(repo.root, "node_modules");
+    mkdirSync(join(modules, "@own"), { recursive: true });
+    mkdirSync(join(modules, "external"));
+    mkdirSync(join(modules, ".store", "stored"), { recursive: true });
+    symlinkSync("../packages/plain", join(modules, "plain"));
+    symlinkSync("../../packages/scoped", join(modules, "@own", "scoped"));
+    symlinkSync(".store/stored", join(modules, "stored"));
+    symlinkSync("missing", join(modules, "dangling"));
+    const result = await withMutationWorkspace(specOf(repo), async ({ root }) => {
+      writeFileSync(join(root, "packages", "plain", "index.js"), "changed in the copy\n");
+      return {
+        plain: read(root, "node_modules/plain/index.js"),
+        targets: ["@own/scoped", "external", "stored", "dangling"].map((name) => readlinkSync(join(root, "node_modules", name)).replace(root, "COPY")),
+      };
+    });
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        plain: "changed in the copy\n",
+        targets: ["COPY/packages/scoped", join(modules, "external"), join(modules, "stored"), join(modules, "dangling")],
+      },
+    });
+    expect(read(repo.root, "packages/plain/index.js")).toBe("plain\n");
+    expect(readlinkSync(join(modules, "plain"))).toBe("../packages/plain");
+    expect(existsSync(join(modules, "external"))).toBe(true);
+    expect(repo.worktrees()).toEqual([repo.root]);
+  }, TIMEOUT_MS);
+
   it("shares each workspace package's own ignored node_modules too, so a test under the package resolves its dependencies (issue #265)", async () => {
     const repo = build();
     appendFileSync(join(repo.root, ".git", "info", "exclude"), "node_modules/\ndist/\n");

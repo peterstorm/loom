@@ -3,7 +3,7 @@
  * repository root's, the runner cwd's, and that of each directory Git lists an
  * ignored entry under, read from
  * `git ls-files --others --ignored --exclude-standard --directory -z`.
- * Pure: the shell (`orchestration/owner-mutation-workspace.ts`) runs Git and
+ * Pure: the shell (`orchestration/main-tree-copy.ts`) runs Git and
  * symlinks each named directory's `node_modules` from the real workspace.
  *
  * A JS workspace monorepo (Bun, npm, Yarn, pnpm) installs a package's own

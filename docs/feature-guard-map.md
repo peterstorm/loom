@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 758 src files / ~205.1k lines TS; `engine/tests/` holds 1174 TS files / ~319.5k lines (fixtures and helpers included), of which 1011 test files are executed (986 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 760 src files / ~205.2k lines TS; `engine/tests/` holds 1175 TS files / ~319.6k lines (fixtures and helpers included), of which 1012 test files are executed (987 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 48 modules / 16.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1268,8 +1268,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1011 executed test files / ~319.5k lines** — 986 under `engine/tests/` (1174 TS files there
-  including fixtures and helpers; core 418 test files, handlers 219, pi 64,
+- **1012 executed test files / ~319.6k lines** — 987 under `engine/tests/` (1175 TS files there
+  including fixtures and helpers; core 419 test files, handlers 219, pi 64,
   linter 47, orchestration 44, utils 39, machine 33, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1763,7 +1763,7 @@ skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
 completion-check-runner, git-remediation, claude-run-authority,
-claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), attempt-installer (an attempt into the main tree), implementation-brief (shell),
+claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-installer (an attempt into the main tree), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.
 
