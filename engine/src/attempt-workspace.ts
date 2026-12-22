@@ -11,7 +11,8 @@
  * judge the main tree.
  *
  * This module is the only minter: the two observers below are the one place a
- * State File path becomes an attempt's code root.
+ * State File path becomes an attempt's code root, and `isolatedCodeRoot` the
+ * one place a prepared worktree does.
  *
  * What stays on the TaskGraph's root: the graph and its lock, spec and plan
  * documents, the attempt's registration (it baselines the tree the attempt
@@ -44,6 +45,9 @@ export type AttemptRootObservation<Root extends ResolvedBaseDirectory = Resolved
 /** The code root of an attempt that works in the main tree, as every attempt does today. */
 const sharedTreeCodeRoot = <Root extends ResolvedBaseDirectory>(mainTree: Root): AttemptCodeRoot<Root> =>
   mainTree as AttemptCodeRoot<Root>;
+
+/** The code root of an attempt that works in a worktree of its own. Only its preparation (`orchestration/attempt-worktree.ts`) calls this. */
+export const isolatedCodeRoot = (worktree: CanonicalRepositoryRoot): AttemptRepositoryRoot => worktree as AttemptRepositoryRoot;
 
 /**
  * The code root of an attempt registered in the TaskGraph at `stateFilePath`,

@@ -19,7 +19,10 @@ import { scopeTreeEntriesUnder, type ScopeTreeEntry, type ScopeTreeFailure } fro
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { captureScopeTree, forgetScopeTree, keepScopeTree, readScopeTree, writeScopeTree, type ScopeTreeOutcome } from "./scope-tree-store";
 
-const attemptBaseRef = (authorityDigest: string): string => `refs/loom/attempt/${authorityDigest}`;
+/** Every attempt's base is a ref below this. */
+export const ATTEMPT_BASE_REFS = "refs/loom/attempt/";
+
+export const attemptBaseRef = (authorityDigest: string): string => `${ATTEMPT_BASE_REFS}${authorityDigest}`;
 
 /** The two trees one attempt has, what it may change, and the attempt itself. */
 export type AttemptInstallation = Readonly<{
@@ -47,7 +50,7 @@ export const forgetAttemptBase = (mainTree: ResolvedBaseDirectory, authorityDige
   forgetScopeTree(mainTree, attemptBaseRef(authorityDigest));
 
 /** The leaves the declared paths hold in one tree now. */
-function declaredLeaves(root: ResolvedBaseDirectory, declared: readonly string[]): ScopeTreeOutcome<readonly ScopeTreeEntry[]> {
+export function declaredLeaves(root: ResolvedBaseDirectory, declared: readonly string[]): ScopeTreeOutcome<readonly ScopeTreeEntry[]> {
   const tree = captureScopeTree(root, declared);
   if (!tree.ok) return tree;
   const leaves = readScopeTree(root, tree.value);

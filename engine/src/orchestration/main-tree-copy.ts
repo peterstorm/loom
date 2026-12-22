@@ -17,10 +17,14 @@
  * - A `node_modules` that links a package of this same repository is shared
  *   entry by entry instead, with that package linked to the copy's own source.
  *   Linked whole, it would load the main tree's version of the package.
+ * - A copy whose work may install packages gets `node_modules` of its own
+ *   (`private`), so the install never writes into the main tree's. The files
+ *   are cloned where the filesystem can.
  *
  * Every failure is returned as text; the caller names the operation.
  */
 import {
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
@@ -43,6 +47,9 @@ import { describeCause } from "../utils/describe-cause";
 import { GIT_PROBE_OUTPUT_LIMIT, spawnGit } from "../utils/git-execution-policy";
 import { describeGitOutcome, gitExitedWith } from "../utils/git-spawn-outcome";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
+
+/** How a copy gets its `node_modules`: `linked` to the main tree's, or a `private` copy of them. */
+export type DependencyMode = "linked" | "private";
 
 export type Step<T> = DomainResult<T, string>;
 
@@ -147,9 +154,18 @@ function packageEntries(nodeModules: string): readonly string[] {
   });
 }
 
-/** Share the `node_modules` at `from` as `to`: one link, or a link per package when it links packages of this repository. */
-function linkNodeModules(source: string, target: string, from: string, to: string): void {
+/** Provide the `node_modules` at `from` as `to`: a copy, one link, or a link per package when it links packages of this repository. */
+function provideNodeModules(mode: DependencyMode, source: string, target: string, from: string, to: string): void {
   const entries = packageEntries(from).map((name) => ({ name, own: ownPackage(source, target, join(from, name)) }));
+  if (mode === "private") {
+    cpSync(from, to, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    for (const { name, own } of entries) {
+      if (own === null) continue;
+      unlinkSync(join(to, name));
+      symlinkSync(own, join(to, name));
+    }
+    return;
+  }
   if (entries.every(({ own }) => own === null)) {
     symlinkSync(from, to);
     return;
@@ -171,7 +187,7 @@ function linkNodeModules(source: string, target: string, from: string, to: strin
  * failure removes what was already shared before it returns, so cleanup never
  * depends on the caller.
  */
-function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runnerCwd: RepositoryRelativePath): Step<readonly string[]> {
+function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runnerCwd: RepositoryRelativePath, mode: DependencyMode): Step<readonly string[]> {
   const listed = git(source, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
   if (!listed.ok) return listed;
   const directories = sharedNodeModulesDirectories(listed.value.toString("utf-8"), runnerCwd);
@@ -193,7 +209,7 @@ function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runne
       }
       rmSync(to, { recursive: true, force: true });
       shared.push(to);
-      linkNodeModules(source, target, from, to);
+      provideNodeModules(mode, source, target, from, to);
     }
     return success(shared);
   } catch (cause) {
@@ -209,15 +225,20 @@ function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runne
  * Bring `target`, a worktree checked out at the main tree's HEAD, to what the
  * main tree holds; the `node_modules` it shares, for `removeWorktree`.
  */
-export function copyMainTree(source: CanonicalRepositoryRoot, target: string, runnerCwd: RepositoryRelativePath): Step<readonly string[]> {
+export function copyMainTree(
+  source: CanonicalRepositoryRoot,
+  target: string,
+  runnerCwd: RepositoryRelativePath,
+  dependencies: DependencyMode = "linked",
+): Step<readonly string[]> {
   const overlaid = overlay(source, target);
-  return overlaid.ok ? shareNodeModules(source, target, runnerCwd) : overlaid;
+  return overlaid.ok ? shareNodeModules(source, target, runnerCwd, dependencies) : overlaid;
 }
 
-/** Remove a worktree: the `node_modules` it shares first (never followed), then Git's registration and the directory. Null when it is gone. */
+/** Remove a worktree: the `node_modules` it shares first (never followed), then Git's registration, locked or not, and the directory. Null when it is gone. */
 export function removeWorktree(repositoryRoot: CanonicalRepositoryRoot, directory: string, shared: readonly string[]): string | null {
   const problems = [...unshareAll(shared)];
-  const removed = git(repositoryRoot, ["worktree", "remove", "--force", directory]);
+  const removed = git(repositoryRoot, ["worktree", "remove", "--force", "--force", directory]);
   try {
     rmSync(directory, { recursive: true, force: true });
   } catch (cause) {
