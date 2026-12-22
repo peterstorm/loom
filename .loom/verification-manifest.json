@@ -78,6 +78,21 @@
       }
     },
     {
+      "id": "project:changed-file-lint-repair",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "tests/changed-file-lint-junit.ts",
+        ".loom/completion-reports/changed-file-lint-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 120000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/changed-file-lint-repair.xml"
+      }
+    },
+    {
       "id": "project:branch-review-repair",
       "scope": "wave",
       "executable": "bun",

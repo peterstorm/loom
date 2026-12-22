@@ -3,6 +3,7 @@
  * table is keyed by every ProofFailure kind, so a new failure in the union is
  * a compile error here until its receipt label is pinned.
  */
+import { lintFindingOf } from "../../src/core/changed-file-lint";
 import { describe, expect, it } from "vitest";
 import { proofFailureKind } from "../../src/core/implementation-completion";
 import { contractViolatedFailureKind, type ProofFailure } from "../../src/core/proof-obligations";
@@ -17,6 +18,10 @@ const VIOLATED: Extract<ProofFailure, { kind: "declared-artifact-contract-violat
 
 const CASES: { readonly [Kind in ProofFailure["kind"]]: Case } = {
   "task-not-completed": { failure: { kind: "task-not-completed" }, label: "proof:task-not-completed" },
+  "changed-files-fail-lint": {
+    failure: { kind: "changed-files-fail-lint", findings: [lintFindingOf({ path: "src/a.ts", line: 3, rule: "no-nested-ternary", text: "x", fixHint: "y" })], skew: null },
+    label: 'proof:changed-files-fail-lint {"omitted":0,"shown":["src/a.ts:3 [no-nested-ternary] x — y"],"skew":null}',
+  },
   "test-result-missing": { failure: { kind: "test-result-missing" }, label: "proof:test-result-missing" },
   "regression-tests-failed": {
     failure: { kind: "regression-tests-failed", provenance: "ledger" },

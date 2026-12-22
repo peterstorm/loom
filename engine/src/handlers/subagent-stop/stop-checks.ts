@@ -5,7 +5,8 @@
  * mutation check (ADR-0071) and the Task owner check (ADR-0092), which run no
  * runner here: each reads the record its helper (`helper mutation-check`,
  * `helper owner-check`) left, and `taskMutationStopVerdict` or
- * `taskOwnerCheckStopVerdict` decides.
+ * `taskOwnerCheckStopVerdict` decides. The lint check (ADR-0164) lints the
+ * files the Task changed, in this process.
  *
  * `runStopChecks` is the shell; every decision is pure and lives elsewhere:
  * - what each check would run comes from `planStopChecks` (INV-1), over the
@@ -47,6 +48,7 @@ import {
   STOP_CHECK_NAMES,
   STOP_HOOK_BUDGET_MS,
   TASK_MUTATION_STOP_CHECK_MAX_BLOCKS,
+  LINT_STOP_CHECK_MAX_BLOCKS,
   TASK_OWNER_STOP_CHECK_MAX_BLOCKS,
   type AcceptancePlan,
   type AffectedPlan,
@@ -93,7 +95,8 @@ import { NO_TEST_SUPPORT_REACH } from "../../core/test-support-reach";
 import { sha256Bytes } from "../../core/digest";
 import type { LedgerObservation } from "../../core/red-then-green-types";
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
-import type { TaskGraph } from "../../types";
+import { renderChangedFileLintBlock, type ChangedFileLint } from "../../core/changed-file-lint";
+import type { Task, TaskGraph } from "../../types";
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
 import type { Evidence } from "../../machine/types";
@@ -109,6 +112,7 @@ const CAPS: StopCheckBlockCaps = Object.freeze({
   affected: AFFECTED_STOP_CHECK_MAX_BLOCKS,
   mutation: TASK_MUTATION_STOP_CHECK_MAX_BLOCKS,
   owner: TASK_OWNER_STOP_CHECK_MAX_BLOCKS,
+  lint: LINT_STOP_CHECK_MAX_BLOCKS,
 });
 
 /** The attempt's changed files as the shell observed them, or why they could not be. */
@@ -137,6 +141,11 @@ export type StopChecksInput = Readonly<{
    * Task `taskOwnerCheckDuty` says owes the check; a throw is a note.
    */
   taskOwnerCheck: (duty: OwedTaskOwnerCheck, root: CanonicalRepositoryRoot) => TaskOwnerCheckObservation;
+  /**
+   * Full-tier lint of the paths the Task changed, by the rule its settlement
+   * applies (ADR-0164). An error or a throw is a note.
+   */
+  lint: (root: CanonicalRepositoryRoot, task: Task, changedPaths: readonly string[], tasks: readonly Task[]) => DomainResult<ChangedFileLint, string>;
   /** The hook clock's first reading at hook entry; the budget is measured from it. */
   hookStartedAtMs: number;
 }>;
@@ -329,6 +338,35 @@ function ownerResult(input: StopChecksInput, graph: TaskGraph, resolvedRoot: Res
   return recordArmResult(taskOwnerCheckStopVerdict(input.taskId, observed), renderTaskOwnerCheckBlock);
 }
 
+const lintNote = (taskId: string, why: string): CheckResult =>
+  Object.freeze({ kind: "note", note: `lint stop check for ${taskId} did not decide (${why}); the stop proceeds and the settlement judges` });
+
+/**
+ * The lint arm's result (ADR-0164): this attempt's writes, with what the
+ * Task's earlier attempts recorded, given to the settlement's own lint and
+ * scope rule. The settlement reads the bytes instead of the ledger, so it
+ * also judges a change the ledger does not record.
+ */
+function lintResult(input: StopChecksInput, graph: TaskGraph, resolvedRoot: ResolvedRoot, observation: AffectedObservation): CheckResult {
+  const task = graph.tasks.find(({ id }) => id === input.taskId);
+  if (task === undefined) return IDLE;
+  if (!resolvedRoot.ok) return lintNote(input.taskId, resolvedRoot.reason);
+  if (observation.kind !== "observed") return lintNote(input.taskId, observation.reason);
+  const changed = observation.changed.kind === "some" ? observation.changed.files : [];
+  const paths = [...new Set<string>([...changed, ...(task.files_modified ?? [])])];
+  if (paths.length === 0) return IDLE;
+  try {
+    const linted = input.lint(resolvedRoot.root, task, paths, graph.tasks);
+    if (!linted.ok) return lintNote(input.taskId, linted.error);
+    const { value } = linted;
+    return value.kind === "clean"
+      ? Object.freeze({ kind: "passed", note: null })
+      : Object.freeze({ kind: "failing", part: (remaining: number) => renderChangedFileLintBlock(value, remaining) });
+  } catch (cause) {
+    return lintNote(input.taskId, describeCause(cause));
+  }
+}
+
 // --- Running one check under the held lock ---
 
 /** Read a produced report back while the lock is held, refusing one whose bytes changed since the runner produced it. */
@@ -443,6 +481,7 @@ function settle({ taskId, agentKey }: Stopper, results: Results, issued: Issued,
     affected: failingOf(results.affected),
     mutation: failingOf(results.mutation),
     owner: failingOf(results.owner),
+    lint: failingOf(results.lint),
   }, CAPS);
   const notes = [...notesOf(results), ...decision.notes.map((note) => `stop checks for ${taskId}: ${note}`), ...extraNotes];
   if (decision.outcome === "proceed") {
@@ -480,6 +519,18 @@ function observedPlan(
   return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, support) });
 }
 
+/** The arms that run no runner. They are settled before the lock is taken. */
+const unlockedResults = (
+  input: StopChecksInput,
+  graph: TaskGraph,
+  resolvedRoot: ResolvedRoot,
+  observation: AffectedObservation,
+): Pick<Results, "mutation" | "owner" | "lint"> => Object.freeze({
+  mutation: mutationResult(input, graph, resolvedRoot),
+  owner: ownerResult(input, graph, resolvedRoot),
+  lint: lintResult(input, graph, resolvedRoot, observation),
+});
+
 async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promise<StopChecksOutcome> {
   const { taskId } = input;
   const graph = input.loadGraph();
@@ -491,22 +542,21 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
     acceptance: acceptanceArm(taskId, plan.acceptance, resolvedRoot.ok ? null : resolvedRoot.reason),
     affected: affectedArm(taskId, plan.affected, observation),
   });
-  // The mutation and owner arms run no runner, so they are settled before the lock is taken.
-  const mutation = mutationResult(input, graph, resolvedRoot);
-  const owner = ownerResult(input, graph, resolvedRoot);
+  const unlocked = unlockedResults(input, graph, resolvedRoot, observation);
   // Only a check that would run, or that would block, reads its counter.
   const issued: Issued = Object.freeze({
     acceptance: isRunnable(planned.acceptance) ? ports.blocks.issued("acceptance", input.agentKey) : NO_BLOCKS_ISSUED,
     affected: isRunnable(planned.affected) ? ports.blocks.issued("affected", input.agentKey) : NO_BLOCKS_ISSUED,
-    mutation: mutation.kind === "failing" ? ports.blocks.issued("mutation", input.agentKey) : NO_BLOCKS_ISSUED,
-    owner: owner.kind === "failing" ? ports.blocks.issued("owner", input.agentKey) : NO_BLOCKS_ISSUED,
+    mutation: unlocked.mutation.kind === "failing" ? ports.blocks.issued("mutation", input.agentKey) : NO_BLOCKS_ISSUED,
+    owner: unlocked.owner.kind === "failing" ? ports.blocks.issued("owner", input.agentKey) : NO_BLOCKS_ISSUED,
+    lint: unlocked.lint.kind === "failing" ? ports.blocks.issued("lint", input.agentKey) : NO_BLOCKS_ISSUED,
   });
   const acceptance = admitted(taskId, planned.acceptance, blockAdmission("acceptance", issued.acceptance, CAPS.acceptance));
   const affected = admitted(taskId, planned.affected, blockAdmission("affected", issued.affected, CAPS.affected));
 
   // Without a root every arm is already settled (a note, or idle when its check is off); the guard also narrows `root`.
   if (!resolvedRoot.ok || (!isRunnable(acceptance) && !isRunnable(affected))) {
-    return settle(input, { acceptance: resultOf(acceptance), affected: resultOf(affected), mutation, owner }, issued, ports, []);
+    return settle(input, { acceptance: resultOf(acceptance), affected: resultOf(affected), ...unlocked }, issued, ports, []);
   }
   const root = resolvedRoot.root;
   const lock = ports.acquireRunner(root);
@@ -514,8 +564,7 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
     return settle(input, {
       acceptance: isRunnable(acceptance) ? acceptanceNote(taskId, lock.reason) : acceptance,
       affected: isRunnable(affected) ? affectedNote(taskId, "lock-held", lock.reason) : affected,
-      mutation,
-      owner,
+      ...unlocked,
     }, issued, ports, []);
   }
   const ran = await runAdmitted(input, { acceptance, affected }, Object.freeze({ graph, wave: plan.wave }), root, ports);
@@ -524,9 +573,10 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
   const lockNotes = releaseFault === null ? [] : [`stop checks for ${taskId}: ${releaseFault}`];
   const crashed = (cause: unknown): StopChecksOutcome =>
     Object.freeze({ kind: "note", message: [crashNote(taskId, cause), ...lockNotes].join("\n") });
-  if (!ran.ok) return crashed(ran.cause);
   try {
-    return settle(input, { ...ran.results, mutation, owner }, issued, ports, lockNotes);
+    if (ran.ok) return settle(input, { ...ran.results, ...unlocked }, issued, ports, lockNotes);
+    // The checks that need no lock already decided; a runner's crash does not discard them.
+    return settle(input, { acceptance: IDLE, affected: IDLE, ...unlocked }, issued, ports, [crashNote(taskId, ran.cause), ...lockNotes]);
   } catch (cause) {
     return crashed(cause);
   }
@@ -612,7 +662,7 @@ export function stopChecksReportLine(taskId: string, outcome: StopChecksOutcome)
     case "skip":
       return null;
     case "passed":
-      return `stop checks: every acceptance, affected-test, Task mutation and Task owner check that ran for ${taskId} passes`;
+      return `stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for ${taskId} passes`;
     case "note":
       return outcome.message;
     case "block":

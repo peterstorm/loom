@@ -161,6 +161,7 @@ function stopper(space: Space, options: StopOptions = {}) {
     changedFiles: () => ({ kind: "observed", changed: { kind: "none" } }),
     taskMutation: options.mutationCheck === "on" ? observeTaskMutation(COMMANDS, () => space.records) : () => TASK_RECORD_CHECK_OFF,
     taskOwnerCheck: options.taskOwnerCheck ?? observeTaskOwnerCheck(COMMANDS, () => space.records),
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     hookStartedAtMs: 0,
   };
   return { stop: stopsOf(input, ports, options.root), counts, launches };

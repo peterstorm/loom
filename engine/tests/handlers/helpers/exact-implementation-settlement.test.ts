@@ -25,6 +25,8 @@ import type { TaskGraph, TaskTestResult } from "../../../src/types";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
+import { changedFileLintOf, lintFindingOf } from "../../../src/core/changed-file-lint";
+import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
 import { environmentFault } from "../../../src/core/attempt-fault";
 
 // The settlement root the fake repository ports answer; nothing reads it.
@@ -134,6 +136,7 @@ function ports(
         engineSkeletons: NO_ENGINE_SKELETONS,
       }),
     },
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     newTests: { collect: () => ({ ok: true, value: newTests }) },
   };
 }
@@ -143,6 +146,7 @@ function unobservablePorts(): ExactImplementationSettlementPorts {
   const observed = (): never => { throw new Error("a superseded delivery was observed"); };
   return {
     repository: { root: ROOT, authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json", observeTaskLocal: observed },
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     newTests: { collect: observed },
   };
 }
@@ -223,6 +227,59 @@ describe("shared exact implementation settlement shell", () => {
     const attempt = authority(`accepted-${transport}`);
     const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), ports());
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "implemented" } });
+  });
+
+  it.each(TRANSPORTS)("refuses a completed %s attempt whose changed files fail lint, and hands attempt 2 the findings (ADR-0164)", (transport) => {
+    const finding = lintFindingOf({ path: "src/order.ts", line: 9, rule: "no-nested-ternary", text: ": b", fixHint: "use match" });
+    const attempt = authority(`lint-failing-${transport}`);
+    const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), {
+      ...ports(), lint: () => ({ ok: true, value: changedFileLintOf([finding], null) }),
+    });
+    expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "retry-required" } });
+    if (settled.application.kind !== "applied") return;
+    const [task] = settled.application.state.tasks;
+    if (task === undefined) throw new Error("the settled graph keeps its Task");
+    expect(task.proof).toMatchObject({ state: "failed", failures: [{ kind: "changed-files-fail-lint", findings: [finding] }] });
+    expect(deriveImplementationRetryDisposition({ ...task, implementation_retry_protocol: 2, implementation_retry_history_start: 0 }, undefined)).toMatchObject({ kind: "retry", promptAppendix: expect.stringContaining(finding) });
+  });
+
+  it.each(TRANSPORTS)("lints what every %s attempt of the Task changed, not only the last one (ADR-0164)", (transport) => {
+    const attempt = authority(`lint-scope-${transport}`);
+    const at = (first: string, second: string) => [
+      { artifact: "src/first.ts", snapshot: { kind: "sha256" as const, digest: first.repeat(64) } },
+      { artifact: "src/second.ts", snapshot: { kind: "sha256" as const, digest: second.repeat(64) } },
+    ];
+    const asked: (readonly string[])[] = [];
+    const initial = ports();
+    settleExactImplementation(graph(attempt), facts(transport, attempt), {
+      ...initial,
+      repository: {
+        ...initial.repository,
+        // The first attempt changed src/first.ts; this one starts from its bytes and changes src/second.ts.
+        observeTaskLocal: () => buildTaskLocalByteObservation({
+          attemptBaseline: at("b", "a"),
+          currentAttemptScope: at("b", "b"),
+          proofBaseline: at("a", "a"),
+          currentProofScope: at("b", "b"),
+          parserModifiedPaths: ["src/second.ts"],
+          priorAttributedPaths: ["src/first.ts"],
+          repositoryChangedPaths: [],
+          siblingOwnedPaths: [],
+          engineSkeletons: NO_ENGINE_SKELETONS,
+        }),
+      },
+      lint: (_root, _task, paths) => { asked.push(paths); return { ok: true, value: { kind: "clean" } }; },
+    });
+    expect(asked).toEqual([["src/first.ts", "src/second.ts"]]);
+  });
+
+  it.each(TRANSPORTS)("spends no %s attempt when the changed files cannot be linted (ADR-0164)", (transport) => {
+    const attempt = authority(`lint-unavailable-${transport}`);
+    const settled = settleExactImplementation(graph(attempt), facts(transport, attempt), {
+      ...ports(), lint: () => ({ ok: false, error: "rules directory unreadable" }),
+    });
+    expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
+    expect(environmentBlockDetail(settled.application)).toContain("rules directory unreadable");
   });
 
   it.each(TRANSPORTS)("settles %s facts that observed no test result as retry-required with test-result-missing", (transport) => {
