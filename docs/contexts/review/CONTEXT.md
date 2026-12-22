@@ -141,7 +141,7 @@ _Avoid_: Proven closed, Resolved Finding, semantic proof
 ### Fix Rounds
 
 **Fix Round**:
-One `/review-and-fix` pass on a branch: a completed Standalone Review Run, then the fixes that follow it. A branch's rounds are ordered by their reviewed heads, each descending from the one before (ADR-0157).
+One `/review-and-fix` pass on a branch: a completed Standalone Review Run, then the fixes that follow it. The operator names a branch's rounds oldest first; the engine does not sort them, it checks that each round's reviewed head descends from the one before (ADR-0157).
 _Avoid_: Review round, Review Generation (a Wave Task's revision), Wave, iteration
 
 **Self-Inflicted Advisory**:

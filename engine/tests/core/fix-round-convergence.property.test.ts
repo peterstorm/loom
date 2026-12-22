@@ -5,20 +5,24 @@
  *  - The porcelain reader recovers, line by line, the commits a renderer of
  *    Git's own format wrote, whatever the content holds.
  *  - Attribution partitions a round's advisories, and is monotone in the
- *    commits written since the previous round.
+ *    commits written since the previous round. It reads each located file
+ *    from the head once, and blames only a file whose head bytes the review
+ *    read.
  *  - The report is invariant under reordering a round's advisories, and a later
  *    round never changes what an earlier one reported.
  *  - The summary warns that a share is mostly unmeasured exactly when a later
- *    round's untraceable advisories outnumber its traceable ones.
+ *    round's untraceable advisories outnumber its traceable ones, and a
+ *    continuing latest round says so in its reason.
  *  - A stored report reads back as itself, and any change to a field its
  *    rounds derive is refused (ADR-0160).
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  FIX_ROUND_LIMIT, advisoryLocation, assessConvergence, attributeAdvisories, compareWithHead, filesToBlame, parseBlamePorcelain,
-  type AdvisoryAttribution, type AdvisoryLocation, type FileBlame, type FixRounds, type HeadBytes, type ReviewedBytes, type RoundAncestry,
+  FIX_ROUND_LIMIT, advisoryLocation, assessConvergence, attributeRound, compareWithHead, parseBlamePorcelain,
+  type AdvisoryAttribution, type AdvisoryLocation, type FixRounds, type HeadBytes, type HeadReader, type ReviewedBytes, type ReviewedRound,
 } from "../../src/core/fix-round-convergence";
+import type { ReviewPath } from "../../src/core/review-path";
 import type { GitSha } from "../../src/core/git-sha";
 import { fixRoundConvergenceReportSchema } from "../../src/core/standalone-lineage-contract";
 
@@ -83,43 +87,66 @@ const location: fc.Arbitrary<AdvisoryLocation> = fc.tuple(
   fc.option(fc.integer({ min: 1, max: 8 }), { nil: null }),
 ).map(([file, line]) => advisoryLocation(file, line));
 
-const fileBlame: fc.Arbitrary<FileBlame> = fc.oneof(
-  fc.constant<FileBlame>({ kind: "absent" }),
-  fc.constant<FileBlame>({ kind: "not-as-reviewed" }),
-  fc.array(commitName, { maxLength: 8 }).map((lines): FileBlame => ({ kind: "present", lines })),
-);
+const digestOf = fc.constantFrom("1", "2").map(digit => digit.repeat(64));
+const reviewedBytes: fc.Arbitrary<ReviewedBytes> = fc.oneof(
+  digestOf.map((sha256): ReviewedBytes => ({ kind: "present", sha256 })),
+  fc.constant<ReviewedBytes>({ kind: "absent" }), fc.constant<ReviewedBytes>({ kind: "unknown" }));
+const headBytes: fc.Arbitrary<HeadBytes> = fc.oneof(
+  digestOf.map((sha256): HeadBytes => ({ kind: "blob", sha256 })), fc.constant<HeadBytes>({ kind: "absent" }));
 
-/** A round's advisories with every file `filesToBlame` names blamed. */
+/** One scope file: the bytes the review recorded, the head's bytes, and the head's blame. */
+const scopeFile = fc.record({ reviewed: reviewedBytes, head: headBytes, lines: fc.array(commitName, { maxLength: 8 }) });
+
+/** A later round over every file in `FILES`, its advisories, and the commits written since the previous round. */
 const round = fc.record({
   advisories: fc.array(location, { maxLength: 20 }),
   writtenSincePrevious: fc.subarray(COMMITS).map(names => new Set(names)),
-  blames: fc.tuple(...FILES.map(() => fileBlame)),
-}).map(({ advisories, writtenSincePrevious, blames }) => ({
-  advisories,
-  ancestry: { writtenSincePrevious,
-    blame: new Map(filesToBlame(advisories).map(file => [file, blames[FILES.indexOf(file)]])) } satisfies RoundAncestry,
-}));
+  files: fc.tuple(...FILES.map(() => scopeFile)),
+}).map(({ advisories, writtenSincePrevious, files }) => {
+  const table = new Map(FILES.map((file, index) => [file, files[index]!]));
+  const reviewed: ReviewedRound = {
+    review: { runId: "review-2", headRevision: COMMITS[0]!, survivingCriticals: 0 },
+    reviewed: new Map([...table].map(([file, { reviewed: bytes }]) => [file as ReviewPath, bytes])),
+    advisories,
+  };
+  return { round: reviewed, writtenSincePrevious, table };
+});
 
-const attributed = (advisories: readonly AdvisoryLocation[], ancestry: RoundAncestry): readonly AdvisoryAttribution[] => {
-  const result = attributeAdvisories(advisories, ancestry);
-  if (!result.ok) throw new Error(`unblamed ${result.error.file}`);
-  return result.value;
+type ScopeTable = ReadonlyMap<string, Readonly<{ reviewed: ReviewedBytes; head: HeadBytes; lines: readonly GitSha[] }>>;
+
+/** The head `table` describes, recording every read in order. */
+function headOf(table: ScopeTable): Readonly<{ head: HeadReader<never>; reads: string[] }> {
+  const reads: string[] = [];
+  const entry = (file: string) => {
+    const found = table.get(file);
+    if (found === undefined) throw new Error(`read outside the scope: ${file}`);
+    return found;
+  };
+  return { reads, head: {
+    bytes: (file) => { reads.push(`bytes ${file}`); return { ok: true, value: entry(file).head }; },
+    blame: (file) => { reads.push(`blame ${file}`); return { ok: true, value: entry(file).lines }; },
+  } };
+}
+
+const attributed = (reviewed: ReviewedRound, writtenSincePrevious: ReadonlySet<GitSha>, table: ScopeTable): readonly AdvisoryAttribution[] => {
+  const result = attributeRound(reviewed, writtenSincePrevious, headOf(table).head);
+  if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`);
+  return result.value.advisories;
 };
 
 const selfInflicted = (attributions: readonly AdvisoryAttribution[]) => attributions.filter(({ kind }) => kind === "self-inflicted").length;
 
-describe("attributeAdvisories", () => {
-  it("attributes every advisory exactly once when each file filesToBlame names is blamed", () => {
-    fc.assert(fc.property(round, ({ advisories, ancestry }) => {
-      expect(attributed(advisories, ancestry)).toHaveLength(advisories.length);
+describe("attributeRound", () => {
+  it("attributes every advisory exactly once", () => {
+    fc.assert(fc.property(round, ({ round: reviewed, writtenSincePrevious, table }) => {
+      expect(attributed(reviewed, writtenSincePrevious, table)).toHaveLength(reviewed.advisories.length);
     }));
   });
 
   it("is monotone in the commits written since the previous round", () => {
-    fc.assert(fc.property(round, fc.subarray(COMMITS), ({ advisories, ancestry }, more) => {
-      const widened = { ...ancestry, writtenSincePrevious: new Set([...ancestry.writtenSincePrevious, ...more]) };
-      const before = attributed(advisories, ancestry);
-      const after = attributed(advisories, widened);
+    fc.assert(fc.property(round, fc.subarray(COMMITS), ({ round: reviewed, writtenSincePrevious, table }, more) => {
+      const before = attributed(reviewed, writtenSincePrevious, table);
+      const after = attributed(reviewed, new Set([...writtenSincePrevious, ...more]), table);
       expect(selfInflicted(after)).toBeGreaterThanOrEqual(selfInflicted(before));
       // Only an earlier attribution may change, and only to self-inflicted.
       before.forEach((attribution, index) => {
@@ -129,22 +156,30 @@ describe("attributeAdvisories", () => {
   });
 
   it("finds nothing self-inflicted when nothing was written since the previous round", () => {
-    fc.assert(fc.property(round, ({ advisories, ancestry }) => {
-      expect(selfInflicted(attributed(advisories, { ...ancestry, writtenSincePrevious: new Set() }))).toBe(0);
+    fc.assert(fc.property(round, ({ round: reviewed, table }) => {
+      expect(selfInflicted(attributed(reviewed, new Set(), table))).toBe(0);
+    }));
+  });
+
+  it("reads exactly the located files, each once, and blames only one whose head bytes the review read", () => {
+    fc.assert(fc.property(round, ({ round: reviewed, writtenSincePrevious, table }) => {
+      const { head, reads } = headOf(table);
+      expect(attributeRound(reviewed, writtenSincePrevious, head).ok).toBe(true);
+      const located = new Set(reviewed.advisories.flatMap(({ file, line }) => file !== null && line !== null ? [file] : []));
+      expect(reads.filter(read => read.startsWith("bytes ")).map(read => read.slice(6)).sort()).toEqual([...located].sort());
+      const blamed = reads.filter(read => read.startsWith("blame ")).map(read => read.slice(6));
+      expect(new Set(blamed).size).toBe(blamed.length);
+      for (const file of located) {
+        const { reviewed: bytes, head: atHead } = table.get(file)!;
+        expect(blamed.includes(file)).toBe(compareWithHead(bytes, atHead) === "as-reviewed");
+      }
     }));
   });
 });
 
 describe("compareWithHead", () => {
-  const sha256 = fc.constantFrom("1", "2", "3").map(digit => digit.repeat(64));
-  const reviewed: fc.Arbitrary<ReviewedBytes> = fc.oneof(
-    sha256.map((digest): ReviewedBytes => ({ kind: "present", sha256: digest })),
-    fc.constant<ReviewedBytes>({ kind: "absent" }), fc.constant<ReviewedBytes>({ kind: "unknown" }));
-  const head: fc.Arbitrary<HeadBytes> = fc.oneof(
-    sha256.map((digest): HeadBytes => ({ kind: "blob", sha256: digest })), fc.constant<HeadBytes>({ kind: "absent" }));
-
   it("blames the head exactly when the review recorded the head blob's bytes, and calls a file absent only when neither side holds one", () => {
-    fc.assert(fc.property(reviewed, head, (review, atHead) => {
+    fc.assert(fc.property(reviewedBytes, headBytes, (review, atHead) => {
       const comparison = compareWithHead(review, atHead);
       const same = review.kind === "present" && atHead.kind === "blob" && review.sha256 === atHead.sha256;
       expect(comparison === "as-reviewed").toBe(same);
@@ -221,6 +256,17 @@ describe("assessConvergence", () => {
       const untraced = latest.kind === "later" && latest.survivingCriticals === 0 && latest.trend === "falling" && latest.selfInflictedShare === null;
       const isUntraced = report.recommendation.kind === "continue" && report.recommendation.reason === "falling-untraced";
       expect(isUntraced).toBe(untraced);
+    }));
+  });
+
+  it("continues as converging-mostly-unmeasured exactly when a falling, mostly-not-self-inflicted latest round is mostly untraceable", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const report = assessConvergence(rounds);
+      const latest = report.rounds[report.rounds.length - 1];
+      const expected = latest.kind === "later" && latest.survivingCriticals === 0 && latest.trend === "falling"
+        && latest.selfInflictedShare !== null && 2 * latest.selfInflictedShare.selfInflicted <= latest.selfInflictedShare.traceable
+        && latest.attribution.untraceable > latest.selfInflictedShare.traceable;
+      expect(report.recommendation.kind === "continue" && report.recommendation.reason === "converging-mostly-unmeasured").toBe(expected);
     }));
   });
 

@@ -4,7 +4,7 @@
  * Usage:
  *   helper orchestration status [--json] [--wave N] [--runs-root <wave-gate-runs-root>]
  *   helper orchestration inspect --run <run-directory> --runs-root <root> [--json]
- *   helper orchestration inspect --runs-root <root> --convergence --round <run-directory>...
+ *   helper orchestration inspect --runs-root <root> --convergence --round <run-directory>... [--repo <repository>]
  *   helper orchestration abandon --run <run-directory> --runs-root <root>
  *                                --reason <text> [--superseded-by <run-directory>]
  *   helper orchestration start <standalone-review|standalone-disposition|wave-gate|remediation|security-verification> --run <run-directory>
@@ -324,14 +324,16 @@ function usage(): HookResult {
       "          --lineage returns authenticated source identity, complete Finding Origins, counts and advisory inventory",
       "          --replay derives exact standalone result JSON/digest from registered CLI capture receipts, without current result/checkpoint",
       "          optional exact policy: --disposition <absolute Run directory> --disposition-run <id> --disposition-digest <sha256>",
-      "  inspect --runs-root <root> --convergence --round <run-directory> [--round <run-directory>]...",
-      "          (pure read: a branch's Fix Rounds, oldest first, as completed standalone reviews; per round the surviving criticals,",
-      "          advisory trend and self-inflicted share, then the Noise Floor stop recommendation and the advisory default)",
+      "  inspect --runs-root <root> --convergence --round <run-directory> [--round <run-directory>]... [--repo <repository>]",
+      "          (read-only: a branch's Fix Rounds, oldest first, as completed standalone reviews; per round the surviving criticals,",
+      "          advisory trend and self-inflicted share, then the Noise Floor stop recommendation and the advisory default;",
+      "          Git runs in --repo, the repository the rounds reviewed, by default the working directory)",
       "  abandon --runs-root <root> --run <run-directory> --reason <text> [--superseded-by <run-directory>]",
       "          (terminal marker; deletes nothing and refuses every operation that would advance the run)",
       "  start   <standalone-review|standalone-disposition|wave-gate|remediation|security-verification> --runs-root <root> --run <run-directory> < program.json",
       "          (wave-gate: carries each unchanged Task's accepted review from the abandoned or reopened run it succeeds;",
-      "          --fresh-review carries nothing and reviews every Task in full)",
+      "          --fresh-review carries nothing and reviews every Task in full;",
+      "          standalone-disposition: [--repo <repository>] names the repository the chain's Fix Rounds are read and blamed in, by default the working directory)",
       "  restart --runs-root <root> --run <exhausted-wave-run> --new-run <fresh-run-directory>",
       "  recover-orphan --runs-root <root> --run-id <missing-run-id> --wave <N> --digest <sha256> --new-run <fresh-run-directory>",
       "  resume  --runs-root <root> --run <run-directory>",
@@ -1028,9 +1030,21 @@ async function inspectLineageOperation(args: readonly string[]): Promise<HookRes
 }
 
 /**
+ * The repository a branch's Fix Rounds are read and blamed in (ADR-0161):
+ * `--repo`, resolved against the working directory, or the working directory
+ * itself, where the operator runs `/review-and-fix`.
+ */
+function fixRoundRepository(args: readonly string[]): Readonly<{ ok: true; root: string }> | Readonly<{ ok: false; result: HookResult }> {
+  if (!hasFlag(args, "--repo")) return { ok: true, root: process.cwd() };
+  const repository = argumentValue(args, "--repo");
+  if (repository === null) return { ok: false, result: { kind: "error", message: "--repo requires the repository the Fix Rounds reviewed" } };
+  return { ok: true, root: resolve(repository) };
+}
+
+/**
  * A branch's Fix Rounds (loom#412): each `--round` names one completed
- * standalone review under `--runs-root`, oldest first. Git runs in the working
- * directory, the repository those reviews read.
+ * standalone review under `--runs-root`, oldest first. Git runs in the
+ * repository `fixRoundRepository` names.
  */
 async function inspectConvergenceOperation(args: readonly string[]): Promise<HookResult> {
   const root = argumentValue(args, "--runs-root");
@@ -1038,10 +1052,12 @@ async function inspectConvergenceOperation(args: readonly string[]): Promise<Hoo
   if (root === null || rounds === null || !isNonEmpty(rounds)) {
     return { kind: "error", message: "convergence inspection requires --runs-root and at least one --round, oldest first" };
   }
-  if (["--run", "--lineage", "--replay", "--json"].some(flag => args.includes(flag))) {
+  if (["--run", "--lineage", "--replay", "--json"].some(flag => hasFlag(args, flag))) {
     return { kind: "error", message: "convergence inspection takes --round, not --run, and combines with no other inspection" };
   }
-  const report = await readFixRoundConvergence(root, rounds, { git: spawnGit, root: process.cwd() });
+  const repository = fixRoundRepository(args);
+  if (!repository.ok) return repository.result;
+  const report = await readFixRoundConvergence(root, rounds, { git: spawnGit, root: repository.root });
   if (!report.ok) return { kind: "error", message: report.message };
   process.stdout.write(`${JSON.stringify(report.value, null, 2)}\n`);
   return { kind: "allow" };
@@ -1476,8 +1492,10 @@ async function startStandaloneDisposition(stdin: string, args: readonly string[]
   if (!input.ok) return { kind: "error", message: input.error.message };
   const location = startRunLocation(args, "disposition start requires --runs-root and --run");
   if (!location.ok) return location.result;
-  // The rounds are read and blamed in the repository the operator runs from, as `inspect --convergence` reads them.
-  const prepared = await prepareStandaloneDispositionFacadeStart(input.value, location.runsRoot, location.run, { git: spawnGit, root: process.cwd() });
+  // The rounds are read and blamed in the repository `inspect --convergence` reads them in.
+  const repository = fixRoundRepository(args);
+  if (!repository.ok) return repository.result;
+  const prepared = await prepareStandaloneDispositionFacadeStart(input.value, location.runsRoot, location.run, { git: spawnGit, root: repository.root });
   if (!prepared.ok) return { kind: "error", message: prepared.message };
   return driveCreatedRun(args, emission, (handle) => startStandaloneDispositionFacade(handle, prepared.value));
 }
