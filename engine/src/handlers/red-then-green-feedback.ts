@@ -51,7 +51,7 @@ import {
 import { renderImplementationWriteRefusal, renderRedThenGreenNotice } from "../core/red-then-green-wording";
 import type { PendingWrites } from "../machine/types";
 import { observeTaskFiles } from "../utils/declared-deletion-observation";
-import { observeResolvedTaskGraphProjectBoundary } from "../config";
+import { observeAttemptCodeRoot, type AttemptRootObservation } from "../attempt-workspace";
 import {
   snapshotImplementationAttemptSidecar,
   type ImplementationAuthorityObservation,
@@ -92,8 +92,8 @@ export type RedThenGreenAttempt = Readonly<{
 export type RedThenGreenFeedbackPorts = Readonly<{
   /** The TaskGraph at a path; null when none is there. */
   loadGraph: (path: string) => TaskGraph | null;
-  /** The TaskGraph's resolved project root, or why it cannot be resolved. */
-  repositoryRoot: (path: string) => Readonly<{ ok: true; root: string }> | Readonly<{ ok: false; reason: string }>;
+  /** The attempt's code root (ADR-0167), found from its TaskGraph's path, or why it cannot be resolved. */
+  repositoryRoot: (path: string) => AttemptRootObservation;
   readEpoch: (ledger: SessionId, epoch: Epoch) => readonly Evidence[];
   commands: Pick<LoomCommands, "runTests">;
 }>;
@@ -105,10 +105,7 @@ export function productionRedThenGreenFeedbackPorts(
 ): RedThenGreenFeedbackPorts {
   return Object.freeze({
     loadGraph: (path) => StateManager.fromPath(path)?.load() ?? null,
-    repositoryRoot: (path) => {
-      const boundary = observeResolvedTaskGraphProjectBoundary(path);
-      return boundary.ok ? { ok: true, root: boundary.value.root } : { ok: false, reason: boundary.error };
-    },
+    repositoryRoot: observeAttemptCodeRoot,
     readEpoch: (ledger, epoch) => eventsForEpoch(ledgers.readEvidence(ledger), epoch),
     commands,
   });

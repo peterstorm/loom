@@ -6,8 +6,8 @@
  * Each harness hands over what its edit guard already reads: the calling
  * implementation Agent's attempt (`CallerAttempt`; Claude Code from the
  * caller's attempt binding, Pi from the child's write grant). This shell
- * observes the rest: the project root of the TaskGraph the mode was read
- * from, which places the scope (`placeAttestedScope`), the authority context
+ * observes the rest: the attempt's code root, found from the TaskGraph the mode
+ * was read from, which places the scope (`placeAttestedScope`), the authority context
  * the subagent authority guard judges every command in, and whether the
  * command is the bare engine test run. The decision is the pure
  * `attestedBashRefusal`.
@@ -17,7 +17,7 @@
  * root cannot be resolved run no command.
  */
 
-import { observeResolvedTaskGraphProjectBoundary } from "../config";
+import type { AttemptRootObservation } from "../attempt-workspace";
 import {
   attestedBashRefusal,
   placeAttestedScope,
@@ -35,8 +35,8 @@ import { isEngineTestRunCommand } from "../machine/extract-evidence";
  * passes judge a command in one observed world.
  */
 export type AttestedBashPorts = Readonly<{
-  /** The project root of the TaskGraph at `statePath`, or why it cannot be resolved. */
-  projectRoot: (statePath: string) => Readonly<{ ok: true; root: string }> | Readonly<{ ok: false; reason: string }>;
+  /** The calling attempt's code root (ADR-0167), found from its TaskGraph's path, or why it cannot be resolved. */
+  projectRoot: (statePath: string) => AttemptRootObservation;
   /** The authority context the subagent authority guard judges a command in, at `cwd`. */
   authorityContext: (cwd: unknown) => SubagentAuthorityContext;
   /** Every spelling of an absolute path the shell might use. */
@@ -44,12 +44,6 @@ export type AttestedBashPorts = Readonly<{
   /** Whether `scriptWord`, resolved against `cwd`, is this package's own CLI. */
   isEngineCli: (cwd: string, scriptWord: string) => boolean;
 }>;
-
-/** The project root of the TaskGraph at `statePath`, resolved once (ADR-0116), or why not. */
-export const taskGraphProjectRoot: AttestedBashPorts["projectRoot"] = (statePath) => {
-  const boundary = observeResolvedTaskGraphProjectBoundary(statePath);
-  return boundary.ok ? { ok: true, root: boundary.value.root } : { ok: false, reason: boundary.error };
-};
 
 /**
  * The block for one Bash command of the calling implementation Agent, or

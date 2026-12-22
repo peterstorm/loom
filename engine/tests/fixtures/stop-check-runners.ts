@@ -17,6 +17,7 @@
  * its own; these are the defaults, not the only legal shape.
  */
 
+import { attemptRootAt } from "./attempt-code-root";
 import { join } from "node:path";
 import {
   MAX_AFFECTED_RUNNER_TIMEOUT_MS,
@@ -153,7 +154,7 @@ export function recordingStopCheckPorts(options: RecordingStopCheckPortsOptions)
   const reports = new Map<string, Uint8Array>();
   const clock = { ms: options.startMs ?? 0 };
   const ports: StopCheckShellPorts = {
-    repositoryRoot: () => ({ ok: true, root: options.root }),
+    repositoryRoot: () => ({ ok: true, root: attemptRootAt(options.root) }),
     acquireRunner: () => ({ kind: "acquired", release: () => null }),
     runCheck: async (command) => {
       launches.push(command);

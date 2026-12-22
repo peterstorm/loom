@@ -39,6 +39,7 @@ import { judgeTestFilesPass, type TestFilesPassObservation } from "../../core/te
 import { testEvidencePolicyAt } from "../../utils/test-evidence-policy-at";
 import { taskVerificationPolicy, type NewTestWaiverReason, type VerificationRequirement } from "../../core/verification-policy";
 import { observeContractTask } from "../../orchestration/contract-task-observation";
+import type { AttemptCodeRoot } from "../../attempt-workspace";
 import type { ParsedTaskGraph } from "../../state-manager";
 import { describeCause } from "../../utils/describe-cause";
 import { canonicalRepositoryPaths } from "../../utils/repository-path";
@@ -81,9 +82,9 @@ export type ExactImplementationTransportFacts = Readonly<{
 }>;
 
 export type ExactSettlementRepositoryPort = Readonly<{
-  /** The repository root, resolved once (ADR-0116): every path settlement
-   *  compares with it goes through the one supplied-path entry point. */
-  root: ResolvedBaseDirectory;
+  /** The attempt's code root (ADR-0167), resolved once (ADR-0116): every path
+   *  settlement compares with it goes through the one supplied-path entry point. */
+  root: AttemptCodeRoot;
   authoritativeStatePath: string;
   observeTaskLocal: (args: TaskLocalCompletionArgs) => TaskLocalByteObservation;
 }>;
@@ -117,7 +118,7 @@ export type ExactImplementationSettlement = Readonly<{
 }>;
 
 export function productionExactSettlementPorts(
-  repositoryRoot: ResolvedBaseDirectory,
+  repositoryRoot: AttemptCodeRoot,
   authoritativeStatePath: string,
 ): ExactImplementationSettlementPorts {
   return Object.freeze({

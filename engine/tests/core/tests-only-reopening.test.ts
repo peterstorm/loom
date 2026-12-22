@@ -10,6 +10,7 @@
  * operations beside a tests-only Task, retro facts, and the brief. The
  * default path is pinned unchanged beside each.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -66,7 +67,7 @@ import { parseStoredTask, parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
 import { captureDeclaredArtifactBaseline } from "../../src/utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../../src/utils/repository-change-baseline";
-import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { renderI6Brief } from "../fixtures/i6-brief";
@@ -727,7 +728,7 @@ describe("a tests-only reopening under a waived regression, from reopening to se
     const state = registeredWaived();
     const ports: ExactImplementationSettlementPorts = {
       repository: {
-        root: fakeResolvedBase("/repo"),
+        root: attemptRootAt("/repo"),
         authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
         observeTaskLocal: () => observedBytes(state, REOPENED, after),
       },

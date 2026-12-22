@@ -8,6 +8,7 @@
  * itself over every generated graph, so the plan and the check cannot drift.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { AcceptanceContract, AcceptanceTestcase } from "../../src/core/acceptance-contract";
@@ -268,7 +269,7 @@ type LiveStop = Readonly<{ outcome: StopChecksOutcome; launched: readonly Readon
 async function liveStop(graph: TaskGraph, taskId: string): Promise<LiveStop> {
   const launched: { argv: readonly string[]; cwd: string }[] = [];
   const ports: StopCheckShellPorts = {
-    repositoryRoot: () => ({ ok: true, root: LIVE_ROOT }),
+    repositoryRoot: () => ({ ok: true, root: attemptRootAt(LIVE_ROOT) }),
     acquireRunner: () => ({ kind: "acquired", release: () => null }),
     runCheck: async (check) => {
       launched.push({ argv: argvOf(check), cwd: check.cwd });

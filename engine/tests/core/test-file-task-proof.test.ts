@@ -7,6 +7,7 @@
  * (`testFileTaskFiles`), so `add-task`, population, re-scope, revalidation,
  * the duty rule and the State File agree.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
@@ -61,7 +62,6 @@ import {
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
-import { fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest, operatorManifest } from "../fixtures/i6-runner-manifest";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
@@ -466,7 +466,7 @@ describe("a Test-File Task under a waived regression", () => {
     const state = registered(graph([i6PlanTask("T1", 1, T1_FILES), waivedTask()]), attempt, BEFORE);
     const ports: ExactImplementationSettlementPorts = {
       repository: {
-        root: fakeResolvedBase("/repo"),
+        root: attemptRootAt("/repo"),
         authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
         observeTaskLocal: () => observedBytes(state, BEFORE, after),
       },

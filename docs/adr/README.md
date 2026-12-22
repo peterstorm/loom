@@ -180,3 +180,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0164](ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md) | A Task settles only when its changed files pass lint | Accepted (2026-12-22) | lint half of loom#321; extends ADR-0130 |
 | [ADR-0165](ADR-0165-every-pull-request-passes-the-change-gate.md) | Every pull request passes the Change Gate | Accepted (2026-12-22) | part three of loom#420; amends ADR-0162 and ADR-0163 |
 | [ADR-0166](ADR-0166-a-branch-is-reviewed-when-its-present-bytes-were-read.md) | A branch is reviewed when its present bytes were read | Accepted (2026-12-22) | part one of loom#425 |
+| [ADR-0167](ADR-0167-each-task-attempt-works-in-its-own-worktree.md) | Each Task attempt works in its own worktree | Accepted (2026-12-22) | design for loom#248; as its steps land amends ADR-0116, ADR-0081, ADR-0080 |

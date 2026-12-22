@@ -437,7 +437,7 @@
     },
     {
       "module": "engine/src/handlers/",
-      "description": "The hook and helper entry points — the outermost shell. May import every inner layer (the core, orchestration, utils, machine, parsers, the linter's index/loader/rule-sources, the type barrel, config, the state manager, the routing table and the two sidecars) plus node builtins, zod and ts-pattern; only the CLI and the routing table may import a handler, never the reverse of that.",
+      "description": "The hook and helper entry points — the outermost shell. May import every inner layer (the core, orchestration, utils, machine, parsers, the linter's index/loader/rule-sources, the type barrel, config, the state manager, the routing table, the attempt workspace and the two sidecars) plus node builtins, zod and ts-pattern; only the CLI and the routing table may import a handler, never the reverse of that.",
       "allow": [
         "./",
         "engine/src/handlers/",
@@ -453,6 +453,7 @@
         "engine/src/config",
         "engine/src/state-manager",
         "engine/src/handler-routes",
+        "engine/src/attempt-workspace",
         "engine/src/implementation-attempt-sidecar",
         "engine/src/graph-agent-observation",
         "engine/src/stop-check-note-sidecar",
@@ -664,6 +665,17 @@
         "engine/src/machine",
         "engine/src/implementation-attempt-sidecar",
         "engine/src/utils/describe-cause",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/attempt-workspace.ts",
+      "description": "Where an Implementation Attempt's code is (ADR-0167): the one minter of the Attempt Code Root and the two observers that find it from a State File path. Imports config (the project boundary), workspace-digest (the Git root resolver and its root type), the no-follow base directory type and node builtins.",
+      "allow": [
+        "engine/src/config",
+        "engine/src/utils/no-follow-fs",
+        "engine/src/utils/workspace-digest",
         "node:"
       ],
       "deny": []

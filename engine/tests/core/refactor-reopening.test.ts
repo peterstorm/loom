@@ -15,6 +15,7 @@
  * settlement shell that judges the ledger), the re-scope recovery, the
  * operations beside a refactor Task, retro facts and the brief.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import fc from "fast-check";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -86,7 +87,7 @@ import { remediateOperation } from "../../src/handlers/helpers/remediate-impleme
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
 import { parseStoredTask, parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
-import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { renderI6Brief } from "../fixtures/i6-brief";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
@@ -629,7 +630,7 @@ describe("a refactor attempt settled through the settlement shell", () => {
     const state = registered(reopenedState, attempt, REOPENED);
     const ports: ExactImplementationSettlementPorts = {
       repository: {
-        root: fakeResolvedBase("/repo"),
+        root: attemptRootAt("/repo"),
         authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
         observeTaskLocal: () => observedBytes(state, REOPENED, after),
       },

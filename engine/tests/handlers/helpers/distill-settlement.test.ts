@@ -7,6 +7,7 @@
  * in-memory: a fake worktree the byte observation reads, a fake snapshot
  * store, and a fake State File.
  */
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { DECLARED_ARTIFACT_BASELINE, type ArtifactBaseline } from "../../../src/core/artifact-baseline";
@@ -49,9 +50,8 @@ import {
 import { value } from "../../fixtures/parse-result";
 import { protectedGraphFixture, siblingTaskFixture, taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
-import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
 
-const ROOT = fakeResolvedBase("/fixture");
+const ROOT = attemptRootAt("/fixture");
 const SCOPE = ["src/a.ts", "src/b.ts"] as const;
 const OUTSIDE = "docs/notes.md";
 

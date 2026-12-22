@@ -11,6 +11,7 @@
  * ONE subprocess case proves the real launcher path end to end — a process
  * spawned with the parent's `process.env` reads itself as a subagent.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
@@ -392,7 +393,7 @@ describe("piAttestedBashDecision: an attesting child changes nothing through bas
   });
   const ports = (): AttestedBashPorts => ({
     ...attestedBashPorts(() => []),
-    projectRoot: () => ({ ok: true, root: "/repo" }),
+    projectRoot: () => ({ ok: true, root: attemptRootAt("/repo") }),
   });
 
   it("refuses the attesting child's write of a scope file, exactly as the Claude Code hook does", async () => {

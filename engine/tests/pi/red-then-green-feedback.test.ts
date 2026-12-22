@@ -5,6 +5,7 @@
  * same shell and the same epoch the Pi evidence recorder writes.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -50,7 +51,7 @@ const grantsWith = (grant: ActiveChildWriteGrant): PiChildWriteGrants => {
 const fixturePorts = (registry: SessionRegistry, overrides: Partial<RedThenGreenFeedbackPorts> = {}): RedThenGreenFeedbackPorts => ({
   ...productionRedThenGreenFeedbackPorts(COMMANDS, registry),
   loadGraph: () => GRAPH,
-  repositoryRoot: () => ({ ok: true, root: ROOT }),
+  repositoryRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
   ...overrides,
 });
 

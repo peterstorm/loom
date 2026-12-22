@@ -5,6 +5,7 @@
  * Task runs nothing. The child's epoch here records no writes, so the affected
  * check is off and only the acceptance check runs.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { piStopResponse, reportImplementationStopChecks } from "../../../pi/subagent-stop";
 import { STOP_CHECK_NOTES_HEADING } from "../../src/core/stop-check-note";
@@ -56,7 +57,7 @@ function failingPorts(): StopCheckShellPorts & { runs: number } {
   const value = {
     ...REPORT_ONLY_STOP_CHECK_PORTS,
     runs: 0,
-    repositoryRoot: () => ({ ok: true as const, root }),
+    repositoryRoot: () => ({ ok: true as const, root: attemptRootAt(root) }),
     acquireRunner: () => ({ kind: "acquired" as const, release: () => null }),
     readReport: () => failingReport,
     runCheck: async (check) => {

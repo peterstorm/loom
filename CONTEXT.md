@@ -122,6 +122,10 @@ _Avoid_: Workspace, scratch dir, output dir
 One engine-reserved execution of one Task under one semantic attempt ordinal and one immutable byte baseline. Only engine-issued attempt authority can settle it. No Task id is ever inferred from concurrent execution state: every executing Task of a loadable State File holds its attempt (ADR-0098), and a result without that authority settles nothing.
 _Avoid_: Agent run, retry (that is a transition between attempts), subagent result
 
+**Attempt Code Root**:
+The root of the tree one **Implementation Attempt** edits, builds and is judged on (ADR-0167). Today it is the main tree of the repository that holds the TaskGraph, for every attempt. It has a type of its own, so what judges an attempt cannot take the TaskGraph's root by mistake.
+_Avoid_: Repository root (for an attempt's), project root, cwd
+
 **Settlement**:
 The engine's single decision on one piece of submitted work (an Implementation Attempt, a spec-check, a captured review), recording exactly one outcome in one atomic transition. Late or duplicate evidence settles nothing.
 _Avoid_: Completion (alone), result handling, post-processing

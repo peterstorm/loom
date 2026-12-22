@@ -98,7 +98,7 @@ import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import { renderChangedFileLintBlock, type ChangedFileLint } from "../../core/changed-file-lint";
 import type { Task, TaskGraph } from "../../types";
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
-import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
+import type { AttemptRepositoryRoot } from "../../attempt-workspace";
 import type { Evidence } from "../../machine/types";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import { describeCause } from "../../utils/describe-cause";
@@ -128,24 +128,24 @@ export type StopChecksInput = Readonly<{
   /** Session and agent id, unique per spawned agent. */
   agentKey: string;
   /** The attempt's changed files beneath the resolved repository root. */
-  changedFiles: (root: CanonicalRepositoryRoot) => ChangedFilesObservation;
+  changedFiles: (root: AttemptRepositoryRoot) => ChangedFilesObservation;
   /**
    * How the record of a Task that owes the mutation check stands against its
    * files beneath the resolved repository root (ADR-0071). Asked only for a
    * Task `taskMutationDuty` says owes the check; a throw is a note.
    */
-  taskMutation: (duty: OwedTaskMutation, root: CanonicalRepositoryRoot) => TaskMutationObservation;
+  taskMutation: (duty: OwedTaskMutation, root: AttemptRepositoryRoot) => TaskMutationObservation;
   /**
    * How the owner-check record of a Task that owes it stands against its
    * family beneath the resolved repository root (ADR-0092). Asked only for a
    * Task `taskOwnerCheckDuty` says owes the check; a throw is a note.
    */
-  taskOwnerCheck: (duty: OwedTaskOwnerCheck, root: CanonicalRepositoryRoot) => TaskOwnerCheckObservation;
+  taskOwnerCheck: (duty: OwedTaskOwnerCheck, root: AttemptRepositoryRoot) => TaskOwnerCheckObservation;
   /**
    * Full-tier lint of the paths the Task changed, by the rule its settlement
    * applies (ADR-0164). An error or a throw is a note.
    */
-  lint: (root: CanonicalRepositoryRoot, task: Task, changedPaths: readonly string[], tasks: readonly Task[]) => DomainResult<ChangedFileLint, string>;
+  lint: (root: AttemptRepositoryRoot, task: Task, changedPaths: readonly string[], tasks: readonly Task[]) => DomainResult<ChangedFileLint, string>;
   /** The hook clock's first reading at hook entry; the budget is measured from it. */
   hookStartedAtMs: number;
 }>;
@@ -299,7 +299,7 @@ type ResolvedRoot = ReturnType<StopCheckShellPorts["repositoryRoot"]>;
 function recordObservation<Owed, Observation>(
   owed: Owed | null,
   resolvedRoot: ResolvedRoot,
-  observe: (owed: Owed, root: CanonicalRepositoryRoot) => Observation,
+  observe: (owed: Owed, root: AttemptRepositoryRoot) => Observation,
 ): Observation | TaskRecordUnavailable | typeof TASK_RECORD_CHECK_OFF {
   if (owed === null) return TASK_RECORD_CHECK_OFF;
   if (!resolvedRoot.ok) return Object.freeze({ kind: "unavailable", reason: resolvedRoot.reason });
@@ -370,7 +370,7 @@ function lintResult(input: StopChecksInput, graph: TaskGraph, resolvedRoot: Reso
 // --- Running one check under the held lock ---
 
 /** Read a produced report back while the lock is held, refusing one whose bytes changed since the runner produced it. */
-function readBack(ports: StopCheckShellPorts, root: CanonicalRepositoryRoot, report: Readonly<{ path: string; digest: string }>):
+function readBack(ports: StopCheckShellPorts, root: AttemptRepositoryRoot, report: Readonly<{ path: string; digest: string }>):
   Readonly<{ ok: true; bytes: Uint8Array }> | Readonly<{ ok: false; reason: string }> {
   let bytes: Uint8Array;
   try {
@@ -381,7 +381,7 @@ function readBack(ports: StopCheckShellPorts, root: CanonicalRepositoryRoot, rep
   return sha256Bytes(bytes) === report.digest ? { ok: true, bytes } : { ok: false, reason: "the report changed after the runner produced it" };
 }
 
-async function runAcceptance(taskId: string, plan: OnAcceptance, root: CanonicalRepositoryRoot, ports: StopCheckShellPorts): Promise<CheckResult> {
+async function runAcceptance(taskId: string, plan: OnAcceptance, root: AttemptRepositoryRoot, ports: StopCheckShellPorts): Promise<CheckResult> {
   const note = (why: string): CheckResult => acceptanceNote(taskId, why);
   const run = await ports.runCheck(plan.command, root);
   if (!run.ok) return note(`the runner did not complete: ${run.error.message}`);
@@ -407,7 +407,7 @@ async function runAffected(
   taskId: string,
   plan: OnAffected,
   { declared, expectation }: AffectedContext,
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
   const note = (kind: AffectedStopCheckNoteKind, detail: string | null = null): CheckResult => affectedNote(taskId, kind, detail);
@@ -593,7 +593,7 @@ async function runAdmitted(
   input: StopChecksInput,
   arms: Readonly<{ acceptance: Arm<OnAcceptance>; affected: Arm<OnAffected> }>,
   planned: PlannedTask,
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<Ran> {
   const { acceptance, affected } = arms;
@@ -616,7 +616,7 @@ async function runAffectedWithinBudget(
   input: StopChecksInput,
   plan: OnAffected,
   { graph, wave }: PlannedTask,
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
   const deadline = input.hookStartedAtMs + STOP_HOOK_BUDGET_MS - SETTLEMENT_RESERVE_MS;
