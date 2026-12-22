@@ -186,14 +186,18 @@ function writeTree(root: string, entries: readonly ScopeTreeEntry[]): Outcome<st
   }
 }
 
-/** The tree the paths of `scope` hold on disk now, as its Git name. A missing path is absent from it. */
-export function captureScopeTree(root: ResolvedBaseDirectory, scope: readonly string[]): ScopeTreeOutcome<string> {
+/** The leaves the paths of `scope` hold on disk now, their bytes stored. A missing path has none. */
+export function captureScopeLeaves(root: ResolvedBaseDirectory, scope: readonly string[]): ScopeTreeOutcome<readonly ScopeTreeEntry[]> {
   const leaves = allOf(scope.map((scopePath) => scopeLeaves(root, scopePath)));
   if (!leaves.ok) return leaves;
   const distinct = [...new Map(leaves.value.flat().map((leaf) => [leaf.path, leaf] as const)).values()];
-  const entries = allOf(distinct.map((leaf) => storeBlob(root, leaf)));
-  if (!entries.ok) return entries;
-  return writeTree(root, entries.value);
+  return allOf(distinct.map((leaf) => storeBlob(root, leaf)));
+}
+
+/** The same leaves as one tree: its Git name. */
+export function captureScopeTree(root: ResolvedBaseDirectory, scope: readonly string[]): ScopeTreeOutcome<string> {
+  const entries = captureScopeLeaves(root, scope);
+  return entries.ok ? writeTree(root, entries.value) : entries;
 }
 
 /** Point `ref` at `tree`, replacing what it held. */

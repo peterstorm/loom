@@ -68,7 +68,7 @@ export function observeAttemptCodeRoot(stateFilePath: string): AttemptRootObserv
  */
 export function observeAttemptRepositoryRoot(stateFilePath: string): AttemptRootObservation<CanonicalRepositoryRoot> {
   const resolved = resolveCanonicalGitRepositoryRoot(dirname(resolve(stateFilePath)));
-  return resolved.ok
-    ? { ok: true, root: sharedTreeCodeRoot(resolved.value) }
-    : { ok: false, reason: "the protected TaskGraph's repository root is unavailable" };
+  if (resolved.ok) return { ok: true, root: sharedTreeCodeRoot(resolved.value) };
+  const cause = "message" in resolved.error ? resolved.error.message : resolved.error.kind;
+  return { ok: false, reason: `the protected TaskGraph's repository root is unavailable: ${cause}` };
 }

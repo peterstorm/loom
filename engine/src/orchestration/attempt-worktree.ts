@@ -22,13 +22,12 @@ import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from 
 import {
   ATTEMPT_BASE_REFS,
   attemptBaseRef,
-  declaredLeaves,
   forgetAttemptBase,
   recordAttemptBase,
   type AttemptInstallationFailure,
 } from "./attempt-installer";
 import { copyMainTree, git, registeredWorktrees, removeWorktree, type Step } from "./main-tree-copy";
-import { keepScopeTree, readScopeTree, writeScopeTree } from "./scope-tree-store";
+import { captureScopeLeaves, keepScopeTree, readScopeTree, writeScopeTree } from "./scope-tree-store";
 
 export type AttemptPreparation = Readonly<{
   mainTree: CanonicalRepositoryRoot;
@@ -97,7 +96,7 @@ function carryOver(codeRoot: AttemptRepositoryRoot, failed: NonNullable<AttemptP
   const base = readScopeTree(codeRoot, ref);
   if (!base.ok) return base;
   if (base.value === null) return { ok: false, error: { kind: "no-base", ref } };
-  const left = declaredLeaves(failed.codeRoot, declared);
+  const left = captureScopeLeaves(failed.codeRoot, declared);
   if (!left.ok) return left;
   const written = writeScopeTree(codeRoot, declared, left.value);
   return written.ok ? keepScopeTree(codeRoot, attemptBaseRef(authorityDigest), `${ref}^{tree}`) : written;

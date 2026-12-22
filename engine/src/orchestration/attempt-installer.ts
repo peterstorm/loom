@@ -15,9 +15,9 @@
 import type { AttemptCodeRoot } from "../attempt-workspace";
 import { decideAttemptInstallation, type InstallDecision } from "../core/attempt-installation";
 import type { DomainResult } from "../core/orchestration-contract";
-import { scopeTreeEntriesUnder, type ScopeTreeEntry, type ScopeTreeFailure } from "../core/scope-tree";
+import { scopeTreeEntriesUnder, type ScopeTreeFailure } from "../core/scope-tree";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
-import { captureScopeTree, forgetScopeTree, keepScopeTree, readScopeTree, writeScopeTree, type ScopeTreeOutcome } from "./scope-tree-store";
+import { captureScopeLeaves, captureScopeTree, forgetScopeTree, keepScopeTree, readScopeTree, writeScopeTree, type ScopeTreeOutcome } from "./scope-tree-store";
 
 /** Every attempt's base is a ref below this. */
 export const ATTEMPT_BASE_REFS = "refs/loom/attempt/";
@@ -49,26 +49,15 @@ export function recordAttemptBase({ codeRoot, declared, authorityDigest }: Omit<
 export const forgetAttemptBase = (mainTree: ResolvedBaseDirectory, authorityDigest: string): ScopeTreeOutcome<null> =>
   forgetScopeTree(mainTree, attemptBaseRef(authorityDigest));
 
-/** The leaves the declared paths hold in one tree now. */
-export function declaredLeaves(root: ResolvedBaseDirectory, declared: readonly string[]): ScopeTreeOutcome<readonly ScopeTreeEntry[]> {
-  const tree = captureScopeTree(root, declared);
-  if (!tree.ok) return tree;
-  const leaves = readScopeTree(root, tree.value);
-  if (!leaves.ok) return leaves;
-  return leaves.value === null
-    ? { ok: false, error: { kind: "git-failed", command: "rev-parse", detail: `the tree ${tree.value} just written is missing` } }
-    : { ok: true, value: leaves.value };
-}
-
 /** Install the attempt, or name what conflicts and write nothing. The decision it acted on. */
 export function installAttempt({ mainTree, codeRoot, declared, authorityDigest }: AttemptInstallation): DomainResult<InstallDecision, AttemptInstallationFailure> {
   const ref = attemptBaseRef(authorityDigest);
   const base = readScopeTree(mainTree, ref);
   if (!base.ok) return base;
   if (base.value === null) return { ok: false, error: { kind: "no-base", ref } };
-  const attempt = declaredLeaves(codeRoot, declared);
+  const attempt = captureScopeLeaves(codeRoot, declared);
   if (!attempt.ok) return attempt;
-  const main = declaredLeaves(mainTree, declared);
+  const main = captureScopeLeaves(mainTree, declared);
   if (!main.ok) return main;
   const started = base.value;
   const decision = decideAttemptInstallation({

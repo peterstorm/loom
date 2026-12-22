@@ -53,7 +53,7 @@ describe("an attempt's code root", () => {
     const { root, statePath } = project(false);
     expect(observeAttemptCodeRoot(statePath)).toEqual({ ok: true, root });
     expect(observeAttemptRepositoryRoot(statePath))
-      .toEqual({ ok: false, reason: "the protected TaskGraph's repository root is unavailable" });
+      .toEqual({ ok: false, reason: expect.stringMatching(/^the protected TaskGraph's repository root is unavailable: git .*not a git repository/s) });
   });
 
   it("is a reason, never a throw, when the State File's directory is gone", () => {
