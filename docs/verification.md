@@ -183,14 +183,16 @@ Run it from the repository. A change to a module that most of the project import
 
 | Step | Passes when | Not owed when |
 |---|---|---|
-| `lint` | every changed file is clean at the full tier | only deletions are left |
-| `typecheck` | every TypeScript project holding a changed file compiles whole, unchanged callers included | no changed file belongs to a TypeScript project |
-| `affected-tests` | the manifest's `affectedRunner` passes over the changed source, tests and test support | no runner is declared, nothing changed beneath its `cwd`, or it finds no affected test |
-| `mutation` | no selected mutant of a changed implementation line survives, under the [Task mutation check](#task-mutation-check)'s rules and cap | no changed line holds a mutation site, or `taskMutationCheck` is `off` |
-| `fix-proof` | a changed test fails once the changed implementation source is taken back to the base | `--fix` is absent, or no implementation source changed |
+| `lint` | every changed file is clean at the full tier | no changed path is still a regular file |
+| `typecheck` | every TypeScript project that compiles a changed file compiles whole, unchanged callers included | no `tsconfig.json` governs a changed file |
+| `affected-tests` | the manifest's `affectedRunner` passes over the changed source, tests and test support | no runner is declared, the change leaves nothing to run beneath its `cwd`, or it exits 0 having found no affected test |
+| `mutation` | no selected mutant of a changed implementation line survives, under the [Task mutation check](#task-mutation-check)'s rules and cap | no runner is declared, no implementation source changed beneath its `cwd`, no changed line holds a mutation site, or `taskMutationCheck` is `off` |
+| `fix-proof` | a changed test fails once the changed implementation source is taken back to the base | `--fix` is absent, no implementation source changed, or no runner is declared |
 
 - **Exit code.** 0 when every owed step passed, 2 when one failed, 1 when one could not decide or the gate could not run. An undecided step is never a pass.
-- **Undecided.** A test run that is still going after 30 minutes or leaves no report (the manifest's own `timeoutMs` fits the stop hook's budget and is not used here), a mutated file whose tests do not finish in 60 seconds, a compiler that crashes or is still running after 5 minutes, mutants that only broke test collection, or a fix proof whose tests only failed to load. When the affected tests did not pass, no mutant is judged.
+- **Deleted source.** No runner can say which tests a missing file affected, so when source or test support beneath the runner's `cwd` is deleted, moved or replaced by a symlink, the affected tests are every test file there.
+- **Which project compiles a file.** `tsc` is asked, because the nearest `tsconfig.json` may only reference other projects or leave the file out. The gate takes the first project that holds the file: the nearest config, the ones it references, then the same further up the tree, and last the config at the runner's `cwd`. A changed `tsconfig` or a deleted TypeScript file is checked by every project the nearest config leads to.
+- **Undecided.** A test run that is still going after 30 minutes, leaves no report, or exits as failed though no reported test failed; mutant runs that together outlast 30 minutes, or one that outlasts the shorter of 60 seconds and the manifest's `timeoutMs` (the other test runs do not use that limit); a changed file that a `tsconfig.json` sits above and none compiles, a project whose references are not built (TS6305), a compiler that crashes or is still running after 5 minutes, mutants that only broke test collection, or a fix proof whose tests only failed to load. When the affected tests did not pass, no mutant is judged.
 - **Isolation.** Tests run in a detached worktree holding the working tree's bytes, so the gate changes nothing in the repository and needs no runner lock.
 - **The receipt.** One JSON file per run, in `LOOM_CHANGE_GATE_DIR`: the base, a digest over the base and every changed file's bytes, and each step's verdict and duration. A change edited while the gate ran gets none. Nothing removes them.
 - **Nothing requires the gate yet.** It answers whoever runs it.

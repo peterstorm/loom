@@ -23,6 +23,7 @@ import {
   undecided,
   type ChangeGateMode,
   type ChangeGateStep,
+  type ChangeGateSteps,
   type ChangeScope,
   type StepRecord,
   type StepVerdict,
@@ -45,6 +46,9 @@ import type { ChangedLineMutation } from "./task-mutation-runner";
  */
 const CHANGE_GATE_TEST_TIMEOUT_MS = 30 * 60_000;
 
+/** How long every mutant run together may take. One run keeps the Task check's own, shorter limit. */
+const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
+
 /** One run of the project's runner over `files`, with every path in `revert` taken back to `base` first. */
 export type IsolatedTestRun = Readonly<{
   root: CanonicalRepositoryRoot;
@@ -56,7 +60,7 @@ export type IsolatedTestRun = Readonly<{
 
 export type ChangeGatePorts = Readonly<{
   lint: (root: CanonicalRepositoryRoot, files: readonly string[]) => StepVerdict;
-  typecheck: (root: CanonicalRepositoryRoot, scope: Pick<ChangeScope, "compiled" | "runner">) => Promise<StepVerdict>;
+  typecheck: (root: CanonicalRepositoryRoot, scope: ChangeScope) => Promise<StepVerdict>;
   runTests: (run: IsolatedTestRun) => Promise<MatrixTestRun>;
   mutate: (input: ChangedLineMutation) => Promise<TaskMutationResult>;
   now: () => number;
@@ -69,8 +73,8 @@ export type ChangeGateInput = Readonly<{
   scope: ChangeScope;
 }>;
 
-export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGateInput, ports: ChangeGatePorts): Promise<readonly StepRecord[]> {
-  const step = async (name: ChangeGateStep, judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepRecord> => {
+export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGateInput, ports: ChangeGatePorts): Promise<ChangeGateSteps> {
+  const step = async <Step extends ChangeGateStep>(name: Step, judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepRecord<Step>> => {
     const started = ports.now();
     const verdict = await faultAsUndecided(judge);
     return Object.freeze({ step: name, verdict, durationMs: ports.now() - started });
@@ -87,7 +91,8 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     const { runner, mutable, tests } = plan;
     return mutationVerdict(await ports.mutate({
-      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, now: ports.now,
+      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED,
+      budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
     }));
   });
   const fixProof = await step("fix-proof", async () => {
@@ -95,7 +100,7 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     return fixProofVerdict(await ports.runTests({ root, base, runner: plan.runner, files: plan.tests, revert: plan.revert }));
   });
-  return Object.freeze([lint, typecheck, affected, mutation, fixProof]);
+  return Object.freeze([lint, typecheck, affected, mutation, fixProof] as const);
 }
 
 async function faultAsUndecided(judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepVerdict> {
@@ -127,7 +132,11 @@ function takeBack(worktree: string, texts: ReadonlyMap<string, string | null>): 
   }
 }
 
-/** The production test run. Every fault is a run that could not start, which no verdict reads as a pass. */
+/**
+ * The production test run. A fault it can name, a worktree that could not be
+ * removed among them, is a run that could not start; one that throws reaches
+ * the step, which is then undecided. No verdict reads either as a pass.
+ */
 export async function runTestsIsolated({ root, base, runner, files, revert }: IsolatedTestRun): Promise<MatrixTestRun> {
   const couldNot = (message: string): MatrixTestRun => Object.freeze({ kind: "spawn-failed", message });
   const command = runnerCommandWithin(runner, files, CHANGE_GATE_TEST_TIMEOUT_MS);

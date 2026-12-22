@@ -65,7 +65,7 @@ function exhausted({ deadlineMs, now, runTimeoutMs }: TaskMutationBudget): strin
   const left = deadlineMs - now();
   return left >= runTimeoutMs
     ? null
-    : `its ${TASK_RECORD_CHECK_DEADLINE_MS / 1000} s deadline cannot hold another run (${Math.max(left, 0)} ms left, one run may take ${runTimeoutMs} ms)`;
+    : `its deadline cannot hold another run (${Math.max(left, 0)} ms left, one run may take ${runTimeoutMs} ms)`;
 }
 
 /**
@@ -116,6 +116,8 @@ export type ChangedLineMutation = Readonly<{
   mutable: readonly string[];
   tests: readonly string[];
   expectation: AcceptanceExpectation;
+  /** How long all the runs together may take. */
+  budgetMs: number;
   now: () => number;
 }>;
 
@@ -174,7 +176,7 @@ async function runFile(
 }
 
 async function decide(input: ChangedLineMutation): Promise<TaskMutationResult> {
-  const deadlineMs = input.now() + TASK_RECORD_CHECK_DEADLINE_MS;
+  const deadlineMs = input.now() + input.budgetMs;
   const planned = planChangedLines(input);
   if (!planned.ok) return taskMutationUnavailable(planned.error);
   const { selected, texts } = planned.value;
@@ -202,7 +204,8 @@ export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutat
   const { taskId, startSha, runner, mutable, tests, wave } = duty;
   if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
   return faultAsUnavailable(() => decide({
-    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), now,
+    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave),
+    budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now,
   }));
 }
 

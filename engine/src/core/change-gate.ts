@@ -26,7 +26,12 @@ import {
 import { taskRecordDigest, type ObservedTaskFile, type TaskRecordDigest } from "./task-record";
 import { ENGINE_DEFAULT_TEST_FILES, testFileClassOf } from "./test-file-classification";
 import type { TypeCheckOutcome, TypeDiagnostic } from "./type-diagnostics";
-import { taskMutationCheckSetting, type AffectedRunner, type FrozenVerificationManifest } from "./verification-manifest";
+import {
+  taskMutationCheckSetting,
+  type AffectedRunner,
+  type FrozenVerificationManifest,
+  type TaskMutationCheckSetting,
+} from "./verification-manifest";
 
 export type ChangeGateStep = "lint" | "typecheck" | "affected-tests" | "mutation" | "fix-proof";
 
@@ -55,50 +60,73 @@ const settled = (verdict: StepVerdict): Readonly<{ kind: "settled"; verdict: Ste
 // The scope
 // ---------------------------------------------------------------------------
 
-/** One changed path, and whether the working tree still holds it as a file. */
-export type ChangedPath = Readonly<{ path: string; present: boolean }>;
+/**
+ * One changed path. `gone` is a path that is no longer a regular file: deleted,
+ * or replaced by a symlink, whose target is not this change's to judge. No
+ * compiler or runner can be asked what it affects.
+ */
+export type ChangedPath = Readonly<{ path: string; standing: "file" | "gone" }>;
 
 /** How the project runs the tests a change affects, or why the gate cannot. */
 export type ChangeRunner =
-  | Readonly<{ kind: "declared"; runner: AffectedRunner; mutation: "on" | "off" }>
+  | Readonly<{ kind: "declared"; runner: AffectedRunner; mutation: TaskMutationCheckSetting }>
   | Readonly<{ kind: "undeclared"; reason: string }>;
 
 export type ChangeScope = Readonly<{
   /** Every changed file the working tree holds. */
   present: readonly string[];
-  /** Changed TypeScript, declarations and deleted files included: removing a module breaks its importers. */
+  /** Changed TypeScript, declarations included: a project must compile each. */
   compiled: readonly string[];
-  /** Changed implementation source, deleted files included: what a fix proof takes back to the base. */
+  /** TypeScript that is gone, and changed tsconfigs: no program holds them, so the projects around them must compile. */
+  unplaced: readonly string[];
+  /** Changed implementation source, gone files included: what a fix proof takes back to the base. */
   code: readonly string[];
   /** Changed test files the runner can reach. */
   tests: readonly string[];
   /** Changed implementation source the runner can reach: what is mutated. */
   mutable: readonly string[];
-  /** Everything handed to the affected runner: source, tests and test support beneath its cwd. */
+  /**
+   * Everything handed to the affected runner: changed source, tests and test
+   * support beneath its cwd. When source or test support is gone, no runner
+   * can say which tests it affects, so every test file beneath the cwd is here.
+   */
   affecting: readonly string[];
   runner: ChangeRunner;
 }>;
 
 const TYPESCRIPT = /\.[cm]?tsx?$/;
+const TSCONFIG = /(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/;
 
 const beneath = (cwd: string, path: string): boolean => cwd === "." || path.startsWith(`${cwd}/`);
 
-export function changeScopeOf(changed: readonly ChangedPath[], manifest: FrozenVerificationManifest | null): ChangeScope {
+/** `tree` is every file the working tree holds, changed or not. */
+export function changeScopeOf(
+  changed: readonly ChangedPath[],
+  tree: readonly string[],
+  manifest: FrozenVerificationManifest | null,
+): ChangeScope {
   const era = frozenRedThenGreenEra(manifest ?? undefined);
   const testFiles = era.kind === "not-owed" ? ENGINE_DEFAULT_TEST_FILES : era.testFiles;
   const classOf = (path: string) => testFileClassOf(path, testFiles);
   const isCode = (path: string): boolean => isMutableSource(path) && classOf(path) === "implementation";
   const runner = manifest?.affectedRunner;
   const paths = changed.map(({ path }) => path);
-  const present = changed.filter((file) => file.present).map(({ path }) => path);
-  const reachable = runner === undefined ? [] : present.filter((path) => beneath(runner.cwd, path));
+  const inStanding = (standing: ChangedPath["standing"]) => changed.filter((file) => file.standing === standing).map(({ path }) => path);
+  const present = inStanding("file");
+  const gone = inStanding("gone");
+  const beneathRunner = (path: string): boolean => runner !== undefined && beneath(runner.cwd, path);
+  const reachable = present.filter(beneathRunner);
+  const affects = (path: string): boolean => isCode(path) || classOf(path) !== "implementation";
+  const unanswerable = gone.some((path) => beneathRunner(path) && affects(path) && classOf(path) !== "test");
+  const everyTest = unanswerable ? tree.filter((path) => beneathRunner(path) && classOf(path) === "test") : [];
   return Object.freeze({
     present,
-    compiled: paths.filter((path) => TYPESCRIPT.test(path)),
+    compiled: present.filter((path) => TYPESCRIPT.test(path)),
+    unplaced: [...gone.filter((path) => TYPESCRIPT.test(path)), ...paths.filter((path) => TSCONFIG.test(path))],
     code: paths.filter(isCode),
     tests: reachable.filter((path) => classOf(path) === "test"),
     mutable: reachable.filter(isCode),
-    affecting: reachable.filter((path) => isCode(path) || classOf(path) !== "implementation"),
+    affecting: [...new Set([...reachable.filter(affects), ...everyTest])],
     runner: runner === undefined
       ? { kind: "undeclared", reason: "the verification manifest declares no affectedRunner" }
       : { kind: "declared", runner, mutation: taskMutationCheckSetting(manifest ?? undefined) },
@@ -121,23 +149,36 @@ export type LintedFile =
 
 export function lintVerdict(files: readonly LintedFile[]): StepVerdict {
   if (files.length === 0) return notOwed("no changed file is left in the working tree");
-  const violations = nonEmpty(files.flatMap((file) => file.kind === "violations" ? [file.text] : []));
-  if (violations !== null) return failed(violations);
+  const violations = files.flatMap((file) => file.kind === "violations" ? [file.text] : []);
   const errors = files.flatMap((file) => file.kind === "error" ? [file.text] : []);
+  // A file the linter could not judge is still named beside the violations of the others.
+  const findings = violations.length > 0 ? nonEmpty([...violations, ...errors]) : null;
+  if (findings !== null) return failed(findings);
   return errors.length > 0 ? undecided(errors.join("\n")) : passed(`${files.length} changed file(s)`);
 }
 
-/** One TypeScript project a changed file belongs to, and what its compiler said. */
+/** One TypeScript project that compiles a changed file, and what its compiler said. */
 export type CheckedProject = Readonly<{ project: string; outcome: TypeCheckOutcome }>;
+
+export type CheckedChange = Readonly<{
+  projects: readonly CheckedProject[];
+  /** Changed files a tsconfig.json sits above and no project compiles. */
+  uncompiled: readonly string[];
+  /** Changed files no tsconfig.json governs. */
+  ungoverned: readonly string[];
+}>;
+
+/** "Output file has not been built from source": the project reads a reference's build output, which is not there. */
+const REFERENCE_NOT_BUILT = 6305;
 
 /**
  * Every project that holds a changed file must compile whole. An error in a
  * file the change did not touch is still a failure: changing a type breaks its
- * callers, not itself.
+ * callers, not itself. A file that a tsconfig sits above and no project
+ * compiles was never checked, so it leaves the step undecided.
  */
-export function typecheckVerdict(projects: readonly CheckedProject[]): StepVerdict {
-  if (projects.length === 0) return notOwed("no changed file belongs to a TypeScript project");
-  const findings = nonEmpty(projects.flatMap(({ project, outcome }) => outcome.kind !== "completed" ? [] : [
+export function typecheckVerdict({ projects, uncompiled, ungoverned }: CheckedChange): StepVerdict {
+  const findings = nonEmpty(projects.flatMap(({ project, outcome }) => outcome.kind !== "completed" || noAnswer(outcome) !== null ? [] : [
     ...outcome.diagnostics.map(renderDiagnostic),
     ...outcome.global.map(({ code, message }) => `${project}: TS${code}: ${message}`),
   ]));
@@ -146,7 +187,10 @@ export function typecheckVerdict(projects: readonly CheckedProject[]): StepVerdi
     const reason = noAnswer(outcome);
     return reason === null ? [] : [`${project}: ${reason}`];
   });
-  return silent.length > 0 ? undecided(silent.join("; ")) : passed(`${projects.length} project(s)`);
+  if (uncompiled.length > 0) silent.push(`no tsconfig.json compiles ${uncompiled.join(", ")}`);
+  if (silent.length > 0) return undecided(silent.join("; "));
+  if (projects.length === 0) return notOwed("no changed file belongs to a TypeScript project");
+  return passed(`${projects.length} project(s)${ungoverned.length === 0 ? "" : `; no tsconfig.json governs ${ungoverned.join(", ")}`}`);
 }
 
 const renderDiagnostic = ({ file, line, column, code, message }: TypeDiagnostic): string =>
@@ -154,7 +198,9 @@ const renderDiagnostic = ({ file, line, column, code, message }: TypeDiagnostic)
 
 /** Why a compiler run gave no answer, or null when it did. */
 const noAnswer = (outcome: TypeCheckOutcome): string | null => match(outcome)
-  .with({ kind: "completed" }, () => null)
+  .with({ kind: "completed" }, ({ diagnostics, global }) => [...diagnostics, ...global].some(({ code }) => code === REFERENCE_NOT_BUILT)
+    ? "a project it references is not built (TS6305), so its types were not read; run `tsc -b` first"
+    : null)
   .with({ kind: "unavailable" }, { kind: "failed" }, ({ reason }) => reason)
   .with({ kind: "busy" }, () => "another gate run is checking this project")
   .with({ kind: "timed-out" }, ({ afterMs }) => `tsc had not finished after ${afterMs} ms`)
@@ -171,13 +217,24 @@ export function affectedTestsPlan({ runner, affecting }: ChangeScope): StepPlan<
   if (runner.kind === "undeclared") return settled(notOwed(runner.reason));
   const files = nonEmpty(affecting);
   return files === null
-    ? settled(notOwed("no source or test file changed beneath the runner's cwd"))
+    ? settled(notOwed("the change leaves no source or test file to run beneath the runner's cwd"))
     : { kind: "run", runner: runner.runner, files };
 }
 
+/**
+ * The verdict of a run whose report names no failing test. The shared
+ * classifiers read the report alone (ADR-0071). Here a runner that still
+ * exited as failed crashed, or lost a test before it reached the report, so
+ * its silence is no answer.
+ */
+const unlessFailedExit = (run: MatrixTestRun, verdict: StepVerdict): StepVerdict =>
+  run.kind === "exited" && (run.exitCode !== 0 || run.signal !== null)
+    ? undecided(`the report names no failing test, but the runner exited with code ${String(run.exitCode)} and signal ${String(run.signal)}`)
+    : verdict;
+
 export const affectedTestsVerdict = (run: MatrixTestRun): StepVerdict => match(classifyTaskBaseline(run, NO_EXPECTED_RED))
-  .with({ kind: "green" }, () => passed("every affected test passes"))
-  .with({ kind: "untested" }, () => notOwed("the runner found no test affected by the change"))
+  .with({ kind: "green" }, () => unlessFailedExit(run, passed("every affected test passes")))
+  .with({ kind: "untested" }, () => unlessFailedExit(run, notOwed("the runner found no test affected by the change")))
   .with({ kind: "red" }, ({ failures }) => failed(failures))
   .with({ kind: "unobservable" }, ({ reason }) => undecided(reason))
   .exhaustive();
@@ -226,7 +283,7 @@ export function fixProofVerdict(run: MatrixTestRun): StepVerdict {
   if (run.kind === "timed-out") return undecided(`without the fix the changed tests had not finished after ${run.elapsedMs} ms`);
   return match(classifyTaskMutantRun(run, NO_EXPECTED_RED))
     .with({ kind: "killed" }, () => passed("a changed test fails without the fix"))
-    .with({ kind: "survived" }, () => failed(["every changed test also passes without the fix, so none of them proves it"]))
+    .with({ kind: "survived" }, () => unlessFailedExit(run, failed(["every changed test also passes without the fix, so none of them proves it"])))
     .with({ kind: "invalid" }, () => undecided("without the fix the changed tests ran nothing or only failed to load, so nothing was asserted"))
     .with({ kind: "unobservable" }, ({ reason }) => undecided(reason))
     .exhaustive();
@@ -236,11 +293,20 @@ export function fixProofVerdict(run: MatrixTestRun): StepVerdict {
 // The outcome and the receipt
 // ---------------------------------------------------------------------------
 
-export type StepRecord = Readonly<{ step: ChangeGateStep; verdict: StepVerdict; durationMs: number }>;
+export type StepRecord<Step extends ChangeGateStep = ChangeGateStep> = Readonly<{ step: Step; verdict: StepVerdict; durationMs: number }>;
+
+/** One record per step, in the order they run: a run that skipped one cannot be written down. */
+export type ChangeGateSteps = readonly [
+  StepRecord<"lint">,
+  StepRecord<"typecheck">,
+  StepRecord<"affected-tests">,
+  StepRecord<"mutation">,
+  StepRecord<"fix-proof">,
+];
 
 export type ChangeGateOutcome = "passed" | "failed" | "undecided";
 
-export function changeGateOutcome(steps: readonly StepRecord[]): ChangeGateOutcome {
+export function changeGateOutcome(steps: ChangeGateSteps): ChangeGateOutcome {
   if (steps.some(({ verdict }) => verdict.kind === "failed")) return "failed";
   return steps.some(({ verdict }) => verdict.kind === "undecided") ? "undecided" : "passed";
 }
@@ -257,10 +323,10 @@ export type ChangeGateReceipt = JudgedChange & Readonly<{
   kind: "loom-change-gate-receipt";
   schemaVersion: 1;
   outcome: ChangeGateOutcome;
-  steps: readonly StepRecord[];
+  steps: ChangeGateSteps;
 }>;
 
-export const changeGateReceipt = (judged: JudgedChange, steps: readonly StepRecord[]): ChangeGateReceipt =>
+export const changeGateReceipt = (judged: JudgedChange, steps: ChangeGateSteps): ChangeGateReceipt =>
   Object.freeze({ kind: "loom-change-gate-receipt", schemaVersion: 1, ...judged, outcome: changeGateOutcome(steps), steps });
 
 const verdictLines = (verdict: StepVerdict): NonEmpty<string> => match(verdict)

@@ -4,8 +4,8 @@
  *
  * It judges everything that differs from the base, committed or not. The base
  * is the merge base of HEAD and `--base`, or of HEAD and the main branch when
- * none is named. It needs no TaskGraph and writes no protected state: its one
- * lasting write is a receipt, outside the repository.
+ * none is named. It needs no TaskGraph and writes no protected state: it keeps
+ * a receipt and the compiler's incremental cache, both outside the repository.
  *
  * Exit 0 when every owed step passed, 2 when one failed, 1 when one could not
  * decide or the gate itself could not run.
@@ -24,6 +24,7 @@ import {
   type ChangeGateMode,
   type ChangeGateReceipt,
   type ChangeScope,
+  type ChangedPath,
   type CheckedProject,
   type LintedFile,
   type StepVerdict,
@@ -43,16 +44,12 @@ import { observeDeclaredFiles, writeTaskRecordFile } from "../../orchestration/t
 import type { HookHandler, HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { readFileOrAbsence } from "../../utils/file-absence";
+import { changedPaths, changedPathsSince } from "../../utils/git";
 import { runGit } from "../../utils/git-execution-policy";
+import { worktreeVisibleLeaves } from "../../utils/git-leaves";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
-import {
-  checkInRunSlot,
-  locateTypeCheckProject,
-  runTsc,
-  typeCheckCachePaths,
-  type TypeCheckProject,
-  type TypeCheckProjectRefusal,
-} from "../type-diagnostics-runner";
+import { placeTypeCheck } from "../type-check-placement";
+import { checkInRunSlot, runTsc, typeCheckCachePaths, type TypeCheckProject } from "../type-diagnostics-runner";
 import { argumentValue, hasFlag, unconsumedValueArguments } from "./cli-args";
 import { lintFiles } from "./lint-wave-gate";
 
@@ -81,14 +78,12 @@ function parseArguments(args: readonly string[]): DomainResult<Arguments, string
   return success({ baseRefs: base === null ? DEFAULT_BASE_REFS : [base], mode: hasFlag(args, "--fix") ? "fix" : "change" });
 }
 
-const git = (root: string, args: readonly string[]): string => runGit(args, { output: "text", cwd: root });
-
 /** The merge base of HEAD and the first ref that has one. */
 function resolveBase(root: CanonicalRepositoryRoot, refs: readonly string[]): DomainResult<string, string> {
   const refused: string[] = [];
   for (const ref of refs) {
     try {
-      return success(git(root, ["merge-base", "HEAD", ref]).trim());
+      return success(runGit(["merge-base", "HEAD", ref], { output: "text", cwd: root }).trim());
     } catch (cause) {
       refused.push(`${ref} (${describeCause(cause)})`);
     }
@@ -96,19 +91,12 @@ function resolveBase(root: CanonicalRepositoryRoot, refs: readonly string[]): Do
   return failure(`HEAD has no merge base with ${refused.join(", ")}; name one with --base <ref>`);
 }
 
-/** Every path whose working-tree bytes differ from the base, untracked files included, sorted. */
-function changedPaths(root: CanonicalRepositoryRoot, base: string): readonly string[] {
-  const listed = [
-    git(root, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z", base, "--"]),
-    git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]),
-  ];
-  return [...new Set(listed.flatMap((text) => text.split("\0")).filter((path) => path !== ""))].sort();
-}
-
 type ObservedChange = Readonly<{ files: readonly ObservedTaskFile[]; digest: TaskRecordDigest }>;
 
+/** Every path whose working-tree bytes differ from the base, untracked files included. */
 function observeChange(root: CanonicalRepositoryRoot, base: string): DomainResult<ObservedChange, string> {
-  const observed = observeDeclaredFiles(root, changedPaths(root, base));
+  const paths = new Set([...changedPathsSince(root, base), ...changedPaths(root, "untracked")]);
+  const observed = observeDeclaredFiles(root, [...paths].sort());
   return observed.ok ? success({ files: observed.value, digest: changeDigest(base, observed.value) }) : observed;
 }
 
@@ -131,37 +119,23 @@ function lintChange(root: CanonicalRepositoryRoot, files: readonly string[]): St
     result.kind === "pass" ? { kind: "clean" } : { kind: result.kind, text: formatBlockMessage(output) }));
 }
 
-/**
- * The project that compiles `file`: the nearest one above it, or, for a file
- * no tsconfig sits above, the one at the runner's cwd, whose `include` may
- * reach outside its own directory.
- */
-function projectOf(root: CanonicalRepositoryRoot, file: string, { runner }: Pick<ChangeScope, "runner">): DomainResult<TypeCheckProject, TypeCheckProjectRefusal> {
-  const nearest = locateTypeCheckProject(join(root, file));
-  return nearest.ok || nearest.error.kind === "no-compiler" || runner.kind === "undeclared"
-    ? nearest
-    : locateTypeCheckProject(join(root, runner.runner.cwd, "tsconfig.json"));
-}
-
 /** One project's compiler run. The gate keeps its own incremental cache, so it never contends with the advisory check. */
 async function checkProject(project: TypeCheckProject): Promise<TypeCheckOutcome> {
   const paths = typeCheckCachePaths(join(typeDiagnosticsCacheDir(), "change-gate"), project.tsconfig);
   const check = { project, paths, deadlineMs: TYPECHECK_DEADLINE_MS, runCheck: runTsc, now: Date.now };
-  return await checkInRunSlot(check, (outcome) => outcome) ?? { kind: "busy" };
+  const checked = await checkInRunSlot(check, (outcome) => outcome);
+  return checked.kind === "busy" ? checked : checked.value;
 }
 
-async function typecheckChange(root: CanonicalRepositoryRoot, scope: Pick<ChangeScope, "compiled" | "runner">): Promise<StepVerdict> {
-  const projects = new Map<string, TypeCheckProject>();
-  for (const file of scope.compiled) {
-    const located = projectOf(root, file, scope);
-    if (located.ok) projects.set(located.value.tsconfig, located.value);
-    else if (located.error.kind === "no-compiler") return undecided(located.error.reason);
-  }
+async function typecheckChange(root: CanonicalRepositoryRoot, scope: ChangeScope): Promise<StepVerdict> {
+  const placed = await placeTypeCheck(root, scope);
+  if (!placed.ok) return undecided(placed.error);
+  const { projects, uncompiled, ungoverned } = placed.value;
   const checked: CheckedProject[] = [];
-  for (const project of projects.values()) {
+  for (const project of projects) {
     checked.push({ project: relative(root, project.tsconfig), outcome: await checkProject(project) });
   }
-  return typecheckVerdict(checked);
+  return typecheckVerdict({ projects: checked, uncompiled, ungoverned });
 }
 
 const PRODUCTION_PORTS: ChangeCheckPorts = Object.freeze({
@@ -187,11 +161,17 @@ function writeReceipt(receipt: ChangeGateReceipt, directory: string): DomainResu
   return writeTaskRecordFile(join(directory, name), `${JSON.stringify(receipt, null, 2)}\n`, directory);
 }
 
+const standingOf = (file: ObservedTaskFile): ChangedPath["standing"] => "bytes" in file && file.bytes !== null ? "file" : "gone";
+
+/** Every regular file the working tree holds, tracked or not, ignored ones aside. */
+const workingTreeFiles = (root: CanonicalRepositoryRoot): readonly string[] =>
+  worktreeVisibleLeaves(root, ".").flatMap((leaf) => leaf.kind === "file" ? [leaf.path] : []);
+
 type Judged = Readonly<{ kind: "unchanged"; base: string }> | Readonly<{ kind: "judged"; receipt: ChangeGateReceipt }>;
 
 async function judgeChange({ baseRefs, mode }: Arguments, ports: ChangeCheckPorts): Promise<DomainResult<Judged, string>> {
   const resolved = resolveCanonicalGitRepositoryRoot(ports.cwd());
-  if (!resolved.ok) return failure(`${ports.cwd()} is not in a Git repository`);
+  if (!resolved.ok) return failure(`no Git repository was found from ${ports.cwd()}: ${JSON.stringify(resolved.error)}`);
   const root = resolved.value;
   const base = resolveBase(root, baseRefs);
   if (!base.ok) return base;
@@ -203,8 +183,8 @@ async function judgeChange({ baseRefs, mode }: Arguments, ports: ChangeCheckPort
   if (files.length === 0) return success({ kind: "unchanged", base: base.value });
 
   const startedAt = new Date(ports.now()).toISOString();
-  // A symlink's target is not this change's to judge, so it counts as no file the steps read.
-  const scope = changeScopeOf(files.map((file) => ({ path: file.path, present: "bytes" in file && file.bytes !== null })), manifest.value);
+  const changed = files.map((file): ChangedPath => ({ path: file.path, standing: standingOf(file) }));
+  const scope = changeScopeOf(changed, workingTreeFiles(root), manifest.value);
   const steps = await runChangeGateSteps({ root, base: base.value, mode, scope }, ports);
   const after = observeChange(root, base.value);
   if (!after.ok) return after;
@@ -233,9 +213,9 @@ export function createChangeCheckHandler(overrides: Partial<ChangeCheckPorts> = 
     const { receipt } = judged.value;
     const report = renderChangeGate(receipt);
     const written = writeReceipt(receipt, ports.receiptDirectory());
-    if (!written.ok) return refuse(`the receipt could not be written (${written.error}); the result was:\n${report}`);
-    const text = `${report}\nReceipt: ${written.value}`;
+    const text = `${report}\nReceipt: ${written.ok ? written.value : `not written (${written.error})`}`;
     if (receipt.outcome === "failed") return { kind: "block", message: text };
+    if (!written.ok) return refuse(text);
     if (receipt.outcome === "undecided") return { kind: "error", message: text };
     ports.write(`${text}\n`);
     return { kind: "passthrough" };

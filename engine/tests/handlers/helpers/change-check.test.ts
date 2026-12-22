@@ -110,8 +110,19 @@ function repository(base: Files, change: Files) {
   return { root, git, write, check, printed, receipts, readReceipts, steps };
 }
 
-const ledger = (change: Files) =>
-  repository({ ".loom/verification-manifest.json": MANIFEST, "runner.mjs": RUNNER, "ledger.mjs": BUGGY, "ledger.test.mjs": WEAK_TEST }, change);
+const LEDGER: Files = { ".loom/verification-manifest.json": MANIFEST, "runner.mjs": RUNNER, "ledger.mjs": BUGGY, "ledger.test.mjs": WEAK_TEST };
+const ledger = (change: Files) => repository(LEDGER, change);
+
+const STRICT = { strict: true, target: "esnext", module: "esnext", moduleResolution: "bundler", types: [], noEmit: true };
+const tsconfig = (rest: object): string => JSON.stringify({ compilerOptions: STRICT, ...rest });
+
+/** A repository whose TypeScript the engine's own pinned compiler checks. */
+function typescriptRepository(base: Files, change: Files) {
+  const repo = repository(base, change);
+  mkdirSync(join(repo.root, "node_modules"));
+  symlinkSync(join(ENGINE, "node_modules", "typescript"), join(repo.root, "node_modules", "typescript"), "dir");
+  return repo;
+}
 
 describe("helper change-check", () => {
   it("is a helper route the CLI knows", () => {
@@ -169,22 +180,118 @@ describe("helper change-check", () => {
   });
 
   it("fails on an unchanged caller the change broke", async () => {
-    const repo = repository({
-      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, target: "esnext", module: "esnext", moduleResolution: "bundler", types: [], noEmit: true }, include: ["src"] }),
+    const repo = typescriptRepository({
+      "tsconfig.json": tsconfig({ include: ["src"] }),
       "src/price.ts": "export const price = (amount: number, rate: number): number => amount * rate;\n",
       "src/total.ts": 'import { price } from "./price";\nexport const total = price(10, 2);\n',
     }, { "src/price.ts": "export const price = (amount: number): number => amount;\n" });
-    mkdirSync(join(repo.root, "node_modules"));
-    symlinkSync(join(ENGINE, "node_modules", "typescript"), join(repo.root, "node_modules", "typescript"), "dir");
     expect(await repo.check()).toMatchObject({ kind: "block", message: expect.stringMatching(/src\/total\.ts:2:\d+ TS2554/) });
     expect(repo.steps()).toMatchObject({ typecheck: "failed", "affected-tests": "not-owed", mutation: "not-owed" });
   }, 60_000);
+
+  const BROKEN = "export const one: string = 1;\n";
+  const TYPE_ERROR = { kind: "block", message: expect.stringContaining("TS2322") };
+
+  it("checks the project that compiles the file, not a nearest tsconfig that only references it", async () => {
+    const repo = typescriptRepository({
+      "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./lib" }, { path: "./tsconfig.app.json" }] }),
+      "lib/tsconfig.json": tsconfig({ compilerOptions: { ...STRICT, composite: true }, include: ["*.ts"] }), "lib/kept.ts": "export const kept = 1;\n",
+      "tsconfig.app.json": tsconfig({ compilerOptions: { ...STRICT, composite: true }, include: ["src"] }),
+      "src/one.ts": "export const one = 1;\n",
+    }, { "src/one.ts": BROKEN });
+    expect(await repo.check()).toMatchObject(TYPE_ERROR);
+  }, 60_000);
+
+  it("cannot decide on a file its tsconfig leaves out, and finds it in a config further up", async () => {
+    const files = { "pkg/tsconfig.json": tsconfig({ include: ["src"] }), "pkg/src/a.ts": "export const a = 1;\n" };
+    const alone = typescriptRepository(files, { "pkg/one.ts": BROKEN });
+    expect(await alone.check()).toMatchObject({ kind: "error", message: expect.stringContaining("no tsconfig.json compiles pkg/one.ts") });
+    const covered = typescriptRepository({ ...files, "tsconfig.json": tsconfig({ include: ["pkg"] }) }, { "pkg/one.ts": BROKEN });
+    expect(await covered.check()).toMatchObject(TYPE_ERROR);
+  }, 60_000);
+
+  it("compiles the project around a changed tsconfig and around a deleted module", async () => {
+    const base = {
+      "tsconfig.json": tsconfig({ compilerOptions: { ...STRICT, strict: false }, include: ["src"] }),
+      "src/one.ts": "export const one = (n) => n;\n", "src/two.ts": 'export { one } from "./one";\n',
+    };
+    const stricter = typescriptRepository(base, { "tsconfig.json": tsconfig({ include: ["src"] }) });
+    expect(await stricter.check()).toMatchObject({ kind: "block", message: expect.stringContaining("TS7006") });
+    const removed = typescriptRepository(base, {});
+    rmSync(join(removed.root, "src/one.ts"));
+    expect(await removed.check()).toMatchObject({ kind: "block", message: expect.stringContaining("TS2307") });
+  }, 60_000);
+
+  it("uses the tsconfig at the runner's cwd for a file no tsconfig sits above", async () => {
+    const repo = typescriptRepository({
+      ".loom/verification-manifest.json": MANIFEST.replace('"cwd":"."', '"cwd":"engine"'), "engine/runner.mjs": RUNNER,
+      "engine/tsconfig.json": tsconfig({ include: ["../tools"] }), "tools/one.ts": "export const one = 1;\n",
+    }, { "tools/one.ts": BROKEN });
+    expect(await repo.check()).toMatchObject(TYPE_ERROR);
+  }, 60_000);
+
+  it("cannot decide for a TypeScript project with no compiler installed", async () => {
+    const repo = repository({ "tsconfig.json": tsconfig({ include: ["src"] }) }, { "src/one.ts": BROKEN });
+    expect(await repo.check()).toMatchObject({ kind: "error", message: expect.stringContaining("no node_modules/typescript installed") });
+  });
+
+  it("fails a deletion that breaks an unchanged test, which no runner could be asked about", async () => {
+    const repo = ledger({});
+    rmSync(join(repo.root, "ledger.mjs"));
+    expect(await repo.check()).toMatchObject({ kind: "block" });
+    expect(repo.steps()).toMatchObject({ "affected-tests": "failed" });
+  });
+
+  it("proves a fix that moved a module, by putting the old one back and taking the new one away", async () => {
+    const old = { "old/ledger.mjs": BUGGY, "ledger.test.mjs": WEAK_TEST.replace("./ledger.mjs", "./old/ledger.mjs") };
+    const repo = repository({ ".loom/verification-manifest.json": MANIFEST, "runner.mjs": RUNNER, ...old }, {
+      "ledger.mjs": FIXED,
+      // Reads whichever module is there, so it loads against the base too.
+      "ledger.test.mjs": STRONG_TEST.replace('import { debit } from "./ledger.mjs";', 'const { debit } = await import("./ledger.mjs").catch(() => import("./old/ledger.mjs"));'),
+    });
+    rmSync(join(repo.root, "old"), { recursive: true });
+    await repo.check(["--fix"]);
+    expect(repo.steps()).toMatchObject({ "affected-tests": "passed", "fix-proof": "passed" });
+  });
+
+  it("cannot decide when the runner fails though every test it reported passed", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST, "runner.mjs": RUNNER.replace("? 1 : 0", "? 1 : 3") });
+    expect(await repo.check()).toMatchObject({ kind: "error", message: expect.stringContaining("exited with code 3") });
+    expect(repo.steps()).toMatchObject({ "affected-tests": "undecided", mutation: "undecided" });
+  });
 
   it("reports a step that throws as undecided and still runs the others", async () => {
     const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST });
     const result = await repo.check([], { lint: () => { throw new Error("rules exploded"); } });
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("rules exploded") });
     expect(repo.steps()).toMatchObject({ lint: "undecided", "affected-tests": "passed", mutation: "passed" });
+  });
+
+  it("judges against the merge base, not the tip a named ref has moved on to", async () => {
+    const repo = ledger({});
+    repo.git("switch", "-qc", "topic");
+    repo.git("switch", "-q", "main");
+    repo.write({ "ledger.test.mjs": `${WEAK_TEST}// main moved on\n` });
+    repo.git("commit", "-qam", "later");
+    repo.git("switch", "-q", "topic");
+    expect(await repo.check(["--base", "main"])).toEqual({ kind: "passthrough" });
+    expect(repo.printed.join("")).toContain("nothing differs from");
+  });
+
+  it("without --base, prefers origin's main to a local one", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED });
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    repo.git("commit", "-qam", "unpushed, on main itself");
+    expect(await repo.check()).toMatchObject({ kind: "block" });
+  });
+
+  it("keeps a failure a failure, and a pass no pass, when the receipt cannot be written", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED });
+    const blocked = join(repo.root, "ledger.mjs", "receipts");
+    const unwritable = { receiptDirectory: () => blocked };
+    expect(await repo.check([], unwritable)).toMatchObject({ kind: "block", message: expect.stringMatching(/guard-removal[^]*Receipt: not written/) });
+    repo.write({ "ledger.test.mjs": STRONG_TEST });
+    expect(await repo.check([], unwritable)).toMatchObject({ kind: "error", message: expect.stringMatching(/Change Gate: passed[^]*Receipt: not written/) });
   });
 
   it("writes no receipt for a change edited while the gate ran", async () => {
@@ -223,6 +330,6 @@ describe("helper change-check", () => {
     const repo = ledger({ ".loom/verification-manifest.json": "{" });
     expect(await repo.check()).toMatchObject({ kind: "error", message: expect.stringContaining("verification-manifest.json") });
     const outside = tempDir("loom-change-gate-outside-");
-    expect(await repo.check([], { cwd: () => outside })).toMatchObject({ kind: "error", message: expect.stringContaining("not in a Git repository") });
+    expect(await repo.check([], { cwd: () => outside })).toMatchObject({ kind: "error", message: expect.stringContaining("no Git repository was found") });
   });
 });

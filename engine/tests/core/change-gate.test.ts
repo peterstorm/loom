@@ -21,6 +21,9 @@ import {
   renderChangeGate,
   typecheckVerdict,
   type ChangedPath,
+  type ChangeGateStep,
+  type ChangeGateSteps,
+  type CheckedProject,
   type StepRecord,
   type StepVerdict,
 } from "../../src/core/change-gate";
@@ -29,8 +32,8 @@ import { taskMutationResultOf, taskMutationUnavailable } from "../../src/core/ta
 import { RUN_ROOT } from "../fixtures/mocha-report";
 import { junitReport, mutationManifest, talliedResult, type JunitCase } from "../fixtures/task-mutation";
 
-const present = (...paths: readonly string[]): readonly ChangedPath[] => paths.map((path) => ({ path, present: true }));
-const deleted = (path: string): ChangedPath => ({ path, present: false });
+const present = (...paths: readonly string[]): readonly ChangedPath[] => paths.map((path) => ({ path, standing: "file" }));
+const gone = (path: string): ChangedPath => ({ path, standing: "gone" });
 const manifest = mutationManifest({ cwd: "engine" });
 
 const PASSED: StepVerdict = { kind: "passed", detail: "fine" };
@@ -38,7 +41,7 @@ const FAILED: StepVerdict = { kind: "failed", findings: ["broken"] };
 const NOT_OWED: StepVerdict = { kind: "not-owed", reason: "nothing to judge" };
 const UNDECIDED: StepVerdict = { kind: "undecided", reason: "no answer" };
 
-const reported = (...cases: readonly JunitCase[]): MatrixTestRun => ({
+const reported = (...cases: readonly JunitCase[]): Extract<MatrixTestRun, { kind: "exited" }> => ({
   kind: "exited", exitCode: cases.some(({ outcome }) => outcome === "failed") ? 1 : 0, signal: null,
   report: { kind: "produced", bytes: junitReport(cases), runRoot: RUN_ROOT },
 });
@@ -53,12 +56,14 @@ describe("changeScopeOf", () => {
   it("sorts a diff into what each step reads", () => {
     const scope = changeScopeOf([
       ...present("README.md", "engine/src/a.ts", "engine/src/a.test.ts", "engine/src/a.d.ts", "pi/b.ts"),
-      deleted("engine/src/gone.ts"),
-    ], manifest);
+      gone("engine/src/gone.test.ts"),
+      gone("pi/gone.ts"),
+    ], ["engine/src/other.test.ts"], manifest);
     expect(scope).toMatchObject({
       present: ["README.md", "engine/src/a.ts", "engine/src/a.test.ts", "engine/src/a.d.ts", "pi/b.ts"],
-      compiled: ["engine/src/a.ts", "engine/src/a.test.ts", "engine/src/a.d.ts", "pi/b.ts", "engine/src/gone.ts"],
-      code: ["engine/src/a.ts", "pi/b.ts", "engine/src/gone.ts"],
+      compiled: ["engine/src/a.ts", "engine/src/a.test.ts", "engine/src/a.d.ts", "pi/b.ts"],
+      unplaced: ["engine/src/gone.test.ts", "pi/gone.ts"],
+      code: ["engine/src/a.ts", "pi/b.ts", "pi/gone.ts"],
       tests: ["engine/src/a.test.ts"],
       mutable: ["engine/src/a.ts"],
       affecting: ["engine/src/a.ts", "engine/src/a.test.ts"],
@@ -66,12 +71,12 @@ describe("changeScopeOf", () => {
   });
 
   it("hands test support to the runner and never mutates it", () => {
-    const scope = changeScopeOf(present("fixtures/repo.ts"), mutationManifest({ testSupportRoots: ["fixtures"] }));
+    const scope = changeScopeOf(present("fixtures/repo.ts"), [], mutationManifest({ testSupportRoots: ["fixtures"] }));
     expect(scope).toMatchObject({ code: [], mutable: [], affecting: ["fixtures/repo.ts"] });
   });
 
   it("reaches no test without a declared runner", () => {
-    const scope = changeScopeOf(present("src/a.ts", "src/a.test.ts"), null);
+    const scope = changeScopeOf(present("src/a.ts", "src/a.test.ts"), [], null);
     expect(scope).toMatchObject({ code: ["src/a.ts"], tests: [], mutable: [], affecting: [], runner: { kind: "undeclared" } });
     const settled = { kind: "settled", verdict: { kind: "not-owed", reason: expect.stringContaining("affectedRunner") } };
     expect(affectedTestsPlan(scope)).toMatchObject(settled);
@@ -79,25 +84,50 @@ describe("changeScopeOf", () => {
     expect(fixProofPlan("fix", scope)).toMatchObject(settled);
   });
 
-  it("never hands a deleted file to lint, the runner or the mutator", () => {
+  it.each([
+    ["source", "engine/src/gone.mjs", {}],
+    ["test support", "engine/fixtures/gone.mjs", { testSupportRoots: ["engine/fixtures"] }],
+  ])("runs every test beneath the runner's cwd once %s is gone, for no runner can say what it affected", (_what, path, declared) => {
+    const tree = ["engine/a.test.ts", "engine/src/b.test.ts", "engine/src/b.ts", "pi/c.test.ts", "README.md"];
+    const scope = changeScopeOf([gone(path)], tree, mutationManifest({ cwd: "engine", ...declared }));
+    expect(affectedTestsPlan(scope)).toMatchObject({ kind: "run", files: ["engine/a.test.ts", "engine/src/b.test.ts"] });
+    expect(scope).toMatchObject({ tests: [], mutable: [] });
+  });
+
+  it("owes no run for a deletion nothing can test", () => {
+    for (const path of ["engine/src/gone.test.ts", "engine/gone.md", "pi/gone.ts"]) {
+      expect(affectedTestsPlan(changeScopeOf([gone(path)], ["engine/a.test.ts"], manifest))).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
+    }
+    expect(affectedTestsPlan(changeScopeOf([gone("engine/src/gone.ts")], [], manifest))).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
+  });
+
+  it("asks for the projects around a changed tsconfig, whatever its name", () => {
+    const scope = changeScopeOf([...present("engine/tsconfig.json", "tsconfig.app.json", "package.json"), gone("tsconfig.old.json")], [], manifest);
+    expect(scope).toMatchObject({ compiled: [], unplaced: ["engine/tsconfig.json", "tsconfig.app.json", "tsconfig.old.json"] });
+  });
+
+  it("never hands a file that is gone to lint, the compiler's lookup, the runner or the mutator", () => {
     fc.assert(fc.property(
       fc.uniqueArray(fc.record({
         path: fc.tuple(fc.constantFrom("engine/", "pi/", ""), fc.stringMatching(/^[a-z]{1,6}$/), fc.constantFrom(".ts", ".test.ts", ".md"))
           .map((parts) => parts.join("")),
-        present: fc.boolean(),
+        standing: fc.constantFrom("file" as const, "gone" as const),
       }), { selector: ({ path }) => path }),
       (changed) => {
-        const gone = new Set(changed.filter((file) => !file.present).map(({ path }) => path));
-        const scope = changeScopeOf(changed, manifest);
-        expect([...scope.present, ...scope.tests, ...scope.mutable, ...scope.affecting].filter((path) => gone.has(path))).toEqual([]);
+        const missing = new Set(changed.filter(({ standing }) => standing === "gone").map(({ path }) => path));
+        const tree = ["engine/kept.test.ts", ...changed.filter(({ standing }) => standing === "file").map(({ path }) => path)];
+        const scope = changeScopeOf(changed, tree, manifest);
+        const handed = [...scope.present, ...scope.compiled, ...scope.tests, ...scope.mutable, ...scope.affecting];
+        expect(handed.filter((path) => missing.has(path))).toEqual([]);
+        expect(new Set(scope.affecting).size).toBe(scope.affecting.length);
       },
     ));
   });
 });
 
 describe("the plans", () => {
-  const scope = changeScopeOf(present("engine/src/a.ts", "engine/src/a.test.ts"), manifest);
-  const docs = changeScopeOf(present("README.md"), manifest);
+  const scope = changeScopeOf(present("engine/src/a.ts", "engine/src/a.test.ts"), [], manifest);
+  const docs = changeScopeOf(present("README.md"), [], manifest);
 
   it("runs the affected tests over the changed source and tests, or owes nothing", () => {
     expect(affectedTestsPlan(scope)).toMatchObject({ kind: "run", files: ["engine/src/a.ts", "engine/src/a.test.ts"] });
@@ -114,7 +144,7 @@ describe("the plans", () => {
 
   it("owes no mutation without changed source, or when the operator switched it off", () => {
     expect(mutationPlanFor(docs, PASSED)).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
-    const off = changeScopeOf(present("src/a.ts"), mutationManifest({ taskMutationCheck: "off" }));
+    const off = changeScopeOf(present("src/a.ts"), [], mutationManifest({ taskMutationCheck: "off" }));
     expect(mutationPlanFor(off, PASSED)).toMatchObject({ kind: "settled", verdict: { kind: "not-owed", reason: expect.stringContaining("off") } });
   });
 
@@ -123,7 +153,7 @@ describe("the plans", () => {
   });
 
   it("fails a fix that changed no test, and asks nothing of a change that is no fix or touches no source", () => {
-    const untested = changeScopeOf(present("engine/src/a.ts"), manifest);
+    const untested = changeScopeOf(present("engine/src/a.ts"), [], manifest);
     expect(fixProofPlan("fix", untested)).toMatchObject({ kind: "settled", verdict: { kind: "failed" } });
     expect(fixProofPlan("change", untested)).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
     expect(fixProofPlan("fix", docs)).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
@@ -137,22 +167,33 @@ describe("the verdicts", () => {
     expect(lintVerdict([])).toMatchObject({ kind: "not-owed" });
     expect(lintVerdict([clean, clean])).toMatchObject({ kind: "passed" });
     expect(lintVerdict([clean, error])).toEqual({ kind: "undecided", reason: "rules did not load" });
-    expect(lintVerdict([error, { kind: "violations", text: "a.ts: no" }])).toEqual({ kind: "failed", findings: ["a.ts: no"] });
+    expect(lintVerdict([error, { kind: "violations", text: "a.ts: no" }])).toEqual({ kind: "failed", findings: ["a.ts: no", "rules did not load"] });
   });
 
   it("typecheck: any diagnostic of the project fails, and a project with no answer is undecided", () => {
     const completed = { kind: "completed", diagnostics: [], global: [] } as const;
     const caller = { file: "/r/src/caller.ts", line: 2, column: 5, code: 2554, message: "Expected 1 arguments" };
-    expect(typecheckVerdict([])).toMatchObject({ kind: "not-owed" });
-    expect(typecheckVerdict([{ project: "tsconfig.json", outcome: completed }])).toMatchObject({ kind: "passed" });
-    expect(typecheckVerdict([{ project: "tsconfig.json", outcome: { ...completed, diagnostics: [caller] } }]))
+    const verdictOf = (projects: readonly CheckedProject[]) => typecheckVerdict({ projects, uncompiled: [], ungoverned: [] });
+    expect(verdictOf([])).toMatchObject({ kind: "not-owed" });
+    expect(verdictOf([{ project: "tsconfig.json", outcome: completed }])).toMatchObject({ kind: "passed" });
+    expect(verdictOf([{ project: "tsconfig.json", outcome: { ...completed, diagnostics: [caller] } }]))
       .toEqual({ kind: "failed", findings: ["/r/src/caller.ts:2:5 TS2554: Expected 1 arguments"] });
-    expect(typecheckVerdict([{ project: "tsconfig.json", outcome: { ...completed, global: [{ code: 18003, message: "No inputs" }] } }]))
+    expect(verdictOf([{ project: "tsconfig.json", outcome: { ...completed, global: [{ code: 18003, message: "No inputs" }] } }]))
       .toEqual({ kind: "failed", findings: ["tsconfig.json: TS18003: No inputs"] });
-    for (const outcome of [{ kind: "busy" }, { kind: "timed-out", afterMs: 5 }, { kind: "failed", reason: "crashed" }] as const) {
-      expect(typecheckVerdict([{ project: "a", outcome: completed }, { project: "b", outcome }]))
+    for (const outcome of [{ kind: "busy" }, { kind: "timed-out", afterMs: 5 }, { kind: "failed", reason: "crashed" },
+      { ...completed, diagnostics: [{ ...caller, code: 6305 }, caller] }] as const) {
+      expect(verdictOf([{ project: "a", outcome: completed }, { project: "b", outcome }]))
         .toMatchObject({ kind: "undecided", reason: expect.stringMatching(/^b: /) });
     }
+  });
+
+  it("typecheck: a governed file no project compiles is undecided, and an ungoverned one is named", () => {
+    const project: CheckedProject = { project: "tsconfig.json", outcome: { kind: "completed", diagnostics: [], global: [] } };
+    expect(typecheckVerdict({ projects: [project], uncompiled: ["src/left-out.ts"], ungoverned: [] }))
+      .toEqual({ kind: "undecided", reason: "no tsconfig.json compiles src/left-out.ts" });
+    expect(typecheckVerdict({ projects: [], uncompiled: ["src/left-out.ts"], ungoverned: [] })).toMatchObject({ kind: "undecided" });
+    expect(typecheckVerdict({ projects: [project], uncompiled: [], ungoverned: ["tools/x.ts"] }))
+      .toMatchObject({ kind: "passed", detail: expect.stringContaining("tools/x.ts") });
   });
 
   it.each<[string, MatrixTestRun, StepVerdict["kind"], StepVerdict["kind"]]>([
@@ -160,9 +201,12 @@ describe("the verdicts", () => {
     ["one test fails", reported(pass, fail), "failed", "passed"],
     ["no test runs", reported(), "not-owed", "undecided"],
     ["a test file does not load", reported(unloaded), "failed", "undecided"],
+    ["the runner fails though every reported test passes", { ...reported(pass), exitCode: 1 }, "undecided", "undecided"],
+    ["a signal ends the runner after a passing report", { ...reported(pass), exitCode: null, signal: "SIGKILL" }, "undecided", "undecided"],
+    ["the runner fails and reports no test", { ...reported(), exitCode: 1 }, "undecided", "undecided"],
     ["the run hangs", TIMED_OUT, "undecided", "undecided"],
     ["the runner does not start", NO_START, "undecided", "undecided"],
-  ])("when %s, the affected tests and the fix proof read it oppositely", (_when, run, affected, fixProof) => {
+  ])("judges a run where %s", (_when, run, affected, fixProof) => {
     expect(affectedTestsVerdict(run).kind).toBe(affected);
     expect(fixProofVerdict(run).kind).toBe(fixProof);
   });
@@ -186,11 +230,14 @@ describe("the verdicts", () => {
 
 describe("the outcome and the receipt", () => {
   const verdict = fc.constantFrom(PASSED, FAILED, NOT_OWED, UNDECIDED);
-  const steps = fc.array(verdict.map((value): StepRecord => ({ step: "lint", verdict: value, durationMs: 1 })), { maxLength: 6 });
+  const record = <Step extends ChangeGateStep>(step: Step, value: StepVerdict, durationMs = 1): StepRecord<Step> => ({ step, verdict: value, durationMs });
+  const steps = fc.tuple(verdict, verdict, verdict, verdict, verdict).map(([lint, typecheck, affected, mutation, fixProof]): ChangeGateSteps => [
+    record("lint", lint), record("typecheck", typecheck), record("affected-tests", affected), record("mutation", mutation), record("fix-proof", fixProof),
+  ]);
 
   it("passes exactly when no step failed and none was undecided", () => {
     fc.assert(fc.property(steps, (records) => {
-      const kinds = new Set(records.map((record) => record.verdict.kind));
+      const kinds = new Set(records.map((step) => step.verdict.kind));
       const outcome = changeGateOutcome(records);
       expect(outcome === "passed").toBe(!kinds.has("failed") && !kinds.has("undecided"));
       expect(outcome === "failed").toBe(kinds.has("failed"));
@@ -214,7 +261,7 @@ describe("the outcome and the receipt", () => {
   it("renders each step with its answer, and indents what it found", () => {
     const receipt = changeGateReceipt(
       { mode: "fix", base: "0123456789abcdef", digest: changeDigest("base", []), startedAt: "2026-12-21T00:00:00.000Z" },
-      [{ step: "lint", verdict: FAILED, durationMs: 1500 }, { step: "typecheck", verdict: UNDECIDED, durationMs: 0 }],
+      [record("lint", FAILED, 1500), record("typecheck", UNDECIDED, 0), record("affected-tests", PASSED), record("mutation", NOT_OWED), record("fix-proof", NOT_OWED)],
     );
     expect(receipt.outcome).toBe("failed");
     expect(renderChangeGate(receipt)).toBe([
@@ -222,6 +269,9 @@ describe("the outcome and the receipt", () => {
       "- lint (1.5 s) FAILED: 1 finding(s)",
       "    broken",
       "- typecheck (0.0 s) UNDECIDED: no answer",
+      "- affected-tests (0.0 s) passed: fine",
+      "- mutation (0.0 s) not owed: nothing to judge",
+      "- fix-proof (0.0 s) not owed: nothing to judge",
     ].join("\n"));
   });
 });

@@ -31,7 +31,7 @@ const SPAWN_AUTHORITY_ALLOWLIST: Readonly<Record<string, string>> = Object.freez
   "engine/src/utils/served-model-probe.ts":
     "runs a provider's `!command` apiKey from Pi's models.json exactly as Pi does (default shell), and the bounded synchronous `GET {baseUrl}/models` child that lists a served provider's model",
   "engine/src/handlers/type-diagnostics-runner.ts":
-    "runs the edited project's own TypeScript compiler (its tsc.js under the current runtime, no shell) for advisory type diagnostics",
+    "runs the edited project's own TypeScript compiler (its tsc.js under the current runtime, no shell) for advisory type diagnostics and the Change Gate",
 });
 
 /** Pure command parsers that may compare a shell WORD against the bare literal

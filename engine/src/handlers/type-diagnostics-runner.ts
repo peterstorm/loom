@@ -22,10 +22,11 @@
  * Everything here fails open: this is advisory context, never a gate.
  */
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import type { DomainResult } from "../core/orchestration-contract/identity";
 import {
   couldNotRun,
@@ -83,24 +84,27 @@ function* ancestors(start: string): Generator<string> {
   }
 }
 
-/** `no-tsconfig`: no project governs the file. `no-compiler`: one does, and it cannot be checked. */
-export type TypeCheckProjectRefusal = Readonly<{ kind: "no-tsconfig" | "no-compiler"; reason: string }>;
+/** The TypeScript compiler installed for the project at `projectDir`: the nearest above it, or null. */
+export function compilerAbove(projectDir: string): string | null {
+  for (const dir of ancestors(projectDir)) {
+    const tscPath = join(dir, "node_modules", "typescript", "lib", "tsc.js");
+    if (existsSync(tscPath)) return tscPath;
+  }
+  return null;
+}
 
 /** Nearest tsconfig.json above the file, and the TypeScript compiler that project installed. */
-export function locateTypeCheckProject(file: string): DomainResult<TypeCheckProject, TypeCheckProjectRefusal> {
+export function locateTypeCheckProject(file: string): DomainResult<TypeCheckProject, string> {
   let projectDir: string | undefined;
   for (const dir of ancestors(dirname(file))) {
     if (existsSync(join(dir, "tsconfig.json"))) { projectDir = dir; break; }
   }
-  if (projectDir === undefined) return { ok: false, error: { kind: "no-tsconfig", reason: `no tsconfig.json above ${file}` } };
+  if (projectDir === undefined) return { ok: false, error: `no tsconfig.json above ${file}` };
 
-  for (const dir of ancestors(projectDir)) {
-    const tscPath = join(dir, "node_modules", "typescript", "lib", "tsc.js");
-    if (existsSync(tscPath)) {
-      return { ok: true, value: { tsconfig: join(projectDir, "tsconfig.json"), projectDir, tscPath } };
-    }
-  }
-  return { ok: false, error: { kind: "no-compiler", reason: `no node_modules/typescript installed for ${projectDir}` } };
+  const tscPath = compilerAbove(projectDir);
+  return tscPath === null
+    ? { ok: false, error: `no node_modules/typescript installed for ${projectDir}` }
+    : { ok: true, value: { tsconfig: join(projectDir, "tsconfig.json"), projectDir, tscPath } };
 }
 
 export type TypeCheckCachePaths = RunSlotPaths & Readonly<{
@@ -155,10 +159,18 @@ export const runTsc: RunTypeCheck = async (run) => {
   }
 };
 
+const QUESTION_LIMITS = { timeout: 5 * 60_000, maxBuffer: 256 * 1024 * 1024, encoding: "utf-8" } as const;
+
+/** What the project's own tsc prints about its config, checking nothing. Throws when it cannot answer. */
+export async function askTsc({ tscPath, tsconfig, projectDir }: TypeCheckProject, question: "--listFilesOnly" | "--showConfig"): Promise<string> {
+  const { stdout } = await promisify(execFile)(process.execPath, [tscPath, question, "-p", tsconfig], { ...QUESTION_LIMITS, cwd: projectDir });
+  return stdout;
+}
+
 /**
  * Run one check while holding the project's run slot, and judge its outcome
  * before the slot is let go. A run that missed its deadline keeps the slot:
- * its detached compiler still writes the build info. Null when another run
+ * its detached compiler still writes the build info. `busy` when another run
  * holds the slot.
  */
 export async function checkInRunSlot<T>(
@@ -170,18 +182,18 @@ export async function checkInRunSlot<T>(
     now: () => number;
   }>,
   judge: (outcome: TypeCheckOutcome) => T,
-): Promise<T | null> {
+): Promise<Readonly<{ kind: "judged"; value: T }> | Readonly<{ kind: "busy" }>> {
   mkdirSync(paths.cacheDir, { recursive: true });
   const startedAt = now();
   const output = paths.outputFor(randomUUID());
-  if (acquireRunSlot(paths, { pid: process.pid, startedAt, output }).kind === "busy") return null;
+  if (acquireRunSlot(paths, { pid: process.pid, startedAt, output }).kind === "busy") return { kind: "busy" };
   let handedOff = false;
   try {
     const run = await runCheck({ project, buildInfo: paths.buildInfo, output, deadlineMs });
-    if (run.kind !== "detached") return judge(run);
+    if (run.kind !== "detached") return { kind: "judged", value: judge(run) };
     handSlotTo(paths, { pid: run.pid, startedAt, output });
     handedOff = true;
-    return judge({ kind: "timed-out", afterMs: run.afterMs });
+    return { kind: "judged", value: judge({ kind: "timed-out", afterMs: run.afterMs }) };
   } finally {
     if (!handedOff) releaseRunSlot(paths, output);
   }
@@ -238,13 +250,13 @@ export async function typeDiagnosticsAdvisory(file: string, options: TypeDiagnos
 
     const paths = typeCheckCachePaths(options.cacheDir ?? typeDiagnosticsCacheDir(env), project.tsconfig);
     const deadlineMs = options.deadlineMs ?? TYPE_DIAGNOSTICS_DEADLINE_MS;
-    const advisory = await checkInRunSlot({ project, paths, deadlineMs, runCheck, now: clock }, (outcome) => {
+    const checked = await checkInRunSlot({ project, paths, deadlineMs, runCheck, now: clock }, (outcome) => {
       const judged = judgeTypeCheck({ touchedFile, projectDir: project.projectDir, outcome, memory: loadMemory(paths.memory), now: clock() });
       return judged.memoryUpdate.kind === "replace"
         ? withStoredMemory(judged.advisory, paths.memory, judged.memoryUpdate.memory)
         : judged.advisory;
     });
-    return advisory ?? NO_ADVISORY;
+    return checked.kind === "busy" ? NO_ADVISORY : checked.value;
   } catch (error: unknown) {
     return couldNotRun(error);
   }

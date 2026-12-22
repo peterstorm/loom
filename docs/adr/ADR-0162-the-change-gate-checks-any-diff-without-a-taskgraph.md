@@ -25,7 +25,7 @@ committed or not. The base is the merge base of HEAD and the named ref, or the m
 | Step | Passes when |
 |---|---|
 | `lint` | every changed file is clean at the full tier |
-| `typecheck` | every TypeScript project holding a changed file compiles whole |
+| `typecheck` | every TypeScript project that compiles a changed file compiles whole |
 | `affected-tests` | the manifest's `affectedRunner` passes over the changed source and tests |
 | `mutation` | no selected mutant of a changed implementation line survives (the Task mutation check's own run) |
 | `fix-proof` | with `--fix`: a changed test fails once the changed implementation is taken back to the base |
@@ -36,6 +36,10 @@ committed or not. The base is the merge base of HEAD and the named ref, or the m
 - **The whole project compiles, not only the changed files.** loom#420 proposed errors in changed files. Changing a
   type breaks its callers, which are usually unchanged, so that rule would miss the common failure. The cost is that a
   project that does not compile at its base cannot pass.
+- **No answer is not a pass.** Three cases looked like one and are undecided or run wider instead. A `tsconfig.json` that
+  does not compile the changed file proves nothing about it, so `tsc` is asked which project does, and a file none
+  compiles is undecided. A runner that exits as failed while every reported test passed is undecided. A deleted module
+  cannot be handed to a runner, so every test beneath the runner's cwd runs; that is slow, and a deletion is rare.
 - **A fix proof needs an assertion.** Changed tests that only fail to load against the base, or that hang, asserted
   nothing, so the step is undecided.
 - **Isolation.** Test steps run in a detached worktree holding the working tree's bytes. They write no report in the
