@@ -283,6 +283,18 @@
           ],
           "reason": "the standalone lineage contract parses its record with one strict zod schema"
         },
+        "engine/src/core/change-gate-receipt.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "a Change Gate receipt read from disk is parsed by one strict zod schema (ADR-0163)"
+        },
+        "engine/src/core/remediation-gate.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "the declared gate exceptions and the registered gate evidence are parsed by strict zod schemas; their types are derived from them (ADR-0163)"
+        },
         "engine/src/core/reviewer-protocol.ts": {
           "allow": [
             "jsonc-parser"
@@ -986,7 +998,6 @@
     "engine/tests/handlers/subagent-stop/advance-phase.test.ts::engine/tests/utils/find-file.test.ts@b2d8255c",
     "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/acceptance/affected-stop-check.acceptance.test.ts@57784c35",
     "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/acceptance/stop-check-plan-affected.acceptance.test.ts@57784c35",
-    "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts@6a1434fa",
     "engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts::engine/tests/handlers/i6-settlement.matrix.test.ts@1cc2ef38",
     "engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts::engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts@eed7905c",
     "engine/tests/handlers/task-execution-attempt-registration.test.ts::engine/tests/core/spawn-graph-observation.test.ts@2dc8f735",

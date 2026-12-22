@@ -5,9 +5,7 @@
  *   `classifyReportTestcase`, so the stop excuses and refuses exactly what
  *   the gate would.
  * - `stopCheckBlockDecision` is the whole block-counter transition rule for
- *   every stop check (the two runner checks, the Task mutation check and
- *   the Task owner check),
- *   applying `blockAdmission`, the per-check cap gate.
+ *   every check in `STOP_CHECK_NAMES`, applying `blockAdmission`, the per-check cap gate.
  * - `renderAffectedBlock` and `renderStopChecksBlock` build the one combined
  *   message a blocked agent reads.
  *
@@ -28,10 +26,12 @@ import {
   capReachedNote,
   counterUnreadableNote,
   MUTATION_BLOCK_HEADING,
+  LINT_BLOCK_HEADING,
   OWNER_BLOCK_HEADING,
   STOP_CHECK_NAMES,
   type AFFECTED_STOP_CHECK_MAX_BLOCKS,
   type TASK_MUTATION_STOP_CHECK_MAX_BLOCKS,
+  type LINT_STOP_CHECK_MAX_BLOCKS,
   type TASK_OWNER_STOP_CHECK_MAX_BLOCKS,
   type AffectedRunVerdict,
   type BlockingAffectedFinding,
@@ -122,7 +122,7 @@ export type StopCheckSlots<C extends StopCheckPayloads> = { readonly [K in StopC
 
 /**
  * Each check's own block cap, typed by what its cap note states.
- * - `affected`, `mutation` and `owner` are the literal types of their
+ * - `affected`, `mutation`, `owner` and `lint` are the literal types of their
  *   constants. Each note states that constant, so any other cap would make the
  *   note misstate it.
  * - `acceptance` is any count. Its note writes in the cap it is given, so it
@@ -134,6 +134,7 @@ export type StopCheckBlockCaps = Readonly<{
   affected: typeof AFFECTED_STOP_CHECK_MAX_BLOCKS;
   mutation: typeof TASK_MUTATION_STOP_CHECK_MAX_BLOCKS;
   owner: typeof TASK_OWNER_STOP_CHECK_MAX_BLOCKS;
+  lint: typeof LINT_STOP_CHECK_MAX_BLOCKS;
 }>;
 
 /** A check that blocks this stop: the failure it blocks for, and the block
@@ -151,7 +152,7 @@ export type SomeChecks<C extends StopCheckPayloads> = StopCheckSlots<C> & { read
 
 /** One entry per check, in check order, each from `at`: the one place a record is built by listing the check names. */
 function perCheck<C extends StopCheckPayloads>(at: <K extends StopCheckName>(name: K) => C[K]): { readonly [K in StopCheckName]: C[K] } {
-  return freeze({ acceptance: at("acceptance"), affected: at("affected"), mutation: at("mutation"), owner: at("owner") });
+  return freeze({ acceptance: at("acceptance"), affected: at("affected"), mutation: at("mutation"), owner: at("owner"), lint: at("lint") });
 }
 
 /**
@@ -213,6 +214,7 @@ const STOP_CHECKS: { readonly [K in StopCheckName]: StopCheckDescriptor } = free
   affected: freeze({ heading: AFFECTED_BLOCK_HEADING, subject: AFFECTED_STOP_CHECK_SUBJECT }),
   mutation: freeze({ heading: MUTATION_BLOCK_HEADING, subject: "the Task mutation check" }),
   owner: freeze({ heading: OWNER_BLOCK_HEADING, subject: "the Task owner check" }),
+  lint: freeze({ heading: LINT_BLOCK_HEADING, subject: "the lint stop check" }),
 });
 
 /** A check's cap note, stating the cap it was given: each typed cap is the one its note may state. */

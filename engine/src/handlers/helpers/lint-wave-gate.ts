@@ -231,12 +231,14 @@ export function lintRuntimeSkewNote(repositoryRoot: string, runtimeRoot: string 
   }
 }
 
-/** A rule refusal, led by the skew sentence when the rules were not the branch's.
- *  It leads so that a bounded copy of a long refusal still carries it. */
-function withRuntimeSkewNote(result: HookResult, root: string, runtimeRoot: string): HookResult {
-  if (result.kind !== "block") return result;
-  const note = lintRuntimeSkewNote(root, runtimeRoot);
-  return note === null ? result : { ...result, message: `⚠ ${note}\n\n${result.message}` };
+/** Full-tier lint of resolved targets, and the skew sentence when a file did not pass and the rules were not the branch's. */
+export type FullTierLint = Readonly<{ results: readonly FileLintResult[]; skew: string | null }>;
+
+/** The one full-tier lint of a repository's files: the Wave Gate and a Task's settlement (ADR-0164) each render its answer. */
+export function lintFullTier(root: ResolvedBaseDirectory, targets: readonly string[], runtimeRoot: string = LINT_RUNTIME_ROOT): FullTierLint {
+  const results = lintFiles(targets, DEFAULT_RULES_DIR, projectRulesDir(root));
+  const skew = results.every(({ result }) => result.kind === "pass") ? null : lintRuntimeSkewNote(root, runtimeRoot);
+  return Object.freeze({ results, skew });
 }
 
 /** Fail closed: every unexpected engine error blocks the gate with one message shape. */
@@ -284,11 +286,13 @@ function resolveWaveLint(
   }
 }
 
-/** Lint the resolved targets. Never throws. */
+/** Lint the resolved targets. The skew sentence leads, so that a bounded copy of a long refusal still carries it. Never throws. */
 function lintResolved({ root, targets }: ResolvedWaveLint, runtimeRoot: string): HookResult {
   if (targets.length === 0) return { kind: "allow" };
   try {
-    return withRuntimeSkewNote(aggregateResults(lintFiles(targets, DEFAULT_RULES_DIR, projectRulesDir(root))), root, runtimeRoot);
+    const { results, skew } = lintFullTier(root, targets, runtimeRoot);
+    const result = aggregateResults(results);
+    return result.kind !== "block" || skew === null ? result : { ...result, message: `⚠ ${skew}\n\n${result.message}` };
   } catch (error) {
     return engineError(error);
   }

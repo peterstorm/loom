@@ -1,10 +1,11 @@
+import { recordGateAnswer } from "../../fixtures/remediation-gate";
 import { captureReviewedTranscript } from "../../fixtures/read-coverage";
 import { spawnSync } from "node:child_process";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { collectedChild } from "../../fixtures/collected-child";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -3955,12 +3956,49 @@ describe("orchestration CLI", () => {
 
   it("installs only a standalone-authorized dirty set through the remediation façade", async () => {
     const { repository, runsRoot, sourceRun, remediationRun, git } = await cleanStandaloneReviewFixture("loom-remediation-facade-runs-");
-    const remediated = (await runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
+    const start = () => runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
       sourceRunsRoot: runsRoot, sourceRun, supportPaths: [], defectFamily: { kind: "not-required" },
-    }), repository));
+    }), repository);
+    // Without the Change Gate's receipt for these bytes nothing starts (ADR-0163).
+    const ungated = await start();
+    expect(ungated.status).not.toBe(0);
+    expect(ungated.stderr).toContain("helper change-check --base HEAD");
+    expect(readdirSync(remediationRun)).toEqual([]);
+
+    expect(await recordGateAnswer(repository)).toEqual({ kind: "passthrough" });
+    const remediated = await start();
     expect(remediated.status, remediated.stderr).toBe(0);
     expect(JSON.parse(remediated.stdout).kind, JSON.stringify(JSON.parse(remediated.stdout))).toBe("done");
     expect(git(["diff", "--cached", "--name-only"]).stdout.trim()).toBe("a.txt");
+  });
+
+  it("starts over an undecided gate step only when the input excepts it, and registers the exception", async () => {
+    const { repository, runsRoot, sourceRun, remediationRun } = await cleanStandaloneReviewFixture("loom-remediation-exception-runs-");
+    const receipts = join(runsRoot, "..", `${basename(runsRoot)}-receipts`);
+    try {
+      expect(await recordGateAnswer(repository, receipts)).toEqual({ kind: "passthrough" });
+      const [name] = readdirSync(receipts);
+      if (name === undefined) throw new Error("the gate left a receipt");
+      const written = JSON.parse(readFileSync(join(receipts, name), "utf-8")) as { steps: { step: string }[] };
+      writeFileSync(join(receipts, name), JSON.stringify({
+        ...written, outcome: "undecided",
+        steps: written.steps.map((step) => step.step === "mutation" ? { ...step, verdict: { kind: "undecided", reason: "out of time" } } : step),
+      }));
+      const exceptions = [{ step: "mutation", reason: "The surviving mutant is equivalent." }];
+      const start = (rest: object) => runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
+        sourceRunsRoot: runsRoot, sourceRun, supportPaths: [], defectFamily: { kind: "not-required" }, ...rest,
+      }), repository, { LOOM_CHANGE_GATE_DIR: receipts });
+      const refused = await start({});
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain("mutation was undecided (out of time)");
+      const started = await start({ changeGateExceptions: exceptions });
+      expect(started.status, started.stderr).toBe(0);
+      const opened = openRunDirectory(runsRoot, remediationRun);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.readProgramRegistration()).toMatchObject({ ok: true, value: { changeGate: { kind: "receipt", mode: "change", exceptions } } });
+    } finally {
+      rmSync(receipts, { recursive: true, force: true });
+    }
   });
 
   /**
@@ -3977,9 +4015,10 @@ describe("orchestration CLI", () => {
   it("tells an unauthorized dirty path to start a fresh run, not to resume this one", async () => {
     const { repository, runsRoot, sourceRun, remediationRun, git } = await cleanStandaloneReviewFixture("loom-remediation-unauthorized-runs-");
 
-    // A regression pin the remediation itself added: dirty, real, and outside
+    // A pin the remediation itself added: dirty, real, and outside
     // the frozen review scope — so `supportPaths` is its only authorization.
-    writeFileSync(join(repository, "pin.test.ts"), "regression pin\n");
+    writeFileSync(join(repository, "pin.txt"), "pinned\n");
+    expect(await recordGateAnswer(repository)).toEqual({ kind: "passthrough" });
     const blocked = (await runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
       sourceRunsRoot: runsRoot, sourceRun, supportPaths: [], defectFamily: { kind: "not-required" },
     }), repository));
@@ -3987,7 +4026,7 @@ describe("orchestration CLI", () => {
     expect(blocked.status, blocked.stderr).toBe(0);
     const diagnostic = (JSON.parse(blocked.stdout) as { kind: string; diagnostic: { message: string } });
     expect(diagnostic.kind).toBe("blocked");
-    expect(diagnostic.diagnostic.message).toContain("unauthorized dirty paths: pin.test.ts");
+    expect(diagnostic.diagnostic.message).toContain("unauthorized dirty paths: pin.txt");
     expect(diagnostic.diagnostic.message).toContain("this run's start input is immutable");
     expect(diagnostic.diagnostic.message).toContain("start a FRESH remediation run");
 
@@ -4000,12 +4039,12 @@ describe("orchestration CLI", () => {
     const freshRun = join(runsRoot, "remediation-2");
     mkdirSync(freshRun);
     const fresh = (await runCli(["start", "remediation", "--runs-root", runsRoot, "--run", freshRun], JSON.stringify({
-      sourceRunsRoot: runsRoot, sourceRun, supportPaths: ["pin.test.ts"], defectFamily: { kind: "not-required" },
+      sourceRunsRoot: runsRoot, sourceRun, supportPaths: ["pin.txt"], defectFamily: { kind: "not-required" },
     }), repository));
     expect(fresh.status, fresh.stderr).toBe(0);
     expect(JSON.parse(fresh.stdout).kind, JSON.stringify(JSON.parse(fresh.stdout))).toBe("done");
     expect(git(["diff", "--cached", "--name-only"]).stdout.trim().split("\n").sort())
-      .toEqual(["a.txt", "pin.test.ts"]);
+      .toEqual(["a.txt", "pin.txt"]);
   }, 30_000);
 
   it("records a user decision durably in the run's event log", async () => {

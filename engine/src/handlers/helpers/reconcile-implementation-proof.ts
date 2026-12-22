@@ -14,6 +14,7 @@ import {
   evaluateTaskProof,
   owedTestFilesPass,
   PI_STRUCTURED_EVIDENCE_POLICY,
+  showsCompletion,
   testFileTaskOfProof,
   type ContractTaskObservation,
   type RedThenGreenEra,
@@ -22,6 +23,7 @@ import type { RedThenGreenObservation } from "../../core/red-then-green-types";
 import { observeContractTask } from "../../orchestration/contract-task-observation";
 import type { FrozenVerificationManifest } from "../../core/verification-manifest";
 import { parseManifestedTaskGraph } from "../../core/manifested-task-graph";
+import { describeLintFailure, type ChangedFileLint } from "../../core/changed-file-lint";
 import { attributedChangedArtifacts } from "../../core/artifact-baseline";
 import { artifactCovers } from "../../core/path-coverage";
 import { invalidateTaskReview } from "../../core/review-output";
@@ -47,6 +49,7 @@ import {
   describeNewTestObservationError,
   realDiffDepsAt,
 } from "./task-local-completion";
+import { observeChangedFileLint } from "./changed-file-lint-observation";
 import { parseWaveArg } from "./wave-args";
 import { isExactGitSha } from "../../core/git-sha";
 import { taskVerificationPolicy } from "../../core/verification-policy";
@@ -221,13 +224,8 @@ function recoverPacketEvidence(
   };
 }
 
-function taskCompletionWasObserved(task: Task): boolean {
-  const proof = task.proof;
-  if (proof.state === "pending") return false;
-  return proof.results.some((result) =>
-    result.state === "satisfied" && result.evidence.kind === "task-completed"
-  );
-}
+/** Whether reconcile judges the Task again. Any other Task it leaves exactly as it is, and lints none of its files. */
+const isRejudged = (task: Task): boolean => task.status !== "completed" && attemptOnlySettlement(task) === null;
 
 /**
  * The I6 judgment reconcile can stand on. It reads no ledger, so it never
@@ -346,15 +344,17 @@ export function reconciledTaskLine(task: Task): string {
  * owed is the Task's `redThenGreenDuty` under it (see `reconcileEra`).
  * `contractTask` is the shell's one observation of the Task's current bytes
  * against the Acceptance Contracts: its conformance verdict (AD-5) and the
- * frozen paths it holds (ADR-0104), required so every caller decides it. */
+ * frozen paths it holds (ADR-0104), and `changedFileLint` its lint of the files
+ * the Task changed (ADR-0164); both required so every caller decides them. */
 export function reconcileTaskFromStoredEvidence(
   task: Task,
   proofArtifactsChanged: readonly string[],
   collectedNewTests: NewTestEvidence,
   verificationManifest: FrozenVerificationManifest,
   contractTask: ContractTaskObservation,
+  changedFileLint: ChangedFileLint,
 ): Task {
-  if (task.status === "completed" || attemptOnlySettlement(task) !== null) return task;
+  if (!isRejudged(task)) return task;
   // The ADT arrives parsed; no legacy-pair re-coercion here.
   const newTestsWritten = collectedNewTests.written;
   const newTestEvidence = collectedNewTests.evidence;
@@ -368,13 +368,14 @@ export function reconcileTaskFromStoredEvidence(
       redThenGreen: reconcileEra(task, verificationManifest),
     },
     {
-      taskCompleted: taskCompletionWasObserved(task),
+      taskCompleted: showsCompletion(task.proof.results),
       testResult: task.test_result,
       filesModified: proofArtifactsChanged,
       newTestsWritten,
       newTestEvidence,
       ...(redThenGreen === undefined ? {} : { redThenGreen }),
       contractTask,
+      changedFileLint,
     },
     PI_STRUCTURED_EVIDENCE_POLICY,
   );
@@ -401,12 +402,13 @@ export function reconcileTaskFromStoredEvidence(
 
 function failureSummary(task: Task): string {
   if (task.proof.state !== "failed") return task.proof.state;
-  return task.proof.failures.map((failure) =>
-    failure.kind === "declared-artifact-not-changed" || failure.kind === "declared-artifact-drifted" ||
+  return task.proof.failures.map((failure) => {
+    if (failure.kind === "changed-files-fail-lint") return `${failure.kind}:${describeLintFailure(failure)}`;
+    return failure.kind === "declared-artifact-not-changed" || failure.kind === "declared-artifact-drifted" ||
       failure.kind === "declared-artifact-contract-violated"
       ? `${failure.kind}:${failure.artifact}`
-      : failure.kind
-  ).join(", ");
+      : failure.kind;
+  }).join(", ");
 }
 
 export function reconciliationFailureMessage(error: unknown): string {
@@ -558,12 +560,15 @@ const handler: HookHandler = async (_stdin, args) => {
         if (!contractTask.ok) {
           throw new Error(`cannot observe contract conformance for ${sourceTask.id}: ${contractTask.error}`);
         }
+        const lint = observeChangedFileLint(root, sourceTask, sourceTask.files_modified ?? [], state.tasks);
+        if (!lint.ok) throw new Error(`cannot lint the files ${sourceTask.id} changed: ${lint.error}`);
         return reconcileTaskFromStoredEvidence(
           sourceTask,
           proofArtifactsChanged,
           collectedNewTests.value,
           verificationManifest,
           contractTask.value,
+          lint.value,
         );
       });
       const resolved: TaskGraph = {
@@ -600,3 +605,4 @@ const handler: HookHandler = async (_stdin, args) => {
 };
 
 export default handler;
+

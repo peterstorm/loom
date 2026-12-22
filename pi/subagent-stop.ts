@@ -25,6 +25,7 @@
  * aborts its siblings.
  */
 
+import { observeChangedFileLint } from "../engine/src/handlers/helpers/changed-file-lint-observation";
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { match } from "ts-pattern";
 import { settleSpecCheck } from "../engine/src/core/spec-check";
@@ -196,7 +197,8 @@ const reservedImplementationTaskIds = (reservation: PiSpawnReservation | undefin
  * The stop checks, report-only: Pi settles after the subagent has ended, so
  * a failing owed acceptance testcase or affected test, a Task mutation check
  * that is missing, stale or left survivors (ADR-0071), and a Task owner check
- * that is missing, stale or left a finding the Task answers (ADR-0092), is an
+ * that is missing, stale or left a finding the Task answers (ADR-0092), or a
+ * changed file that fails full-tier lint (ADR-0164), is an
  * operator note here, never a block. The affected check runs over the changed files of
  * the child's own epoch in the parent ledger (`ledger`, FR-035), the same epoch
  * settlement judges. The checks are total, so they never raise a processing
@@ -211,6 +213,7 @@ export async function reportImplementationStopChecks(
   notifyOperator: (line: string) => void = piStderrNote,
   taskMutation: StopChecksInput["taskMutation"] = observeTaskMutation(LOOM_COMMANDS),
   taskOwnerCheck: StopChecksInput["taskOwnerCheck"] = observeTaskOwnerCheck(LOOM_COMMANDS),
+  lint: StopChecksInput["lint"] = observeChangedFileLint,
 ): Promise<StopCheckNote | null> {
   if (taskId === null) return null;
   const outcome = await runStopChecks({
@@ -221,6 +224,7 @@ export async function reportImplementationStopChecks(
     changedFiles: epochChangedFiles(ledger, ports),
     taskMutation,
     taskOwnerCheck,
+    lint,
     hookStartedAtMs: ports.now(),
   }, ports);
   const line = stopChecksReportLine(taskId, outcome);

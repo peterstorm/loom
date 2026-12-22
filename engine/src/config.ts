@@ -769,6 +769,14 @@ export const typeDiagnosticsCacheDir = (env: Readonly<Record<string, string | un
   env.LOOM_TYPE_DIAGNOSTICS_CACHE ??
   join(env.XDG_CACHE_HOME ?? join(env.HOME ?? tmpdir(), ".cache"), "loom", "type-diagnostics");
 
+/** Where the Change Gate keeps its receipts (ADR-0162). Kept state, not a
+ *  cache: they are the record of what each step caught. The default is outside
+ *  every repository, so a receipt is never part of the change it describes; an
+ *  operator who overrides it keeps that true. */
+export const changeGateReceiptDir = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
+  env.LOOM_CHANGE_GATE_DIR ??
+  join(env.XDG_STATE_HOME ?? join(env.HOME ?? tmpdir(), ".local", "state"), "loom", "change-gate");
+
 /** The project's rules directory under `root` (default: cwd), or null when it
  *  has none. Harness-independent: the lookup order is the linter's
  *  (`projectRulesLayout`), so Claude Code and Pi read the same directory.

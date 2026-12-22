@@ -1,4 +1,5 @@
 import type { Task, TaskGraph } from "../../types";
+import { observeChangedFileLint, type ObserveChangedFileLint } from "./changed-file-lint-observation";
 import type { ResolvedTestEvidence } from "../../core/implementation-evidence";
 import {
   describeDistillSnapshotFailure,
@@ -103,6 +104,8 @@ export type ExactSettlementNewTestPort = Readonly<{
 export type ExactImplementationSettlementPorts = Readonly<{
   repository: ExactSettlementRepositoryPort;
   newTests: ExactSettlementNewTestPort;
+  /** Full-tier lint over the files the Task changed (ADR-0164). */
+  lint: ObserveChangedFileLint;
 }>;
 
 /**
@@ -123,6 +126,7 @@ export function productionExactSettlementPorts(
       authoritativeStatePath,
       observeTaskLocal: observeTaskLocalCompletion,
     }),
+    lint: observeChangedFileLint,
     newTests: Object.freeze({
       collect: (args: ExactNewTestCollectionArgs) =>
         collectNewTestEvidence(
@@ -334,8 +338,8 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
     : observed(bytes);
 }
 
-/** What the transport did not carry and the shell observes: new tests, I6, test-files-pass, the green baseline and the contract observation. */
-type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "testFilesPass" | "greenBaseline" | "contractTask">;
+/** What the transport did not carry and the shell observes: new tests, I6, test-files-pass, the green baseline, the contract observation and the lint of the changed files. */
+type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "testFilesPass" | "greenBaseline" | "contractTask" | "changedFileLint">;
 
 /** New-test evidence, the I6, test-files-pass and green-baseline judgments and the Task's contract observation (conformance and freeze holds). */
 function observeAttemptEvidence(
@@ -377,12 +381,17 @@ function observeAttemptEvidence(
     return withheldBecause(context, "contract-observation-unavailable", "contract conformance and freeze-hold observation",
       contractTask.error, bytes);
   }
+  const lint = ports.lint(ports.repository.root, task, bytes.cumulativeModifiedPaths, state.tasks);
+  if (!lint.ok) {
+    return withheldBecause(context, "lint-observation-unavailable", "full-tier lint of the changed files", lint.error, bytes);
+  }
   return observed({
     newTests: newTests.value,
     ...(redThenGreen.kind === "judged" ? { redThenGreen: redThenGreen.observation } : {}),
     ...(testFilesPass.kind === "judged" ? { testFilesPass: testFilesPass.observation } : {}),
     ...(greenBaseline.kind === "judged" ? { greenBaseline: greenBaseline.observation } : {}),
     contractTask: contractTask.value,
+    changedFileLint: lint.value,
   });
 }
 

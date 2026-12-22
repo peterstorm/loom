@@ -46,7 +46,7 @@ export async function captureNativeReview(
       ...claudeReadLines(toolOutputs),
       JSON.stringify({ message: { role: "assistant", content: [{ type: "text", text: "Scripted earlier narrative; MUST NOT enter final evidence." }] } }),
       JSON.stringify({ message: { role: "assistant", content: texts.map((text) => ({ type: "text", text })) } }),
-    ].join("\n"));
+    ].map((row) => `${row}\n`).join(""));
     const environment = { LOOM_ORCHESTRATION_RUNS_ROOT: handle.identity.runsRoot, LOOM_ORCHESTRATION_RUN_DIR: handle.runDirectory };
     const previous = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
     Object.assign(process.env, environment);

@@ -175,3 +175,6 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0159](ADR-0159-a-reopen-scope-ended-by-escalation-can-be-restored.md) | A reopen scope ended by escalation can be restored | Accepted (2026-12-21) | amends ADR-0093, ADR-0149, ADR-0151 |
 | [ADR-0160](ADR-0160-the-disposition-records-its-fix-round.md) | The disposition records its Fix Round | Accepted (2026-12-21) | part two of loom#412 |
 | [ADR-0161](ADR-0161-the-convergence-report-carries-its-weak-evidence.md) | The convergence report carries its weak evidence | Accepted (2026-12-21) | closes loom#415; amends ADR-0157, ADR-0160 |
+| [ADR-0162](ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md) | The Change Gate checks any diff, without a TaskGraph | Accepted (2026-12-21) | part one of loom#420; amended by ADR-0163 |
+| [ADR-0163](ADR-0163-a-remediation-installs-only-what-the-change-gate-judged.md) | A remediation installs only what the Change Gate judged | Accepted (2026-12-22) | part two of loom#420; amends ADR-0162 |
+| [ADR-0164](ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md) | A Task settles only when its changed files pass lint | Accepted (2026-12-22) | lint half of loom#321; extends ADR-0130 |

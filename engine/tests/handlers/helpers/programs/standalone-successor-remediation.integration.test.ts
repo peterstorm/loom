@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSyn
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitResult } from "../../../fixtures/git-repository";
+import { ALLOWED_GATE } from "../../../fixtures/remediation-gate";
 import { disposeFixturePiSessions, withFixturePiSession } from "../../../fixtures/pi-session";
 import { addRepairTest, CHECK_ID, hash, publishedSuccessorForRemediation, repairDeclaration,
   REPORT_PATH, successorRemediationRepository } from "../../../fixtures/standalone-successor-remediation";
@@ -23,7 +24,7 @@ afterEach(async () => {
 });
 type Fixture = Awaited<ReturnType<typeof publishedSuccessorForRemediation>>;
 function preflight(f: Fixture, run: string, defectFamily: unknown, supportPaths: readonly string[] = []) {
-  return f.remediation.prepareRemediationFacadeStart({ input: { sourceRunsRoot: f.runsRoot, sourceRun: f.successor.runId, supportPaths, defectFamily },
+  return f.remediation.prepareRemediationFacadeStart({ ...ALLOWED_GATE, input: { sourceRunsRoot: f.runsRoot, sourceRun: f.successor.runId, supportPaths, defectFamily },
     repositoryStartPath: f.root, remediationRunsRoot: f.runsRoot, remediationRun: run });
 }
 function expectPreserved(f: Fixture) {
@@ -132,7 +133,7 @@ describe.sequential("owned v3 source → actual guarded P3 installation", { time
     expect(source.result.schemaVersion).toBe(2);
     addRepairTest(root);
     const declaration = repairDeclaration(source.result.survivingCriticals.map(row => row.id));
-    const prepared = value(await f.remediation.prepareRemediationFacadeStart({ input: { sourceRunsRoot: f.runsRoot,
+    const prepared = value(await f.remediation.prepareRemediationFacadeStart({ ...ALLOWED_GATE, input: { sourceRunsRoot: f.runsRoot,
       sourceRun: f.source.runId, supportPaths: ["tests/repair.test.mjs"], defectFamily: declaration },
       repositoryStartPath: root, remediationRunsRoot: f.runsRoot, remediationRun: "v2-compatible" }));
     expect(prepared.registration.schemaVersion).toBe(2);
@@ -160,7 +161,7 @@ describe.sequential("owned v3 source → actual guarded P3 installation", { time
     expect(source.result.lineage.counts.currentCriticalCoverageLimited).toBe(1);
     const index = readFileSync(join(root, ".git/index"));
     const before = readdirSync(f.runsRoot);
-    const refused = await f.remediation.prepareRemediationFacadeStart({ input: { sourceRunsRoot: f.runsRoot, sourceRun: f.successor.runId,
+    const refused = await f.remediation.prepareRemediationFacadeStart({ ...ALLOWED_GATE, input: { sourceRunsRoot: f.runsRoot, sourceRun: f.successor.runId,
       supportPaths: [], defectFamily: { kind: "not-required" } }, repositoryStartPath: join(root, "missing-repository"),
       remediationRunsRoot: f.runsRoot, remediationRun: "limited-refused" });
     expect(refused).toMatchObject({ ok: false, message: expect.stringContaining("current critical coverage is limited") });

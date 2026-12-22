@@ -48,13 +48,26 @@ describe("claudeTranscriptCandidates", () => {
     const failed = parseClaudeTranscript([prompt, toolUse("h1", "SubagentHandback", { message: "report" }), toolResult("h1", "no", true)]);
     expect(claudeTranscriptCandidates(failed)).toEqual({ ok: true, value: [] });
   });
+
+  it("reads a handback still pending at the stop, whose result Claude Code writes only after the hook", () => {
+    const pending = parseClaudeTranscript([prompt, toolUse("h1", "SubagentHandback", { message: "report" })]);
+    expect(claudeTranscriptCandidates(pending)).toEqual({ ok: true, value: [{ origin: "transcript.line[1].handback", text: "report" }] });
+    const notText = parseClaudeTranscript([prompt, toolUse("h1", "SubagentHandback", { message: 4 })]);
+    expect(claudeTranscriptCandidates(notText)).toEqual({ ok: true, value: [] });
+  });
+
+  it("reads one payload whether the stop runs before or after the result is written", () => {
+    const call = toolUse("h1", "SubagentHandback", { message: "report" });
+    expect(claudeTranscriptCandidates(parseClaudeTranscript([prompt, call])))
+      .toEqual(claudeTranscriptCandidates(parseClaudeTranscript([prompt, call, toolResult("h1", "ok")])));
+  });
 });
 
 describe("claudeFinalTurnHandedBack", () => {
-  it("is true only when the final turn delivered a SubagentHandback", () => {
+  it("is true only once the final turn's SubagentHandback was delivered", () => {
     const handedBack = (lines: string[]) => claudeFinalTurnHandedBack(parseClaudeTranscript(lines));
     expect(handedBack([prompt, toolUse("h1", "SubagentHandback", { message: "report" }), toolResult("h1", "ok")])).toBe(true);
-    // A failed or unanswered handback delivered nothing: the agent can still be held.
+    // A failed or still pending handback has not ended the agent: it can be held.
     expect(handedBack([prompt, toolUse("h1", "SubagentHandback", { message: "report" }), toolResult("h1", "no", true)])).toBe(false);
     expect(handedBack([prompt, toolUse("h1", "SubagentHandback", { message: "report" })])).toBe(false);
     // A legacy final assistant text, or a handback in an earlier turn, is not a delivered final handback.
@@ -72,6 +85,14 @@ describe("claudeTranscriptSpawnPrompt", () => {
     const corrupt = claudeTranscriptSpawnPrompt(parseClaudeTranscript(["{broken"]));
     expect(corrupt.ok).toBe(false);
     if (!corrupt.ok) expect(corrupt.error).toMatch(/^invalid opening Claude transcript JSON at line 1: /);
+  });
+
+  it("skips harness records written before the prompt, and never reads one as the prompt", () => {
+    const attachment = line({ type: "attachment", attachment: { type: "queued_command", prompt: "LOOM_REQUEST_ID: request:other:1" } });
+    const copy = line({ type: "api-request-blob", message: { role: "user", content: "LOOM_REQUEST_ID: request:other:1" } });
+    expect(claudeTranscriptSpawnPrompt(parseClaudeTranscript([attachment, copy, prompt]))).toEqual({ ok: true, value: "LOOM_REQUEST_ID: request:a:1" });
+    expect(claudeTranscriptSpawnPrompt(parseClaudeTranscript([attachment]))).toEqual({ ok: true, value: null });
+    expect(claudeTranscriptSpawnPrompt(parseClaudeTranscript([attachment, "{broken", prompt])).ok).toBe(false);
   });
 });
 
@@ -144,7 +165,7 @@ describe("the one forward walk", () => {
       (insertions) => {
         const mixed = [...lines];
         for (const [position, record] of [...insertions].sort(([left], [right]) => right - left)) {
-          mixed.splice(Math.max(1, position), 0, record);
+          mixed.splice(position, 0, record);
         }
         const plain = parseClaudeTranscript(lines);
         const interleaved = parseClaudeTranscript(mixed);
@@ -152,6 +173,7 @@ describe("the one forward walk", () => {
         expect(claudeEmissionScan(interleaved, attributed)).toEqual(claudeEmissionScan(plain, attributed));
         const candidates = claudeTranscriptCandidates(interleaved);
         expect(candidates.ok && candidates.value.map(({ text }) => text)).toEqual(["done"]);
+        expect(claudeTranscriptSpawnPrompt(interleaved)).toEqual(claudeTranscriptSpawnPrompt(plain));
       },
     ), { numRuns: 200 });
   });

@@ -171,9 +171,36 @@ These are fresh structured engine observations, **not semantic proof**: an opera
 
 Enrolling a check makes it selectable for critical remediation. It does not establish a passing check.
 
+## The Change Gate
+
+The stop checks below belong to a Task. The Change Gate runs the same kind of checks over any diff, with no TaskGraph ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)):
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper change-check --fix
+```
+
+Run it from the repository. A change to a module that most of the project imports affects most of its tests, so run it in the background when it may outlast one Bash call. It judges everything that differs from the base, committed or not. The base is the merge base of HEAD and `--base <ref>`; without the flag, of HEAD and the main branch (main or master, the copy on origin first).
+
+| Step | Passes when | Not owed when |
+|---|---|---|
+| `lint` | every changed file is clean at the full tier | no changed path is still a regular file |
+| `typecheck` | every TypeScript project that compiles a changed file compiles whole, unchanged callers included | no `tsconfig.json` governs a changed file |
+| `affected-tests` | the manifest's `affectedRunner` passes over the changed source, tests and test support | no runner is declared, the change leaves nothing to run beneath its `cwd`, or it exits 0 having found no affected test |
+| `mutation` | no selected mutant of a changed implementation line survives, under the [Task mutation check](#task-mutation-check)'s rules and cap | no runner is declared, no implementation source changed beneath its `cwd`, no changed line holds a mutation site, or `taskMutationCheck` is `off` |
+| `fix-proof` | a changed test fails once the changed implementation source is taken back to the base | `--fix` is absent, no implementation source changed, or no runner is declared |
+
+- **Exit code.** 0 when every owed step passed, 2 when one failed, 1 when one could not decide or the gate could not run. An undecided step is never a pass.
+- **Deleted source.** No runner can say which tests a missing file affected, so when source or test support beneath the runner's `cwd` is deleted, moved or replaced by a symlink, the affected tests are every test file there.
+- **Which project compiles a file.** `tsc` is asked, because the nearest `tsconfig.json` may only reference other projects or leave the file out. The gate takes the first project that holds the file: the nearest config, the ones it references, then the same further up the tree, and last the config at the runner's `cwd`. A changed `tsconfig` or a deleted TypeScript file is checked by every project the nearest config leads to.
+- **Undecided.** A test run that is still going after 30 minutes, leaves no report, or exits as failed though no reported test failed; mutant runs that together outlast 30 minutes, or one mutant run that outlasts 5 minutes; a changed file that a `tsconfig.json` sits above and none compiles, a project whose references are not built (TS6305), a compiler that crashes or is still running after 5 minutes, mutants that only broke test collection, or a fix proof whose tests only failed to load. When the affected tests did not pass, no mutant is judged.
+- **Isolation.** Tests run in a detached worktree holding the working tree's bytes, so the gate changes nothing in the repository and needs no runner lock.
+- **The receipt.** One JSON file per run, in `LOOM_CHANGE_GATE_DIR`: the base, a digest over the base and every changed file's bytes, and each step's verdict and duration. A change edited while the gate ran gets none. Nothing removes them.
+- **Mutants meet the changed tests first.** Only a mutant that the change's own tests let live is run against every affected test.
+- **A remediation requires it.** `start remediation` refuses unless a receipt covers exactly what differs from HEAD ([Remediation and Git safety](standalone-review.md#remediation-and-git-safety), [ADR-0163](adr/ADR-0163-a-remediation-installs-only-what-the-change-gate-judged.md)). Nothing else requires the gate yet.
+
 ## Stop checks
 
-When an implementation agent stops, the engine runs up to four checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check and the Task owner check. Each can keep the same agent working. None is completion evidence, and on Pi each only reports. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
+When an implementation agent stops, the engine runs up to five checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check, the Task owner check and the lint of the changed files. Each can keep the same agent working. None is completion evidence, and on Pi each only reports. The lint is also judged again at settlement, on both harnesses. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
 
 ### Acceptance Stop Check (claimants)
 
@@ -224,7 +251,7 @@ Whenever any implementation agent stops, claimant or not, the engine runs the te
 - **Separate caps.** Each check has its own per-agent counter (`*.acceptance-stop-check.json` and `*.affected-stop-check.json`), each capped at 3 blocks. A check's counter increases only when that check contributes failures to a block. Both counters clear when the stop proceeds.
 - **Not completion evidence.** No affected-run fact reaches settlement, proof, receipts or Wave Gate evidence. A test proves this by settling the same Task under every affected outcome and finding byte-identical proof and receipts.
 - **Pi is report-only.** The Pi parent runs both checks over the child's epoch in the parent ledger after the child has ended, and reports the outcome as below. It never blocks.
-- **A handed-back agent is never blocked.** A Claude Code subagent that ends its turn with a delivered `SubagentHandback` has finished: the harness does not keep it working, so a block would only drop the stop's settlement and leave the Task stranded with live authority. When a check would block such a stop, the dispatcher reads the agent's transcript (`claudeFinalTurnHandedBack`), turns the block into a note (`… cannot be held open: it settles now, and the Wave Gate judges the Task.`) and settles. A failed or unanswered handback, a legacy final text, or a transcript it cannot read keeps the block.
+- **A handed-back agent is never blocked.** A Claude Code subagent that ends its turn with a delivered `SubagentHandback` has finished: the harness does not keep it working, so a block would only drop the stop's settlement and leave the Task stranded with live authority. When a check would block such a stop, the dispatcher reads the agent's transcript (`claudeFinalTurnHandedBack`), turns the block into a note (`… cannot be held open: it settles now, and the Wave Gate judges the Task.`) and settles. A handback is delivered once its tool result is in the transcript. Claude Code 2.1.353 and later run the stop before that, while the handback is pending and can still be blocked, so there the block stands. A failed handback, a legacy final text, or a transcript it cannot read keeps the block.
 
 ### Task mutation check
 
@@ -271,6 +298,15 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
 - **At the stop.** The fourth stop check reads the record; it runs no runner and takes no lock. On Claude Code it blocks, at most 2 times per agent, when the record is missing or stale, or names a missing path or a survivor the Task answers. The block appears under `## Task owner check`, joined with the other checks' sections, and repeats the command. A clean record passes. A red baseline (usually another Task's unfinished work), an infrastructure verdict, an `unavailable` run, a finding the Task does not answer, the cap and every fault are notes that reach the orchestrator, and the stop proceeds. On Pi it is report-only.
 - **Not completion evidence**, as for the Task mutation check. The Wave Gate's owner verification is unchanged and stays the control.
 - **Limits.** A Task whose owner and matrix test are written by two concurrent Tasks owes nothing at either stop. A barrel or tsconfig the coverage walk reads, and another Task's `start_sha` the Wave base reads, are not digested.
+
+### Lint of the changed files
+
+A Task cannot settle on a file that fails lint ([ADR-0164](adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)). The engine runs the Wave Gate's full-tier lint over the files the Task changed, in every attempt and also when a rescope has since removed one from its declaration, less each one its baselines prove restored. A write below a declared directory lints the whole directory, as it does at the gate. It needs no manifest setting.
+
+- **At the stop.** On Claude Code a finding blocks, at most 3 times per agent. The block appears under `## Lint of the changed files` and lists each finding as `<path>:<line> [<rule>] <text> — <fix>`. The stop knows only the writes the attempt's ledger recorded; the settlement reads the bytes. On Pi it is report-only.
+- **At settlement.** The Task's `task-completed` obligation fails with `changed-files-fail-lint`, and the attempt is spent. Attempt 2 receives the findings in its retry context. This holds after the 3 blocks, and on Pi.
+- **When it cannot judge.** A rules directory that cannot be read, a file no rule could judge, or changed files that cannot be observed are a note at the stop. The settlement records the environment fault `lint-observation-unavailable`, which spends no attempt.
+- **Old debt.** A finding in a changed file holds the Task even when the line is older than it, as at the gate. Some rules have a baseline for accepted debt ([adoption](../lint-rules/README.md)); a finding of any other rule must be fixed, or the rule or path configured off.
 
 ### Stop-check notes reach the orchestrator
 

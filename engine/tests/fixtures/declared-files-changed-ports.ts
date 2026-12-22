@@ -40,6 +40,7 @@ export function declaredFilesChangedPorts(
         engineSkeletons: NO_ENGINE_SKELETONS,
       }),
     },
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     newTests: {
       collect: () => ({
         ok: true,

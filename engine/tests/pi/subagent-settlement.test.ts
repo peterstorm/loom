@@ -167,7 +167,7 @@ describe("renderExactPiSettlement", () => {
     attemptGraph(authority),
     authority,
     observedAt.value,
-    { contractTask: NO_CONTRACT_TASK_OBSERVATION, taskCompleted: true, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN },
+    { contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" }, taskCompleted: true, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN },
     TRUSTED_LEDGER_ONLY_POLICY,
     buildTaskLocalByteObservation({
       attemptBaseline: [],

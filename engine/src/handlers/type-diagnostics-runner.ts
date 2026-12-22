@@ -24,8 +24,9 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import type { DomainResult } from "../core/orchestration-contract/identity";
 import {
   couldNotRun,
@@ -83,6 +84,15 @@ function* ancestors(start: string): Generator<string> {
   }
 }
 
+/** The TypeScript compiler installed for the project at `projectDir`: the nearest above it, or null. */
+export function compilerAbove(projectDir: string): string | null {
+  for (const dir of ancestors(projectDir)) {
+    const tscPath = join(dir, "node_modules", "typescript", "lib", "tsc.js");
+    if (existsSync(tscPath)) return tscPath;
+  }
+  return null;
+}
+
 /** Nearest tsconfig.json above the file, and the TypeScript compiler that project installed. */
 export function locateTypeCheckProject(file: string): DomainResult<TypeCheckProject, string> {
   let projectDir: string | undefined;
@@ -91,13 +101,10 @@ export function locateTypeCheckProject(file: string): DomainResult<TypeCheckProj
   }
   if (projectDir === undefined) return { ok: false, error: `no tsconfig.json above ${file}` };
 
-  for (const dir of ancestors(projectDir)) {
-    const tscPath = join(dir, "node_modules", "typescript", "lib", "tsc.js");
-    if (existsSync(tscPath)) {
-      return { ok: true, value: { tsconfig: join(projectDir, "tsconfig.json"), projectDir, tscPath } };
-    }
-  }
-  return { ok: false, error: `no node_modules/typescript installed for ${projectDir}` };
+  const tscPath = compilerAbove(projectDir);
+  return tscPath === null
+    ? { ok: false, error: `no node_modules/typescript installed for ${projectDir}` }
+    : { ok: true, value: { tsconfig: join(projectDir, "tsconfig.json"), projectDir, tscPath } };
 }
 
 export type TypeCheckCachePaths = RunSlotPaths & Readonly<{
@@ -152,6 +159,70 @@ export const runTsc: RunTypeCheck = async (run) => {
   }
 };
 
+const QUESTION_DEADLINE_MS = 5 * 60_000;
+
+/**
+ * What the project's own tsc prints about its config, checking nothing.
+ * Throws when it cannot answer. The answer goes to a file, as `runTsc`'s
+ * does: tsc ends with `process.exit`, and Bun then drops whatever a pipe has
+ * not taken yet, which cuts a long listing short with exit 0. What it says on
+ * stderr goes to a second file: a warning is no part of the answer.
+ */
+export async function askTsc({ tscPath, tsconfig, projectDir }: TypeCheckProject, question: "--listFilesOnly" | "--showConfig"): Promise<string> {
+  const directory = mkdtempSync(join(tmpdir(), "loom-tsc-answer-"));
+  const paths = { answer: join(directory, "stdout"), complaint: join(directory, "stderr") };
+  const answerFd = openSync(paths.answer, "wx", 0o600);
+  const complaintFd = openSync(paths.complaint, "wx", 0o600);
+  try {
+    const child = spawn(process.execPath, [tscPath, question, "-p", tsconfig],
+      { cwd: projectDir, stdio: ["ignore", answerFd, complaintFd], timeout: QUESTION_DEADLINE_MS });
+    const { code, signal } = await new Promise<{ code: number | null; signal: string | null }>((settle, refuse) => {
+      child.once("error", refuse);
+      child.once("exit", (exitCode, exitSignal) => settle({ code: exitCode, signal: exitSignal }));
+    });
+    const answer = readFileSync(paths.answer, "utf-8");
+    if (code === 0) return answer;
+    const said = `${answer.slice(0, 2_000)}\n${readFileSync(paths.complaint, "utf-8").slice(0, 2_000)}`.trim();
+    throw new Error(`tsc ${question} ended with code ${String(code)} and signal ${String(signal)}: ${said}`);
+  } finally {
+    closeSync(answerFd);
+    closeSync(complaintFd);
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Run one check while holding the project's run slot, and judge its outcome
+ * before the slot is let go. A run that missed its deadline keeps the slot:
+ * its detached compiler still writes the build info. `busy` when another run
+ * holds the slot.
+ */
+export async function checkInRunSlot<T>(
+  { project, paths, deadlineMs, runCheck, now }: Readonly<{
+    project: TypeCheckProject;
+    paths: TypeCheckCachePaths;
+    deadlineMs: number;
+    runCheck: RunTypeCheck;
+    now: () => number;
+  }>,
+  judge: (outcome: TypeCheckOutcome) => T,
+): Promise<Readonly<{ kind: "judged"; value: T }> | Readonly<{ kind: "busy" }>> {
+  mkdirSync(paths.cacheDir, { recursive: true });
+  const startedAt = now();
+  const output = paths.outputFor(randomUUID());
+  if (acquireRunSlot(paths, { pid: process.pid, startedAt, output }).kind === "busy") return { kind: "busy" };
+  let handedOff = false;
+  try {
+    const run = await runCheck({ project, buildInfo: paths.buildInfo, output, deadlineMs });
+    if (run.kind !== "detached") return { kind: "judged", value: judge(run) };
+    handSlotTo(paths, { pid: run.pid, startedAt, output });
+    handedOff = true;
+    return { kind: "judged", value: judge({ kind: "timed-out", afterMs: run.afterMs }) };
+  } finally {
+    if (!handedOff) releaseRunSlot(paths, output);
+  }
+}
+
 // ── Memory ─────────────────────────────────────────────────────────────
 
 function loadMemory(path: string): TypeCheckMemory | null {
@@ -201,29 +272,15 @@ export async function typeDiagnosticsAdvisory(file: string, options: TypeDiagnos
     if (!located.ok) return NO_ADVISORY;
     const project = located.value;
 
-    const cacheDir = options.cacheDir ?? typeDiagnosticsCacheDir(env);
-    mkdirSync(cacheDir, { recursive: true });
-    const paths = typeCheckCachePaths(cacheDir, project.tsconfig);
-
-    const startedAt = clock();
-    const output = paths.outputFor(randomUUID());
-    if (acquireRunSlot(paths, { pid: process.pid, startedAt, output }).kind === "busy") return NO_ADVISORY;
-
-    let handedOff = false;
-    try {
-      const run = await runCheck({ project, buildInfo: paths.buildInfo, output, deadlineMs: options.deadlineMs ?? TYPE_DIAGNOSTICS_DEADLINE_MS });
-      if (run.kind === "detached") {
-        handSlotTo(paths, { pid: run.pid, startedAt, output });
-        handedOff = true;
-      }
-      const outcome: TypeCheckOutcome = run.kind === "detached" ? { kind: "timed-out", afterMs: run.afterMs } : run;
+    const paths = typeCheckCachePaths(options.cacheDir ?? typeDiagnosticsCacheDir(env), project.tsconfig);
+    const deadlineMs = options.deadlineMs ?? TYPE_DIAGNOSTICS_DEADLINE_MS;
+    const checked = await checkInRunSlot({ project, paths, deadlineMs, runCheck, now: clock }, (outcome) => {
       const judged = judgeTypeCheck({ touchedFile, projectDir: project.projectDir, outcome, memory: loadMemory(paths.memory), now: clock() });
       return judged.memoryUpdate.kind === "replace"
         ? withStoredMemory(judged.advisory, paths.memory, judged.memoryUpdate.memory)
         : judged.advisory;
-    } finally {
-      if (!handedOff) releaseRunSlot(paths, output);
-    }
+    });
+    return checked.kind === "busy" ? NO_ADVISORY : checked.value;
   } catch (error: unknown) {
     return couldNotRun(error);
   }
