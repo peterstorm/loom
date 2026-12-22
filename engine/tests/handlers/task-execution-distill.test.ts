@@ -6,6 +6,7 @@
  * could not prove itself and discard the snapshot only after the settlement
  * is persisted; and Proof reconcile leaves a Distill Task exactly as it is.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -147,7 +148,7 @@ function settle(
   return settleAndPersistExactImplementation(
     stateFile,
     settlementFacts(authority, testResult, modified, { taskCompleted }),
-    productionExactSettlementPorts(repo.root, repo.statePath),
+    productionExactSettlementPorts(attemptRootAt(repo.root), repo.statePath),
     snapshots,
   );
 }
@@ -496,7 +497,7 @@ describe("the Pi result transport", () => {
     writeFileSync(join(repo.root, "src/a.ts"), "export const a = 1 as number;\n");
     const outcome = await applyImplementationPiResult({
       store: manager(repo),
-      repository: { root: () => repo.root, isRepo: () => true },
+      repository: { root: () => attemptRootAt(repo.root), isRepo: () => true },
       authoritativeStatePath: repo.statePath,
       agentType: DISTILL_AGENT,
       result: { agent: DISTILL_AGENT, task: "Task ID: T3", exitCode: 0, messages: messagesOf(repo) },

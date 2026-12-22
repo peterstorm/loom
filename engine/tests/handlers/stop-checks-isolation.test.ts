@@ -16,6 +16,7 @@
  * stop proceed, and the settlement must not move.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -123,7 +124,7 @@ const SURVIVORS = taskMutationResultOf([{
 async function recordMutationRun(at: Project, result: TaskMutationResult): Promise<void> {
   const helper = createMutationCheckHandler({
     write: () => undefined,
-    repositoryRoot: () => ({ ok: true, root: at.canonicalRoot }),
+    repositoryRoot: () => ({ ok: true, root: attemptRootAt(at.canonicalRoot) }),
     run: async () => result,
     now: () => FIXED_NOW.getTime(),
   });
@@ -159,7 +160,7 @@ function ports(at: Project, outcome: Outcome): StopCheckShellPorts {
   };
   const now = FIXED_NOW.getTime();
   return {
-    repositoryRoot: () => ({ ok: true, root: at.canonicalRoot }),
+    repositoryRoot: () => ({ ok: true, root: attemptRootAt(at.canonicalRoot) }),
     acquireRunner: () => outcome.lockHeld === true ? { kind: "held", reason: "another stop holds the lock" } : { kind: "acquired", release: () => null },
     runCheck: async (command) => {
       switch (outcome.run) {

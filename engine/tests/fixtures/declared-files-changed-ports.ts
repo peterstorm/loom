@@ -1,3 +1,4 @@
+import { attemptRootAt } from "./attempt-code-root";
 import {
   buildTaskLocalByteObservation,
   NO_ENGINE_SKELETONS,
@@ -26,7 +27,7 @@ export function declaredFilesChangedPorts(
 ): ExactImplementationSettlementPorts {
   return {
     repository: {
-      root: DECLARED_FILES_CHANGED_ROOT,
+      root: attemptRootAt(DECLARED_FILES_CHANGED_ROOT),
       authoritativeStatePath: `${DECLARED_FILES_CHANGED_ROOT}/.claude/state/active_task_graph.json`,
       observeTaskLocal: () => buildTaskLocalByteObservation({
         attemptBaseline: snapshots(fileList, false),

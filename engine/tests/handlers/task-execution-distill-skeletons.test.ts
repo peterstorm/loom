@@ -5,6 +5,7 @@
  * outcomes that are true, and is not blocked by a binding it does not hold;
  * and a distill move that breaks a bound export is restored (§5).
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { afterEach, describe, expect, it } from "vitest";
 import { distillSnapshotRef } from "../../src/core/distill-task";
 import { DISTILL_AGENT } from "../../src/core/model-profiles";
@@ -175,7 +176,7 @@ describe("a distill move that breaks a bound export", () => {
     const settled = await settleAndPersistExactImplementation(
       managerOf(repo),
       settlementFacts(authority, { verdict: "trusted-pass" }, [PATHS.tsPricing]),
-      productionExactSettlementPorts(repo.root, repo.statePath),
+      productionExactSettlementPorts(attemptRootAt(repo.root), repo.statePath),
     );
 
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "implemented" } });

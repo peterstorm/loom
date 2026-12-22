@@ -34,7 +34,7 @@
  * owns its shape. The core may not import the shell's canonical repository
  * root or the completion runner's result type, so the port is parametric over
  * both. The shell instantiates it as
- * `StopChecksPorts<CanonicalRepositoryRoot, CompletionCheckRunnerResult>`.
+ * `StopChecksPorts<AttemptRepositoryRoot, CompletionCheckRunnerResult>`.
  */
 
 import type { OwedStopCheck } from "./acceptance-contract";

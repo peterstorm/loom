@@ -49,7 +49,8 @@ import { describeCause } from "../../utils/describe-cause";
 import { failClosedGuard } from "./pre-tool-use-input";
 import type { CallerAttempt } from "../../core/block-direct-edits";
 import type { PreToolUseInput } from "../../types";
-import { attestedBashBlock, taskGraphProjectRoot, type AttestedBashPorts } from "../attested-bash-guard";
+import { observeAttemptCodeRoot } from "../../attempt-workspace";
+import { attestedBashBlock, type AttestedBashPorts } from "../attested-bash-guard";
 import { claudeHookCallerAttempt } from "./block-direct-edits";
 import { isEngineCliScript } from "../../utils/engine-cli-path";
 
@@ -160,7 +161,7 @@ export function subagentAuthorityBlock(command: string, context: SubagentAuthori
  * the attestation pass judges a command in the world the authority pass did.
  */
 export const attestedBashPorts = (readRuns: () => readonly string[]): AttestedBashPorts => Object.freeze({
-  projectRoot: taskGraphProjectRoot,
+  projectRoot: observeAttemptCodeRoot,
   authorityContext: (cwd: unknown) => observeSubagentAuthorityContext(cwd, readRuns),
   spellings: pathSpellings,
   isEngineCli: isEngineCliScript,

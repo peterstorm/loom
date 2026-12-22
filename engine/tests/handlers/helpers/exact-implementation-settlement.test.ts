@@ -1,3 +1,4 @@
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { describe, expect, it } from "vitest";
 import {
   buildTaskLocalByteObservation,
@@ -24,13 +25,12 @@ import {
 import type { TaskGraph, TaskTestResult } from "../../../src/types";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
-import { fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
 import { changedFileLintOf, lintFindingOf } from "../../../src/core/changed-file-lint";
 import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
 import { environmentFault } from "../../../src/core/attempt-fault";
 
 // The settlement root the fake repository ports answer; nothing reads it.
-const ROOT = fakeResolvedBase("/fixture");
+const ROOT = attemptRootAt("/fixture");
 
 function authority(reservationId = "shared-exact"): ImplementationAttemptAuthority {
   const parsed = createImplementationAttemptAuthority({

@@ -7,6 +7,7 @@
  * diagnostic, and either way the call keeps its evidence.
  */
 
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { claudeRedThenGreenWatch, runRecordEvidence, type RedThenGreenWatchFn } from "../../../src/handlers/post-tool-use/record-evidence";
@@ -42,7 +43,7 @@ const fixtureWatch = (overrides: Partial<RedThenGreenFeedbackPorts> = {}): RedTh
     ports: () => ({
       ...productionRedThenGreenFeedbackPorts(COMMANDS, registry),
       loadGraph: () => GRAPH,
-      repositoryRoot: () => ({ ok: true, root: ROOT }),
+      repositoryRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
       ...overrides,
     }),
   });

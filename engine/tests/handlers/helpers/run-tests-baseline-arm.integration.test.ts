@@ -19,6 +19,7 @@
  * a finished green run always keeps its receipt.
  */
 
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -219,7 +220,7 @@ describe("the production baseline arm never throws: every fault is a run that co
 
   it("refuses a file outside the runner's cwd before making any workspace", async () => {
     const at = repository();
-    expect(await runArm(at.root, affectedRunnerOf(manifest("pkg")), TEST, testFile())).toEqual({
+    expect(await runArm(attemptRootAt(at.root), affectedRunnerOf(manifest("pkg")), TEST, testFile())).toEqual({
       kind: "spawn-failed",
       message: expect.stringContaining(`affectedRunner.cwd pkg does not contain ${TEST}`),
     });
@@ -227,7 +228,7 @@ describe("the production baseline arm never throws: every fault is a run that co
 
   it("refuses a path that is no repository-relative review path", async () => {
     const at = repository();
-    expect(await runArm(at.root, affectedRunnerOf(manifest()), "../outside.test.js", testFile())).toEqual({
+    expect(await runArm(attemptRootAt(at.root), affectedRunnerOf(manifest()), "../outside.test.js", testFile())).toEqual({
       kind: "spawn-failed",
       message: expect.stringContaining("traversal"),
     });
@@ -238,7 +239,7 @@ describe("the production baseline arm never throws: every fault is a run that co
     roots.push(directory);
     const parsed = parseCanonicalRepositoryRoot(directory);
     if (!parsed.ok) throw new Error(`fixture root is not canonical: ${directory}`);
-    expect(await runArm(parsed.value, affectedRunnerOf(manifest()), TEST, testFile())).toEqual({
+    expect(await runArm(attemptRootAt(parsed.value), affectedRunnerOf(manifest()), TEST, testFile())).toEqual({
       kind: "spawn-failed",
       message: expect.stringMatching(/^worktree-failed: the isolated copy could not be made/),
     });
@@ -248,7 +249,7 @@ describe("the production baseline arm never throws: every fault is a run that co
     const at = repository();
     // The baseline file's parent is a committed file, so writing its bytes into the copy throws.
     const nested = `${IMPL}/inner.test.js`;
-    const run = await runArm(at.root, affectedRunnerOf(manifest()), nested, testFile());
+    const run = await runArm(attemptRootAt(at.root), affectedRunnerOf(manifest()), nested, testFile());
     expect(run).toMatchObject({ kind: "spawn-failed", message: expect.stringMatching(/EEXIST|ENOTDIR/) });
     expect(git(at.root, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree "))).toHaveLength(1);
   });

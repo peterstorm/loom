@@ -8,6 +8,7 @@
  * epoch exactly as settlement does.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { claudePendingToolCall } from "../../src/core/harness-tool-call";
@@ -57,7 +58,7 @@ const owedGraph = (engineRun: boolean): TaskGraph => {
 
 const ports = (epoch: readonly Step[], overrides: Partial<RedThenGreenFeedbackPorts> = {}): RedThenGreenFeedbackPorts => ({
   loadGraph: () => owedGraph(false),
-  repositoryRoot: () => ({ ok: true, root: ROOT }),
+  repositoryRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
   readEpoch: () => renderAll(epoch),
   commands: COMMANDS,
   ...overrides,
@@ -341,7 +342,7 @@ describe("observeOwedOrder over Declared Deletions (loom#340, ADR-0134)", () => 
     return { ...graph, tasks: graph.tasks.map((task) => task.id === "T1" ? { ...task, deleted_files: [TEST_B] } : task) };
   };
   const observeAt = (root: string) =>
-    observeOwedOrder(ATTEMPT, ports([], { loadGraph: deletingGraph, repositoryRoot: () => ({ ok: true, root }) }));
+    observeOwedOrder(ATTEMPT, ports([], { loadGraph: deletingGraph, repositoryRoot: () => ({ ok: true, root: attemptRootAt(root) }) }));
 
   it("leaves a gone deletion out of the run it holds, as settlement does", () => {
     expect(observeAt(roots.holding([TEST_A]))).toMatchObject({

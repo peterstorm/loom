@@ -10,6 +10,7 @@
  * first write), and the ledger the recorder writes.
  */
 
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { FAIL_CLOSED_ROUTES, KNOWN_HANDLERS } from "../../../src/handler-routes";
@@ -54,7 +55,7 @@ const GRAPH = i6Graph([requiredTask("T1", OWED_ERA)]);
 const fixturePorts = (registry: SessionRegistry): RedThenGreenFeedbackPorts => ({
   ...productionRedThenGreenFeedbackPorts(COMMANDS, registry),
   loadGraph: () => GRAPH,
-  repositoryRoot: () => ({ ok: true, root: ROOT }),
+  repositoryRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
 });
 
 async function boundRegistry(steps: readonly Step[] = []): Promise<SessionRegistry> {

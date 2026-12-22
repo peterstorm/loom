@@ -6,6 +6,7 @@
  * arm stays off. Plus the production counters and runner lock, the Pi
  * report-only form, and the manifest's runner grammar.
  */
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -154,7 +155,7 @@ const junit = (outcome: "passed" | "failed"): Uint8Array => new TextEncoder().en
 const root = (() => {
   const parsed = parseCanonicalRepositoryRoot(canonicalTempDir("loom-stop-check-root-"));
   if (!parsed.ok) throw new Error("root fixture");
-  return parsed.value;
+  return attemptRootAt(parsed.value);
 })();
 
 /** In-memory ports; `reportBytes: null` makes the runner produce no report. */

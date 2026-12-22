@@ -9,6 +9,7 @@
  * writes, and that every infrastructure fault fails open with a named note.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -127,7 +128,7 @@ function repositoryRoot() {
   roots.push(dir);
   const parsed = parseCanonicalRepositoryRoot(dir);
   if (!parsed.ok) throw new Error("root fixture");
-  return parsed.value;
+  return attemptRootAt(parsed.value);
 }
 
 // --- Fake runner, clock, lock and counters ---
