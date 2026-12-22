@@ -9,6 +9,9 @@ import type { LoomAgentName } from "./model-profiles";
 /** The Standalone Review kind that reviews an architecture plan's design before decompose (ADR-0070). */
 export const PLAN_DESIGN_REVIEW_KIND = "plan-design";
 
+/** The Standalone Review kind that reviews only what changed since earlier reviews of the branch (loom#425). */
+export const FIX_REVIEW_KIND = "fix";
+
 export const STANDALONE_REVIEWER_ROLES = Object.freeze([
   "code-reviewer",
   "silent-failure-hunter",
@@ -26,7 +29,7 @@ export function parseStandaloneReviewerRole(raw: unknown): StandaloneReviewerRol
 }
 
 const STANDALONE_REVIEW_KINDS = Object.freeze([
-  "code", "errors", "tests", "types", "comments", "architecture", "simplify", "all", PLAN_DESIGN_REVIEW_KIND,
+  "code", "errors", "tests", "types", "comments", "architecture", "simplify", "all", PLAN_DESIGN_REVIEW_KIND, FIX_REVIEW_KIND,
 ] as const);
 export type StandaloneReviewKind = (typeof STANDALONE_REVIEW_KINDS)[number];
 

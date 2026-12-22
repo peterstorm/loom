@@ -14,7 +14,7 @@
  *   helper orchestration recover-orphan --run-id <missing-wave-run-id> --wave <N>
  *                                --digest <authority-digest> --new-run <fresh-run-directory>
  *                                --runs-root <root>
- *   helper orchestration resume --run <run-directory> --runs-root <root>
+ *   helper orchestration resume --run <run-directory> --runs-root <root> [--repo <repository>]
  *   helper orchestration submit --run <run-directory> --runs-root <root>
  *                               --request <request-id> --slot <slot-id>
  *                               --attempt <1|2>   (raw bytes on stdin)
@@ -204,6 +204,10 @@ import {
   recoverOrphanedWaveGateFacade,
   restartWaveGateFacade,
   startRemediationFacade,
+  earlierRoundRefusal,
+  keepCompletion,
+  prepareFixReviewStart,
+  startPreparedFixReview,
   startStandaloneFacade,
   prepareStandaloneSuccessorFacadeStart,
   startPreparedStandaloneSuccessor,
@@ -247,6 +251,7 @@ import { projectStandaloneLineageSource } from "../../core/standalone-review";
 import { type StandaloneDispositionSelection } from "../../core/standalone-review-model";
 import { readAuthenticatedStandaloneLineageSource } from "./programs/standalone-source";
 import { spawnGit } from "../../utils/git-execution-policy";
+import { repositoryLedger } from "../../orchestration/branch-review-ledger";
 import { parseSecurityVerificationStart } from "../../core/security-verification";
 import { prepareSecurityVerificationFacadeStart, resumeSecurityVerificationFacade, startSecurityVerificationFacade } from "./programs";
 import { prepareStandaloneDispositionFacadeStart, startStandaloneDispositionFacade,
@@ -333,10 +338,11 @@ function usage(): HookResult {
       "  start   <standalone-review|standalone-disposition|wave-gate|remediation|security-verification> --runs-root <root> --run <run-directory> < program.json",
       "          (wave-gate: carries each unchanged Task's accepted review from the abandoned or reopened run it succeeds;",
       "          --fresh-review carries nothing and reviews every Task in full;",
-      "          standalone-disposition: [--repo <repository>] names the repository the chain's Fix Rounds are read and blamed in, by default the working directory)",
+      "          standalone-disposition: [--repo <repository>] names the repository the chain's Fix Rounds are read, blamed and recorded in, by default the working directory)",
       "  restart --runs-root <root> --run <exhausted-wave-run> --new-run <fresh-run-directory>",
       "  recover-orphan --runs-root <root> --run-id <missing-run-id> --wave <N> --digest <sha256> --new-run <fresh-run-directory>",
-      "  resume  --runs-root <root> --run <run-directory>",
+      "  resume  --runs-root <root> --run <run-directory> [--repo <repository>]",
+      "          (a completed standalone review or disposition is recorded for --repo, by default the working directory)",
       "  submit  --runs-root <root> --run <run-directory> --request <id> --slot <id> --attempt <1|2>",
       "          (idempotent: a repeat for a captured attempt keeps the stored bytes)",
       "  correlate --runs-root <root> --run <run-directory> --request <id> --harness <pi|claude> --native-id <id> --agent <role>",
@@ -1030,7 +1036,7 @@ async function inspectLineageOperation(args: readonly string[]): Promise<HookRes
 }
 
 /**
- * The repository a branch's Fix Rounds are read and blamed in (ADR-0161):
+ * The repository a branch's Fix Rounds are read, blamed and recorded in (ADR-0161):
  * `--repo`, resolved against the working directory, or the working directory
  * itself, where the operator runs `/review-and-fix`.
  */
@@ -1344,8 +1350,12 @@ const publishedUnder = (verdict: EmissionVerdict, failure: string | null): Emiss
  * parent's Spawn Width and its ordered Spawn Chunks (`sizedSpawnBatch`,
  * ADR-0156), so the parent sends one chunk at a time and never more
  * subagents than its harness takes.
+ *
+ * Every program's `done` passes here, so this is also where a completed review
+ * or disposition leaves its record, in the ledger of `repository` (loom#425).
+ * One that could not be kept is said on stderr; the action stands.
  */
-export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, emission: Emission): Promise<HookResult> {
+export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, emission: Emission, repository: string = process.cwd()): Promise<HookResult> {
   const { bindingDir, parent } = emission.environment;
   const verdict = await match({ parent, action })
     .returnType<Promise<EmissionVerdict>>()
@@ -1359,6 +1369,11 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
     .otherwise(async () => UNGATED);
   if (verdict.kind === "refuse") return { kind: "error", message: verdict.message };
   for (const event of verdict.events) emission.output.stderr(`${JSON.stringify(event)}\n`);
+  const notKept = await keepCompletion(handle, action, repository);
+  if (notKept !== null) {
+    const retry = "resume this Run with --repo <the repository it reviewed>";
+    emission.output.stderr(`${JSON.stringify({ kind: "branch-review-not-recorded", runId: handle.runId, reason: notKept, retry })}\n`);
+  }
   return printed(
     emission.output,
     reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(action, parent, emission), parent), verdict.unverified),
@@ -1402,11 +1417,12 @@ async function driveCreatedRun(
   args: readonly string[],
   emission: Emission,
   drive: (handle: RunDirHandle) => Promise<FacadeDriveResult>,
+  repository: string = process.cwd(),
 ): Promise<HookResult> {
   const bound = bindLiveRun(args, createRunDirectory);
   if (!isBound(bound)) return bound;
   const driven = await drive(bound.value.handle);
-  return driven.ok ? emitRunAction(bound.value.handle, driven.action, emission) : { kind: "error", message: driven.message };
+  return driven.ok ? emitRunAction(bound.value.handle, driven.action, emission, repository) : { kind: "error", message: driven.message };
 }
 
 /** The one parse boundary for a start's program input: a decoder that throws
@@ -1446,6 +1462,13 @@ async function startStandaloneReview(stdin: string, args: readonly string[], emi
   const input = parseStandaloneStartInput(raw.value);
   if (!input.ok) return { kind: "error", message: input.message };
   const startInput = input.value;
+  if ("since" in startInput) {
+    const ledger = repositoryLedger(process.cwd());
+    if (!ledger.ok) return { kind: "error", message: ledger.error };
+    const prepared = await prepareFixReviewStart(startInput, ledger.value, process.cwd());
+    if (!prepared.ok) return { kind: "error", message: prepared.message };
+    return driveCreatedRun(args, emission, (handle) => startPreparedFixReview(handle, prepared.value));
+  }
   if (!("schemaVersion" in startInput)) return driveCreatedRun(args, emission, (handle) => startStandaloneFacade(handle, startInput));
   const location = startRunLocation(args, "successor start requires --runs-root and --run");
   if (!location.ok) return location.result;
@@ -1492,12 +1515,14 @@ async function startStandaloneDisposition(stdin: string, args: readonly string[]
   if (!input.ok) return { kind: "error", message: input.error.message };
   const location = startRunLocation(args, "disposition start requires --runs-root and --run");
   if (!location.ok) return location.result;
-  // The rounds are read and blamed in the repository `inspect --convergence` reads them in.
+  // The rounds are read, blamed and recorded in the repository `inspect --convergence` reads them in.
   const repository = fixRoundRepository(args);
   if (!repository.ok) return repository.result;
+  const earlier = await earlierRoundRefusal(input.value, repository.root);
+  if (earlier !== null) return { kind: "error", message: earlier };
   const prepared = await prepareStandaloneDispositionFacadeStart(input.value, location.runsRoot, location.run, { git: spawnGit, root: repository.root });
   if (!prepared.ok) return { kind: "error", message: prepared.message };
-  return driveCreatedRun(args, emission, (handle) => startStandaloneDispositionFacade(handle, prepared.value));
+  return driveCreatedRun(args, emission, (handle) => startStandaloneDispositionFacade(handle, prepared.value), repository.root);
 }
 
 /** `start security-verification` (ADR-0067): the audit is authenticated and
@@ -1622,6 +1647,8 @@ function unclaimedRegistrationRefusal(raw: unknown): string {
 }
 
 async function resumeOperation(args: readonly string[], emission: Emission): Promise<HookResult> {
+  const repository = fixRoundRepository(args);
+  if (!repository.ok) return repository.result;
   const bound = bindLiveRun(args);
   if (!isBound(bound)) return bound;
 
@@ -1649,7 +1676,7 @@ async function resumeOperation(args: readonly string[], emission: Emission): Pro
           resumeSecurityVerificationFacade(bound.value.handle, registration))
         .exhaustive();
       if (!driven.ok) return { kind: "error", message: driven.message };
-      return emitRunAction(bound.value.handle, driven.action, emission);
+      return emitRunAction(bound.value.handle, driven.action, emission, repository.root);
     }
     return { kind: "error", message: unclaimedRegistrationRefusal(stored.value) };
   }

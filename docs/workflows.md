@@ -280,6 +280,7 @@ This workflow composes two registered programs around semantic remediation:
 3. **Implement and validate.** Fix only repaired criticals and accepted advisories, declare root cause, invariant, sibling accounting and the historical failing state, and run real development checks. `--dry-run` stops before implementation.
 4. **Registered remediation.** The engine authenticates the source review, selects the operator's fixed report-producing checks for critical repairs, observes them on the repaired state, binds the observations to the unchanged candidate bytes, audits paths, and installs exactly the verified set into the Git index.
 5. **Commit/push.** Read the installation receipt from `done`, commit that installed index, and push unless `--no-push`. Loom never force-pushes.
+6. **Review the fix.** `helper branch-review` says whether some review read every changed file as it is now. A fix nobody read owes a [Fix Review](standalone-review.md#the-fix-review): two reviewers over the fix alone, criticals only. The workflow repeats until the branch is reviewed.
 
 What the result means: `repair-checked` says the repaired-state checks were observed by the engine on unchanged candidate bytes. The grouping, root cause, invariant and sibling accounting are the parent's declarations, not engine observations, and an operator-owned command can still write a valid-looking report. `repair-checked` is not proof that the defect family is closed.
 

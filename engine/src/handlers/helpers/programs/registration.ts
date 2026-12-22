@@ -5,13 +5,18 @@
  * Pure — no Run Directory or Git access; callers read the bytes and hand them
  * here. The Wave Gate program ADT itself lives in core/wave-gate-program.
  */
+import { z } from 'zod';
 import { parseStandaloneSuccessorRegistration, parseStandaloneSuccessorStartInput, type RegisteredStandaloneSuccessorProgram } from './standalone-successor-registration';
 import type { PreparedStandaloneSuccessor } from '../../../core/standalone-review-model';
 import { parseRegisteredStandaloneDispositionProgram, type RegisteredStandaloneDispositionProgram } from '../../../core/standalone-disposition-machine';
-import { canonicalStructuralEquals, boundedThrownCause, type DomainResult } from '../../../core/orchestration-contract';
+import { canonicalStructuralEquals, boundedThrownCause, nonEmptyOf, type DomainResult, type NonEmpty } from '../../../core/orchestration-contract';
 import { serializeStandaloneReviewAuthority } from '../../../core/standalone-review-records';
 import { parseStandaloneReviewAuthority } from '../../../core/standalone-review-preparation';
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
+import { FIX_REVIEW_SOURCE_LIMIT } from '../../../core/fix-review';
+import { standalonePublicationReferenceSchema, type StandalonePublicationReference } from '../../../core/standalone-lineage-contract';
+import { changedPathUnion } from '../../../core/scope-classification';
+import { FIX_REVIEW_KIND } from '../../../core/standalone-review-kinds';
 import { parseStandaloneReviewKind, standaloneReviewProfile, type StandaloneReviewKind } from '../../../core/standalone-review-scope';
 import {
   parseReviewerProtocolDescriptorV2, parseWaveReviewerProtocolDescriptor,
@@ -45,9 +50,19 @@ type StandaloneReadObligation =
 
 export type RegisteredStandaloneProgram = RegisteredStandaloneSuccessorProgram | (RegisteredReviewerProtocol<ReviewerProtocolDescriptorV2> & StandaloneReadObligation & Readonly<{
   kind: "standalone-review";
-  input: Readonly<{ kind: StandaloneReviewKind; files: readonly string[] | null; dryRun: boolean }>;
+  input: BranchReviewStartInput | FixReviewStartInput;
   authority: unknown;
 }>);
+
+/** A review of what the branch changed, or of named files. */
+export type BranchReviewStartInput = Readonly<{
+  kind: Exclude<StandaloneReviewKind, typeof FIX_REVIEW_KIND>; files: readonly string[] | null; dryRun: boolean;
+}>;
+
+/** A review of what changed since the completed reviews `since` names (loom#425). The engine derives its files. */
+export type FixReviewStartInput = Readonly<{
+  kind: typeof FIX_REVIEW_KIND; files: null; dryRun: boolean; since: NonEmpty<StandalonePublicationReference>;
+}>;
 
 /**
  * Whether the Run was registered with the read obligation (ADR-0022). Only a
@@ -81,13 +96,28 @@ export function exactObject(raw: unknown, keys: readonly string[]): raw is Recor
     });
 }
 
+function parseFixReviewStartInput(raw: object): ProgramParse<FixReviewStartInput> {
+  if (!exactObject(raw, ["kind", "files", "dryRun", "since"]) || raw.files !== null || typeof raw.dryRun !== "boolean") {
+    return { ok: false, message: "a Fix Review's input is exactly kind \"fix\", files null (the engine derives them), dryRun, and since: "
+      + "the completed reviews whose fixes it reviews" };
+  }
+  const since = z.array(standalonePublicationReferenceSchema).min(1).max(FIX_REVIEW_SOURCE_LIMIT).safeParse(raw.since);
+  const [first, ...rest] = since.success ? since.data : [];
+  if (first === undefined) {
+    return { ok: false, message: `a Fix Review's since names 1 to ${FIX_REVIEW_SOURCE_LIMIT} reviews, each by exact locator, runId and resultDigest` };
+  }
+  if (new Set([first, ...rest].map(({ locator }) => locator)).size !== rest.length + 1) return { ok: false, message: "a Fix Review's since names a review twice" };
+  return { ok: true, value: Object.freeze({ kind: FIX_REVIEW_KIND, files: null, dryRun: raw.dryRun, since: nonEmptyOf(first, ...rest) }) };
+}
+
 export function parseStandaloneStartInput(raw: unknown): ProgramParse<RegisteredStandaloneProgram["input"]> {
   if (typeof raw === "object" && raw !== null && Object.hasOwn(raw, "schemaVersion")) return parseStandaloneSuccessorStartInput(raw);
+  if (typeof raw === "object" && raw !== null && Object.getOwnPropertyDescriptor(raw, "kind")?.value === FIX_REVIEW_KIND) return parseFixReviewStartInput(raw);
   if (!exactObject(raw, ["kind", "files", "dryRun"])) {
     return { ok: false, message: "standalone-review input must contain exactly kind, files, and dryRun" };
   }
   const kind = parseStandaloneReviewKind(raw.kind);
-  if (kind === null) return { ok: false, message: "standalone-review kind is invalid" };
+  if (kind === null || kind === FIX_REVIEW_KIND) return { ok: false, message: "standalone-review kind is invalid" };
   if (raw.files !== null && (!Array.isArray(raw.files) || raw.files.length === 0 ||
       raw.files.some((path) => typeof path !== "string" || path.length === 0))) {
     return { ok: false, message: "standalone-review files must be null or a non-empty string array" };
@@ -103,6 +133,12 @@ export function parseStandaloneStartInput(raw: unknown): ProgramParse<Registered
     files: raw.files === null ? null : Object.freeze([...(raw.files as string[])]),
     dryRun: raw.dryRun,
   }) };
+}
+
+/** Whether the frozen scope is the one `input` asks for. A Fix Review's is the engine's own: the whole change, and the files its criticals are in. */
+function scopeFollowsInput(input: BranchReviewStartInput | FixReviewStartInput, { scopeSource, scope, changedPaths }: FrozenStandaloneReviewAuthority): boolean {
+  if (input.kind === FIX_REVIEW_KIND) return scopeSource === "explicit" && changedPathUnion(changedPaths).every((path) => scope.some((scoped) => scoped === path));
+  return input.files === null ? scopeSource === "changed-path-union" : scopeSource === "explicit" && canonicalStructuralEquals(input.files, scope);
 }
 
 /** The registration's protocol arm under the program's own descriptor parse:
@@ -157,9 +193,7 @@ export function parseRegistration(raw: unknown): ProgramParse<RegisteredStandalo
         !canonicalStructuralEquals(authority.value.reviewerProtocol, protocol.value.reviewerProtocol)) {
       return { ok: false, message: "standalone-review registration protocol differs from frozen authority" };
     }
-    if (!canonicalStructuralEquals(authority.value.reviewMetadata.requestedKinds, [input.value.kind]) ||
-        (input.value.files === null) !== (authority.value.scopeSource === "changed-path-union") ||
-        (input.value.files !== null && !canonicalStructuralEquals(input.value.files, authority.value.scope))) {
+    if (!canonicalStructuralEquals(authority.value.reviewMetadata.requestedKinds, [input.value.kind]) || !scopeFollowsInput(input.value, authority.value)) {
       return { ok: false, message: "standalone-review registration input differs from its frozen kind or complete scope" };
     }
     const frozenAuthority = freezeRegistrationAuthority(JSON.parse(serializeStandaloneReviewAuthority(authority.value)));

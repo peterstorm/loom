@@ -13,6 +13,7 @@ export {
   parseWaveGateStartInput,
   type CliBindableFacadeProgram,
   type CliBindableRegistrationParse,
+  type RegisteredFacadeProgram,
   type RegisteredStandaloneProgram,
 } from './registration';
 export type { RegisteredRemediationProgram, RemediationStartInputV2 } from './remediation-registration';
@@ -65,8 +66,13 @@ export {
   readStandaloneReviewedSource,
   replayStandaloneResultFromEvidence,
   resumeStandaloneFacade,
+  startPreparedFixReview,
   startStandaloneFacade,
 } from './standalone';
+// loom#425: the Fix Review's preflight, and the ledger record each completed review and disposition leaves.
+export { prepareFixReviewStart } from './fix-review-start';
+export { earlierRoundRefusal, keepCompletion } from './branch-review-record';
+export { judgeBranchAt } from './branch-review-judgment';
 // ADR-0070: a completed plan-design review read as the evidence its acceptance is judged on.
 export { readPlanDesignEvidence } from './plan-design-evidence';
 // ADR-0157: a branch's Fix Rounds read back as completed reviews, for `inspect --convergence`.

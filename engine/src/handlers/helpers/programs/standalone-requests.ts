@@ -26,7 +26,7 @@ import {
 import { PLAN_DESIGN_LENS_SECTION } from '../../../core/plan-design-review';
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
 import { safeIoCause } from '../../../core/safe-io-cause';
-import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ContextPacket } from '../../../core/context-packets';
+import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from '../../../core/context-packets';
 import { REVIEWER_PROTOCOL_V2 } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
@@ -116,17 +116,18 @@ const decodedSide = (bytes: Uint8Array): FrozenDiffSide => {
  * baseline has an empty diff that would oblige no reading at all.
  */
 export type StandaloneReadCoverageStart =
-  | Readonly<{ obligation: "baseline-diff"; baselineRevision: string }>
+  /** `whole` names files obliged in full although the change left them alone: the operator named them, or a critical is in them. */
+  | Readonly<{ obligation: "baseline-diff"; baselineRevision: string; whole: readonly string[] }>
   | Readonly<{ obligation: "whole-document" }>;
 
 /** The `baseRevision` a whole-document frozen diff records: it has no base revision. */
 export const WHOLE_DOCUMENT_BASE = "none:whole-document";
 
 /** The read obligation a review of `kind` starts with. */
-export function standaloneReadCoverageStart(kind: StandaloneReviewKind, baselineRevision: string): StandaloneReadCoverageStart {
+export function standaloneReadCoverageStart(kind: StandaloneReviewKind, baselineRevision: string, whole: readonly string[] = []): StandaloneReadCoverageStart {
   return standaloneReviewProfile([kind]).readObligation === "whole-document"
     ? Object.freeze({ obligation: "whole-document" })
-    : Object.freeze({ obligation: "baseline-diff", baselineRevision });
+    : Object.freeze({ obligation: "baseline-diff", baselineRevision, whole });
 }
 
 /**
@@ -139,7 +140,7 @@ export function frozenScopeDiff(files: readonly FrozenScopeFile[], start: Standa
     baseRevision: start.obligation === "whole-document" ? WHOLE_DOCUMENT_BASE : start.baselineRevision,
     headRevision,
     files: files.map((file) => {
-      const base = start.obligation === "whole-document" ? null : baselineBlob(start.baselineRevision, file.path);
+      const base = start.obligation === "whole-document" || start.whole.includes(file.path) ? null : baselineBlob(start.baselineRevision, file.path);
       return {
         path: file.path,
         base: base === null ? { kind: "absent" as const } : decodedSide(base),
@@ -150,12 +151,23 @@ export function frozenScopeDiff(files: readonly FrozenScopeFile[], start: Standa
   });
 }
 
+/** An engine-issued packet section that tells a reviewer what this review asks. */
+export type ReviewLens = Readonly<{ label: string; text: string }>;
+
+function lensSection({ label, text }: ReviewLens): ByteSection {
+  const section = encodeByteSection(label, text);
+  if (!section.ok) throw new Error(section.error.message);
+  return section.value;
+}
+
 export function standalonePackets(
   runId: string,
   reviewMetadata: StandaloneReviewMetadata,
   scope: readonly string[],
   headRevision: string,
   readCoverage?: StandaloneReadCoverageStart,
+  /** A lens every reviewer of this one review shares, beside the one its kind gives the role. */
+  sharedLens?: ReviewLens,
 ): Readonly<{
   contexts: readonly Readonly<{ attempts: readonly [string, string] }>[];
   packets: readonly ContextPacket[];
@@ -182,8 +194,6 @@ export function standalonePackets(
       if (!section.ok) throw new Error(section.error.message);
       // A kind with a lens (the plan design review, ADR-0070) adds it to the role's packet.
       const lens = profile.lens(role);
-      const lensSection = lens === null ? null : encodeByteSection(PLAN_DESIGN_LENS_SECTION, lens);
-      if (lensSection !== null && !lensSection.ok) throw new Error(lensSection.error.message);
       const packet = buildReviewerContextPacket({
         requestId: requestId.value,
         role,
@@ -192,7 +202,8 @@ export function standalonePackets(
           section.value,
           sourceSection,
           ...(diffSection === null ? [] : [diffSection.value]),
-          ...(lensSection === null ? [] : [lensSection.value]),
+          ...(lens === null ? [] : [lensSection({ label: PLAN_DESIGN_LENS_SECTION, text: lens })]),
+          ...(sharedLens === undefined ? [] : [lensSection(sharedLens)]),
         ]),
         variableContext: Object.freeze([]),
       }, REVIEWER_PROTOCOL_V2);
