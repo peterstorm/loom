@@ -46,6 +46,21 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/retry-appendix-roundtrip.xml"
       }
+    },
+    {
+      "id": "project:change-gate-repair",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "tests/change-gate-junit.ts",
+        ".loom/completion-reports/change-gate-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/change-gate-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

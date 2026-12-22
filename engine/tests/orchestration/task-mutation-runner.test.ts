@@ -170,7 +170,7 @@ describe("runFileMutants", () => {
   it("launches nothing when the deadline cannot hold one whole run", async () => {
     const port = scripted(() => GREEN);
     const ran = await runFileMutants(port.run, FILE, SOURCE, NO_CONTRACTS, port.budget(999, 1_000));
-    expect(ran).toEqual({ ok: false, error: "its 480 s deadline cannot hold another run (999 ms left, one run may take 1000 ms)" });
+    expect(ran).toEqual({ ok: false, error: "its deadline cannot hold another run (999 ms left, one run may take 1000 ms)" });
     expect(port.variants).toEqual([]);
   });
 
