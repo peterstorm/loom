@@ -62,6 +62,7 @@ import {
   type ClaudeTranscript,
 } from "../../core/claude-transcript-projection";
 import { resolveAgentTranscriptPath, resolveAgentType } from "../../utils/agent-transcript-path";
+import { readSettledJsonl } from "../../utils/read-settled-jsonl";
 import { stripNamespace } from "../../utils/strip-namespace";
 import type { BindingResult, RunLocation } from "../../orchestration/session-run-bindings";
 import {
@@ -134,8 +135,9 @@ export function claudeFinalPayloadCandidates(
 
 /**
  * The prompt a Claude subagent was spawned with: its transcript's opening user
- * message, written by the harness from the Agent call's prompt. `null` when the
- * opening line is not such a message (it then carries no request marker).
+ * message, written by the harness from the Agent call's prompt (see
+ * `claudeTranscriptSpawnPrompt`). `null` when there is no such message (it then
+ * carries no request marker).
  */
 export function claudeSpawnPrompt(transcriptPath: string, maximumBytes = CLAUDE_TRANSCRIPT_MAX_BYTES): BindingResult<string | null> {
   try {
@@ -355,6 +357,22 @@ export async function captureClaudeResult(
 }
 
 /**
+ * Wait, within the settle budget, until the transcript ends on a whole record:
+ * the stop can run while Claude Code is still writing the report's row, and a
+ * torn row would spend the request's attempt. A read fault is left to the
+ * capture's own read, which reports it.
+ */
+async function transcriptSettled(input: SubagentStopInput): Promise<void> {
+  const path = resolveAgentTranscriptPath(input);
+  if (path === null) return;
+  try {
+    await readSettledJsonl(() => readClaudeTranscriptText(path));
+  } catch {
+    return;
+  }
+}
+
+/**
  * Capture one Claude SubagentStop against the run `establishClaudeStopRun`
  * established, and say what the hook must report.
  *
@@ -368,6 +386,7 @@ export async function captureClaudeStop(
   authority: ClaudeRunAuthority,
 ): Promise<HookResult> {
   const run = authority.kind === "bound" ? authority.run : undefined;
+  if (run !== undefined) await transcriptSettled(input);
   const outcome = await captureClaudeResult(input, run?.runsRoot, run?.runDirectory);
   const audit = captureAuditLine("capture-orchestration-result", outcome);
   if (audit !== null) process.stderr.write(audit);
