@@ -1,7 +1,8 @@
 # ADR-0162: The Change Gate checks any diff, without a TaskGraph
 
 ## Status
-Accepted (2026-12-21). First slice of loom#420. Amended by ADR-0163, which makes a remediation require the gate.
+Accepted (2026-12-21). First slice of loom#420. Amended by ADR-0163, which makes a remediation require the gate, and
+by ADR-0165, which makes a pull request require it.
 
 ## Context
 Loom's implementation checks (red-then-green, changed-line mutation, owner verification) run at the stop of a Task in
@@ -51,7 +52,7 @@ committed or not. The base is the merge base of HEAD and the named ref, or the m
 
 ## Consequences
 - The strongest checks reach code that no Task wrote.
-- Nothing requires the gate yet. Remediation and CI are the later slices of loom#420.
+- Nothing requires the gate yet. Remediation (ADR-0163) and CI (ADR-0165) are the later slices of loom#420.
 - The receipt is not proof against an agent that wants to forge one: it is a file. A slice that depends on the answer
   must have the engine run the gate itself.
 - There is no waiver for an equivalent mutant, so one fails the `mutation` step. A slice that blocks on the gate has

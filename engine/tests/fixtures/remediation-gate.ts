@@ -5,7 +5,8 @@
  * lands where the child process looks for it.
  */
 
-import type { GateException, RemediationGateEvidence } from "../../src/core/remediation-gate";
+import type { GateException } from "../../src/core/gate-exception";
+import type { RemediationGateEvidence } from "../../src/core/remediation-gate";
 import { createChangeCheckHandler } from "../../src/handlers/helpers/change-check";
 import type { ObserveRemediationGate } from "../../src/orchestration/change-gate-evidence";
 import type { HookResult } from "../../src/types";

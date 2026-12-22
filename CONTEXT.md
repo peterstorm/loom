@@ -231,7 +231,7 @@ The point in an attempt epoch where its implementation begins: the earlier of th
 _Avoid_: first edit, first Edit call (a write is not only a tool call), implementation start
 
 **Change Gate**:
-The engine's implementation checks over any diff, with no **TaskGraph**: lint, typecheck, affected tests, mutation and, for a declared fix, proof that a changed test fails without it. Each step passed, failed, was not owed or was undecided, and undecided is never a pass. It leaves a receipt bound to the base and the exact bytes judged (ADR-0162). A remediation installs only bytes that have one (ADR-0163).
+The engine's implementation checks over any diff, with no **TaskGraph**: lint, typecheck, affected tests, mutation and, for a declared fix, proof that a changed test fails without it. Each step passed, failed, was not owed or was undecided, and undecided is never a pass. It leaves a receipt bound to the base and the exact bytes judged (ADR-0162). A remediation installs only bytes that have one (ADR-0163), and CI runs the gate on every pull request (ADR-0165).
 _Avoid_: pre-commit check, PR gate, diff check, quality gate; it is not the **Wave Gate**, which completes a Wave
 
 **Distill Task**:

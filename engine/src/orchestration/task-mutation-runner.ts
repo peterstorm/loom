@@ -28,8 +28,8 @@
 import { match } from "ts-pattern";
 import { graphAcceptanceExpectation, type AcceptanceExpectation } from "../core/acceptance-contract";
 import { failure, nonEmpty, success, type DomainResult } from "../core/orchestration-contract/identity";
-import { applyMutant, mutationPlanRefusalText, MUTANT_CAP_PER_TASK, mutantTimeoutMs, taskMutants, type TaskMutants } from "../core/owner-verification/mutation-plan";
-import type { MatrixTestRun } from "../core/owner-verification/types";
+import { applyMutant, mutationPlanRefusalText, MUTANT_CAP_PER_TASK, mutantTimeoutMs, taskMutants, type TaskMutant, type TaskMutants } from "../core/owner-verification/mutation-plan";
+import type { MatrixTestRun, MutantCap } from "../core/owner-verification/types";
 import { parseReviewPath } from "../core/review-packet";
 import {
   classifyTaskBaseline,
@@ -49,7 +49,7 @@ import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { ownerAtBase, readRepositoryText, resolveWaveBase, runnerCommandWithin, runOnce, type MatrixTestCommand } from "./mutation-run-steps";
-import { withMutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
+import { withMutationWorkspace, type MutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
 import { TASK_RECORD_CHECK_DEADLINE_MS } from "../core/task-record";
 
 /** One runner execution over a file, with that file's bytes as `variant` says: the port `runFileMutants` sequences. */
@@ -106,29 +106,52 @@ export async function runFileMutants(
 }
 
 /**
- * `runFileMutants`, asking the change's own tests first when `changedTests`
- * is given. A mutant they kill needs no wider run, so a module most tests
- * import is decided in the time its own tests take. Whatever they do not
- * settle, a mutant they let live or a run that gave no answer, goes to the
- * whole affected run, whose word is final. When that one gives no answer
- * either, the failure names both.
+ * `runFileMutants`, asking the `quick` runs first, each known to pass
+ * unmutated. The one that killed the last mutant goes first, since a file's
+ * mutants tend to die in the same test, so most cost one short run. Only a
+ * kill settles anything here: a mutant every quick run lets live, or gives no
+ * answer about, goes to the whole affected run, whose word is final.
  */
-export async function runFileMutantsNarrowFirst(
-  { changedTests, affected }: Readonly<{ changedTests: RunTaskFile | null; affected: RunTaskFile }>,
+export async function runFileMutantsQuickFirst(
+  { quick, affected }: Readonly<{ quick: readonly RunTaskFile[]; affected: RunTaskFile }>,
   file: FileMutants,
   text: string,
   expectation: AcceptanceExpectation,
   budget: TaskMutationBudget,
 ): Promise<DomainResult<readonly TaskMutantRun[], string>> {
-  if (changedTests === null) return runFileMutants(affected, file, text, expectation, budget);
-  const narrow = await runFileMutants(changedTests, file, text, expectation, budget);
-  const killed = new Map((narrow.ok ? narrow.value : []).filter(({ outcome }) => outcome === "killed").map((run) => [run.mutant, run]));
+  const killerOf = async (mutant: TaskMutant, runs: readonly RunTaskFile[]): Promise<RunTaskFile | null> => {
+    const variant: OwnerVariant = { kind: "mutant", text: applyMutant(text, mutant) };
+    for (const run of runs) {
+      if (exhausted(budget) !== null) return null;
+      if (classifyTaskMutantRun(await run(variant), expectation).kind === "killed") return run;
+    }
+    return null;
+  };
+  let order = quick;
+  const killed = new Set<TaskMutant>();
+  for (const mutant of file.mutants) {
+    const killer = await killerOf(mutant, order);
+    if (killer === null) continue;
+    killed.add(mutant);
+    order = [killer, ...order.filter((run) => run !== killer)];
+  }
   const open = nonEmpty(file.mutants.filter((mutant) => !killed.has(mutant)));
   const wide = open === null ? success([]) : await runFileMutants(affected, { path: file.path, mutants: open }, text, expectation, budget);
-  if (!wide.ok) return narrow.ok ? wide : failure(`${wide.error}; before it, the change's own tests gave no answer: ${narrow.error}`);
-  const judged = new Map([...killed, ...wide.value.map((run) => [run.mutant, run] as const)]);
-  return success(file.mutants.flatMap((mutant) => judged.get(mutant) ?? []));
+  if (!wide.ok) return wide;
+  const judged = new Map(wide.value.map((run) => [run.mutant, run]));
+  return success(file.mutants.flatMap((mutant): TaskMutantRun | readonly TaskMutantRun[] =>
+    killed.has(mutant) ? { mutant, outcome: "killed" } : judged.get(mutant) ?? []));
 }
+
+/**
+ * Which tests meet a mutant first. `quick-tests-first` times each changed test
+ * file alone, once, and asks those that pass within `quickLimitMs` before the
+ * whole affected run. A slow changed test is left to the affected run, which
+ * holds it anyway.
+ */
+export type MutationOrder =
+  | Readonly<{ kind: "affected-only" }>
+  | Readonly<{ kind: "quick-tests-first"; quickLimitMs: number }>;
 
 /** The changed lines to mutate, and what runs their tests. No Task is named: `subject` is only how a fault names the change. */
 export type ChangedLineMutation = Readonly<{
@@ -141,8 +164,9 @@ export type ChangedLineMutation = Readonly<{
   mutable: readonly string[];
   tests: readonly string[];
   expectation: AcceptanceExpectation;
-  /** `changed-tests-first` spends a second run on each mutant the change's own tests let live, to spare the wide run for the rest. */
-  order: "affected-only" | "changed-tests-first";
+  order: MutationOrder;
+  /** How many mutants are run at most, over all the files together. */
+  mutantCap: MutantCap;
   /** How long one run may take. */
   runLimitMs: number;
   /** How long all the runs together may take. */
@@ -161,7 +185,7 @@ export type TaskMutationRunInput = Readonly<{
 type Planned = Readonly<{ selected: TaskMutants; texts: ReadonlyMap<string, string> }>;
 
 /** The mutants of the changed lines and each mutated file's text, or why they cannot be told. */
-function planChangedLines({ root, subject, base: sha, mutable }: ChangedLineMutation): DomainResult<Planned, string> {
+function planChangedLines({ root, subject, base: sha, mutable, mutantCap }: ChangedLineMutation): DomainResult<Planned, string> {
   const base = resolveWaveBase(root, subject, { kind: "commit", sha });
   if (!base.ok) return failure(base.error.detail);
   const texts = new Map<string, string>();
@@ -176,10 +200,41 @@ function planChangedLines({ root, subject, base: sha, mutable }: ChangedLineMuta
     texts.set(path, read.text);
     changes.push({ path, text: read.text, changedLines: changedHeadLines(before.value, read.text) });
   }
-  const selected = taskMutants(changes, MUTANT_CAP_PER_TASK);
+  const selected = taskMutants(changes, mutantCap);
   return selected.ok
     ? success({ selected: selected.value, texts })
     : failure(`${selected.error.path} ${mutationPlanRefusalText(selected.error)}`);
+}
+
+/** Run `steps` in an isolated worktree whose one rewritable file is `path`. */
+async function inWorkspace<T>(
+  { root, runner }: ChangedLineMutation,
+  path: string,
+  steps: (workspace: MutationWorkspace) => Promise<T>,
+): Promise<DomainResult<T, string>> {
+  const ownerPath = parseReviewPath(path, "implementation file");
+  if (!ownerPath.ok) return failure(ownerPath.errors.join("; "));
+  const ran = await withMutationWorkspace(
+    { repositoryRoot: root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd }, steps);
+  return ran.ok ? ran : failure(`${ran.error.kind}: ${ran.error.detail}`);
+}
+
+/** The changed test files that pass alone within the limit, fastest first, each as the command that runs it. */
+async function quickTests(input: ChangedLineMutation, anyFile: string, deadlineMs: number): Promise<DomainResult<readonly MatrixTestCommand[], string>> {
+  const { order, runner, tests, expectation, runLimitMs, now } = input;
+  if (order.kind === "affected-only" || tests.length === 0) return success([]);
+  return inWorkspace(input, anyFile, async (workspace) => {
+    const timed: { command: MatrixTestCommand; elapsedMs: number }[] = [];
+    for (const test of tests) {
+      const probe = runnerCommandWithin(runner, [test], order.quickLimitMs);
+      const command = runnerCommandWithin(runner, [test], runLimitMs);
+      if (!probe.ok || !command.ok || deadlineMs - now() < order.quickLimitMs) continue;
+      const started = now();
+      const baseline = classifyTaskBaseline(await runOnce(workspace, probe.value, BASELINE), expectation);
+      if (baseline.kind === "green") timed.push({ command: command.value, elapsedMs: now() - started });
+    }
+    return timed.toSorted((left, right) => left.elapsedMs - right.elapsedMs).map(({ command }) => command);
+  });
 }
 
 /** One file's runs in its own isolated worktree, or why they could not decide. */
@@ -187,6 +242,7 @@ async function runFile(
   input: ChangedLineMutation,
   file: FileMutants,
   text: string,
+  quick: readonly MatrixTestCommand[],
   deadlineMs: number,
 ): Promise<DomainResult<readonly TaskMutantRun[], string>> {
   const { runner, tests, expectation } = input;
@@ -194,20 +250,19 @@ async function runFile(
   const targets = mutationRunFiles(file.path, tests);
   const command = runnerCommandWithin(runner, targets, input.runLimitMs);
   if (!command.ok) return failure(`the affectedRunner cannot run over ${targets.join(", ")}: ${command.error}`);
-  const changed = input.order === "changed-tests-first" ? nonEmpty(tests) : null;
-  const narrow = changed === null ? null : runnerCommandWithin(runner, changed, input.runLimitMs);
-  if (narrow !== null && !narrow.ok) return failure(`the affectedRunner cannot run over ${tests.join(", ")}: ${narrow.error}`);
-  const ownerPath = parseReviewPath(file.path, "implementation file");
-  if (!ownerPath.ok) return failure(ownerPath.errors.join("; "));
   const budget: TaskMutationBudget = { deadlineMs, now: input.now, runTimeoutMs: command.value.timeoutMs };
-  const ran = await withMutationWorkspace(
-    { repositoryRoot: input.root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd },
-    (workspace) => {
-      const over = (formed: MatrixTestCommand): RunTaskFile => (variant) => runOnce(workspace, formed, variant);
-      return runFileMutantsNarrowFirst({ changedTests: narrow === null ? null : over(narrow.value), affected: over(command.value) }, file, text, expectation, budget);
-    },
-  );
-  return ran.ok ? ran.value : failure(`${ran.error.kind}: ${ran.error.detail}`);
+  const ran = await inWorkspace(input, file.path, (workspace) => {
+    const over = (formed: MatrixTestCommand): RunTaskFile => (variant) => runOnce(workspace, formed, variant);
+    return runFileMutantsQuickFirst({ quick: quick.map(over), affected: over(command.value) }, file, text, expectation, budget);
+  });
+  return ran.ok ? ran.value : ran;
+}
+
+/** The survivors already known when the check stops without a result, so stopping does not hide them. */
+function survivorsSoFar(runs: readonly TaskMutantRun[]): string {
+  const lived = runs.filter(({ outcome }) => outcome === "survived" || outcome === "untested")
+    .map(({ mutant }) => `${mutant.path}:${mutant.line} ${mutant.operator}`);
+  return lived.length === 0 ? "" : `; already survived: ${lived.join(", ")}`;
 }
 
 async function decide(input: ChangedLineMutation): Promise<TaskMutationResult> {
@@ -215,12 +270,16 @@ async function decide(input: ChangedLineMutation): Promise<TaskMutationResult> {
   const planned = planChangedLines(input);
   if (!planned.ok) return taskMutationUnavailable(planned.error);
   const { selected, texts } = planned.value;
+  const files = mutantsByFile(selected.mutants);
+  const [first] = files;
+  const quick = first === undefined ? success([]) : await quickTests(input, first.path, deadlineMs);
+  if (!quick.ok) return taskMutationUnavailable(quick.error);
   const runs: TaskMutantRun[] = [];
-  for (const file of mutantsByFile(selected.mutants)) {
+  for (const file of files) {
     const text = texts.get(file.path);
     if (text === undefined) return taskMutationUnavailable(`${file.path} holds a mutant but its text was not read`);
-    const ran = await runFile(input, file, text, deadlineMs);
-    if (!ran.ok) return taskMutationUnavailable(ran.error);
+    const ran = await runFile(input, file, text, quick.value, deadlineMs);
+    if (!ran.ok) return taskMutationUnavailable(`${ran.error}${survivorsSoFar(runs)}`);
     runs.push(...ran.value);
   }
   return taskMutationResultOf(runs, selected.candidates);
@@ -239,7 +298,7 @@ export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutat
   const { taskId, startSha, runner, mutable, tests, wave } = duty;
   if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
   return faultAsUnavailable(() => decide({
-    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: "affected-only",
+    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK,
     runLimitMs: mutantTimeoutMs(runner.timeoutMs), budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now,
   }));
 }

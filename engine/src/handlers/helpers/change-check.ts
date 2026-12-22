@@ -7,8 +7,9 @@
  * none is named. It needs no TaskGraph and writes no protected state: it keeps
  * a receipt and the compiler's incremental cache, both outside the repository.
  *
- * Exit 0 when every owed step passed, 2 when one failed, 1 when one could not
- * decide or the gate itself could not run.
+ * Exit 0 when every owed step passed or is excepted by the newest commit
+ * (ADR-0165), 2 when one failed, 1 when one could not decide or the gate
+ * itself could not run.
  */
 
 import { join, relative } from "node:path";
@@ -26,8 +27,10 @@ import {
   type ChangedPath,
   type CheckedProject,
   type LintedFile,
+  type StepRecord,
   type StepVerdict,
 } from "../../core/change-gate";
+import { standingOfStep, type StepStanding } from "../../core/gate-exception";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import type { ObservedTaskFile } from "../../core/task-record";
 import type { TypeCheckOutcome } from "../../core/type-diagnostics";
@@ -37,7 +40,7 @@ import {
   type FrozenVerificationManifest,
 } from "../../core/verification-manifest";
 import { formatBlockMessage } from "../../linter/index";
-import { observeChange, writeReceipt } from "../../orchestration/change-gate-evidence";
+import { committedExceptions, observeChange, writeReceipt, type CommitExceptions } from "../../orchestration/change-gate-evidence";
 import { runChangeGateSteps, runTestsIsolated, type ChangeGatePorts } from "../../orchestration/change-gate-runner";
 import { runChangedLineMutation } from "../../orchestration/task-mutation-runner";
 import type { HookHandler, HookResult } from "../../types";
@@ -150,7 +153,7 @@ const standingOf = (file: ObservedTaskFile): ChangedPath["standing"] => "bytes" 
 const workingTreeFiles = (root: CanonicalRepositoryRoot): readonly string[] =>
   worktreeVisibleLeaves(root, ".").flatMap((leaf) => leaf.kind === "file" ? [leaf.path] : []);
 
-type Judged = Readonly<{ kind: "unchanged"; base: string }> | Readonly<{ kind: "judged"; receipt: ChangeGateReceipt }>;
+type Judged = Readonly<{ kind: "unchanged"; base: string }> | Readonly<{ kind: "judged"; receipt: ChangeGateReceipt; declared: CommitExceptions | null }>;
 
 async function judgeChange({ baseRefs, mode }: Arguments, ports: ChangeCheckPorts): Promise<DomainResult<Judged, string>> {
   const resolved = resolveCanonicalGitRepositoryRoot(ports.cwd());
@@ -172,7 +175,22 @@ async function judgeChange({ baseRefs, mode }: Arguments, ports: ChangeCheckPort
   const after = observeChange(root, base.value);
   if (!after.ok) return after;
   if (after.value.digest !== digest) return failure("the change was edited while the gate ran; run it again once the files are settled");
-  return success({ kind: "judged", receipt: changeGateReceipt({ mode, base: base.value, digest, startedAt }, steps) });
+  const receipt = changeGateReceipt({ mode, base: base.value, digest, startedAt }, steps);
+  return success({ kind: "judged", receipt, declared: committedExceptions(root, base.value) });
+}
+
+/** What the newest commit's exceptions come to, a line each, and whether nothing is left in the way. */
+function withExceptions({ steps }: ChangeGateReceipt, declared: CommitExceptions | null): Readonly<{ clear: boolean; lines: readonly string[] }> {
+  const records: readonly StepRecord[] = steps;
+  const standings = records.map((record): readonly [StepRecord, StepStanding] => [record, standingOfStep(record, declared?.exceptions ?? [])]);
+  const by = `by commit ${declared?.commit.slice(0, 12) ?? ""}`;
+  return {
+    clear: standings.every(([, { kind }]) => kind !== "blocked"),
+    lines: [
+      ...standings.flatMap(([{ step }, standing]) => standing.kind === "excepted" ? [`Excepted ${by}: ${step}: ${standing.exception.reason}`] : []),
+      ...(declared?.malformed ?? []).map((value) => `Ignored ${by}, not "<step>: <reason>" for a step named once: ${value}`),
+    ],
+  };
 }
 
 const refuse = (message: string): HookResult => ({ kind: "error", message: `change-check: ${message}` });
@@ -193,13 +211,13 @@ export function createChangeCheckHandler(overrides: Partial<ChangeCheckPorts> = 
       ports.write(`Change Gate: nothing differs from ${judged.value.base.slice(0, 12)}.\n`);
       return { kind: "passthrough" };
     }
-    const { receipt } = judged.value;
-    const report = renderChangeGate(receipt);
+    const { receipt, declared } = judged.value;
+    const { clear, lines } = withExceptions(receipt, declared);
     const written = writeReceipt(receipt, ports.receiptDirectory());
-    const text = `${report}\nReceipt: ${written.ok ? written.value : `not written (${written.error})`}`;
-    if (receipt.outcome === "failed") return { kind: "block", message: text };
+    const text = [renderChangeGate(receipt), ...lines, `Receipt: ${written.ok ? written.value : `not written (${written.error})`}`].join("\n");
+    if (!clear && receipt.outcome === "failed") return { kind: "block", message: text };
     if (!written.ok) return refuse(text);
-    if (receipt.outcome === "undecided") return { kind: "error", message: text };
+    if (!clear) return { kind: "error", message: text };
     ports.write(`${text}\n`);
     return { kind: "passthrough" };
   };

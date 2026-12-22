@@ -1,0 +1,44 @@
+# ADR-0165: Every pull request passes the Change Gate
+
+## Status
+Accepted (2026-12-22). Third slice of loom#420. Amends ADR-0162 and ADR-0163.
+
+## Context
+A remediation needs a Change Gate receipt (ADR-0163), but an ordinary pull request does not. The first two slices also
+showed that `mutation` seldom answered on a real change: each mutant ran every changed test file in one run. In
+loom#423 that run took over two minutes, because the change touched the CLI suites, so 30 minutes held about a dozen
+runs and the step was undecided. A required check that cannot answer only teaches people to except it.
+
+## Options Considered
+1. **Require a receipt made on the author's machine.** Cheap, but a receipt is a file its author could forge.
+2. **Judge only what the verify jobs do not.** They run every test already. But the gate judges no mutant unless its own
+   affected tests passed, and telling it that another job will run them is an answer nobody checked.
+3. **Run the whole gate in CI.** Chosen. The engine runs it itself, over the merge of the pull request with its base.
+
+## Decision
+CI runs `helper change-check --base origin/<base branch>` on every pull request, on Linux, and the job fails unless the
+gate passes.
+
+- **A title that starts with `fix` declares a fix**, so the job adds `--fix` and a changed test must fail without it.
+- **An exception is a trailer of the newest commit:** `Change-Gate-Exception: <step>: <reason>`. It covers what an
+  exception covers for a remediation: an undecided step, or a failed `mutation` or `fix-proof`. Merge commits are passed
+  over. Any later commit ends the exception, and uncommitted edits suspend it, because the reason was given for the
+  bytes it was committed with. The gate prints each exception it counted and each trailer it could not read.
+- **A needless exception is ignored here.** A remediation refuses one, since it registers the statement. A commit cannot
+  be corrected after a run without rewriting it, and a step that passed is no reason to fail the job.
+- **The receipt keeps the steps' own answer.** An excepted run exits 0 and its receipt still says failed or undecided, so
+  the record of what each step catches stays true.
+- **Quick tests meet a mutant first.** The gate times each changed test file alone, once, and asks those that pass within
+  20 s, starting with the one that killed the last mutant. A mutant they all let live meets the whole affected run, whose
+  word is final. This replaces the single run over every changed test in ADR-0163.
+- **At most 16 mutants per change**, where a Task has 8.
+- **A step that runs out of time names the survivors of the files it finished.**
+
+## Consequences
+- Code written outside a Task meets the same checks as a Task's, and the engine runs them, not the author.
+- A pull request waits for one more job. A change that most tests depend on takes the longest: its affected tests run in
+  one job, where the verify jobs split them in four.
+- A mutant that the quick tests let live in such a module may still outlast its 5 minutes, and then needs a quick test
+  that kills it or an exception.
+- The gate that judges a pull request is the one in that pull request. A change to the gate is judged by itself.
+- GitHub requires a check only when branch protection says so. This job reports; the repository's settings make it binding.

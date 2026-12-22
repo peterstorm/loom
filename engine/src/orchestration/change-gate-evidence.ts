@@ -12,8 +12,9 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { changeDigest, type ChangeGateMode, type ChangeGateReceipt } from "../core/change-gate";
 import { parseChangeGateReceipt, type ReadChangeGateReceipt } from "../core/change-gate-receipt";
+import { EXCEPTION_TRAILER, parseExceptionTrailers, type DeclaredExceptions, type GateException } from "../core/gate-exception";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
-import { judgeRemediationGate, type GateException, type RemediationGateEvidence } from "../core/remediation-gate";
+import { judgeRemediationGate, type RemediationGateEvidence } from "../core/remediation-gate";
 import type { ObservedTaskFile, TaskRecordDigest } from "../core/task-record";
 import { describeCause } from "../utils/describe-cause";
 import { isAbsence, readFileOrAbsence } from "../utils/file-absence";
@@ -29,6 +30,25 @@ export function observeChange(root: CanonicalRepositoryRoot, base: string): Doma
   const paths = new Set([...changedPathsSince(root, base), ...changedPaths(root, "untracked")]);
   const observed = observeDeclaredFiles(root, [...paths].sort());
   return observed.ok ? success({ files: observed.value, digest: changeDigest(base, observed.value) }) : observed;
+}
+
+/** The commit whose trailers speak for the change, with what they declare. */
+export type CommitExceptions = DeclaredExceptions & Readonly<{ commit: string }>;
+
+/**
+ * The exceptions the change's newest commit declares, merges aside, or null
+ * when the change has no commit of its own or holds uncommitted edits. Only
+ * the newest one speaks: an exception was given for the bytes it was
+ * committed with, so a later commit ends it. Lets a Git fault throw.
+ */
+export function committedExceptions(root: CanonicalRepositoryRoot, base: string): CommitExceptions | null {
+  const git = (args: readonly string[]): string => runGit([...args], { output: "text", cwd: root }).trim();
+  const commit = git(["log", "--no-merges", "-1", "--format=%H", `${base}..HEAD`]);
+  if (commit === "") return null;
+  const uncommitted = observeChange(root, git(["rev-parse", "--verify", "HEAD^{commit}"]));
+  if (!uncommitted.ok || uncommitted.value.files.length > 0) return null;
+  const values = git(["log", "-1", `--format=%(trailers:key=${EXCEPTION_TRAILER},valueonly=true,unfold=true)`, commit]);
+  return { commit, ...parseExceptionTrailers(values.split("\n").filter((value) => value.trim() !== "")) };
 }
 
 /** One file per run, never overwritten: two answers about the same bytes are themselves worth knowing. */

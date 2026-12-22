@@ -29,6 +29,7 @@ import {
   type StepVerdict,
 } from "../core/change-gate";
 import { failure, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
+import { MUTANT_CAP_PER_CHANGE } from "../core/owner-verification/mutation-plan";
 import type { MatrixTestRun } from "../core/owner-verification/types";
 import type { TaskMutationResult } from "../core/task-mutation-check";
 import type { AffectedRunner } from "../core/verification-manifest";
@@ -51,6 +52,9 @@ const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
 
 /** How long one mutant run may take. The Task check caps a run at 60 s because its whole budget is 8 minutes. */
 const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
+
+/** A changed test file that passes alone within this meets every mutant before the wide run does. */
+const CHANGE_GATE_QUICK_TEST_LIMIT_MS = 20_000;
 
 /** One run of the project's runner over `files`, with every path in `revert` taken back to `base` first. */
 export type IsolatedTestRun = Readonly<{
@@ -94,7 +98,8 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     const { runner, mutable, tests } = plan;
     return mutationVerdict(await ports.mutate({
-      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: "changed-tests-first",
+      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: { kind: "quick-tests-first", quickLimitMs: CHANGE_GATE_QUICK_TEST_LIMIT_MS },
+      mutantCap: MUTANT_CAP_PER_CHANGE,
       runLimitMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS, budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
     }));
   });

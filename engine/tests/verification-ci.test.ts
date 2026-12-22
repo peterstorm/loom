@@ -43,7 +43,7 @@ describe("CI verification contract", () => {
     // .bun-version is the one Bun pin: CI installs it and asserts the installed Bun is it.
     expect(workflow).toContain("bun-version-file: .bun-version");
     expect(workflow).toContain('test "$(bun --version)" = "$(cat .bun-version)"');
-    expect(workflow.match(/bun install --frozen-lockfile/g)).toHaveLength(2);
+    expect(workflow.match(/bun install --frozen-lockfile/g)).toHaveLength(4);
     expect(workflow).toContain("(cd engine && bun install --frozen-lockfile)");
     expect(workflow).toContain('test -x node_modules/.bin/pi');
     expect(workflow).toContain('test "$(command -v pi)" = "$GITHUB_WORKSPACE/node_modules/.bin/pi"');
@@ -80,6 +80,21 @@ describe("CI verification contract", () => {
     // The shared budget covers the macOS leg, which runs the same suite on a
     // materially slower runner.
     expect(workflow).toContain("timeout-minutes: 60");
+  });
+
+  it("runs the Change Gate on every pull request, against its own base, with the title only ever as data", () => {
+    const job = workflow.slice(workflow.indexOf("\n  change-gate:\n"));
+    expect(job).toContain("if: github.event_name == 'pull_request'");
+    expect(job).toContain("fetch-depth: 0");
+    expect(job).toContain('helper change-check --base "origin/$BASE_REF" "${flags[@]}"');
+    expect(job).toContain("BASE_REF: ${{ github.base_ref }}");
+    expect(job.match(/github\.event\.pull_request\.title/g)).toHaveLength(1);
+    expect(job).toMatch(/^ {10}PR_TITLE: \$\{\{ github\.event\.pull_request\.title \}\}$/m);
+    // pipefail is what lets the gate's exit code through tee.
+    expect(job).toMatch(/set -euo pipefail\n\s+flags=\(\)/);
+    // A log or receipt inside the checkout would be part of the change the gate judges.
+    expect(job).toContain('tee "$RUNNER_TEMP/change-gate.log"');
+    expect(job).toContain("LOOM_CHANGE_GATE_DIR: ${{ runner.temp }}/change-gate");
   });
 
   it("shards verify by Verify Slice, and the matrix slices together run the whole command on each OS", () => {

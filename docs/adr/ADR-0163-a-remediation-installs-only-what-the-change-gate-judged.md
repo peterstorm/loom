@@ -1,7 +1,8 @@
 # ADR-0163: A remediation installs only what the Change Gate judged
 
 ## Status
-Accepted (2026-12-22). Second slice of loom#420. Amends ADR-0162.
+Accepted (2026-12-22). Second slice of loom#420. Amends ADR-0162. Amended by ADR-0165, which asks only the
+quick changed tests first.
 
 ## Context
 A Fix Round with no surviving critical registered `defectFamily: not-required`, so the engine ran no check on the fix.
@@ -44,4 +45,4 @@ review of loom#421 shows the price of that gap: three ways for a check to pass w
 - The receipt is a file its author could forge. This stops a check from being forgotten, not an agent set on evading it.
 - A mutant that survives the changed tests in such a file is still undecided. The way out is a changed test that
   kills it, or a declared `mutation` exception.
-- Pull requests are the next slice of loom#420.
+- Pull requests are the next slice of loom#420 (ADR-0165).

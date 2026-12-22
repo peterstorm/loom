@@ -206,3 +206,57 @@ jobs:
           name: verification-log-${{ matrix.os }}-${{ matrix.slice.name }}
           path: verification.log
           if-no-files-found: warn
+
+  # The Change Gate over the pull request (ADR-0165): lint, typecheck, affected
+  # tests and mutation of the lines it changes, against its base branch. A
+  # title that starts with `fix` declares a fix, which also owes a changed test
+  # that fails without it. An exception is a trailer of the newest commit.
+  change-gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    name: change gate
+    # Two test runs of at most 30 minutes each, 30 minutes of mutants, and a last run started just before they end.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install both locked dependency graphs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          (cd engine && bun install --frozen-lockfile)
+          printf '%s\n' "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Change Gate
+        shell: bash
+        # The title is anyone's text: it reaches the script as data, never as part of it.
+        # Every file the run writes is outside the checkout, where it would be part of the change.
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          LOOM_CHANGE_GATE_DIR: ${{ runner.temp }}/change-gate
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$PR_TITLE" =~ ^fix[^a-z] ]]; then flags+=(--fix); fi
+          bun engine/src/cli.ts helper change-check --base "origin/$BASE_REF" "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/change-gate.log"
+      - name: Report the answer
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          { echo '```'; cat "$RUNNER_TEMP/change-gate.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: change-gate-receipt
+          path: ${{ runner.temp }}/change-gate
+          if-no-files-found: warn

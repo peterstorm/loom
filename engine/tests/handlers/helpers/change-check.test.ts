@@ -201,6 +201,52 @@ describe("helper change-check", () => {
     expect(repo.printed.join("")).toContain("nothing differs from");
   });
 
+  describe("an exception in the newest commit", () => {
+    const EXCEPTION = "Change-Gate-Exception: mutation: The guard is unreachable: every caller\n  checks the amount first.";
+    const committed = (message: string) => {
+      const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": `${WEAK_TEST}// changed\n` });
+      repo.git("switch", "-qc", "topic");
+      repo.git("commit", "-qam", message);
+      return repo;
+    };
+
+    it("lets a surviving mutant stand, says so, and leaves the receipt failed", async () => {
+      const repo = committed(`guard\n\n${EXCEPTION}\nCo-Authored-By: Loom Tests <loom-tests@example.invalid>`);
+      expect(await repo.check(["--base", "main"])).toEqual({ kind: "passthrough" });
+      expect(repo.printed.join("")).toMatch(/Excepted by commit [0-9a-f]{12}: mutation: The guard is unreachable: every caller checks the amount first\./);
+      expect(repo.readReceipts()).toMatchObject([{ outcome: "failed" }]);
+    });
+
+    it("ends with a later commit, and does not cover uncommitted edits", async () => {
+      const later = committed(`guard\n\n${EXCEPTION}`);
+      later.git("commit", "-q", "--allow-empty", "-m", "more");
+      expect((await later.check(["--base", "main"])).kind).toBe("block");
+      const edited = committed(`guard\n\n${EXCEPTION}`);
+      edited.write({ "notes.txt": "uncommitted\n" });
+      expect((await edited.check(["--base", "main"])).kind).toBe("block");
+    });
+
+    it("still speaks when only a merge of the base came after it", async () => {
+      const repo = committed(`guard\n\n${EXCEPTION}`);
+      repo.git("switch", "-q", "main");
+      repo.write({ "other.txt": "from main\n" });
+      repo.git("add", "-A");
+      repo.git("commit", "-qm", "main moved on");
+      repo.git("switch", "-q", "topic");
+      repo.git("merge", "-q", "--no-edit", "main");
+      expect(await repo.check(["--base", "main"])).toEqual({ kind: "passthrough" });
+    });
+
+    it("covers no failed test, and names a trailer it cannot read", async () => {
+      const repo = committed("guard\n\nChange-Gate-Exception: affected-tests: flaky\nChange-Gate-Exception: mutant 3 is fine");
+      repo.write({ "ledger.test.mjs": `${ASSERT}export const cases = { debits: () => equal(debit(10, 3), 8) };\n` });
+      repo.git("commit", "-qa", "--amend", "--no-edit");
+      const result = await repo.check(["--base", "main"]);
+      expect(result.kind).toBe("block");
+      expect(result).toMatchObject({ message: expect.stringContaining('not "<step>: <reason>" for a step named once: mutant 3 is fine') });
+    });
+  });
+
   it("fails on an unchanged caller the change broke", async () => {
     const repo = typescriptRepository({
       "tsconfig.json": tsconfig({ include: ["src"] }),
