@@ -24,7 +24,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { DomainResult } from "../core/orchestration-contract/identity";
@@ -165,24 +165,29 @@ const QUESTION_DEADLINE_MS = 5 * 60_000;
  * What the project's own tsc prints about its config, checking nothing.
  * Throws when it cannot answer. The answer goes to a file, as `runTsc`'s
  * does: tsc ends with `process.exit`, and Bun then drops whatever a pipe has
- * not taken yet, which cuts a long listing short with exit 0.
+ * not taken yet, which cuts a long listing short with exit 0. What it says on
+ * stderr goes to a second file: a warning is no part of the answer.
  */
 export async function askTsc({ tscPath, tsconfig, projectDir }: TypeCheckProject, question: "--listFilesOnly" | "--showConfig"): Promise<string> {
-  const output = join(tmpdir(), `loom-tsc-answer-${randomUUID()}`);
-  const outputFd = openSync(output, "wx", 0o600);
+  const directory = mkdtempSync(join(tmpdir(), "loom-tsc-answer-"));
+  const paths = { answer: join(directory, "stdout"), complaint: join(directory, "stderr") };
+  const answerFd = openSync(paths.answer, "wx", 0o600);
+  const complaintFd = openSync(paths.complaint, "wx", 0o600);
   try {
     const child = spawn(process.execPath, [tscPath, question, "-p", tsconfig],
-      { cwd: projectDir, stdio: ["ignore", outputFd, outputFd], timeout: QUESTION_DEADLINE_MS });
+      { cwd: projectDir, stdio: ["ignore", answerFd, complaintFd], timeout: QUESTION_DEADLINE_MS });
     const { code, signal } = await new Promise<{ code: number | null; signal: string | null }>((settle, refuse) => {
       child.once("error", refuse);
       child.once("exit", (exitCode, exitSignal) => settle({ code: exitCode, signal: exitSignal }));
     });
-    const answer = readFileSync(output, "utf-8");
-    if (code !== 0) throw new Error(`tsc ${question} ended with code ${String(code)} and signal ${String(signal)}: ${answer.slice(0, 2_000).trim()}`);
-    return answer;
+    const answer = readFileSync(paths.answer, "utf-8");
+    if (code === 0) return answer;
+    const said = `${answer.slice(0, 2_000)}\n${readFileSync(paths.complaint, "utf-8").slice(0, 2_000)}`.trim();
+    throw new Error(`tsc ${question} ended with code ${String(code)} and signal ${String(signal)}: ${said}`);
   } finally {
-    closeSync(outputFd);
-    rmSync(output, { force: true });
+    closeSync(answerFd);
+    closeSync(complaintFd);
+    rmSync(directory, { recursive: true, force: true });
   }
 }
 

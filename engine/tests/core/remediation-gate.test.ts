@@ -1,12 +1,11 @@
 /** The Change Gate receipt a remediation must hold, and what an exception may cover (ADR-0163). */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { changeGateOutcome, type ChangeGateMode, type ChangeGateStep, type ChangeGateSteps, type StepVerdict } from "../../src/core/change-gate";
+import { CHANGE_GATE_STEPS, changeGateOutcome, type ChangeGateMode, type ChangeGateStep, type ChangeGateSteps, type StepVerdict } from "../../src/core/change-gate";
 import { parseChangeGateReceipt, type ReadChangeGateReceipt } from "../../src/core/change-gate-receipt";
-import { judgeRemediationGate, parseRemediationGateEvidence, type GateException } from "../../src/core/remediation-gate";
+import { answersForRepair, judgeRemediationGate, parseRemediationGateEvidence, type GateException } from "../../src/core/remediation-gate";
 import { refusal, value } from "../fixtures/parse-result";
 
-const STEPS = ["lint", "typecheck", "affected-tests", "mutation", "fix-proof"] as const satisfies readonly ChangeGateStep[];
 const PASSED: StepVerdict = { kind: "passed", detail: "fine" };
 const NOT_OWED: StepVerdict = { kind: "not-owed", reason: "nothing to judge" };
 const FAILED: StepVerdict = { kind: "failed", findings: ["ledger.ts is broken"] };
@@ -27,7 +26,7 @@ function document(verdicts: Partial<Record<ChangeGateStep, StepVerdict>> = {}, f
 }
 const receipt = (...args: Parameters<typeof document>): ReadChangeGateReceipt => value(parseChangeGateReceipt(document(...args)));
 const judge = (receipts: readonly ReadChangeGateReceipt[], exceptions: readonly GateException[] = [], mode: ChangeGateMode = "fix") =>
-  judgeRemediationGate({ digest: DIGEST, mode, receipts, exceptions });
+  judgeRemediationGate({ change: { kind: "changed", digest: DIGEST, receipts }, mode, exceptions });
 const except = (step: ChangeGateStep): GateException => ({ step, reason: "The mutant is equivalent." });
 
 describe("parseChangeGateReceipt", () => {
@@ -46,6 +45,20 @@ describe("parseChangeGateReceipt", () => {
     ["an outcome its steps deny", document({ mutation: FAILED }, { outcome: "passed" })],
   ])("refuses %s", (_label, raw) => {
     expect(parseChangeGateReceipt(raw).ok).toBe(false);
+  });
+
+  it("names where a document is malformed", () => {
+    expect(refusal(parseChangeGateReceipt(null))).toContain("malformed at its root");
+    expect(refusal(parseChangeGateReceipt(document({}, { mode: "both" })))).toContain("malformed at mode");
+  });
+});
+
+describe("answersForRepair", () => {
+  it("takes only a run that was asked for a fix proof", () => {
+    const evidence = (mode: ChangeGateMode) => value(judge([receipt({}, { mode })], [], mode));
+    expect(answersForRepair(evidence("fix"))).toBe(true);
+    expect(answersForRepair(evidence("change"))).toBe(false);
+    expect(answersForRepair({ kind: "unchanged" })).toBe(false);
   });
 });
 
@@ -72,12 +85,32 @@ describe("judgeRemediationGate", () => {
     expect(judge([newer, older]).ok).toBe(false);
   });
 
+  it("property: with several receipts the newest decides alone, whatever each one asked for", () => {
+    const mode = fc.constantFrom<ChangeGateMode>("change", "fix");
+    const answer = fc.record({ mode, tests: fc.constantFrom(PASSED, FAILED) });
+    fc.assert(fc.property(fc.array(answer, { minLength: 1, maxLength: 5 }), mode, fc.nat(), (answers, owed, turn) => {
+      const receipts = answers.map((entry, hour) => receipt({ "affected-tests": entry.tests }, { mode: entry.mode, startedAt: `2026-12-22T0${hour}:00:00.000Z` }));
+      const at = turn % receipts.length;
+      const newest = answers.at(-1);
+      expect(judge([...receipts.slice(at), ...receipts.slice(0, at)], [], owed).ok)
+        .toBe(newest?.tests === PASSED && (owed === "change" || newest.mode === "fix"));
+    }));
+  });
+
+  it("has nothing to ask of an unchanged tree, unless a repair owes a proof or an exception names a step", () => {
+    const unchanged = (mode: ChangeGateMode, exceptions: readonly GateException[] = []) =>
+      judgeRemediationGate({ change: { kind: "unchanged" }, mode, exceptions });
+    expect(unchanged("change")).toEqual({ ok: true, value: { kind: "unchanged" } });
+    expect(refusal(unchanged("fix"))).toContain("before committing the repair");
+    expect(refusal(unchanged("change", [except("mutation")]))).toContain("names mutation, but nothing differs from HEAD");
+  });
+
   it("property: a step stands in the way exactly when it gave no pass and no exception may cover it", () => {
     const verdict = fc.constantFrom(PASSED, NOT_OWED, FAILED, UNDECIDED);
-    fc.assert(fc.property(fc.tuple(verdict, verdict, verdict, verdict, verdict), fc.subarray([...STEPS]), (verdicts, excepted) => {
-      const answers = Object.fromEntries(STEPS.map((step, index) => [step, verdicts[index]])) as Record<ChangeGateStep, StepVerdict>;
+    fc.assert(fc.property(fc.tuple(verdict, verdict, verdict, verdict, verdict), fc.subarray([...CHANGE_GATE_STEPS]), (verdicts, excepted) => {
+      const answers = Object.fromEntries(CHANGE_GATE_STEPS.map((step, index) => [step, verdicts[index]])) as Record<ChangeGateStep, StepVerdict>;
       const judged = judge([receipt(answers)], excepted.map(except));
-      const blocking = STEPS.filter((step) => {
+      const blocking = CHANGE_GATE_STEPS.filter((step) => {
         const settled = answers[step].kind === "passed" || answers[step].kind === "not-owed";
         const coverable = answers[step].kind === "undecided" || step === "mutation" || step === "fix-proof";
         return settled ? excepted.includes(step) : !(excepted.includes(step) && coverable);

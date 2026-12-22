@@ -17,6 +17,7 @@ import {
 } from "../../../core/orchestration-contract";
 import { sha256Hex } from "../../../core/digest";
 import {
+  answersForRepair,
   parseGateExceptions,
   parseRemediationGateEvidence,
   type GateException,
@@ -158,8 +159,7 @@ const GATE_EXCEPTIONS = "changeGateExceptions";
 
 /** The start document: the registered input's exact fields, and optionally `changeGateExceptions`. */
 export function parseRemediationStartRequest(raw: unknown): DomainResult<RemediationStartRequest, RemediationRegistrationError> {
-  const descriptor = typeof raw === "object" && raw !== null ? ownDescriptor(raw, GATE_EXCEPTIONS) : undefined;
-  if (descriptor === undefined) {
+  if (!hasOwnField(raw, GATE_EXCEPTIONS)) {
     const input = parseRemediationStartInputV2(raw);
     return input.ok ? success(Object.freeze({ input: input.value, changeGateExceptions: Object.freeze([]) })) : input;
   }
@@ -174,17 +174,17 @@ export function parseRemediationStartRequest(raw: unknown): DomainResult<Remedia
     : failure(`remediation input ${exceptions.error}`);
 }
 
-/** `raw`'s own descriptor for `field`; undefined when absent, or when a hostile proxy refuses (the record read then names it). */
-function ownDescriptor(raw: object, field: string): PropertyDescriptor | undefined {
+/** Whether `raw` is an object holding `field` itself. False when a hostile proxy refuses: the record read then names it. */
+function hasOwnField(raw: unknown, field: string): boolean {
   try {
-    return Object.getOwnPropertyDescriptor(raw, field);
+    return typeof raw === "object" && raw !== null && Object.getOwnPropertyDescriptor(raw, field) !== undefined;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
 function registrationIdentity(
-  { input, verification, candidateBaseline, changeGate }: CreateRemediationRegistrationInput,
+  { input, verification, candidateBaseline, gate }: CreateRemediationRegistrationInput,
   source: RegisteredRemediationProgramV2["source"],
 ): unknown {
   return {
@@ -196,9 +196,24 @@ function registrationIdentity(
       ? { kind: "not-required", reason: "no-surviving-critical-findings" }
       : { kind: verification.kind, manifestDigest: verification.kind === "selected-operator-checks" ? verification.manifestDigest : null },
     candidateBaselineDigest: candidateBaseline.digest,
-    ...(changeGate === undefined ? {} : { changeGate }),
+    ...gateField(gate),
   };
 }
+
+/** The gate's answer a run is registered on. `predates-gate` only ever rebuilds a run registered before ADR-0163. */
+export type RegisteredGate =
+  | Readonly<{ kind: "judged"; evidence: RemediationGateEvidence }>
+  | Readonly<{ kind: "predates-gate" }>;
+
+/** The registration's `changeGate` field, which a run from before the gate does not have. */
+const gateField = (gate: RegisteredGate): Readonly<{ changeGate?: RemediationGateEvidence }> =>
+  gate.kind === "judged" ? { changeGate: gate.evidence } : {};
+
+/** Why this answer cannot register these checks: a repaired critical owes a run that was asked for a fix proof. */
+const gateRefusal = (verificationKind: "not-required" | "selected-operator-checks", gate: RegisteredGate): string | null =>
+  verificationKind === "selected-operator-checks" && gate.kind === "judged" && !answersForRepair(gate.evidence)
+    ? "a remediation that repairs a critical requires a Change Gate receipt from a run with --fix"
+    : null;
 
 export type CreateRemediationRegistrationInput = Readonly<{
   remediationRunId: OrchestrationRunId;
@@ -206,8 +221,7 @@ export type CreateRemediationRegistrationInput = Readonly<{
   verification: Exclude<DefectFamilyVerificationPlan, { kind: "blocked-declaration" }>;
   manifest: FrozenVerificationManifest | null;
   candidateBaseline: CandidateRepositoryWitness;
-  /** Undefined only when rebuilding a run registered before the gate was required. */
-  changeGate: RemediationGateEvidence | undefined;
+  gate: RegisteredGate;
 }>;
 
 export function createRegisteredRemediationProgramV2(
@@ -216,6 +230,8 @@ export function createRegisteredRemediationProgramV2(
   if (input.verification.kind === "not-required" && input.manifest !== null) {
     return failure("not-required remediation must not retain manifest authority");
   }
+  const ungated = gateRefusal(input.verification.kind, input.gate);
+  if (ungated !== null) return failure(ungated);
   const source = Object.freeze({
     runId: input.verification.source.sourceRunId,
     resultDigest: input.verification.source.sourceResultDigest,
@@ -255,7 +271,7 @@ export function createRegisteredRemediationProgramV2(
     source,
     verification: registeredVerification,
     candidateBaseline: input.candidateBaseline,
-    ...(input.changeGate === undefined ? {} : { changeGate: input.changeGate }),
+    ...gateField(input.gate),
     registrationDigest: digest.value,
   }));
 }
@@ -280,7 +296,7 @@ export function parseRegisteredRemediationProgram(raw: unknown): DomainResult<Re
 }
 
 function parseRegisteredV2(raw: unknown): DomainResult<RegisteredRemediationProgramV2, RemediationRegistrationError> {
-  const gated = typeof raw === "object" && raw !== null && ownDescriptor(raw, "changeGate") !== undefined;
+  const gated = hasOwnField(raw, "changeGate");
   const record = exactDataRecord(raw, [
     "schemaVersion", "kind", "input", "source", "verification", "candidateBaseline", ...(gated ? ["changeGate"] : []), "registrationDigest",
   ], "remediation registration v2");
@@ -309,8 +325,11 @@ function parseRegisteredV2(raw: unknown): DomainResult<RegisteredRemediationProg
   if (verification.value.kind !== "not-required" && verification.value.kind !== "selected-operator-checks") {
     return failure("remediation registration v2 verification kind is invalid");
   }
-  const changeGate = gated ? parseRemediationGateEvidence(record.value.changeGate) : null;
-  if (changeGate !== null && !changeGate.ok) return failure(`remediation registration v2 ${changeGate.error}`);
+  const evidence = gated ? parseRemediationGateEvidence(record.value.changeGate) : null;
+  if (evidence !== null && !evidence.ok) return failure(`remediation registration v2 ${evidence.error}`);
+  const gate: RegisteredGate = evidence === null ? { kind: "predates-gate" } : { kind: "judged", evidence: evidence.value };
+  const ungated = gateRefusal(verification.value.kind, gate);
+  if (ungated !== null) return failure(`remediation registration v2: ${ungated}`);
   return success(Object.freeze({
     schemaVersion: 2,
     kind: "remediation",
@@ -318,7 +337,7 @@ function parseRegisteredV2(raw: unknown): DomainResult<RegisteredRemediationProg
     source: Object.freeze({ runId: runId.value, resultDigest: resultDigest.value, inventory: source.value.inventory as SourceFindingInventory }),
     verification: verification.value as RegisteredRemediationProgramV2["verification"],
     candidateBaseline: record.value.candidateBaseline as CandidateRepositoryWitness,
-    ...(changeGate === null ? {} : { changeGate: changeGate.value }),
+    ...gateField(gate),
     registrationDigest: registrationDigest.value,
   }));
 }

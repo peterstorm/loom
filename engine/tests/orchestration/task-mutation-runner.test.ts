@@ -37,7 +37,7 @@ import {
   taskMutationRecordPath,
   writeTaskMutationRecord,
 } from "../../src/orchestration/task-mutation-record";
-import { runFileMutants, runFileMutantsNarrowFirst, runTaskMutationCheck, type TaskMutationBudget } from "../../src/orchestration/task-mutation-runner";
+import { runChangedLineMutation, runFileMutants, runFileMutantsNarrowFirst, runTaskMutationCheck, type TaskMutationBudget } from "../../src/orchestration/task-mutation-runner";
 import { taskIdFileSegment } from "../../src/orchestration/task-record-file";
 import type { HookResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -151,6 +151,13 @@ describe("runFileMutantsNarrowFirst", () => {
     const narrow = scripted(killsFirstOnly);
     const ran = await runFileMutantsNarrowFirst({ changedTests: narrow.run, affected: async () => TIMED_OUT }, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow));
     expect(ran).toMatchObject({ ok: false, error: expect.stringContaining("exceeded its time limit") });
+    expect(ran).not.toMatchObject({ error: expect.stringContaining("own tests gave no answer") });
+  });
+
+  it("names both failures when neither run can answer", async () => {
+    const narrow = scripted(() => KILLED);
+    const ran = await runFileMutantsNarrowFirst({ changedTests: narrow.run, affected: async () => TIMED_OUT }, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow));
+    expect(ran).toMatchObject({ ok: false, error: expect.stringMatching(/exceeded its time limit.*own tests gave no answer: .*refuses zero/su) });
   });
 });
 
@@ -471,6 +478,17 @@ describe("helper mutation-check over a real repository", () => {
     const run = async (): Promise<TaskMutationResult> => talliedResult({ killed: 2, candidates: 2 });
     const { result } = await helper(taskMutationRepo({ tests: "strong" }), undefined, { run, recordDirectory: blocked });
     expect(result.kind === "error" ? result.message : "").toMatch(/the record could not be written .*the result was:\nTask mutation check for T1: clean/s);
+  });
+
+  it("holds every run to the limit its caller sets, not to the Task check's own", async () => {
+    const at = taskMutationRepo({ tests: "weak" });
+    const duty = taskMutationDuty(at.graph, LEDGER.taskId);
+    if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
+    const result = await runChangedLineMutation({
+      root: at.root, subject: "the change", base: duty.startSha, runner: duty.runner, mutable: duty.mutable, tests: duty.tests,
+      expectation: NO_CONTRACTS, order: "changed-tests-first", runLimitMs: 200_000, budgetMs: 100_000, now: () => 0,
+    });
+    expect(JSON.stringify(result)).toContain("one run may take 200000 ms");
   });
 
   it("never throws: a repository whose worktrees cannot be made is an unavailable result", async () => {

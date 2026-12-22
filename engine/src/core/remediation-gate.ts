@@ -4,24 +4,25 @@
  * or is excepted by name with a reason.
  *
  * An exception is a DECLARED claim, kept with the registration. It may cover
- * a step that could not decide, and any answer of `mutation` and `fix-proof`:
- * an equivalent mutant cannot be killed, and some repairs have no test that
- * fails without them. It never covers a lint, typecheck or test that failed.
+ * a step that could not decide, and a failed `mutation` or `fix-proof`: an
+ * equivalent mutant cannot be killed, and some repairs have no test that fails
+ * without them. It never covers a lint, typecheck or test that failed, and one
+ * that names a step which passed or was not owed is itself refused.
  *
  * Pure and total.
  */
 
 import { match } from "ts-pattern";
 import { z } from "zod/v4";
-import type { ChangeGateMode, ChangeGateStep, StepRecord, StepVerdict } from "./change-gate";
-import { recordedSteps, type ReadChangeGateReceipt } from "./change-gate-receipt";
+import { CHANGE_GATE_STEPS, type ChangeGateMode, type ChangeGateStep, type StepRecord, type StepVerdict } from "./change-gate";
+import { receiptBaseSchema, receiptDigestSchema, receiptModeSchema, type ReadChangeGateReceipt } from "./change-gate-receipt";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 
 const exceptionSchema = z.strictObject({
-  step: z.enum(["lint", "typecheck", "affected-tests", "mutation", "fix-proof"]),
+  step: z.enum(CHANGE_GATE_STEPS),
   reason: z.string().trim().min(1).max(2_000),
 }).readonly();
-const exceptionsSchema = z.array(exceptionSchema).max(5).readonly()
+const exceptionsSchema = z.array(exceptionSchema).max(CHANGE_GATE_STEPS.length).readonly()
   .refine((entries) => new Set(entries.map(({ step }) => step)).size === entries.length, "names a step twice");
 
 export type GateException = z.infer<typeof exceptionSchema>;
@@ -30,9 +31,9 @@ const evidenceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("unchanged") }).readonly(),
   z.strictObject({
     kind: z.literal("receipt"),
-    base: z.string().regex(/^[0-9a-f]{40,64}$/),
-    digest: z.string().regex(/^[0-9a-f]{64}$/),
-    mode: z.enum(["change", "fix"]),
+    base: receiptBaseSchema,
+    digest: receiptDigestSchema,
+    mode: receiptModeSchema,
     startedAt: z.iso.datetime(),
     exceptions: exceptionsSchema,
   }).readonly(),
@@ -54,12 +55,15 @@ export const parseGateExceptions = (raw: unknown): DomainResult<readonly GateExc
 export const parseRemediationGateEvidence = (raw: unknown): DomainResult<RemediationGateEvidence, string> =>
   parseWith(evidenceSchema, raw, "changeGate");
 
+/** Whether `evidence` could register a remediation that repairs a critical: only a run asked for a fix proof can. */
+export const answersForRepair = (evidence: RemediationGateEvidence): boolean =>
+  evidence.kind === "receipt" && evidence.mode === "fix";
+
 export type RemediationGateQuestion = Readonly<{
-  /** The digest of the bytes the remediation would install, computed by the engine now. */
-  digest: string;
+  /** What the remediation would install, observed by the engine now: nothing, or bytes with this digest and every receipt kept for it. */
+  change: Readonly<{ kind: "unchanged" }> | Readonly<{ kind: "changed"; digest: string; receipts: readonly ReadChangeGateReceipt[] }>;
   /** `fix` when the remediation repairs a critical finding: it then owes a fix proof. */
   mode: ChangeGateMode;
-  receipts: readonly ReadChangeGateReceipt[];
   exceptions: readonly GateException[];
 }>;
 
@@ -84,22 +88,34 @@ function objection({ step, verdict }: StepRecord, excepted: boolean): string | n
     .exhaustive();
 }
 
-/** The newest receipt that judged these very bytes and asked for as much as this remediation owes. */
-function newestAnswer({ digest, mode, receipts }: RemediationGateQuestion): ReadChangeGateReceipt | undefined {
-  return receipts
-    .filter((receipt) => receipt.digest === digest && (mode === "change" || receipt.mode === "fix"))
+/** The newest receipt that judged these very bytes, whatever it asked for: an older pass never outvotes a later answer. */
+const newestAnswer = (digest: string, receipts: readonly ReadChangeGateReceipt[]): ReadChangeGateReceipt | undefined =>
+  receipts
+    .filter((receipt) => receipt.digest === digest)
     .toSorted((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt))
     .at(-1);
+
+/** With nothing to judge, a repair has no proof to show and an exception names a step nobody ran. */
+function judgeUnchanged(mode: ChangeGateMode, exceptions: readonly GateException[]): DomainResult<RemediationGateEvidence, string> {
+  if (mode === "fix") {
+    return failure("nothing differs from HEAD, so the repair of a critical has no fix proof; start the remediation before committing the repair");
+  }
+  return exceptions.length === 0
+    ? success(Object.freeze({ kind: "unchanged" }))
+    : failure(`changeGateExceptions names ${exceptions.map(({ step }) => step).join(", ")}, but nothing differs from HEAD, so no step ran`);
 }
 
 /** The evidence to register, or every reason the remediation may not start. */
-export function judgeRemediationGate(question: RemediationGateQuestion): DomainResult<RemediationGateEvidence, string> {
-  const receipt = newestAnswer(question);
-  if (receipt === undefined) {
-    return failure(`no Change Gate receipt covers the bytes this remediation would install; run \`${gateCommand(question.mode)}\`, then start again without editing a file`);
+export function judgeRemediationGate({ change, mode: owed, exceptions }: RemediationGateQuestion): DomainResult<RemediationGateEvidence, string> {
+  if (change.kind === "unchanged") return judgeUnchanged(owed, exceptions);
+  const receipt = newestAnswer(change.digest, change.receipts);
+  const rerun = `run \`${gateCommand(owed)}\`, then start again without editing a file`;
+  if (receipt === undefined) return failure(`no Change Gate receipt covers the bytes this remediation would install; ${rerun}`);
+  if (owed === "fix" && receipt.mode !== "fix") {
+    return failure(`the newest Change Gate receipt for these bytes asked for no fix proof, which the repair of a critical owes; ${rerun}`);
   }
-  const { exceptions } = question;
-  const objections = recordedSteps(receipt).flatMap((record) =>
+  const records: readonly StepRecord[] = receipt.steps;
+  const objections = records.flatMap((record) =>
     objection(record, exceptions.some(({ step }) => step === record.step)) ?? []);
   if (objections.length > 0) return failure(`the Change Gate does not allow this remediation: ${objections.join("; ")}`);
   const { base, digest, mode, startedAt } = receipt;

@@ -46,8 +46,11 @@ import type { ChangedLineMutation } from "./task-mutation-runner";
  */
 const CHANGE_GATE_TEST_TIMEOUT_MS = 30 * 60_000;
 
-/** How long every mutant run together may take. One run keeps the Task check's own, shorter limit. */
+/** How long every mutant run together may take. */
 const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
+
+/** How long one mutant run may take. The Task check caps a run at 60 s because its whole budget is 8 minutes. */
+const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
 
 /** One run of the project's runner over `files`, with every path in `revert` taken back to `base` first. */
 export type IsolatedTestRun = Readonly<{
@@ -92,7 +95,7 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     const { runner, mutable, tests } = plan;
     return mutationVerdict(await ports.mutate({
       root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: "changed-tests-first",
-      budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
+      runLimitMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS, budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
     }));
   });
   const fixProof = await step("fix-proof", async () => {

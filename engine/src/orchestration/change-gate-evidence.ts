@@ -22,7 +22,7 @@ import { runGit } from "../utils/git-execution-policy";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { observeDeclaredFiles, writeTaskRecordFile } from "./task-record-file";
 
-export type ObservedChange = Readonly<{ files: readonly ObservedTaskFile[]; digest: TaskRecordDigest }>;
+type ObservedChange = Readonly<{ files: readonly ObservedTaskFile[]; digest: TaskRecordDigest }>;
 
 /** Every path whose working-tree bytes differ from the base, untracked files included. */
 export function observeChange(root: CanonicalRepositoryRoot, base: string): DomainResult<ObservedChange, string> {
@@ -49,7 +49,7 @@ function readReceipts(directory: string, digest: string): DomainResult<readonly 
   for (const name of names.filter((entry) => entry.startsWith(`${digest}.`) && entry.endsWith(".json"))) {
     const path = join(directory, name);
     const read = readFileOrAbsence(path);
-    if (read.kind !== "bytes") return failure(`${path} cannot be read${read.kind === "refused" ? `: ${describeCause(read.cause)}` : ""}`);
+    if (read.kind !== "bytes") return failure(`${path} cannot be read: ${read.kind === "refused" ? describeCause(read.cause) : "no file is there"}`);
     let raw: unknown;
     try {
       raw = JSON.parse(new TextDecoder().decode(read.bytes));
@@ -77,9 +77,11 @@ export const remediationGateOver = (directory: string): ObserveRemediationGate =
     const change = observeChange(root, head);
     if (!change.ok) return change;
     const { files, digest } = change.value;
-    if (files.length === 0) return success({ kind: "unchanged" });
+    if (files.length === 0) return judgeRemediationGate({ change: { kind: "unchanged" }, mode, exceptions });
     const receipts = readReceipts(directory, digest);
-    return receipts.ok ? judgeRemediationGate({ digest, mode, receipts: receipts.value, exceptions }) : receipts;
+    return receipts.ok
+      ? judgeRemediationGate({ change: { kind: "changed", digest, receipts: receipts.value }, mode, exceptions })
+      : receipts;
   } catch (cause) {
     return failure(`the change could not be observed: ${describeCause(cause)}`);
   }

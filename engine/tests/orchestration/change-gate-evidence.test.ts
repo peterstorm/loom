@@ -54,6 +54,7 @@ describe("remediationGateOver", () => {
     const repo = changed();
     git(repo.root, ["checkout", "--quiet", "--", "."]);
     expect(repo.lookup()).toEqual({ ok: true, value: { kind: "unchanged" } });
+    expect(refusal(repo.lookup("fix"))).toContain("nothing differs from HEAD");
   });
 
   it("refuses when a receipt for these bytes cannot be read", async () => {
@@ -67,6 +68,13 @@ describe("remediationGateOver", () => {
     expect(refusal(repo.lookup())).toContain("malformed");
     rmSync(join(repo.receipts, name));
     mkdirSync(join(repo.receipts, name));
-    expect(refusal(repo.lookup())).toContain("cannot be read");
+    expect(refusal(repo.lookup())).toContain("cannot be read: no file is there");
+  });
+
+  it("refuses a change it cannot observe whole, naming the path", async () => {
+    const repo = changed();
+    await repo.gate();
+    writeFileSync(join(repo.root, "locked.txt"), "", { mode: 0o000 });
+    expect(refusal(repo.lookup())).toContain("locked.txt");
   });
 });

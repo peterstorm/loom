@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KNOWN_HANDLERS } from "../../../src/handler-routes";
 import { createChangeCheckHandler, type ChangeCheckPorts } from "../../../src/handlers/helpers/change-check";
+import { runChangedLineMutation } from "../../../src/orchestration/task-mutation-runner";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -138,6 +139,27 @@ describe("helper change-check", () => {
     expect(repo.printed.join("")).toContain("Change Gate: passed");
     expect(repo.git("status", "--porcelain")).toBe(before);
     expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it("asks the changed tests about each mutant first, the wider run only about survivors, and gives one run five minutes", async () => {
+    const log = join(tempDir("loom-change-gate-log-"), "runs");
+    const logged = `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\n${RUNNER}`;
+    const runsOver = async (test: string) => {
+      writeFileSync(log, "");
+      const limits: number[] = [];
+      const repo = repository({ ...LEDGER, "runner.mjs": logged }, { "ledger.mjs": FIXED, "ledger.test.mjs": test });
+      await repo.check([], { mutate: (input) => { limits.push(input.runLimitMs); return runChangedLineMutation(input); } });
+      expect(limits).toEqual([5 * 60_000]);
+      return readFileSync(log, "utf-8").trim().split("\n");
+    };
+    const [narrow, wide] = ["ledger.test.mjs", "ledger.mjs ledger.test.mjs"];
+    // The affected-tests step, then the baseline and three mutants, each killed by the changed tests alone.
+    expect(await runsOver(STRONG_TEST)).toEqual([wide, narrow, narrow, narrow, narrow]);
+    // Whatever the weaker tests let live meets the wide run, after a baseline of its own.
+    const weak = await runsOver(`${WEAK_TEST}// changed\n`);
+    expect(weak.slice(0, 5)).toEqual([wide, narrow, narrow, narrow, narrow]);
+    expect(weak.slice(5).length).toBeGreaterThan(1);
+    expect(new Set(weak.slice(5))).toEqual(new Set([wide]));
   });
 
   it("fails a guard its tests never exercise, naming the surviving mutant", async () => {

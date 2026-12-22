@@ -7,7 +7,7 @@
  * Every rejection path is pinned to its exact `invalid-remediation-registration` message.
  */
 import { describe, expect, it } from "vitest";
-import { GATE_EVIDENCE } from "../../../fixtures/remediation-gate";
+import { GATE_EVIDENCE, GATE_RECEIPT } from "../../../fixtures/remediation-gate";
 import fc from "fast-check";
 import {
   createRegisteredRemediationProgramV2,
@@ -35,6 +35,7 @@ import {
   type FrozenVerificationManifest,
 } from "../../../../src/core/verification-manifest";
 import type { AuthoritativeStandaloneReviewResult } from "../../../../src/core/standalone-review";
+import type { RemediationGateEvidence } from "../../../../src/core/remediation-gate";
 import { standaloneFixture } from "../../../fixtures/standalone-remediation-authority";
 import { refusal, value } from "../../../fixtures/parse-result";
 
@@ -174,7 +175,7 @@ function registrationRequest(
     verification: plan,
     manifest,
     candidateBaseline: candidate(),
-    changeGate: GATE_EVIDENCE,
+    gate: { kind: "judged", evidence: GATE_EVIDENCE },
     ...overrides,
   };
 }
@@ -400,7 +401,7 @@ function expectedDigest(request: CreateRemediationRegistrationInput): string {
       ? { kind: "not-required", reason: "no-surviving-critical-findings" }
       : { kind: verification.kind, manifestDigest: verification.manifestDigest },
     candidateBaselineDigest: request.candidateBaseline.digest,
-    ...(request.changeGate === undefined ? {} : { changeGate: request.changeGate }),
+    ...(request.gate.kind === "judged" ? { changeGate: request.gate.evidence } : {}),
   }));
 }
 
@@ -476,7 +477,7 @@ describe("createRegisteredRemediationProgramV2", () => {
 
   it("binds the digest to the gate evidence, and rereads a run registered before the gate was required", () => {
     const gated = registered(notRequiredRequest());
-    const ungated = registered(notRequiredRequest(DEFAULT_START, { changeGate: undefined }));
+    const ungated = registered(notRequiredRequest(DEFAULT_START, { gate: { kind: "predates-gate" } }));
     expect(gated.registrationDigest).not.toBe(ungated.registrationDigest);
     expect(value(parseRegisteredRemediationProgram(stored(gated)))).toMatchObject({ changeGate: GATE_EVIDENCE });
     expect(value(parseRegisteredRemediationProgram(stored(ungated)))).not.toHaveProperty("changeGate");
@@ -485,6 +486,16 @@ describe("createRegisteredRemediationProgramV2", () => {
   it("refuses a stored registration whose gate evidence is malformed", () => {
     const raw = { ...stored(registered(notRequiredRequest())), changeGate: { kind: "receipt" } };
     expect(refusal(parseRegisteredRemediationProgram(raw)).message).toContain("remediation registration v2 changeGate");
+  });
+
+  it.each<[string, RemediationGateEvidence]>([
+    ["asked for no fix proof", { ...GATE_RECEIPT, mode: "change" }],
+    ["judged nothing", { kind: "unchanged" }],
+  ])("refuses to register or reread a repaired critical on a gate answer that %s", (_label, evidence) => {
+    expect(refusal(createRegisteredRemediationProgramV2(selectedRequest(DEFAULT_START, { gate: { kind: "judged", evidence } }))).message).toContain("--fix");
+    const raw = { ...stored(registered(selectedRequest())), changeGate: evidence };
+    expect(refusal(parseRegisteredRemediationProgram(raw)).message).toContain("--fix");
+    expect(registered(notRequiredRequest(DEFAULT_START, { gate: { kind: "judged", evidence } })).changeGate).toEqual(evidence);
   });
 
   it("refuses selected checks without their frozen manifest", () => {

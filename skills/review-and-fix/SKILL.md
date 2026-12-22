@@ -269,8 +269,9 @@ authority, and `sourceRun` names it the same way `--run` does — bare run id or
 full path resolved against `sourceRunsRoot`. The start input contains exactly
 `sourceRunsRoot`, `sourceRun`, `supportPaths`, and `defectFamily`, and
 optionally `changeGateExceptions`: `[{"step":"mutation","reason":"…"}]`. An
-exception covers a Change Gate step that was undecided, or any answer of
-`mutation` or `fix-proof`, never a failed lint, typecheck or affected test. Give
+exception covers a Change Gate step that was undecided, or a failed `mutation`
+or `fix-proof`, never a failed lint, typecheck or affected test. Naming a step
+that passed or was not owed is refused, so add one only after the gate ran. Give
 the concrete reason, and list every exception in the plan and the report.
 
 For a source with zero surviving criticals:
