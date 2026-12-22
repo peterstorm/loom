@@ -11,7 +11,8 @@
  * judge the main tree.
  *
  * This module is the only minter: the two observers below are the one place a
- * State File path becomes an attempt's code root.
+ * State File path becomes an attempt's code root, and `isolatedCodeRoot` the
+ * one place a prepared worktree does.
  *
  * What stays on the TaskGraph's root: the graph and its lock, spec and plan
  * documents, the attempt's registration (it baselines the tree the attempt
@@ -45,6 +46,9 @@ export type AttemptRootObservation<Root extends ResolvedBaseDirectory = Resolved
 const sharedTreeCodeRoot = <Root extends ResolvedBaseDirectory>(mainTree: Root): AttemptCodeRoot<Root> =>
   mainTree as AttemptCodeRoot<Root>;
 
+/** The code root of an attempt that works in a worktree of its own. Only its preparation (`orchestration/attempt-worktree.ts`) calls this. */
+export const isolatedCodeRoot = (worktree: CanonicalRepositoryRoot): AttemptRepositoryRoot => worktree as AttemptRepositoryRoot;
+
 /**
  * The code root of an attempt registered in the TaskGraph at `stateFilePath`,
  * as settlement and the in-flight guards read it: the graph's project
@@ -64,7 +68,7 @@ export function observeAttemptCodeRoot(stateFilePath: string): AttemptRootObserv
  */
 export function observeAttemptRepositoryRoot(stateFilePath: string): AttemptRootObservation<CanonicalRepositoryRoot> {
   const resolved = resolveCanonicalGitRepositoryRoot(dirname(resolve(stateFilePath)));
-  return resolved.ok
-    ? { ok: true, root: sharedTreeCodeRoot(resolved.value) }
-    : { ok: false, reason: "the protected TaskGraph's repository root is unavailable" };
+  if (resolved.ok) return { ok: true, root: sharedTreeCodeRoot(resolved.value) };
+  const cause = "message" in resolved.error ? resolved.error.message : resolved.error.kind;
+  return { ok: false, reason: `the protected TaskGraph's repository root is unavailable: ${cause}` };
 }

@@ -570,7 +570,7 @@ describe("runStopChecks: the changed files", () => {
     });
     expect(PRODUCTION_STOP_CHECK_PORTS.repositoryRoot(join(missing, ".claude", "state.json"))).toEqual({
       ok: false,
-      reason: "the protected TaskGraph's repository root is unavailable",
+      reason: expect.stringMatching(/^the protected TaskGraph's repository root is unavailable: ./),
     });
   });
 

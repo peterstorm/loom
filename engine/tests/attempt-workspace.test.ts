@@ -12,7 +12,7 @@ import { observeAttemptCodeRoot, observeAttemptRepositoryRoot } from "../src/att
 import { productionExactSettlementPorts } from "../src/handlers/helpers/exact-implementation-settlement";
 import { PRODUCTION_STOP_CHECK_PORTS } from "../src/handlers/subagent-stop/acceptance-stop-check";
 import { parseCanonicalRepositoryRoot } from "../src/utils/workspace-digest";
-import { expectBrandMintedOnlyBy } from "./fixtures/brand-minting";
+import { expectBrandMintedOnlyBy, productionSourcesMatching } from "./fixtures/brand-minting";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 
 const dirs: string[] = [];
@@ -53,7 +53,7 @@ describe("an attempt's code root", () => {
     const { root, statePath } = project(false);
     expect(observeAttemptCodeRoot(statePath)).toEqual({ ok: true, root });
     expect(observeAttemptRepositoryRoot(statePath))
-      .toEqual({ ok: false, reason: "the protected TaskGraph's repository root is unavailable" });
+      .toEqual({ ok: false, reason: expect.stringMatching(/^the protected TaskGraph's repository root is unavailable: git .*not a git repository/s) });
   });
 
   it("is a reason, never a throw, when the State File's directory is gone", () => {
@@ -67,6 +67,11 @@ describe("an attempt's code root", () => {
 describe("the AttemptCodeRoot type", () => {
   it("is minted by no production module but its own", () => {
     expectBrandMintedOnlyBy("(?:AttemptCodeRoot|AttemptRepositoryRoot)", "src/attempt-workspace.ts");
+  });
+
+  it("is given to a worktree by its preparation alone", () => {
+    expect(productionSourcesMatching(/\bisolatedCodeRoot\b/))
+      .toEqual(["src/attempt-workspace.ts", "src/orchestration/attempt-worktree.ts"]);
   });
 
   it("is not a repository root that nobody said is an attempt's", () => {

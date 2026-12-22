@@ -7,9 +7,14 @@
  */
 import {
   chmodSync,
+  closeSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -152,6 +157,56 @@ describe("capture then restore", () => {
     expect(read(root, "lib/inner/x.ts")).toBe("x\n");
   });
 
+  it("replaces a changed file whole: a reader that has it open never sees half of it", () => {
+    const root = repository({ "src/a.ts": "v1\n" });
+    expectOk(gitDistillSnapshots.capture(root, DIGEST, ["src/a.ts"]));
+    writeFileSync(join(root, "src/a.ts"), "the attempt's\n");
+    const reader = openSync(join(root, "src/a.ts"), "r");
+    try {
+      expectOk(gitDistillSnapshots.restore(root, DIGEST, ["src/a.ts"]));
+      expect(readFileSync(reader, "utf-8")).toBe("the attempt's\n");
+    } finally {
+      closeSync(reader);
+    }
+    expect(read(root, "src/a.ts")).toBe("v1\n");
+  });
+
+  // Only Linux has a second filesystem anyone may write to.
+  const shared = "/dev/shm";
+  it.skipIf(!existsSync(shared))("replaces it whole when the Git directory is on another filesystem, and leaves nothing beside it", () => {
+    const root = repository({ "src/a.ts": "v1\n", "src/tool.sh": "#!/bin/sh\n" });
+    symlinkSync("a.ts", join(root, "src/link.ts"));
+    chmodSync(join(root, "src/tool.sh"), 0o755);
+    const elsewhere = mkdtempSync(join(shared, "loom-distill-git-"));
+    roots.push(elsewhere);
+    expect(statSync(elsewhere).dev).not.toBe(statSync(root).dev);
+    cpSync(join(root, ".git"), join(elsewhere, "git"), { recursive: true });
+    rmSync(join(root, ".git"), { recursive: true });
+    writeFileSync(join(root, ".git"), `gitdir: ${join(elsewhere, "git")}\n`);
+
+    expectOk(gitDistillSnapshots.capture(root, DIGEST, ["src"]));
+    writeFileSync(join(root, "src/a.ts"), "the attempt's\n");
+    writeFileSync(join(root, "src/tool.sh"), "the attempt's\n");
+    rmSync(join(root, "src/link.ts"));
+    const reader = openSync(join(root, "src/a.ts"), "r");
+    try {
+      expectOk(gitDistillSnapshots.restore(root, DIGEST, ["src"]));
+      expect(readFileSync(reader, "utf-8")).toBe("the attempt's\n");
+    } finally {
+      closeSync(reader);
+    }
+    expect([read(root, "src/a.ts"), read(root, "src/tool.sh"), executable(root, "src/tool.sh")]).toEqual(["v1\n", "#!/bin/sh\n", true]);
+    expect(readlinkSync(join(root, "src/link.ts"))).toBe("a.ts");
+    expect(readdirSync(join(root, "src")).sort()).toEqual(["a.ts", "link.ts", "tool.sh"]);
+
+    // What a crash left there is replaced, never written through.
+    symlinkSync("tool.sh", join(root, "src/.loom-staged-leaf"));
+    writeFileSync(join(root, "src/a.ts"), "again\n");
+    expectOk(gitDistillSnapshots.restore(root, DIGEST, ["src/a.ts"]));
+    expect([read(root, "src/a.ts"), read(root, "src/tool.sh")]).toEqual(["v1\n", "#!/bin/sh\n"]);
+    expect(readdirSync(join(root, "src")).sort()).toEqual(["a.ts", "link.ts", "tool.sh"]);
+  });
+
   it("is idempotent and leaves an unchanged file's mtime alone", () => {
     const root = repository({ "src/kept.ts": "kept\n", "src/edited.ts": "v1\n" });
     const scope = ["src/kept.ts", "src/edited.ts"];
@@ -291,6 +346,17 @@ describe("refusals are values", () => {
     expect(gitDistillSnapshots.capture(root, OTHER_DIGEST, ["src/a.ts"]))
       .toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "src/a.ts" } });
     expect(refExists(root, distillSnapshotRef(OTHER_DIGEST))).toBe(false);
+  });
+
+  it("refuses to restore beneath a file that took the place of a directory above the scope, and keeps that file", () => {
+    const root = repository({ "src/deep/a.ts": "a\n" });
+    expectOk(gitDistillSnapshots.capture(root, DIGEST, ["src/deep/a.ts"]));
+    rmSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src"), "not this Task's\n");
+
+    expect(gitDistillSnapshots.restore(root, DIGEST, ["src/deep/a.ts"]))
+      .toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "src/deep/a.ts" } });
+    expect(read(root, "src")).toBe("not this Task's\n");
   });
 
   it("refuses a scope path outside the repository root", () => {
