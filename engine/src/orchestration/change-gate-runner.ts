@@ -91,7 +91,7 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     const { runner, mutable, tests } = plan;
     return mutationVerdict(await ports.mutate({
-      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED,
+      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: "changed-tests-first",
       budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
     }));
   });

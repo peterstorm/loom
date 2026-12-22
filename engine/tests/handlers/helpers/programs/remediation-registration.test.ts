@@ -7,11 +7,13 @@
  * Every rejection path is pinned to its exact `invalid-remediation-registration` message.
  */
 import { describe, expect, it } from "vitest";
+import { GATE_EVIDENCE } from "../../../fixtures/remediation-gate";
 import fc from "fast-check";
 import {
   createRegisteredRemediationProgramV2,
   parseRegisteredRemediationProgram,
   parseRemediationStartInputV2,
+  parseRemediationStartRequest,
   type CreateRemediationRegistrationInput,
   type RegisteredRemediationProgramV2,
   type RemediationRegistrationError,
@@ -48,6 +50,7 @@ const INPUT_FIELDS = "sourceRunsRoot, sourceRun, supportPaths, defectFamily";
 const V1_INPUT_FIELDS = "sourceRunsRoot, sourceRun, supportPaths";
 const V1_FIELDS = "schemaVersion, kind, input";
 const V2_FIELDS = "schemaVersion, kind, input, source, verification, candidateBaseline, registrationDigest";
+const GATED_V2_FIELDS = V2_FIELDS.replace("registrationDigest", "changeGate, registrationDigest");
 
 const hex = (character: string): string => character.repeat(64);
 
@@ -171,6 +174,7 @@ function registrationRequest(
     verification: plan,
     manifest,
     candidateBaseline: candidate(),
+    changeGate: GATE_EVIDENCE,
     ...overrides,
   };
 }
@@ -348,6 +352,35 @@ describe("parseRemediationStartInputV2", () => {
 });
 
 // ---------------------------------------------------------------------------
+// parseRemediationStartRequest
+// ---------------------------------------------------------------------------
+
+describe("parseRemediationStartRequest", () => {
+  const exceptions = [{ step: "mutation", reason: "The surviving mutant is equivalent." }];
+
+  it("excepts nothing when the field is left out, and keeps the exceptions apart from the registered input", () => {
+    const input = value(parseRemediationStartInputV2(rawStart()));
+    expect(value(parseRemediationStartRequest(rawStart()))).toEqual({ input, changeGateExceptions: [] });
+    expect(value(parseRemediationStartRequest(rawStart({ changeGateExceptions: exceptions })))).toEqual({ input, changeGateExceptions: exceptions });
+  });
+
+  it.each([
+    ["no list", "mutation"],
+    ["an unknown step", [{ step: "review", reason: "x" }]],
+    ["a blank reason", [{ step: "mutation", reason: "  " }]],
+    ["a surplus field", [{ step: "mutation", reason: "x", until: "later" }]],
+    ["one step twice", [...exceptions, ...exceptions]],
+  ])("refuses exceptions with %s", (_label, changeGateExceptions) => {
+    expect(refusal(parseRemediationStartRequest(rawStart({ changeGateExceptions }))).message).toContain("changeGateExceptions");
+  });
+
+  it("still refuses a missing or surplus field beside the exceptions", () => {
+    expect(refusal(parseRemediationStartRequest({ ...withoutKey(rawStart(), "defectFamily"), changeGateExceptions: exceptions })).message).toContain("must contain exactly");
+    expect(refusal(parseRemediationStartRequest(rawStart({ changeGateExceptions: exceptions, extra: 1 }))).message).toContain("must contain exactly");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // createRegisteredRemediationProgramV2
 // ---------------------------------------------------------------------------
 
@@ -367,6 +400,7 @@ function expectedDigest(request: CreateRemediationRegistrationInput): string {
       ? { kind: "not-required", reason: "no-surviving-critical-findings" }
       : { kind: verification.kind, manifestDigest: verification.manifestDigest },
     candidateBaselineDigest: request.candidateBaseline.digest,
+    ...(request.changeGate === undefined ? {} : { changeGate: request.changeGate }),
   }));
 }
 
@@ -386,6 +420,7 @@ describe("createRegisteredRemediationProgramV2", () => {
       },
       verification: { kind: "not-required", reason: "no-surviving-critical-findings" },
       candidateBaseline: request.candidateBaseline,
+      changeGate: GATE_EVIDENCE,
       registrationDigest: expectedDigest(request),
     });
     expect(registration.source.inventory).toBe(notRequired().plan.source);
@@ -437,6 +472,19 @@ describe("createRegisteredRemediationProgramV2", () => {
       const sameInput = JSON.stringify(left) === JSON.stringify(right);
       expect(registered(notRequiredRequest(right)).registrationDigest === leftDigest).toBe(sameInput);
     }), { numRuns: 50 });
+  });
+
+  it("binds the digest to the gate evidence, and rereads a run registered before the gate was required", () => {
+    const gated = registered(notRequiredRequest());
+    const ungated = registered(notRequiredRequest(DEFAULT_START, { changeGate: undefined }));
+    expect(gated.registrationDigest).not.toBe(ungated.registrationDigest);
+    expect(value(parseRegisteredRemediationProgram(stored(gated)))).toMatchObject({ changeGate: GATE_EVIDENCE });
+    expect(value(parseRegisteredRemediationProgram(stored(ungated)))).not.toHaveProperty("changeGate");
+  });
+
+  it("refuses a stored registration whose gate evidence is malformed", () => {
+    const raw = { ...stored(registered(notRequiredRequest())), changeGate: { kind: "receipt" } };
+    expect(refusal(parseRegisteredRemediationProgram(raw)).message).toContain("remediation registration v2 changeGate");
   });
 
   it("refuses selected checks without their frozen manifest", () => {
@@ -602,8 +650,8 @@ describe("parseRegisteredRemediationProgram", () => {
 
   describe("tampered v2 registrations", () => {
     it.each([
-      ["a surplus top-level key", () => ({ ...storedSelected(), installed: true }), `remediation registration v2 must contain exactly ${V2_FIELDS}`],
-      ["a missing registrationDigest", () => withoutKey(storedSelected(), "registrationDigest"), `remediation registration v2 must contain exactly ${V2_FIELDS}`],
+      ["a surplus top-level key", () => ({ ...storedSelected(), installed: true }), `remediation registration v2 must contain exactly ${GATED_V2_FIELDS}`],
+      ["a missing registrationDigest", () => withoutKey(storedSelected(), "registrationDigest"), `remediation registration v2 must contain exactly ${GATED_V2_FIELDS}`],
       ["a wrong kind", () => ({ ...storedSelected(), kind: "standalone-review" }), "remediation registration v2 kind is invalid"],
       ["a non-object input", () => ({ ...storedSelected(), input: null }), "remediation input must be a plain own-data object"],
       ["an empty sourceRunsRoot", () => tamper(storedSelected(), ["input", "sourceRunsRoot"], ""), "remediation input sourceRunsRoot and sourceRun must be non-empty strings"],

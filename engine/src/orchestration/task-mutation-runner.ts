@@ -27,7 +27,7 @@
 
 import { match } from "ts-pattern";
 import { graphAcceptanceExpectation, type AcceptanceExpectation } from "../core/acceptance-contract";
-import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
+import { failure, nonEmpty, success, type DomainResult } from "../core/orchestration-contract/identity";
 import { applyMutant, mutationPlanRefusalText, MUTANT_CAP_PER_TASK, taskMutants, type TaskMutants } from "../core/owner-verification/mutation-plan";
 import type { MatrixTestRun } from "../core/owner-verification/types";
 import { parseReviewPath } from "../core/review-packet";
@@ -105,6 +105,30 @@ export async function runFileMutants(
   return success(runs);
 }
 
+/**
+ * `runFileMutants`, asking the change's own tests first when `changedTests`
+ * is given. A mutant they kill needs no wider run, so a module most tests
+ * import is decided in the time its own tests take. Whatever they do not
+ * settle, a mutant they let live or a run that gave no answer, goes to the
+ * whole affected run, whose word is final.
+ */
+export async function runFileMutantsNarrowFirst(
+  { changedTests, affected }: Readonly<{ changedTests: RunTaskFile | null; affected: RunTaskFile }>,
+  file: FileMutants,
+  text: string,
+  expectation: AcceptanceExpectation,
+  budget: TaskMutationBudget,
+): Promise<DomainResult<readonly TaskMutantRun[], string>> {
+  if (changedTests === null) return runFileMutants(affected, file, text, expectation, budget);
+  const narrow = await runFileMutants(changedTests, file, text, expectation, budget);
+  const killed = new Map((narrow.ok ? narrow.value : []).filter(({ outcome }) => outcome === "killed").map((run) => [run.mutant, run]));
+  const open = nonEmpty(file.mutants.filter((mutant) => !killed.has(mutant)));
+  const wide = open === null ? success([]) : await runFileMutants(affected, { path: file.path, mutants: open }, text, expectation, budget);
+  if (!wide.ok) return wide;
+  const judged = new Map([...killed, ...wide.value.map((run) => [run.mutant, run] as const)]);
+  return success(file.mutants.flatMap((mutant) => judged.get(mutant) ?? []));
+}
+
 /** The changed lines to mutate, and what runs their tests. No Task is named: `subject` is only how a fault names the change. */
 export type ChangedLineMutation = Readonly<{
   /** The real workspace. It is only ever read. */
@@ -116,6 +140,8 @@ export type ChangedLineMutation = Readonly<{
   mutable: readonly string[];
   tests: readonly string[];
   expectation: AcceptanceExpectation;
+  /** `changed-tests-first` spends a second run on each mutant the change's own tests let live, to spare the wide run for the rest. */
+  order: "affected-only" | "changed-tests-first";
   /** How long all the runs together may take. */
   budgetMs: number;
   now: () => number;
@@ -165,12 +191,18 @@ async function runFile(
   const targets = mutationRunFiles(file.path, tests);
   const command = matrixTestCommand(runner, targets);
   if (!command.ok) return failure(`the affectedRunner cannot run over ${targets.join(", ")}: ${command.error}`);
+  const changed = input.order === "changed-tests-first" ? nonEmpty(tests) : null;
+  const narrow = changed === null ? null : matrixTestCommand(runner, changed);
+  if (narrow !== null && !narrow.ok) return failure(`the affectedRunner cannot run over ${tests.join(", ")}: ${narrow.error}`);
   const ownerPath = parseReviewPath(file.path, "implementation file");
   if (!ownerPath.ok) return failure(ownerPath.errors.join("; "));
   const budget: TaskMutationBudget = { deadlineMs, now: input.now, runTimeoutMs: command.value.timeoutMs };
   const ran = await withMutationWorkspace(
     { repositoryRoot: input.root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd },
-    (workspace) => runFileMutants((variant) => runOnce(workspace, command.value, variant), file, text, expectation, budget),
+    (workspace) => {
+      const over = ({ value }: typeof command): RunTaskFile => (variant) => runOnce(workspace, value, variant);
+      return runFileMutantsNarrowFirst({ changedTests: narrow === null ? null : over(narrow), affected: over(command) }, file, text, expectation, budget);
+    },
   );
   return ran.ok ? ran.value : failure(`${ran.error.kind}: ${ran.error.detail}`);
 }
@@ -204,7 +236,7 @@ export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutat
   const { taskId, startSha, runner, mutable, tests, wave } = duty;
   if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
   return faultAsUnavailable(() => decide({
-    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave),
+    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: "affected-only",
     budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now,
   }));
 }

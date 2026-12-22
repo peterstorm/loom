@@ -1,4 +1,5 @@
 import { captureReviewedTranscript } from "../../../fixtures/read-coverage";
+import { ALLOWED_GATE } from "../../../fixtures/remediation-gate";
 import { spawnSync } from "node:child_process";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { captureNativeReview } from "../../../fixtures/native-review-capture";
@@ -357,7 +358,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
     const sourceRun = await completeCleanStandaloneReview(fixture.repository, fixture.runsRoot);
     writeFileSync(join(fixture.repository, "src", "repair.mjs"), "export const repaired = () => true;\n");
     const remediationRun = "run.not-required";
-    const prepared = await prepareRemediationFacadeStart({
+    const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
       input: {
         sourceRunsRoot: fixture.runsRoot,
         sourceRun,
@@ -409,7 +410,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
 
     for (const [label, declaration] of declarations) {
       const run = `run.preflight-${label}`;
-      const prepared = await prepareRemediationFacadeStart({
+      const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
         input: {
           sourceRunsRoot: fixture.runsRoot,
           sourceRun: source.sourceRun,
@@ -453,7 +454,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
         writeFileSync(entry.path, JSON.stringify(corrupted, null, 2));
       }
       try {
-        const prepared = await prepareRemediationFacadeStart({ input: { sourceRunsRoot: fixture.runsRoot, sourceRun: source.sourceRun,
+        const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE, input: { sourceRunsRoot: fixture.runsRoot, sourceRun: source.sourceRun,
           supportPaths: ["tests/repair.test.mjs"], defectFamily: defectFamily(source.findingId) },
           repositoryStartPath: fixture.repository, remediationRunsRoot: fixture.runsRoot, remediationRun: `run.tamper-${entry.label}` });
         expect(prepared.ok, entry.label).toBe(false);
@@ -474,7 +475,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
     const indexBefore = readFileSync(join(fixture.repository, ".git", "index"));
 
     unlinkSync(manifestPath);
-    const missing = await prepareRemediationFacadeStart({
+    const missing = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
       input: {
         sourceRunsRoot: fixture.runsRoot,
         sourceRun: source.sourceRun,
@@ -494,7 +495,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
     };
     raw.checks[0]!.report = { kind: "not-required" };
     writeFileSync(manifestPath, JSON.stringify(raw));
-    const reportNotRequired = await prepareRemediationFacadeStart({
+    const reportNotRequired = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
       input: {
         sourceRunsRoot: fixture.runsRoot,
         sourceRun: source.sourceRun,
@@ -519,7 +520,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
 
     for (const kind of ["checkpoint-only", "foreign-event"] as const) {
       const run = `run.${kind}`;
-      const prepared = await prepareRemediationFacadeStart({
+      const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
         input: {
           sourceRunsRoot: fixture.runsRoot,
           sourceRun: source.sourceRun,
@@ -575,7 +576,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
       applyRepair(fixture.repository);
       const indexBefore = readFileSync(join(fixture.repository, ".git", "index"));
       const run = `run.drift-${kind}`;
-      const prepared = await prepareRemediationFacadeStart({
+      const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
         input: {
           sourceRunsRoot: fixture.runsRoot,
           sourceRun: source.sourceRun,
@@ -670,7 +671,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
         writeFileSync(join(fixture.repository, REPORT_PATH), '<testsuite tests="1" failures="0"/>');
       }
       const run = `run.failed-${mode}`;
-      const prepared = await prepareRemediationFacadeStart({
+      const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
         input: {
           sourceRunsRoot: fixture.runsRoot,
           sourceRun: source.sourceRun,
@@ -715,7 +716,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
     const source = await completeCriticalStandaloneReview(fixture.repository, fixture.runsRoot);
     applyRepair(fixture.repository);
     writeFileSync(join(fixture.repository, "check-mode.txt"), "nonzero-green\n");
-    const prepared = await prepareRemediationFacadeStart({
+    const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
       input: {
         sourceRunsRoot: fixture.runsRoot, sourceRun: source.sourceRun,
         supportPaths: ["tests/repair.test.mjs", "check-mode.txt"], defectFamily: defectFamily(source.findingId),
@@ -767,7 +768,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
     });
     for (const mode of ["oversize", "aggregate", "count", "append-size", "append-reconciliation"] as const) {
       const run = `run.journal-${mode}`;
-      const prepared = await prepareRemediationFacadeStart({
+      const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
         input: {
           sourceRunsRoot: fixture.runsRoot, sourceRun: source.sourceRun,
           supportPaths: ["tests/repair.test.mjs"], defectFamily: defectFamily(source.findingId),
@@ -842,7 +843,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
     writeFileSync(join(fixture.repository, "check-mode.txt"), "nonzero-green\n");
     writeFileSync(join(fixture.repository, REPORT_PATH), "old sentinel");
     const indexBefore = readFileSync(join(fixture.repository, ".git", "index"));
-    const prepared = await prepareRemediationFacadeStart({
+    const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
       input: {
         sourceRunsRoot: fixture.runsRoot, sourceRun: source.sourceRun,
         supportPaths: ["tests/repair.test.mjs", "check-mode.txt"], defectFamily: defectFamily(source.findingId),
@@ -877,7 +878,7 @@ describe.sequential("Defect-Family Accounting production facade", () => {
     applyRepair(fixture.repository);
 
     const remediationRun = "run.remediation-p3";
-    const prepared = await prepareRemediationFacadeStart({
+    const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
       input: {
         sourceRunsRoot: fixture.runsRoot,
         sourceRun: source.sourceRun,

@@ -16,6 +16,12 @@ import {
   type OrchestrationRunId,
 } from "../../../core/orchestration-contract";
 import { sha256Hex } from "../../../core/digest";
+import {
+  parseGateExceptions,
+  parseRemediationGateEvidence,
+  type GateException,
+  type RemediationGateEvidence,
+} from "../../../core/remediation-gate";
 import type { FrozenVerificationManifest } from "../../../core/verification-manifest";
 
 export type RemediationStartInputV1 = Readonly<{
@@ -24,12 +30,10 @@ export type RemediationStartInputV1 = Readonly<{
   supportPaths: readonly string[];
 }>;
 
-export type RemediationStartInputV2 = Readonly<{
-  sourceRunsRoot: string;
-  sourceRun: string;
-  supportPaths: readonly string[];
-  defectFamily: unknown;
-}>;
+export type RemediationStartInputV2 = RemediationStartInputV1 & Readonly<{ defectFamily: unknown }>;
+
+/** What an operator hands `start remediation`: the registered input, and the Change Gate steps they except (none when left out). */
+export type RemediationStartRequest = Readonly<{ input: RemediationStartInputV2; changeGateExceptions: readonly GateException[] }>;
 
 export type RegisteredRemediationProgramV1 = Readonly<{
   schemaVersion: 1;
@@ -54,6 +58,8 @@ export type RegisteredRemediationProgramV2 = Readonly<{
         checks: NonEmpty<AuthorizedRemediationCheck>;
       }>;
   candidateBaseline: CandidateRepositoryWitness;
+  /** The Change Gate answer the run started on (ADR-0163). A run registered before the gate was required has none. */
+  changeGate?: RemediationGateEvidence;
   registrationDigest: ArtifactDigest;
 }>;
 
@@ -128,8 +134,10 @@ function inputV1(raw: unknown): DomainResult<RemediationStartInputV1, Remediatio
   }));
 }
 
+const START_INPUT_FIELDS = ["sourceRunsRoot", "sourceRun", "supportPaths", "defectFamily"] as const;
+
 export function parseRemediationStartInputV2(raw: unknown): DomainResult<RemediationStartInputV2, RemediationRegistrationError> {
-  const record = exactDataRecord(raw, ["sourceRunsRoot", "sourceRun", "supportPaths", "defectFamily"], "remediation input");
+  const record = exactDataRecord(raw, START_INPUT_FIELDS, "remediation input");
   if (!record.ok) return record;
   const support = stringArray(record.value.supportPaths, "remediation input.supportPaths");
   if (typeof record.value.sourceRunsRoot !== "string" || record.value.sourceRunsRoot.length === 0 ||
@@ -146,11 +154,38 @@ export function parseRemediationStartInputV2(raw: unknown): DomainResult<Remedia
   }));
 }
 
+const GATE_EXCEPTIONS = "changeGateExceptions";
+
+/** The start document: the registered input's exact fields, and optionally `changeGateExceptions`. */
+export function parseRemediationStartRequest(raw: unknown): DomainResult<RemediationStartRequest, RemediationRegistrationError> {
+  const descriptor = typeof raw === "object" && raw !== null ? ownDescriptor(raw, GATE_EXCEPTIONS) : undefined;
+  if (descriptor === undefined) {
+    const input = parseRemediationStartInputV2(raw);
+    return input.ok ? success(Object.freeze({ input: input.value, changeGateExceptions: Object.freeze([]) })) : input;
+  }
+  const record = exactDataRecord(raw, [...START_INPUT_FIELDS, GATE_EXCEPTIONS], "remediation input");
+  if (!record.ok) return record;
+  const { [GATE_EXCEPTIONS]: declared, ...rest } = record.value;
+  const input = parseRemediationStartInputV2(rest);
+  if (!input.ok) return input;
+  const exceptions = parseGateExceptions(declared);
+  return exceptions.ok
+    ? success(Object.freeze({ input: input.value, changeGateExceptions: exceptions.value }))
+    : failure(`remediation input ${exceptions.error}`);
+}
+
+/** `raw`'s own descriptor for `field`; undefined when absent, or when a hostile proxy refuses (the record read then names it). */
+function ownDescriptor(raw: object, field: string): PropertyDescriptor | undefined {
+  try {
+    return Object.getOwnPropertyDescriptor(raw, field);
+  } catch {
+    return undefined;
+  }
+}
+
 function registrationIdentity(
-  input: RegisteredRemediationProgramV2["input"],
+  { input, verification, candidateBaseline, changeGate }: CreateRemediationRegistrationInput,
   source: RegisteredRemediationProgramV2["source"],
-  verification: DefectFamilyVerificationPlan,
-  candidate: CandidateRepositoryWitness,
 ): unknown {
   return {
     schemaVersion: 2,
@@ -160,7 +195,8 @@ function registrationIdentity(
     verification: verification.kind === "not-required"
       ? { kind: "not-required", reason: "no-surviving-critical-findings" }
       : { kind: verification.kind, manifestDigest: verification.kind === "selected-operator-checks" ? verification.manifestDigest : null },
-    candidateBaselineDigest: candidate.digest,
+    candidateBaselineDigest: candidateBaseline.digest,
+    ...(changeGate === undefined ? {} : { changeGate }),
   };
 }
 
@@ -170,6 +206,8 @@ export type CreateRemediationRegistrationInput = Readonly<{
   verification: Exclude<DefectFamilyVerificationPlan, { kind: "blocked-declaration" }>;
   manifest: FrozenVerificationManifest | null;
   candidateBaseline: CandidateRepositoryWitness;
+  /** Undefined only when rebuilding a run registered before the gate was required. */
+  changeGate: RemediationGateEvidence | undefined;
 }>;
 
 export function createRegisteredRemediationProgramV2(
@@ -183,12 +221,7 @@ export function createRegisteredRemediationProgramV2(
     resultDigest: input.verification.source.sourceResultDigest,
     inventory: input.verification.source,
   });
-  const digest = parseArtifactDigest(sha256Hex(JSON.stringify(registrationIdentity(
-    input.input,
-    source,
-    input.verification,
-    input.candidateBaseline,
-  ))));
+  const digest = parseArtifactDigest(sha256Hex(JSON.stringify(registrationIdentity(input, source))));
   if (!digest.ok) return failure(digest.error.message);
   let registeredVerification: RegisteredRemediationProgramV2["verification"];
   if (input.verification.kind === "not-required") {
@@ -222,6 +255,7 @@ export function createRegisteredRemediationProgramV2(
     source,
     verification: registeredVerification,
     candidateBaseline: input.candidateBaseline,
+    ...(input.changeGate === undefined ? {} : { changeGate: input.changeGate }),
     registrationDigest: digest.value,
   }));
 }
@@ -240,9 +274,15 @@ export function parseRegisteredRemediationProgram(raw: unknown): DomainResult<Re
       ? success(Object.freeze({ schemaVersion: 1, kind: "remediation", input: parsed.value }))
       : parsed;
   }
-  if (version !== 2) return failure("remediation registration schemaVersion must equal 1 or 2");
+  return version === 2
+    ? parseRegisteredV2(raw)
+    : failure("remediation registration schemaVersion must equal 1 or 2");
+}
+
+function parseRegisteredV2(raw: unknown): DomainResult<RegisteredRemediationProgramV2, RemediationRegistrationError> {
+  const gated = typeof raw === "object" && raw !== null && ownDescriptor(raw, "changeGate") !== undefined;
   const record = exactDataRecord(raw, [
-    "schemaVersion", "kind", "input", "source", "verification", "candidateBaseline", "registrationDigest",
+    "schemaVersion", "kind", "input", "source", "verification", "candidateBaseline", ...(gated ? ["changeGate"] : []), "registrationDigest",
   ], "remediation registration v2");
   if (!record.ok || record.value.kind !== "remediation") return failure(record.ok ? "remediation registration v2 kind is invalid" : record.error.message);
   const parsedInput = parseRemediationStartInputV2(record.value.input);
@@ -269,6 +309,8 @@ export function parseRegisteredRemediationProgram(raw: unknown): DomainResult<Re
   if (verification.value.kind !== "not-required" && verification.value.kind !== "selected-operator-checks") {
     return failure("remediation registration v2 verification kind is invalid");
   }
+  const changeGate = gated ? parseRemediationGateEvidence(record.value.changeGate) : null;
+  if (changeGate !== null && !changeGate.ok) return failure(`remediation registration v2 ${changeGate.error}`);
   return success(Object.freeze({
     schemaVersion: 2,
     kind: "remediation",
@@ -276,6 +318,7 @@ export function parseRegisteredRemediationProgram(raw: unknown): DomainResult<Re
     source: Object.freeze({ runId: runId.value, resultDigest: resultDigest.value, inventory: source.value.inventory as SourceFindingInventory }),
     verification: verification.value as RegisteredRemediationProgramV2["verification"],
     candidateBaseline: record.value.candidateBaseline as CandidateRepositoryWitness,
+    ...(changeGate === null ? {} : { changeGate: changeGate.value }),
     registrationDigest: registrationDigest.value,
   }));
 }

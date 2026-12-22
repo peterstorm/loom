@@ -14,7 +14,6 @@
 import { join, relative } from "node:path";
 import { changeGateReceiptDir, DEFAULT_RULES_DIR, projectRulesDir, typeDiagnosticsCacheDir } from "../../config";
 import {
-  changeDigest,
   changeGateReceipt,
   changeScopeOf,
   lintVerdict,
@@ -30,7 +29,7 @@ import {
   type StepVerdict,
 } from "../../core/change-gate";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
-import type { ObservedTaskFile, TaskRecordDigest } from "../../core/task-record";
+import type { ObservedTaskFile } from "../../core/task-record";
 import type { TypeCheckOutcome } from "../../core/type-diagnostics";
 import {
   freezeVerificationManifest,
@@ -38,13 +37,12 @@ import {
   type FrozenVerificationManifest,
 } from "../../core/verification-manifest";
 import { formatBlockMessage } from "../../linter/index";
+import { observeChange, writeReceipt } from "../../orchestration/change-gate-evidence";
 import { runChangeGateSteps, runTestsIsolated, type ChangeGatePorts } from "../../orchestration/change-gate-runner";
 import { runChangedLineMutation } from "../../orchestration/task-mutation-runner";
-import { observeDeclaredFiles, writeTaskRecordFile } from "../../orchestration/task-record-file";
 import type { HookHandler, HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { readFileOrAbsence } from "../../utils/file-absence";
-import { changedPaths, changedPathsSince } from "../../utils/git";
 import { runGit } from "../../utils/git-execution-policy";
 import { worktreeVisibleLeaves } from "../../utils/git-leaves";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
@@ -89,15 +87,6 @@ function resolveBase(root: CanonicalRepositoryRoot, refs: readonly string[]): Do
     }
   }
   return failure(`HEAD has no merge base with ${refused.join(", ")}; name one with --base <ref>`);
-}
-
-type ObservedChange = Readonly<{ files: readonly ObservedTaskFile[]; digest: TaskRecordDigest }>;
-
-/** Every path whose working-tree bytes differ from the base, untracked files included. */
-function observeChange(root: CanonicalRepositoryRoot, base: string): DomainResult<ObservedChange, string> {
-  const paths = new Set([...changedPathsSince(root, base), ...changedPaths(root, "untracked")]);
-  const observed = observeDeclaredFiles(root, [...paths].sort());
-  return observed.ok ? success({ files: observed.value, digest: changeDigest(base, observed.value) }) : observed;
 }
 
 /** The project's own manifest, or null when it has none. */
@@ -154,12 +143,6 @@ const PRODUCTION_PORTS: ChangeCheckPorts = Object.freeze({
 // ---------------------------------------------------------------------------
 // The helper
 // ---------------------------------------------------------------------------
-
-/** One file per run, never overwritten: two answers about the same bytes are themselves worth knowing. */
-function writeReceipt(receipt: ChangeGateReceipt, directory: string): DomainResult<string, string> {
-  const name = `${receipt.digest}.${receipt.startedAt.replace(/[^0-9]/g, "")}.json`;
-  return writeTaskRecordFile(join(directory, name), `${JSON.stringify(receipt, null, 2)}\n`, directory);
-}
 
 const standingOf = (file: ObservedTaskFile): ChangedPath["standing"] => "bytes" in file && file.bytes !== null ? "file" : "gone";
 

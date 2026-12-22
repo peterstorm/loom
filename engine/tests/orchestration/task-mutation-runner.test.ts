@@ -37,7 +37,7 @@ import {
   taskMutationRecordPath,
   writeTaskMutationRecord,
 } from "../../src/orchestration/task-mutation-record";
-import { runFileMutants, runTaskMutationCheck, type TaskMutationBudget } from "../../src/orchestration/task-mutation-runner";
+import { runFileMutants, runFileMutantsNarrowFirst, runTaskMutationCheck, type TaskMutationBudget } from "../../src/orchestration/task-mutation-runner";
 import { taskIdFileSegment } from "../../src/orchestration/task-record-file";
 import type { HookResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -117,6 +117,42 @@ function scripted(answer: (variant: OwnerVariant, launch: number) => MatrixTestR
 }
 
 const AMPLE = (port: ReturnType<typeof scripted>): TaskMutationBudget => port.budget(TASK_RECORD_CHECK_DEADLINE_MS, 1_000);
+
+describe("runFileMutantsNarrowFirst", () => {
+  const [first, ...others] = FILE.mutants;
+  const killsFirstOnly = (variant: OwnerVariant): MatrixTestRun =>
+    variant.kind === "mutant" && variant.text === applyMutant(SOURCE, first) ? KILLED : GREEN;
+
+  it("asks the wider tests only about the mutants the change's own tests let live", async () => {
+    const narrow = scripted(killsFirstOnly);
+    const wide = scripted((variant) => variant.kind === "baseline" ? GREEN : KILLED);
+    const ran = await runFileMutantsNarrowFirst({ changedTests: narrow.run, affected: wide.run }, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow));
+    expect(ran).toEqual({ ok: true, value: FILE.mutants.map((mutant) => ({ mutant, outcome: "killed" })) });
+    expect(wide.variants).toEqual([{ kind: "baseline" }, ...others.map((mutant) => ({ kind: "mutant", text: applyMutant(SOURCE, mutant) }))]);
+  });
+
+  it("never launches the wider run once every mutant is killed", async () => {
+    const narrow = scripted((variant) => variant.kind === "baseline" ? GREEN : KILLED);
+    const wide = scripted(() => TIMED_OUT);
+    const ran = await runFileMutantsNarrowFirst({ changedTests: narrow.run, affected: wide.run }, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow));
+    expect(ran.ok && ran.value.every(({ outcome }) => outcome === "killed")).toBe(true);
+    expect(wide.variants).toEqual([]);
+  });
+
+  it.each<[string, MatrixTestRun]>([["fail unmutated", KILLED], ["give no report", NO_REPORT], ["run nothing", reported([])]])(
+    "leaves every mutant to the wider run when the change's own tests %s", async (_label, answer) => {
+      const narrow = scripted(() => answer);
+      const wide = scripted(() => GREEN);
+      const ran = await runFileMutantsNarrowFirst({ changedTests: narrow.run, affected: wide.run }, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow));
+      expect(ran).toEqual(await runFileMutants(scripted(() => GREEN).run, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow)));
+    });
+
+  it("decides nothing when a surviving mutant's wider run cannot answer", async () => {
+    const narrow = scripted(killsFirstOnly);
+    const ran = await runFileMutantsNarrowFirst({ changedTests: narrow.run, affected: async () => TIMED_OUT }, FILE, SOURCE, NO_CONTRACTS, AMPLE(narrow));
+    expect(ran).toMatchObject({ ok: false, error: expect.stringContaining("exceeded its time limit") });
+  });
+});
 
 describe("runFileMutants", () => {
   it("runs the unmutated file first, then each mutant's text in plan order", async () => {

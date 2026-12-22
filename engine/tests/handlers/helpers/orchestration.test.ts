@@ -1,3 +1,4 @@
+import { recordGateAnswer } from "../../fixtures/remediation-gate";
 import { captureReviewedTranscript } from "../../fixtures/read-coverage";
 import { spawnSync } from "node:child_process";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
@@ -3955,9 +3956,17 @@ describe("orchestration CLI", () => {
 
   it("installs only a standalone-authorized dirty set through the remediation façade", async () => {
     const { repository, runsRoot, sourceRun, remediationRun, git } = await cleanStandaloneReviewFixture("loom-remediation-facade-runs-");
-    const remediated = (await runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
+    const start = () => runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
       sourceRunsRoot: runsRoot, sourceRun, supportPaths: [], defectFamily: { kind: "not-required" },
-    }), repository));
+    }), repository);
+    // Without the Change Gate's receipt for these bytes nothing starts (ADR-0163).
+    const ungated = await start();
+    expect(ungated.status).not.toBe(0);
+    expect(ungated.stderr).toContain("helper change-check --base HEAD");
+    expect(readdirSync(remediationRun)).toEqual([]);
+
+    expect(await recordGateAnswer(repository)).toEqual({ kind: "passthrough" });
+    const remediated = await start();
     expect(remediated.status, remediated.stderr).toBe(0);
     expect(JSON.parse(remediated.stdout).kind, JSON.stringify(JSON.parse(remediated.stdout))).toBe("done");
     expect(git(["diff", "--cached", "--name-only"]).stdout.trim()).toBe("a.txt");
@@ -3979,7 +3988,8 @@ describe("orchestration CLI", () => {
 
     // A regression pin the remediation itself added: dirty, real, and outside
     // the frozen review scope — so `supportPaths` is its only authorization.
-    writeFileSync(join(repository, "pin.test.ts"), "regression pin\n");
+    writeFileSync(join(repository, "pin.test.ts"), "export const pinned = true;\n");
+    expect(await recordGateAnswer(repository)).toEqual({ kind: "passthrough" });
     const blocked = (await runCli(["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
       sourceRunsRoot: runsRoot, sourceRun, supportPaths: [], defectFamily: { kind: "not-required" },
     }), repository));

@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "7.0.0"
+version: "8.0.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -247,12 +247,31 @@ real fix. These runs are yours, not remediation evidence: the registered
 remediation freshly runs each selected check itself. Stop without staging or
 committing if validation cannot pass.
 
+Then run the Change Gate over the fix, from the repository, after the last edit
+(the plan included). Add `--fix` when a critical is `repaired`: a changed test
+must then fail without the repair.
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper change-check --base HEAD
+```
+
+It can outlast one Bash call, so run it in the background. Exit 0 passed, 2
+failed, 1 could not decide. Phase 4 refuses to start without its receipt for
+exactly these bytes, so any later edit needs another run. Fix what it names: a
+surviving mutant wants a test that kills it. Only when a step cannot be settled,
+except it in Phase 4
+([the Change Gate receipt](../../docs/standalone-review.md#remediation-and-git-safety)).
+
 ## Phase 4 — Registered remediation
 
 Name a fresh remediation run id. The source review run remains immutable
 authority, and `sourceRun` names it the same way `--run` does — bare run id or a
 full path resolved against `sourceRunsRoot`. The start input contains exactly
-`sourceRunsRoot`, `sourceRun`, `supportPaths`, and `defectFamily`.
+`sourceRunsRoot`, `sourceRun`, `supportPaths`, and `defectFamily`, and
+optionally `changeGateExceptions`: `[{"step":"mutation","reason":"…"}]`. An
+exception covers a Change Gate step that was undecided, or any answer of
+`mutation` or `fix-proof`, never a failed lint, typecheck or affected test. Give
+the concrete reason, and list every exception in the plan and the report.
 
 For a source with zero surviving criticals:
 
@@ -418,7 +437,8 @@ failure leaves the valid local commit intact; report it with its SHA.
 Relay the inspection's counts; never count inherited history as newly emitted.
 Report every original critical Finding ID with its disposition, the Declared
 Repair Groups, any blockers, every advisory disposition and reason with its
-publication reference, every refuted Finding with the panel's reasoning, the
+publication reference, the Change Gate's answer per step with every declared
+exception, every refuted Finding with the panel's reasoning, the
 review, policy and remediation Run Directories, the plan, changed files,
 validation evidence, the Defect-Family Assessment, the installation receipt,
 the commit SHA, branch and push status. In a later Fix Round, include the
