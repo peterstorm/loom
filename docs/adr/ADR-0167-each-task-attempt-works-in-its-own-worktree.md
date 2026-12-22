@@ -43,7 +43,7 @@ ran in parallel, each in its own. The same command wrapping refused a write to t
 settles as implemented.**
 
 - **Two roots.** Every attempt records an Attempt Workspace: the repository that holds the graph, and the root that holds
-  the attempt's code. They are separate types, so one cannot be passed for the other. Hooks, helpers, stop checks and
+  the attempt's code. The code root has a type of its own, so the graph's root cannot be passed for it. Hooks, helpers, stop checks and
   settlement take the code root from that record, never from the State File's path.
 - **Preparation.** The harness creates the worktree: Claude Code through the rewritten Agent call, Pi through Loom before
   the spawn. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
@@ -65,7 +65,7 @@ settles as implemented.**
   path reads as "nothing to do". A conflict is an environment fault naming the paths.
 - **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
   fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. Harness extensions can
-  write folders of their own into a worktree (one wrote `.memory/` in the Pi probe); a project ignores those, as it must
+  write folders of their own into a worktree (one wrote a memory folder in the Pi probe); a project ignores those, as it must
   today.
 - **Dependents.** A dependent's worktree is prepared after its blocker's files are installed, so it sees them.
 - **Retries.** A retry gets a new worktree holding the failed attempt's declared files, as it would find them today. The

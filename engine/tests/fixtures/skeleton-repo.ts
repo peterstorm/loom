@@ -35,6 +35,7 @@
  * the test-side oracle every written skeleton is compared against.
  */
 
+import { attemptRootAt } from "./attempt-code-root";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1096,7 +1097,7 @@ export async function settleAttempt(
       test: { result: { verdict: "trusted-pass" }, evidence: "skeleton fixture pass" },
       proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
       ledger: { kind: "read", events: [] },
-    }, productionExactSettlementPorts(repo.root, repo.statePath));
+    }, productionExactSettlementPorts(attemptRootAt(repo.root), repo.statePath));
     return { state: settlement.application.state, value: settlement };
   });
 }

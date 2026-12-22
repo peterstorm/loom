@@ -1,3 +1,4 @@
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { describe, expect, it } from "vitest";
 import {
   buildTaskLocalByteObservation,
@@ -122,7 +123,7 @@ function ports(
 ): ExactImplementationSettlementPorts {
   return {
     repository: {
-      root: ROOT,
+      root: attemptRootAt(ROOT),
       authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
       observeTaskLocal: () => buildTaskLocalByteObservation({
         attemptBaseline: [],
@@ -145,7 +146,7 @@ function ports(
 function unobservablePorts(): ExactImplementationSettlementPorts {
   const observed = (): never => { throw new Error("a superseded delivery was observed"); };
   return {
-    repository: { root: ROOT, authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json", observeTaskLocal: observed },
+    repository: { root: attemptRootAt(ROOT), authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json", observeTaskLocal: observed },
     lint: () => ({ ok: true, value: { kind: "clean" } }),
     newTests: { collect: observed },
   };
@@ -171,7 +172,7 @@ describe("shared exact implementation settlement shell", () => {
     const observingPorts: ExactImplementationSettlementPorts = {
       ...ports(),
       repository: {
-        root: ROOT,
+        root: attemptRootAt(ROOT),
         authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
         observeTaskLocal: (args) => {
           observedSiblingPaths = args.siblingOwnedPaths;
@@ -325,7 +326,7 @@ describe("shared exact implementation settlement shell", () => {
     const unavailablePorts: ExactImplementationSettlementPorts = {
       ...ports(),
       repository: {
-        root: ROOT,
+        root: attemptRootAt(ROOT),
         authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
         observeTaskLocal: () => unavailableTaskLocalByteObservation(environmentFault("byte-observation-unavailable", "HEAD drift")),
       },
@@ -346,7 +347,7 @@ describe("shared exact implementation settlement shell", () => {
     const defectPorts: ExactImplementationSettlementPorts = {
       ...ports(),
       repository: {
-        root: ROOT,
+        root: attemptRootAt(ROOT),
         authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json",
         observeTaskLocal: () => { throw new Error("worktree unreadable"); },
       },

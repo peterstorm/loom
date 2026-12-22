@@ -16,6 +16,7 @@
  * epoch ledger into settlement.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -76,7 +77,7 @@ import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
 import { SUBAGENT_DIR } from "../../src/config";
 import type { ImplementationAuthorityObservation } from "../../src/implementation-attempt-sidecar";
 import { recordedTaskGraphPath } from "../fixtures/claude-implementation-attempt";
-import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { declaredDeletionRoots } from "../fixtures/declared-deletion-roots";
 import { manifestedGraphFixture } from "../fixtures/task-lifecycle";
 import {
@@ -1248,7 +1249,7 @@ describe("a deleted test file is a Declared Deletion, not a test the green must 
       parserModifiedPaths: [], parserPathLabel: "Claude fixture paths", taskCompleted: true,
       test: { result: { verdict: "trusted-pass" }, evidence: "Claude test evidence" },
       proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY, ledger: harnessLedgers(epoch).claude,
-    }, { ...ports, repository: { ...ports.repository, root: fakeResolvedBase(root) } });
+    }, { ...ports, repository: { ...ports.repository, root: attemptRootAt(root) } });
   };
 
   it("population keeps the declaration, and the scope rule counts the kept test file", () => {

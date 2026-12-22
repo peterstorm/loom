@@ -7,6 +7,7 @@
  * in-memory: a fake worktree the byte observation reads, a fake snapshot
  * store, and a fake State File.
  */
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { DECLARED_ARTIFACT_BASELINE, type ArtifactBaseline } from "../../../src/core/artifact-baseline";
@@ -171,7 +172,7 @@ function world(attempt: ImplementationAttemptAuthority, options: WorldOptions = 
     [...new Set([...START.keys(), ...files.keys()])].filter((path) => START.get(path) !== files.get(path));
   const ports: ExactImplementationSettlementPorts = {
     repository: {
-      root: ROOT,
+      root: attemptRootAt(ROOT),
       authoritativeStatePath: `${ROOT}/.claude/state/active_task_graph.json`,
       observeTaskLocal: (args) => {
         observations += 1;

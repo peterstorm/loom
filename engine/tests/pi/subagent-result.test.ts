@@ -1,3 +1,4 @@
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import {
   parseSettledFloor,
   unprojectedFloor,
@@ -1538,7 +1539,7 @@ describe("unauthorizedImplementationOutcome — pure over the executing Tasks", 
 
 describe("applyImplementationPiResult", () => {
   /** A repository probe pointed at a root, with `isRepo` under test control. */
-  const repositoryAt = (root: string, isRepo = true) => ({ root: () => resolveBaseDirectory(root), isRepo: () => isRepo });
+  const repositoryAt = (root: string, isRepo = true) => ({ root: () => attemptRootAt(resolveBaseDirectory(root)), isRepo: () => isRepo });
 
   /**
    * Run `body` against a fresh Git repository whose one committed file is an

@@ -3,6 +3,7 @@
  * implementation agent BEFORE settlement and cleanup: a blocked stop keeps
  * the same agent working, so it must settle nothing and release nothing.
  */
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -260,7 +261,7 @@ describe("a stop-check note reaches the orchestrating session (#121)", () => {
 
 function canonicalRoot(root: string): ReturnType<StopCheckShellPorts["repositoryRoot"]> {
   const parsed = parseCanonicalRepositoryRoot(root);
-  return parsed.ok ? { ok: true, root: parsed.value } : { ok: false, reason: "root" };
+  return parsed.ok ? { ok: true, root: attemptRootAt(parsed.value) } : { ok: false, reason: "root" };
 }
 
 /** Ports whose real acceptance check sees the owed testcase failing, so it decides to block. */

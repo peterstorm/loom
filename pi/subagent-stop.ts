@@ -38,6 +38,7 @@ import {
 } from "../engine/src/core/review-output";
 import { isRecord } from "../engine/src/core/plain-record";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
+import { sharedTreeCodeRoot } from "../engine/src/attempt-workspace";
 import { StateManager } from "../engine/src/state-manager";
 import type { Task, TaskGraph } from "../engine/src/types";
 import { fsSessionRegistry, parseSessionId } from "../engine/src/machine";
@@ -1000,9 +1001,9 @@ async function processPiResult(
   // The root is resolved once, here (ADR-0116), so every path settlement
   // compares with it is spelled the way the root is.
   const projectBoundary = observeTaskGraphProjectBoundary(mgr.getPath());
-  const projectRoot = resolveBaseDirectory(projectBoundary.root);
+  const codeRoot = sharedTreeCodeRoot(resolveBaseDirectory(projectBoundary.root));
   const repository: RepositoryProbe = {
-    root: () => projectRoot,
+    root: () => codeRoot,
     isRepo: () => projectBoundary.kind === "git-repository",
   };
   const parentPrompt = event.content

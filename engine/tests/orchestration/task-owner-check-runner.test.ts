@@ -22,6 +22,7 @@
  *   no repository root.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { join } from "node:path";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
@@ -172,7 +173,7 @@ describe("helper owner-check — the record a stop reads", () => {
     let runs = 0;
     const result = await createOwnerCheckHandler({
       write: (text) => { printed += text; },
-      repositoryRoot: () => ({ ok: true, root: canonicalRoot(repo.root) }),
+      repositoryRoot: () => ({ ok: true, root: attemptRootAt(canonicalRoot(repo.root)) }),
       run: (input) => { runs++; return runTaskOwnerCheck(input); },
       now: () => Date.now(),
       recordDirectory: records,

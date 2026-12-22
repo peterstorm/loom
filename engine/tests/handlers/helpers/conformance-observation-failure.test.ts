@@ -10,6 +10,7 @@
  * - `reconcile-implementation-proof` refuses with "cannot observe contract
  *   conformance" and leaves the State File byte-identical.
  */
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -78,7 +79,7 @@ async function settleBrokenT4(break_: (repo: SkeletonRepo) => void): Promise<Rea
       test: { result: { verdict: "trusted-pass" }, evidence: "conformance failure pass" },
       proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
       ledger: { kind: "read", events: [] },
-    }, productionExactSettlementPorts(repo.root, repo.statePath));
+    }, productionExactSettlementPorts(attemptRootAt(repo.root), repo.statePath));
     return settled.application.state;
   });
   if (settled === undefined) throw new Error("settlement did not run");

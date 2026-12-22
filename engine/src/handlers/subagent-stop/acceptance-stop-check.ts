@@ -13,7 +13,7 @@
  */
 
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   STOP_HOOK_BUDGET_MS,
@@ -29,7 +29,7 @@ import { runCompletionCheck, type CompletionCheckRunnerResult } from "../../orch
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { describePrefixProbeFailure, spellSuppliedOnBase } from "../../utils/repository-path";
 import { failure } from "../../core/orchestration-contract/identity";
-import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
+import { observeAttemptRepositoryRoot, type AttemptRepositoryRoot } from "../../attempt-workspace";
 import { observeJavaTestSupportReach } from "./java-test-tree";
 
 /** At most this many acceptance-check blocks per spawned agent; then that check fails open. */
@@ -42,8 +42,8 @@ export const ACCEPTANCE_STOP_CHECK_MAX_BLOCKS = 3;
  */
 const RUNNER_LOCK_STALE_MS = STOP_HOOK_BUDGET_MS + 60_000;
 
-/** The stop shell's ports: the CT-2 port over the shell's repository root and the completion runner's result. */
-export type StopCheckShellPorts = StopChecksPorts<CanonicalRepositoryRoot, CompletionCheckRunnerResult>;
+/** The stop shell's ports: the CT-2 port over the attempt's code root (ADR-0167) and the completion runner's result. */
+export type StopCheckShellPorts = StopChecksPorts<AttemptRepositoryRoot, CompletionCheckRunnerResult>;
 
 const describe = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
 
@@ -108,7 +108,7 @@ export const UNKEPT_BLOCK_COUNTERS: StopCheckBlockCounters = Object.freeze({
  * each other. Its file name predates the affected check and stays the same,
  * so an old hook and a new one never hold two different locks.
  */
-function runnerLockPath(root: CanonicalRepositoryRoot): string {
+function runnerLockPath(root: AttemptRepositoryRoot): string {
   return join(subagentDir(), `acceptance-stop-check.${sha256Hex(root).slice(0, 16)}.lock`);
 }
 
@@ -179,7 +179,7 @@ export function reapStaleRunnerLock(path: string, stale: string): "reaped" | "re
   }
 }
 
-function acquireRunnerLock(root: CanonicalRepositoryRoot): StopCheckRunnerLock {
+function acquireRunnerLock(root: AttemptRepositoryRoot): StopCheckRunnerLock {
   const path = runnerLockPath(root);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const token = JSON.stringify({ pid: process.pid, acquiredAt: Date.now() });
@@ -209,12 +209,7 @@ function acquireRunnerLock(root: CanonicalRepositoryRoot): StopCheckRunnerLock {
 }
 
 export const PRODUCTION_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
-  repositoryRoot: (stateFilePath: string) => {
-    const resolved = resolveCanonicalGitRepositoryRoot(dirname(resolve(stateFilePath)));
-    return resolved.ok
-      ? { ok: true as const, root: resolved.value }
-      : { ok: false as const, reason: "the protected TaskGraph's repository root is unavailable" };
-  },
+  repositoryRoot: observeAttemptRepositoryRoot,
   acquireRunner: acquireRunnerLock,
   runCheck: (check, root) => runCompletionCheck(check, root),
   readReport: (path: string) => Uint8Array.from(readRunBytesNoFollow(path)),
