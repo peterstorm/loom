@@ -57,9 +57,9 @@ Two persistence domains carry all authority:
 | `rules/` | architecture.md (language-neutral) + java/rust/typescript-patterns.md + property-testing.md | 947 lines |
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
-| `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
+| `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 770 src files / ~206.8k lines TS; `engine/tests/` holds 1184 TS files / ~321.5k lines (fixtures and helpers included), of which 1019 test files are executed (994 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 772 src files / ~207.1k lines TS; `engine/tests/` holds 1186 TS files / ~321.8k lines (fixtures and helpers included), of which 1021 test files are executed (996 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 48 modules / 16.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -428,8 +428,8 @@ Run Scope (§4.6).
 ### 4.5 Guarded Skill Machines and the evidence ledger
 
 A **machine** is a phase diagram for one agent type; the agent's own attributed tool
-calls are the events. Three shipped machines (code-implementer, distill,
-security-hunter). Key mechanics:
+calls are the events. Seven shipped machines (code-implementer, distill,
+frontend, java-test, security, security-hunter, ts-test). Key mechanics:
 
 - **Digest pins (ADR-0076).** The engine does not trust the `machines/` directory:
   `machine-pins.ts` compiles in the SHA-256 of every shipped definition; the loader
@@ -1268,9 +1268,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1019 executed test files / ~321.5k lines** — 994 under `engine/tests/` (1184 TS files there
-  including fixtures and helpers; core 423 test files, handlers 220, pi 64,
-  linter 47, orchestration 46, utils 39, machine 33, acceptance 20, security 20, …)
+- **1021 executed test files / ~321.8k lines** — 996 under `engine/tests/` (1186 TS files there
+  including fixtures and helpers; core 424 test files, handlers 220, pi 64,
+  linter 47, orchestration 46, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
