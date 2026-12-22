@@ -27,7 +27,7 @@
 
 import { match } from "ts-pattern";
 import { graphAcceptanceExpectation, type AcceptanceExpectation } from "../core/acceptance-contract";
-import { failure, nonEmpty, success, type DomainResult } from "../core/orchestration-contract/identity";
+import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import { applyMutant, mutationPlanRefusalText, MUTANT_CAP_PER_TASK, mutantTimeoutMs, taskMutants, type TaskMutant, type TaskMutants } from "../core/owner-verification/mutation-plan";
 import type { MatrixTestRun, MutantCap } from "../core/owner-verification/types";
 import { parseReviewPath } from "../core/review-packet";
@@ -228,19 +228,31 @@ async function inWorkspace<T>(
   return ran.ok ? ran : failure(`${ran.error.kind}: ${ran.error.detail}`);
 }
 
+/** The runner's command over `files`, or why none can be authorized, naming the files. */
+function commandOver(runner: AffectedRunner, files: NonEmpty<string>, limitMs: number): DomainResult<MatrixTestCommand, string> {
+  const command = runnerCommandWithin(runner, files, limitMs);
+  return command.ok ? command : failure(`the affectedRunner cannot run over ${files.join(", ")}: ${command.error}`);
+}
+
 /** The changed test files that pass alone within the limit, fastest first, each as the command that runs it. */
 async function quickTests(input: ChangedLineMutation, anyFile: string, deadlineMs: number): Promise<DomainResult<readonly MatrixTestCommand[], string>> {
   const { order, runner, tests, expectation, runLimitMs, now } = input;
   if (order.kind === "affected-only" || tests.length === 0) return success([]);
+  const candidates: { probe: MatrixTestCommand; command: MatrixTestCommand }[] = [];
+  for (const test of tests) {
+    const probe = commandOver(runner, [test], order.quickLimitMs);
+    if (!probe.ok) return probe;
+    const command = commandOver(runner, [test], runLimitMs);
+    if (!command.ok) return command;
+    candidates.push({ probe: probe.value, command: command.value });
+  }
   return inWorkspace(input, anyFile, async (workspace) => {
     const timed: { command: MatrixTestCommand; elapsedMs: number }[] = [];
-    for (const test of tests) {
-      const probe = runnerCommandWithin(runner, [test], order.quickLimitMs);
-      const command = runnerCommandWithin(runner, [test], runLimitMs);
-      if (!probe.ok || !command.ok || deadlineMs - now() < order.quickLimitMs) continue;
+    for (const { probe, command } of candidates) {
       const started = now();
-      const baseline = classifyTaskBaseline(await runOnce(workspace, probe.value, BASELINE), expectation);
-      if (baseline.kind === "green") timed.push({ command: command.value, elapsedMs: now() - started });
+      if (deadlineMs - started < order.quickLimitMs) break;
+      const baseline = classifyTaskBaseline(await runOnce(workspace, probe, BASELINE), expectation);
+      if (baseline.kind === "green") timed.push({ command, elapsedMs: now() - started });
     }
     return timed.toSorted((left, right) => left.elapsedMs - right.elapsedMs).map(({ command }) => command);
   });
@@ -257,8 +269,8 @@ async function runFile(
   const { runner, tests, expectation } = input;
   // A related-tests runner resolves the mutated file; one that runs exactly the files it is given runs the change's tests.
   const targets = mutationRunFiles(file.path, tests);
-  const command = runnerCommandWithin(runner, targets, input.runLimitMs);
-  if (!command.ok) return stopped(`the affectedRunner cannot run over ${targets.join(", ")}: ${command.error}`);
+  const command = commandOver(runner, targets, input.runLimitMs);
+  if (!command.ok) return stopped(command.error);
   const budget: TaskMutationBudget = { deadlineMs, now: input.now, runTimeoutMs: command.value.timeoutMs };
   const ran = await inWorkspace(input, file.path, (workspace) => {
     const over = (formed: MatrixTestCommand): RunTaskFile => (variant) => runOnce(workspace, formed, variant);

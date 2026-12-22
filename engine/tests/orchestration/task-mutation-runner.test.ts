@@ -460,6 +460,14 @@ describe("helper mutation-check over a real repository", () => {
       .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the affectedRunner cannot run over src\/ledger\.mjs, src\/ledger\.test\.mjs: .+; judged 0 of \d+ mutant/) });
   });
 
+  it.each([
+    ["the quick limit", { quickLimitMs: 0, runLimitMs: 30_000 }],
+    ["the run limit", { quickLimitMs: 20_000, runLimitMs: 0 }],
+  ])("is unavailable, naming the test, when a quick test's command cannot be authorized within %s", async (_label, { quickLimitMs, runLimitMs }) => {
+    expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { order: { kind: "quick-tests-first", quickLimitMs }, runLimitMs }))
+      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the affectedRunner cannot run over src\/ledger\.test\.mjs: /) });
+  });
+
   it("is unavailable, naming the rule, for a changed file whose path no worktree can be asked for", async () => {
     const at = taskMutationRepo({ tests: "weak" });
     const path = "src/back\\slash.mjs";
@@ -495,8 +503,6 @@ describe("helper mutation-check over a real repository", () => {
     const under = (order: MutationOrder) => mutateChange(at, { order });
     const affected = await under({ kind: "affected-only" });
     expect(affected.kind).toBe("survivors");
-    // No command can be authorized to run for 0 ms, so that limit leaves no quick test at all.
-    expect(await under({ kind: "quick-tests-first", quickLimitMs: 0 })).toEqual(affected);
     expect(await under({ kind: "quick-tests-first", quickLimitMs: 1 })).toEqual(affected);
     expect(await under({ kind: "quick-tests-first", quickLimitMs: 20_000 })).toEqual(affected);
   });
