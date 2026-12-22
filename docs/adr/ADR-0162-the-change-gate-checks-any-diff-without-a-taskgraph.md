@@ -52,7 +52,8 @@ committed or not. The base is the merge base of HEAD and the named ref, or the m
 
 ## Consequences
 - The strongest checks reach code that no Task wrote.
-- Nothing requires the gate yet. Remediation (ADR-0163) and CI (ADR-0165) are the later slices of loom#420.
+- This slice requires the gate nowhere. The later slices of loom#420 do: a remediation (ADR-0163) and every pull
+  request (ADR-0165).
 - The receipt is not proof against an agent that wants to forge one: it is a file. A slice that depends on the answer
   must have the engine run the gate itself.
 - There is no waiver for an equivalent mutant, so one fails the `mutation` step. A slice that blocks on the gate has

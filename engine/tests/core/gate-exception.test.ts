@@ -1,8 +1,8 @@
 /** How a declared exception meets a Change Gate step, and what a commit trailer may declare (ADR-0163, ADR-0165). */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { CHANGE_GATE_STEPS, type ChangeGateStep, type StepRecord, type StepVerdict } from "../../src/core/change-gate";
-import { parseExceptionTrailers, standingOfStep, type GateException } from "../../src/core/gate-exception";
+import { CHANGE_GATE_STEPS, type ChangeGateStep, type ChangeGateSteps, type StepRecord, type StepVerdict } from "../../src/core/change-gate";
+import { answerUnder, parseExceptionTrailers, standingOfStep, strayExceptionLines, type CommitExceptions, type GateException } from "../../src/core/gate-exception";
 
 const REASON = "The surviving mutant is equivalent.";
 const exception = (step: ChangeGateStep): GateException => ({ step, reason: REASON });
@@ -28,9 +28,64 @@ describe("standingOfStep", () => {
 
   it("keeps what the step said", () => {
     expect(standingOfStep({ step: "lint", verdict: { kind: "failed", findings: ["a", "b"] }, durationMs: 1 }, [exception("lint")]))
-      .toEqual({ kind: "blocked", answer: "failed (a; b)", exceptable: false });
+      .toEqual({ kind: "blocked", verdict: "failed", answer: "failed (a; b)", exceptable: false });
     expect(standingOfStep({ step: "mutation", verdict: { kind: "undecided", reason: "out of time" }, durationMs: 1 }, []))
-      .toEqual({ kind: "blocked", answer: "was undecided (out of time)", exceptable: true });
+      .toEqual({ kind: "blocked", verdict: "undecided", answer: "was undecided (out of time)", exceptable: true });
+  });
+});
+
+describe("answerUnder", () => {
+  const COMMIT = "0123456789abcdef";
+  const [PASSED, , FAILED, UNDECIDED] = VERDICTS as readonly [StepVerdict, StepVerdict, StepVerdict, StepVerdict];
+  const steps = (verdicts: Partial<Record<ChangeGateStep, StepVerdict>>): ChangeGateSteps => [
+    { step: "lint", verdict: verdicts.lint ?? PASSED, durationMs: 1 },
+    { step: "typecheck", verdict: verdicts.typecheck ?? PASSED, durationMs: 1 },
+    { step: "affected-tests", verdict: verdicts["affected-tests"] ?? PASSED, durationMs: 1 },
+    { step: "mutation", verdict: verdicts.mutation ?? PASSED, durationMs: 1 },
+    { step: "fix-proof", verdict: verdicts["fix-proof"] ?? PASSED, durationMs: 1 },
+  ];
+  const declared = (exceptions: readonly GateException[], malformed: readonly string[] = []): CommitExceptions => ({ kind: "declared", commit: COMMIT, exceptions, malformed });
+
+  it("is undecided, not failed, when the one failure is excepted and another step could not decide", () => {
+    const both = steps({ typecheck: UNDECIDED, mutation: FAILED });
+    expect(answerUnder(both, { kind: "none" })).toEqual({ outcome: "failed", lines: [] });
+    expect(answerUnder(both, declared([exception("mutation")])).outcome).toBe("undecided");
+    expect(answerUnder(both, declared([exception("typecheck")])).outcome).toBe("failed");
+    expect(answerUnder(both, declared([exception("mutation"), exception("typecheck")]))).toEqual({ outcome: "passed",
+      lines: [`Excepted by commit 0123456789ab: typecheck: ${REASON}`, `Excepted by commit 0123456789ab: mutation: ${REASON}`] });
+  });
+
+  it("names what it ignored, and says nothing of an exception no step needed", () => {
+    expect(answerUnder(steps({}), declared([exception("mutation")], ["mutant 3 is fine"]))).toEqual({ outcome: "passed",
+      lines: ['Ignored by commit 0123456789ab, not a trailer "<step>: <reason>" for a step named once: mutant 3 is fine'] });
+  });
+
+  it.each<[CommitExceptions, string]>([
+    [{ kind: "suspended", commit: COMMIT, reason: "the working tree holds uncommitted edits (a.ts)" }, "Exceptions of commit 0123456789ab do not count: the working tree holds uncommitted edits (a.ts)"],
+    [{ kind: "unreadable", reason: "git log failed" }, "Exceptions could not be read, so none counts: git log failed"],
+  ])("counts no exception it cannot stand by, and says why: %j", (source, line) => {
+    expect(answerUnder(steps({ mutation: UNDECIDED }), source)).toEqual({ outcome: "undecided", lines: [line] });
+  });
+
+  it("property: exceptions never make an answer worse, and never cover a failed lint, typecheck or test", () => {
+    const verdict = fc.constantFrom(...VERDICTS);
+    const rank = { passed: 0, undecided: 1, failed: 2 } as const;
+    fc.assert(fc.property(fc.record({ lint: verdict, typecheck: verdict, "affected-tests": verdict, mutation: verdict, "fix-proof": verdict }), fc.subarray([...CHANGE_GATE_STEPS]), (verdicts, named) => {
+      const without = answerUnder(steps(verdicts), { kind: "none" }).outcome;
+      const withThem = answerUnder(steps(verdicts), declared(named.map(exception))).outcome;
+      expect(rank[withThem]).toBeLessThanOrEqual(rank[without]);
+      if ([verdicts.lint, verdicts.typecheck, verdicts["affected-tests"]].includes(FAILED)) expect(withThem).toBe("failed");
+    }));
+  });
+});
+
+describe("strayExceptionLines", () => {
+  const LINE = "Change-Gate-Exception: mutation: No caller reaches it";
+  it("names each line with the key that Git read no trailer from, in any case, and no line it did read", () => {
+    const message = `guard\n\n${LINE}\n  because every caller checks.\nchange-gate-exception : lint: no\n\nChange-Gate-Exception:\n\nMore text`;
+    expect(strayExceptionLines(message, [])).toEqual([LINE, "change-gate-exception : lint: no", "Change-Gate-Exception:"]);
+    expect(strayExceptionLines(message, [`${LINE} because every caller checks.`])).toEqual(["change-gate-exception : lint: no", "Change-Gate-Exception:"]);
+    expect(strayExceptionLines("Mentions Change-Gate-Exception: in passing", [])).toEqual([]);
   });
 });
 

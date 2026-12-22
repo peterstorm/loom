@@ -13,7 +13,7 @@
 
 import { match } from "ts-pattern";
 import { z } from "zod/v4";
-import { CHANGE_GATE_STEPS, type ChangeGateStep, type StepRecord, type StepVerdict } from "./change-gate";
+import { CHANGE_GATE_STEPS, type ChangeGateOutcome, type ChangeGateStep, type ChangeGateSteps, type StepRecord, type StepVerdict } from "./change-gate";
 
 const exceptionSchema = z.strictObject({
   step: z.enum(CHANGE_GATE_STEPS),
@@ -35,18 +35,18 @@ export type StepStanding =
   | Readonly<{ kind: "excepted"; exception: GateException }>
   /** The exception names a step that passed or was not owed. */
   | Readonly<{ kind: "needless"; answer: string }>
-  | Readonly<{ kind: "blocked"; answer: string; exceptable: boolean }>;
+  | Readonly<{ kind: "blocked"; verdict: "failed" | "undecided"; answer: string; exceptable: boolean }>;
 
 export function standingOfStep({ step, verdict }: StepRecord, exceptions: readonly GateException[]): StepStanding {
   const exception = exceptions.find((entry) => entry.step === step);
   const settled = (answer: string): StepStanding => exception === undefined ? { kind: "clear" } : { kind: "needless", answer };
-  const open = (answer: string, exceptable: boolean): StepStanding =>
-    exceptable && exception !== undefined ? { kind: "excepted", exception } : { kind: "blocked", answer, exceptable };
+  const open = (verdict: "failed" | "undecided", answer: string, exceptable: boolean): StepStanding =>
+    exceptable && exception !== undefined ? { kind: "excepted", exception } : { kind: "blocked", verdict, answer, exceptable };
   return match<StepVerdict, StepStanding>(verdict)
     .with({ kind: "passed" }, () => settled("passed"))
     .with({ kind: "not-owed" }, () => settled("was not owed"))
-    .with({ kind: "undecided" }, ({ reason }) => open(`was undecided (${reason})`, true))
-    .with({ kind: "failed" }, ({ findings }) => open(`failed (${findings.join("; ")})`, EXCEPTABLE_FAILURE.has(step)))
+    .with({ kind: "undecided" }, ({ reason }) => open("undecided", `was undecided (${reason})`, true))
+    .with({ kind: "failed" }, ({ findings }) => open("failed", `failed (${findings.join("; ")})`, EXCEPTABLE_FAILURE.has(step)))
     .exhaustive();
 }
 
@@ -64,4 +64,53 @@ export function parseExceptionTrailers(values: readonly string[]): DeclaredExcep
       ? { exceptions: [...exceptions, parsed.data], malformed }
       : { exceptions, malformed: [...malformed, value] };
   }, { exceptions: [], malformed: [] });
+}
+
+const TRAILER_LINE = new RegExp(`^${EXCEPTION_TRAILER}[ \\t]*:(.*)$`, "i");
+
+/**
+ * The lines of a commit message that name the trailer's key where Git reads
+ * no trailer, such as above a last paragraph of other text. `trailers` is
+ * what Git read, a line each.
+ */
+export function strayExceptionLines(message: string, trailers: readonly string[]): readonly string[] {
+  const valueOf = (line: string): string | null => TRAILER_LINE.exec(line)?.[1]?.trim() ?? null;
+  // Git joins a folded trailer into one line, so a line of the message holds only its start.
+  const read = trailers.flatMap((line) => valueOf(line) ?? []);
+  return message.split("\n").filter((line) => {
+    const value = valueOf(line);
+    return value !== null && !read.some((whole) => value === "" ? whole === "" : whole.startsWith(value));
+  });
+}
+
+/** What the change's newest commit says about exceptions. */
+export type CommitExceptions =
+  /** No commit of the change's own, or one that declares nothing. */
+  | Readonly<{ kind: "none" }>
+  | (DeclaredExceptions & Readonly<{ kind: "declared"; commit: string }>)
+  /** It declares some, and none counts, because the bytes are no longer the ones it spoke for. */
+  | Readonly<{ kind: "suspended"; commit: string; reason: string }>
+  /** Nobody could tell. No exception counts. */
+  | Readonly<{ kind: "unreadable"; reason: string }>;
+
+/** The gate's answer once exceptions are counted, with a line for each that counted, was ignored or was suspended. */
+export function answerUnder(steps: ChangeGateSteps, declared: CommitExceptions): Readonly<{ outcome: ChangeGateOutcome; lines: readonly string[] }> {
+  const { exceptions, malformed } = declared.kind === "declared" ? declared : { exceptions: [], malformed: [] };
+  const records: readonly StepRecord[] = steps;
+  const standings = records.map((record) => standingOfStep(record, exceptions));
+  const open = standings.flatMap((standing) => standing.kind === "blocked" ? [standing.verdict] : []);
+  const notes = match(declared)
+    .returnType<readonly string[]>()
+    .with({ kind: "none" }, () => [])
+    .with({ kind: "declared" }, ({ commit }) => {
+      const by = `by commit ${commit.slice(0, 12)}`;
+      return [
+        ...standings.flatMap((standing) => standing.kind === "excepted" ? [`Excepted ${by}: ${standing.exception.step}: ${standing.exception.reason}`] : []),
+        ...malformed.map((value) => `Ignored ${by}, not a trailer "<step>: <reason>" for a step named once: ${value}`),
+      ];
+    })
+    .with({ kind: "suspended" }, ({ commit, reason }) => [`Exceptions of commit ${commit.slice(0, 12)} do not count: ${reason}`])
+    .with({ kind: "unreadable" }, ({ reason }) => [`Exceptions could not be read, so none counts: ${reason}`])
+    .exhaustive();
+  return { outcome: open.includes("failed") ? "failed" : open.length > 0 ? "undecided" : "passed", lines: notes };
 }

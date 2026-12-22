@@ -7,10 +7,10 @@
  *   `scripts/runner.mjs`. The Task's work is left uncommitted: the guard on
  *   line 2, and the test file `tests` selects.
  * - The frozen manifest is the shared `mutationManifest` with `.test.mjs` test
- *   files and `affectedRunner` `node scripts/runner.mjs {files}`. For each
- *   implementation file it is given, the runner imports the sibling
- *   `<name>.test.mjs`, runs every case it exports and writes a JUnit
- *   report. A test file that fails to load is reported as Vitest reports it:
+ *   files and `affectedRunner` `node scripts/runner.mjs {files}`. The runner
+ *   imports each test file it is given, and the sibling `<name>.test.mjs` of
+ *   each implementation file, once, runs every case it exports and writes a
+ *   JUnit report. A test file that fails to load is reported as Vitest reports it:
  *   one failing testcase named after its file. A file with no test leaves a
  *   report of no testcase.
  * - The TaskGraph is on disk at `.loom/active_task_graph.json`, T1 owing the
@@ -100,8 +100,7 @@ import { pathToFileURL } from "node:url";
 const REPORT = ${JSON.stringify(LEDGER.report)};
 const escape = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 const testcases = [];
-for (const file of process.argv.slice(2)) {
-  const test = file.replace(/\\.mjs$/, ".test.mjs");
+for (const test of new Set(process.argv.slice(2).map((file) => file.replace(/(?:\\.test)?\\.mjs$/, ".test.mjs")))) {
   if (!existsSync(test)) continue;
   let cases;
   try {

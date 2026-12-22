@@ -19,6 +19,7 @@ import {
   mutationPlanFor,
   mutationVerdict,
   renderChangeGate,
+  titleDeclaresFix,
   typecheckVerdict,
   type ChangedPath,
   type ChangeGateStep,
@@ -273,5 +274,14 @@ describe("the outcome and the receipt", () => {
       "- mutation (0.0 s) not owed: nothing to judge",
       "- fix-proof (0.0 s) not owed: nothing to judge",
     ].join("\n"));
+  });
+});
+
+describe("titleDeclaresFix", () => {
+  it.each(["fix: a", "fix(248)!: a", "Fix the gate", "fixes a crash", "Fixed: a", " fix", "fix-proof runs again"])("reads %j as a fix", (title) => {
+    expect(titleDeclaresFix(title)).toBe(true);
+  });
+  it.each(["feat: fix it later", "fixture: rename", "fixing the gate", "prefix: a", "fix_up", "fixé", ""])("does not read %j as one", (title) => {
+    expect(titleDeclaresFix(title)).toBe(false);
   });
 });

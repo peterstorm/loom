@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KNOWN_HANDLERS } from "../../../src/handler-routes";
 import { createChangeCheckHandler, type ChangeCheckPorts } from "../../../src/handlers/helpers/change-check";
+import { MUTANT_CAP_PER_CHANGE } from "../../../src/core/owner-verification/mutation-plan";
 import { runChangedLineMutation } from "../../../src/orchestration/task-mutation-runner";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 
@@ -141,15 +142,15 @@ describe("helper change-check", () => {
     expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
   });
 
-  it("asks the changed tests about each mutant first, the wider run only about survivors, and gives one run five minutes", async () => {
+  it("asks the changed tests about each mutant first, the wider run only about survivors, and gives one run five minutes and the change its own cap", async () => {
     const log = join(tempDir("loom-change-gate-log-"), "runs");
     const logged = `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\n${RUNNER}`;
     const runsOver = async (test: string) => {
       writeFileSync(log, "");
-      const limits: number[] = [];
+      const limits: unknown[] = [];
       const repo = repository({ ...LEDGER, "runner.mjs": logged }, { "ledger.mjs": FIXED, "ledger.test.mjs": test });
-      await repo.check([], { mutate: (input) => { limits.push(input.runLimitMs); return runChangedLineMutation(input); } });
-      expect(limits).toEqual([5 * 60_000]);
+      await repo.check([], { mutate: (input) => { limits.push([input.runLimitMs, input.mutantCap]); return runChangedLineMutation(input); } });
+      expect(limits).toEqual([[5 * 60_000, MUTANT_CAP_PER_CHANGE]]);
       return readFileSync(log, "utf-8").trim().split("\n");
     };
     const [narrow, wide] = ["ledger.test.mjs", "ledger.mjs ledger.test.mjs"];
@@ -172,6 +173,14 @@ describe("helper change-check", () => {
     const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": `${WEAK_TEST}// touched\n` });
     expect(await repo.check(["--fix"])).toMatchObject({ kind: "block" });
     expect(repo.steps()).toMatchObject({ "fix-proof": "failed" });
+  });
+
+  it("asks for a fix proof exactly when the title declares a fix", async () => {
+    const repo = ledger({ "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST });
+    await repo.check(["--title", "feat: fix later"]);
+    expect(repo.steps()).toMatchObject({ "fix-proof": "not-owed" });
+    await repo.check(["--title", "fix(1): refuse zero"]);
+    expect(repo.readReceipts().map(({ mode }) => mode).sort()).toEqual(["change", "fix"]);
   });
 
   it("cannot decide a fix proof whose test only fails to load without the new module", async () => {
@@ -223,7 +232,16 @@ describe("helper change-check", () => {
       expect((await later.check(["--base", "main"])).kind).toBe("block");
       const edited = committed(`guard\n\n${EXCEPTION}`);
       edited.write({ "notes.txt": "uncommitted\n" });
-      expect((await edited.check(["--base", "main"])).kind).toBe("block");
+      expect(await edited.check(["--base", "main"])).toMatchObject({ kind: "block", message: expect.stringMatching(/Exceptions of commit [0-9a-f]{12} do not count: the working tree holds uncommitted edits \(notes\.txt\)/) });
+    });
+
+    it("lets a step that could not decide stand, and leaves the receipt undecided", async () => {
+      const repo = ledger({ "fee.mjs": "export const fee = (n) => n + 1;\n", "fee.test.mjs": 'import { fee } from "./fee.mjs";\nexport const cases = { adds: () => { if (fee(1) !== 2) throw new Error(); } };\n' });
+      repo.git("switch", "-qc", "topic");
+      repo.git("add", "-A");
+      repo.git("commit", "-qm", "fee\n\nChange-Gate-Exception: fix-proof: The module is new, so no test can load without it.");
+      expect(await repo.check(["--base", "main", "--title", "fix: add the fee"])).toEqual({ kind: "passthrough" });
+      expect(repo.readReceipts()).toMatchObject([{ outcome: "undecided", mode: "fix" }]);
     });
 
     it("still speaks when only a merge of the base came after it", async () => {
@@ -243,7 +261,7 @@ describe("helper change-check", () => {
       repo.git("commit", "-qa", "--amend", "--no-edit");
       const result = await repo.check(["--base", "main"]);
       expect(result.kind).toBe("block");
-      expect(result).toMatchObject({ message: expect.stringContaining('not "<step>: <reason>" for a step named once: mutant 3 is fine') });
+      expect(result).toMatchObject({ message: expect.stringContaining('not a trailer "<step>: <reason>" for a step named once: mutant 3 is fine') });
     });
   });
 
@@ -388,6 +406,7 @@ describe("helper change-check", () => {
 
   it.each([
     [["--base"], "--base needs a ref"],
+    [["--title"], "--title needs a text"],
     [["--fast"], "--fast"],
     [["--base", "no-such-ref"], "no-such-ref"],
   ])("refuses %j", async (args, message) => {

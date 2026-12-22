@@ -16,21 +16,25 @@ runs and the step was undecided. A required check that cannot answer only teache
 3. **Run the whole gate in CI.** Chosen. The engine runs it itself, over the merge of the pull request with its base.
 
 ## Decision
-CI runs `helper change-check --base origin/<base branch>` on every pull request, on Linux, and the job fails unless the
+CI runs `helper change-check --base origin/<base branch> --title <title>` on every pull request, on Linux, and the job fails unless the
 gate passes.
 
-- **A title that starts with `fix` declares a fix**, so the job adds `--fix` and a changed test must fail without it.
+- **A title whose first word is `fix`, `fixes` or `fixed` declares a fix**, in any case, so a changed test must fail
+  without it. The job hands the title to the engine, which decides. It is a workflow of its own and runs again when the
+  pull request is edited, because a new title or base asks another question.
 - **An exception is a trailer of the newest commit:** `Change-Gate-Exception: <step>: <reason>`. It covers what an
-  exception covers for a remediation: an undecided step, or a failed `mutation` or `fix-proof`. Merge commits are passed
-  over. Any later commit ends the exception, and uncommitted edits suspend it, because the reason was given for the
-  bytes it was committed with. The gate prints each exception it counted and each trailer it could not read.
+  exception covers for a remediation: an undecided step, or a failed `mutation` or `fix-proof`. It was given
+  for the bytes it was committed with, so a later commit ends it, and so do uncommitted edits, a commit merged in beside
+  it and a merge that holds edits of its own. A merge that Git makes alone leaves it standing. An ended one is given
+  again with an empty commit. The gate prints each exception it counted, each it could not read, and why one does not
+  count.
 - **A needless exception is ignored here.** A remediation refuses one, since it registers the statement. A commit cannot
   be corrected after a run without rewriting it, and a step that passed is no reason to fail the job.
 - **The receipt keeps the steps' own answer.** An excepted run exits 0 and its receipt still says failed or undecided, so
   the record of what each step catches stays true.
-- **Quick tests meet a mutant first.** The gate times each changed test file alone, once, and asks those that pass within
-  20 s, starting with the one that killed the last mutant. A mutant they all let live meets the whole affected run, whose
-  word is final. This replaces the single run over every changed test in ADR-0163.
+- **Quick tests meet a mutant first.** The gate tries each changed test file alone, once, for at most a sixth of the
+  budget. It asks those that pass within 30 s, as many as fit in 60 s together, starting with the one that killed the last mutant.
+  A mutant they all let live meets the whole affected run, whose word is final. This replaces the single run over every changed test in ADR-0163.
 - **At most 16 mutants per change**, where a Task has 8.
 - **A mutation step that stops early names every mutant it had judged**, killed or not, and how many it had selected. An
   exception for it can then say what is left unproven.

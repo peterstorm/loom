@@ -1,15 +1,17 @@
 /**
  * `helper change-check` (ADR-0162): the Change Gate over the working tree.
- * Usage: bun cli.ts helper change-check [--base <ref>] [--fix]
+ * Usage: bun cli.ts helper change-check [--base <ref>] [--fix] [--title <text>]
  *
  * It judges everything that differs from the base, committed or not. The base
  * is the merge base of HEAD and `--base`, or of HEAD and the main branch when
  * none is named. It needs no TaskGraph and writes no protected state: it keeps
  * a receipt and the compiler's incremental cache, both outside the repository.
+ * `--title` is a pull request's title, which asks for a fix proof when it
+ * declares a fix, as `--fix` does.
  *
  * Exit 0 when every owed step passed or is excepted by the newest commit
- * (ADR-0165), 2 when one failed, 1 when one could not decide or the gate
- * itself could not run.
+ * (ADR-0165), 2 when one failed and no exception covers it, 1 when one could
+ * not decide or the gate itself could not run.
  */
 
 import { join, relative } from "node:path";
@@ -19,6 +21,7 @@ import {
   changeScopeOf,
   lintVerdict,
   renderChangeGate,
+  titleDeclaresFix,
   typecheckVerdict,
   undecided,
   type ChangeGateMode,
@@ -27,10 +30,9 @@ import {
   type ChangedPath,
   type CheckedProject,
   type LintedFile,
-  type StepRecord,
   type StepVerdict,
 } from "../../core/change-gate";
-import { standingOfStep, type StepStanding } from "../../core/gate-exception";
+import { answerUnder, type CommitExceptions } from "../../core/gate-exception";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import type { ObservedTaskFile } from "../../core/task-record";
 import type { TypeCheckOutcome } from "../../core/type-diagnostics";
@@ -40,7 +42,7 @@ import {
   type FrozenVerificationManifest,
 } from "../../core/verification-manifest";
 import { formatBlockMessage } from "../../linter/index";
-import { committedExceptions, observeChange, writeReceipt, type CommitExceptions } from "../../orchestration/change-gate-evidence";
+import { committedExceptions, observeChange, writeReceipt } from "../../orchestration/change-gate-evidence";
 import { runChangeGateSteps, runTestsIsolated, type ChangeGatePorts } from "../../orchestration/change-gate-runner";
 import { runChangedLineMutation } from "../../orchestration/task-mutation-runner";
 import type { HookHandler, HookResult } from "../../types";
@@ -72,11 +74,14 @@ export type ChangeCheckPorts = ChangeGatePorts & Readonly<{
 type Arguments = Readonly<{ baseRefs: readonly string[]; mode: ChangeGateMode }>;
 
 function parseArguments(args: readonly string[]): DomainResult<Arguments, string> {
-  const unknown = unconsumedValueArguments(args, new Set(["--base"])).filter((token) => token !== "--fix");
+  const unknown = unconsumedValueArguments(args, new Set(["--base", "--title"])).filter((token) => token !== "--fix");
   if (unknown.length > 0) return failure(`unknown or unconsumed argument(s): ${unknown.join(" ")}`);
   const base = argumentValue(args, "--base");
   if (base === null && hasFlag(args, "--base")) return failure("--base needs a ref");
-  return success({ baseRefs: base === null ? DEFAULT_BASE_REFS : [base], mode: hasFlag(args, "--fix") ? "fix" : "change" });
+  const title = argumentValue(args, "--title");
+  if (title === null && hasFlag(args, "--title")) return failure("--title needs a text that does not start with --");
+  const fix = hasFlag(args, "--fix") || (title !== null && titleDeclaresFix(title));
+  return success({ baseRefs: base === null ? DEFAULT_BASE_REFS : [base], mode: fix ? "fix" : "change" });
 }
 
 /** The merge base of HEAD and the first ref that has one. */
@@ -153,7 +158,7 @@ const standingOf = (file: ObservedTaskFile): ChangedPath["standing"] => "bytes" 
 const workingTreeFiles = (root: CanonicalRepositoryRoot): readonly string[] =>
   worktreeVisibleLeaves(root, ".").flatMap((leaf) => leaf.kind === "file" ? [leaf.path] : []);
 
-type Judged = Readonly<{ kind: "unchanged"; base: string }> | Readonly<{ kind: "judged"; receipt: ChangeGateReceipt; declared: CommitExceptions | null }>;
+type Judged = Readonly<{ kind: "unchanged"; base: string }> | Readonly<{ kind: "judged"; receipt: ChangeGateReceipt; declared: CommitExceptions }>;
 
 async function judgeChange({ baseRefs, mode }: Arguments, ports: ChangeCheckPorts): Promise<DomainResult<Judged, string>> {
   const resolved = resolveCanonicalGitRepositoryRoot(ports.cwd());
@@ -179,20 +184,6 @@ async function judgeChange({ baseRefs, mode }: Arguments, ports: ChangeCheckPort
   return success({ kind: "judged", receipt, declared: committedExceptions(root, base.value) });
 }
 
-/** What the newest commit's exceptions come to, a line each, and whether nothing is left in the way. */
-function withExceptions({ steps }: ChangeGateReceipt, declared: CommitExceptions | null): Readonly<{ clear: boolean; lines: readonly string[] }> {
-  const records: readonly StepRecord[] = steps;
-  const standings = records.map((record): readonly [StepRecord, StepStanding] => [record, standingOfStep(record, declared?.exceptions ?? [])]);
-  const by = `by commit ${declared?.commit.slice(0, 12) ?? ""}`;
-  return {
-    clear: standings.every(([, { kind }]) => kind !== "blocked"),
-    lines: [
-      ...standings.flatMap(([{ step }, standing]) => standing.kind === "excepted" ? [`Excepted ${by}: ${step}: ${standing.exception.reason}`] : []),
-      ...(declared?.malformed ?? []).map((value) => `Ignored ${by}, not "<step>: <reason>" for a step named once: ${value}`),
-    ],
-  };
-}
-
 const refuse = (message: string): HookResult => ({ kind: "error", message: `change-check: ${message}` });
 
 export function createChangeCheckHandler(overrides: Partial<ChangeCheckPorts> = {}): HookHandler {
@@ -212,12 +203,12 @@ export function createChangeCheckHandler(overrides: Partial<ChangeCheckPorts> = 
       return { kind: "passthrough" };
     }
     const { receipt, declared } = judged.value;
-    const { clear, lines } = withExceptions(receipt, declared);
+    const { outcome, lines } = answerUnder(receipt.steps, declared);
     const written = writeReceipt(receipt, ports.receiptDirectory());
     const text = [renderChangeGate(receipt), ...lines, `Receipt: ${written.ok ? written.value : `not written (${written.error})`}`].join("\n");
-    if (!clear && receipt.outcome === "failed") return { kind: "block", message: text };
+    if (outcome === "failed") return { kind: "block", message: text };
     if (!written.ok) return refuse(text);
-    if (!clear) return { kind: "error", message: text };
+    if (outcome === "undecided") return { kind: "error", message: text };
     ports.write(`${text}\n`);
     return { kind: "passthrough" };
   };

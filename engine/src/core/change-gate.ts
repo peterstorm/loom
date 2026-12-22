@@ -40,6 +40,9 @@ export type ChangeGateStep = (typeof CHANGE_GATE_STEPS)[number];
 /** `change` checks the diff; `fix` also asks for proof that a changed test fails without it. */
 export type ChangeGateMode = "change" | "fix";
 
+/** Whether a pull request's title declares a fix: its first word is `fix`, `fixes` or `fixed`, in any case. */
+export const titleDeclaresFix = (title: string): boolean => /^\s*fix(?:es|ed)?(?![\p{L}\p{N}_])/iu.test(title);
+
 export type StepVerdict =
   | Readonly<{ kind: "passed"; detail: string }>
   | Readonly<{ kind: "failed"; findings: NonEmpty<string> }>

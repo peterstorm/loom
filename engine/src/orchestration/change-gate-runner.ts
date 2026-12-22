@@ -38,7 +38,7 @@ import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { runProjectCommandAt } from "./completion-check-runner";
 import { matrixTestRunOf, ownerAtBase, runnerCommandWithin } from "./mutation-run-steps";
 import { withIsolatedWorktree } from "./owner-mutation-workspace";
-import type { ChangedLineMutation } from "./task-mutation-runner";
+import type { ChangedLineMutation, MutationOrder } from "./task-mutation-runner";
 
 /**
  * How long one test run may take. The manifest's own limit fits the stop
@@ -53,8 +53,8 @@ const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
 /** How long one mutant run may take. The Task check caps a run at 60 s because its whole budget is 8 minutes. */
 const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
 
-/** A changed test file that passes alone within this meets every mutant before the wide run does. */
-const CHANGE_GATE_QUICK_TEST_LIMIT_MS = 20_000;
+/** The changed test files a mutant meets before the wide run: each passes alone within the first limit, and all of them fit in the second. */
+const CHANGE_GATE_MUTATION_ORDER: MutationOrder = Object.freeze({ kind: "quick-tests-first", quickLimitMs: 30_000, togetherMs: 60_000 });
 
 /** One run of the project's runner over `files`, with every path in `revert` taken back to `base` first. */
 export type IsolatedTestRun = Readonly<{
@@ -98,7 +98,7 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     const { runner, mutable, tests } = plan;
     return mutationVerdict(await ports.mutate({
-      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: { kind: "quick-tests-first", quickLimitMs: CHANGE_GATE_QUICK_TEST_LIMIT_MS },
+      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: CHANGE_GATE_MUTATION_ORDER,
       mutantCap: MUTANT_CAP_PER_CHANGE,
       runLimitMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS, budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
     }));

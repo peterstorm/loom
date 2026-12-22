@@ -5,6 +5,7 @@ import { REPOSITORY } from "./fixtures/repository-roots";
 import { parseVerifySlice, verifySteps } from "../src/core/verify-slice";
 
 const workflow = readFileSync(join(REPOSITORY, ".github/workflows/ci.yml"), "utf8");
+const gate = readFileSync(join(REPOSITORY, ".github/workflows/change-gate.yml"), "utf8");
 
 describe("CI verification contract", () => {
   it("verifies PRs and main pushes with the same command; nothing else re-runs the suite", () => {
@@ -43,7 +44,7 @@ describe("CI verification contract", () => {
     // .bun-version is the one Bun pin: CI installs it and asserts the installed Bun is it.
     expect(workflow).toContain("bun-version-file: .bun-version");
     expect(workflow).toContain('test "$(bun --version)" = "$(cat .bun-version)"');
-    expect(workflow.match(/bun install --frozen-lockfile/g)).toHaveLength(4);
+    expect(workflow.match(/bun install --frozen-lockfile/g)).toHaveLength(2);
     expect(workflow).toContain("(cd engine && bun install --frozen-lockfile)");
     expect(workflow).toContain('test -x node_modules/.bin/pi');
     expect(workflow).toContain('test "$(command -v pi)" = "$GITHUB_WORKSPACE/node_modules/.bin/pi"');
@@ -83,18 +84,27 @@ describe("CI verification contract", () => {
   });
 
   it("runs the Change Gate on every pull request, against its own base, with the title only ever as data", () => {
-    const job = workflow.slice(workflow.indexOf("\n  change-gate:\n"));
-    expect(job).toContain("if: github.event_name == 'pull_request'");
-    expect(job).toContain("fetch-depth: 0");
-    expect(job).toContain('helper change-check --base "origin/$BASE_REF" "${flags[@]}"');
-    expect(job).toContain("BASE_REF: ${{ github.base_ref }}");
-    expect(job.match(/github\.event\.pull_request\.title/g)).toHaveLength(1);
-    expect(job).toMatch(/^ {10}PR_TITLE: \$\{\{ github\.event\.pull_request\.title \}\}$/m);
+    // A new title may declare a fix, and a new base asks about another change.
+    expect(gate).toContain("    types: [opened, synchronize, reopened, edited]");
+    // A skipped job counts as passed, so the job has no condition; only the steps that report do.
+    expect(gate).not.toMatch(/^ {4}if:/m);
+    expect(gate.match(/if: always\(\)/g)).toHaveLength(2);
+    expect(gate).not.toContain("continue-on-error");
+    expect(gate).toContain("fetch-depth: 0");
+    expect(gate).toContain("BASE_REF: ${{ github.base_ref }}");
+    expect(gate.match(/github\.event\.pull_request\.title/g)).toHaveLength(1);
+    expect(gate).toMatch(/^ {10}PR_TITLE: \$\{\{ github\.event\.pull_request\.title \}\}$/m);
     // pipefail is what lets the gate's exit code through tee.
-    expect(job).toMatch(/set -euo pipefail\n\s+flags=\(\)/);
-    // A log or receipt inside the checkout would be part of the change the gate judges.
-    expect(job).toContain('tee "$RUNNER_TEMP/change-gate.log"');
-    expect(job).toContain("LOOM_CHANGE_GATE_DIR: ${{ runner.temp }}/change-gate");
+    expect(gate).toMatch(/set -euo pipefail\n\s+bun engine\/src\/cli\.ts helper change-check --base "origin\/\$BASE_REF" --title "\$PR_TITLE" 2>&1 \| tee "\$RUNNER_TEMP\/change-gate\.log"/);
+    // A receipt inside the checkout would be part of the change the gate judges.
+    expect(gate).toContain("LOOM_CHANGE_GATE_DIR: ${{ runner.temp }}/change-gate");
+  });
+
+  it("gives the gate the runtimes and the sandbox the Linux verify leg has", () => {
+    for (const shared of ['node-version: "22.23.2"', "bun-version-file: .bun-version", "kernel.apparmor_restrict_unprivileged_userns=0", 'echo "LOOM_REQUIRE_SANDBOX=1" >> "$GITHUB_ENV"']) {
+      expect(workflow).toContain(shared);
+      expect(gate).toContain(shared);
+    }
   });
 
   it("shards verify by Verify Slice, and the matrix slices together run the whole command on each OS", () => {
