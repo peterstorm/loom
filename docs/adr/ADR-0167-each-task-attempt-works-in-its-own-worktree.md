@@ -1,7 +1,7 @@
 # ADR-0167: Each Task attempt works in its own worktree
 
 ## Status
-Proposed (2026-12-22). Design for loom#248. When accepted it amends ADR-0116 (a graph and its code no longer share one
+Accepted (2026-12-22). Design for loom#248, built in the steps below. As they land it amends ADR-0116 (a graph and its code no longer share one
 root), ADR-0081 (a same-Wave dependency is met when the blocker's files are installed) and ADR-0080 (an in-flight
 sibling's file can no longer turn a Task red).
 
@@ -23,7 +23,9 @@ Claude Code 2.1.354 was probed in a throwaway repository, because its documentat
   finished before the agent's first command, with two agents started in parallel.
 - A hook can wrap a subagent's Bash command in bubblewrap. A write to the main checkout then failed as read-only.
 
-Pi already takes a `cwd` for each spawned item and binds the write grant to it.
+Pi 1.10.0 was probed the same way, with the Loom extension loaded. It already takes a `cwd` for each spawned item and binds
+the write grant to it. A `tool_call` hook created and prepared one worktree per item and set each item's `cwd`; two agents
+ran in parallel, each in its own. The same command wrapping refused a write to the main checkout.
 
 ## Options Considered
 1. **Keep the shared tree and serialise builds.** Cheap, but it gives up the Wave's parallelism and leaves edits visible
@@ -62,7 +64,9 @@ settles as implemented.**
   All paths are decided before the first is written. A crash part-way is repaired by settling again, because an installed
   path reads as "nothing to do". A conflict is an environment fault naming the paths.
 - **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
-  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed.
+  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. Harness extensions can
+  write folders of their own into a worktree (one wrote `.memory/` in the Pi probe); a project ignores those, as it must
+  today.
 - **Dependents.** A dependent's worktree is prepared after its blocker's files are installed, so it sees them.
 - **Retries.** A retry gets a new worktree holding the failed attempt's declared files, as it would find them today. The
   base stays that of the first attempt.
@@ -83,9 +87,9 @@ Each step is its own pull request.
 2. The Attempt Workspace: prepare, decide, install, sweep. The install decision gets property tests, including a crash
    after any path.
 3. Claude Code uses it, behind a project setting that is off by default. One real Wave is run on it.
-4. Pi uses it.
+4. Pi uses it, behind the same setting. One real Wave is run on it.
 5. Containment, after listing every path the engine's own helpers write during an attempt.
-6. On by default. Then remove what only the shared tree needed: sibling subtraction, the Run Scope over all live attempts,
+6. On by default, once a real Wave has passed on both harnesses. Then remove what only the shared tree needed: sibling subtraction, the Run Scope over all live attempts,
    and the shell-text write predictions containment replaces. Guards that protect the State File stay.
 
 The typecheck half of loom#321 follows step 6.
