@@ -4,16 +4,23 @@
  * pruning the worktree, and lets a sweep find one whose preparation or
  * settlement a crash cut short. Pure.
  */
+import { parseImplementationAuthorityDigest, type ImplementationAuthorityDigest } from "./implementation-completion";
 import type { RegisteredWorktree } from "./worktree-list";
 
 const LOCK_PREFIX = "loom attempt ";
 
 /** The reason an attempt's worktree is locked with. */
-export const attemptLockReason = (authorityDigest: string): string => `${LOCK_PREFIX}${authorityDigest}`;
+export const attemptLockReason = (authorityDigest: ImplementationAuthorityDigest): string => `${LOCK_PREFIX}${authorityDigest}`;
+
+/** The attempt a lock reason or ref name ends with, or null when what follows `prefix` is no attempt's digest. */
+export function attemptNamedAfter(prefix: string, name: string): ImplementationAuthorityDigest | null {
+  const digest = name.startsWith(prefix) ? parseImplementationAuthorityDigest(name.slice(prefix.length)) : null;
+  return digest?.ok === true ? digest.value : null;
+}
 
 /** The attempt a worktree belongs to, or null when it is no attempt's. */
-export const attemptOfWorktree = ({ lockReason }: RegisteredWorktree): string | null =>
-  lockReason?.startsWith(LOCK_PREFIX) === true ? lockReason.slice(LOCK_PREFIX.length) : null;
+export const attemptOfWorktree = ({ lockReason }: RegisteredWorktree): ImplementationAuthorityDigest | null =>
+  lockReason === null ? null : attemptNamedAfter(LOCK_PREFIX, lockReason);
 
 /** The files a JavaScript package manager installs from. */
 const DEPENDENCY_FILES: ReadonlySet<string> = new Set([

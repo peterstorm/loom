@@ -8,10 +8,13 @@
 import {
   chmodSync,
   closeSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -166,6 +169,42 @@ describe("capture then restore", () => {
       closeSync(reader);
     }
     expect(read(root, "src/a.ts")).toBe("v1\n");
+  });
+
+  // Only Linux has a second filesystem anyone may write to.
+  const shared = "/dev/shm";
+  it.skipIf(!existsSync(shared))("replaces it whole when the Git directory is on another filesystem, and leaves nothing beside it", () => {
+    const root = repository({ "src/a.ts": "v1\n", "src/tool.sh": "#!/bin/sh\n" });
+    symlinkSync("a.ts", join(root, "src/link.ts"));
+    chmodSync(join(root, "src/tool.sh"), 0o755);
+    const elsewhere = mkdtempSync(join(shared, "loom-distill-git-"));
+    roots.push(elsewhere);
+    expect(statSync(elsewhere).dev).not.toBe(statSync(root).dev);
+    cpSync(join(root, ".git"), join(elsewhere, "git"), { recursive: true });
+    rmSync(join(root, ".git"), { recursive: true });
+    writeFileSync(join(root, ".git"), `gitdir: ${join(elsewhere, "git")}\n`);
+
+    expectOk(gitDistillSnapshots.capture(root, DIGEST, ["src"]));
+    writeFileSync(join(root, "src/a.ts"), "the attempt's\n");
+    writeFileSync(join(root, "src/tool.sh"), "the attempt's\n");
+    rmSync(join(root, "src/link.ts"));
+    const reader = openSync(join(root, "src/a.ts"), "r");
+    try {
+      expectOk(gitDistillSnapshots.restore(root, DIGEST, ["src"]));
+      expect(readFileSync(reader, "utf-8")).toBe("the attempt's\n");
+    } finally {
+      closeSync(reader);
+    }
+    expect([read(root, "src/a.ts"), read(root, "src/tool.sh"), executable(root, "src/tool.sh")]).toEqual(["v1\n", "#!/bin/sh\n", true]);
+    expect(readlinkSync(join(root, "src/link.ts"))).toBe("a.ts");
+    expect(readdirSync(join(root, "src")).sort()).toEqual(["a.ts", "link.ts", "tool.sh"]);
+
+    // What a crash left there is replaced, never written through.
+    symlinkSync("tool.sh", join(root, "src/.loom-staged-leaf"));
+    writeFileSync(join(root, "src/a.ts"), "again\n");
+    expectOk(gitDistillSnapshots.restore(root, DIGEST, ["src/a.ts"]));
+    expect([read(root, "src/a.ts"), read(root, "src/tool.sh")]).toEqual(["v1\n", "#!/bin/sh\n"]);
+    expect(readdirSync(join(root, "src")).sort()).toEqual(["a.ts", "link.ts", "tool.sh"]);
   });
 
   it("is idempotent and leaves an unchanged file's mtime alone", () => {

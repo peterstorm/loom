@@ -12,6 +12,8 @@ import type { DomainResult } from "./orchestration-contract";
 export type ScopeTreeFailure =
   /** A Git command the operation needs did not succeed. */
   | Readonly<{ kind: "git-failed"; command: string; detail: string }>
+  /** No temporary directory could be made to build an index or stage a leaf in. */
+  | Readonly<{ kind: "staging-failed"; detail: string }>
   /** A scope path could not be read, written or removed (a path outside the
    *  repository boundary, an unsupported node, a filesystem error). */
   | Readonly<{ kind: "scope-path-failed"; path: string; detail: string }>;
@@ -20,8 +22,12 @@ export type ScopeTreeFailure =
 export const describeScopeTreeFailure = (failure: ScopeTreeFailure): string =>
   match(failure)
     .with({ kind: "git-failed" }, ({ command, detail }) => `git ${command} ${detail}`)
+    .with({ kind: "staging-failed" }, ({ detail }) => `could not create a temporary directory: ${detail}`)
     .with({ kind: "scope-path-failed" }, ({ path, detail }) => `${path}: ${detail}`)
     .exhaustive();
+
+/** A ref that keeps a scope tree. Loom's own namespace: a branch or a tag is none. */
+export type ScopeTreeRef = `refs/loom/${string}`;
 
 /** The Git modes a leaf may carry: a file, an executable file, a symlink. */
 const TREE_MODES = ["100644", "100755", "120000"] as const;
@@ -51,7 +57,7 @@ export function parseScopeTree(listing: string): DomainResult<readonly ScopeTree
     const parsed = /^(\d{6}) blob ([0-9a-f]{40,64})\t(.+)$/s.exec(record);
     const mode = parsed?.[1];
     if (parsed === null || mode === undefined || !isTreeMode(mode)) {
-      return { ok: false, error: `unreadable snapshot tree record ${JSON.stringify(record)}` };
+      return { ok: false, error: `unreadable scope tree record ${JSON.stringify(record)}` };
     }
     entries.push(Object.freeze({ mode, sha: parsed[2] ?? "", path: parsed[3] ?? "" }));
   }

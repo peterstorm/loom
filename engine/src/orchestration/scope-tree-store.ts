@@ -13,9 +13,10 @@
  *   it lacks. It writes only where bytes, link target or executable bit
  *   differ, so it is idempotent and leaves an untouched file's mtime alone.
  *   Each leaf is staged in the Git directory and renamed into place, so a
- *   crash leaves it as it was, as the tree has it, or absent where something
- *   else had to make way; never half written. Where the Git directory is on
- *   another filesystem, a leaf is written in place and that promise is lost.
+ *   crash leaves it as it was, as the tree has it, or absent where a directory
+ *   had to make way; never half written. Where the Git directory is on
+ *   another filesystem the leaf is staged beside its place instead, and a
+ *   crash can leave that file (`.loom-staged-leaf`) behind.
  * - A ref keeps a captured tree from being collected.
  *
  * Every Git child runs under the one execution policy (`spawnGit`); the ref
@@ -26,7 +27,7 @@
  *
  * Limit: Git stores no empty directory. A scope directory that was empty at
  * capture is indistinguishable from a missing one, so writing the tree back
- * removes it.
+ * removes it when something has filled it since.
  */
 import {
   chmodSync,
@@ -54,10 +55,11 @@ import {
   type ScopeTreeEntry,
   type ScopeTreeFailure,
   type ScopeTreeMode,
+  type ScopeTreeRef,
 } from "../core/scope-tree";
 import type { DomainResult } from "../core/orchestration-contract";
 import { describeCause } from "../utils/describe-cause";
-import { GIT_PROBE_OUTPUT_LIMIT, spawnGit, type SpawnGitRun } from "../utils/git-execution-policy";
+import { GIT_PROBE_OUTPUT_LIMIT, NO_HOOKS, spawnGit, type SpawnGitRun } from "../utils/git-execution-policy";
 import { worktreeVisibleLeafPaths } from "../utils/git-leaves";
 import { describeGitOutcome, gitCleanNegative, gitExitedWith, gitStdoutText } from "../utils/git-spawn-outcome";
 import { inspectRepositoryPath } from "../utils/repository-path";
@@ -65,21 +67,20 @@ import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 
 /** One operation's value, or why it failed. */
 export type ScopeTreeOutcome<T> = DomainResult<T, ScopeTreeFailure>;
-type Outcome<T> = ScopeTreeOutcome<T>;
 
-const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
-const failed = (error: ScopeTreeFailure): Outcome<never> => ({ ok: false, error });
+const ok = <T>(value: T): ScopeTreeOutcome<T> => ({ ok: true, value });
+const failed = (error: ScopeTreeFailure): ScopeTreeOutcome<never> => ({ ok: false, error });
 
 /** One blob's budget: a scope file, read back whole. */
 const BLOB_OUTPUT_LIMIT = 100 * 1024 * 1024;
 
-/** An engine-internal ref write runs no repository hook. */
-const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+/** Where a leaf is staged beside its place, when the Git directory is on another filesystem. */
+const STAGED_BESIDE = ".loom-staged-leaf";
 
 const SCOPE_LABEL = "scope path";
 
 /** One Git command that must exit 0: its stdout, or the failure naming it. */
-function git(root: string, command: string, args: readonly string[], run: Partial<SpawnGitRun> = {}): Outcome<Buffer> {
+function git(root: string, command: string, args: readonly string[], run: Partial<SpawnGitRun> = {}): ScopeTreeOutcome<Buffer> {
   const outcome = spawnGit(args, { cwd: root, maxBuffer: GIT_PROBE_OUTPUT_LIMIT, ...run });
   return gitExitedWith(outcome, [0])
     ? ok(outcome.stdout)
@@ -87,7 +88,7 @@ function git(root: string, command: string, args: readonly string[], run: Partia
 }
 
 /** A filesystem step at one scope path: a throw becomes that path's failure. */
-function atScopePath<T>(path: string, step: () => Outcome<T>): Outcome<T> {
+function atScopePath<T>(path: string, step: () => ScopeTreeOutcome<T>): ScopeTreeOutcome<T> {
   try {
     return step();
   } catch (error) {
@@ -96,7 +97,7 @@ function atScopePath<T>(path: string, step: () => Outcome<T>): Outcome<T> {
 }
 
 /** Every result's value in order, or the first failure. */
-function allOf<T>(results: readonly Outcome<T>[]): Outcome<readonly T[]> {
+function allOf<T>(results: readonly ScopeTreeOutcome<T>[]): ScopeTreeOutcome<readonly T[]> {
   const failure = results.find((result) => !result.ok);
   if (failure !== undefined && !failure.ok) return failure;
   return ok(results.flatMap((result) => (result.ok ? [result.value] : [])));
@@ -143,7 +144,7 @@ function leafAt(root: string, path: string): WorktreeLeaf | null {
  * declared-artifact baseline hashes a directory by); an index entry the
  * worktree no longer holds has no bytes and contributes nothing.
  */
-function scopeLeaves(root: ResolvedBaseDirectory, scopePath: string): Outcome<readonly WorktreeLeaf[]> {
+function scopeLeaves(root: ResolvedBaseDirectory, scopePath: string): ScopeTreeOutcome<readonly WorktreeLeaf[]> {
   return atScopePath(scopePath, () => {
     const inspected = inspectRepositoryPath(root, scopePath, SCOPE_LABEL, { allowLeafSymlink: true });
     if (!inspected.exists) return ok([]);
@@ -158,19 +159,19 @@ function scopeLeaves(root: ResolvedBaseDirectory, scopePath: string): Outcome<re
 }
 
 /** Store one leaf's bytes as a blob: raw, with no clean filter or line-ending conversion. */
-function storeBlob(root: string, leaf: WorktreeLeaf): Outcome<ScopeTreeEntry> {
+function storeBlob(root: string, leaf: WorktreeLeaf): ScopeTreeOutcome<ScopeTreeEntry> {
   const stored = git(root, "hash-object", ["hash-object", "-w", "--stdin"], { input: leaf.bytes });
   if (!stored.ok) return stored;
   return ok({ mode: leaf.mode, sha: stored.value.toString("utf-8").trim(), path: leaf.path });
 }
 
 /** The tree of `entries`, built in a throwaway index so the user's index is never read or written. */
-function writeTree(root: string, entries: readonly ScopeTreeEntry[]): Outcome<string> {
+function writeTree(root: string, entries: readonly ScopeTreeEntry[]): ScopeTreeOutcome<string> {
   let directory: string;
   try {
     directory = mkdtempSync(join(tmpdir(), "loom-scope-index-"));
   } catch (error) {
-    return failed({ kind: "git-failed", command: "write-tree", detail: `could not create a temporary index: ${describeCause(error)}` });
+    return failed({ kind: "staging-failed", detail: describeCause(error) });
   }
   try {
     const location = { GIT_INDEX_FILE: join(directory, "index") };
@@ -201,13 +202,13 @@ export function captureScopeTree(root: ResolvedBaseDirectory, scope: readonly st
 }
 
 /** Point `ref` at `tree`, replacing what it held. */
-export function keepScopeTree(root: ResolvedBaseDirectory, ref: string, tree: string): ScopeTreeOutcome<null> {
+export function keepScopeTree(root: ResolvedBaseDirectory, ref: ScopeTreeRef, tree: string): ScopeTreeOutcome<null> {
   const pointed = git(root, "update-ref", [...NO_HOOKS, "update-ref", ref, tree]);
   return pointed.ok ? ok(null) : pointed;
 }
 
 /** Delete `ref`. Deleting one that does not exist exits 0, so a repeated call is no failure. */
-export function forgetScopeTree(root: ResolvedBaseDirectory, ref: string): ScopeTreeOutcome<null> {
+export function forgetScopeTree(root: ResolvedBaseDirectory, ref: ScopeTreeRef): ScopeTreeOutcome<null> {
   const deleted = git(root, "update-ref", [...NO_HOOKS, "update-ref", "-d", ref]);
   return deleted.ok ? ok(null) : deleted;
 }
@@ -238,7 +239,7 @@ function presentLeafPaths(root: string, scopePath: string, exists: boolean): rea
 /**
  * Remove one leaf the tree lacks, then every directory it leaves empty
  * below the scope path — and the scope path itself when the tree holds
- * nothing there, so a directory the attempt created is gone again. The walk
+ * nothing there, so a directory made since the capture is gone again. The walk
  * up ends at the first directory that still holds something (`ENOTEMPTY`, or
  * `EEXIST` where the platform reports it so) or is already gone; any other
  * failure to remove one is thrown, and becomes this scope path's failure.
@@ -260,8 +261,8 @@ function removeLeaf(root: string, scopePath: string, leaf: string, removeScopeDi
 
 /**
  * Make every parent of `path` a real directory. A parent at or below the
- * scope path that is a file or a link is the attempt's write and is replaced;
- * one above the scope path is not this Task's to change.
+ * scope path that is a file or a link is within the Task's declared scope and
+ * is replaced; one above the scope path is not this Task's to change.
  */
 function ensureParentDirectories(root: string, scopePath: string, path: string): void {
   const segments = path.split("/").slice(0, -1);
@@ -289,6 +290,18 @@ function createLeaf(path: string, entry: ScopeTreeEntry, bytes: Buffer, permissi
   chmodSync(path, restoredFilePermissions(permissions ?? lstatSync(path).mode & 0o777, entry.mode === "100755"));
 }
 
+/** Create one leaf at `staged` and rename it to `path`, replacing a file or a link itself, never a link's target. */
+function placeLeaf(staged: string, path: string, entry: ScopeTreeEntry, bytes: Buffer, permissions: number | null): void {
+  rmSync(staged, { force: true });
+  try {
+    createLeaf(staged, entry, bytes, permissions);
+    renameSync(staged, path);
+  } catch (error) {
+    rmSync(staged, { force: true });
+    throw error;
+  }
+}
+
 /** Write one leaf back, touching the path only where it differs. */
 function writeEntry(root: string, staging: string, entry: ScopeTreeEntry, bytes: Buffer): void {
   const absolute = join(root, entry.path);
@@ -301,22 +314,18 @@ function writeEntry(root: string, staging: string, entry: ScopeTreeEntry, bytes:
     if (wanted !== permissions) chmodSync(absolute, wanted);
     return;
   }
-  // A rename replaces a file or a link itself, never a link's target; only a directory must go first.
+  // Only a directory must go first: a rename replaces anything else.
   if (stat?.isDirectory() === true) rmSync(absolute, { recursive: true, force: true });
-  const staged = join(staging, "leaf");
-  createLeaf(staged, entry, bytes, permissions);
   try {
-    renameSync(staged, absolute);
+    placeLeaf(join(staging, "leaf"), absolute, entry, bytes, permissions);
   } catch (error) {
-    rmSync(staged, { force: true });
     if (errorCodeOf(error) !== "EXDEV") throw error;
-    rmSync(absolute, { force: true });
-    createLeaf(absolute, entry, bytes, permissions);
+    placeLeaf(join(dirname(absolute), STAGED_BESIDE), absolute, entry, bytes, permissions);
   }
 }
 
 /** Make one scope path what the tree holds: remove what it lacks, write back what it has. */
-function writeScopePath(root: ResolvedBaseDirectory, staging: string, rawScopePath: string, tree: readonly ScopeTreeEntry[]): Outcome<null> {
+function writeScopePath(root: ResolvedBaseDirectory, staging: string, rawScopePath: string, tree: readonly ScopeTreeEntry[]): ScopeTreeOutcome<null> {
   return atScopePath(rawScopePath, () => {
     const inspected = inspectRepositoryPath(root, rawScopePath, SCOPE_LABEL, { allowLeafSymlink: true });
     const scopePath = inspected.relative;
@@ -336,13 +345,13 @@ function writeScopePath(root: ResolvedBaseDirectory, staging: string, rawScopePa
 }
 
 /** A new directory in this worktree's Git directory, to stage leaves in. */
-function stagingDirectory(root: string): Outcome<string> {
+function stagingDirectory(root: string): ScopeTreeOutcome<string> {
   const located = git(root, "rev-parse", ["rev-parse", "--absolute-git-dir"]);
   if (!located.ok) return located;
   try {
     return ok(mkdtempSync(join(located.value.toString("utf-8").replace(/\n$/, ""), "loom-staged-")));
   } catch (error) {
-    return failed({ kind: "git-failed", command: "rev-parse", detail: `could not create a staging directory: ${describeCause(error)}` });
+    return failed({ kind: "staging-failed", detail: describeCause(error) });
   }
 }
 

@@ -14,15 +14,16 @@
  */
 import type { AttemptCodeRoot } from "../attempt-workspace";
 import { decideAttemptInstallation, type InstallDecision } from "../core/attempt-installation";
+import type { ImplementationAuthorityDigest } from "../core/implementation-completion";
 import type { DomainResult } from "../core/orchestration-contract";
-import { scopeTreeEntriesUnder, type ScopeTreeFailure } from "../core/scope-tree";
+import type { ScopeTreeFailure } from "../core/scope-tree";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { captureScopeLeaves, captureScopeTree, forgetScopeTree, keepScopeTree, readScopeTree, writeScopeTree, type ScopeTreeOutcome } from "./scope-tree-store";
 
 /** Every attempt's base is a ref below this. */
 export const ATTEMPT_BASE_REFS = "refs/loom/attempt/";
 
-export const attemptBaseRef = (authorityDigest: string): string => `${ATTEMPT_BASE_REFS}${authorityDigest}`;
+export const attemptBaseRef = (authorityDigest: ImplementationAuthorityDigest): `${typeof ATTEMPT_BASE_REFS}${string}` => `${ATTEMPT_BASE_REFS}${authorityDigest}`;
 
 /** The two trees one attempt has, what it may change, and the attempt itself. */
 export type AttemptInstallation = Readonly<{
@@ -30,7 +31,7 @@ export type AttemptInstallation = Readonly<{
   codeRoot: AttemptCodeRoot;
   /** The Task's declared paths, repository-relative. */
   declared: readonly string[];
-  authorityDigest: string;
+  authorityDigest: ImplementationAuthorityDigest;
 }>;
 
 /** Why nothing could be decided, or why writing stopped part-way (then installing again continues). */
@@ -46,7 +47,7 @@ export function recordAttemptBase({ codeRoot, declared, authorityDigest }: Omit<
 }
 
 /** Forget the base once the attempt's settlement is durable. Forgetting none is no failure. */
-export const forgetAttemptBase = (mainTree: ResolvedBaseDirectory, authorityDigest: string): ScopeTreeOutcome<null> =>
+export const forgetAttemptBase = (mainTree: ResolvedBaseDirectory, authorityDigest: ImplementationAuthorityDigest): ScopeTreeOutcome<null> =>
   forgetScopeTree(mainTree, attemptBaseRef(authorityDigest));
 
 /** Install the attempt, or name what conflicts and write nothing. The decision it acted on. */
@@ -59,12 +60,7 @@ export function installAttempt({ mainTree, codeRoot, declared, authorityDigest }
   if (!attempt.ok) return attempt;
   const main = captureScopeLeaves(mainTree, declared);
   if (!main.ok) return main;
-  const started = base.value;
-  const decision = decideAttemptInstallation({
-    base: declared.flatMap((path) => scopeTreeEntriesUnder(started, path)),
-    attempt: attempt.value,
-    main: main.value,
-  });
+  const decision = decideAttemptInstallation({ base: base.value, attempt: attempt.value, main: main.value });
   if (decision.kind === "conflict" || decision.paths.length === 0) return { ok: true, value: decision };
   const written = writeScopeTree(mainTree, declared, attempt.value);
   return written.ok ? { ok: true, value: decision } : written;

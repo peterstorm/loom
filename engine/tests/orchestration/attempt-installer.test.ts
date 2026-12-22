@@ -7,7 +7,7 @@ import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, st
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { forgetAttemptBase, installAttempt, recordAttemptBase, type AttemptInstallation } from "../../src/orchestration/attempt-installer";
-import { attemptRootAt } from "../fixtures/attempt-code-root";
+import { attemptDigest, attemptRootAt } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { git, gitResult, write } from "../fixtures/git-repository";
 
@@ -30,7 +30,7 @@ function attempt(): AttemptInstallation {
   git(mainTree, ["add", "--all"]);
   git(mainTree, ["commit", "--quiet", "-m", "seed"]);
   git(mainTree, ["worktree", "add", "--quiet", "--detach", join(parent, "tree")]);
-  const installation = { mainTree, codeRoot: attemptRootAt(join(parent, "tree")), declared: DECLARED, authorityDigest: "a".repeat(64) };
+  const installation = { mainTree, codeRoot: attemptRootAt(join(parent, "tree")), declared: DECLARED, authorityDigest: attemptDigest("a") };
   expect(recordAttemptBase(installation)).toEqual({ ok: true, value: null });
   return installation;
 }
@@ -99,6 +99,14 @@ describe("installAttempt", () => {
 
     expect(installAttempt(installation)).toEqual({ ok: true, value: { kind: "install", paths: ["src/edited.ts"] } });
     expect(read(installation.mainTree, "src/edited.ts")).toBe("on top of it\n");
+  });
+
+  it("installs a declared directory written with a trailing slash", () => {
+    const installation = { ...attempt(), declared: ["pkg/"] };
+    write(installation.codeRoot, "pkg/a.ts", "a v2\n");
+
+    expect(installAttempt(installation)).toEqual({ ok: true, value: { kind: "install", paths: ["pkg/a.ts"] } });
+    expect(read(installation.mainTree, "pkg/a.ts")).toBe("a v2\n");
   });
 
   it("replaces a file by a link without writing through it", () => {

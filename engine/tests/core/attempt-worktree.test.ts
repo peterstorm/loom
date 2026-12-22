@@ -1,13 +1,14 @@
 /** What Git records about an attempt's worktree, and when it needs dependencies of its own. */
 import { describe, expect, it } from "vitest";
 import { attemptLockReason, attemptOfWorktree, mayInstallPackages } from "../../src/core/attempt-worktree";
+import { attemptDigest } from "../fixtures/attempt-code-root";
 
 describe("attemptOfWorktree", () => {
   it("reads back the attempt its lock names", () => {
-    expect(attemptOfWorktree({ path: "/w", lockReason: attemptLockReason("abc") })).toBe("abc");
+    expect(attemptOfWorktree({ path: "/w", lockReason: attemptLockReason(attemptDigest("a")) })).toBe(attemptDigest("a"));
   });
 
-  it.each([null, "", "claude agent abc"])("claims no worktree locked as %j", (lockReason) => {
+  it.each([null, "", `claude agent ${"a".repeat(64)}`, "loom attempt abc", "loom attempt "])("claims no worktree locked as %j", (lockReason) => {
     expect(attemptOfWorktree({ path: "/w", lockReason })).toBeNull();
   });
 });

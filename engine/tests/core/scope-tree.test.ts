@@ -37,6 +37,7 @@ describe("the scope tree wire format", () => {
   it("refuses a record that is no file, executable or symlink blob", () => {
     expect(parseScopeTree(`160000 commit ${SHA}\tvendor/sub\0`).ok).toBe(false);
     expect(parseScopeTree(`040000 tree ${SHA}\tsrc\0`).ok).toBe(false);
+    expect(parseScopeTree(`100600 blob ${SHA}\tsrc/a.ts\0`).ok).toBe(false);
     expect(parseScopeTree("garbage\0").ok).toBe(false);
   });
 
@@ -93,6 +94,7 @@ describe("describeScopeTreeFailure", () => {
   it("names each failure's own cause", () => {
     expect(describeScopeTreeFailure({ kind: "git-failed", command: "write-tree", detail: "exited 128: fatal" }))
       .toBe("git write-tree exited 128: fatal");
+    expect(describeScopeTreeFailure({ kind: "staging-failed", detail: "ENOSPC" })).toBe("could not create a temporary directory: ENOSPC");
     expect(describeScopeTreeFailure({ kind: "scope-path-failed", path: "src/a.ts", detail: "EACCES" }))
       .toBe("src/a.ts: EACCES");
   });

@@ -48,9 +48,11 @@ settles as implemented.**
 - **Preparation.** The harness creates the worktree: Claude Code through the rewritten Agent call, Pi through Loom before
   the spawn. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
   and records the resulting tree as the attempt's base. Until that record exists, every tool call of the agent that could
-  write is refused. A failed preparation is an environment fault and spends no attempt.
-- **Dependencies.** `node_modules` is linked, as in ADR-0038, not copied: each copy of this repository's would cost about
-  half a gigabyte. A package of the repository itself is linked to the worktree's own source, so a Task never tests a
+  write is refused. A failed preparation is an environment fault and spends no attempt. An attempt has one worktree: while
+  it exists, a second is refused, and once it is gone another is prepared from the start.
+- **Dependencies.** `node_modules` is linked package by package, as in ADR-0038, not copied: each copy of this repository's
+  would cost about half a gigabyte. The directory itself is real, because the usual ignore rule for it does not match a
+  link, and Git would then report the link as the attempt's work. A package of the repository itself is linked to the worktree's own source, so a Task never tests a
   sibling package's old code. A Task that declares a package manifest or lockfile by name gets a private copy, which it can
   install into. Other ignored files a project needs, such as generated code, are named in the Verification Manifest.
 - **Installation.** Settlement judges the worktree. On `implemented`, under the State File lock and before the state is
@@ -63,7 +65,9 @@ settles as implemented.**
   | anything else | conflict: nothing is installed and the worktree is kept |
 
   All paths are decided before the first is written, and each file is renamed into place, never written in place. A crash
-  part-way is repaired by settling again, because every path then reads as "base" or as "nothing to do". A conflict is an environment fault naming the paths.
+  part-way is repaired by settling again, because every path then reads as "base" or as "nothing to do". Only where the Git
+  directory is on another filesystem can a crash leave a file of its own, `.loom-staged-leaf`, beside the one it was
+  writing. In a declared directory that file reads as a conflict until it is deleted. A conflict is an environment fault naming the paths.
 - **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
   fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. Harness extensions can
   write folders of their own into a worktree (one wrote a memory folder in the Pi probe); a project ignores those, as it must
@@ -110,6 +114,8 @@ The typecheck half of loom#321 follows step 6.
 - A cold build directory per Task costs time and disk on compiled languages.
 - An installed package that itself depends on a package of the repository still loads the main checkout's version of it, and
   so does an installed command that belongs to one.
+- A declared directory whose `node_modules` is itself a link in the main checkout always conflicts, unless an ignore rule
+  matches that link: Git counts it as content there, and the worktree has a directory in its place.
 - A person who edits a declared file while it is being installed can lose that edit: the comparison and the write are two
   steps, and the State File lock holds back only Loom.
 - Claude Code's hook order and directory naming are observed, not documented. A smoke test pins them, and a workspace that

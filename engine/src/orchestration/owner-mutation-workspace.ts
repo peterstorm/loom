@@ -13,8 +13,7 @@
  *   is never overlaid), runs, and restores the owner's original bytes afterwards, even
  *   when the run throws; a restore that fails after a throwing run keeps the
  *   run's throw as the cause.
- * - The worktree is removed (`git worktree remove --force`, then the directory
- *   itself, then `git worktree prune`) in `finally`, whatever the use did.
+ * - The worktree is removed (`removeWorktree`), whatever the use did.
  *
  * Setup and removal failures are the named `worktree-failed` infrastructure
  * failure, returned as data; a throw from the use itself is rethrown after the
@@ -73,8 +72,8 @@ const worktreeFailed = (detail: string): OwnerInfrastructureFailure => ({ kind: 
 // Opening and removing the worktree
 // ---------------------------------------------------------------------------
 
-type OpenedBase = Readonly<{ directory: string; links: readonly string[]; root: CanonicalRepositoryRoot }>;
-type Opened = Readonly<{ directory: string; links: readonly string[]; workspace: MutationWorkspace }>;
+type OpenedBase = Readonly<{ directory: string; root: CanonicalRepositoryRoot }>;
+type Opened = Readonly<{ directory: string; workspace: MutationWorkspace }>;
 
 /** A generic detached worktree of one repository root, with its dirty bytes overlaid and node_modules shared. */
 export type IsolatedWorktreeSpec = Readonly<{
@@ -138,29 +137,29 @@ function openBase(
   } catch (cause) {
     return failure(worktreeFailed(`the isolated copy's directory could not be made: ${describeCause(cause)}`));
   }
-  const abandon = (detail: string, links: readonly string[] = []): DomainResult<OpenedBase, OwnerInfrastructureFailure> => {
-    const leftover = removeWorktree(repositoryRoot, directory, links);
+  const abandon = (detail: string): DomainResult<OpenedBase, OwnerInfrastructureFailure> => {
+    const leftover = removeWorktree(repositoryRoot, directory);
     return failure(worktreeFailed(leftover === null ? detail : `${detail}; cleanup: ${leftover}`));
   };
 
   const added = git(repositoryRoot, ["worktree", "add", "--detach", directory, "HEAD"]);
   if (!added.ok) return abandon(`the isolated copy could not be made: ${added.error}`);
-  const shared = copyMainTree(repositoryRoot, directory, runnerCwd);
-  if (!shared.ok) return abandon(shared.error);
+  const copied = copyMainTree(repositoryRoot, directory, runnerCwd);
+  if (!copied.ok) return abandon(copied.error);
   const root = parseCanonicalRepositoryRoot(directory);
-  if (!root.ok) return abandon(`the isolated copy's root is not canonical: ${"message" in root.error ? root.error.message : root.error.kind}`, shared.value);
-  return success({ directory, links: shared.value, root: root.value });
+  if (!root.ok) return abandon(`the isolated copy's root is not canonical: ${"message" in root.error ? root.error.message : root.error.kind}`);
+  return success({ directory, root: root.value });
 }
 
 function open(spec: MutationWorkspaceSpec): DomainResult<Opened, OwnerInfrastructureFailure> {
   const base = openBase(spec.repositoryRoot, spec.runnerCwd, "loom-owner-mutation-");
   if (!base.ok) return base;
-  const { directory, links, root } = base.value;
+  const { directory, root } = base.value;
   try {
-    return success({ directory, links, workspace: workspaceAt(root, spec.ownerPath, spec.reportPath) });
+    return success({ directory, workspace: workspaceAt(root, spec.ownerPath, spec.reportPath) });
   } catch (cause) {
     const detail = `the isolated copy's owner could not be read: ${describeCause(cause)}`;
-    const leftover = removeWorktree(spec.repositoryRoot, directory, links);
+    const leftover = removeWorktree(spec.repositoryRoot, directory);
     return failure(worktreeFailed(leftover === null ? detail : `${detail}; cleanup: ${leftover}`));
   }
 }
@@ -168,18 +167,17 @@ function open(spec: MutationWorkspaceSpec): DomainResult<Opened, OwnerInfrastruc
 async function useOpenedWorkspace<T>(
   repositoryRoot: CanonicalRepositoryRoot,
   directory: string,
-  links: readonly string[],
   use: () => Promise<T>,
 ): Promise<DomainResult<T, OwnerInfrastructureFailure>> {
   let value: T;
   try {
     value = await use();
   } catch (cause) {
-    const leftover = removeWorktree(repositoryRoot, directory, links);
+    const leftover = removeWorktree(repositoryRoot, directory);
     if (leftover === null) throw cause;
     throw new Error(`${describeCause(cause)}; the isolated copy could not be removed afterwards: ${leftover}`, { cause });
   }
-  const leftover = removeWorktree(repositoryRoot, directory, links);
+  const leftover = removeWorktree(repositoryRoot, directory);
   return leftover === null ? success(value) : failure(worktreeFailed(`the isolated copy could not be removed: ${leftover}`));
 }
 
@@ -189,12 +187,12 @@ export async function withIsolatedWorktree<T>(
 ): Promise<DomainResult<T, OwnerInfrastructureFailure>> {
   const opened = openBase(spec.repositoryRoot, spec.runnerCwd, "loom-isolated-worktree-");
   if (!opened.ok) return opened;
-  const { directory, links, root } = opened.value;
-  return useOpenedWorkspace(spec.repositoryRoot, directory, links, () => use(root));
+  const { directory, root } = opened.value;
+  return useOpenedWorkspace(spec.repositoryRoot, directory, () => use(root));
 }
 
 /**
- * Open one isolated workspace, hand it to `use`, and remove it in `finally`.
+ * Open one isolated workspace, hand it to `use`, and remove it afterwards.
  * A copy that cannot be made or removed is `worktree-failed`; `use` never runs
  * on a copy that could not be made. A throwing `use` is rethrown, carrying the
  * removal failure in its message (and the original throw as `cause`) when the
@@ -206,6 +204,6 @@ export async function withMutationWorkspace<T>(
 ): Promise<DomainResult<T, OwnerInfrastructureFailure>> {
   const opened = open(spec);
   if (!opened.ok) return opened;
-  const { directory, links, workspace } = opened.value;
-  return useOpenedWorkspace(spec.repositoryRoot, directory, links, () => use(workspace));
+  const { directory, workspace } = opened.value;
+  return useOpenedWorkspace(spec.repositoryRoot, directory, () => use(workspace));
 }

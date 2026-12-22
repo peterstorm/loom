@@ -175,3 +175,13 @@ as a red baseline, even though the test passed in the real workspace. Two fixes:
   workspace's" in `engine/tests/orchestration/owner-mutation-workspace.test.ts`.
 - `engine/node_modules` is no longer tracked. Dependencies come from `bun install --frozen-lockfile` against
   `engine/bun.lock`, as `docs/operations.md` already prescribes.
+
+## Amendment (2026-12-22): packages are linked one by one
+The copy moved to `engine/src/orchestration/main-tree-copy.ts`, which attempt worktrees share (ADR-0167). Three things
+changed for owner verification:
+- `node_modules` in the copy is a directory with one link per package, not one link to the whole. A package of the
+  repository itself is linked to the copy's own source, so a mutant in it is judged against the copy and not the real
+  workspace. An ignore rule for the directory also matches it, which it does not for a link.
+- Other worktrees of the repository that lie inside the workspace are left out of the overlay.
+- Teardown removes the directory first, never following its links, and then Git's record of it. The links are no longer
+  recorded and unlinked one by one. A directory that cannot be removed keeps its record, so it can still be found.

@@ -8,18 +8,19 @@
  *   deleted) exactly. Other worktrees of the repository that lie inside the
  *   main tree, which Git lists as untracked directories, are not its content
  *   and are left out.
- * - `node_modules` are shared by symlink, never copied, and never written
- *   through: the repository root's, the runner cwd's, and that of each
- *   directory Git lists an ignored entry under (a workspace package's own,
- *   issue #265; `sharedNodeModulesDirectories`). One inside a wholly ignored
- *   parent directory is not shared. One the checkout carries from HEAD is
- *   replaced by the link.
- * - A `node_modules` that links a package of this same repository is shared
- *   entry by entry instead, with that package linked to the copy's own source.
- *   Linked whole, it would load the main tree's version of the package.
- * - A copy whose work may install packages gets `node_modules` of its own
- *   (`private`), so the install never writes into the main tree's. The files
- *   are cloned where the filesystem can.
+ * - Dependencies: the `node_modules` of the repository root, of the runner
+ *   cwd, and of each directory Git lists an ignored entry under (a workspace
+ *   package's own, issue #265; `sharedNodeModulesDirectories`). One inside a
+ *   wholly ignored parent directory is left out. One the checkout carries from
+ *   HEAD is replaced.
+ * - A `linked` copy gets a directory with a symlink per package, not one link
+ *   to the whole: an ignore rule for the directory does not match a link, and
+ *   Git would take the link for the copy's own work. A package of this same
+ *   repository is linked to the copy's own source; through the main tree's
+ *   link it would load the main tree's version.
+ * - A copy whose work may install packages gets the files themselves
+ *   (`private`), so the install never writes into the main tree's. They are
+ *   cloned where the filesystem can.
  *
  * Every failure is returned as text; the caller names the operation.
  */
@@ -44,7 +45,7 @@ import { sharedNodeModulesDirectories } from "../core/owner-verification/node-mo
 import { statusPaths } from "../core/owner-verification/status-paths";
 import { parseWorktreeList, type RegisteredWorktree } from "../core/worktree-list";
 import { describeCause } from "../utils/describe-cause";
-import { GIT_PROBE_OUTPUT_LIMIT, spawnGit } from "../utils/git-execution-policy";
+import { GIT_PROBE_OUTPUT_LIMIT, NO_HOOKS, spawnGit } from "../utils/git-execution-policy";
 import { describeGitOutcome, gitExitedWith } from "../utils/git-spawn-outcome";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 
@@ -52,9 +53,6 @@ import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 export type DependencyMode = "linked" | "private";
 
 export type Step<T> = DomainResult<T, string>;
-
-/** A worktree the engine makes or changes runs none of the repository's hooks. */
-const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
 
 /** One policy-bound, hook-free Git command in `cwd`: its stdout, or why it failed. */
 export function git(cwd: string, args: readonly string[]): Step<Buffer> {
@@ -107,10 +105,11 @@ function overlay(source: CanonicalRepositoryRoot, target: string): Step<void> {
   if (!paths.ok) return paths;
   const worktrees = registeredWorktrees(source);
   if (!worktrees.ok) return worktrees;
-  const others = worktrees.value.map(({ path }) => path).filter((path) => path !== source);
+  // A worktree that contains the source, as the main checkout does one below it, leaves nothing out.
+  const nested = worktrees.value.map(({ path }) => path).filter((path) => path !== source && within(source, path));
   try {
     for (const path of paths.value) {
-      if (!others.some((other) => within(other, join(source, path)))) overlayPath(source, target, path);
+      if (!nested.some((other) => within(other, join(source, path)))) overlayPath(source, target, path);
     }
     return success(undefined);
   } catch (cause) {
@@ -121,20 +120,6 @@ function overlay(source: CanonicalRepositoryRoot, target: string): Step<void> {
 // ---------------------------------------------------------------------------
 // Dependencies
 // ---------------------------------------------------------------------------
-
-/** Remove each shared `node_modules`, never following a link; the problems, empty when every one is gone. */
-function unshareAll(shared: readonly string[]): readonly string[] {
-  const problems: string[] = [];
-  for (const path of shared) {
-    try {
-      if (lstatSync(path).isSymbolicLink()) unlinkSync(path);
-      else rmSync(path, { recursive: true });
-    } catch (cause) {
-      problems.push(`unlinking ${path} failed: ${describeCause(cause)}`);
-    }
-  }
-  return problems;
-}
 
 /** Where in the copy a `node_modules` entry of the main tree points, when it links a package of this same repository, its root included; null otherwise. */
 function ownPackage(source: string, target: string, entry: string): string | null {
@@ -154,20 +139,17 @@ function packageEntries(nodeModules: string): readonly string[] {
   });
 }
 
-/** Provide the `node_modules` at `from` as `to`: a copy, one link, or a link per package when it links packages of this repository. */
+/** Provide the `node_modules` at `from` as the directory `to`, where nothing is: its files, or a link per package. */
 function provideNodeModules(mode: DependencyMode, source: string, target: string, from: string, to: string): void {
   const entries = packageEntries(from).map((name) => ({ name, own: ownPackage(source, target, join(from, name)) }));
   if (mode === "private") {
-    cpSync(from, to, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    // The directory itself, when `from` is a link: a copied link would hand the install the main tree's.
+    cpSync(realpathSync.native(from), to, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
     for (const { name, own } of entries) {
       if (own === null) continue;
       unlinkSync(join(to, name));
       symlinkSync(own, join(to, name));
     }
-    return;
-  }
-  if (entries.every(({ own }) => own === null)) {
-    symlinkSync(from, to);
     return;
   }
   for (const { name, own } of entries) {
@@ -178,25 +160,18 @@ function provideNodeModules(mode: DependencyMode, source: string, target: string
 
 /**
  * Share the `node_modules` of every directory `sharedNodeModulesDirectories`
- * names from the main tree; what this created, for removal. A
+ * names from the main tree. A
  * `node_modules` the checkout itself carries (committed to Git) is replaced,
  * never kept: a test must resolve the main tree's installed packages, not a
  * stale committed subset. A directory whose checkout resolves outside the
  * copy (a committed symlink) is refused before anything is removed, so the
- * replacement can never delete the main tree's dependencies. A refusal or
- * failure removes what was already shared before it returns, so cleanup never
- * depends on the caller.
+ * replacement can never delete the main tree's dependencies.
  */
-function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runnerCwd: RepositoryRelativePath, mode: DependencyMode): Step<readonly string[]> {
+function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runnerCwd: RepositoryRelativePath, mode: DependencyMode): Step<void> {
   const listed = git(source, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
   if (!listed.ok) return listed;
   const directories = sharedNodeModulesDirectories(listed.value.toString("utf-8"), runnerCwd);
   if (!directories.ok) return directories;
-  const shared: string[] = [];
-  const withdraw = (detail: string): Step<readonly string[]> => {
-    const problems = unshareAll(shared);
-    return failure(problems.length === 0 ? detail : `${detail}; ${problems.join("; ")}`);
-  };
   try {
     for (const directory of directories.value) {
       const from = join(absolute(source, directory), "node_modules");
@@ -205,15 +180,14 @@ function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runne
       mkdirSync(dirname(to), { recursive: true });
       const parent = realpathSync.native(dirname(to));
       if (!within(target, parent)) {
-        return withdraw(`sharing node_modules refused: ${directory} resolves to ${parent}, outside the isolated copy`);
+        return failure(`sharing node_modules refused: ${directory} resolves to ${parent}, outside the isolated copy`);
       }
       rmSync(to, { recursive: true, force: true });
-      shared.push(to);
       provideNodeModules(mode, source, target, from, to);
     }
-    return success(shared);
+    return success(undefined);
   } catch (cause) {
-    return withdraw(`sharing node_modules failed: ${describeCause(cause)}`);
+    return failure(`sharing node_modules failed: ${describeCause(cause)}`);
   }
 }
 
@@ -223,28 +197,33 @@ function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runne
 
 /**
  * Bring `target`, a worktree checked out at the main tree's HEAD, to what the
- * main tree holds; the `node_modules` it shares, for `removeWorktree`.
+ * main tree holds. After a failure it is part-way there: remove it, or check it
+ * out again and start over.
  */
 export function copyMainTree(
   source: CanonicalRepositoryRoot,
   target: string,
   runnerCwd: RepositoryRelativePath,
   dependencies: DependencyMode = "linked",
-): Step<readonly string[]> {
+): Step<void> {
   const overlaid = overlay(source, target);
   return overlaid.ok ? shareNodeModules(source, target, runnerCwd, dependencies) : overlaid;
 }
 
-/** Remove a worktree: the `node_modules` it shares first (never followed), then Git's registration, locked or not, and the directory. Null when it is gone. */
-export function removeWorktree(repositoryRoot: CanonicalRepositoryRoot, directory: string, shared: readonly string[]): string | null {
-  const problems = [...unshareAll(shared)];
-  const removed = git(repositoryRoot, ["worktree", "remove", "--force", "--force", directory]);
+/**
+ * Remove a worktree, locked or not; null when it is gone. The directory goes
+ * first, its links never followed: Git drops its record of a worktree even
+ * when it could not delete all of it, and with the record goes the lock that
+ * names what is left. A directory that was never registered is no problem.
+ */
+export function removeWorktree(repositoryRoot: CanonicalRepositoryRoot, directory: string): string | null {
   try {
     rmSync(directory, { recursive: true, force: true });
   } catch (cause) {
-    problems.push(`removing ${directory} failed: ${describeCause(cause)}`);
+    return `removing ${directory} failed: ${describeCause(cause)}`;
   }
-  const pruned = git(repositoryRoot, ["worktree", "prune"]);
-  if (!removed.ok && !pruned.ok) problems.push(`${removed.error}; ${pruned.error}`);
-  return problems.length === 0 && !existsSync(directory) ? null : problems.join("; ") || `${directory} still exists`;
+  const removed = git(repositoryRoot, ["worktree", "remove", "--force", "--force", directory]);
+  if (removed.ok) return null;
+  const left = registeredWorktrees(repositoryRoot);
+  return left.ok && !left.value.some(({ path }) => path === directory) ? null : removed.error;
 }

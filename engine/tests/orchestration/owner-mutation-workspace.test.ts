@@ -2,7 +2,7 @@
  * The owner-mutation workspace (AD-8; FR-015, FR-016, AS-016, AS-017) over a
  * real Git fixture repository: a detached worktree outside the repository,
  * overlaid with every path the reviewed workspace changed, deleted or added,
- * sharing `node_modules` by symlink, and removed in `finally` whatever the
+ * sharing `node_modules` package by package, and removed in `finally` whatever the
  * run did. The real workspace's bytes never change.
  */
 
@@ -113,29 +113,26 @@ describe("withMutationWorkspace", () => {
     expect(repo.workspaceBytes()).toEqual(before);
   }, TIMEOUT_MS);
 
-  it("shares the repository root's and the runner cwd's node_modules by symlink, never by copy", async () => {
+  it("shares the repository root's and the runner cwd's node_modules by symlink, package by package and never by copy", async () => {
     const repo = build();
     appendFileSync(join(repo.root, ".git", "info", "exclude"), "node_modules/\n");
     mkdirSync(join(repo.root, "node_modules", "pkg"), { recursive: true });
     writeFileSync(join(repo.root, "node_modules", "pkg", "index.js"), "export {};\n");
-    mkdirSync(join(repo.root, "tests", "node_modules"), { recursive: true });
+    mkdirSync(join(repo.root, "tests", "node_modules", "tool"), { recursive: true });
     const result = await withMutationWorkspace({ ...specOf(repo), runnerCwd: pathOf("tests") }, async (workspace) => {
-      const rootLink = join(workspace.root, "node_modules");
-      const cwdLink = join(workspace.root, "tests", "node_modules");
       return {
-        rootIsLink: lstatSync(rootLink).isSymbolicLink(),
-        rootTarget: readlinkSync(rootLink),
-        cwdIsLink: lstatSync(cwdLink).isSymbolicLink(),
-        cwdTarget: readlinkSync(cwdLink),
+        rootTarget: readlinkSync(join(workspace.root, "node_modules", "pkg")),
+        cwdTarget: readlinkSync(join(workspace.root, "tests", "node_modules", "tool")),
+        // An ignore rule for the directory does not match a link, which Git would list.
+        status: execFileSync("git", ["-C", workspace.root, "status", "--porcelain"], { encoding: "utf8" }).includes("node_modules"),
       };
     });
     expect(result).toEqual({
       ok: true,
       value: {
-        rootIsLink: true,
-        rootTarget: join(repo.root, "node_modules"),
-        cwdIsLink: true,
-        cwdTarget: join(repo.root, "tests", "node_modules"),
+        rootTarget: join(repo.root, "node_modules", "pkg"),
+        cwdTarget: join(repo.root, "tests", "node_modules", "tool"),
+        status: false,
       },
     });
     expect(existsSync(join(repo.root, "node_modules", "pkg", "index.js"))).toBe(true);
@@ -152,6 +149,17 @@ describe("withMutationWorkspace", () => {
     }));
     expect(result).toEqual({ ok: true, value: { sibling: false, note: "the main tree's own\n" } });
     expect(repo.worktrees()).toEqual([repo.root, sibling]);
+  }, TIMEOUT_MS);
+
+  it("carries the uncommitted work of a repository root that is itself a worktree inside another one", async () => {
+    const repo = build();
+    const nested = join(repo.root, ".claude", "worktrees", "nested");
+    execFileSync("git", ["-C", repo.root, "worktree", "add", "-q", "--detach", nested]);
+    writeFileSync(join(nested, OWNER_FIXTURE.owner), "uncommitted in the nested worktree\n");
+    writeFileSync(join(nested, "notes.txt"), "untracked\n");
+    const result = await withMutationWorkspace({ ...specOf(repo), repositoryRoot: canonicalRoot(nested) }, async (workspace) =>
+      [read(workspace.root, OWNER_FIXTURE.owner), read(workspace.root, "notes.txt")]);
+    expect(result).toEqual({ ok: true, value: ["uncommitted in the nested worktree\n", "untracked\n"] });
   }, TIMEOUT_MS);
 
   it("links a package of the repository itself to the copy's own source, and every other package to the real one", async () => {
@@ -200,13 +208,13 @@ describe("withMutationWorkspace", () => {
     }
     mkdirSync(join(repo.root, "packages", "host", "node_modules", "nested", "node_modules"), { recursive: true });
     mkdirSync(join(repo.root, "dist", "node_modules"), { recursive: true });
-    const linked = ["node_modules", "packages/host/node_modules", "packages/framework/node_modules"] as const;
+    const linked = ["node_modules/shared", "packages/host/node_modules/host-dep", "packages/framework/node_modules/framework-dep"] as const;
     let opened = "";
     const result = await withMutationWorkspace(specOf(repo), async (workspace) => {
       opened = workspace.root;
       const at = (path: string): string => join(workspace.root, ...path.split("/"));
       return {
-        targets: linked.map((path) => (lstatSync(at(path)).isSymbolicLink() ? readlinkSync(at(path)) : `${path} is not a link`)),
+        targets: linked.map((path) => readlinkSync(at(path))),
         hostDependencyVisible: existsSync(at("packages/host/node_modules/host-dep/index.js")),
         ignoredParentLeftOut: existsSync(at("dist")),
       };
@@ -227,7 +235,7 @@ describe("withMutationWorkspace", () => {
     expect(repo.worktrees()).toEqual([repo.root]);
   }, TIMEOUT_MS);
 
-  it("replaces a workspace package's node_modules the checkout carries (committed to Git) with the link to the real one, which Git lists only entry by entry", async () => {
+  it("replaces a workspace package's node_modules the checkout carries (committed to Git) with links to the real one's packages, which Git lists only entry by entry", async () => {
     const repo = build();
     const real = join(repo.root, "packages", "host", "node_modules");
     mkdirSync(join(real, "stale"), { recursive: true });
@@ -238,14 +246,10 @@ describe("withMutationWorkspace", () => {
     mkdirSync(join(real, "installed"), { recursive: true });
     writeFileSync(join(real, "installed", "index.js"), "export {};\n");
     const result = await withMutationWorkspace(specOf(repo), async (workspace) => {
-      const link = join(workspace.root, "packages", "host", "node_modules");
-      return {
-        isLink: lstatSync(link).isSymbolicLink(),
-        target: readlinkSync(link),
-        installedVisible: existsSync(join(link, "installed", "index.js")),
-      };
+      const modules = join(workspace.root, "packages", "host", "node_modules");
+      return ["stale", "installed"].map((name) => readlinkSync(join(modules, name)));
     });
-    expect(result).toEqual({ ok: true, value: { isLink: true, target: real, installedVisible: true } });
+    expect(result).toEqual({ ok: true, value: [join(real, "stale"), join(real, "installed")] });
     expect(read(repo.root, "packages/host/node_modules/stale/index.js")).toBe("export const stale = true;\n");
     expect(read(repo.root, "packages/host/node_modules/installed/index.js")).toBe("export {};\n");
     expect(repo.worktrees()).toEqual([repo.root]);
@@ -266,7 +270,7 @@ describe("withMutationWorkspace", () => {
     expect(repo.worktrees()).toEqual([repo.root]);
   }, TIMEOUT_MS);
 
-  it("replaces a node_modules the checkout carries (committed to Git) with the link to the real workspace's", async () => {
+  it("replaces a node_modules the checkout carries (committed to Git) with links to the real workspace's packages", async () => {
     const repo = build();
     mkdirSync(join(repo.root, "node_modules", "stale"), { recursive: true });
     writeFileSync(join(repo.root, "node_modules", "stale", "index.js"), "export const stale = true;\n");
@@ -276,16 +280,12 @@ describe("withMutationWorkspace", () => {
     mkdirSync(join(repo.root, "node_modules", "installed"), { recursive: true });
     writeFileSync(join(repo.root, "node_modules", "installed", "index.js"), "export {};\n");
     const result = await withMutationWorkspace(specOf(repo), async (workspace) => {
-      const link = join(workspace.root, "node_modules");
-      return {
-        isLink: lstatSync(link).isSymbolicLink(),
-        target: readlinkSync(link),
-        installedVisible: existsSync(join(link, "installed", "index.js")),
-      };
+      const modules = join(workspace.root, "node_modules");
+      return ["stale", "installed"].map((name) => readlinkSync(join(modules, name)));
     });
     expect(result).toEqual({
       ok: true,
-      value: { isLink: true, target: join(repo.root, "node_modules"), installedVisible: true },
+      value: ["stale", "installed"].map((name) => join(repo.root, "node_modules", name)),
     });
     expect(read(repo.root, "node_modules/stale/index.js")).toBe("export const stale = true;\n");
     expect(read(repo.root, "node_modules/installed/index.js")).toBe("export {};\n");
@@ -432,6 +432,7 @@ describe("withMutationWorkspace", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("worktree-failed");
-    expect(result.error.detail.length).toBeGreaterThan(0);
+    expect(result.error.detail).toMatch(/^the isolated copy could not be made: /);
+    expect(result.error.detail).not.toContain("cleanup:");
   }, TIMEOUT_MS);
 });
