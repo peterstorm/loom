@@ -3,11 +3,11 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createChangeCheckHandler } from "../../src/handlers/helpers/change-check";
-import { remediationGateOver } from "../../src/orchestration/change-gate-evidence";
+import { committedExceptions, remediationGateOver } from "../../src/orchestration/change-gate-evidence";
 import { resolveCanonicalGitRepositoryRoot } from "../../src/utils/workspace-digest";
 import { artifactBaselineRepository } from "../fixtures/artifact-baseline-repository";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { git } from "../fixtures/git-repository";
+import { git, gitResult } from "../fixtures/git-repository";
 import { refusal, value } from "../fixtures/parse-result";
 
 const temporary: string[] = [];
@@ -26,6 +26,37 @@ function changed() {
   writeFileSync(join(root, "unchanged.txt"), "edited\n");
   return { root, receipts, gate, lookup };
 }
+
+describe("committedExceptions", () => {
+  const DECLARED = "guard\n\nChange-Gate-Exception: mutation: No caller reaches the guard.";
+  function branch() {
+    const { root } = artifactBaselineRepository();
+    temporary.push(root);
+    const base = gitResult(root, ["rev-parse", "HEAD"]).stdout.trim();
+    const commit = (message: string) => git(root, ["commit", "--quiet", "--allow-empty", "-m", message]);
+    return { root, commit, read: () => committedExceptions(value(resolveCanonicalGitRepositoryRoot(root)), base) };
+  }
+
+  it("has nobody to ask when the change has no commit of its own", () => {
+    expect(branch().read()).toBeNull();
+  });
+
+  it("reads the newest commit, and a later commit ends its exceptions", () => {
+    const repo = branch();
+    repo.commit(DECLARED);
+    expect(repo.read()).toEqual({ commit: gitResult(repo.root, ["rev-parse", "HEAD"]).stdout.trim(), malformed: [],
+      exceptions: [{ step: "mutation", reason: "No caller reaches the guard." }] });
+    repo.commit("more");
+    expect(repo.read()).toMatchObject({ exceptions: [], malformed: [] });
+  });
+
+  it("says nothing for uncommitted bytes", () => {
+    const repo = branch();
+    repo.commit(DECLARED);
+    writeFileSync(join(repo.root, "new.txt"), "uncommitted\n");
+    expect(repo.read()).toBeNull();
+  });
+});
 
 describe("remediationGateOver", () => {
   it("accepts exactly the bytes the gate judged", async () => {
