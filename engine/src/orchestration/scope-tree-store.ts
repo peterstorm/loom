@@ -12,6 +12,10 @@
  * - **Write** makes every scope path what the tree holds, and removes what
  *   it lacks. It writes only where bytes, link target or executable bit
  *   differ, so it is idempotent and leaves an untouched file's mtime alone.
+ *   Each leaf is staged in the Git directory and renamed into place, so a
+ *   crash leaves it as it was, as the tree has it, or absent where something
+ *   else had to make way; never half written. Where the Git directory is on
+ *   another filesystem, a leaf is written in place and that promise is lost.
  * - A ref keeps a captured tree from being collected.
  *
  * Every Git child runs under the one execution policy (`spawnGit`); the ref
@@ -31,6 +35,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmdirSync,
   rmSync,
   symlinkSync,
@@ -270,27 +275,44 @@ function ensureParentDirectories(root: string, scopePath: string, path: string):
   }
 }
 
-/** Write one leaf back, touching the path only where it differs. */
-function writeEntry(root: string, entry: ScopeTreeEntry, bytes: Buffer): void {
-  const absolute = join(root, entry.path);
-  const stat = lstatIfPresent(absolute);
+/** Create one leaf at `path`, where nothing is. */
+function createLeaf(path: string, entry: ScopeTreeEntry, bytes: Buffer, permissions: number | null): void {
   if (entry.mode === "120000") {
-    if (stat?.isSymbolicLink() === true && readlinkSync(absolute, { encoding: "buffer" }).equals(bytes)) return;
-    rmSync(absolute, { recursive: true, force: true });
-    symlinkSync(bytes, absolute);
+    symlinkSync(bytes, path);
     return;
   }
-  // A link or directory where the tree holds a file is removed first: a
-  // write through a link would land on its target.
-  if (stat !== null && !stat.isFile()) rmSync(absolute, { recursive: true, force: true });
-  if (stat?.isFile() !== true || !readFileSync(absolute).equals(bytes)) writeFileSync(absolute, bytes);
-  const permissions = lstatSync(absolute).mode & 0o777;
-  const wanted = restoredFilePermissions(permissions, entry.mode === "100755");
-  if (wanted !== permissions) chmodSync(absolute, wanted);
+  writeFileSync(path, bytes);
+  chmodSync(path, restoredFilePermissions(permissions ?? lstatSync(path).mode & 0o777, entry.mode === "100755"));
+}
+
+/** Write one leaf back, touching the path only where it differs. */
+function writeEntry(root: string, staging: string, entry: ScopeTreeEntry, bytes: Buffer): void {
+  const absolute = join(root, entry.path);
+  const stat = lstatIfPresent(absolute);
+  const permissions = stat?.isFile() === true ? stat.mode & 0o777 : null;
+  if (entry.mode === "120000") {
+    if (stat?.isSymbolicLink() === true && readlinkSync(absolute, { encoding: "buffer" }).equals(bytes)) return;
+  } else if (permissions !== null && readFileSync(absolute).equals(bytes)) {
+    const wanted = restoredFilePermissions(permissions, entry.mode === "100755");
+    if (wanted !== permissions) chmodSync(absolute, wanted);
+    return;
+  }
+  // A rename replaces a file or a link itself, never a link's target; only a directory must go first.
+  if (stat?.isDirectory() === true) rmSync(absolute, { recursive: true, force: true });
+  const staged = join(staging, "leaf");
+  createLeaf(staged, entry, bytes, permissions);
+  try {
+    renameSync(staged, absolute);
+  } catch (error) {
+    rmSync(staged, { force: true });
+    if (errorCodeOf(error) !== "EXDEV") throw error;
+    rmSync(absolute, { force: true });
+    createLeaf(absolute, entry, bytes, permissions);
+  }
 }
 
 /** Make one scope path what the tree holds: remove what it lacks, write back what it has. */
-function writeScopePath(root: ResolvedBaseDirectory, rawScopePath: string, tree: readonly ScopeTreeEntry[]): Outcome<null> {
+function writeScopePath(root: ResolvedBaseDirectory, staging: string, rawScopePath: string, tree: readonly ScopeTreeEntry[]): Outcome<null> {
   return atScopePath(rawScopePath, () => {
     const inspected = inspectRepositoryPath(root, rawScopePath, SCOPE_LABEL, { allowLeafSymlink: true });
     const scopePath = inspected.relative;
@@ -303,14 +325,31 @@ function writeScopePath(root: ResolvedBaseDirectory, rawScopePath: string, tree:
       const blob = git(root, "cat-file", ["cat-file", "blob", entry.sha], { maxBuffer: BLOB_OUTPUT_LIMIT });
       if (!blob.ok) return blob;
       ensureParentDirectories(root, scopePath, entry.path);
-      writeEntry(root, entry, blob.value);
+      writeEntry(root, staging, entry, blob.value);
     }
     return ok(null);
   });
 }
 
+/** A new directory in this worktree's Git directory, to stage leaves in. */
+function stagingDirectory(root: string): Outcome<string> {
+  const located = git(root, "rev-parse", ["rev-parse", "--absolute-git-dir"]);
+  if (!located.ok) return located;
+  try {
+    return ok(mkdtempSync(join(located.value.toString("utf-8").replace(/\n$/, ""), "loom-staged-")));
+  } catch (error) {
+    return failed({ kind: "git-failed", command: "rev-parse", detail: `could not create a staging directory: ${describeCause(error)}` });
+  }
+}
+
 /** Make every path of `scope` what `tree` holds. Idempotent. */
 export function writeScopeTree(root: ResolvedBaseDirectory, scope: readonly string[], tree: readonly ScopeTreeEntry[]): ScopeTreeOutcome<null> {
-  const written = allOf(scope.map((scopePath) => writeScopePath(root, scopePath, tree)));
-  return written.ok ? ok(null) : written;
+  const staging = stagingDirectory(root);
+  if (!staging.ok) return staging;
+  try {
+    const written = allOf(scope.map((scopePath) => writeScopePath(root, staging.value, scopePath, tree)));
+    return written.ok ? ok(null) : written;
+  } finally {
+    rmSync(staging.value, { recursive: true, force: true });
+  }
 }

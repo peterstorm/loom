@@ -7,9 +7,11 @@
  */
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -150,6 +152,20 @@ describe("capture then restore", () => {
 
     expect(read(root, "src/file.ts")).toBe("file\n");
     expect(read(root, "lib/inner/x.ts")).toBe("x\n");
+  });
+
+  it("replaces a changed file whole: a reader that has it open never sees half of it", () => {
+    const root = repository({ "src/a.ts": "v1\n" });
+    expectOk(gitDistillSnapshots.capture(root, DIGEST, ["src/a.ts"]));
+    writeFileSync(join(root, "src/a.ts"), "the attempt's\n");
+    const reader = openSync(join(root, "src/a.ts"), "r");
+    try {
+      expectOk(gitDistillSnapshots.restore(root, DIGEST, ["src/a.ts"]));
+      expect(readFileSync(reader, "utf-8")).toBe("the attempt's\n");
+    } finally {
+      closeSync(reader);
+    }
+    expect(read(root, "src/a.ts")).toBe("v1\n");
   });
 
   it("is idempotent and leaves an unchanged file's mtime alone", () => {

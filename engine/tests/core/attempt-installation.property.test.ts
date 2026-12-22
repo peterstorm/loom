@@ -5,7 +5,7 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { decideAttemptInstallation, type DeclaredTree, type InstallStep } from "../../src/core/attempt-installation";
+import { decideAttemptInstallation, type DeclaredTree } from "../../src/core/attempt-installation";
 import type { ScopeTreeEntry, ScopeTreeMode } from "../../src/core/scope-tree";
 
 type Tree = ReadonlyMap<string, ScopeTreeEntry>;
@@ -28,51 +28,56 @@ const treeArb: fc.Arbitrary<DeclaredTree> = fc.record({
 
 const asMap = (tree: DeclaredTree): Tree => new Map(tree.map((entry) => [entry.path, entry] as const));
 
-/** The main tree after `steps`, refusing a write a filesystem would refuse. */
-function perform(main: DeclaredTree, steps: readonly InstallStep[]): DeclaredTree {
+/**
+ * The main tree after `paths` are made what the attempt left. As in the store,
+ * a write takes the place of a file above it and of whatever lies below it.
+ */
+function perform(main: DeclaredTree, attempt: DeclaredTree, paths: readonly string[]): DeclaredTree {
   const files = new Map(asMap(main));
-  for (const step of steps) {
-    if (step.kind === "remove") {
-      if (!files.delete(step.path)) throw new Error(`${step.path} is not there to remove`);
+  for (const path of paths) {
+    const entry = asMap(attempt).get(path);
+    if (entry === undefined) {
+      files.delete(path);
       continue;
     }
-    const { path } = step.entry;
-    const clash = [...files.keys()].find((held) => held.startsWith(`${path}/`) || path.startsWith(`${held}/`));
-    if (clash !== undefined) throw new Error(`${path} cannot be written while ${clash} is there`);
-    files.set(path, step.entry);
+    for (const held of [...files.keys()]) if (held.startsWith(`${path}/`) || path.startsWith(`${held}/`)) files.delete(held);
+    files.set(path, entry);
   }
   return [...files.values()];
 }
 
-const stepsOf = (trees: Parameters<typeof decideAttemptInstallation>[0]): readonly InstallStep[] => {
+const pathsOf = (trees: Parameters<typeof decideAttemptInstallation>[0]): readonly string[] => {
   const decision = decideAttemptInstallation(trees);
   if (decision.kind !== "install") throw new Error(`conflict on ${decision.paths.join(", ")}`);
-  return decision.steps;
+  return decision.paths;
 };
 
 describe("decideAttemptInstallation", () => {
   it("property: over an untouched main tree, leaves exactly what the attempt left", () => {
     fc.assert(fc.property(treeArb, treeArb, (base, attempt) => {
-      expect(asMap(perform(base, stepsOf({ base, attempt, main: base })))).toEqual(asMap(attempt));
+      expect(asMap(perform(base, attempt, pathsOf({ base, attempt, main: base })))).toEqual(asMap(attempt));
     }));
   });
 
-  it("property: after a crash following any step, deciding again asks for exactly the rest", () => {
-    fc.assert(fc.property(treeArb, treeArb, fc.nat(), (base, attempt, seed) => {
-      const steps = stepsOf({ base, attempt, main: base });
-      const done = seed % (steps.length + 1);
-      const crashed = perform(base, steps.slice(0, done));
-      expect(stepsOf({ base, attempt, main: crashed })).toEqual(steps.slice(done));
+  it("property: after a crash with any of the paths done, in any order, deciding again finishes the installation", () => {
+    const subset = fc.array(fc.nat(), { maxLength: POOL.length });
+    fc.assert(fc.property(treeArb, treeArb, subset, (base, attempt, picks) => {
+      const paths = pathsOf({ base, attempt, main: base });
+      const done = paths.length === 0 ? [] : picks.map((pick) => paths[pick % paths.length] ?? "");
+      const crashed = perform(base, attempt, done);
+      const rest = pathsOf({ base, attempt, main: crashed });
+      expect(rest.filter((path) => done.includes(path))).toEqual([]);
+      expect(asMap(perform(crashed, attempt, rest))).toEqual(asMap(attempt));
     }));
   });
 
   it("property: installing what is installed asks for nothing", () => {
     fc.assert(fc.property(treeArb, treeArb, (base, attempt) => {
-      expect(stepsOf({ base, attempt, main: attempt })).toEqual([]);
+      expect(pathsOf({ base, attempt, main: attempt })).toEqual([]);
     }));
   });
 
-  it("property: a main tree someone else changed is a conflict naming exactly those paths, and holds no step", () => {
+  it("property: a main tree someone else changed is a conflict naming exactly those paths", () => {
     fc.assert(fc.property(treeArb, treeArb, fc.uniqueArray(fc.nat(), { minLength: 1 }), (base, attempt, picks) => {
       fc.pre(base.length > 0);
       const changed = [...new Set(picks.map((pick) => base[pick % base.length]?.path ?? ""))].sort();
@@ -94,6 +99,6 @@ describe("decideAttemptInstallation", () => {
   it("installs a change of the executable bit alone", () => {
     const base: DeclaredTree = [{ path: "run.sh", mode: "100644", sha: "1" }];
     const attempt: DeclaredTree = [{ path: "run.sh", mode: "100755", sha: "1" }];
-    expect(stepsOf({ base, attempt, main: base })).toEqual([{ kind: "write", entry: attempt[0] }]);
+    expect(pathsOf({ base, attempt, main: base })).toEqual(["run.sh"]);
   });
 });
