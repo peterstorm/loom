@@ -48,8 +48,8 @@ export type SpecCheckReportRead =
  * subagents deliver their report through one `SubagentHandback` call, whose
  * JSON-escaped tool input hides every line-start `CRITICAL:`/`HIGH:` finding
  * from the legacy text read while its count markers still match — so the
- * counts can never reconcile. Exactly one delivered handback is the report; no
- * handback or several keep the legacy read, whose reconciliation still fails
+ * counts can never reconcile. Exactly one handback that did not fail is the
+ * report; no handback or several keep the legacy read, whose reconciliation still fails
  * closed. A malformed final turn is its own outcome, so the caller decides —
  * visibly — what an undecidable delivery means.
  */
