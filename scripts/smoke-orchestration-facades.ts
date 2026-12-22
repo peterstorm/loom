@@ -45,7 +45,7 @@ const transportRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-facad
 temporaryRoots.push(transportRoot);
 const piAgentDir = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-facade-smoke-pi-agent-")));
 temporaryRoots.push(piAgentDir);
-/** Where the smokes keep their Change Gate receipts and compiler cache, away from the operator's own. */
+/** Where the smokes keep their Change Gate receipts, review records and compiler cache, away from the operator's own. */
 const changeGateRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-facade-smoke-change-gate-")));
 temporaryRoots.push(changeGateRoot);
 writeFileSync(join(piAgentDir, "models.json"), `${JSON.stringify({
@@ -101,6 +101,7 @@ function piParentEnvironment(cwd: string): NodeJS.ProcessEnv {
     [PI_AGENT_DIRECTORY_VARIABLE]: piAgentDir,
     LOOM_SUBAGENT_DIR: transportRoot,
     LOOM_CHANGE_GATE_DIR: join(changeGateRoot, "receipts"),
+    LOOM_BRANCH_REVIEW_DIR: join(changeGateRoot, "branch-reviews"),
     LOOM_TYPE_DIAGNOSTICS_CACHE: join(changeGateRoot, "types"),
     [PI_EXTENSION_RUNTIME_ROOT_ENV]: runtimeIdentity.packageRoot,
     [PI_EXTENSION_RUNTIME_REVISION_ENV]: runtimeIdentity.revision,

@@ -76,6 +76,21 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/facade-smoke-repair.xml"
       }
+    },
+    {
+      "id": "project:branch-review-repair",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "tests/branch-review-junit.ts",
+        ".loom/completion-reports/branch-review-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/branch-review-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

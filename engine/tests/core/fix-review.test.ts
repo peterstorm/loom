@@ -1,7 +1,7 @@
 /** The Fix Review's rules (loom#425): what one may vouch for, and what its reviewers are asked. */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { FIX_REVIEWERS, renderFixReviewLens, unreadFoundations, type FileBytes } from "../../src/core/fix-review";
+import { FIX_REVIEWERS, fixReviewScope, renderFixReviewLens, unreadFoundations, type FileBytes } from "../../src/core/fix-review";
 import { FIX_REVIEW_KIND } from "../../src/core/standalone-review-kinds";
 import { selectStandaloneReviewers, standaloneReviewProfile } from "../../src/core/standalone-review-scope";
 
@@ -34,6 +34,14 @@ describe("unreadFoundations", () => {
       const after = unreadFoundations(foundations, reads([...read, ...more])) ?? [];
       expect(after.every((path) => before.includes(path))).toBe(true);
     }));
+  });
+});
+
+describe("fixReviewScope", () => {
+  const critical = (file: string | null) => ({ id: "c", runId: "r", file, line: null, claim: "x" });
+  it("adds each critical's file the change left alone, once", () => {
+    expect(fixReviewScope(["b"], [critical("b"), critical("c"), critical("a"), critical("c"), critical(null)])).toEqual(["b", "a", "c"]);
+    expect(fixReviewScope(["b"], [])).toEqual(["b"]);
   });
 });
 

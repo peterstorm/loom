@@ -20,6 +20,8 @@ import {
   type GitExit,
 } from '../../../utils/git-spawn-outcome';
 import { observeGitProbe, type GitProbeObservation, type GitProbeStep } from '../../../utils/git-probe';
+import { sha256Bytes } from '../../../core/digest';
+import type { FileBytes } from '../../../core/fix-review';
 import { parseCommitListing } from '../../../core/fix-round-convergence';
 import type { GitSha } from '../../../core/git-sha';
 import type { StandaloneReviewKind, StandaloneReviewMetadata } from '../../../core/standalone-review-scope';
@@ -317,9 +319,12 @@ export type DerivedChangedPaths = Readonly<{
  *  after the bounded retry refuses instead of freezing `head_revision: ""`. */
 const headRevision = (spawn: GitSpawn): string => textProbe(spawn, ["rev-parse", "HEAD"], "refuse");
 
+/** The names a main branch goes by, in the order they are tried. */
+export const MAIN_REFERENCES = ["origin/main", "origin/master", "main", "master"] as const;
+
 /** Where `head` left the main branch: its merge base with the first main ref the repository has, or null without one. */
 export function branchPoint(head: string, spawn: GitSpawn = spawnGit): string | null {
-  for (const candidate of ["origin/main", "origin/master", "main", "master"]) {
+  for (const candidate of MAIN_REFERENCES) {
     // A missing ref is distinct from an error: real temporary repositories
     // often have no origin/main, and merge-base reports that absence as 128.
     if (candidateReferenceProbe(spawn, candidate).kind === "missing") continue;
@@ -329,9 +334,9 @@ export function branchPoint(head: string, spawn: GitSpawn = spawnGit): string | 
   return null;
 }
 
-/** The commits `head` reaches and `base` does not, or every commit `head` reaches without a base. */
+/** The commits `head` reaches and `base` does not, or every commit `head` reaches without a base. Newest first: no commit follows its parent. */
 export function commitsSince(base: string | null, head: string, spawn: GitSpawn = spawnGit): ReadonlySet<GitSha> {
-  const listed = parseCommitListing(textProbe(spawn, ["rev-list", base === null ? head : `${base}..${head}`], "legitimate"));
+  const listed = parseCommitListing(textProbe(spawn, ["rev-list", "--topo-order", base === null ? head : `${base}..${head}`], "legitimate"));
   if (!listed.ok) throw new Error(`git rev-list: ${listed.error.detail}`);
   return listed.value;
 }
@@ -345,7 +350,8 @@ export function deriveChangedPaths(spawn: GitSpawn = spawnGit): DerivedChangedPa
  * What changed after `reviewed`, a commit in HEAD's history, for a Fix Review
  * (loom#425). A merge of the main branch also brings in files the branch never
  * touched. Those that HEAD holds exactly as main does are left out: main's own
- * reviews read them.
+ * reviews read them. One the branch had changed by `reviewed` stays in: there
+ * the merge took main's version over the branch's, which undid that change.
  */
 export function deriveChangedPathsAfter(reviewed: string, spawn: GitSpawn = spawnGit): DerivedChangedPaths {
   const head = headRevision(spawn);
@@ -357,8 +363,8 @@ export function deriveChangedPathsAfter(reviewed: string, spawn: GitSpawn = spaw
   const [before, after] = [branchPoint(reviewed, spawn), branchPoint(head, spawn)];
   if (before === null || after === null || before === after) return changed;
   const names = (from: string, to: string) => pathsProbe(spawn, ["diff", "--name-only", "-z", from, to, "--"], "legitimate");
-  const branchHolds = new Set(names(after, head));
-  const mainOnly = new Set(names(before, after).filter((path) => !branchHolds.has(path)));
+  const branchTouched = new Set([...names(before, reviewed), ...names(after, head)]);
+  const mainOnly = new Set(names(before, after).filter((path) => !branchTouched.has(path)));
   return Object.freeze({ ...changed,
     authority: Object.freeze({ ...changed.authority, committed: changed.authority.committed.filter((path) => !mainOnly.has(path)) }) });
 }
@@ -410,6 +416,12 @@ export function baselineBlob(revision: string, path: string, spawn: GitSpawn = s
   }
   if (type !== "blob") throw new Error(`${object} is a ${type}, not a file`);
   return blobBytesProbe(spawn, blobId, object);
+}
+
+/** The sha256 of `path` at `revision`, or null where there is no file or no revision. */
+export function bytesAt(revision: string | null, path: string, spawn: GitSpawn = spawnGit): FileBytes {
+  const blob = revision === null ? null : baselineBlob(revision, path, spawn);
+  return blob === null ? null : sha256Bytes(blob);
 }
 
 export function metadata(

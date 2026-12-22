@@ -5,11 +5,12 @@
  * Only criticals count: it asks whether the fixes repair the criticals they
  * answer, and whether they break anything.
  *
- * Pure: which paths a Fix Review leaves out, which paths it may not vouch
- * for, and the lens its reviewers get. The shell reads the reviews it names
- * and asks Git.
+ * Pure: what a Fix Review reads beside the change, which paths it may not vouch
+ * for, and the lens its reviewers get. The shell reads the reviews it names,
+ * and derives the change (`deriveChangedPathsAfter`).
  */
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
+import { compareStrings } from "./ordering";
 import type { StandaloneReviewerRole } from "./standalone-review-kinds";
 
 /** Two lenses on every Fix Review: correctness, and failures the fix hides. */
@@ -48,6 +49,17 @@ export function unreadFoundations(foundations: readonly FixFoundation[], wasRead
 /** A critical the answered reviews left standing, as the lens quotes it. */
 export type AnsweredCritical = Readonly<{ id: string; runId: string; file: string | null; line: number | null; claim: string }>;
 
+/**
+ * What a Fix Review reads. Each critical's file is in scope even when the
+ * change left it alone: nobody can say the critical is repaired without
+ * reading its place.
+ */
+export function fixReviewScope(changed: NonEmpty<string>, criticals: readonly AnsweredCritical[]): NonEmpty<string> {
+  const [first, ...rest] = changed;
+  const untouched = [...new Set(criticals.flatMap(({ file }) => file === null || changed.includes(file) ? [] : [file]))].sort(compareStrings);
+  return nonEmptyOf(first, ...rest, ...untouched);
+}
+
 const located = ({ file, line }: AnsweredCritical): string => file === null ? "no file named" : `${file}${line === null ? "" : `:${line}`}`;
 
 /** The lens every Fix Review reviewer's packet carries. */
@@ -55,13 +67,14 @@ export function renderFixReviewLens(criticals: readonly AnsweredCritical[]): str
   return [
     "## Fix Review (engine-issued)",
     "An earlier review of this branch has already read everything up to the frozen diff's base. The frozen diff is what "
-      + "was changed afterwards, mostly to repair that review's findings. Review that change only.",
+      + "was changed afterwards, mostly to repair that review's findings. Review that change, and check the criticals listed below. "
+      + "A file the change left alone is there because a critical is in it: it is shown whole, as if added.",
     "### What to look for",
     [
       "Does the change break something that worked: a guard, a check or an error path it removed, weakened or moved?",
       "Does it handle every caller and every sibling of the code it changes, or only the one the finding named?",
       "Can its new code fail in a way that reads as success?",
-      "Does each critical listed below still hold on the new code? If so, report it again as critical.",
+      "Does each critical listed below still hold on the present code, its file changed or not? If so, report it again as critical.",
     ].map((question) => `- ${question}`).join("\n"),
     "### Only criticals count",
     "Report a finding only when it is critical under the severity rubric. Do not report advisories: style, naming, "

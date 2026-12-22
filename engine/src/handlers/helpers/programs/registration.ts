@@ -15,6 +15,7 @@ import { parseStandaloneReviewAuthority } from '../../../core/standalone-review-
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
 import { FIX_REVIEW_SOURCE_LIMIT } from '../../../core/fix-review';
 import { standalonePublicationReferenceSchema, type StandalonePublicationReference } from '../../../core/standalone-lineage-contract';
+import { changedPathUnion } from '../../../core/scope-classification';
 import { FIX_REVIEW_KIND } from '../../../core/standalone-review-kinds';
 import { parseStandaloneReviewKind, standaloneReviewProfile, type StandaloneReviewKind } from '../../../core/standalone-review-scope';
 import {
@@ -134,6 +135,12 @@ export function parseStandaloneStartInput(raw: unknown): ProgramParse<Registered
   }) };
 }
 
+/** Whether the frozen scope is the one `input` asks for. A Fix Review's is the engine's own: the whole change, and the files its criticals are in. */
+function scopeFollowsInput(input: BranchReviewStartInput | FixReviewStartInput, { scopeSource, scope, changedPaths }: FrozenStandaloneReviewAuthority): boolean {
+  if (input.kind === FIX_REVIEW_KIND) return scopeSource === "explicit" && changedPathUnion(changedPaths).every((path) => scope.some((scoped) => scoped === path));
+  return input.files === null ? scopeSource === "changed-path-union" : scopeSource === "explicit" && canonicalStructuralEquals(input.files, scope);
+}
+
 /** The registration's protocol arm under the program's own descriptor parse:
  *  the Wave Gate admits v2 or v4, a standalone review v2 only. */
 function registrationProtocol<Descriptor extends ReviewerProtocolDescriptor>(
@@ -186,9 +193,7 @@ export function parseRegistration(raw: unknown): ProgramParse<RegisteredStandalo
         !canonicalStructuralEquals(authority.value.reviewerProtocol, protocol.value.reviewerProtocol)) {
       return { ok: false, message: "standalone-review registration protocol differs from frozen authority" };
     }
-    if (!canonicalStructuralEquals(authority.value.reviewMetadata.requestedKinds, [input.value.kind]) ||
-        (input.value.files === null) !== (authority.value.scopeSource === "changed-path-union") ||
-        (input.value.files !== null && !canonicalStructuralEquals(input.value.files, authority.value.scope))) {
+    if (!canonicalStructuralEquals(authority.value.reviewMetadata.requestedKinds, [input.value.kind]) || !scopeFollowsInput(input.value, authority.value)) {
       return { ok: false, message: "standalone-review registration input differs from its frozen kind or complete scope" };
     }
     const frozenAuthority = freezeRegistrationAuthority(JSON.parse(serializeStandaloneReviewAuthority(authority.value)));

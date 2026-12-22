@@ -38,11 +38,11 @@ import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../u
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
-import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
+import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
 import type { PreparedFixReview } from './fix-review-start';
 import { FIX_REVIEW_KIND } from '../../../core/standalone-review-kinds';
-import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
+import { changedPathUnion, deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, durableRefutationRequests, publicationResolver } from './durable-requests';
@@ -167,8 +167,9 @@ async function issueInitialBatch(handle: RunDirHandle, authority: FrozenStandalo
 
 /**
  * Say on stderr which Orchestration Records a started derived scope left out
- * (ADR-0135), so an operator never takes a record for reviewed. Silent when
- * none were left out; stdout stays the typed action alone.
+ * (ADR-0135), so an operator never takes a record for reviewed. A scope the
+ * operator named leaves none out. Silent when none were left out; stdout stays
+ * the typed action alone.
  */
 function reportLeftOutRecords(runId: string, records: readonly string[]): void {
   if (records.length === 0) return;
@@ -185,44 +186,48 @@ export async function startStandaloneFacade(
 }
 
 /** Start the Fix Review its preflight prepared (`prepareFixReviewStart`). */
-export const startPreparedFixReview = (handle: RunDirHandle, { input, changed, lens }: PreparedFixReview): Promise<FacadeDriveResult> =>
-  startFreshReview(handle, input, () => ({ changed, lens }));
+export const startPreparedFixReview = (handle: RunDirHandle, prepared: PreparedFixReview): Promise<FacadeDriveResult> =>
+  startFreshReview(handle, prepared.input, () => ({ changed: prepared.changed, fix: prepared }));
 
 /** The scope a fresh review reads: the files the operator named, or the derived change without its Orchestration Records. */
-function freshScope(files: BranchReviewStartInput["files"], changed: DerivedChangedPaths) {
+function freshScope(files: readonly string[] | null, changed: DerivedChangedPaths) {
   const derived = files === null
     ? deriveReviewScope({ lists: changed.authority, records: changed.orchestrationRecords })
     : null;
   if (derived?.kind === "records-only") return { ok: false as const, message: recordsOnlyRefusal(derived.records) };
-  const reviewable = derived?.kind === "reviewable" ? derived : { paths: files ?? [], leftOutRecords: [] };
-  const parsed = parseStandaloneReviewScope(reviewable.paths);
-  return parsed.ok
-    ? { ok: true as const, scope: parsed.value, leftOutRecords: reviewable.leftOutRecords }
-    : { ok: false as const, message: parsed.errors.join("; ") };
+  const parsed = parseStandaloneReviewScope(derived?.kind === "reviewable" ? derived.paths : files ?? []);
+  return parsed.ok ? { ok: true as const, scope: parsed.value } : { ok: false as const, message: parsed.errors.join("; ") };
+}
+
+/** The scoped files the change left alone, which are shown whole: an empty diff would oblige nobody to read one the operator named or a critical is in. */
+function untouchedBy(changed: DerivedChangedPaths, scope: readonly string[]): readonly string[] {
+  const paths = changedPathUnion(changed.authority);
+  return scope.filter((path) => !paths.includes(path));
 }
 
 async function startFreshReview(
   handle: RunDirHandle,
   input: BranchReviewStartInput | FixReviewStartInput,
-  observe: () => Readonly<{ changed: DerivedChangedPaths; lens?: ReviewLens }>,
+  observe: () => Readonly<{ changed: DerivedChangedPaths; fix?: PreparedFixReview }>,
 ): Promise<FacadeDriveResult> {
   try {
-    const { changed, lens } = observe();
-    const resolved = freshScope(input.files, changed);
+    const { changed, fix } = observe();
+    const named = fix?.scope ?? input.files;
+    const resolved = freshScope(named, changed);
     if (!resolved.ok) return failed(resolved.message);
-    const { scope, leftOutRecords } = resolved;
+    const { scope } = resolved;
     const reviewMetadata = metadata(input.kind, scope, changed);
     // Every fresh standalone review carries the read obligation (ADR-0022):
     // each reviewer must be engine-observed reading the scope's whole frozen
     // diff. A scope too large for one reviewer to read is refused here, before
     // anything is registered or issued.
     const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision,
-      standaloneReadCoverageStart(input.kind, reviewBaseline(changed)), lens);
+      standaloneReadCoverageStart(input.kind, reviewBaseline(changed), untouchedBy(changed, scope)), fix?.lens);
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
     const prepared = prepareFreshStandaloneReview({
       runId: handle.runId,
-      ...(input.files === null ? {} : { explicitScope: scope }),
+      ...(named === null ? {} : { explicitScope: scope }),
       changedPaths: changed.authority,
       reviewMetadata: preparationMetadata(reviewMetadata),
       scopeSafety: safeScope(scope),
@@ -250,7 +255,7 @@ async function startFreshReview(
       if (!published.ok) return failed(published.error.message);
     }
     const issued = await issueInitialBatch(handle, prepared.value.authority, registration, packetSet.packets);
-    if (issued.ok) reportLeftOutRecords(handle.runId, leftOutRecords);
+    if (issued.ok && input.files === null) reportLeftOutRecords(handle.runId, changed.orchestrationRecords);
     return issued;
   } catch (error) {
     return failed(error instanceof Error ? error.message : String(error));

@@ -184,8 +184,9 @@ bare Finding IDs, compute origin hashes or infer an entry from prose.
 
 Every entry carries `instruction`: the user's own words when the decision
 carries out an explicit user instruction about that advisory, quoted, otherwise
-`null`. `round` is `{"kind":"first"}` in the first Fix Round on the branch. In
-a later round, which the engine checks against the branch's recorded rounds, it is
+`null`. `round` is `{"kind":"first"}` in the first Fix Round on the branch. The
+engine refuses that when it has an earlier round on record, and names it. In a
+later round it is
 `{"kind":"later","previous":<publication>}`, where
 `<publication>` is the previous round's `outcome.publication` (`locator`,
 `runId`, `dispositionDigest`) from its plan. Run that `start` from the
@@ -457,10 +458,12 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper branch-review
   JSON
   ```
 
-  It reads only what changed since the reviewed head, with two reviewers, and
-  asks for criticals alone. Then ask again.
+  It reads what changed since the reviewed head and the files the answered
+  criticals are in, with two reviewers, and asks for criticals alone. Then ask
+  again.
 - **Exit 2, a full review is owed**: no earlier review can vouch for the rest of
-  the change. Run Phase 1 again on the branch.
+  the change. Run Phase 1 again on the branch. When the answer names files the
+  branch does not change, pass `files`: the changed files and those.
 - **Exit 2, criticals stand**: repair them. A critical a Fix Review found starts
   the next Fix Round, from Phase 2: its `round` is `later`, naming the previous
   policy publication.

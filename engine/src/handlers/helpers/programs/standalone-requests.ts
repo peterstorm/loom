@@ -116,17 +116,18 @@ const decodedSide = (bytes: Uint8Array): FrozenDiffSide => {
  * baseline has an empty diff that would oblige no reading at all.
  */
 export type StandaloneReadCoverageStart =
-  | Readonly<{ obligation: "baseline-diff"; baselineRevision: string }>
+  /** `whole` names files obliged in full although the change left them alone: the operator named them, or a critical is in them. */
+  | Readonly<{ obligation: "baseline-diff"; baselineRevision: string; whole: readonly string[] }>
   | Readonly<{ obligation: "whole-document" }>;
 
 /** The `baseRevision` a whole-document frozen diff records: it has no base revision. */
 export const WHOLE_DOCUMENT_BASE = "none:whole-document";
 
 /** The read obligation a review of `kind` starts with. */
-export function standaloneReadCoverageStart(kind: StandaloneReviewKind, baselineRevision: string): StandaloneReadCoverageStart {
+export function standaloneReadCoverageStart(kind: StandaloneReviewKind, baselineRevision: string, whole: readonly string[] = []): StandaloneReadCoverageStart {
   return standaloneReviewProfile([kind]).readObligation === "whole-document"
     ? Object.freeze({ obligation: "whole-document" })
-    : Object.freeze({ obligation: "baseline-diff", baselineRevision });
+    : Object.freeze({ obligation: "baseline-diff", baselineRevision, whole });
 }
 
 /**
@@ -139,7 +140,7 @@ export function frozenScopeDiff(files: readonly FrozenScopeFile[], start: Standa
     baseRevision: start.obligation === "whole-document" ? WHOLE_DOCUMENT_BASE : start.baselineRevision,
     headRevision,
     files: files.map((file) => {
-      const base = start.obligation === "whole-document" ? null : baselineBlob(start.baselineRevision, file.path);
+      const base = start.obligation === "whole-document" || start.whole.includes(file.path) ? null : baselineBlob(start.baselineRevision, file.path);
       return {
         path: file.path,
         base: base === null ? { kind: "absent" as const } : decodedSide(base),
