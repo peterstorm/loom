@@ -53,8 +53,12 @@ const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
 /** How long one mutant run may take. The Task check caps a run at 60 s because its whole budget is 8 minutes. */
 const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
 
-/** The changed test files a mutant meets before the wide run: each passes alone within the first limit, and all of them fit in the second. */
-const CHANGE_GATE_MUTATION_ORDER: MutationOrder = Object.freeze({ kind: "quick-tests-first", quickLimitMs: 30_000, togetherMs: 60_000 });
+/**
+ * The changed test files a mutant meets before the wide run. Each passes alone
+ * within the first limit. Together they may take as long as one wide run, so a
+ * mutant they all let live costs at most twice what the wide run alone would.
+ */
+const CHANGE_GATE_MUTATION_ORDER: MutationOrder = Object.freeze({ kind: "quick-tests-first", quickLimitMs: 60_000, togetherMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS });
 
 /** One run of the project's runner over `files`, with every path in `revert` taken back to `base` first. */
 export type IsolatedTestRun = Readonly<{

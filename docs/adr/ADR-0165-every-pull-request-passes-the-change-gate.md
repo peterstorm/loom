@@ -33,8 +33,9 @@ gate passes.
 - **The receipt keeps the steps' own answer.** An excepted run exits 0 and its receipt still says failed or undecided, so
   the record of what each step catches stays true.
 - **Quick tests meet a mutant first.** The gate tries each changed test file alone, once, for at most a sixth of the
-  budget. It asks those that pass within 30 s, as many as fit in 60 s together, starting with the one that killed the last mutant.
-  A mutant they all let live meets the whole affected run, whose word is final. This replaces the single run over every changed test in ADR-0163.
+  budget. It asks those that pass within a minute, as many as fit in the time one whole affected run may take, starting
+  with the one that killed the last mutant. A mutant they all let live meets the whole affected run, whose word is
+  final. This replaces the single run over every changed test in ADR-0163.
 - **At most 16 mutants per change**, where a Task has 8.
 - **A mutation step that stops early names every mutant it had judged**, killed or not, and how many it had selected. An
   exception for it can then say what is left unproven.
