@@ -102,6 +102,8 @@ const reported = (cases: readonly JunitCase[]): MatrixTestRun =>
   ({ kind: "exited", exitCode: cases.some(({ outcome }) => outcome === "failed") ? 1 : 0, signal: null, report: { kind: "produced", bytes: junitReport(cases), runRoot: RUN_ROOT } });
 const GREEN = reported([passing]);
 const KILLED = reported([passing, failing]);
+/** What a test file that cannot be loaded leaves: one failing testcase named after the file. */
+const BROKEN = reported([{ file: TEST_FILE, name: TEST_FILE, outcome: "failed" }]);
 const TIMED_OUT: MatrixTestRun = { kind: "timed-out", elapsedMs: 1_000 };
 const NO_REPORT: MatrixTestRun = { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } };
 
@@ -151,6 +153,19 @@ describe("runFileMutantsQuickFirst", () => {
       expect(await quickFirst([scripted(() => answer)], killsNone()))
         .toEqual(await runFileMutants(killsNone().run, FILE, SOURCE, NO_CONTRACTS, AMPLE(killsNone())));
     });
+
+  it("settles a mutant that breaks a quick test's collection as invalid, without the wide run", async () => {
+    const wide = killsNone();
+    expect(await quickFirst([scripted(() => BROKEN)], wide)).toEqual({ ok: true, value: FILE.mutants.map((mutant) => ({ mutant, outcome: "invalid" })) });
+    expect(wide.variants).toEqual([]);
+  });
+
+  it("still counts it as killed when another quick test kills it, whichever is asked first", async () => {
+    const breaks = () => scripted(() => BROKEN);
+    expect(await quickFirst([breaks(), killsAll()], killsNone())).toEqual(ALL_KILLED);
+    expect(await quickFirst([killsAll(), breaks()], killsNone())).toEqual(ALL_KILLED);
+    expect(await quickFirst([breaks(), killsNone()], killsNone())).toMatchObject({ ok: true, value: FILE.mutants.map(() => ({ outcome: "invalid" })) });
+  });
 
   it("property: quick runs change what a verdict costs, never the verdict", async () => {
     const answers = fc.array(fc.array(fc.boolean(), { minLength: FILE.mutants.length, maxLength: FILE.mutants.length }), { maxLength: 4 });
