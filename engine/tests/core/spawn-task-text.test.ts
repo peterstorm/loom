@@ -10,6 +10,7 @@ import {
   archivedReviewerInstructionPaths,
   contextPacketReaderPath,
   issuedTaskForDispatch,
+  namesPanelView,
   renderSpawnTaskText,
   requiredSkillMarker,
   REVIEWER_RESULT_INSTRUCTION,
@@ -128,6 +129,11 @@ describe("renderSpawnTaskText", () => {
     const text = renderSpawnTaskText(facts({ panelViewPath: "/run/dir/views/v.txt" }));
     expect(text).toContain("LOOM_CONTEXT_VIEW_PATH: /run/dir/views/v.txt\n");
     expect(renderSpawnTaskText(facts())).not.toContain("LOOM_CONTEXT_VIEW_PATH");
+    expect(text).toContain("views/v.txt\nThis current successor Refutation Panel has Read/Glob/Grep, not Bash.");
+    // What is rendered is what a backend without that file is refused by; a mention inside a line is not.
+    expect(namesPanelView(text)).toBe(true);
+    expect(namesPanelView(renderSpawnTaskText(facts()))).toBe(false);
+    expect(namesPanelView(renderSpawnTaskText(facts({ instruction: "Explain LOOM_CONTEXT_VIEW_PATH: /x" })))).toBe(false);
   });
 
   it("property: shell-quoted command words survive any request id and Skill text", () => {

@@ -60,6 +60,7 @@ import { alignPiImplementationAuthorities } from "./reserved-results";
 import { issuePiWriteGrant } from "./write-grant";
 import { LOOM_INTERACTIVE_SUBAGENT_TOOL } from "./interactive-subagent";
 import { LOOM_AGY_WORKER_TOOL } from "./agy-worker-tool";
+import { agyWorkerRequestRefusal } from "./agy-worker-brief";
 import {
   associatePiSpawnLifecycle,
   piSpawnCwd,
@@ -211,6 +212,13 @@ async function reserveFromLedger(
         reason: `Emission-enabled spawn refused: ${launcherCapability.reason}. ` +
           "Inspect/install/reload the shared launcher before retrying; Loom will not silently send a JSON-only prompt.",
       };
+    }
+  }
+  if (event.toolName === LOOM_AGY_WORKER_TOOL) {
+    enterGuard("agy-worker-request");
+    for (const { item } of admission.itemAdmissions) {
+      const reason = agyWorkerRequestRefusal(item.agent, item.task);
+      if (reason !== null) return { block: true, reason };
     }
   }
   const needsTaskGraphLifecycle = admission.needsTaskGraphLifecycle;

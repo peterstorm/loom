@@ -632,7 +632,7 @@ async function piCaptureModules() {
       toolCallId: unknown,
       resultIndex: number,
       agentType: string,
-      messages: unknown,
+      worker: Readonly<{ evidence: string; messages: unknown }>,
       runBinding?: unknown,
     ) => Promise<{ kind: string; reason?: string; message?: string }>;
   };
@@ -954,7 +954,7 @@ describe("Pi extension review tool_result integration", () => {
         "call-malformed-transcript",
         0,
         "code-reviewer",
-        [null],
+        { evidence: "pi-transcript", messages: [null] },
       );
 
       expect(outcome).toEqual({
@@ -1410,7 +1410,7 @@ describe("Pi extension review tool_result integration", () => {
       resultDigest: null,
     };
 
-    expect(await module.capturePiSubagentResult("call-malformed-transcript", 0, "code-reviewer", "not-messages", binding))
+    expect(await module.capturePiSubagentResult("call-malformed-transcript", 0, "code-reviewer", { evidence: "pi-transcript", messages: "not-messages" }, binding))
       .toMatchObject({
         kind: "terminal-rejection",
         reason: "transcript-shape",

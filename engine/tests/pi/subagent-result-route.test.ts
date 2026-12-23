@@ -195,25 +195,22 @@ describe("answer-only agy result evidence", () => {
     }
   });
 
-  it("fails closed for request-bound, standalone and ad-hoc agy results", () => {
-    const runBound = routeCapturedPiResult(facts({ evidence: "agy-result", runBound: true }));
-    expect(runBound.kind).toBe("skip");
-    if (runBound.kind === "skip") {
-      expect(runBound.notice.processingError).toContain("answer-only evidence; request-bound Pi transcript capture is unavailable");
-      expect(runBound.notice.processingError).toContain("use subagent for request-bound code-reviewer");
-      expect(runBound.notice.stderr).toBe(`loom(pi): ${runBound.notice.processingError}`);
+  it("routes an agy result as the same Pi result, except where an applier needs a transcript", () => {
+    fc.assert(fc.property(arbitraryFacts, (input) => {
+      const pi = routeCapturedPiResult(input);
+      const agy = routeCapturedPiResult({ ...input, evidence: "agy-result" });
+      const role = pi.kind === "settle" && (pi.applier.kind === "implementation" || pi.applier.kind === "phase") ? pi.applier.kind : null;
+      expect(agy).toEqual(role === null ? pi : { kind: "skip", notice: answerOnlyRefusalNotice(input.agentType, role) });
+    }));
+  });
+
+  it("never settles an agy result whose capture was refused, with or without a run binding", () => {
+    for (const runBound of [false, true]) {
+      const route = routeCapturedPiResult(facts({
+        evidence: "agy-result", runBound, capture: { kind: "terminal-rejection", reason: "r", message: "m" },
+      }));
+      expect(route).toMatchObject({ kind: "skip", notice: { processingError: expect.stringContaining("r: m") } });
     }
-    expect(routeCapturedPiResult(facts({ evidence: "agy-result", reservedKind: "standalone" })))
-      .toEqual({ kind: "skip", notice: {
-        stderr: "loom(pi): code-reviewer belongs to a standalone review run — " +
-          "agy answer-only evidence cannot be captured as a Pi review transcript; task state untouched",
-        processingError: null,
-      } });
-    expect(routeCapturedPiResult(facts({ evidence: "agy-result", spawnedWithoutTaskGraph: true })))
-      .toEqual({ kind: "skip", notice: {
-        stderr: "loom(pi): ad-hoc code-reviewer completion — no TaskGraph existed at spawn, protected state untouched",
-        processingError: null,
-      } });
   });
 });
 

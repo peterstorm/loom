@@ -91,7 +91,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
             for (const corrupt of ["{", "{}"] as const) {
               writeFileSync(programPath, corrupt);
               const refused = await capturePiSubagentResult(toolCallId, 0, first.role,
-                [{ get role() { throw new Error("transcript was observed"); } }], binding);
+                { evidence: "pi-transcript", messages: [{ get role() { throw new Error("transcript was observed"); } }] }, binding);
               expect(refused).toMatchObject({ kind: "retriable-failure", reason: "program-registration",
                 message: expect.stringContaining("program registration is unavailable") });
               expect(value(handle.readCapturedAttempts())).toEqual(new Set());
@@ -101,7 +101,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
             writeFileSync(programPath, registration);
           }
           expect(await capturePiSubagentResult(toolCallId, 0, first.role,
-            [{ role: "assistant", content: [{ type: "text", text: JSON.stringify(payload) }] }], binding))
+            { evidence: "pi-transcript", messages: [{ role: "assistant", content: [{ type: "text", text: JSON.stringify(payload) }] }] }, binding))
             .toMatchObject({ kind: "captured" });
           await native.capture(handle, requests.slice(1), requests.slice(1).map(() => [JSON.stringify(payload)]));
           return;
@@ -142,7 +142,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
             requestIds: Object.freeze(requests.map(({ authority }) => authority.requestId)), resultDigest: null });
           unlinkSync(programPath);
           const refused = await capturePiSubagentResult(toolCallId, 0, first.role,
-            [{ get role() { throw new Error("transcript was observed"); } }], binding);
+            { evidence: "pi-transcript", messages: [{ get role() { throw new Error("transcript was observed"); } }] }, binding);
           expect(refused).toMatchObject({ kind: "terminal-rejection", reason: "transcript-shape",
             message: expect.stringContaining("only own data") });
           expect(JSON.stringify(refused)).not.toContain("transcript was observed");

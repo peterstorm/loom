@@ -522,7 +522,7 @@ describe("Pi capture routing and the parent's import gate (ADR-0067)", () => {
     if (!recorded.ok) throw new Error(recorded.error.message);
     const binding = Object.freeze({ ...handle.identity, requestIds: Object.freeze([request.requestId]), resultDigest: null });
     const captured = await capturePiSubagentResult(toolCallId, 0, request.role,
-      [{ role: "assistant", content: [{ type: "text", text: verifierResult([vote(SQLI)]) }] }], binding);
+      { evidence: "pi-transcript", messages: [{ role: "assistant", content: [{ type: "text", text: verifierResult([vote(SQLI)]) }] }] }, binding);
     if (captured.kind !== "captured") throw new Error(`capture: ${JSON.stringify(captured)}`);
     const finish = async () => {
       const done = await resumeVerification(plan);
