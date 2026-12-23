@@ -533,11 +533,11 @@ describe("helper mutation-check over a real repository", () => {
       .toMatchObject({ kind: "unavailable", reason: expect.stringContaining("changed tests not asked first: src/a.test.mjs (no time to try it alone), src/gone.test.mjs (no time to try it alone)") });
   });
 
-  it("is unavailable, naming the test, when a changed test cannot be read", async () => {
+  it.each([LEDGER.impl, LEDGER.test])("is unavailable, naming the file, when the changed %s cannot be read", async (path) => {
     const at = taskMutationRepo({ tests: "strong" });
-    chmodSync(join(at.root, LEDGER.test), 0o000);
+    chmodSync(join(at.root, path), 0o000);
     expect(await mutateChange(at, { order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 } }))
-      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/src\/ledger\.test\.mjs/) });
+      .toMatchObject({ kind: "unavailable", reason: expect.stringContaining(`${path} cannot be read: `) });
   });
 
   it("keeps the finished file's mutants when the next one's run breaks", async () => {
