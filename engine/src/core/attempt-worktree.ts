@@ -58,22 +58,22 @@ export const abandonedWorktrees = (worktrees: readonly SeenWorktree[], hasExited
 
 /** What claiming a worktree for an attempt takes. */
 export type WorktreeClaim =
-  /** The attempt already holds it. */
+  /** The attempt already holds it: it is recorded as the owner, and its lock is on it. */
   | Readonly<{ kind: "held" }>
-  /** The attempt is recorded as its owner, but its lock is not on it: the claim was cut short, and only the lock is left to take. */
-  | Readonly<{ kind: "relock"; unlock: boolean }>
   /** Lock it, once it is known to hold no uncommitted work: first drop the records of `gone`, and unlock it when someone else locked it. */
   | Readonly<{ kind: "take"; gone: readonly string[]; unlock: boolean }>
   | Readonly<{ kind: "refused"; detail: string }>;
 
-/** An attempt has one worktree: `candidate` is refused while it has another whose directory is there. */
+/**
+ * An attempt has one worktree: `candidate` is refused while it has another
+ * whose directory is there. One recorded as its own without its lock is taken
+ * again from the start: the claim was cut short, or the harness unlocked it.
+ */
 export function decideClaim(worktrees: readonly SeenWorktree[], candidate: SeenWorktree, attempt: AttemptName): WorktreeClaim {
   const { owner, lockReason } = candidate;
-  if (owner !== null) {
-    if (!sameAttempt(owner, attempt)) return { kind: "refused", detail: `it belongs to attempt ${owner.authorityDigest}` };
-    return lockReason === attemptLabel(attempt) ? { kind: "held" } : { kind: "relock", unlock: lockReason !== null };
-  }
-  const others = worktreesOf(worktrees, attempt);
+  if (owner !== null && !sameAttempt(owner, attempt)) return { kind: "refused", detail: `it belongs to attempt ${owner.authorityDigest}` };
+  if (owner !== null && lockReason === attemptLabel(attempt)) return { kind: "held" };
+  const others = worktreesOf(worktrees, attempt).filter(({ path }) => path !== candidate.path);
   const working = others.find(({ present }) => present);
   return working === undefined
     ? { kind: "take", gone: others.map(({ path }) => path), unlock: lockReason !== null }

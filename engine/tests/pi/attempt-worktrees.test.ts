@@ -189,6 +189,18 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     expect(savedTask("T1")?.["active_implementation_attempt"]).toBeUndefined();
   });
 
+  it("refuses a batch whose project stopped isolating its attempts while its worktrees were made", async () => {
+    plan("off");
+    const sharing = join(temp, `sharing-${count}.json`);
+    cpSync(statePath(), sharing);
+    plan("on");
+    const switched = { command: ["-C", root, ...NO_HOOKS, "worktree", "add"], script: `cp -f ${sharing} ${statePath()}` };
+    const tasks = [item("T1")];
+    await withGitShim(join(temp, `bin-${count}`), switched, async () =>
+      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([{ block: true, reason: expect.stringContaining("no longer gives attempts worktrees") }]));
+    expect([worktrees(), "cwd" in tasks[0]!, savedTask("T1")?.["active_implementation_attempt"]]).toEqual([[], false, undefined]);
+  });
+
   it("judges a child's engine runs at the worktree it worked in, and counts none made elsewhere", async () => {
     const files = { T1: ["src/one.ts"], T2: ["src/two.ts"], T3: ["src/three.ts"] };
     plan("on", files, { regression: { kind: "required" }, newTests: { kind: "waived", reason: "documentation-only" } });

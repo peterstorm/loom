@@ -72,11 +72,11 @@ describe("decideClaim", () => {
     }
   });
 
-  it("takes only the lock of one the attempt is recorded as owning, whoever's lock is on it", () => {
+  it("takes again one the attempt is recorded as owning without its lock, whoever's lock is on it", () => {
     const own = worktree("/w", MINE);
-    expect(decideClaim([own], own, MINE)).toEqual({ kind: "relock", unlock: false });
+    expect(decideClaim([own], own, MINE)).toEqual({ kind: "take", gone: [], unlock: false });
     const makers = { ...own, lockReason: "loom-agent-worktree 1" };
-    expect(decideClaim([makers], makers, MINE)).toEqual({ kind: "relock", unlock: true });
+    expect(decideClaim([makers], makers, MINE)).toEqual({ kind: "take", gone: [], unlock: true });
   });
 
   it("refuses a second worktree while the first is there, and drops the record of one that is gone", () => {

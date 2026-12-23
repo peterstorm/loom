@@ -563,6 +563,10 @@ describe("sweepAttempts", () => {
     // The attempt's next hook finishes the claim; without one, the sweep clears it.
     const again = preparing(mainTree, { worktree: made.value });
     if (retried) {
+      // What was written there since is somebody's, and is not discarded.
+      write(made.value, "src/mine.ts", "someone's\n");
+      expect(prepareAttempt(again)).toMatchObject({ ok: false, error: { kind: "worktree-in-use" } });
+      rmSync(join(made.value, "src/mine.ts"));
       prepared(again);
       expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
     }

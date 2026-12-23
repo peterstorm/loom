@@ -154,21 +154,14 @@ function readFailed(worktrees: readonly SeenWorktree[], { mainTree, declared, at
   return { ok: true, value: leftAsStarted(trees.value) ? null : { name, left: trees.value.attempt } };
 }
 
-/** Put the attempt's lock on its worktree. A harness may hold one of its own on the worktree it made, and may drop it before its last hook has run. */
-function lockFor(attempt: AttemptName, mainTree: CanonicalRepositoryRoot, path: string, unlock: boolean): Prepared<null> {
-  const unlocked = unlock ? git(mainTree, ["worktree", "unlock", path]) : null;
-  if (unlocked?.ok === false) return copyFailed(unlocked.error);
-  const locked = git(mainTree, ["worktree", "lock", "--reason", attemptLabel(attempt), path]);
-  return locked.ok ? { ok: true, value: null } : copyFailed(locked.error);
-}
-
-const inUse = (path: string, detail: string): Prepared<never> => ({ ok: false, error: { kind: "worktree-in-use", path, detail } });
-
-/** Take a worktree the attempt has not held yet. It must be clean: preparing discards what is there. */
-function take(path: string, decision: Extract<WorktreeClaim, { kind: "take" }>, { mainTree, attempt }: AttemptPreparation): Prepared<null> {
+/** Carry the claim out. A worktree the attempt does not hold must be clean: preparing discards what is there. Each step may be repeated, so a claim cut short is simply carried out again. */
+function claim(path: string, decision: WorktreeClaim, { mainTree, attempt }: AttemptPreparation): Prepared<null> {
+  const inUse = (detail: string): Prepared<never> => ({ ok: false, error: { kind: "worktree-in-use", path, detail } });
+  if (decision.kind === "held") return { ok: true, value: null };
+  if (decision.kind === "refused") return inUse(decision.detail);
   const status = git(path, ["status", "--porcelain", "--untracked-files=all"]);
   if (!status.ok) return copyFailed(status.error);
-  if (status.value.length > 0) return inUse(path, "it holds uncommitted changes");
+  if (status.value.length > 0) return inUse("it holds uncommitted changes");
   for (const gone of decision.gone) {
     const leftover = removeWorktree(mainTree, gone);
     if (leftover !== null) return copyFailed(leftover);
@@ -183,18 +176,12 @@ function take(path: string, decision: Extract<WorktreeClaim, { kind: "take" }>, 
   } catch (cause) {
     return copyFailed(`recording whose worktree ${path} is failed: ${describeCause(cause)}`);
   }
-  return lockFor(attempt, mainTree, path, decision.unlock);
+  // A harness may hold a lock of its own on the worktree it made. It may drop that one before its last hook has run.
+  const unlocked = decision.unlock ? git(mainTree, ["worktree", "unlock", path]) : null;
+  if (unlocked?.ok === false) return copyFailed(unlocked.error);
+  const locked = git(mainTree, ["worktree", "lock", "--reason", attemptLabel(attempt), path]);
+  return locked.ok ? { ok: true, value: null } : copyFailed(locked.error);
 }
-
-/** Carry the claim out. */
-const claim = (path: string, decision: WorktreeClaim, preparation: AttemptPreparation): Prepared<null> =>
-  match(decision)
-    .returnType<Prepared<null>>()
-    .with({ kind: "held" }, () => ({ ok: true, value: null }))
-    .with({ kind: "relock" }, ({ unlock }) => lockFor(preparation.attempt, preparation.mainTree, path, unlock))
-    .with({ kind: "take" }, (taken) => take(path, taken, preparation))
-    .with({ kind: "refused" }, ({ detail }) => inUse(path, detail))
-    .exhaustive();
 
 /**
  * Make each path Git may ignore exactly the main tree's; the copy itself leaves
@@ -243,8 +230,8 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   const found = linkedWorktree(mainTree, worktrees.value, worktree);
   if (!found.ok) return found;
   const { root: codeRoot, registered } = found.value;
-  const decision = decideClaim(worktrees.value, registered, attempt);
-  if (decision.kind === "held" || decision.kind === "relock") {
+  // Prepared once, it is never touched again, even when the harness has unlocked it since.
+  if (worktreesOf([registered], attempt).length > 0) {
     const ready = hasAttemptBase(mainTree, attempt);
     if (!ready.ok) return ready;
     if (ready.value) return { ok: true, value: codeRoot };
@@ -254,7 +241,7 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   if (!carried.ok) return carried;
   const failed = readFailed(worktrees.value, preparation);
   if (!failed.ok) return failed;
-  const claimed = claim(registered.path, decision, preparation);
+  const claimed = claim(registered.path, decideClaim(worktrees.value, registered, attempt), preparation);
   if (!claimed.ok) return claimed;
   const copied = copyInto(codeRoot, preparation);
   if (!copied.ok) return copyFailed(copied.error);
