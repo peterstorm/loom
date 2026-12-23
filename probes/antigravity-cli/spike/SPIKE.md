@@ -412,6 +412,23 @@ error.
   admission/reservation, Pi role markers, emission readiness and `WorkerResult`
   evidence capability distinct. Also canonicalized the temp-cwd comparison in
   `agy-worker.test.ts` for macOS `/private/var` temp paths.
+- 2026-12-23: an agy worker can do an engine-issued verifier request
+  (`review-verifier-agent`, `security-verifier-agent`), and its final answer is
+  captured into the run. The issued task names its Context Packet in the run
+  directory and a shell command to read it, and agy can use neither, so
+  `pi/agy-worker-brief.ts` copies the digest-checked packet into the disposable
+  worktree and the prompt names each file. Every other issued request, and a
+  successor review's panel (which reads a view of the predecessor run), is
+  refused before an attempt is claimed. Proven with the fake agy only: a worker
+  that knows nothing but its prompt and its worktree votes, and the security
+  audit accepts the ballot. No live run; agy 1.6.1 is installed here and signed
+  out.
+- 2026-12-23: how this meets ADR-0167 (each Task attempt works in its own
+  worktree). Settlement that judges the bytes of an attempt's worktree needs no
+  transcript, which is what keeps implementation work away from agy today. The
+  attempt's marker, preparation and settlement therefore name no harness, and a
+  writing agy worker becomes a question of write permission and of the
+  customizations stripped from its worktree, not of an evidence adapter.
 
 ## S3 — shape comparison: normalized agy result vs Pi-native subagent
 

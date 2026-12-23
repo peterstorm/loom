@@ -38,7 +38,7 @@ export async function captureNativeReview(
       const binding = bindings.value.find(({ runId, requestIds }) => runId === handle.runId && requestIds.includes(request.requestId));
       if (binding === undefined) throw new Error("production fixture session binding not published");
       const result = await capturePiSubagentResult(toolCallId, 0, request.role,
-        [...piReadMessages(toolOutputs), { role: "assistant", content: texts.map((text) => ({ type: "text", text })) }], binding);
+        { evidence: "pi-transcript", messages: [...piReadMessages(toolOutputs), { role: "assistant", content: texts.map((text) => ({ type: "text", text })) }] }, binding);
       return { captured: result.kind === "captured", diagnostic: JSON.stringify(result) };
     }
     const transcript = join(session.directory, "fixture-native-final.jsonl");

@@ -121,6 +121,21 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/attempt-workspace-repair.xml"
       }
+    },
+    {
+      "id": "project:agy-worker-brief-repair",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "tests/agy-worker-brief-junit.ts",
+        ".loom/completion-reports/agy-worker-brief-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/agy-worker-brief-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

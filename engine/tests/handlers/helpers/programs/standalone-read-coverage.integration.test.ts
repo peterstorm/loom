@@ -138,8 +138,8 @@ describe("standalone read obligation", () => {
     value(await handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "pi", nativeId: piSpawnRosterId("call-1", 0, authority.role),
       requestId: authority.requestId, role: authority.role, attempt: authority.attempt }));
     const messages = [{ role: "assistant", content: [{ type: "text", text: EMPTY }] }];
-    const captured = await capturePiSubagentResult("call-1", 0, authority.role, messages,
-      { ...handle.identity, requestIds: [authority.requestId], resultDigest: null }, null, evidence);
+    const captured = await capturePiSubagentResult("call-1", 0, authority.role, { evidence, messages },
+      { ...handle.identity, requestIds: [authority.requestId], resultDigest: null });
     expect(captured.kind, JSON.stringify(captured)).toBe("captured");
     expect(value(readRecordedObservation(handle, authority))).toMatchObject(expected);
   });

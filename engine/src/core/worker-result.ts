@@ -46,6 +46,9 @@ export const WORKER_EVIDENCE_CAPABILITIES = Object.freeze({
 } as const);
 export type WorkerEvidenceCapability = (typeof WORKER_EVIDENCE_CAPABILITIES)[WorkerBackend];
 
+/** A finished worker's messages, with what they can prove. Neither means anything without the other. */
+export type WorkerMessages = Readonly<{ evidence: WorkerEvidenceCapability; messages: unknown }>;
+
 export const WORKER_OUTCOMES = Object.freeze([
   "success",
   "failed",

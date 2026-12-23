@@ -27,6 +27,7 @@
  * counts as an orchestration processing error; the shell only writes them.
  */
 
+import { match } from "ts-pattern";
 import { describeCaptureFailure, type CaptureOutcome } from "../engine/src/orchestration/harness-capture-runtime";
 // `isReviewAgent` lives in `core/agent-catalog-projections` beside the
 // review-agent roster it reads, NOT in `core/review-output` beside the
@@ -241,8 +242,9 @@ export type PiCapturedResultRoute =
 
 const skip = (reason: PiResultNotice): PiCapturedResultRoute => Object.freeze({ kind: "skip" as const, notice: reason });
 
-/** The notice a transcript-dependent applier returns when handed answer-only
- *  agy evidence outside the routing shell (defense in depth). */
+/** The refusal of answer-only agy evidence that would reach an applier which
+ *  reads a transcript: `routeCapturedPiResult` returns it, and those appliers
+ *  return it again if they are ever handed such evidence. */
 export function answerOnlyRefusalNotice(
   agentType: string,
   role: "implementation" | "phase",
@@ -251,6 +253,15 @@ export function answerOnlyRefusalNotice(
     `${role} settlement was not attempted; protected state unchanged; use subagent`;
   return notice(`loom(pi): ${diagnostic}`, diagnostic);
 }
+
+/** An applier that settles from the transcript: what the agent wrote and ran, not only what it answered. */
+type TranscriptApplier = Extract<PiResultApplier, { kind: "implementation" | "phase" }>;
+
+const transcriptApplier = (applier: PiResultApplier): TranscriptApplier | null =>
+  match(applier)
+    .with({ kind: "implementation" }, { kind: "phase" }, (reads) => reads)
+    .with({ kind: "failed" }, { kind: "decompose" }, { kind: "review" }, { kind: "spec-check" }, { kind: "none" }, () => null)
+    .exhaustive();
 
 /**
  * Route a result after request-bound capture ran. Standalone results are run
@@ -283,9 +294,8 @@ export function routeCapturedPiResult(facts: PiCapturedResultFacts): PiCapturedR
     ));
   }
   const applier = piResultApplier(agentType, facts.resultFailed);
-  if (facts.evidence === WORKER_EVIDENCE_CAPABILITIES.agy && (applier.kind === "implementation" || applier.kind === "phase")) {
-    return skip(answerOnlyRefusalNotice(agentType, applier.kind));
-  }
+  const reads = facts.evidence === WORKER_EVIDENCE_CAPABILITIES.agy ? transcriptApplier(applier) : null;
+  if (reads !== null) return skip(answerOnlyRefusalNotice(agentType, reads.kind));
   return Object.freeze({ kind: "settle" as const, applier });
 }
 

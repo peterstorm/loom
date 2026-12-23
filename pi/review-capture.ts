@@ -10,6 +10,7 @@
  * explicit extraction, and every refusal stays typed.
  */
 
+import { match } from "ts-pattern";
 import { isRecord } from "../engine/src/core/plain-record";
 import { parseSessionId } from "../engine/src/machine";
 import {
@@ -28,7 +29,7 @@ import {
 } from "../engine/src/orchestration/harness-capture-runtime";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
 import type { FinalPayload } from "../engine/src/core/harness-capture";
-import { WORKER_EVIDENCE_CAPABILITIES, type WorkerEvidenceCapability } from "../engine/src/core/worker-result";
+import { WORKER_EVIDENCE_CAPABILITIES, type WorkerMessages } from "../engine/src/core/worker-result";
 import { observeEmissionCalls } from "../engine/src/core/emission-observation";
 import { selectCanonicalPayload } from "../engine/src/core/emission-ingestion";
 import { issueEmissionBinding, type IssuedEmissionBindingOf } from "../engine/src/core/emission-tool";
@@ -318,10 +319,9 @@ export async function capturePiSubagentResult(
   toolCallId: unknown,
   resultIndex: number,
   agentType: string,
-  messages: unknown,
+  { evidence, messages }: WorkerMessages,
   runBinding: SessionRunBinding | null = null,
   observationRefusal: TerminalCaptureRefusal | null = null,
-  evidence: WorkerEvidenceCapability = WORKER_EVIDENCE_CAPABILITIES.pi,
 ): Promise<CaptureOutcome> {
   const runsRoot = runBinding?.runsRoot ?? process.env[RUNS_ROOT_ENV];
   const runDirectory = runBinding?.runDirectory ?? process.env[RUN_DIR_ENV];
@@ -356,7 +356,10 @@ export async function capturePiSubagentResult(
     runDirectory,
     nativeId: piSpawnRosterId(toolCallId, resultIndex, agentType),
     observe,
-    ...(evidence === WORKER_EVIDENCE_CAPABILITIES.agy ? {} : { observeToolOutputs: () => piToolOutputs(messages) }),
+    ...match(evidence)
+      .with(WORKER_EVIDENCE_CAPABILITIES.pi, () => ({ observeToolOutputs: () => piToolOutputs(messages) }))
+      .with(WORKER_EVIDENCE_CAPABILITIES.agy, () => ({}))
+      .exhaustive(),
   });
   const audit = captureAuditLine("loom(pi): capture-orchestration-result", outcome);
   if (audit !== null) process.stderr.write(audit);

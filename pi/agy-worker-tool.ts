@@ -43,6 +43,7 @@ import {
   type AgyProgress,
   type AgyWorkerResult,
 } from "./agy-worker";
+import { agyWorkerBriefText, deliverAgyWorkerBrief, type AgyWorkerBrief } from "./agy-worker-brief";
 import {
   AGY_WORKER_AGENT_NAME,
   installReadOnlyAgyWorkerBoundary,
@@ -289,6 +290,7 @@ export function buildAgyWorkerPrompt(
   task: string,
   tools: readonly string[],
   workspaceDir: string,
+  brief: AgyWorkerBrief | null,
 ): string {
   const trimmed = systemPrompt.trim();
   const body = trimmed.length === 0 ? task : `${trimmed}\n\nTask: ${task}`;
@@ -296,7 +298,7 @@ export function buildAgyWorkerPrompt(
   return `Read-only agy worker in an isolated disposable worktree at ${workspaceDir}. The Loom agent declares tools: ${declared}. ` +
     "File writes, shell commands, network access, MCP tools, and subagents are not declared for this worker; do not attempt them. " +
     `Use absolute paths under ${workspaceDir} for file tools; relative paths are rejected while the sandbox is active. ` +
-    `If a tool is denied, continue without it.\n\n${body}`;
+    `If a tool is denied, continue without it.\n\n${brief === null ? "" : `${agyWorkerBriefText(brief)}\n`}${body}`;
 }
 
 function agyWorkerStopReason(result: AgyWorkerResult, signal: AbortSignal | undefined): string {
@@ -400,12 +402,13 @@ async function runAgyWorkerInWorkspace(
   signal: ToolExecute[2],
   onUpdate: ToolExecute[3],
   workerCwd: string,
+  brief: AgyWorkerBrief | null,
 ): Promise<AgyWorkerResult> {
   return runAgyWorkerWithReceipt((receiptEnv) =>
     withAgyWorkerSettings(readOnlyAgyWorkerSettings(), async (settingsPath) =>
       runAgyWorker({
         agyBin: process.env.AGY_BIN || "agy",
-        prompt: buildAgyWorkerPrompt(definition.systemPrompt, params.task, definition.tools, workerCwd),
+        prompt: buildAgyWorkerPrompt(definition.systemPrompt, params.task, definition.tools, workerCwd, brief),
         cwd: workerCwd,
         model: route.model,
         effort: route.effort,
@@ -447,7 +450,8 @@ async function executeAgyWorkerTool(
   const result = await withAgyWorkerWorkspace(workspace, async (workerCwd, worktreeRoot) => {
     const includeFinish = params.schema !== undefined && params.schema.length > 0;
     installReadOnlyAgyWorkerBoundary(worktreeRoot, { includeFinish });
-    return await runAgyWorkerInWorkspace(params, definition, route.value, signal, onUpdate, workerCwd);
+    const brief = deliverAgyWorkerBrief(worktreeRoot, params.task);
+    return await runAgyWorkerInWorkspace(params, definition, route.value, signal, onUpdate, workerCwd, brief);
   });
   const details: AgyWorkerDetails = Object.freeze({
     mode: "single" as const,
@@ -467,8 +471,8 @@ export function registerAgyWorkerTool(pi: ExtensionAPI, piAgentDir: string): voi
     description: "Run one read-only or decompose Loom agent as a headless Antigravity (agy) worker.",
     promptSnippet: "Run a read-only Loom agent as a headless Antigravity worker",
     promptGuidelines: [
-      "Use loom_agy_worker only for a single read-only or decompose Loom agent; implementation, non-decompose phase agents, and emission-enabled review requests need Pi transcript evidence and stay on subagent.",
-      "Request-bound extraction-only refutation and security-verification requests are captured from the agy final answer. Default to subagent; use loom_agy_worker only when the user asks for Antigravity delegation. It returns answer-only evidence and cannot satisfy Pi transcript write, test or read-coverage settlement.",
+      "Use loom_agy_worker only for a single read-only or decompose Loom agent; implementation, non-decompose phase agents, and issued review or spec-check requests need Pi transcript evidence and stay on subagent.",
+      "It can do an issued request only for review-verifier-agent and security-verifier-agent: Loom copies the request's Context Packet into the worker's worktree and captures its final answer. Default to subagent; use loom_agy_worker only when the user asks for Antigravity delegation. It returns answer-only evidence and cannot satisfy Pi transcript write, test or read-coverage settlement.",
       "Route an agy worker explicitly with model and effort when needed; omitted fields default to gemini-4-hydrogen-low and effort low.",
     ],
     parameters: AgyWorkerParamsSchema,

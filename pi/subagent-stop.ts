@@ -930,7 +930,7 @@ async function processPiResult(
     toolCallId,
     resultIndex,
     agentType,
-    result.messages,
+    { evidence, messages: result.messages },
     durableRunBinding,
     resultFailed && runBound
       ? terminalCaptureRefusal(
@@ -938,7 +938,6 @@ async function processPiResult(
           `${agentType} exited without a successful result (${piSubagentFailureSignals(result)})`,
         )
       : null,
-    evidence,
   );
   if (captureOutcome.kind === "captured" && durableRunBinding !== null && resultSessionId !== null) {
     try {
