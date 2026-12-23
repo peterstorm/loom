@@ -12,7 +12,7 @@ import { attemptGraphAt, type AttemptName } from "../../src/core/attempt-name";
 import { attemptBaseRef, attemptTreeOf } from "../../src/core/attempt-worktree";
 import { CanonicalTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
 import { observeAttemptCodeRoot, observeAttemptRepositoryRoot, observeAttemptWriteTree, observeCallerRepositoryRoot } from "../../src/orchestration/attempt-code-root";
-import { codeRootHolding, describePreparationFailure, prepareAttempt, preparedCodeRoot } from "../../src/orchestration/attempt-worktree";
+import { codeRootHolding, describePreparationFailure, firstPrepared, prepareAttempt, preparedCodeRoot } from "../../src/orchestration/attempt-worktree";
 import { StateManager } from "../../src/state-manager";
 import { ARMED_ARTIFACT, armedClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
 import { attemptDigest, attemptNamed } from "../fixtures/attempt-code-root";
@@ -187,6 +187,9 @@ describe("looking up a prepared worktree", () => {
     const unlisted = { ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/^git worktree .*not a git repository/s) } };
     expect(preparedCodeRoot(mainTree, nameOf(one))).toEqual(unlisted);
     expect(codeRootHolding(mainTree, one.root)).toEqual(unlisted);
+    expect(firstPrepared(mainTree, [nameOf(one)])).toEqual(unlisted);
+    // A first attempt has no earlier one to look for, so nothing is listed.
+    expect(firstPrepared(mainTree, [])).toEqual({ ok: true, value: null });
   });
 
   it("reports a recorded base that cannot be read, rather than calling the attempt unprepared", async () => {
