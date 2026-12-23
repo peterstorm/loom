@@ -324,6 +324,22 @@ describe("unprovable bindings refuse writes with the reason", () => {
     if (result.kind === "block") expect(result.message).toContain(reason);
     expect(sidecarOf("a-1")).toMatchObject({ kind: "authority-unavailable", failure: { kind: "missing-sidecar" } });
   });
+
+  it("refuses an Agent whose session's TaskGraph is gone", async () => {
+    writeGraph(["T1"]);
+    await start("a-1");
+    writeTranscript("a-1", "Task ID: T1");
+    const { sessionId, agentId } = ids("a-1");
+    const roster = readActiveAgentRoles(sessionId);
+    rmSync(STATE_PATH);
+
+    try {
+      expect(ensureRosteredImplementationBinding({ sessionId, agentId, roster }))
+        .toEqual({ kind: "refused", reason: expect.stringContaining(`for session ${sessionId}`), identified: null });
+    } finally {
+      writeFileSync(STATE_PATH, "{}\n");
+    }
+  });
 });
 
 describe("idempotent and race-safe binding", () => {
