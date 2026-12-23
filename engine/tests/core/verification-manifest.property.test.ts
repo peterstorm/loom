@@ -77,6 +77,28 @@ const validDocumentArbitrary = fc.uniqueArray(safeIdSuffix, { minLength: 0, maxL
     report: index % 2 === 0 ? noReport() : requiredReport(`.loom/completion-reports/${id}.json`),
   }))));
 
+describe("two checks and one report path (loom#432)", () => {
+  const shared = ".loom/completion-reports/shared.json";
+  const reporting = (id: string, path: string) => ({ ...check(`project:${id}`), report: requiredReport(path) });
+
+  it("refuses the operator's manifest, naming the checks and the path, and leaves checks without a report alone", () => {
+    const refused = parseVerificationManifest(document([reporting("a", shared), check("project:b"), check("project:c"), reporting("d", shared)]));
+    expect(refused).toMatchObject({ ok: false, error: { errors: [
+      `verificationManifest.checks project:a, project:d share the report path ${shared}; each check must write its own`,
+    ] } });
+    expect(freezeVerificationManifest(bytes(document([reporting("a", shared), reporting("d", shared)]))).ok).toBe(false);
+  });
+
+  it("says nothing of it in a manifest that is already frozen", () => {
+    const frozen = JSON.parse(JSON.stringify(value(freezeVerificationManifest(bytes(document([
+      reporting("a", shared), reporting("d", ".loom/completion-reports/other.json")]))))));
+    frozen.projectChecks[1].reportPolicy.path = shared;
+    // The edit breaks the digest, which is judged after every rule about the fields.
+    expect(parseFrozenVerificationManifest(frozen)).toMatchObject({ ok: false, error: { errors: [
+      "frozenVerificationManifest.manifestDigest does not match its canonical authority"] } });
+  });
+});
+
 describe("verification manifest exact parsing", () => {
   it("is total over arbitrary unknown source, byte, frozen, and authorization input", () => {
     fc.assert(fc.property(fc.anything({ maxDepth: 5 }), (raw) => {
