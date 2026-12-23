@@ -27,6 +27,7 @@ import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabu
 import { firstSpawnVeto, SPAWN_VETOES } from "./spawn-vetoes";
 import type { SpawnVetoEntry } from "./spawn-veto-entry";
 import { expandSpawnMarkers, SPAWN_MARKER_EXPANDERS, spawnVetoPayloads, type SpawnMarkerExpanders } from "./spawn-markers";
+import { unconfinedNotice } from "../../orchestration/bash-confinement";
 import { claudeDuplicateSpawnRefusal, claudeRunContext } from "../../orchestration/claude-run-authority";
 
 const promptOf = (toolInput: Readonly<Record<string, unknown>>): string =>
@@ -69,7 +70,7 @@ export function createValidateTaskExecutionHandler(
       description: (toolInput.description as string) ?? "",
     })]);
     if (registered.kind === "block") return registered;
-    if (registered.runsIn === "worktree") return preToolUseRewriteResult({ ...toolInput, ...IN_OWN_WORKTREE });
+    if (registered.runsIn === "worktree") return preToolUseRewriteResult({ ...toolInput, ...IN_OWN_WORKTREE }, unconfinedNotice() ?? undefined);
     return expanded === null ? { kind: "allow" } : preToolUseRewriteResult(toolInput);
   });
 }

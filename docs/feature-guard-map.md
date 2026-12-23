@@ -58,9 +58,9 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
-| `engine/` | The engine: 783 src files / ~208.6k lines TS; `engine/tests/` holds 1199 TS files / ~325.0k lines (fixtures and helpers included), of which 1034 test files are executed (1009 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 49 modules / 17.1k lines | — |
+| `hooks/` | hooks.json (Claude Code bindings) + 23 shell shims + 1 script shells source | 26 files |
+| `engine/` | The engine: 785 src files / ~208.8k lines TS; `engine/tests/` holds 1201 TS files / ~325.3k lines (fixtures and helpers included), of which 1036 test files are executed (1011 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 50 modules / 17.1k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
@@ -254,6 +254,11 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   while the main tree holds uncommitted work. The edit and Bash guards ask the same question
   (`claudeHookCallerAttempt`), so whichever call comes first prepares it and the others wait. It fails
   **closed**; a read that is no subagent's in `.claude/worktrees/agent-*` leaves the shim at once.
+- **`confine-bash`** (ADR-0167, no hook: a script every shell reads first) — in an attempt's prepared
+  worktree the shell starts again under bubblewrap or Seatbelt, with the main tree and the shared Git
+  directory read-only. It guards by what is written, not by how the command is spelled, and leaves the
+  command's text alone, so permission rules and evidence see the original. `core/bash-confinement.ts`
+  decides the limits; `orchestration/bash-confinement.ts` finds the sandbox while preparing.
 - **`guard-red-then-green`** (ADR-0124, on `Edit|Write|MultiEdit|Bash`) — refuses the write that would
   be an implementation attempt's first write to a Task implementation file while its epoch records no
   qualifying red. After such a write no continuation of the epoch shows I6, so the refusal removes no
@@ -1274,9 +1279,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1034 executed test files / ~325.0k lines** — 1009 under `engine/tests/` (1199 TS files there
-  including fixtures and helpers; core 426 test files, handlers 222, pi 66,
-  linter 47, orchestration 50, utils 39, machine 34, acceptance 20, security 20, …)
+- **1036 executed test files / ~325.3k lines** — 1011 under `engine/tests/` (1201 TS files there
+  including fixtures and helpers; core 427 test files, handlers 222, pi 66,
+  linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1805,7 +1810,7 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 781 ln); agy worker machinery (agy-worker-tool,
+extension.ts (registration shell, 783 ln); agy worker machinery (agy-worker-tool,
 agy-worker-boundary, agy-worker-brief, agy-worker-receipt, agy-worker, agy-workspace — optional
 headless Antigravity backend with isolated worktree/read-only launch and
 fail-closed hook receipt); spawn machinery (spawn-{claims,

@@ -131,9 +131,12 @@ function ownPackage(source: string, target: string, entry: string): string | nul
   return path.split(sep).includes("node_modules") || !existsSync(copied) ? null : copied;
 }
 
+/** The dot-directories of a `node_modules` that hold what a package manager installed. Any other is a tool's cache: linked, two trees would write the same one, or fail to where the main tree is read-only. */
+const INSTALLED_DOT_DIRECTORIES: ReadonlySet<string> = new Set([".bin", ".bun", ".pnpm", ".prisma", ".store"]);
+
 /** The packages one `node_modules` holds, `@scope/name` included, as paths beneath it. A scope that is itself a link is one entry. */
 function packageEntries(nodeModules: string): readonly string[] {
-  return readdirSync(nodeModules).flatMap((name) => {
+  return readdirSync(nodeModules).filter((name) => !name.startsWith(".") || INSTALLED_DOT_DIRECTORIES.has(name)).flatMap((name) => {
     const entry = join(nodeModules, name);
     return name.startsWith("@") && lstatSync(entry).isDirectory() ? readdirSync(entry).map((child) => join(name, child)) : [name];
   });

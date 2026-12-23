@@ -348,8 +348,13 @@ describe("prepareAttempt", () => {
   it("links the dependencies, and copies them for a Task that may install packages", () => {
     const mainTree = repository({ "package.json": "{}\n", "packages/own/index.js": "own\n" });
     write(mainTree, "node_modules/ext/index.js", "ext\n");
+    write(mainTree, "node_modules/.vite-temp/config.mjs", "cache\n");
+    write(mainTree, "node_modules/.bin/ext", "ext\n");
     const linked = prepared(preparing(mainTree));
     expect(readlinkSync(join(linked, "node_modules/ext"))).toBe(join(mainTree, "node_modules/ext"));
+    // A tool's cache is each tree's own; what a package manager installed is not.
+    expect(existsSync(join(linked, "node_modules/.vite-temp"))).toBe(false);
+    expect(readlinkSync(join(linked, "node_modules/.bin"))).toBe(join(mainTree, "node_modules/.bin"));
 
     symlinkSync("../packages/own", join(mainTree, "node_modules/own"));
     const own = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), declared: ["package.json"], attempt: SECOND }));

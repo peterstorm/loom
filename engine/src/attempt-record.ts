@@ -75,8 +75,11 @@ export const linkedWorktrees = (shared: string): readonly LinkedWorktree[] =>
     return marker === null ? [] : [{ root: dirname(resolve(admin, marker)), admin, shared }];
   });
 
+/** Where the attempt is recorded in Git's directory for a worktree. */
+export const recordFile = (admin: string): string => join(admin, RECORD);
+
 /** The attempt recorded in Git's directory for a worktree, or null when it is no attempt's. */
-export const recordedAttempt = (admin: string): AttemptName | null => attemptOfLabel(line(join(admin, RECORD)) ?? "");
+export const recordedAttempt = (admin: string): AttemptName | null => attemptOfLabel(line(recordFile(admin)) ?? "");
 
 /** The attempts that have a worktree of the repository `directory` is in, by the worktree's root. */
 export function recordedAttempts(directory: string): ReadonlyMap<string, AttemptName> {
@@ -91,5 +94,5 @@ export function recordedAttempts(directory: string): ReadonlyMap<string, Attempt
 export function recordAttempt(directory: string, attempt: AttemptName): void {
   const worktree = linkedWorktreeAt(directory);
   if (worktree === null) throw new Error(`${directory} is not a linked worktree`);
-  writeFileSync(join(worktree.admin, RECORD), `${attemptLabel(attempt)}\n`);
+  writeFileSync(recordFile(worktree.admin), `${attemptLabel(attempt)}\n`);
 }

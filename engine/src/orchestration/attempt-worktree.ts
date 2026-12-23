@@ -52,6 +52,7 @@ import {
   recordAttemptBase,
   type AttemptBaseFailure,
 } from "./attempt-base";
+import { confineBash } from "./bash-confinement";
 import { copyMainTree, copyPath, git, registeredWorktrees, removeWorktree, type Step } from "./main-tree-copy";
 import { writeScopeTree } from "./scope-tree-store";
 
@@ -245,6 +246,8 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   if (!claimed.ok) return claimed;
   const copied = copyInto(codeRoot, preparation);
   if (!copied.ok) return copyFailed(copied.error);
+  const confined = confineBash(mainTree, codeRoot);
+  if (!confined.ok) return copyFailed(confined.error);
   const based = failed.value === null ? recordAttemptBase(codeRoot, declared, attempt) : carryOver(codeRoot, failed.value, preparation);
   return based.ok ? { ok: true, value: codeRoot } : based;
 }
