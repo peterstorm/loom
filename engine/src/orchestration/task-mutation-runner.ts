@@ -37,6 +37,7 @@ import {
   classifyTaskMutantRun,
   mutantsByFile,
   mutationRunFiles,
+  namesakesFirst,
   taskMutationResultOf,
   taskMutationStopped,
   taskMutationUnavailable,
@@ -293,7 +294,10 @@ function commandOver(runner: AffectedRunner, files: NonEmpty<string>, limitMs: n
 /** Trying changed tests alone may take this share of the budget, so most of it is left for the mutants. */
 const QUICK_TRIAL_SHARE = 1 / 6;
 
-const NO_QUICK_TESTS: QuickTests<MatrixTestCommand> = Object.freeze({ admitted: [], leftOut: [] });
+/** One admitted test file and the command that runs it over a mutant. */
+type QuickTest = Readonly<{ path: string; command: MatrixTestCommand }>;
+
+const NO_QUICK_TESTS: QuickTests<QuickTest> = Object.freeze({ admitted: [], leftOut: [] });
 
 /**
  * The changed tests, the one with the most changed lines first. Their trials
@@ -311,18 +315,18 @@ function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): D
 }
 
 /** The quick tests of the change, each as the command that runs it over a mutant. */
-async function quickTests(input: ChangedLineMutation, base: string, anyFile: string): Promise<DomainResult<QuickTests<MatrixTestCommand>, string>> {
+async function quickTests(input: ChangedLineMutation, base: string, anyFile: string): Promise<DomainResult<QuickTests<QuickTest>, string>> {
   const { order, runner, tests, expectation, runLimitMs, budgetMs, now } = input;
   if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
   const ordered = mostWrittenFirst(input, base);
   if (!ordered.ok) return ordered;
-  const commands: { path: string; alone: MatrixTestCommand; use: MatrixTestCommand }[] = [];
+  const commands: { path: string; alone: MatrixTestCommand; use: QuickTest }[] = [];
   for (const path of ordered.value) {
     const alone = commandOver(runner, [path], order.quickLimitMs);
     if (!alone.ok) return alone;
     const use = commandOver(runner, [path], runLimitMs);
     if (!use.ok) return use;
-    commands.push({ path, alone: alone.value, use: use.value });
+    commands.push({ path, alone: alone.value, use: { path, command: use.value } });
   }
   return inWorkspace(input, anyFile, (workspace) => admitQuickTests(
     commands.map(({ path, alone, use }) => ({ path, use, runAlone: () => runOnce(workspace, alone, BASELINE) })),
@@ -336,7 +340,7 @@ async function runFile(
   input: ChangedLineMutation,
   file: FileMutants,
   text: string,
-  quick: readonly MatrixTestCommand[],
+  quick: readonly QuickTest[],
   deadlineMs: number,
 ): Promise<FileRuns> {
   const { runner, tests, expectation } = input;
@@ -349,7 +353,7 @@ async function runFile(
   const finished: FileRuns[] = [];
   const ran = await inWorkspace(input, file.path, async (workspace) => {
     const over = (formed: MatrixTestCommand): RunTaskFile => (variant) => runOnce(workspace, formed, variant);
-    const runs = await runFileMutantsQuickFirst({ quick: quick.map(over), affected: over(command.value) }, file, text, expectation, budget);
+    const runs = await runFileMutantsQuickFirst({ quick: namesakesFirst(file.path, quick).map(({ command: test }) => over(test)), affected: over(command.value) }, file, text, expectation, budget);
     finished.push(runs);
     return runs;
   });
@@ -363,7 +367,7 @@ async function runFiles(
   input: ChangedLineMutation,
   files: readonly FileMutants[],
   texts: ReadonlyMap<string, string>,
-  quick: readonly MatrixTestCommand[],
+  quick: readonly QuickTest[],
   deadlineMs: number,
 ): Promise<FileRuns> {
   const runs: TaskMutantRun[] = [];
@@ -392,7 +396,7 @@ async function decide(input: ChangedLineMutation): Promise<TaskMutationResult> {
   const quick = firstFile === undefined ? success(NO_QUICK_TESTS) : await quickTests(input, base, firstFile.path);
   if (!quick.ok) return taskMutationUnavailable(quick.error);
   const { admitted, leftOut } = quick.value;
-  const under = (tests: readonly MatrixTestCommand[]): Promise<FileRuns> => runFiles(input, files, texts, tests, deadlineMs);
+  const under = (tests: readonly QuickTest[]): Promise<FileRuns> => runFiles(input, files, texts, tests, deadlineMs);
   const first = await under(admitted);
   const onlyInvalid = first.ok && first.value.length > 0 && first.value.every(({ outcome }) => outcome === "invalid");
   const ran = onlyInvalid && admitted.length > 0 ? await under([]) : first;

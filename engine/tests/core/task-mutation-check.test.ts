@@ -28,6 +28,7 @@ import {
   isMutableSource,
   KILLING_TEST,
   mutantsByFile,
+  namesakesFirst,
   parseTaskMutationRecord,
   recordedTaskMutation,
   renderTaskMutationBlock,
@@ -268,6 +269,27 @@ describe("a Mocha report, whose file attribute is absolute beneath the run root"
   it("is judged like a relative one: green, then a kill", () => {
     expect(classifyTaskBaseline(mocha(`${RUN_ROOT}/${TEST}`, false), NO_CONTRACTS)).toEqual({ kind: "green" });
     expect(classifyTaskMutantRun(mocha(`${RUN_ROOT}/${TEST}`, true), NO_CONTRACTS)).toEqual({ kind: "killed" });
+  });
+});
+
+describe("namesakesFirst", () => {
+  const paths = (mutated: string, tests: readonly string[]): readonly string[] => namesakesFirst(mutated, tests.map((path) => ({ path }))).map(({ path }) => path);
+
+  it.each<[string, string, readonly string[], readonly string[]]>([
+    ["the file's own test and its variants, in the given order", "src/core/ledger.ts", ["t/a.test.ts", "t/ledger-debits.test.ts", "t/b.test.ts", "t/ledger.test.ts"],
+      ["t/ledger-debits.test.ts", "t/ledger.test.ts", "t/a.test.ts", "t/b.test.ts"]],
+    ["a test named in another convention", "src/main/java/Ledger.java", ["A.java", "src/test/java/LedgerTest.java"], ["src/test/java/LedgerTest.java", "A.java"]],
+    ["nothing for a directory of that name", "src/ledger.ts", ["t/a.test.ts", "ledger/b.test.ts"], ["t/a.test.ts", "ledger/b.test.ts"]],
+  ])("puts first %s", (_label, mutated, tests, expected) => {
+    expect(paths(mutated, tests)).toEqual(expected);
+  });
+
+  it("property: only the order changes, and asking twice changes nothing more", () => {
+    fc.assert(fc.property(fc.constantFrom("a", "b", "ab"), fc.array(fc.constantFrom("t/a.test.ts", "t/b.test.ts", "t/ab.test.ts", "t/c.test.ts")), (stem, tests) => {
+      const ordered = paths(`src/${stem}.ts`, tests);
+      expect([...ordered].sort()).toEqual([...tests].sort());
+      expect(paths(`src/${stem}.ts`, ordered)).toEqual(ordered);
+    }));
   });
 });
 

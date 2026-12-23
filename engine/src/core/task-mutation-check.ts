@@ -153,6 +153,15 @@ export function mutationRunFiles(mutated: string, tests: readonly string[]): Non
   return files;
 }
 
+const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/** The tests with those named after the mutated file first, each group in its given order: they are the likeliest to kill its mutants. */
+export function namesakesFirst<Test extends Readonly<{ path: string }>>(mutated: string, tests: readonly Test[]): readonly Test[] {
+  const [stem = ""] = baseName(mutated).split(".");
+  const isNamesake = ({ path }: Test): boolean => baseName(path).includes(stem);
+  return [...tests.filter(isNamesake), ...tests.filter((test) => !isNamesake(test))];
+}
+
 const off = (reason: TaskMutationOffReason): TaskMutationDuty => Object.freeze({ kind: "off", reason });
 
 const beneath = (cwd: string, path: string): boolean => cwd === "." || path.startsWith(`${cwd}/`);

@@ -625,6 +625,21 @@ process.exit(`)}`);
     expect(result).toMatchObject({ reason: expect.stringMatching(/; killed: .*src\/audit\.mjs:2:/) });
   });
 
+  it("asks the changed test named after the mutated file before a faster one", async () => {
+    const at = taskMutationRepo({ tests: "strong" });
+    const asked = join(tempDir(), "asked");
+    at.write("src/other.test.mjs", 'export const cases = [{ name: "other", run: () => {} }];\n');
+    at.write(LEDGER.runner, `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(asked)}, process.argv.slice(2).join(" ") + "\\n");\n${readFileSync(join(at.root, LEDGER.runner), "utf8")}`);
+    let ms = 0;
+    // Each reading is later than the last by less, so the test tried last is the fastest.
+    const now = () => { ms += Math.max(1, 1_000 - ms / 10); return ms; };
+    const result = await mutateChange(at, { tests: [LEDGER.test, "src/other.test.mjs"], order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, now });
+    expect(result.kind).toBe("clean");
+    const runs = readFileSync(asked, "utf8").trim().split("\n");
+    expect(runs.slice(0, 2)).toEqual([LEDGER.test, "src/other.test.mjs"]);
+    expect(new Set(runs.slice(2))).toEqual(new Set([LEDGER.test]));
+  });
+
   it("asks the affected run after all when the quick tests found every mutant invalid, since another test may kill one", async () => {
     const at = taskMutationRepo({ tests: "strong" });
     // It calls the guard while it is loaded, so a mutant of the guard keeps it from loading.
