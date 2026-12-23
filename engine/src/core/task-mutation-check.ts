@@ -153,6 +153,15 @@ export function mutationRunFiles(mutated: string, tests: readonly string[]): Non
   return files;
 }
 
+const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/** The tests with those named after the mutated file first, each group in its given order: they are the likeliest to kill its mutants. */
+export function namesakesFirst<Test extends Readonly<{ path: string }>>(mutated: string, tests: readonly Test[]): readonly Test[] {
+  const [stem = ""] = baseName(mutated).split(".");
+  const isNamesake = ({ path }: Test): boolean => baseName(path).includes(stem);
+  return [...tests.filter(isNamesake), ...tests.filter((test) => !isNamesake(test))];
+}
+
 const off = (reason: TaskMutationOffReason): TaskMutationDuty => Object.freeze({ kind: "off", reason });
 
 const beneath = (cwd: string, path: string): boolean => cwd === "." || path.startsWith(`${cwd}/`);
@@ -223,9 +232,9 @@ export type TaskBaseline =
 
 /**
  * What one mutant's run says. `invalid` is a mutant that only broke collection,
- * or ran no test: it is no evidence either way. A wider run over the same tests
- * meets the broken collection again, so it cannot let that mutant live; tests
- * that ran nothing here say nothing about one.
+ * or ran no test: it is no evidence either way. A wider run that holds the same
+ * tests meets the broken collection again, so the mutant cannot survive there,
+ * though another test may kill it. A run of no test says nothing about a wider one.
  */
 export type TaskMutantOutcome =
   | Readonly<{ kind: "killed" }>
