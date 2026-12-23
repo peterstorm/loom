@@ -12,6 +12,7 @@ import {
   type AttemptRootObservation,
 } from "../attempt-workspace";
 import { attemptGraphAt, type AttemptName } from "../core/attempt-name";
+import type { AttemptWriteTree } from "../core/block-direct-edits";
 import { attemptTreeOf } from "../core/attempt-worktree";
 import { CanonicalTaskGraphPath } from "../core/implementation-sidecar-scope";
 import { StateManager } from "../state-manager";
@@ -48,6 +49,19 @@ export const observeAttemptCodeRoot = (stateFilePath: string, taskId: string): A
 /** The same tree for what runs a runner in it: only a Git worktree has one. */
 export const observeAttemptRepositoryRoot = (stateFilePath: string, taskId: string): AttemptRootObservation<CanonicalRepositoryRoot> =>
   attemptRoot(stateFilePath, taskId, observeSharedRepositoryRoot);
+
+/** The worktree the edit guard confines the Task of `graph` to; `undefined` for one that works in the main tree, which observes nothing. */
+export function observeAttemptWriteTree(graph: Pick<StateManager, "load" | "getPath">, taskId: string): AttemptWriteTree | undefined {
+  try {
+    if (attemptTreeOf(graph.load(), taskId).kind === "main") return undefined;
+  } catch (cause) {
+    return { kind: "unresolved", reason: describeCause(cause) };
+  }
+  const main = observeSharedRepositoryRoot(graph.getPath());
+  if (!main.ok) return { kind: "unresolved", reason: main.reason };
+  const own = observeAttemptRepositoryRoot(graph.getPath(), taskId);
+  return own.ok ? { kind: "resolved", worktree: own.root, mainTree: main.root } : { kind: "unresolved", reason: own.reason };
+}
 
 /**
  * The tree a command run in `directory` works on, for a helper that is given

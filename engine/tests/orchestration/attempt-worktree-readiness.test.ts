@@ -4,7 +4,7 @@
  * retry continues, and that hooks asking at once prepare it once.
  */
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -95,6 +95,23 @@ describe("readyAttemptWorktree", () => {
     rmSync(one.statePath);
     writeFileSync(one.statePath, "{");
     expect(readyAttemptWorktree(asking)).toEqual({ ok: false, error: expect.stringMatching(/./) });
+  });
+});
+
+describe("the lock one attempt's preparation holds", () => {
+  const previous = process.env.LOOM_SUBAGENT_DIR;
+  afterEach(() => { process.env.LOOM_SUBAGENT_DIR = previous; });
+
+  it("is kept in Loom's own directory, made when missing, and refuses when it cannot be taken", async () => {
+    const one = await arm("on");
+    const path = worktree(one.root, "agent-1");
+    const directory = join(one.root, ".claude", "locks");
+    process.env.LOOM_SUBAGENT_DIR = directory;
+    mkdirSync(directory, { mode: 0o500 });
+    expect(ready(one, path)).toEqual({ ok: false, error: expect.stringMatching(/EACCES|EPERM|permission/i) });
+    rmdirSync(directory);
+    expect(ready(one, path)).toEqual(OK);
+    expect(existsSync(directory)).toBe(true);
   });
 });
 

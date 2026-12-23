@@ -86,10 +86,10 @@ function commitArtifactRepository(root: string): void {
   git(root, "commit", "-qm", "baseline");
 }
 
-/** The pending T1 the armed graph holds: `fileList` changed under `policy`. */
-function armedTask(fileList: readonly string[], policy: VerificationPolicy): Task {
+/** A pending Task of Wave 1, as the armed graph holds T1: `fileList` changed under `policy`. */
+export function armedTask(fileList: readonly string[], policy: VerificationPolicy, id = "T1"): Task {
   return taskFixture({
-    id: "T1", description: "change the artifact", agent: "code-implementer-agent",
+    id, description: "change the artifact", agent: "code-implementer-agent",
     wave: 1, depends_on: [], file_list: [...fileList],
     proof: derivePendingTaskProof({ declaredArtifactExpectation: "changed", verificationPolicy: policy, declaredArtifacts: fileList }),
     verification_policy: {

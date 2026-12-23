@@ -31,6 +31,7 @@ import {
   unresolvedTargets,
   type ActiveRosterProbe,
   type ArtifactWriteRequest,
+  type AttemptWriteTree,
   type EditSite,
   type EditTargets,
   type ImplementationBindingProbe,
@@ -38,6 +39,7 @@ import {
 } from "../../core/block-direct-edits";
 import { nonEmpty } from "../../core/acceptance-contract/kernel";
 import type { ImplementationBinding } from "../../core/implementation-binding";
+import { observeAttemptWriteTree } from "../../orchestration/attempt-code-root";
 import { StateManager } from "../../state-manager";
 import { callerWriteModeOf, type TaskGraphSource } from "../attestation-mode";
 import { observeTaskGraphProjectBoundary, protectedDirs, subagentDir, taskGraphPath, pathExistsFailClosed } from "../../config";
@@ -385,6 +387,16 @@ export const claudeCallerWriteMode = (
   return callerWriteModeOf(binding.authority.taskId, graphOf(sessionId), `session ${sessionId}`);
 };
 
+/** The worktree the caller's bound attempt works in; `undefined` for one that works in the main tree. */
+const claudeAttemptTree = (sessionId: SessionId | null, caller: CallerBinding | null) => (): AttemptWriteTree | undefined => {
+  const binding = caller?.binding;
+  if (sessionId === null || binding?.kind !== "bound") return undefined;
+  const graph = StateManager.fromSession(sessionId);
+  return graph === null
+    ? { kind: "unresolved", reason: `session ${sessionId} records no TaskGraph` }
+    : observeAttemptWriteTree(graph, binding.authority.taskId);
+};
+
 /**
  * The attempt of the Claude Code caller of one hook call, read exactly as
  * this handler reads it for an edit: the caller's binding attempted here (the
@@ -425,6 +437,7 @@ const handler: HookHandler = failClosedGuard("block-direct-edits", (parsed) => {
       implementationBinding: sessionId === null ? undefined : callerBindingProbe(sessionId, caller),
       locateEdit: claudeEditSite(parsed, sessionId),
       callerWriteMode: claudeCallerWriteMode(sessionId, caller),
+      attemptTree: claudeAttemptTree(sessionId, caller),
     },
   );
 });

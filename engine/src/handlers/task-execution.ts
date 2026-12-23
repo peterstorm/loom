@@ -13,7 +13,6 @@ import {
   type ImplementationAttemptAuthority,
 } from "../core/implementation-completion";
 import {
-  classifyTaskExecutionSpawn,
   createTaskExecutionAuthorityBatch,
   parseImplementationTaskBindings,
   proveStaleReservations,
@@ -26,7 +25,6 @@ import {
   type TaskExecutionAuthorityPlan,
   type TaskExecutionRegistration,
   type TaskExecutionSpawn,
-  type ValidateTaskExecutionInput,
 } from "../core/validate-task-execution";
 import { parseTaskBaselineField, type ArtifactBaseline } from "../core/artifact-baseline";
 import { describeEscalation } from "../core/implementation-window";
@@ -49,6 +47,8 @@ import {
   type DistillSnapshotPort,
 } from "../core/distill-snapshot";
 import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
+import type { AttemptTree } from "../core/attempt-worktree";
+import { attemptWorktreesSetting } from "../core/verification-manifest";
 import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
@@ -60,8 +60,12 @@ export type TaskExecutionRegistrationOutcome =
   | Readonly<{
       kind: "registered";
       authorities: readonly ImplementationAttemptAuthority[];
+      /** Where the harness must run the registered agents (ADR-0167): the tree they share, or a worktree each. */
+      runsIn: AttemptTree["kind"];
     }>
   | Readonly<{ kind: "block"; message: string }>;
+
+const NOTHING_REGISTERED: TaskExecutionRegistrationOutcome = Object.freeze({ kind: "registered", authorities: Object.freeze([]), runsIn: "main" });
 
 /** A refusal the locked registration itself decided; its message is the whole block. Exported for its test. */
 export class LockedRegistrationRefusal extends Error {}
@@ -157,7 +161,7 @@ export async function registerTaskExecutionBatch(
     (spawn): spawn is Extract<TaskExecutionSpawn, { kind: "implementation" }> =>
       spawn.kind === "implementation",
   );
-  if (inputs.length === 0) return { kind: "registered", authorities: Object.freeze([]) };
+  if (inputs.length === 0) return NOTHING_REGISTERED;
   let statePath = "<unresolved>";
   let base: ResolvedBaseDirectory | undefined;
   let manager: StateManager;
@@ -169,7 +173,7 @@ export async function registerTaskExecutionBatch(
     // Fail CLOSED on an unreadable graph: `existsSync` collapses EACCES/ELOOP/
     // ENOTDIR/EIO into `false`, which would wave the whole implementation batch
     // through with no ownership, staleness, or baseline check and no trace.
-    if (!pathExistsFailClosed(statePath)) return { kind: "registered", authorities: Object.freeze([]) };
+    if (!pathExistsFailClosed(statePath)) return NOTHING_REGISTERED;
     const candidate = StateManager.fromPath(statePath);
     if (candidate === null) {
       return { kind: "block", message: `BLOCKED: task graph at ${statePath} disappeared during registration; refusing to spawn implementation tasks unchecked` };
@@ -337,7 +341,11 @@ export async function registerTaskExecutionBatch(
         message: "BLOCKED: " + registration.escalated.map((escalation) => describeEscalation(escalation, "reclaim")).join("; "),
       };
     }
-    return { kind: "registered", authorities: registration.authorities };
+    return {
+      kind: "registered",
+      authorities: registration.authorities,
+      runsIn: attemptWorktreesSetting(registration.state.verification_manifest).use === "on" ? "worktree" : "main",
+    };
   } catch (error) {
     // The spawn is refused, so no agent runs over any attempt here and no
     // restore will read these snapshots. A contended lock and a locked refusal
@@ -437,8 +445,4 @@ export async function validateTaskExecutionBatch(
 ): Promise<HookResult> {
   const result = await registerTaskExecutionBatch(spawns, mode, graphAgents, spawnCwd);
   return result.kind === "registered" ? { kind: "allow" } : result;
-}
-
-export async function validateTaskExecution(input: ValidateTaskExecutionInput): Promise<HookResult> {
-  return validateTaskExecutionBatch([classifyTaskExecutionSpawn(input)]);
 }
