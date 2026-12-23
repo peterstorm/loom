@@ -3,15 +3,14 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   attemptBaseRef,
-  attemptLockReason,
   attemptOfBaseRef,
   attemptOfWorktree,
   decideClaim,
   decideSweep,
   mayInstallPackages,
-  type AttemptName,
   type SeenWorktree,
 } from "../../src/core/attempt-worktree";
+import { attemptLockReason, type AttemptName } from "../../src/core/attempt-name";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 
 const MINE = attemptNamed("a");

@@ -39,7 +39,8 @@ import {
   type OwnEngineReason,
 } from "./core/engine-store";
 import { success } from "./core/orchestration-contract/identity";
-import { locateStateFile, stateFileCandidates, type StateFileProbes } from "./core/state-file-location";
+import { attemptStateFile } from "./attempt-graph-location";
+import { locateStateFile, type StateFileProbes } from "./core/state-file-location";
 import { engineStore, isMaterialized, refreshLastUse } from "./engine-store-observation";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -74,10 +75,10 @@ function nearestGitRoot(directory: string): string | null {
   }
 }
 
-/** The launcher's probes: no Git process, since this runs on every invocation,
- *  and a walk that cannot fail (`never`). */
-const LAUNCH_PROBES: StateFileProbes<never> = Object.freeze({
+/** The launcher's probes: no Git process, since this runs on every invocation. */
+const LAUNCH_PROBES: StateFileProbes<Error> = Object.freeze({
   isPresent: mayExist,
+  attemptStateFileOf: attemptStateFile,
   repositoryRootOf: (directory: string) => success(nearestGitRoot(directory)),
 });
 
@@ -87,11 +88,13 @@ const LAUNCH_PROBES: StateFileProbes<never> = Object.freeze({
  * walks `cwd` as given while Git answers the root physically, so through a
  * symlinked ancestor the two may spell the path differently, but they name
  * the same file. `cli.ts` passes `process.cwd()`, which is already physical.
+ * Throws when an attempt's graph cannot be named; `resolveEngineLaunch` makes
+ * that a `launch-fault`.
  */
 export function launchTaskGraphPath(env: Env, cwd: string): string | null {
-  const located = locateStateFile(cwd, stateFileCandidates(env, "claude"), LAUNCH_PROBES);
-  // The failure side is `never`: the launcher's walk always answers.
-  return located.ok ? located.value : located.error;
+  const located = locateStateFile(cwd, env, "claude", LAUNCH_PROBES);
+  if (!located.ok) throw located.error;
+  return located.value;
 }
 
 /** The pin of the graph at `path`; an unreadable or unparseable graph launches its own engine. */

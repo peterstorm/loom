@@ -10,7 +10,8 @@
 import { lstatSync } from "node:fs";
 import type { IsolatedCodeRoot } from "../attempt-workspace";
 import type { AttemptTrees, DeclaredTree } from "../core/attempt-installation";
-import { attemptBaseRef, attemptOfBaseRef, graphBaseRefs, type AttemptGraph, type AttemptName } from "../core/attempt-worktree";
+import type { AttemptGraph, AttemptName } from "../core/attempt-name";
+import { attemptBaseRef, attemptOfBaseRef, graphBaseRefs } from "../core/attempt-worktree";
 import type { DomainResult } from "../core/orchestration-contract";
 import type { ScopeTreeFailure } from "../core/scope-tree";
 import { describeCause } from "../utils/describe-cause";

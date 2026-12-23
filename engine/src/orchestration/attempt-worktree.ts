@@ -18,14 +18,12 @@
  */
 import { lstatSync } from "node:fs";
 import { isolatedCodeRoot, type IsolatedCodeRoot } from "../attempt-workspace";
+import { attemptLockReason, type AttemptGraph, type AttemptName } from "../core/attempt-name";
 import {
-  attemptLockReason,
   decideClaim,
   decideSweep,
   mayInstallPackages,
   worktreesOf,
-  type AttemptGraph,
-  type AttemptName,
   type SeenWorktree,
   type WorktreeClaim,
 } from "../core/attempt-worktree";

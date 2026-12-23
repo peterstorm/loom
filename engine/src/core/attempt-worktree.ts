@@ -5,52 +5,21 @@
  * graph that owns it, and so does the ref of the attempt's base. A sweep finds
  * both after a crash without any other record. Pure.
  */
-import { isSha256Hex, sha256Hex } from "./digest";
-import { parseImplementationAuthorityDigest, type ImplementationAuthorityDigest } from "./implementation-completion";
-import type { CanonicalTaskGraphPath } from "./implementation-sidecar-scope";
+import { attemptNamedAfter, attemptOfLock, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
+import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import type { ScopeTreeRef } from "./scope-tree";
 import type { RegisteredWorktree } from "./worktree-list";
 
-// ---------------------------------------------------------------------------
-// The attempt's name
-// ---------------------------------------------------------------------------
-
-/** The TaskGraph an attempt belongs to. Several graphs can share one repository: two worktrees of it, or two harnesses. */
-export type AttemptGraph = string & { readonly __brand: "AttemptGraph" };
-
-/** The graph kept in this State File. A later graph at the same path has the same name, so it can sweep what an earlier one left. */
-export const attemptGraphAt = (stateFilePath: CanonicalTaskGraphPath): AttemptGraph => sha256Hex(stateFilePath) as AttemptGraph;
-
-/** One attempt among all those whose worktrees share a repository. */
-export type AttemptName = Readonly<{ graph: AttemptGraph; authorityDigest: ImplementationAuthorityDigest }>;
-
-const spelled = ({ graph, authorityDigest }: AttemptName): string => `${graph}/${authorityDigest}`;
-
-const sameAttempt = (left: AttemptName, right: AttemptName): boolean => spelled(left) === spelled(right);
-
-/** The attempt `text` names after `prefix`, or null when it names none. */
-function attemptNamedAfter(prefix: string, text: string): AttemptName | null {
-  if (!text.startsWith(prefix)) return null;
-  const [graph, digest, ...rest] = text.slice(prefix.length).split("/");
-  const authorityDigest = parseImplementationAuthorityDigest(digest);
-  return isSha256Hex(graph) && authorityDigest.ok && rest.length === 0
-    ? { graph: graph as AttemptGraph, authorityDigest: authorityDigest.value }
-    : null;
-}
-
-const LOCK_PREFIX = "loom attempt ";
-
-/** The reason an attempt's worktree is locked with. */
-export const attemptLockReason = (attempt: AttemptName): string => `${LOCK_PREFIX}${spelled(attempt)}`;
+const sameAttempt = (left: AttemptName, right: AttemptName): boolean => spelledAttempt(left) === spelledAttempt(right);
 
 /** The attempt a worktree belongs to, or null when it is no attempt's. */
 export const attemptOfWorktree = ({ lockReason }: RegisteredWorktree): AttemptName | null =>
-  lockReason === null ? null : attemptNamedAfter(LOCK_PREFIX, lockReason);
+  lockReason === null ? null : attemptOfLock(lockReason);
 
 const BASE_REFS = "refs/loom/attempt/";
 
 /** The ref that keeps an attempt's base. */
-export const attemptBaseRef = (attempt: AttemptName): ScopeTreeRef => `${BASE_REFS}${spelled(attempt)}`;
+export const attemptBaseRef = (attempt: AttemptName): ScopeTreeRef => `${BASE_REFS}${spelledAttempt(attempt)}`;
 
 /** Every base of one graph is a ref below this. */
 export const graphBaseRefs = (graph: AttemptGraph): string => `${BASE_REFS}${graph}/`;
@@ -106,7 +75,7 @@ export function decideSweep(
   const locked = worktrees.flatMap((worktree) => attemptOfWorktree(worktree) ?? []);
   const over = new Map([...locked, ...based]
     .filter((attempt) => attempt.graph === graph && !live.has(attempt.authorityDigest))
-    .map((attempt) => [spelled(attempt), attempt] as const));
+    .map((attempt) => [spelledAttempt(attempt), attempt] as const));
   return [...over.values()].map((attempt) => ({ attempt, worktrees: worktreesOf(worktrees, attempt).map(({ path }) => path) }));
 }
 
