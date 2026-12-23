@@ -96,12 +96,11 @@ const TEXT_FIELDS: ReadonlySet<z.core.$ZodType> = new Set([
 ]);
 
 /**
- * The envelope as a JSON Schema, for a worker whose harness can hold its answer
- * to one. It states the shape only; `admitVerificationResult` still judges
- * every answer. A custom check not listed as text throws here, when the module
- * loads, so no field is ever given to a worker under a type the parser refuses.
+ * `schema` as JSON Schema text. Throws on a custom check not listed as text:
+ * that is a defect in the schema, and a worker would otherwise be held to a
+ * type the parser refuses.
  */
-export const VERIFICATION_RESULT_JSON_SCHEMA: string = JSON.stringify(z.toJSONSchema(verificationResultSchema, {
+export const answerJsonSchemaOf = (schema: z.ZodType): string => JSON.stringify(z.toJSONSchema(schema, {
   target: "draft-2020-12", io: "output", unrepresentable: "any", cycles: "throw", reused: "inline",
   override: ({ zodSchema, jsonSchema }) => {
     if (zodSchema._zod.def.type !== "custom") return;
@@ -109,6 +108,13 @@ export const VERIFICATION_RESULT_JSON_SCHEMA: string = JSON.stringify(z.toJSONSc
     jsonSchema.type = "string";
   },
 }));
+
+/**
+ * The envelope as a JSON Schema, for a worker whose harness can hold its answer
+ * to one. It states the shape only; `admitVerificationResult` still judges
+ * every answer. Derived when the module loads, so a defect shows at once.
+ */
+export const VERIFICATION_RESULT_JSON_SCHEMA: string = answerJsonSchemaOf(verificationResultSchema);
 
 /** The keys of the verifier's result envelope and of one vote in it, in wire
  *  order — the brief embeds the vote keys, so their order is part of its bytes.
