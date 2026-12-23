@@ -85,8 +85,8 @@ const debtContext = {
 const agentWorktree = (slot: number): PiAgentWorktree =>
   ({ slot, path: `/main/.pi/worktrees/agent-${slot}`, mainTree: "/main" as CanonicalRepositoryRoot, declaredCwd: undefined });
 /** A two-slot batch that claimed everything: roster, pointer, a request
- *  attempt, a standalone witness run, both grants (slot 0 injected), and
- *  staged launches. */
+ *  attempt, a standalone witness run, slot 1's worktree, both grants (slot 0
+ *  injected), and staged launches. */
 const fullClaims = (): SpawnClaims => {
   let claims = value(claimAgentWorktree(NO_SPAWN_CLAIMS, agentWorktree(1)));
   claims = value(claimRosterEntry(claims, rosterItem(0)));
@@ -122,7 +122,7 @@ const fakePorts = (failing: ReadonlySet<Port> = new Set(), pointerResult = "roll
       fail("withdrawAttemptClaim");
     },
     removeRosterEntry: async (agentId) => { calls.push(`removeRosterEntry:${agentId}`); fail("removeRosterEntry"); },
-    removeAgentWorktree: async ({ path }) => { calls.push(`removeAgentWorktree:${path}`); fail("removeAgentWorktree"); },
+    removeAgentWorktree: ({ path }) => { calls.push(`removeAgentWorktree:${path}`); fail("removeAgentWorktree"); },
     releasePointer: async () => { calls.push("releasePointer"); fail("releasePointer"); return pointerResult; },
   };
   return { ports, calls };
