@@ -537,7 +537,7 @@ function affectedAcceptanceConflict(affected: AffectedRunner, acceptance: Accept
     : [];
 }
 
-/** Every report-path conflict among the runners and the Wave checks. */
+/** Every report-path conflict that involves a runner; two checks' own is `sharedCheckReports`. */
 function reportConflicts(
   acceptance: AcceptanceRunner | null,
   affected: AffectedRunner | null,

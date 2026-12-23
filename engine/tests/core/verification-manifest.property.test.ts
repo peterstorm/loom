@@ -89,13 +89,23 @@ describe("two checks and one report path (loom#432)", () => {
     expect(freezeVerificationManifest(bytes(document([reporting("a", shared), reporting("d", shared)]))).ok).toBe(false);
   });
 
-  it("says nothing of it in a manifest that is already frozen", () => {
-    const frozen = JSON.parse(JSON.stringify(value(freezeVerificationManifest(bytes(document([
-      reporting("a", shared), reporting("d", ".loom/completion-reports/other.json")]))))));
-    frozen.projectChecks[1].reportPolicy.path = shared;
-    // The edit breaks the digest, which is judged after every rule about the fields.
-    expect(parseFrozenVerificationManifest(frozen)).toMatchObject({ ok: false, error: { errors: [
-      "frozenVerificationManifest.manifestDigest does not match its canonical authority"] } });
+  it("still loads a manifest frozen before the rule, and authorizes its Wave suite", () => {
+    const projectCheck = (id: string) => ({
+      kind: "project-command", checkId: `project:${id}`, scope: "wave", executable: "bun", args: ["test"], cwd: ".", timeoutMs: 60_000,
+      reportPolicy: requiredReport(shared),
+    });
+    // Frozen by the engine at d7efbf98, digest included.
+    const legacy = {
+      schemaVersion: 1,
+      kind: "frozen-verification-manifest",
+      source: { kind: "operator-file", path: VERIFICATION_MANIFEST_SOURCE_PATH, digest: "905fe0f306cc684122ecabfc7099a6bafdcd465f306b1ee2ec6cc500f8dc3110" },
+      manifestDigest: "e2ec3d7eb06e9cc36c4895441ed89c6bd7db024d9e170bbf164d78bde24a3acb",
+      projectChecks: [projectCheck("a"), projectCheck("d")],
+      testFiles: { source: "engine-default", suffixes: [".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx"] },
+    };
+    const loaded = value(parseFrozenVerificationManifest(legacy));
+    expect(loaded).toEqual(legacy);
+    expect(suiteFor(loaded).checks.map(({ checkId }) => checkId)).toEqual(expect.arrayContaining(["project:a", "project:d"]));
   });
 });
 
