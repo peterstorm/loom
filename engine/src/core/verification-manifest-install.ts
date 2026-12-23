@@ -126,8 +126,7 @@ export function manifestReportPaths(manifest: CanonicalManifest): readonly strin
     ...(value.acceptanceRunner === undefined ? [] : [value.acceptanceRunner.report]),
     ...(value.affectedRunner === undefined ? [] : [value.affectedRunner.report]),
   ];
-  return Object.freeze([...new Set(reports.flatMap((report) =>
-    report.kind === "required-file" ? [report.path] : []))].sort());
+  return Object.freeze(reports.flatMap((report) => report.kind === "required-file" ? [report.path] : []).sort());
 }
 
 /**
